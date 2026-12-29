@@ -2,9 +2,9 @@
 -- a pooled shard, written by `loom content restore` (docs/architecture/content-shards.md
 -- #restore): its last finished step, so a run that stops resumes from it, the backup it
 -- restores and when that backup started, the shard a whole-shard restore registered for
--- the restored database, and the time on that shard's clock when its replay began. At
--- most one unfinished run a (shard, org). Ids, steps and times only: no memory or
--- document content.
+-- the restored database, and when the run ended, before which no backup of the shard it
+-- restored is restored again. At most one unfinished run a (shard, org). Ids, steps and
+-- times only: no memory or document content.
 CREATE TABLE IF NOT EXISTS loom.content_restores (
     org text COLLATE "C" NOT NULL,
     run_id uuid NOT NULL,
@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS loom.content_restores (
     backup text NOT NULL,
     backup_started_at timestamptz NOT NULL,
     target bigint NOT NULL DEFAULT 0,
-    replay_at timestamptz,
+    ended_at timestamptz,
     PRIMARY KEY (org, run_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS content_restores_open

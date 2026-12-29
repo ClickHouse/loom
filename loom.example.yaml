@@ -4580,6 +4580,12 @@ settings:
   # Read at each look; the default is an estimate. [live]
   # content_backup_concurrency: 2
 
+  # Batch log rows a content shard's restore holds at once while it replays a namespace
+  # (docs/architecture/content-shards.md#restore): each writer bucket reads its share a
+  # page at a time, and the replay inserts what this many batches lack before it reads
+  # on. Read at each namespace; the default is an estimate. [live]
+  # content_restore_page_rows: 1000
+
   # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
   # Cloud service is read from. [restart]
   # content_cloud_api_url: "https://api.clickhouse.cloud"

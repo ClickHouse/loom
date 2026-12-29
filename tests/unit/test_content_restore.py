@@ -1,0 +1,534 @@
+"""A content shard's restore (server/knowledge/app/content_restore.py,
+server/knowledge/store/content_restores.py) without stores: the replay's pages and its
+order across writer buckets, the erasures a batch of unknown outcome is read against, the
+leases of buckets a change of count added, the target a whole shard's run restores into
+and what it drops there, a per-org run's scratch database, the backups a run refuses, what
+the runs mean for the backups, and a restore whose status row is gone.
+tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres."""
+
+from __future__ import annotations
+
+import contextlib
+import uuid
+from collections.abc import AsyncIterator, Iterable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.clients import clickhouse_cloud
+from server.core import ch, content_backups, content_directory, pg
+from server.core.content_backups import Backup
+from server.core.content_directory import Entry, Shard, ShardRange, ShardRefused, Warehouse
+from server.erasure.app import saga_steps
+from server.knowledge.app import content_restore as restore
+from server.knowledge.app import content_writer
+from server.knowledge.domain import content_batch as cb
+from server.knowledge.domain.content_replay import Batch
+from server.knowledge.store import batch_logs, shard_writes
+from server.knowledge.store import content_backups as backup_store
+from server.knowledge.store import content_restores as store
+from server.knowledge.store.batch_logs import Log
+from server.settings import settings
+
+AT = datetime(2026, 6, 1, 12, tzinfo=UTC)
+SECOND = timedelta(seconds=1)
+SOURCE = uuid.UUID(int=7)
+
+
+def _entry(buckets: int = 2, state: str = "restoring") -> Entry:
+    return Entry("acme", "docs", 7, 9, (ShardRange(0, buckets - 1, 5),), state, 3, buckets)
+
+
+def _run(target: int = 0, step: str = "started") -> store.Run:
+    return store.Run("", uuid.UUID(int=1), 5, step, AT, "b1", AT - timedelta(hours=2), target)
+
+
+def _head(doc: bytes, hv: int, user: str = "ann") -> dict[str, Any]:
+    return cb.head_row(
+        {
+            "org_id": 7,
+            "ns_id": 9,
+            "doc_key": doc,
+            "content_version": hv,
+            "head_version": hv,
+            "state": "live",
+            "org": "acme",
+            "namespace": "docs",
+            "writer_bucket": 0,
+            "source_uri": f"doc://{doc.hex()}",
+            "user_id": user,
+            "access_group": b"w" * 16,
+            "revision": 1,
+        }
+    )
+
+
+def _sync(value: str) -> dict[str, Any]:
+    return {
+        "org_id": 7,
+        "ns_id": 9,
+        "source_id": SOURCE,
+        "consumer": "c",
+        "scope": "s",
+        "map": "m",
+        "entry": "e",
+        "value": value,
+    }
+
+
+def _segment(doc: bytes, chunk: int) -> dict[str, Any]:
+    return {"org_id": 7, "ns_id": 9, "doc_key": doc, "content_version": 5, "chunk": chunk}
+
+
+def _log(bucket: int, epoch: int, batch: int, at: datetime, **rows: Any) -> Log:
+    kind = batch_logs.CLOSING if rows.pop("closing", False) else batch_logs.BATCH
+    hv = cb.head_version(epoch, batch)
+    return Log(7, 9, bucket, hv, kind, True, cb.payload(rows), at)
+
+
+async def _stream(batches: Iterable[Batch]) -> AsyncIterator[Batch]:
+    for b in batches:
+        yield b
+
+
+# -- the replay -----------------------------------------------------------------------------
+
+
+async def test_every_buckets_batches_go_in_by_when_they_were_logged() -> None:
+    hv = cb.head_version
+    zero = [Batch(hv(1, 1), {}, True, AT), Batch(hv(1, 2), {}, True, AT + 10 * SECOND)]
+    # Bucket 1's second holder logged with a clock behind its first: it still sorts after.
+    one = [
+        Batch(hv(2, 1), {}, True, AT + 5 * SECOND),
+        Batch(hv(3, 1), {}, True, AT + 2 * SECOND),
+        Batch(hv(3, 2), {}, True, AT + 20 * SECOND),
+    ]
+    found = [
+        (bucket, b.head_version)
+        async for bucket, b in restore._in_log_order({0: _stream(zero), 1: _stream(one)})
+    ]
+    assert found == [(0, hv(1, 1)), (1, hv(2, 1)), (1, hv(3, 1)), (0, hv(1, 2)), (1, hv(3, 2))]
+
+
+class _Replay:
+    """The stores a replay sees: each bucket's log, the pages read, the rows inserted, the
+    time the erasures were read from."""
+
+    def __init__(self, logs: dict[int, list[Log]]) -> None:
+        self.logs = logs
+        self.pages: list[tuple[int, int, int]] = []
+        self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
+        self.erasures_since: list[datetime] = []
+
+
+@pytest.fixture
+def replayed(monkeypatch: pytest.MonkeyPatch) -> _Replay:
+    doc = b"d" * 16
+    seen = _Replay(
+        {
+            # Bucket 0 logs an entry and a segment, then a batch no record names: its holder
+            # was lost.
+            0: [
+                _log(0, 1, 1, AT, sync_entries=[_sync("old")]),
+                _log(0, 1, 2, AT + SECOND, segments=[_segment(doc, 0)]),
+                _log(0, 1, 2, AT + 2 * SECOND, closing=True),
+                _log(0, 2, 1, AT + 5 * SECOND, heads=[_head(doc, cb.head_version(2, 1), "bob")]),
+            ],
+            # Bucket 1 logs the same entry later, as a document's rows move to another
+            # bucket after a change of count.
+            1: [
+                _log(1, 3, 1, AT + 3 * SECOND, sync_entries=[_sync("new")]),
+                _log(1, 3, 1, AT + 4 * SECOND, closing=True),
+            ],
+        }
+    )
+
+    async def page(
+        _c: Any,
+        _org_id: int,
+        _ns_id: int,
+        bucket: int,
+        _at: datetime,
+        after: Log | None,
+        limit: int,
+    ) -> list[Log]:
+        seen.pages.append((bucket, 0 if after is None else after.head_version, limit))
+        rows = seen.logs[bucket]
+        start = 0 if after is None else rows.index(after) + 1
+        return rows[start : start + limit]
+
+    async def present(*_a: Any) -> set[tuple[str, ...]]:
+        return set()
+
+    async def insert(_c: Any, table: str, rows: list[dict[str, Any]], token: str = "") -> None:
+        seen.inserted.append((table, list(rows)))
+
+    async def epochs(*_a: Any) -> shard_writes.Epochs:
+        return shard_writes.Epochs(0, 0)
+
+    async def head_rows_of(*_a: Any) -> list[Any]:
+        return []
+
+    async def erasures_since(_cell: Any, _org: str, since: datetime) -> list[str]:
+        seen.erasures_since.append(since)
+        return ["bob"]
+
+    async def folded_spellings(_org: str, _user: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(ch, "get_client", object)
+    monkeypatch.setattr(batch_logs, "page", page)
+    monkeypatch.setattr(store, "present", present)
+    monkeypatch.setattr(store, "erasures_since", erasures_since)
+    monkeypatch.setattr(shard_writes, "insert", insert)
+    monkeypatch.setattr(shard_writes, "epochs", epochs)
+    monkeypatch.setattr(shard_writes, "head_rows_of", head_rows_of)
+    monkeypatch.setattr(saga_steps, "folded_spellings", folded_spellings)
+    monkeypatch.setattr(settings, "content_restore_page_rows", 2)
+    return seen
+
+
+async def test_a_replay_reads_and_inserts_a_page_at_a_time_in_log_order(
+    replayed: _Replay,
+) -> None:
+    out = await restore._replay(object(), _run(), _entry(), [0, 1])  # type: ignore[arg-type]
+    # Two buckets share two rows a page; each page starts after the last row read.
+    assert {p[2] for p in replayed.pages} == {1}
+    assert (0, cb.head_version(1, 2), 1) in replayed.pages
+    tables = [t for t, _ in replayed.inserted]
+    # Two batches a page, each page's rows in a batch's insert order, then the head that
+    # ends bob's version.
+    assert tables == ["segments", "sync_entries", "heads", "sync_entries", "heads"]
+    entries = [r["value"] for t, rows in replayed.inserted if t == "sync_entries" for r in rows]
+    # Bucket 1 logged the entry last: its row goes in last and replaces bucket 0's.
+    assert entries == ["old", "new"]
+    assert (out.batches, out.unknown) == (4, 1)
+    assert out.epochs == {0: 3, 1: 1}
+
+
+async def test_a_batch_of_unknown_outcome_is_read_against_erasures_from_a_margin_before(
+    replayed: _Replay,
+) -> None:
+    out = await restore._replay(object(), _run(), _entry(), [0, 1])  # type: ignore[arg-type]
+    # Its log time is the writer's clock, an erasure's completion the service's.
+    assert replayed.erasures_since == [AT + 5 * SECOND - restore.LOG_MARGIN]
+    ended = replayed.inserted[-1][1][0]
+    assert (ended["state"], ended["head_version"]) == ("erased", cb.head_version(3, 0))
+    # The erased head counts as a row, not as a batch.
+    assert out.rows == 5 and out.batches == 4
+
+
+async def test_the_recount_follows_the_rebuilt_bitmaps(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+
+    def step(name: str, value: Any = None) -> Any:
+        async def run(*_a: Any, **_kw: Any) -> Any:
+            order.append(name)
+            return value
+
+        return run
+
+    leases = restore._Leases()
+    monkeypatch.setattr(restore, "_replay", step("replay", restore._Replayed()))
+    monkeypatch.setattr(restore, "_next_epochs", step("epochs"))
+    monkeypatch.setattr(restore.content_masking, "start_over", step("start_over"))
+    monkeypatch.setattr(restore.mirrors, "stale_listings", step("listings"))
+    monkeypatch.setattr(restore, "_vectors", step("vectors"))
+    monkeypatch.setattr(restore.content_recount, "recount_now", step("recount"))
+    monkeypatch.setattr(restore.content_term_stats, "refresh_namespace", step("term_stats"))
+    monkeypatch.setattr(restore.content_placement, "insert", step("placement"))
+
+    @contextlib.asynccontextmanager
+    async def writing() -> AsyncIterator[object]:
+        yield object()
+
+    monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "end_restore", step("serves"))
+    report = restore.Report("r", 5)
+    await restore._bring_back(
+        object(),  # type: ignore[arg-type]
+        _run(),
+        _entry(),
+        leases,
+        report,
+        lost=5,
+        into=5,
+    )
+    assert order.index("vectors") < order.index("recount") < order.index("serves")
+
+
+# -- the leases ---------------------------------------------------------------------------
+
+
+async def test_the_leases_of_buckets_a_change_of_count_added_are_taken_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    taken: list[list[int]] = []
+    handed_back: list[list[int]] = []
+
+    @contextlib.asynccontextmanager
+    async def operation_leases(
+        _org: str, _namespace: str, buckets: range, *, entry: Entry | None = None
+    ) -> AsyncIterator[list[Any]]:
+        taken.append(list(buckets))
+        yield []
+        handed_back.append(list(buckets))
+
+    async def on(_shard: int, _org: str = "") -> list[Entry]:
+        # The count went from 2 to 4 before the namespace was set restoring.
+        return [_entry(4)]
+
+    monkeypatch.setattr(content_writer, "operation_leases", operation_leases)
+    monkeypatch.setattr(restore, "_on", on)
+    leases = restore._Leases()
+    await leases.take([_entry(2)])
+    assert taken == [[0, 1], [2, 3]]
+    await leases.close()
+    assert sorted(handed_back) == [[0, 1], [2, 3]]
+
+
+# -- a whole shard's target ---------------------------------------------------------------
+
+LOST = Shard(5, "pooled", "", "old", "shard_5", "closed", 1 << 40)
+
+
+def _registry(shards: list[Shard], **clouds: str) -> content_directory._Registry:
+    names = {"old", "new", "other", *clouds}
+    return content_directory._Registry(
+        1,
+        0.0,
+        {s.shard: s for s in shards},
+        {w: Warehouse(w, f"{w}:9440", f"{w}:9440", (1, 1), clouds.get(w, "")) for w in names},
+    )
+
+
+@pytest.fixture
+def warehouses(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The registry and each warehouse's databases a target check reads; the drops sent."""
+    seen: dict[str, Any] = {
+        "registry": _registry([LOST], old="svc-old", new="svc-new"),
+        "databases": {"new": {"shard_5", "shard_6", "kept"}, "old": {"shard_5"}},
+        "dropped": [],
+    }
+
+    async def registry() -> content_directory._Registry:
+        return seen["registry"]
+
+    async def get_warehouse(name: str) -> Warehouse:
+        return seen["registry"].warehouses[name]
+
+    async def get_shard(shard_id: int) -> Shard:
+        return seen["registry"].shards[shard_id]
+
+    async def warehouse_client(name: str, database: str = "default") -> str:
+        return name
+
+    async def databases(admin: str) -> set[str]:
+        return set(seen["databases"].get(admin, set()))
+
+    async def drop_database(admin: str, database: str) -> None:
+        seen["dropped"].append((admin, database))
+
+    monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(content_directory, "get_warehouse", get_warehouse)
+    monkeypatch.setattr(content_directory, "get_shard", get_shard)
+    monkeypatch.setattr(content_directory, "warehouse_client", warehouse_client)
+    monkeypatch.setattr(store, "databases", databases)
+    monkeypatch.setattr(store, "drop_database", drop_database)
+    return seen
+
+
+async def test_a_cloud_shards_target_is_checked_before_the_run_starts(
+    warehouses: dict[str, Any],
+) -> None:
+    await restore._check_target(LOST, "new", "shard_5")
+    with pytest.raises(ShardRefused, match="name it with --warehouse"):
+        await restore._check_target(LOST, "old", "shard_5")
+    with pytest.raises(ShardRefused, match="holds no database shard_9"):
+        await restore._check_target(LOST, "new", "shard_9")
+    live = Shard(2, "pooled", "", "new", "shard_5", "active", 1 << 40)
+    warehouses["registry"] = _registry([LOST, live], old="svc-old", new="svc-new")
+    with pytest.raises(ShardRefused, match="holds shards already"):
+        await restore._check_target(LOST, "new", "shard_5")
+
+
+async def test_a_resumed_run_restores_into_the_shard_it_registered(
+    warehouses: dict[str, Any],
+) -> None:
+    target = Shard(9, "pooled", "", "new", "shard_5", "closed", 1 << 40)
+    warehouses["registry"] = _registry([LOST, target], old="svc-old", new="svc-new")
+    run = _run(target=9)
+    assert await restore._target_of(run, LOST, "", "") == ("new", "shard_5")
+    assert await restore._target_of(run, LOST, "new", "shard_5") == ("new", "shard_5")
+    with pytest.raises(ShardRefused, match="registered shard 9 in new.shard_5"):
+        await restore._target_of(run, LOST, "other", "")
+    # A first attempt takes what it is given, by default the lost shard's.
+    assert await restore._target_of(None, LOST, "new", "") == ("new", "shard_5")
+    warehouses["registry"] = _registry([LOST])
+    assert await restore._target_of(None, LOST, "", "") == ("old", "shard_5_r5")
+
+
+async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
+    warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = Shard(6, "pooled", "", "old", "shard_6", "active", 1 << 40)
+    # A shard of the new warehouse registered in `kept`, a name the old one also uses.
+    target = Shard(9, "pooled", "", "new", "shard_5", "closed", 1 << 40)
+    beside = Shard(8, "pooled", "", "old", "kept", "active", 1 << 40)
+    held = Shard(10, "pooled", "", "new", "kept", "active", 1 << 40)
+    warehouses["registry"] = _registry(
+        [LOST, other, target, beside, held], old="svc-old", new="svc-new"
+    )
+    fenced: list[list[Entry]] = []
+
+    async def nothing(*_a: Any, **_kw: Any) -> Any:
+        return 0
+
+    async def on(_shard: int, _org: str = "") -> list[Entry]:
+        return [_entry(state="restoring"), _entry(state="dropping")]
+
+    async def fence(_c: Any, entries: list[Entry]) -> None:
+        fenced.append(entries)
+
+    async def finish(run: store.Run, step: str) -> store.Run:
+        return run
+
+    monkeypatch.setattr(restore.content_migrate, "apply_shard", nothing)
+    monkeypatch.setattr(content_directory, "writer_client", nothing)
+    monkeypatch.setattr(restore, "_on", on)
+    monkeypatch.setattr(restore, "_keep_placed", nothing)
+    monkeypatch.setattr(restore, "_fence", fence)
+    monkeypatch.setattr(store, "finish", finish)
+    report = restore.Report("r", 5)
+    await restore._restore_database(_run(target=9), LOST, "new", "shard_5", report)
+    assert warehouses["dropped"] == [("new", "shard_6")]
+    # The namespaces it restores are fenced there, as on the lost shard.
+    assert [[e.state for e in f] for f in fenced] == [["restoring"]]
+
+
+# -- one org ------------------------------------------------------------------------------
+
+
+def test_each_per_org_run_has_a_scratch_database_of_its_own() -> None:
+    a, b = _run(), store.Run("acme", uuid.UUID(int=2), 5, "fenced", AT, "b1", AT)
+    names = {restore._scratch_name(LOST, a), restore._scratch_name(LOST, b)}
+    assert len(names) == 2
+    assert all(n.startswith("shard_5_restore_") and n != "shard_5_restore" for n in names)
+
+
+# -- the backup a run restores ------------------------------------------------------------
+
+
+@pytest.fixture
+def ended(monkeypatch: pytest.MonkeyPatch) -> dict[int, datetime]:
+    """When each shard's last restore ended, as the backups read it."""
+    found: dict[int, datetime] = {}
+
+    async def restores() -> store.Restores:
+        return store.Restores(ended=found)
+
+    monkeypatch.setattr(store, "restores", restores)
+    return found
+
+
+async def test_a_backup_taken_before_the_shards_last_restore_ended_is_refused(
+    ended: dict[int, datetime], warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = content_backups.destination("https://bkt.s3.eu-west-1.amazonaws.com/loom")
+    early = AT - timedelta(hours=3)
+    late = AT + timedelta(hours=1)
+    listing = [
+        Backup(content_backups.backup_name(early, full=True), early, True, True),
+        Backup(content_backups.backup_name(late, full=False), late, False, True),
+    ]
+
+    async def listed(_dest: Any, _path: str) -> list[Backup]:
+        return listing
+
+    monkeypatch.setattr(backup_store, "listed", listed)
+    monkeypatch.setattr(settings, "content_backup_destination", dest.url)
+    shard = Shard(5, "pooled", "", "other", "shard_5", "active", 1 << 40)
+    ended[5] = AT
+    assert await restore._backup_of(shard, "") == (listing[1].name, late)
+    with pytest.raises(ShardRefused, match="started before shard 5's last restore ended"):
+        await restore._backup_of(shard, listing[0].name)
+    ended[5] = late + SECOND
+    with pytest.raises(ShardRefused, match="restore from a backup taken since"):
+        await restore._backup_of(shard, "")
+
+    async def backup(_service: str, backup_id: str) -> clickhouse_cloud.Backup:
+        return clickhouse_cloud.Backup(backup_id, "done", AT)
+
+    monkeypatch.setattr(clickhouse_cloud, "backup", backup)
+    ended[5] = AT + SECOND
+    with pytest.raises(ShardRefused, match="backup bk-1 started before"):
+        await restore._backup_of(LOST, "bk-1")
+    ended[5] = AT
+    assert await restore._backup_of(LOST, "bk-1") == ("bk-1", AT)
+
+
+async def test_the_runs_mark_the_shards_backups_skip_and_when_each_was_restored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [
+        # An unfinished whole shard's run on 1 into 7, and a per-org one on 4.
+        {"org": "", "shard": 1, "target": 7, "step": "restored", "ended_at": None},
+        {"org": "acme", "shard": 4, "target": 0, "step": "fenced", "ended_at": None},
+        # A finished whole shard's run replaced 2 with 8.
+        {"org": "", "shard": 2, "target": 8, "step": "done", "ended_at": AT},
+        # Two finished per-org runs on 3.
+        {"org": "acme", "shard": 3, "target": 0, "step": "done", "ended_at": AT},
+        {"org": "beta", "shard": 3, "target": 0, "step": "done", "ended_at": AT + SECOND},
+    ]
+
+    async def fetch(sql: str, *_args: Any) -> list[dict[str, Any]]:
+        assert "loom.content_restores" in sql
+        return rows
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    found = await store.restores()
+    assert found.skipped == {1, 7, 4, 2}
+    assert found.ended == {8: AT, 3: AT + SECOND}
+
+
+# -- a restore's status ---------------------------------------------------------------------
+
+
+class _Admin:
+    def __init__(self, answers: list[dict[str, Any] | None]) -> None:
+        self.answers = answers
+        self.sent: list[str] = []
+
+    async def execute(self, sql: str, *_a: Any) -> None:
+        self.sent.append(sql)
+
+    async def query_one(self, _sql: str, _params: Any) -> dict[str, Any] | None:
+        return self.answers.pop(0)
+
+
+async def test_a_restore_waits_while_it_runs_and_returns_once_restored() -> None:
+    admin = _Admin([{"status": "RESTORING", "error": ""}, {"status": "RESTORED", "error": ""}])
+    await store.restore_database(admin, "shard_5", "shard_5_r5", "S3('x')", 0.0)  # type: ignore[arg-type]
+    assert admin.answers == [] and "RESTORE DATABASE" in admin.sent[0]
+
+
+@pytest.mark.parametrize(
+    ("answer", "text"),
+    [
+        (None, "no longer in system.backups"),
+        ({"status": "RESTORE_FAILED", "error": "disk full"}, "failed: disk full"),
+    ],
+)
+async def test_a_restore_whose_row_is_gone_or_failed_raises(
+    answer: dict[str, Any] | None, text: str
+) -> None:
+    admin = _Admin([{"status": "RESTORING", "error": ""}, answer])
+    with pytest.raises(RuntimeError, match=text):
+        await store.restore_database(admin, "shard_5", "shard_5_r5", "S3('x')", 0.0)  # type: ignore[arg-type]
+
+
+def test_the_postings_presence_read_filters_by_a_prefix_of_their_key() -> None:
+    sql = store.present_sql(restore.content_replay.TABLES["postings"])
+    assert "AND (term, level, doc_key8) IN {leads:Array(Tuple(UInt64, UInt16, UInt64))}" in sql
+    assert "content_version IN" not in sql

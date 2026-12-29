@@ -9,8 +9,8 @@ deduplication token of its key, so a retry adds no second row. Concurrent writer
 share the buffer's part. A writer that ends an epoch writes its closing row, and a writer
 that takes a lease reads the bucket's newest row below its own epoch (`newest_below`) to
 write the closing row a holder before it left unwritten. A restore reads one (namespace,
-writer bucket) since a time (`since`). ClickHouse-only and Loom Lite never call this
-module.
+writer bucket) since a time, a page at a time (`page`). ClickHouse-only and Loom Lite never
+call this module.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from typing import Any, Final
 
 from server.core import ch
 from server.core.ch_writes import quorum_async_insert_settings, read_acknowledged
+from server.core.datetimes import as_aware_utc
 from server.settings import settings
 
 TABLE: Final = "loom.content_batch_logs"
@@ -39,10 +40,15 @@ _NEWEST_BELOW = (
 )
 
 
-# A restore's replay: a (namespace, writer bucket)'s rows since a time, in head order.
-_SINCE = (
+# A restore's replay: a page of a (namespace, writer bucket)'s rows since a time, in head
+# order, after the row a page before it ended on. The kind compares as text, where the
+# empty string of a first page sorts before both kinds and 'batch' before 'closing', as
+# in the enum.
+_PAGE = (
     f"/* content:batch_log_replay */ SELECT {_COLUMNS} FROM {TABLE} WHERE {_KEY} "
-    "AND written_at >= {since:DateTime64(3)} ORDER BY head_version, kind"
+    "AND written_at >= {since:DateTime64(3)} AND head_version >= {after:UInt64} "
+    "AND (head_version > {after:UInt64} OR toString(kind) > {after_kind:String}) "
+    "ORDER BY head_version, kind LIMIT {limit:UInt32}"
 )
 _ENGINE = (
     "SELECT t.engine AS engine, "
@@ -54,7 +60,7 @@ _ENGINE = (
 
 @dataclass(frozen=True)
 class Log:
-    """One row of the table."""
+    """One row of the table. `written_at` is UTC, aware in a row read back."""
 
     org_id: int
     ns_id: int
@@ -94,7 +100,7 @@ def _log(row: dict[str, Any]) -> Log:
         str(row["kind"]),
         bool(row["prev_landed"]),
         str(row["payload"]),
-        row["written_at"],
+        as_aware_utc(row["written_at"]),
     )
 
 
@@ -152,12 +158,25 @@ async def newest_below(
     return _log(rows[0]) if rows else None
 
 
-async def since(
-    client: ch.CHClient, org_id: int, ns_id: int, bucket: int, at: datetime
+async def page(
+    client: ch.CHClient,
+    org_id: int,
+    ns_id: int,
+    bucket: int,
+    at: datetime,
+    after: Log | None,
+    limit: int,
 ) -> list[Log]:
-    """A restore's replay of a (namespace, writer bucket): its rows written at or after
-    `at`, in head order, in one statement."""
-    rows = await client.query_all(
-        _SINCE, {"org_id": org_id, "ns_id": ns_id, "bucket": bucket, "since": at}
-    )
-    return [_log(r) for r in rows]
+    """A page of a restore's replay of a (namespace, writer bucket): up to `limit` of its
+    rows written at or after `at`, in head order, after the row `after` (the last of the
+    page before; None for the first)."""
+    params = {
+        "org_id": org_id,
+        "ns_id": ns_id,
+        "bucket": bucket,
+        "since": at,
+        "after": 0 if after is None else after.head_version,
+        "after_kind": "" if after is None else after.kind,
+        "limit": limit,
+    }
+    return [_log(r) for r in await client.query_all(_PAGE, params)]

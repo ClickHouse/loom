@@ -1703,14 +1703,6 @@ def _head_change(
         _index(b, built, e, e.content_version, e.group, indexes[e.group.id], f"restore:{version}")
 
 
-def _same_columns(rows: Sequence[Mapping[str, Any]]) -> list[list[Mapping[str, Any]]]:
-    """`rows` in groups that share their columns: one insert's rows do."""
-    groups: dict[tuple[str, ...], list[Mapping[str, Any]]] = defaultdict(list)
-    for r in rows:
-        groups[tuple(sorted(r))].append(r)
-    return list(groups.values())
-
-
 async def _commit(
     b: Bucket, shard: ch.ContentShardClient, built: _Built, version: int, *, erasure: bool = False
 ) -> None:
@@ -1769,7 +1761,7 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
             )
         await _recheck(b)
         try:
-            for group in _same_columns(rows.get("sync_entries", [])):
+            for group in cb.same_columns(rows.get("sync_entries", [])):
                 await shard_writes.insert(shard, "sync_entries", group)
         except Exception as e:  # noqa: BLE001 — the batch committed; the next sync resends
             log.warning(
@@ -1787,7 +1779,7 @@ async def _send_before_heads(shard: ch.ContentShardClient, built: _Built) -> Non
         shard_writes.insert(shard, table, group)
         for table in cb.BEFORE_HEADS
         if table != "term_df"
-        for group in _same_columns(built.rows.get(table, []))
+        for group in cb.same_columns(built.rows.get(table, []))
     ]
     sends += [
         shard_writes.insert(shard, "term_df", [c._asdict() for c in counts], token)

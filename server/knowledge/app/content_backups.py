@@ -10,9 +10,12 @@ each look at a shard, under the shard's lease, reads the backups its service is 
 lists the shard's backups at the destination, starts the backup the schedule calls for
 (sent async: the service goes on with it after the statement returns) unless
 `content_backup_concurrency` others run on that service, and deletes those no restore in
-the window needs. It reports a shard whose newest backup on its service failed, one
-whose newest complete backup started more than two intervals ago, and one whose due backup
-waits or starts once that newest complete one is an interval and two hours old.
+the window needs. A shard a restore runs on or restores into, or that a whole shard's
+restore replaced, is left alone, and a shard's first look after a restore of it ended
+starts a backup (`server.knowledge.app.content_restore`). It reports a shard whose newest
+backup on its service failed, one whose newest complete backup started more than two
+intervals ago, and one whose due backup waits or starts once that newest complete one is
+an interval and two hours old.
 
 `check_at_boot` refuses to start a deployment with such a warehouse and no destination (or
 no boto3 to list and delete with), or with a Cloud warehouse and no API key to read its
@@ -25,7 +28,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Final
 
 from server.clients import clickhouse_cloud
@@ -33,6 +36,7 @@ from server.core import ch, content_directory, datetimes, leases, object_store, 
 from server.core import content_backups as backups
 from server.core.content_directory import Shard, Warehouse
 from server.knowledge.store import content_backups as store
+from server.knowledge.store import content_restores
 from server.settings import settings
 from server.workers import pass_context
 
@@ -102,10 +106,19 @@ async def _registered() -> tuple[list[Shard], list[Warehouse]]:
     return ours, warehouses
 
 
+async def _not_restoring(ours: list[Shard]) -> tuple[list[Shard], content_restores.Restores]:
+    """Of `ours`, the shards no restore runs on or restores into and none replaced, and the
+    restores read."""
+    if not ours:
+        return [], content_restores.Restores()
+    found = await content_restores.restores()
+    return [s for s in ours if s.shard not in found.skipped], found
+
+
 async def run() -> Result:
     """One look at every shard of the warehouses Loom backs up."""
     result = Result()
-    ours, _ = await _registered()
+    ours, restores = await _not_restoring((await _registered())[0])
     if not ours:
         pass_context.mark_idle()
         return result
@@ -116,7 +129,7 @@ async def run() -> Result:
         pass_context.check_stop()
         try:
             async with leases.cluster_lease(f"content-backup:{shard.shard}", ttl_s=LEASE_TTL_S):
-                await back_up(shard, dest, result)
+                await back_up(shard, dest, result, restores.ended.get(shard.shard))
             result.shards += 1
         except leases.LeaseBusy:
             result.busy += 1
@@ -126,12 +139,15 @@ async def run() -> Result:
     return result
 
 
-async def back_up(shard: Shard, dest: backups.Destination, result: Result) -> None:
+async def back_up(
+    shard: Shard, dest: backups.Destination, result: Result, restored: datetime | None = None
+) -> None:
     """One look at `shard`: start the backup its schedule calls for unless
     `content_backup_concurrency` others run on its service, delete the ones no restore in
-    the window needs, and report a failed, overdue or late backup. The backups running are
-    read before the listing, so a backup that ends in between is listed complete, never
-    taken for a failed one."""
+    the window needs, and report a failed, overdue or late backup. A restore of the shard
+    that ended at `restored` makes a backup due once no backup started since. The backups
+    running are read before the listing, so a backup that ends in between is listed
+    complete, never taken for a failed one."""
     ch.set_query_tag("content_backups")
     c = await content_directory.writer_client(shard.shard)
     path = backups.shard_path(settings.cell_number, shard.shard)
@@ -141,7 +157,7 @@ async def back_up(shard: Shard, dest: backups.Destination, result: Result) -> No
     listed = await store.listed(dest, path)
     now = await store.now(c)
     own = {p.removeprefix(f"{path}/") for p in running if p.startswith(f"{path}/")}
-    todo = backups.plan(listed, own, now, every=_every(), window=_window())
+    todo = backups.plan(listed, own, now, every=_every(), window=_window(), restored=restored)
     waits = todo.take is not None and len(running) - len(own) >= settings.content_backup_concurrency
     if waits:
         result.waiting += 1
@@ -261,7 +277,7 @@ async def findings() -> list[tuple[str, str]]:
     found = [(FAIL, text) for text in (destination, cloud) if text]
     found += await _cloud_findings(warehouses)
     if destination is None:
-        found += await _overdue(ours)
+        found += await _overdue((await _not_restoring(ours))[0])
     return found
 
 

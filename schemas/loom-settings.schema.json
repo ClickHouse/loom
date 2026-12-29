@@ -3596,6 +3596,13 @@
           "type": "integer",
           "description": "Vector candidates a search rescores by their int8 vectors at a time, after the union of the shards' candidates."
         },
+        "content_restore_page_rows": {
+          "default": 1000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Batch log rows a content shard's restore holds at once while it replays a namespace (docs/architecture/content-shards.md#restore): each writer bucket reads its share a page at a time, and the replay inserts what this many batches lack before it reads on. Read at each namespace; the default is an estimate."
+        },
         "content_retrain_growth": {
           "default": 2.0,
           "exclusiveMinimum": 1,

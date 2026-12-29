@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
 
@@ -28,7 +28,7 @@ from server.knowledge.domain.content_replay import Table, present_columns
 # A run's steps, each recorded once finished: its row written, its namespaces `restoring`
 # with their `placement` rows fenced, its rows restored on the shard it brings back, done.
 STEPS: Final = ("started", "fenced", "restored", "done")
-_COLUMNS = "org, run_id, shard, step, started_at, backup, backup_started_at, target, replay_at"
+_COLUMNS = "org, run_id, shard, step, started_at, backup, backup_started_at, target, ended_at"
 
 
 @dataclass(frozen=True)
@@ -43,7 +43,7 @@ class Run:
     backup: str
     backup_started_at: datetime
     target: int = 0
-    replay_at: datetime | None = None
+    ended_at: datetime | None = None
 
     def past(self, step: str) -> bool:
         """Whether the run has finished `step`."""
@@ -60,7 +60,7 @@ def _run(row: Mapping[str, Any]) -> Run:
         str(row["backup"]),
         row["backup_started_at"],
         int(row["target"]),
-        row["replay_at"],
+        row["ended_at"],
     )
 
 
@@ -89,17 +89,15 @@ async def start_run(shard: int, org: str, backup: str, backup_started_at: dateti
     return _run(row)
 
 
-async def finish(run: Run, step: str, **changes: Any) -> Run:
-    """Record that `run` finished `step`, with the columns `changes` sets (`target`,
-    `replay_at`)."""
-    sets = ["step = $3", *(f"{c} = ${i}" for i, c in enumerate(changes, start=4))]
+async def finish(run: Run, step: str) -> Run:
+    """Record that `run` finished `step`, and when, once it is `done`."""
     row = await pg.fetchrow_in_transaction(
-        f"UPDATE loom.content_restores SET {', '.join(sets)} "
+        "UPDATE loom.content_restores SET step = $3, "
+        "ended_at = CASE WHEN $3 = 'done' THEN now() END "
         f"WHERE org = $1 AND run_id = $2 RETURNING {_COLUMNS}",
         run.org,
         run.run_id,
         step,
-        *changes.values(),
     )
     return _run(row)
 
@@ -115,6 +113,37 @@ async def set_target(conn: Any, run: Run, target: int) -> Run:
         target,
     )
     return _run(row)
+
+
+@dataclass(frozen=True)
+class Restores:
+    """What the restores of the cell's shards mean for their backups."""
+
+    # Shards an unfinished run restores or restores into, and those a whole shard's
+    # finished run replaced: none is backed up, and none is overdue.
+    skipped: frozenset[int] = frozenset()
+    # When each shard's newest finished run ended, as the shard it restored in place or the
+    # one it restored into: a backup of the shard that started before then lacks rows the
+    # run wrote, or holds rows it deleted.
+    ended: Mapping[int, datetime] = field(default_factory=dict)
+
+
+async def restores() -> Restores:
+    """Every run's mark on the backups (`Restores`)."""
+    rows = await pg.fetch("SELECT org, shard, target, step, ended_at FROM loom.content_restores")
+    skipped: set[int] = set()
+    ended: dict[int, datetime] = {}
+    for r in rows:
+        shard, target = int(r["shard"]), int(r["target"])
+        if r["step"] != "done":
+            skipped |= {shard, target} - {0}
+            continue
+        if not r["org"]:
+            skipped.add(shard)
+        into = target or shard
+        if into not in ended or r["ended_at"] > ended[into]:
+            ended[into] = r["ended_at"]
+    return Restores(frozenset(skipped), ended)
 
 
 # -- a warehouse's databases --------------------------------------------------------------
@@ -144,16 +173,19 @@ async def restore_database(
     admin: ch.ContentShardClient, database: str, into: str, source: str, poll_s: float
 ) -> None:
     """Restore `database` as `into` from `source` on the service `admin` reaches, and
-    return once it is restored. RuntimeError when the service fails it."""
+    return once it is restored. RuntimeError when the service fails it, or when its
+    `system.backups` row is gone: the table is in memory, so a restart lost it, or a read
+    reached a server the `RESTORE` did not run on. A run started again restores anew."""
     restore_id = f"content-restore-{uuid.uuid4().hex}"
     await admin.execute(restore_sql(database, into, source, restore_id))
     while True:
         row = await admin.query_one(_RESTORE_STATUS, {"id": restore_id})
-        status = "" if row is None else str(row["status"])
-        if status == "RESTORED":
+        if row is None:
+            raise RuntimeError(f"the restore of {database} is no longer in system.backups")
+        if row["status"] == "RESTORED":
             return
-        if status not in ("", "RESTORING"):
-            raise RuntimeError(f"the restore of {database} failed: {row and row['error']}")
+        if row["status"] != "RESTORING":
+            raise RuntimeError(f"the restore of {database} failed: {row['error']}")
         await asyncio.sleep(poll_s)
 
 
@@ -181,34 +213,28 @@ async def columns(c: ch.ContentShardClient, table: str) -> list[str]:
 # -- the replay's reads -------------------------------------------------------------------
 
 
-def _present_sql(table: Table, since: bool) -> str:
+def present_sql(table: Table) -> str:
+    """A KEY or HEAD table's presence read: its keys among a namespace's rows whose lead
+    columns, a prefix of the sort key after the ids, take one of the values given."""
     keys = ", ".join(f"hex(toString({c})) AS k{i}" for i, c in enumerate(present_columns(table)))
-    newer = f" AND {table.version} >= {{since:DateTime64(3)}}" if since else ""
+    lead = table.lead[0] if len(table.lead) == 1 else f"({', '.join(table.lead)})"
     return (
         f"/* content:restore_present */ SELECT DISTINCT {keys} FROM {table.name} "
         "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
-        f"AND {table.lead} IN {{leads:Array({table.lead_type})}}{newer}"
+        f"AND {lead} IN {{leads:Array({table.lead_type})}}"
     )
 
 
 async def present(
-    c: ch.ContentShardClient,
-    table: Table,
-    org_id: int,
-    ns_id: int,
-    leads: Iterable[Any],
-    since: datetime | None = None,
+    c: ch.ContentShardClient, table: Table, org_id: int, ns_id: int, leads: Iterable[Any]
 ) -> set[tuple[str, ...]]:
     """The keys (`content_replay.present_key`) the restored `table` holds among the rows of
-    a namespace whose lead column takes one of `leads`; with `since`, only those of rows
-    inserted at or after it."""
+    a namespace whose lead columns take one of `leads` (`Table.lead_of`)."""
     found: set[tuple[str, ...]] = set()
     width = len(present_columns(table))
     for part in ch_params.chunks(sorted(set(leads))):
-        params: dict[str, Any] = {"org_id": org_id, "ns_id": ns_id, "leads": part}
-        if since is not None:
-            params["since"] = since
-        rows = await c.query_all(_present_sql(table, since is not None), params)
+        params = {"org_id": org_id, "ns_id": ns_id, "leads": part}
+        rows = await c.query_all(present_sql(table), params)
         found |= {tuple(str(r[f"k{i}"]) for i in range(width)) for r in rows}
     return found
 
@@ -225,21 +251,21 @@ async def group_indexes(c: ch.ContentShardClient, org_id: int, ns_id: int) -> li
     return sorted(int(r["group_index"]) for r in rows)
 
 
-# The user and speaker erasures of an org that may have run since a time: not failed, and
-# not completed before it. On the cell's own service, where every erasure is recorded.
+# The user erasures of an org that may have run since a time: not failed, and not
+# completed before it. On the cell's own service, where every erasure is recorded.
 _ERASURES = (
-    "/* content:restore_erasures */ SELECT DISTINCT scope_type, scope_value "
+    "/* content:restore_erasures */ SELECT DISTINCT scope_value "
     "FROM loom.erasure_requests FINAL WHERE org = {org:String} "
-    "AND scope_type IN ('user_id', 'speaker') AND status != 'failed' "
+    "AND scope_type = 'user_id' AND status != 'failed' "
     "AND (completed_at IS NULL OR completed_at >= {since:DateTime})"
 )
 
 
-async def erasures_since(cell: ch.CHClient, org: str, since: datetime) -> list[tuple[str, str]]:
-    """(scope type, scope value) of each user and speaker erasure of `org` that may have
-    run after `since` (`_ERASURES`)."""
+async def erasures_since(cell: ch.CHClient, org: str, since: datetime) -> list[str]:
+    """The user of each user erasure of `org` that may have run after `since`
+    (`_ERASURES`)."""
     rows = await cell.query_all(_ERASURES, {"org": org, "since": since})
-    return [(str(r["scope_type"]), str(r["scope_value"])) for r in rows]
+    return [str(r["scope_value"]) for r in rows]
 
 
 _SIZES = (
@@ -261,15 +287,12 @@ async def sizes(
 
 # -- the deletes of a restore -------------------------------------------------------------
 
-# Compact parts with block columns: a delete writes a patch part
-# (`content_passes.PATCHED`).
-_PATCHED: Final = frozenset({"heads", "vectors", "chunk_terms"})
 
-
-def delete_sql(table: str) -> str:
-    """The delete of every row of some (org_id, ns_id) pairs from `table`."""
+def delete_sql(table: str, patched: bool) -> str:
+    """The delete of every row of some (org_id, ns_id) pairs from `table`; a `patched`
+    table's writes a patch part (`content_passes.PATCHED`)."""
     options = ""
-    if table in _PATCHED:
+    if patched:
         options = " SETTINGS lightweight_delete_mode = 'lightweight_update_force'"
     return (
         f"/* content:restore_delete */ DELETE FROM {table} "
@@ -278,17 +301,21 @@ def delete_sql(table: str) -> str:
 
 
 async def delete_pairs(
-    c: ch.ContentShardClient, tables: Sequence[str], pairs: Collection[tuple[int, int]]
+    c: ch.ContentShardClient,
+    tables: Sequence[str],
+    pairs: Collection[tuple[int, int]],
+    patched: Collection[str],
 ) -> None:
     """Delete every row of each (org_id, ns_id) of `pairs` from each of `tables`, one
-    lightweight delete a table, each returned once applied: the namespaces a restored shard
-    does not restore, or an org's rows a per-org restore copies back."""
+    lightweight delete a table, each returned once applied, those of `patched` writing a
+    patch part: the namespaces a restored shard does not restore, or an org's rows a
+    per-org restore copies back."""
     if not pairs:
         return
     params = {"pairs": sorted(pairs)}
     with governance_journal.not_journalled("content.restore"):
         for table in tables:
-            await c.execute(delete_sql(table), params)
+            await c.execute(delete_sql(table, table in patched), params)
 
 
 def copy_sql(table: str, cols: Sequence[str], scratch: str, ordered: bool) -> str:
@@ -319,6 +346,7 @@ async def copy_back(
 
 __all__ = [
     "STEPS",
+    "Restores",
     "Run",
     "columns",
     "copy_back",
@@ -332,8 +360,10 @@ __all__ = [
     "group_indexes",
     "open_run",
     "present",
+    "present_sql",
     "restore_database",
     "restore_sql",
+    "restores",
     "set_target",
     "sizes",
     "start_run",

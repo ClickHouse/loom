@@ -1,8 +1,9 @@
 """What a content shard's restore replays from its batch logs
 (server/knowledge/domain/content_replay.py), without stores: which logged batches it
-replays, which rows a restored table lacks, the code rows it computes again, the epoch the
-next holder starts above, and the heads a later user erasure writes over a batch of
-unknown outcome. tests/integration/test_content_restore_pg.py replays on ClickHouse."""
+replays, read whole or a page at a time, which rows a restored table lacks, the code rows
+it computes again, the epoch the next holder starts above, and the heads a later user
+erasure writes over a batch of unknown outcome. tests/integration/test_content_restore_pg.py
+replays on ClickHouse."""
 
 from __future__ import annotations
 
@@ -112,7 +113,7 @@ def test_a_dead_writers_last_batch_is_replayed_with_its_outcome_unknown() -> Non
 
 def test_a_batch_of_the_next_epoch_records_nothing_of_the_last() -> None:
     # The take that started epoch 2 wrote no closing row: epoch 1's last batch is unknown.
-    found = replay.batches([_log(1, 1), _log(2, 0)])
+    found = replay.batches([_log(1, 1), _log(2, 1)])
     assert [b.recorded for b in found] == [False, False]
 
 
@@ -120,6 +121,50 @@ def test_a_batch_above_its_epochs_lowest_closing_row_is_skipped() -> None:
     # Batch 3 landed its log past the holder's lease, after the next take closed the epoch.
     logs = [_log(1, 1), _log(1, 2), _log(1, 2, replay.CLOSING), _log(1, 3)]
     assert _versions(replay.batches(logs)) == [cb.head_version(1, 1), cb.head_version(1, 2)]
+
+
+# Every kind of row and record, across three epochs: refused, landed, closed, withdrawn,
+# above a closing row, unknown at an epoch's end and at the log's end.
+_MIXED = [
+    _log(1, 1),
+    _log(1, 2, prev_landed=False),
+    _log(1, 3),
+    _log(1, 3, replay.CLOSING),
+    _log(2, 1),
+    _log(2, 2),
+    _log(
+        2,
+        2,
+        replay.CLOSING,
+        prev_landed=False,
+        rows={"heads": [_head(DOC_B, 5, cb.head_version(2, 2), cb.WITHDRAWN)]},
+    ),
+    _log(2, 3),
+    _log(3, 1),
+    _log(4, 1),
+    _log(4, 2),
+]
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 5, len(_MIXED)])
+def test_a_log_read_a_page_at_a_time_replays_as_read_whole(size: int) -> None:
+    # A page can end on a batch row whose record is the next page's first row.
+    reader = replay.Reader()
+    found: list[replay.Batch] = []
+    for i in range(0, len(_MIXED), size):
+        found += reader.feed(_MIXED[i : i + size])
+    found += reader.end()
+    assert found == replay.batches(_MIXED)
+    assert [(b.head_version, b.recorded) for b in found] == [
+        (cb.head_version(1, 2), True),
+        (cb.head_version(1, 3), True),
+        (cb.head_version(2, 1), True),
+        (cb.head_version(2, 2), True),
+        (cb.head_version(3, 1), False),
+        (cb.head_version(4, 1), True),
+        (cb.head_version(4, 2), False),
+    ]
+    assert reader.end() == []
 
 
 def test_term_df_is_not_replayed() -> None:
@@ -189,8 +234,23 @@ def test_a_table_versioned_by_insert_time_gets_each_keys_newest_logged_row() -> 
     ]
     rows = replay.candidates(table, batches)
     assert rows == [other, done]
-    # A run started again finds what it inserted itself.
-    assert replay.missing(table, rows, {replay.present_key(table, other)}) == [done]
+    # Each goes in, a copy the backup holds or a run started again inserted included: the
+    # one inserted last replaces them.
+    assert replay.missing(table, rows, set()) == [other, done]
+
+
+def test_a_presence_read_filters_by_a_prefix_of_the_key_after_the_ids() -> None:
+    for table in replay.TABLES.values():
+        if table.rule in (replay.KEY, replay.HEAD):
+            after = [c for c in table.key if c not in ("org_id", "ns_id")]
+            assert tuple(after[: len(table.lead)]) == table.lead, table.name
+            assert table.lead_type, table.name
+        else:
+            assert table.lead == (), table.name
+    postings = replay.TABLES["postings"]
+    row = {"term": 3, "level": 1, "doc_key8": 99, "content_version": 5, "chunk": 0}
+    assert postings.lead_of(row) == (3, 1, 99)
+    assert replay.TABLES["heads"].lead_of({"doc_key": DOC_A}) == DOC_A
 
 
 def test_principal_bitmaps_go_in_whole() -> None:
@@ -210,7 +270,7 @@ def test_principal_bitmaps_go_in_whole() -> None:
 )
 def test_a_key_reads_as_its_presence_read_returns_it(value: Any, text: str) -> None:
     # `hex(toString(column))`: a FixedString's bytes, a number's or UUID's text.
-    table = replay.Table("t", ("k",), replay.KEY, "k", "String")
+    table = replay.Table("t", ("k",), replay.KEY, ("k",), "String")
     assert replay.present_key(table, {"k": value}) == (text,)
 
 
@@ -223,7 +283,20 @@ def test_a_version_a_replayed_head_moved_to_another_group_is_coded_again() -> No
     new = _head(DOC_B, 6, cb.head_version(1, 2))
     found = [replay.Batch(narrowed["head_version"], {"heads": [narrowed, new]})]
     heads = [stored_head(r) for r in (before, narrowed, new)]
-    assert replay.coded_again(found, heads) == {(DOC_A, 5): NARROW}
+    recoded = replay.recoded(found, heads)
+    assert recoded == {(DOC_A, 5)}
+    assert replay.coded_again(recoded, heads) == {(DOC_A, 5): NARROW}
+
+
+def test_a_head_above_the_batch_does_not_hide_its_group_change() -> None:
+    # The backup, or a later page, holds a newer head of the version: the batch is judged
+    # against the heads below it alone.
+    before = _head(DOC_A, 5, cb.head_version(1, 1))
+    narrowed = _head(DOC_A, 5, cb.head_version(1, 2), access_group=NARROW)
+    later = _head(DOC_A, 5, cb.head_version(1, 3), access_group=NARROW, title="t")
+    found = [replay.Batch(narrowed["head_version"], {"heads": [narrowed]})]
+    heads = [stored_head(r) for r in (before, narrowed, later)]
+    assert replay.recoded(found, heads) == {(DOC_A, 5)}
 
 
 def test_a_version_ended_after_its_narrowing_is_not_coded_again() -> None:
@@ -232,11 +305,11 @@ def test_a_version_ended_after_its_narrowing_is_not_coded_again() -> None:
     erased = _head(DOC_A, 5, cb.head_version(1, 3), "erased", access_group=GROUP_ZERO)
     found = [replay.Batch(narrowed["head_version"], {"heads": [narrowed]})]
     heads = [stored_head(r) for r in (before, narrowed, erased)]
-    assert replay.coded_again(found, heads) == {}
+    assert replay.coded_again(replay.recoded(found, heads), heads) == {}
 
 
 def test_the_top_epoch_is_the_highest_replayed_heads() -> None:
-    found = replay.batches([_log(3, 1), _log(4, 0), _log(4, 0, replay.CLOSING)])
+    found = replay.batches([_log(3, 1), _log(4, 1), _log(4, 1, replay.CLOSING)])
     assert replay.top_epoch(found) == 4
     assert replay.top_epoch([]) == 0
 

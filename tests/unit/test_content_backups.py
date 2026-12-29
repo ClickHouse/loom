@@ -34,6 +34,7 @@ from server.core.content_directory import Shard, Warehouse
 from server.knowledge.app import content_backups as app
 from server.knowledge.app import model_switch
 from server.knowledge.store import content_backups as store
+from server.knowledge.store import content_restores
 from server.knowledge.workers import content_backups as worker
 from server.settings import settings
 from server.settings.catalog import KnowledgeSettings, url_host
@@ -290,6 +291,16 @@ def test_an_increment_is_taken_on_the_newest_backup() -> None:
         backups.backup_name(NOW, full=False), newest.name, ()
     )
     assert _plan([full]) == backups.Plan(backups.backup_name(NOW, full=False), full.name, ())
+
+
+def test_a_restore_that_ended_after_the_newest_backup_makes_one_due() -> None:
+    full = _backup(3 * DAY, full=True)
+    newest = _backup(HOUR, full=False)
+    restored = NOW - 30 * timedelta(minutes=1)
+    due = backups.plan([full, newest], (), NOW, every=EVERY, window=WINDOW, restored=restored)
+    assert due == backups.Plan(backups.backup_name(NOW, full=False), newest.name, ())
+    later = backups.plan([full, newest], (), NOW, every=EVERY, window=WINDOW, restored=NOW - DAY)
+    assert later.take is None
 
 
 def test_no_backup_is_taken_within_the_interval_or_while_one_runs() -> None:
@@ -689,6 +700,7 @@ class _Look:
     broken: set[str] = field(default_factory=set)
     failures: list[tuple[str, str]] = field(default_factory=list)
     idle: int = 0
+    restores: content_restores.Restores = field(default_factory=content_restores.Restores)
 
 
 def _registry(shards: dict[int, str], warehouses: dict[str, str]) -> content_directory._Registry:
@@ -753,8 +765,12 @@ def look(monkeypatch: pytest.MonkeyPatch) -> _Look:
     def mark_idle() -> None:
         seen.idle += 1
 
+    async def restores() -> content_restores.Restores:
+        return seen.restores
+
     monkeypatch.setattr(content_directory, "registry", registry)
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_restores, "restores", restores)
     monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
     for name, fake in (
         ("running", running),
@@ -796,6 +812,33 @@ async def test_a_pass_backs_up_each_shard_loom_backs_up_under_its_lease(look: _L
     ]
     assert look.deleted == [f"0/3/{failed.name}"]
     assert look.failures == []
+
+
+async def test_a_shard_a_restore_runs_on_or_replaced_is_left_alone(look: _Look) -> None:
+    look.restores = content_restores.Restores(skipped=frozenset({3}))
+    assert await app.run() == app.Result(shards=1, started=1)
+    assert look.leases == ["content-backup:1"]
+    look.restores = content_restores.Restores(skipped=frozenset({1, 3}))
+    assert await app.run() == app.Result()
+    assert look.idle == 1
+
+
+async def test_a_shard_restored_since_its_newest_backup_takes_one_at_once(look: _Look) -> None:
+    full = _backup(3 * DAY, full=True)
+    newest = _backup(HOUR, full=False)
+    look.listings["0/3"] = [full, newest]
+    assert (await app.run()).started == 1
+    look.restores = content_restores.Restores(ended={3: NOW - 30 * timedelta(minutes=1)})
+    look.started.clear()
+    # Shard 1's full backup from the first look still runs.
+    assert (await app.run()).started == 1
+    take = backups.backup_name(NOW, full=False)
+    assert look.started[0] == (
+        "shard_3",
+        DEST.target(f"0/3/{take}"),
+        DEST.target(f"0/3/{newest.name}"),
+        f"loom-content-0-3-{take}",
+    )
 
 
 async def test_a_busy_or_failing_shard_leaves_the_others_backed_up(look: _Look) -> None:
@@ -964,8 +1007,12 @@ def checked(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         asked.append(service)
         return clickhouse_cloud.BackupConfiguration(24, 336)
 
+    async def restores() -> content_restores.Restores:
+        return content_restores.Restores(skipped=frozenset({4}))
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(content_restores, "restores", restores)
     monkeypatch.setattr(clickhouse_cloud, "backup_configuration", configuration)
     monkeypatch.setattr(settings, "content_backup_destination", DEST.url)
     monkeypatch.setattr(settings, "content_backup_hours", 24)
@@ -1080,7 +1127,8 @@ async def test_the_doctor_fails_on_a_shard_with_no_recent_complete_backup(
     """A shard whose backups its service refuses has none: the doctor names it, as it names
     one whose newest complete backup started more than two intervals ago."""
     shards = _registry(
-        {1: "ours", 3: "ours", 4: "ours", 5: "cloud-a"}, {"ours": "", "cloud-a": "svc-a"}
+        {1: "ours", 3: "ours", 4: "ours", 5: "cloud-a", 6: "ours"},
+        {"ours": "", "cloud-a": "svc-a"},
     )
     listings = {
         "0/1": [_backup(EVERY, full=True)],
@@ -1097,8 +1145,9 @@ async def test_the_doctor_fails_on_a_shard_with_no_recent_complete_backup(
     monkeypatch.setattr(content_directory, "registry", registry)
     monkeypatch.setattr(store, "listed", listed)
     monkeypatch.setattr(app.datetimes, "utc_now", lambda: NOW)
+    # Shard 4, which a restore runs on or replaced, is no finding.
     assert await app.findings() == [
-        ("FAIL", "content shards 3, 4: no complete backup started in the last 48 h"),
+        ("FAIL", "content shards 3, 6: no complete backup started in the last 48 h"),
     ]
     # The boot reads no listing.
     monkeypatch.setattr(store, "listed", None)
@@ -1205,6 +1254,32 @@ async def test_the_cloud_api_answers_a_services_backup_configuration(
         request.headers["authorization"]
         == "Basic " + base64.b64encode(b"key-id:key:secret").decode()
     )
+
+
+async def test_the_cloud_api_answers_a_services_backup(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = {
+        "status": 200,
+        "result": {"id": "bk-1", "status": "done", "startedAt": "2026-06-01T10:00:00Z"},
+    }
+    sent = _api(monkeypatch, httpx.Response(200, json=body))
+    found = await clickhouse_cloud.backup("svc-1", "bk/1")
+    assert found == clickhouse_cloud.Backup("bk-1", "done", datetime(2026, 6, 1, 10, tzinfo=UTC))
+    [request] = sent
+    assert str(request.url) == (
+        "https://api.example/v1/organizations/org%201/services/svc-1/backups/bk%2F1"
+    )
+
+
+@pytest.mark.parametrize(
+    "result",
+    [{}, {"id": "bk-1", "status": "done"}, {"id": "bk-1", "status": "done", "startedAt": "x"}],
+)
+async def test_a_backup_the_cloud_api_does_not_describe_is_a_cloud_api_error(
+    monkeypatch: pytest.MonkeyPatch, result: dict[str, Any]
+) -> None:
+    _api(monkeypatch, httpx.Response(200, json={"result": result}))
+    with pytest.raises(clickhouse_cloud.CloudApiError, match="answered no backup"):
+        await clickhouse_cloud.backup("svc-1", "bk-1")
 
 
 @pytest.mark.parametrize(

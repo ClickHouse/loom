@@ -59,8 +59,10 @@ log = logging.getLogger(__name__)
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 NO_NONCE = UUID(int=0)
-# Every shard table a namespace leaves when it is dropped, its `placement` row aside.
+# Every shard table a namespace leaves when it is dropped, its `placement` row aside, and
+# those whose delete writes a patch part.
 DROPPED_TABLES = store.DROPPED
+PATCHED_TABLES = store.PATCHED
 
 
 @dataclass

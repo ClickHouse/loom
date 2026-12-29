@@ -742,6 +742,28 @@ async def named_ns_ids(conn: Any, ns_ids: Collection[int]) -> set[int]:
     return {int(r["ns_id"]) for r in rows}
 
 
+async def start_restore(w: Writing, entry: Entry) -> Entry:
+    """A namespace a restore takes out of reads and writes: `restoring`, from `active` or
+    from the `restoring` an earlier attempt left, its state read under the row's lock.
+    ShardRefused when it is in another state (a move or a drop runs on it) or no longer at
+    `entry`'s ids and generation. The row as written."""
+    row = await _row_for_update(w.conn, entry.org, entry.namespace)
+    state = str(row["state"])
+    if state not in ("active", "restoring"):
+        raise ShardRefused(f"namespace {entry.org}/{entry.namespace} is {state}: retry after it")
+    if (int(row["ns_id"]), int(row["generation"])) != (entry.ns_id, entry.generation):
+        raise ShardRefused("the namespace changed while the restore read it")
+    if state == "active":
+        row = await w.conn.fetchrow(
+            "UPDATE loom.content_namespaces SET state = 'restoring', version = version + 1 "
+            f"WHERE org = $1 AND namespace = $2 RETURNING {_ENTRY_COLUMNS}",
+            entry.org,
+            entry.namespace,
+        )
+        await w.bump(entry.org)
+    return await _entry_of(w.conn, entry.org, row)
+
+
 async def end_restore(
     w: Writing, entry: Entry, generation: int, *, lost: int = 0, into: int = 0
 ) -> Entry:
