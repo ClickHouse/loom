@@ -654,17 +654,12 @@ async def _audit_high_history(
         if str(r.memory_id) in high_ids and r.redacted_at is None and not guard.withholds(r)
     ]
 
-    def labels_of(row: HistoryVersion) -> dict[str, list[dict[str, Any]]]:
-        if governed_by:
-            return audit_label.per_item_field(row, namespace, input.namespace, governed_by)
-        return audit_label.subject_field(row)
-
     audited: list[dict[str, Any]] = [
         {
             "memory_key": input.memory_key,
             "memory_id": str(r.memory_id),
             "version": r.version,
-            **labels_of(r),
+            **audit_label.per_item_field(r, namespace, input.namespace, governed_by),
         }
         for r in served
     ]
@@ -672,7 +667,7 @@ async def _audit_high_history(
         named = {r.version for r in served if str(r.memory_id) == decided.memory_id}
         # a version's subject carries the label of the row its versions are served under
         head = next(r for r in rows if str(r.memory_id) == decided.memory_id)
-        labels = labels_of(head)
+        labels = audit_label.per_item_field(head, namespace, input.namespace, governed_by)
         audited += [
             {**subject, **labels}
             for subject in decision_history.audit_subjects(input.memory_key, decided, named)

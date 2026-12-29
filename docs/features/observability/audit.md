@@ -616,7 +616,7 @@ label
 ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
 So is the `memory.sensitive_read` row of a read of a per-item decision, filed under its
 collection: it is listed only to a caller the current list of the item the decision
-governs from admits, as the decision is read
+governs from admits, on its own read under no audience, as the decision is read
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)).
 A page whose rows the caller is served none of still carries the next page's cursor.
 

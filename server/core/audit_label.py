@@ -34,10 +34,12 @@ the entry of that item (`item_entry`, `per_item_field`): an entry of the collect
 shadow with no label set, and the item, its mirror and its address there, under `ITEMS`. A
 reader is served the row only when the current list of every item such an entry names
 admits it, checked as a label's per-item entries are checked (`label_scope.item_check`),
-for a request that serves the per-item rows its check admits; a check that cannot answer,
-or no check, serves the row to nobody. The item rides a label entry so that a build that
-does not read `ITEMS` judges it by its columns, which no label scope admits, serves the row
-to nobody, and serves no reader the entry (`without_labels`).
+for a request that serves the per-item rows its check admits and that is its caller's own
+read under no audience, the one read a per-item decision is served to
+(`install_copies_check`); a check that cannot answer, or no check, serves the row to
+nobody. The item rides a label entry so that a build that does not read `ITEMS` judges it
+by its columns, which no label scope admits, serves the row to nobody, and serves no
+reader the entry (`without_labels`).
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -125,14 +127,16 @@ def item_entry(collection: str, mirror: str, item: str) -> dict[str, Any]:
 
 
 def per_item_field(
-    row: object, collection: str, mirror: str, item: str
+    row: object, collection: str, mirror: str, item: str = ""
 ) -> dict[str, list[dict[str, Any]]]:
     """`subject_field(row)` for the audit row, filed under `collection`, of a read of
     `row`, a per-item decision of `collection`'s `mirror` read through `item`: with the
     entry of that item (`item_entry`) beside the row's own label, so that only a reader
-    the item's current list admits is served the row."""
+    the item's current list admits is served the row. With no `item`, the read of any
+    other row: `subject_field(row)` alone."""
     field = subject_field(row)
-    field[FIELD].append(item_entry(collection, mirror, item))
+    if item:
+        field[FIELD].append(item_entry(collection, mirror, item))
     return field
 
 
@@ -228,13 +232,14 @@ def stored_subject(org: str, namespace: str, subject: Any) -> Any:
 class _Entries(NamedTuple):
     """What a stored subject carries of the rows it names: the label entries of its
     labelled rows, and the items the entries of its per-item decisions name
-    (`item_entry`)."""
+    (`item_entry`) with the collections those entries are filed for."""
 
     labels: list[Mapping[str, Any]]
     items: frozenset[ItemRef]
+    collections: frozenset[str]
 
 
-_NO_ENTRIES: Final = _Entries([], frozenset())
+_NO_ENTRIES: Final = _Entries([], frozenset(), frozenset())
 
 
 def _entries(subject: str) -> _Entries | None:
@@ -255,6 +260,7 @@ def _entries(subject: str) -> _Entries | None:
         return None
     labels: list[Mapping[str, Any]] = []
     items: set[ItemRef] = set()
+    collections: set[str] = set()
     for entry in entries:
         if ITEMS not in entry:
             labels.append(entry)
@@ -262,7 +268,8 @@ def _entries(subject: str) -> _Entries | None:
             return None
         else:
             items |= named
-    return _Entries(labels, frozenset(items))
+            collections.add(naming.target_of(entry["namespace"]))
+    return _Entries(labels, frozenset(items), frozenset(collections))
 
 
 def _items(entries: Any) -> frozenset[ItemRef] | None:
@@ -295,7 +302,8 @@ async def served(org: str, subjects: Sequence[str]) -> list[bool]:
     )
     scopes = {target: await label_scope.scope(org, [target]) for target in targets}
     items = sorted({item for e in parsed if e for item in e.items})
-    admitted = await _items_admitted(org, items) if items else frozenset()
+    collections = sorted({c for e in parsed if e for c in e.collections})
+    admitted = await _items_admitted(org, collections, items) if items else frozenset()
     return [
         e is not None
         and all(
@@ -307,23 +315,43 @@ async def served(org: str, subjects: Sequence[str]) -> list[bool]:
     ]
 
 
-async def _items_admitted(org: str, items: Sequence[ItemRef]) -> frozenset[ItemRef]:
-    """The items of `items` whose current list admits the current request, by the check a
-    label's per-item entries are read through (`label_scope.item_check`), under no wider
-    per-item scope than the request's: none for a request that does not serve the per-item
-    rows its check admits (`per_item_scope.current`, `label_scope.request_mode`). The check
-    marks nothing and runs as private work, as a per-item decision's check does
-    (`decision_mirror.admit`), so a page whose items the caller is refused answers, its
-    `Server-Timing` included, as a page without them; the request is marked as one that
-    read a mirror once an item is admitted, and none is admitted outside a request, where
-    no answer can be marked. None with no check installed, and none when the check could
-    not verify its answer or failed."""
-    check = label_scope.item_check()
+# Whether the current request is its caller's own read of the collections named under no
+# audience, the one read a per-item decision is served to (`source_access.serves_copies`):
+# a bot's read under a group audience, which a label's per-item entries admit through its
+# bindings, reads no per-item decision, so it is served no audit row of one's read. The
+# knowledge plane installs it at boot (`install_copies_check`); without one no such row is
+# served.
+_copies_check: Callable[[Sequence[str]], bool] | None = None
+
+
+def install_copies_check(fn: Callable[[Sequence[str]], bool]) -> None:
+    """Set the check of whether a request reads per-item decisions at all."""
+    global _copies_check
+    _copies_check = fn
+
+
+async def _items_admitted(
+    org: str, collections: Sequence[str], items: Sequence[ItemRef]
+) -> frozenset[ItemRef]:
+    """The items of `items`, read through by per-item decisions of `collections`, whose
+    current list admits the current request, by the check a label's per-item entries are
+    read through (`label_scope.item_check`), under no wider per-item scope than the
+    request's: none for a request that does not serve the per-item rows its check admits
+    (`per_item_scope.current`, `label_scope.request_mode`), nor for one a per-item
+    decision of `collections` is not read by (`_copies_check`). The check marks nothing
+    and runs as private work, as a per-item decision's check does
+    (`decision_mirror.admit`), so a refusal adds nothing to the answer's `Server-Timing`;
+    the request is marked as one that read a mirror once an item is admitted, and none is
+    admitted outside a request, where no answer can be marked. None with no check
+    installed, and none when the check could not verify its answer or failed."""
+    check, copies = label_scope.item_check(), _copies_check
     scope = per_item_scope.current()
     if (
         check is None
+        or copies is None
         or scope.items is not Items.ADMITTED
         or label_scope.request_mode() is not Rows.ADMITTED
+        or not copies(collections)
     ):
         return frozenset()
     found = None

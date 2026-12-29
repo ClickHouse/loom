@@ -148,11 +148,12 @@ def wire() -> None:
 
 def _wire_knowledge() -> None:
     """The catalogue's live and composite cards, the check a label's per-item entries are
-    read through, and the provisioning store's recorder of the addresses it drops, which a
-    mail source's guard reads."""
+    read through, whether a request reads per-item decisions at all, which the audit rows
+    of their reads follow, and the provisioning store's recorder of the addresses it
+    drops, which a mail source's guard reads."""
     from server.auth import scim
-    from server.core import label_scope
-    from server.knowledge.app import catalog, item_check
+    from server.core import audit_label, label_scope
+    from server.knowledge.app import catalog, item_check, source_access
     from server.knowledge.app.composites import CompositeCards
     from server.knowledge.store import person_addresses
     from server.live.app.cards import LiveCards
@@ -160,6 +161,7 @@ def _wire_knowledge() -> None:
     catalog.register_provider(LiveCards())
     catalog.register_provider(CompositeCards())
     label_scope.install_item_check(item_check.check)
+    audit_label.install_copies_check(source_access.serves_copies)
     scim.use_address_recorder(
         lambda org, found: person_addresses.record(org, found, person_addresses.PROVISIONING)
     )

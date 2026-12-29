@@ -638,7 +638,7 @@ def _lists(
     """Install the per-item check: the current list of each item of the mirror in
     `admitted` admits the caller, None for a check that could not verify its answer; each
     call's items, whether it ran bound to check rows alone (marking no mirror read) and as
-    private work."""
+    private work. The request is its caller's own read under no audience."""
     from server.core import diagnostics, per_item_scope
     from server.core.label_scope import ItemRef, ItemsChecked
 
@@ -656,6 +656,7 @@ def _lists(
         return ItemsChecked(frozenset(ItemRef(MIRROR, i) for i in admitted))
 
     monkeypatch.setattr(label_scope, "_item_check", check)
+    monkeypatch.setattr(audit_label, "_copies_check", lambda names: list(names) == [COLLECTION])
     return calls
 
 
@@ -704,10 +705,10 @@ async def test_audit_list_names_a_per_item_read_only_to_a_caller_its_items_list_
     monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
 ) -> None:
     """Fails when `audit.list` serves a viewer of the collection whom the item's list does
-    not admit the audit row of a member's read of a per-item decision: its key, id, reader,
-    time or a count of such rows. A caller the list admits is served it without the entry,
-    under its stored hash, and the answer is marked as one that read a mirror; an ordinary
-    `high` read is served to both, with no check asked."""
+    not admit the audit row of a member's read of a per-item decision, or its key or id. A
+    caller the list admits is served it without the entry, under its stored hash, and the
+    answer is marked as one that read a mirror; an ordinary `high` read is served to both,
+    with no check asked."""
     from server.insights.app import audit as handler
 
     _scope(monkeypatch, READS_EVERY_SET)
@@ -788,6 +789,34 @@ async def test_a_per_item_read_is_served_only_to_a_request_that_serves_per_item_
     every = per_item_scope.resolve(None, None, RequestFacts(op="audit.list", transport="http"))
     with per_item_scope.bound(every):
         assert await audit_label.served(ORG, [PER_ITEM_READ]) == [False]
+    assert len(calls) == 1
+
+
+async def test_a_bots_read_under_a_group_audience_is_served_no_per_item_read(
+    monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
+) -> None:
+    """A bot's read under a group audience reads no per-item decision
+    (`source_access.serves_copies`), though the item check admits it when every person
+    its bindings name is on the item's list. Fails when such a read is served the audit
+    row of a per-item decision's read, or asks the check, or when the bot's own read under
+    no audience is not served it."""
+    from server.auth import reach
+    from server.auth.reach import Audience, Reach
+    from server.knowledge.app import source_access
+    from server.settings import settings
+    from tests.unit.principals import acting_as, principal
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: True)
+    _scope(monkeypatch, READS_EVERY_SET)
+    calls = _lists(monkeypatch, {ITEM})
+    monkeypatch.setattr(audit_label, "_copies_check", source_access.serves_copies)
+    group = Reach(org=ORG, bot="desk-bot", audience=Audience("group", name="eng", sent="group:eng"))
+    bot = principal("viewer", org=ORG, namespaces=(COLLECTION,), subject="sa:desk-bot")
+    with acting_as(bot):
+        with reach.bound(group, metered=False):
+            assert await audit_label.served(ORG, [PER_ITEM_READ, ORDINARY_READ]) == [False, True]
+        assert calls == []
+        assert await audit_label.served(ORG, [PER_ITEM_READ, ORDINARY_READ]) == [True, True]
     assert len(calls) == 1
 
 

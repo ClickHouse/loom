@@ -189,8 +189,8 @@ async def test_the_audit_rows_of_a_sensitive_per_item_read_are_listed_to_its_rea
     """Fails when the `memory.sensitive_read` rows of x's reads of its `high` per-item
     decision, by key and by id, are listed by `audit.list` of `eng` to r, a viewer of `eng`
     whom no item's list names, to l, whom only the other item's list names, or to an admin
-    of every namespace: their key, id, reader or count. Or when x is not listed both rows,
-    or is served the mirror's name or the item's entry."""
+    of every namespace, or their key or id named to any of them. Or when x is not listed
+    both rows, or is served the mirror's name or the item's entry."""
     from server.memory.store import lifecycle
 
     held = await items.decisions()

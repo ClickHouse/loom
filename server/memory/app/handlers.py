@@ -991,11 +991,7 @@ async def _audit_sensitive_get(
             subject={
                 "memory_key": input.memory_key,
                 "memory_id": str(row.memory_id),
-                **(
-                    audit_label.per_item_field(row, namespace, input.namespace, governed_by)
-                    if governed_by
-                    else audit_label.subject_field(row)
-                ),
+                **audit_label.per_item_field(row, namespace, input.namespace, governed_by),
             },
         )
 
@@ -3230,7 +3226,8 @@ async def _memory_get_by_id_at(
             collection or namespace,
             "-",
             [(row.memory_key, row)],
-            governed_by=(namespace, item) if collection else None,
+            mirror=namespace,
+            governed_by=item,
         )
     out = _by_id_output(
         row,
@@ -3374,11 +3371,7 @@ async def handle_memory_get_by_id(
                 "memory_key": row.memory_key,
                 # A per-item decision's row, filed under its collection, names the item
                 # whose list admitted the caller: only a reader it admits is served it.
-                **(
-                    audit_label.per_item_field(row, collection, namespace, item)
-                    if collection
-                    else audit_label.subject_field(row)
-                ),
+                **audit_label.per_item_field(row, collection, namespace, item),
             },
         )
     from server.memory.app.instructions import instruction_refs_of

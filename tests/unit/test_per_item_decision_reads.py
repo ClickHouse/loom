@@ -1542,9 +1542,10 @@ async def test_a_per_item_decisions_sensitive_read_by_id_names_its_item(
 async def test_a_per_item_history_names_the_item_on_each_sensitive_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when memory.history of a `high` per-item decision audits a served version
-    under the collection without the item it was read through, or names an item on the
-    audit row of an ordinary key's history."""
+    """Fails when memory.history of a `high` per-item decision audits a served version, or
+    a decision version whose statement it serves, under the collection without the item
+    it was read through, or names an item on the audit row of an ordinary key's
+    history."""
     import server.memory.store as memory_repo
     from server.core import audit_label
     from server.memory.app import curation, decision_history
@@ -1561,10 +1562,12 @@ async def test_a_per_item_history_names_the_item_on_each_sensitive_read(
     async def no_more(*_: Any, **__: Any) -> set[str]:
         return set()
 
+    memory_id = "6f1f0a52-6f5b-4f0c-9d5e-0d4b8f1f2a10"
+
     def version(namespace: str) -> HistoryVersion:
         return HistoryVersion.from_row(
             {
-                "memory_id": "6f1f0a52-6f5b-4f0c-9d5e-0d4b8f1f2a10",
+                "memory_id": memory_id,
                 "version": _STAMPS[0],
                 "value": "Ship on Friday.",
                 "agent": "a",
@@ -1580,11 +1583,13 @@ async def test_a_per_item_history_names_the_item_on_each_sensitive_read(
     monkeypatch.setattr(audit, "emit_many", emit_many)
     monkeypatch.setattr(memory_repo, "high_memory_ids", no_more)
     guard = HistoryGuard(KEY, frozenset(), {}, frozenset())
+    # A decision version whose statement no memory version holds is audited by its id.
+    decided = decision_history.DecisionHistory(memory_id, (), (("v0", ()),))
     await curation._audit_high_history(
         _history_input(namespace=MIRROR),
         [version(MIRROR)],
         guard,
-        decision_history.NO_HISTORY,
+        decided,
         COLLECTION,
         governed_by=ITEM,
     )
@@ -1593,5 +1598,9 @@ async def test_a_per_item_history_names_the_item_on_each_sensitive_read(
     )
     per_item, ordinary = emitted
     assert (per_item["namespace"], ordinary["namespace"]) == (COLLECTION, COLLECTION)
-    assert [s[audit_label.FIELD] for s in per_item["subjects"]] == [ITEM_LABELS]
+    assert [(s.get("version"), s.get("version_id")) for s in per_item["subjects"]] == [
+        (_STAMPS[0], None),
+        (None, "v0"),
+    ]
+    assert [s[audit_label.FIELD] for s in per_item["subjects"]] == [ITEM_LABELS] * 2
     assert [s[audit_label.FIELD] for s in ordinary["subjects"]] == [[]]
