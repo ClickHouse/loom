@@ -2,7 +2,7 @@ import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "reac
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import type { CollectionEntry, Identity, KnowledgeFormats } from "../api";
+import { type CollectionEntry, type Identity, type KnowledgeFormats, isAuthDisabled } from "../api";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast } from "../components/Toast";
 import { Alert } from "../components/ui/Alert";
@@ -693,7 +693,7 @@ export function BatchUpload({
           options={[
             {
               value: "collections",
-              hint: newCollectionReaders(false, tree?.shown ? "" : place),
+              hint: newCollectionReaders(false, tree?.shown ? "" : place, isAuthDisabled()),
               label:
                 topPlans.length !== 1
                   ? "Make each dropped folder a top-level collection, its folders inside it"

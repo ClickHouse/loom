@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from loom._not_applied import DOWNLOAD_ROUTE
+from loom._not_applied import DOWNLOAD_ROUTE, not_applied, not_applied_error
 from loom.errors import LoomError
 from loom.ops import (
     CodeLink,
@@ -1267,7 +1267,10 @@ class KnowledgeClient:
         body: CollectionListBody = {"include_document_counts": include_document_counts}
         if cursor is not None:
             body["cursor"] = cursor
-        return await self._agent.client.collection.list(body)
+        page = await self._agent.client.collection.list(body)
+        if fields := not_applied(page, body):
+            raise not_applied_error("collection.list", fields, False, answer=page)
+        return page
 
     async def sources(self, *, namespace: str | None = None) -> KnowledgeSourceListOutput:
         """List document connections and sync status in one namespace or collection.

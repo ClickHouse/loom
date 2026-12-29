@@ -1766,6 +1766,16 @@ describe("SourcesList", () => {
     }
     const tab = (name: string) => screen.getByRole("tab", { name });
 
+    it("a viewer can open Live even when the collection has no imported sources", async () => {
+      history.replaceState(null, "", "/documents?namespace=docs");
+      sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [], self_service: false });
+      render(<Library />);
+      await userEvent.click(await screen.findByRole("button", { name: "Sources" }));
+      await userEvent.click(tab("Live"));
+      expect(tab("Live")).toHaveAttribute("aria-selected", "true");
+      expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
+    });
+
     it("opens the Sources tab without reloading the list", async () => {
       history.replaceState(null, "", "/library?namespace=docs");
       render(<Library />);
@@ -2070,13 +2080,11 @@ describe("SourcesList", () => {
       panel.remove();
     });
 
-    // Fails when an empty place a reader cannot add to offers a toggle that opens nothing,
-    // asks for the accounts while its section is closed, or hides a panel its address
-    // opened.
+    // A reader can open the tabs without probing worker accounts on a closed panel.
     it.each([
       ["/documents?namespace=docs&sources=open", 1],
       ["/documents?namespace=docs", 0],
-    ])("an empty place keeps its toggle only while open: %s", async (address, asked) => {
+    ])("an empty place keeps its toggle and probes accounts only when open: %s", async (address, asked) => {
       useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
       sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
       sources.listWorkerAccounts.mockResolvedValue({ status: "unavailable" });
@@ -2090,9 +2098,7 @@ describe("SourcesList", () => {
       await act(async () => {
         await sources.listWorkerAccounts.mock.results[0]?.value;
       });
-      const toggle = screen.queryByRole("button", { name: /^Sources/ });
-      if (asked) expect(toggle).toHaveAttribute("aria-expanded", "true");
-      else expect(toggle).toBeNull();
+      expect(screen.getByRole("button", { name: "Sources" })).toHaveAttribute("aria-expanded", String(!!asked));
       // An open panel shows the list's own empty line.
       if (asked) expect(panel).toHaveTextContent("No document sources. The repository's writers and admins add them.");
       else expect(panel).toBeEmptyDOMElement();

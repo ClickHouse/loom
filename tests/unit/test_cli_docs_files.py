@@ -1432,9 +1432,11 @@ def test_find_a_collection_without_a_default_namespace(
             }
         ],
         "next_cursor": "more",
+        **NOTED,
     }
     server = wired(ScriptedServer(collection_list=[page, page]))
-    code, out, err = docs(capsys, "collections")
+    code, out, err = docs(capsys, "collections", "--org", "acme")
+    assert "--cursor more --org acme" in err and err.endswith(NOTES)
     assert code == 0 and "col-runbooks" in out and "Runbooks" in out
     assert "viewer" in out and "col-team" in out and "0" in out
     assert "--cursor more" in err and "--namespace" in err
@@ -1453,12 +1455,13 @@ def test_sources_in_a_collection(wired: Wire, capsys: pytest.CaptureFixture[str]
             {"name": "manuals", "kind": "gdrive", "paused": True, "sync": {"status": "ok"}}
         ],
         "enabled": True,
+        **NOTED,
     }
     server = wired(ScriptedServer(knowledge_source_list=[page, page]))
-    args = ("sources", "--namespace", "col-team")
+    args = ("sources", "--namespace", "col-team", "--org", "acme")
     code, out, err = docs(capsys, *args)
     assert code == 0 and "manuals" in out and "gdrive" in out and "paused" in out
-    assert "loom docs ls" in err
+    assert "loom docs ls" in err and "--org acme" in err and err.endswith(NOTES)
     code, out, err = docs(capsys, *args, "--json")
     assert (code, json.loads(out), err) == (0, page, "")
     assert (
@@ -1490,3 +1493,12 @@ def test_empty_collection_and_source_lists_give_a_next_step(
     assert (code, out) == (1, "") and "loom docs ls" in err
     code, out, err = docs(capsys, "sources", "--namespace", "team")
     assert (code, out) == (1, "") and "turned off" in err and "--namespace team" in err
+
+
+@pytest.mark.parametrize("flag", ["cursor", "include_document_counts"])
+def test_collections_refuses_an_ignored_listing_option(
+    wired: Wire, capsys: pytest.CaptureFixture[str], flag: str
+) -> None:
+    wired(ScriptedServer(collection_list=[{"collections": [], "ignored_args": [flag]}]))
+    code, out, err = docs(capsys, "collections", "--cursor", "more", "--json")
+    assert (code, out) == (2, "") and flag in err

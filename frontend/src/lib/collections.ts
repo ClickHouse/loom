@@ -153,10 +153,13 @@ export function titleTooLong(title: string): boolean {
   return Array.from(title.normalize("NFC")).length > MAX_TITLE;
 }
 
+export const OPEN_SERVER_READERS = "Everyone who can reach this server can read the documents because sign-in is off.";
+
 /** Who reads a collection once made, in the words of every form that makes one: one inside
  *  another inherits its grants; one at the top level is the org's and no part of `shown`,
  *  the namespace on screen ("" for none). */
-export function newCollectionReaders(inside: boolean, shown = ""): string {
+export function newCollectionReaders(inside: boolean, shown: string, signInOff: boolean): string {
+  if (signInOff) return OPEN_SERVER_READERS;
   return inside
     ? "People and groups with access to the parent collection get the same access here."
     : `Only you can read it until you share it.${shown ? ` Access to ${shown} stays separate.` : ""}`;

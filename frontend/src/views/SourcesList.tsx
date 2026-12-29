@@ -791,15 +791,8 @@ function ScopedSourcesList({
   // An ended session keeps open dialogs and their input; no new action starts until sign-in.
   const expired = useStore((s) => s.sessionExpired);
   const blocked = busy || reloadingItems || expired;
-  // Each pick sets a new object, so picking the note's source again moves the focus again.
-  const [connection, setConnection] = useState<{ kind: string } | null>(null);
-  const connectionKind = connection?.kind ?? null;
+  const [connectionKind, setConnectionKind] = useState<string | null>(null);
   const connectionNote = useRef<HTMLDivElement>(null);
-  // The note appears at the list's end, away from the menu that opened it: its link takes
-  // focus so a keyboard or screen-reader user lands on what appeared.
-  useEffect(() => {
-    if (connection) requestAnimationFrame(() => connectionNote.current?.querySelector("a")?.focus());
-  }, [connection]);
   // Details is a read: any reader may open it. Where its focus goes: `channels`, opened
   // from "Read a channel again…", on the Channels heading.
   const [details, setDetails] = useState<string | null>(null);
@@ -822,7 +815,7 @@ function ScopedSourcesList({
   const rows = useRef<HTMLUListElement>(null);
   const reload = () => {
     // A fresh read shows the source's current state, so the connection hint has done its job.
-    setConnection(null);
+    setConnectionKind(null);
     setReading(true);
     setNonce((n) => n + 1);
   };
@@ -1044,7 +1037,8 @@ function ScopedSourcesList({
       items.splice(items.indexOf(sync), 0, {
         label: "Manage connection",
         icon: "connect",
-        onSelect: () => setConnection({ kind: s.kind }),
+        onSelect: () => setConnectionKind(s.kind),
+        focusOnClose: () => connectionNote.current?.querySelector("a"),
       });
     // Push notifications serve only a shared-credential source read by the whole namespace,
     // of a kind one of the signing schemes serves.
@@ -1186,21 +1180,9 @@ function ScopedSourcesList({
     return () => clearTimeout(timer);
   }, [state]);
 
-  // The Library's toggle hides while its list loads, on an empty place that takes no
-  // source or that this caller cannot add to, and from a non-admin when the list failed.
-  // An empty place keeps it once the caller's worker accounts answered: an account is
-  // connected before the place's first worker source exists. It shows too while it has a
-  // returned connection's end to say, whatever the accounts answer. An open panel always
-  // shows, with the list's own loading, empty and failed states.
-  const empty = state.kind === "ready" && state.sources.length === 0;
-  const closedAndEmpty = empty && (!state.accepts || !state.selfService);
-  const nothingForReader = empty && !canAdd;
-  const loading = state.kind === "loading";
-  const failedForReader = state.kind !== "ready" && !loading && !canAdd;
-  const nothingToShow = (closedAndEmpty || nothingForReader) && !accountsEntry && !returned;
+  // Live sources, the catalogue and worker accounts are independent of the import count.
   const phone = useMedia(PHONE_QUERY);
-  const toggleHidden = nothingToShow || loading || failedForReader;
-  const hidden = !!section && !open && toggleHidden;
+  const hidden = !!section && !open && (state.kind === "loading" || (state.kind !== "ready" && !canAdd));
   // Asked once, when the Library's section is open on its Sources tab and its list is read:
   // a Library load with the section closed or on another tab reads nothing more, a
   // repository card's list (no section) never asks, and a link that opens the section

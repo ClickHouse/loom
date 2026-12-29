@@ -4,7 +4,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { type CollectionCreated, createCollection, type CollectionEntry } from "../api";
+import { type CollectionCreated, createCollection, isAuthDisabled, type CollectionEntry } from "../api";
 import { toast } from "../components/Toast";
 import { Modal, ModalFooter, type ModalProps } from "../components/ui/Modal";
 import { Alert, fieldError } from "../components/ui";
@@ -186,7 +186,7 @@ export function CreateCollectionDialog({
       open={open}
       onOpenChange={close}
       title="New collection"
-      description="Group documents for the same audience. You manage who can read and edit them."
+      description="Group documents for the same audience. You’ll be the collection admin."
       className="w-full max-w-[520px]"
       layer={layer}
       onCloseAutoFocus={onCloseAutoFocus}
@@ -251,8 +251,8 @@ export function CreateCollectionDialog({
             ))}
           </Select>
           <p id="create-collection-parent-hint" className="mt-1 text-xs text-text-muted">
-            {newCollectionReaders(parent !== TOP_LEVEL, headerNamespace ?? "")} You can nest it where you have write
-            access.
+            {newCollectionReaders(parent !== TOP_LEVEL, headerNamespace ?? "", isAuthDisabled())} You can nest it where
+            you have write access.
           </p>
           {audience && (
             <div id="create-collection-parent-audience" className="mt-1 text-xs text-text-muted">

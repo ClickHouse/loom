@@ -18,7 +18,13 @@ import {
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { type CollectionCreated, createCollection, type CollectionEntry, type DocumentRulesOut } from "../api";
+import {
+  type CollectionCreated,
+  createCollection,
+  isAuthDisabled,
+  type CollectionEntry,
+  type DocumentRulesOut,
+} from "../api";
 import { holdsDrafts, holdsPrefixes } from "../api/documentRules";
 import { toastError } from "../components/Toast";
 import { fieldError } from "../components/ui/fieldError";
@@ -448,7 +454,7 @@ export const LibraryTree = memo(function LibraryTree({
             org={org}
             parent={into?.namespace ?? ""}
             label={into ? `New collection in ${distinctTitle(into, repeated)}` : "New collection at the top level"}
-            hint={newCollectionReaders(!!into, current === null ? (namespace ?? "") : "")}
+            hint={newCollectionReaders(!!into, current === null ? (namespace ?? "") : "", isAuthDisabled())}
             claimCreateVersion={claimCreateVersion}
             onClose={stopMaking}
             onCreated={onCreated}

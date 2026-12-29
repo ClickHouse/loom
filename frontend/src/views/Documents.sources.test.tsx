@@ -206,7 +206,7 @@ describe("Library sources", () => {
     expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
   });
 
-  it("shows no Sources section on a place that takes no source and holds none", async () => {
+  it("keeps the other tabs reachable on a place that accepts no sources", async () => {
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [], accepts_sources: false });
     useStore.setState({
       identity: { org: "acme", namespace: "alice-notes", agent: "loom-ui" },
@@ -219,7 +219,8 @@ describe("Library sources", () => {
     await act(async () => {
       await sources.listKnowledgeSources.mock.results[0]?.value;
     });
-    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+    await openSources();
+    expect(screen.getByRole("tab", { name: "Live" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
   });
 
@@ -336,14 +337,12 @@ describe("Library sources", () => {
     ).toBeNull();
   });
 
-  it("shows a viewer no Sources section on a place with no source", async () => {
+  it("opens the catalogue for a viewer even with no imported sources", async () => {
     sources.listKnowledgeSources.mockResolvedValue({ ...LISTED, sources: [] });
     show("viewer");
-    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalled());
-    await act(async () => {
-      await sources.listKnowledgeSources.mock.results[0]?.value;
-    });
-    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+    await openSources();
+    expect(screen.getByRole("tab", { name: "Catalogue" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
   });
 
   it("tells a viewer a closed place takes no new source, with no retire hint or menu", async () => {

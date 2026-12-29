@@ -333,20 +333,17 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.collections.columns": "Namespace\tRole\tDocuments\tParent\tTitle",
     "cli.collections.personal": "My files",
     "cli.collections.empty": (
-        "No readable collections. Use loom docs ls to browse your default namespace."
+        "No readable collections. Browse your default namespace with {command}."
     ),
-    "cli.collections.next": "More collections with loom docs collections --cursor {cursor}",
+    "cli.collections.next": "More collections with {command}",
     "cli.collections.hint": (
-        "Counts exclude child collections. Browse with loom docs ls --namespace NAME "
-        "--order recent or check connections with loom docs sources --namespace NAME."
+        "Counts exclude child collections. Use {browse} or check connections with {sources}."
     ),
     "cli.sources.columns": "Source\tKind\tLast sync status",
     "cli.sources.paused": "paused",
     "cli.sources.off": "Source sync is turned off on this server.",
     "cli.sources.empty": "No document sources in {namespace}.",
-    "cli.sources.hint": (
-        "Browse stored documents with loom docs ls --namespace {namespace} --order recent."
-    ),
+    "cli.sources.hint": "Browse stored documents with {command}.",
     "cli.files.ls_stopped": "loom docs ls: stopped after {n} entries; list a deeper prefix",
     "cli.files.replaced": "loom docs cat: {address}: replaced by {replacer}: read that one instead",
     "cli.files.replaced_unreadable": (
@@ -938,11 +935,14 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 
 
 async def run_collections(args: argparse.Namespace, agent: Agent) -> int:
+    from loom.cli_output import option, print_notes, session_words, shell_command
+
     page = await agent.knowledge.collections(cursor=args.cursor)
     rows = page["collections"]
     if args.json:
         print(json.dumps(page, indent=2))
     else:
+        session = session_words(args)
         if rows:
             say("cli.collections.columns")
             for row in rows:
@@ -962,15 +962,27 @@ async def run_collections(args: argparse.Namespace, agent: Agent) -> int:
                         )
                     )
                 )
-            warn("cli.collections.hint")
+            warn(
+                "cli.collections.hint",
+                browse=shell_command(
+                    ["loom", "docs", "ls", "--namespace", "NAME", "--order", "recent"], session
+                ),
+                sources=shell_command(["loom", "docs", "sources", "--namespace", "NAME"], session),
+            )
         if cursor := page.get("next_cursor"):
-            warn("cli.collections.next", cursor=cursor)
+            command = shell_command(
+                ["loom", "docs", "collections", *option("--cursor", cursor)], session
+            )
+            warn("cli.collections.next", command=command)
         elif not rows:
-            warn("cli.collections.empty")
+            warn("cli.collections.empty", command=shell_command(["loom", "docs", "ls"], session))
+        print_notes(page)
     return EXIT_OK if rows else EXIT_NEGATIVE
 
 
 async def run_sources(args: argparse.Namespace, agent: Agent) -> int:
+    from loom.cli_output import option, print_notes, session_words, shell_command
+
     page = await agent.knowledge.sources()
     sources = page.get("sources", [])
     if args.json:
@@ -987,7 +999,16 @@ async def run_sources(args: argparse.Namespace, agent: Agent) -> int:
                 print("\t".join(_escaped(v) for v in (source["name"], source["kind"], status)))
         else:
             warn("cli.sources.empty", namespace=agent.namespace)
-        warn("cli.sources.hint", namespace=agent.namespace)
+        browse = [
+            "loom",
+            "docs",
+            "ls",
+            *option("--namespace", agent.namespace),
+            "--order",
+            "recent",
+        ]
+        warn("cli.sources.hint", command=shell_command(browse, session_words(args)))
+        print_notes(page)
     return EXIT_OK if sources else EXIT_NEGATIVE
 
 

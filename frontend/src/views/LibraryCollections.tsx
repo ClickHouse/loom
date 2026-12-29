@@ -1,7 +1,7 @@
 import { type CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
-import { deleteCollection, type CollectionEntry } from "../api";
+import { deleteCollection, isAuthDisabled, type CollectionEntry } from "../api";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { RoleChip } from "../components/RoleChip";
 import { CopyButton } from "../components/CopyButton";
@@ -15,6 +15,7 @@ import { MoveCollectionDialog } from "../flows/MoveCollectionDialog";
 import { CollectionBack, CollectionChips, CollectionPath, cycleStart } from "./LibraryHierarchy";
 import {
   COLLECTIONS_LISTED,
+  OPEN_SERVER_READERS,
   canHold,
   collectionOrder,
   collectionsBelow,
@@ -375,11 +376,13 @@ export function LibraryCollections({
   const address = all || opening ? null : (current?.namespace ?? namespace);
   const about = all
     ? "Browse the selected namespace and your readable collections together. Open one to manage its sources or sharing."
-    : current
-      ? current.personal
-        ? "My files is your private collection. To share a document, move it to a shared collection."
-        : `Your role is ${roleLabel(current.role)}. Members can read this collection.${current.parent ? ` Access granted to people and groups on ${parentShown(current.parent)} carries over here.` : ""}`
-      : "A collection groups documents for people who need the same access. Create one to share a set of documents separately.";
+    : isAuthDisabled()
+      ? OPEN_SERVER_READERS
+      : current
+        ? current.personal
+          ? "My files is your private collection. To share a document, move it to a shared collection."
+          : `Your role is ${roleLabel(current.role)}. Members can read this collection.${current.parent ? ` Access granted to people and groups on ${parentShown(current.parent)} carries over here.` : ""}`
+        : "A collection groups documents for people who need the same access. Create one to share a set of documents separately.";
   const shownRef = useRef<string | null>(null);
   shownRef.current = current?.namespace ?? null;
   // My files and the namespace have no path; beside the tree no select names them either, so

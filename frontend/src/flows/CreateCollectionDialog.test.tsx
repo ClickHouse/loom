@@ -9,12 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   createCollection: vi.fn(),
+  isAuthDisabled: vi.fn(() => false),
 }));
 vi.mock("../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/Toast")>()),
   toast: vi.fn(),
 }));
-import { createCollection, type CollectionEntry } from "../api";
+import { createCollection, isAuthDisabled, type CollectionEntry } from "../api";
 import { toast } from "../components/Toast";
 import { placeholderName, plainName, titleKey } from "../lib/collections";
 import { ApiError } from "../lib/errors";
@@ -52,9 +53,17 @@ function type(label: string, value: string) {
 describe("CreateCollectionDialog", () => {
   beforeEach(() => {
     create.mockReset();
+    vi.mocked(isAuthDisabled).mockReturnValue(false);
     vi.mocked(toast).mockReset();
   });
   afterEach(cleanup);
+
+  it.each(["", "col-team"])("warns about open access with sign-in off under %s", (parentId) => {
+    vi.mocked(isAuthDisabled).mockReturnValue(true);
+    mount(vi.fn(), [parent("col-team", "Team")], parentId);
+    expect(screen.getByText(/Everyone who can reach this server/)).toBeVisible();
+    expect(screen.queryByText(/Only you can read/)).toBeNull();
+  });
 
   it("creates from a title, saying the address it derives", async () => {
     create.mockResolvedValue({ namespace: "col-q3-plans", parent: "col-team", created: true, title: "Q3 Plans" });
