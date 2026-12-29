@@ -695,6 +695,10 @@ describe("ReviewQueue", () => {
   it.each([
     [null, /No recorded comparison was found for this pair/],
     [{ action: "clear", verdict: "related" }, /last comparison found no update/],
+    [{ action: "clear", reason: "peer_not_live", verdict: undefined }, /cleared a flag without comparing/],
+    [{ action: "clear", reason: "disputes_nothing", verdict: undefined }, /cleared a flag without comparing/],
+    [{ action: "retire", verdict: "update" }, /previously retired a memory/],
+    [{ action: "retire", verdict: "update", peer_sha256: "old" }, /previously retired a memory/],
     [{ action: "nothing", reason: "different_values" }, /apply in different situations, you can keep both/],
     [{ action: "flag", verdict: "unrelated", reason: "different_values" }, /Check the subject and dates/],
     [
@@ -4108,8 +4112,53 @@ describe("ReviewQueue", () => {
     expect(note).not.toHaveTextContent("0 of 1");
   });
 
+  it.each([
+    ["peer_not_live", false],
+    ["disputes_nothing", false],
+    ["peer_not_live", true],
+  ] as const)(
+    "counts comparisons for the loaded pairs after clearing a flag (%s, older update %s)",
+    async (reason, earlier) => {
+      const rows = pairOf("first", "second", 10).map((r) => ({ ...r, content_sha256: r.memory_key }));
+      vi.mocked(listConflicts).mockResolvedValue({ rows: [...rows, conflict("third")], next_before_version: null });
+      const record = (ts: string, pair: Record<string, unknown>) => ({
+        ts,
+        event_type: "memory.conflict_resolver",
+        actor: "process:loom",
+        request_id: "",
+        row_hash: ts,
+        subject: JSON.stringify({
+          memory_id: "id-first",
+          content_sha256: "first",
+          pairs: [{ peer_id: "id-second", ...pair }],
+        }),
+      });
+      const cleared = record("2026-01-03T00:00:00Z", { action: "clear", reason });
+      const previous = record("2026-01-02T00:00:00Z", {
+        action: "flag",
+        verdict: "update",
+        memory_sha256: "first",
+        peer_sha256: "second",
+        same_entity: true,
+        same_attribute: true,
+        confidence: 0.97,
+      });
+      vi.mocked(listAuditLog).mockResolvedValue({ rows: earlier ? [cleared, previous] : [cleared], next_cursor: null });
+      vi.mocked(proposeRevision).mockResolvedValue({ found: true, suggestions: [] });
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+      const note = await screen.findByText(/The latest record for 1 pair only cleared a flag/, {}, WAIT);
+      expect(note).toHaveTextContent(
+        earlier ? "The one loaded pair has a saved comparison." : "No saved comparison for the one loaded pair.",
+      );
+      expect(screen.queryByText("Resolver update suggestions")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Accept selected" })).toBeNull();
+    },
+  );
+
   it("explains the loaded pairs even when one memory has several peers", async () => {
-    const names = ["no-history", "no-change", "unknown", "different", "changed"];
+    const names = ["no-history", "no-change", "unknown", "different", "changed", "retired"];
     const rows = [
       { ...conflict("main"), conflict_with: names.map((n) => `id-${n}`), content_sha256: "main" },
       ...names.map((n) => ({ ...conflict(n), content_sha256: n, conflict_with: ["id-main"] })),
@@ -4128,7 +4177,8 @@ describe("ReviewQueue", () => {
             memory_id: "id-main",
             content_sha256: "main",
             pairs: [
-              { peer_id: "id-no-change", action: "clear" },
+              { peer_id: "id-no-change", action: "clear", verdict: "related" },
+              { peer_id: "id-retired", action: "retire", verdict: "update", memory_sha256: "main", peer_sha256: "old" },
               { peer_id: "id-unknown", action: "flag" },
               { peer_id: "id-changed", action: "flag", memory_sha256: "main", peer_sha256: "old" },
               {
@@ -4149,10 +4199,11 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
-    const note = await screen.findByText(/4 of 5 loaded pairs have a saved comparison/, {}, WAIT);
+    const note = await screen.findByText(/5 of 6 loaded pairs have a saved comparison/, {}, WAIT);
     expect(note).toHaveTextContent("1 memory is listed without a pair.");
     expect(note).not.toHaveTextContent("pairs checked");
-    expect(note).toHaveTextContent("The resolver suggested no update for 1 pair.");
+    expect(note).toHaveTextContent("There is no update to apply for 2 pairs.");
+    expect(note).not.toHaveTextContent("suggested no update");
     expect(note).toHaveTextContent("The values changed or could not be verified for 2 pairs.");
     expect(note).toHaveTextContent("1 pair needs an individual decision.");
     expect(screen.queryByRole("button", { name: "Load older suggestions" })).toBeNull();

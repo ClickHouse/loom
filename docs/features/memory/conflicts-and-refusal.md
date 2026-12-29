@@ -1063,6 +1063,11 @@ cannot tell you which of these happened.
 When no update is ready, the queue shows how many pairs have a comparison and how
 many memories are listed without a pair. Open a pair to see why it needs a
 decision. A memory on its own may have a partner on another page.
+
+The resolver can clear a flag without comparing claims. For example, one memory
+may no longer be available. That action alone does not count as a comparison.
+An earlier comparison still counts, but only the latest record can offer an
+update. If a record shows a past retirement, check both current memories.
 A bulk update can keep only the newer claim. Loom checks when each current value
 first appeared and when the fact took effect. A tag edit cannot make an older claim
 newer. If the order is unclear, both facts name the same day, or a reviewer undid
@@ -1108,8 +1113,8 @@ before acting on the whole memory. That can affect other pairs.
 Open either memory key on a conflict to inspect the memory under its writer, user and session.
 **Show resolver suggestions** loads up to 500 more memories to bring peers together. It reads
 the judgements of both sides of each loaded pair with `audit.list` and `resolver_memory_ids`.
-For each batch of up to 500 memory IDs, the dashboard reads up to ten pages of 500
-events. If more history remains or a cursor repeats, the dashboard warns that the
+For each batch of up to 500 memory IDs, the dashboard reads up to ten pages,
+requesting 500 events per page. If more history remains or a cursor repeats, the dashboard warns that the
 check is incomplete. It offers no bulk update. You can still check the selected pair
 and review the two memories individually.
 For the next page of `conflicts.list`, pass its decimal `next_version_cursor` as

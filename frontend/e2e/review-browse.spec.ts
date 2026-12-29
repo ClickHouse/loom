@@ -129,7 +129,10 @@ test("the resolver history distinguishes pairs from individual memories", async 
       ts: "2026-01-02T00:00:00Z",
       event_type: body.event_type,
       row_hash: "comparison",
-      subject: JSON.stringify({ memory_id: "plan", pairs: [{ peer_id: "draft", action: "clear" }] }),
+      subject: JSON.stringify({
+        memory_id: "plan",
+        pairs: [{ peer_id: "draft", action: "clear", verdict: "related" }],
+      }),
     };
     const json = body.cursor ? { rows: [event], next_cursor: null } : { rows: [], next_cursor: "older" };
     return route.fulfill({ json });
@@ -143,7 +146,7 @@ test("the resolver history distinguishes pairs from individual memories", async 
   const note = page.getByRole("status").filter({ hasText: "No verified updates" });
   await expect(note).toContainText("1 of 2 loaded pairs has a saved comparison.");
   await expect(note).toContainText("1 memory is listed without a pair.");
-  await expect(note).toContainText("The resolver suggested no update for 1 pair.");
+  await expect(note).toContainText("There is no update to apply for 1 pair.");
   expect(reads).toEqual([undefined, "older"]);
   await expect(show).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Load older suggestions" })).toHaveCount(0);
