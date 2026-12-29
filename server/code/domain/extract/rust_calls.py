@@ -27,7 +27,11 @@ _NAME = r"[a-zA-Z_][a-zA-Z_0-9]{0,127}"
 _FILE = re.compile(rf"src/({_NAME})\.rs")
 _MEMBER = re.compile(rf"crate::({_NAME})::({_NAME})")
 # Keep sibling probes and the live symbol check to one batch each.
+# not a setting: a file whose calls reach more sibling files has none verified, so the
+# value decides the stored edges
 _MAX_MODULES = 3
+# not a setting: a file with more weak calls has none verified, so the value decides the
+# stored edges
 _MAX_SITES = 64
 
 
