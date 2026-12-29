@@ -770,7 +770,6 @@ async def test_a_sampled_clock_bounds_leased_sends_and_uncertain_pins(
     monkeypatch: pytest.MonkeyPatch, request_s: float, response_s: float
 ) -> None:
     from server.core import lease_writes, leases
-    from tests.unit.clock_fake import ManualClock
 
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(rmt_carry, "time", clock)
@@ -818,10 +817,9 @@ async def test_a_sampled_clock_bounds_leased_sends_and_uncertain_pins(
 async def test_of_a_slow_clock_reading_and_the_last_one_the_later_clock_stays(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A reading is late by as long as the event loop stood still before it read the answer.
-    One that is a minute late moves an earlier reading nowhere, since every carried send's
-    deadline would then be past. A late first reading is used, and an 8-second one after it,
-    slow as well, replaces it. A slow reading is measured again in seconds, not at once."""
+    """A slow reading replaces the last one only when it gives a later clock, and the next
+    comes in seconds either way. A quick one always does, after a server clock that stepped
+    back as well."""
     clock = ManualClock(t=100.0)
     monkeypatch.setattr(rmt_carry.time, "monotonic", clock.monotonic)
     server, stall, asked = 1_000_000.0, 60.0, 0
@@ -843,22 +841,30 @@ async def test_of_a_slow_clock_reading_and_the_last_one_the_later_clock_stays(
     monkeypatch.setattr(rmt_carry, "_skew_at", -math.inf)
     await rmt_carry.measure_server_clock(_Clock())
     assert (behind(), asked) == (60.0, 1)
-    for stall, left in ((8.0, 8.0), (60.0, 8.0), (0.0, 0.0), (60.0, 0.0)):
-        clock.advance(rmt_carry._SKEW_REFRESH_S + 1)
+    # Seconds since the last reading, how late the next one is read, whether it is due, and how
+    # far behind the clock is then.
+    for wait, stall, due, left in (
+        (1.0, 0.0, False, 60.0),
+        (5.0, 61.0, True, 60.0),
+        (6.0, 8.0, True, 8.0),
+        (6.0, 60.0, True, 8.0),
+        (6.0, 0.0, True, 0.0),
+        (6.0, 0.0, False, 0.0),
+        (61.0, 60.0, True, 0.0),
+    ):
+        clock.advance(wait)
+        before = asked
         await rmt_carry.measure_server_clock(_Clock())
-        assert behind() == left, stall
-    assert asked == 5
-    # After the slow one the next comes in seconds; a server clock that stepped back is
-    # taken from the first quick reading.
-    stall, server = 0.0, server - 30.0
+        assert (asked - before, behind()) == (int(due), left), (wait, stall)
+    server -= 30.0
+    clock.advance(61.0)
+    stall = 8.0
     await rmt_carry.measure_server_clock(_Clock())
-    assert asked == 5
-    clock.advance(rmt_carry._SLOW_SAMPLE_S + 1)
+    assert behind() == -30.0
+    clock.advance(61.0)
+    stall = 0.0
     await rmt_carry.measure_server_clock(_Clock())
-    assert (behind(), asked) == (0.0, 6)
-    clock.advance(rmt_carry._SLOW_SAMPLE_S + 1)
-    await rmt_carry.measure_server_clock(_Clock())
-    assert asked == 6
+    assert behind() == 0.0
 
 
 def test_a_host_clock_step_does_not_move_the_servers_clock(
