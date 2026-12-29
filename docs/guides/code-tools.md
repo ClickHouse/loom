@@ -371,6 +371,16 @@ that the function stores the unfiltered list on a cache miss and then
 filters the local value. If the report alone names a file, its name cannot
 establish the order of those operations.
 
+For a Python callback order question, name both registration functions
+and distinguish the local callback from the shared one. For example,
+“My temporary add_once filter and the shared add_policy filter both
+change a parcel. Where is the temporary filter registered and what
+sets the execution order?” In a verified source snapshot up to 1 MiB,
+the client can suggest the requested registration and the method where
+two successive loops pass along the same value. If the client sees
+only the two registrations or a computed write can replace a method,
+it withholds the suggestion.
+
 The catalog checks named declarations first. In TypeScript, local `shortlist`
 can follow an exported interface's default type argument through a
 named import and suggest both the interface file and the sibling file
@@ -379,6 +389,17 @@ function keeps callable entries in an object. For example, “Where does
 `collectHandlers` exclude non-function entries from the handlers?”
 needs an indexed function that checks and copies the same property to
 a new object.
+
+For TypeScript wrappers, name the collection, the wrapped method and
+the expected nesting order. For example, “We added several interceptors.
+Where do they wrap the send method, and where is the wrapping order set
+so the first interceptor is outermost?” With `include_links=True` and the
+Python SDK's `scip` extra, the client checks the default import between
+sibling modules. It follows the mapped functions to the returned method
+and checks how `reduce` or `reduceRight` nests the calls. This check
+requires a single matching pair, up to 32 `.ts` files, at most 128 KiB
+of source and at most 128 links. Verify runtime changes to the array
+or its methods separately.
 
 For pairs inferred from search, the client
 waits for the live preview before it reads the checkout.
@@ -713,6 +734,13 @@ value to a prefixed key and delete the original. The writer must then
 write the field or the result of a method on that field under the same
 configured key. The method must take no arguments. Inspect the files
 to confirm which settings apply at runtime.
+
+For flat output, you can ask where a conflicting value moves and where
+the writer reuses its key. Name the format and field in the report.
+An abbreviated key can match a field when just one method on the record
+uses that abbreviation as a parameter name. The method must assign the
+parameter directly to the field on the record or a copy. Other uses of
+the parameter rule out that match.
 
 A Go question such as “Where does the worker catch and report shutdown
 callback panics?” can identify the file that protects each callback.

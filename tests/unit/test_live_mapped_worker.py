@@ -17,6 +17,7 @@ from uuid import UUID
 import pytest
 
 from server.auth import aliases
+from server.auth.jwt import AuthInfo
 from server.core import pg
 from server.core.errors import LoomServerError
 from server.knowledge.app import mcp_worker_pg_directory
@@ -31,10 +32,12 @@ from server.live.app import broker, registrations
 from server.live.app import sources as handlers
 from server.live.app.engines import mapped as engine
 from server.live.domain.model import Leg, LegResult
+from server.operations.base import Role
 from server.settings import settings
 from tests.fixtures.live.companion import Companion
 from tests.fixtures.live.companion import companion as companion  # the fixture
 from tests.fixtures.live.registrations import reach
+from tests.unit.principals import acting_as
 from tests.unit.test_live_broker_identity import _IDENTITY
 from tests.unit.test_live_leg_identity import _bound, _live, _token
 from tests.unit.test_live_mapped_add import _as
@@ -153,11 +156,11 @@ def _enroll(worker: Companion, accounts: dict[str, UUID], person: str) -> None:
 async def _approved(
     worker: Companion,
     live_ops: list[dict[str, Any]],
-    approver: str = "admin@example.com",
+    approver: str | AuthInfo = "admin@example.com",
     **add: Any,
 ) -> str:
     """Add the source on the worker's newest profile, set `live_ops` and approve them as
-    `approver`; the approved digest."""
+    `approver`, a subject's own sign-in session or a token; the approved digest."""
     profile = worker.profile_for(ORG, live_ops)
     worker.add_profile(profile)
     await handlers.handle_add(
@@ -174,7 +177,7 @@ async def _approved(
     out = await handlers.handle_set_spec(
         LiveSourceSetSpecInput(org=ORG, namespace=NS, name=NAME, spec={"live_ops": live_ops})
     )
-    with _as(approver):
+    with acting_as(approver) if isinstance(approver, AuthInfo) else _as(approver):
         await handlers.handle_approve(
             LiveSourceApproveInput(org=ORG, namespace=NS, name=NAME, digest=out.digest)
         )
@@ -293,3 +296,29 @@ async def test_a_connected_operation_reads_each_persons_own_account(
     assert theirs.state == "searched", theirs
     assert len(worker.requests) == sent + 1
     assert worker.requests[-1].headers["authorization"] == "Bearer token-erin"
+
+
+async def test_an_operator_from_another_org_approves_with_no_members_account(
+    worker: Companion, accounts: dict[str, UUID]
+) -> None:
+    """Fails when an operator's sign-in in acme runs a connected operation's golden check
+    with the account of acme's member who shares its handle: there it is `platform:dana`,
+    who holds no account, so the check fails `no_account` and nothing is sent."""
+    worker.http["/v1/mine"] = {"tickets": [{"key": "T-1"}]}
+    _enroll(worker, accounts, "dana")
+    operator = AuthInfo(
+        subject="dana",
+        org="ops",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+        session_id="s-1",
+        first_party=True,
+        issued_at=int(time.time()),
+    )
+    profile = worker.account_profile_digest(ORG)
+    with pytest.raises(LoomServerError) as refused:
+        await _approved(worker, [MY_TICKETS], approver=operator, account_profile_digest=profile)
+    assert refused.value.extra["reason"] == "check_failed"
+    assert "no_account" in refused.value.message
+    assert worker.requests == []

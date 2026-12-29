@@ -225,7 +225,7 @@ def test_a_copy_into_a_new_name_of_another_alphabet_is_refused(
     ch = _ch(stored_in=stored_in).install(monkeypatch)
     monkeypatch.setattr("server.auth.authz.row_in_scope", _scope)
     monkeypatch.setattr("server.memory.app.copy_ops.gate_row", _gate)
-    monkeypatch.setattr("server.memory.app.copy_ops._resolve_subject_local", lambda: "alice")
+    monkeypatch.setattr("server.memory.app.copy_ops._resolve_subject_local", lambda _org: "alice")
     op = OPERATIONS_BY_NAME[op_name]
     source = {"memory_key": "k"} if op_name == "memory.copy_to" else {"from_memory_id": "m"}
     inp = op.input_model(from_org="o", from_namespace="team", to_namespace=BAD, **source)
@@ -246,7 +246,7 @@ def test_a_caller_who_cannot_write_the_copy_target_is_refused_for_that_first(
 
     admin_of_a = dataclasses.replace(ALICE, namespaces=("team-a",), roles=(Role.ADMIN,))
     ch = _ch().install(monkeypatch)
-    monkeypatch.setattr("server.memory.app.copy_ops._resolve_subject_local", lambda: "alice")
+    monkeypatch.setattr("server.memory.app.copy_ops._resolve_subject_local", lambda _org: "alice")
     op = OPERATIONS_BY_NAME[op_name]
     source = {"memory_key": "k"} if op_name == "memory.copy_to" else {"from_memory_id": "m"}
     inp = op.input_model(from_org="o", from_namespace="team-a", to_namespace=BAD, **source)

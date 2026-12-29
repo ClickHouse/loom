@@ -128,7 +128,7 @@ def test_the_local_single_user_acts_as_you(monkeypatch: pytest.MonkeyPatch) -> N
     """Fails when a call without a token on a local single-user server names no one, or
     is the user's decision without the HTTP transport's loopback peer."""
     serve(monkeypatch)
-    assert (single_user_subject(), acting_subject()) == ("you", "you")
+    assert (single_user_subject(), acting_subject("acme")) == ("you", "you")
     assert writer_actor() == ""  # ordinary row stamps are unchanged
     assert (single_user_person(), deciding_actor()) == ("", "")
     with from_peer("127.0.0.1"):
@@ -144,7 +144,7 @@ def test_no_one_acts_on_another_server(monkeypatch: pytest.MonkeyPatch, posture:
     without a token act as the single user."""
     serve(monkeypatch, **NOT_LOCAL[posture])
     with from_peer():
-        assert (single_user_subject(), single_user_person(), acting_subject()) == ("", "", "")
+        assert (single_user_subject(), single_user_person(), acting_subject("acme")) == ("", "", "")
         assert acting_actor() == ""
 
 
@@ -166,7 +166,7 @@ def test_a_token_acts_as_its_own_subject(monkeypatch: pytest.MonkeyPatch) -> Non
     robot = principal("admin", subject="sa:robot")
     with acting_as(robot), from_peer():
         assert (single_user_subject(), single_user_person()) == ("", "")
-        assert (acting_subject(), acting_actor()) == ("sa:robot", "process:sa:robot")
+        assert (acting_subject("acme"), acting_actor()) == ("sa:robot", "process:sa:robot")
 
 
 _PERSON: list[str] = []
