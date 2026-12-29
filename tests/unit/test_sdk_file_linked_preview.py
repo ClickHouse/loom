@@ -502,3 +502,21 @@ async def test_script_test_can_point_to_a_typed_implementation() -> None:
     )
     assert candidates and candidates[0][0] == "src/submit.ts"
     assert not choice.shortlist
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"src/other.py": "def unrelated():\n    return 7\n"},
+        {"src/collect.ts": "function tariff(amount: number) { return Math.round(amount); }\n"},
+    ],
+)
+async def test_ineligible_files_never_fill_or_block_the_last_slot(extra: dict[str, str]) -> None:
+    choice = await _choice(_TEST_QUERY, results=[_test_hit("tests/test_submit.py")])
+    candidates = choice.candidate_lines(
+        _TEST_QUERY,
+        sources=_catalog(text=_FILES | extra),
+        texts=_FILES,
+        expected_commit=_HEAD,
+    )
+    assert [p for p, _ in candidates] == [_ORIGIN, _TARGET]

@@ -36,18 +36,21 @@ def _test_candidates(
     name = path.stem
     if sum(PurePosixPath(m.path).stem == name for m in catalog._modules) != 1:
         return []
-    test_paths = [PurePosixPath(p) for p in tests]
-    if any(
-        p.suffix != path.suffix and not (script_source(str(p)) and script_source(top.path))
-        for p in test_paths
-    ):
+
+    def same_language(p: str) -> bool:
+        return PurePosixPath(p).suffix == path.suffix or (
+            script_source(p) and script_source(top.path)
+        )
+
+    if not all(map(same_language, tests)):
         return []
     stems = {name, "test_" + name, name + "_test", name + ".test", name + ".spec"}
-    if not any(p.stem in stems for p in test_paths):
+    if not any(PurePosixPath(p).stem in stems for p in tests):
         return []
-    if len(matches) > 3 and matches[2].score == matches[3].score:
+    eligible = [m for m in matches if m.score > 0 and same_language(m.path)]
+    if len(eligible) > 3 and eligible[2].score == eligible[3].score:
         return []
-    return [m for m in matches[:3] if m.score > 0]
+    return eligible[:3]
 
 
 def _candidates(matches: list[passages.Match], preview: dict[str, str]) -> list[passages.Match]:
