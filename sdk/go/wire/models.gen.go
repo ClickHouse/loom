@@ -25713,6 +25713,23 @@ type OrgPlanRow struct {
 	ReachLines  *[]string                            `json:"reach_lines,omitempty"`
 }
 
+// OrgPlatformGrantsInput is the request to org.platform_grants.
+type OrgPlatformGrantsInput struct {
+	Org   string `json:"org"`
+	Limit *int64 `json:"limit,omitempty"`
+}
+
+// OrgPlatformGrantsOutput is the response from org.platform_grants.
+type OrgPlatformGrantsOutput struct {
+	IgnoredArgs *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                 `json:"mirrored,omitempty"`
+	Degraded    *[]string             `json:"degraded,omitempty"`
+	Org         string                `json:"org"`
+	Grants      *[]PlatformGrantEntry `json:"grants,omitempty"`
+	Truncated   *bool                 `json:"truncated,omitempty"`
+}
+
 // OrgRegisterOntologyInput is the request to org.register_ontology.
 type OrgRegisterOntologyInput struct {
 	Audience       Optional[string]                `json:"audience,omitempty"`
@@ -26437,6 +26454,17 @@ type PlanRow struct {
 	LayerMove   Optional[string]                     `json:"layer_move,omitempty"`
 	Inherited   Optional[map[string]json.RawMessage] `json:"inherited,omitempty"`
 	TypeDelta   *int64                               `json:"type_delta,omitempty"`
+}
+
+// PlatformGrantEntry is a model used by Loom operations.
+type PlatformGrantEntry struct {
+	Namespace string           `json:"namespace"`
+	Subject   string           `json:"subject"`
+	Role      string           `json:"role"`
+	GrantedBy string           `json:"granted_by"`
+	GrantedAt string           `json:"granted_at"`
+	ExpiresAt Optional[string] `json:"expires_at,omitempty"`
+	Reason    *string          `json:"reason,omitempty"`
 }
 
 // PointerIn is a model used by Loom operations.

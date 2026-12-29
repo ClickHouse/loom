@@ -3,8 +3,10 @@ as accountable, on a native row's options and an assigned row's history options,
 each namespace's sources lease, and keeps the binding, which then admits nothing; then it
 deletes every older version that names them. No version of the registry names the person
 after it, and a second run writes nothing. A live row whose admission does not read fails
-the step once the rest is erased, and under the Postgres authority the ClickHouse rows its
-first boot copied are rewritten too."""
+the step once the rest is erased, with a reason that counts such sources and names none,
+which the ledger keeps whole; the server log names them in one line within the bound on
+listed names. Under the Postgres authority the ClickHouse rows its first boot copied are
+rewritten too."""
 
 from __future__ import annotations
 
@@ -12,6 +14,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import logging
 from collections.abc import AsyncIterator, Iterable
 from typing import Any
 from unittest.mock import AsyncMock
@@ -20,7 +23,13 @@ from uuid import uuid4
 import pytest
 
 from server.core import pg
+from server.core.errors import BackendUnavailableError
 from server.erasure.app import saga, saga_steps
+from server.erasure.domain.failure_reason import (
+    ABANDONED_REASON_PREFIX,
+    LAST_REASON_SEP,
+    shown_reason,
+)
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import census, mutations
 from server.erasure.store import steps_knowledge_sources as version_steps
@@ -35,6 +44,9 @@ from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_source_options_reads_as import _assigned, _native, _round_trip
 
 ANN, BO = "ann", "bo"
+STEP = "knowledge_sources.forget_accountable"
+# The bytes of the longest list of names a line holds, as `quoted_name` bounds one name.
+LISTED_BYTES = 2_046
 ENG = Binding("group:eng", "C0ENG", False, ANN)
 OPS = Binding("group:ops", "", True, BO)
 SPELLINGS = ["ann", "ann@example.com"]
@@ -198,6 +210,22 @@ def _step() -> int:
     return asyncio.run(saga_steps._step_forget_accountable_by_user("acme", ANN))
 
 
+def _failure(caplog: pytest.LogCaptureFixture) -> tuple[BackendUnavailableError, list[str]]:
+    """What the step fails with as a step of the erasure `e1`, and the lines it logs."""
+    with (
+        caplog.at_level(logging.WARNING, logger=saga_steps.log.name),
+        mutations.saga_scope("e1"),
+        pytest.raises(BackendUnavailableError) as failed,
+    ):
+        _step()
+    return failed.value, [r.getMessage() for r in caplog.records if r.name == saga_steps.log.name]
+
+
+def _unread_in(namespace: str, name: str = "wiki") -> dict[str, Any]:
+    """A live row of `namespace` whose audience admission this build does not read."""
+    return _unread(_elsewhere(namespace, name, ()))
+
+
 def test_the_step_leaves_no_version_naming_the_person_and_runs_again_writing_nothing(
     registry: _Registry,
 ) -> None:
@@ -261,11 +289,75 @@ def test_a_row_whose_admission_does_not_read_fails_the_step_once_the_rest_is_era
             _unread(_elsewhere("ops", "wiki", ())),
         ]
     )
-    with pytest.raises(ValueError, match="the audience admissions of 'ops'/'wiki' did not read"):
+    with pytest.raises(BackendUnavailableError) as failed:
         _step()
+    assert failed.value.message == (
+        "1 source holds an audience admission that did not read and may name the user; "
+        "the server log names it"
+    )
     # The readable row is rewritten and its older version deleted; the other is left.
     assert registry.naming(SPELLINGS) == [("ops", "wiki", 2)]
     assert [(r["namespace"], r["name"]) for r in registry.written()] == [("docs", "drive")]
+
+
+def test_the_failed_step_s_reason_counts_the_unread_sources_and_reaches_its_reader_whole(
+    registry: _Registry, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the reason of a step that failed on unread admissions names a source or
+    its namespace: every reader of a user erasure reads the reason, an admin of the org
+    from whom an org-wide read hides a namespace among them. Fails too when the ledger
+    keeps the error's kind alone, or cuts the reason, alone or as an abandoned saga's
+    last."""
+    registry.write([_unread_in("ops"), _unread_in("hr", "files")])
+    failed, _ = _failure(caplog)
+    assert failed.message == (
+        "2 sources hold an audience admission that did not read and may name the user; "
+        "the server log names as many of them as one line holds"
+    )
+    assert "'" not in failed.message  # no quoted name
+    assert not [word for word in ("ops", "wiki", "hr", "files", "acme") if word in failed.message]
+    step_failed = saga_steps.ErasureStepError(STEP, failed)
+    reason = str(step_failed)
+    assert reason == f"{STEP}: BACKEND_UNAVAILABLE: {failed.message}"
+    abandoned = f"{ABANDONED_REASON_PREFIX}5) exceeded{LAST_REASON_SEP}{reason}"
+    assert shown_reason(reason) == reason and shown_reason(abandoned) == abandoned
+    assert len(abandoned) <= 512  # what a checkpoint keeps of a reason
+    # A failure of the moment: one warning and no traceback, and the attempt counts.
+    assert isinstance(failed, saga._TRANSIENT_FAILURES)
+    assert not saga._gives_back_attempt(step_failed)
+
+
+def test_the_server_log_names_the_unread_sources_in_one_line(
+    registry: _Registry, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a step that failed on unread admissions leaves no record of which
+    sources: its reason names none, so the server log holds one warning with the erasure,
+    the org, how many sources and each one's namespace and name, quoted."""
+    registry.write([_unread_in("ops"), _unread_in("hr", "files")])
+    _, lines = _failure(caplog)
+    assert lines == [
+        "erasure e1: in org 'acme' 2 sources hold an audience admission that did not read: "
+        "'hr'/'files', 'ops'/'wiki'"
+    ]
+
+
+def test_the_line_names_the_leading_unread_sources_and_counts_the_rest(
+    registry: _Registry, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the line that names the unread sources grows with their number: it
+    names the leading ones, each whole, within the bound on listed names, and says how
+    many more there are. Fails too when the reason grows with them."""
+    registry.write([_unread_in(f"team-{i:03d}") for i in range(300)])
+    failed, [line] = _failure(caplog)
+    assert failed.message.startswith("300 sources hold ") and len(failed.message) < 150
+    head, _, listed = line.partition(" did not read: ")
+    assert head == "erasure e1: in org 'acme' 300 sources hold an audience admission that"
+    names, _, more = listed.rpartition(" and ")
+    shown = names.split(", ")
+    assert shown == [f"'team-{i:03d}'/'wiki'" for i in range(len(shown))]
+    assert more == f"{300 - len(shown)} more"
+    following = f"'team-{len(shown):03d}'/'wiki'"
+    assert len(names.encode()) <= LISTED_BYTES < len(f"{names}, {following}".encode())
 
 
 def test_an_older_version_that_does_not_read_is_deleted(registry: _Registry) -> None:

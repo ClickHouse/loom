@@ -86,7 +86,7 @@ async def _listed(auth: AuthInfo, org: str, namespace: str) -> frozenset[str]:
         if auth.creator:
             found &= await sharing.granted_classes_of(org, auth.creator, namespace)
         return found
-    return await _plain(org, namespace, auth.creator or auth.subject)
+    return await _plain(org, namespace, auth.creator or principals.subject_in(auth, org))
 
 
 async def _party(org: str, namespace: str, subject: str) -> Held:

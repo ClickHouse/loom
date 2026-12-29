@@ -382,7 +382,7 @@ On the Documents page, the list is sorted by **Latest upload** (newest write fir
 at the source** (newest first by the date of each document at its source, or its write
 time when it has none: `knowledge.list` with `order: "recent"`), both ordered and paged
 by the server, or by title, chunks or size over the documents loaded so far (on a phone,
-the sort is in the **View** menu beside **Dates**). A server a
+the sort is in the **View** menu below the search field). A server a
 release behind lists by upload only, so the sort goes back to **Latest upload** and says
 the other is not available. See [listing by date](knowledge.md#listing-by-date).
 
@@ -2340,7 +2340,22 @@ are not available, with no action.
 
 The Documents page (`/documents`) holds knowledge documents. Documents are files and
 pages; a collection groups them and is what you share. A `/library` address opens this
-page, with its query string. There a person can:
+page, with its query string.
+
+On a phone, **Sources** and **Add** sit beside the title. Choose a place, then search by
+title, file or tag. **Find a passage** searches inside documents. Open **Tools** for **Dates**,
+**Checks** and **Query history**. When only **Dates** is available it appears directly.
+The filter button opens **View** to sort or narrow the list. Inside a collection, its
+actions menu offers **New collection**.
+
+To give an agent a current document, open the row's actions and choose **Copy for agent**.
+Paste the reference into the agent's conversation. It names `loom_fetch` and supplies the
+document's namespace and source URI. It omits the document text and your Loom credentials.
+The agent needs read access. The reference follows the current document at that address.
+**Copy URI** copies just the address. Use it for a past version or an address reserved
+for catalogue cards or entities, where **Copy for agent** is unavailable.
+
+On the Documents page a person can:
 
 - add a file, which is uploaded for the server's extractor, badged beforehand with the
   format `knowledge.formats` says it is read as, and whose ingest is followed to the
@@ -2380,7 +2395,7 @@ page, with its query string. There a person can:
   them (`knowledge.inspect` `decisions_of`; `knowledge.source.inspect` `decisions`), and
   a restore's notice counts the decisions it brought back;
 - list a namespace's or a collection's deleted documents with **Recently deleted**, an
-  icon at the end of the figures line (on a phone, in the **View** menu beside **Dates**)
+  icon at the end of the figures line (on a phone, in the **View** menu below the search field)
   (`knowledge.list` `deleted_only`; on All documents it stays in view,
   unavailable with its reason): newest first, each with why it was deleted, by whom for
   a writer, and what a restore brings back of its decisions, with a search over the
@@ -2498,7 +2513,7 @@ and pinned memories at session start (`namespace.list_mine`); one not taken up o
 **My files**, which is in them wherever the knowledge search spans personal collections,
 and **All documents** say nothing of it.
 
-**Share**, beside **Add document** (its icon alone on a phone), opens the collection's
+**Share**, beside **Add document** or the audience on a phone, opens the collection's
 members in place for its admins (`grants.*`), titled with the collection's title and
 adding a member as a viewer unless another role is picked, with who else can see it through each
 parent listed beneath them, read-only and linked to the parent; anyone else gets **See

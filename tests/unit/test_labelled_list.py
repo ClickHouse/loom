@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from server.auth import namespace_labels, reach, sharing
-from server.auth.context import current_auth
+from server.auth.context import caller_in, current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, ReviewNames
 from server.core import label_scope, naming
@@ -96,6 +96,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(labelled_list, "refuse_bots", lambda: None)
     monkeypatch.setattr(sharing, "groups_of", groups_of)
     monkeypatch.setattr(declassify, "current_auth", lambda: type("A", (), {"subject": "ana"})())
+    monkeypatch.setattr(declassify, "caller_in", lambda _org: "ana")
     monkeypatch.setattr(store.ch, "get_client", no_client)
 
     async def hidden(org: str, namespace: str, uri: str, **kw: Any) -> bool:
@@ -1129,6 +1130,7 @@ async def test_a_cited_document_is_titled_by_the_classes_every_party_of_the_requ
     parties_world(monkeypatch, _declares("cited"))
     monkeypatch.setattr(labelled_list, "refuse_bots", declassify.refuse_bots)
     monkeypatch.setattr(declassify, "current_auth", current_auth)
+    monkeypatch.setattr(declassify, "caller_in", caller_in)
     asked: list[list[tuple[str, str]]] = []
 
     async def item_values(org: str, items: Any, pairs: Any, **kw: Any) -> list[Any]:

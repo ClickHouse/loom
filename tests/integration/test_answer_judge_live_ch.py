@@ -34,8 +34,8 @@ from server.assistant.store import feedback as feedback_store
 from server.core import instances
 from server.core.ch import CHClient
 from server.core.datetimes import naive_utc_now_ms
+from server.core.principals import actor_for
 from server.erasure.store import census, mutations, steps_ledgers
-from server.memory.domain.trust import actor_for
 from server.observability import budget, capture_consent
 from server.settings import settings
 from tests.integration._resources import unique_org

@@ -7,8 +7,10 @@ materialized view.
 
 It reads the files' text, with no server: a `CREATE TABLE` as written, then an
 `ALTER TABLE … ADD COLUMN IF NOT EXISTS` of one column or an `ALTER TABLE … MODIFY SETTING`
-folded into it, and a `DROP TABLE IF EXISTS` removing it; a `CREATE MATERIALIZED VIEW … TO`
-as written; a `SELECT throwIf(…)`, which refuses a shard and changes no table, it skips; an
+folded into it, an `ALTER TABLE … MODIFY TTL` of one line replacing its TTL (a trailing
+`SETTINGS materialize_ttl_after_modify = 0` changes no definition), and a
+`DROP TABLE IF EXISTS` removing it; a `CREATE MATERIALIZED VIEW … TO` as written; a
+`SELECT throwIf(…)`, which refuses a shard and changes no table, it skips; an
 `ALTER TABLE … MODIFY COLUMN` of a column the table has replaces that column's line.
 ClickHouse merges such a change into the column's definition, keeping the type, default,
 codec, comment, statistics, TTL or settings it does not name, so the generator refuses one
@@ -41,6 +43,12 @@ _CREATE = re.compile(r"CREATE TABLE IF NOT EXISTS (\w+)\n\(\n(.*?)\n\)\n(.*)", r
 _ADD = re.compile(r"ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (`\w+` .+)", re.DOTALL)
 _MODIFY = re.compile(r"ALTER TABLE (\w+) MODIFY SETTING (.+)", re.DOTALL)
 _MODIFY_COLUMN = re.compile(r"ALTER TABLE (\w+) MODIFY COLUMN (`\w+` .+)", re.DOTALL)
+# The TTL stops before any `SETTINGS`, so only the one setting that changes no definition
+# may follow it, on its line or the next.
+_MODIFY_TTL = re.compile(
+    r"ALTER TABLE (\w+) MODIFY TTL ((?:(?!\bSETTINGS\b)[^\n])+?)"
+    r"(?:\s+SETTINGS materialize_ttl_after_modify = 0)?"
+)
 _DROP = re.compile(r"DROP TABLE IF EXISTS (\w+)")
 _REFUSAL = re.compile(r"SELECT throwIf\(.+", re.DOTALL)
 _VIEW = re.compile(r"CREATE MATERIALIZED VIEW IF NOT EXISTS (\w+) TO (\w+)\nAS (.+)", re.DOTALL)
@@ -76,6 +84,15 @@ class Table:
             if line.startswith(keyword + " "):
                 return line[len(keyword) + 1 :]
         return ""
+
+    def set_ttl(self, ttl: str) -> None:
+        """Replace the table's `TTL` clause with `ttl`, or add it after the others."""
+        line = f"TTL {ttl}"
+        at = next((i for i, c in enumerate(self.clauses) if c.startswith("TTL ")), None)
+        if at is None:
+            self.clauses.append(line)
+        else:
+            self.clauses[at] = line
 
     def render(self) -> str:
         body = [f"    `{n}` {t}" for n, t in self.columns.items()]
@@ -157,6 +174,8 @@ def tables(files: list[Path] | None = None) -> dict[str, Table]:
                     raise ValueError(f"{f.name}: {found[1]} has no column {column[1]} to modify")
                 where = f"{f.name}: {found[1]}.{column[1]}"
                 columns[column[1]] = _modified(where, columns[column[1]], column[2])
+            elif found := _MODIFY_TTL.fullmatch(statement):
+                out[found[1]].set_ttl(found[2].strip())
             elif found := _DROP.fullmatch(statement):
                 out.pop(found[1], None)
             elif not (_VIEW.fullmatch(statement) or _REFUSAL.fullmatch(statement)):

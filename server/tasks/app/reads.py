@@ -55,7 +55,7 @@ async def handle_task_get(input: TaskGetInput) -> TaskGetOutput:
 async def handle_task_list(input: TaskListInput) -> TaskListOutput:
     me = await own_actor_spellings(input.org) if input.for_me else None
     if input.posted_by_me:
-        subject = _caller_subject()
+        subject = _caller_subject(input.org)
         if not subject:
             return TaskListOutput(tasks=[], truncated=False)
         rows = await per_item.listed(
@@ -201,7 +201,7 @@ async def handle_task_updates(input: TaskUpdatesInput) -> TaskUpdatesOutput:
         key = task_wakeups.inbox_key(input.org, input.inbox)
         subject = None
     else:
-        subject = _poster_cursor_subject(input.from_subject)
+        subject = _poster_cursor_subject(input.org, input.from_subject)
         key = task_wakeups.poster_key(input.org, subject)
     started = time.monotonic()
     deadline = started + input.wait_seconds

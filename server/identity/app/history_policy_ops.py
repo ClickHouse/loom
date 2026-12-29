@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from server.auth.context import caller_in
 from server.core.errors import ValidationError, stored_caller_text
 from server.identity.api.models_policy import (
     PolicyCheckInput,
@@ -56,18 +57,11 @@ async def _audit_widened(org: str, namespace: str, policy_id: str, reasons: list
             "policy.widened",
             org=org,
             namespace=namespace,
-            actor=_actor() or "-",
+            actor=caller_in(org) or "-",
             subject={"policy_id": policy_id, "reasons": reasons[:8]},
         )
     except Exception:  # noqa: BLE001 — audit is best-effort
         pass
-
-
-def _actor() -> str:
-    from server.auth.context import current_auth
-
-    auth = current_auth()
-    return auth.subject if auth is not None else ""
 
 
 async def handle_policy_set(input: PolicySetInput) -> PolicySetOutput:
@@ -159,7 +153,6 @@ async def handle_policy_check(input: PolicyCheckInput) -> PolicyCheckOutput:
     blocks anything; `would_enforce` says what `enforce` mode would do. For an operation
     no call of which is judged (`policy_gate.judges`) it reads no rule, flushes nothing
     and evaluates nothing, as the gate does, and says so (`judged`)."""
-    from server.auth.context import current_auth
     from server.core.ch import get_client
     from server.observability.event_args import project_args
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -189,7 +182,6 @@ async def handle_policy_check(input: PolicyCheckInput) -> PolicyCheckOutput:
     if rules is None:
         rules = await _policy.rules_for(input.org, input.namespace)
 
-    auth = current_auth()
     # The three as they are sent, an empty one included: the gate binds the leaves over
     # the event trace of a call recorded under an empty label to that label. An absent
     # one is the model's `-`. A `breadth_within` leaf takes `-` for an empty one, as the
@@ -204,7 +196,7 @@ async def handle_policy_check(input: PolicyCheckInput) -> PolicyCheckOutput:
         operation=input.operation,
         args=project_args(input.args, op.input_model),
         now=input.at,
-        actor=str(getattr(auth, "subject", "") or "") if auth is not None else "",
+        actor=caller_in(input.org),
         exposed_as=(input.agent or "-", input.user_id or "-", input.session_id or "-"),
     )
     from server.observability.events import get_emitter

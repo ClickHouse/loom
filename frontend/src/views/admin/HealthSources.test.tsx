@@ -1672,6 +1672,23 @@ describe("Health → Sources → Duplicates", () => {
     expect(vi.mocked(consolidateSources).mock.calls[1][0].dry_run).toBe(true);
   });
 
+  // Fails when a dry run that could not check a namespace for its caller, and so lists
+  // none of that namespace's sources under an offer (`identity: source_opens_unverified`),
+  // shows the offers without saying so, or when a dry run without the note says so.
+  it("says a grant may open more sources than listed when the dry run could not check a namespace", async () => {
+    const unverified =
+      "Loom couldn't check which namespaces you can read, so a grant may open more sources than listed. Reopen this dialog to retry.";
+    const dialog = await openConsolidate(
+      dryRun({ offers: [offer()], degraded: ["identity: source_opens_unverified"] }),
+    );
+    expect(await within(dialog).findByText(unverified)).toBeTruthy();
+    vi.mocked(confirmAction).mockResolvedValueOnce(true);
+    vi.mocked(consolidateSources).mockResolvedValueOnce(dryRun({ offers: [offer({ subject: "person:cy" })] }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
+    expect(await within(dialog).findByText(/^Grant person:cy reader on col-company/)).toBeTruthy();
+    expect(within(dialog).queryByText(unverified)).toBeNull();
+  });
+
   it("counts everyone apart from the people it names", async () => {
     const dialog = await openConsolidate(
       dryRun({

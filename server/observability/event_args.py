@@ -15,9 +15,10 @@ keeps. Three classes, by field NAME:
   later predicate correlates on (`args['memory_key'] = ...`). Under the name
   of a measurement, a count, a flag, a mode or a fixed word
   (`UNPLACED_ROW_KEYS`) an argument is copied only where its op declares the
-  field and the field takes the value sent, never a map; `consumer` and
-  `traffic_class` hold what the server reads of the call; `source_id` is the
-  source the request proved (`_copied`).
+  field and the field takes the value sent, never a map; under `rerank` the
+  entry is a flag or a reranker's name in the form `_RERANKER_NAME`;
+  `consumer` and `traffic_class` hold what the server reads of the call;
+  `source_id` is the source the request proved (`_copied`).
 * **free text** — never stored; replaced by `sha256:<16 hex>/<length>` so
   "the same query" or "the same value" is answerable (and exact repeats
   countable) without persisting the text. `value`, `query`, `content`, …
@@ -206,6 +207,8 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "weight",
         "confidence",
         "pinned",
+        # A flag, or a reranker's name in the form a row holds one (`_RERANKER_NAME`): a
+        # name its field takes in another form leaves no entry.
         "rerank",
         "classify",
         "observation_date",
@@ -840,6 +843,10 @@ _TRANSPORT_READ: Final[Mapping[str, Callable[[Any], str]]] = {
 }
 # The entry the ledger writes itself, the source the request proved (`ledger._add_source`).
 _STAMPED_KEYS: Final = frozenset({"source_id"})
+# A reranker's name as a row holds one, under `rerank` and `out_rerank_endpoint`: the
+# characters of a builtin with a model's or an alias's name and of a configured
+# endpoint's name, `_MAX_IDENT_CHARS` of them at most, so the entry is the name whole.
+_RERANKER_NAME: Final = re.compile(rf"[A-Za-z0-9._:/-]{{0,{_MAX_IDENT_CHARS}}}")
 
 
 @functools.cache  # by the model class: its fields are fixed once it is defined
@@ -870,8 +877,9 @@ def _takes(model: type[BaseModel] | None, key: str, value: Any) -> bool:
 def _copied(key: str, value: Any, model: type[BaseModel] | None) -> str | None:
     """The entry of an argument under an identifier key, None for one a row does not copy:
     under a key of `UNPLACED_ROW_KEYS`, a map, an argument `model` does not declare or
-    whose field does not take `value`, and under a key of `_TRANSPORT_READ` what the
-    transport does not read; under a key of `_STAMPED_KEYS`, any argument."""
+    whose field does not take `value`, under a key of `_TRANSPORT_READ` what the
+    transport does not read, and under `rerank` a text of another form than
+    `_RERANKER_NAME`; under a key of `_STAMPED_KEYS`, any argument."""
     if key in _STAMPED_KEYS:
         return None
     if key in UNPLACED_ROW_KEYS:
@@ -880,6 +888,8 @@ def _copied(key: str, value: Any, model: type[BaseModel] | None) -> str | None:
         if key in _TRANSPORT_READ:
             return _TRANSPORT_READ[key](value) or None
         if not _takes(model, key, value):
+            return None
+        if key == "rerank" and isinstance(value, str) and not _RERANKER_NAME.fullmatch(value):
             return None
     return _identifier_of(key, value)
 
@@ -1621,8 +1631,9 @@ _RERANK_OPS: frozenset[str] = frozenset({"search.query", "knowledge.search"})
 
 def _rerank_columns(result: Mapping[str, Any]) -> dict[str, str]:
     """The knowledge leg's reranker on the ledger: `out_rerank_endpoint` (its configured
-    name or a builtin, never a URL), `out_rerank_state` (`applied` or `skipped`) and, for a
-    skip, `out_rerank_reason`. {} when the leg names none."""
+    name or a builtin, never a URL) where the name is of the form `_RERANKER_NAME`, so the
+    entry is the name whole, `out_rerank_state` (`applied` or `skipped`) and, for a skip,
+    `out_rerank_reason`. {} when the leg names none."""
     coverage = result.get("coverage")
     legs = coverage.get("legs") if isinstance(coverage, Mapping) else None
     for leg in legs or ():
@@ -1631,10 +1642,11 @@ def _rerank_columns(result: Mapping[str, Any]) -> dict[str, str]:
         rerank = leg.get("rerank")
         if not isinstance(rerank, Mapping) or not rerank.get("state"):
             return {}
-        out = {
-            RESULT_PREFIX + "rerank_endpoint": str(rerank.get("endpoint") or "")[:_MAX_MAP_CHARS],
-            RESULT_PREFIX + "rerank_state": str(rerank["state"]),
-        }
+        endpoint = str(rerank.get("endpoint") or "")
+        out: dict[str, str] = {}
+        if _RERANKER_NAME.fullmatch(endpoint):
+            out[RESULT_PREFIX + "rerank_endpoint"] = endpoint
+        out[RESULT_PREFIX + "rerank_state"] = str(rerank["state"])
         if rerank.get("reason"):
             out[RESULT_PREFIX + "rerank_reason"] = str(rerank["reason"])
         return out

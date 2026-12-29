@@ -15,9 +15,10 @@ Duplicates lists (`source_covering.duplicable`). The dry run answers, under one
   registration kept or extended stays, and so do its readers. For them the grants it
   offers: each subject granted read where the caller may list it that admits someone
   losing reach, offered on the survivor's own collection, never a child, with the other
-  sources and item counts that grant opens and the acknowledgement renewal grants.create
-  takes with it (`collection_wide_ack.renew_for_grant`). The grants are confirmed apart,
-  through grants.create; a dry run after them lists no one;
+  sources every reader of their namespace reads that the grant opens, in the collections
+  the caller reads, their item counts, and the acknowledgement renewal grants.create takes
+  with it (`collection_wide_ack.renew_for_grant`). The grants are confirmed apart, through
+  grants.create; a dry run after them lists no one;
 - for each retiring registration, the items it and the survivor hold, the items only it
   holds (each named only where its list admits the caller: a per-item copy through the
   item check, a collection-wide one to its collection's admin where a read serves it),
@@ -121,6 +122,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.domain import modes
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.source_passes import counts_shown
 from server.knowledge.domain.sources import MIRROR_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import documents
@@ -685,31 +687,37 @@ async def _offers(plan: _Plan, keeps: Mapping[str, int]) -> list[ConsolidateGran
 async def _opened(
     survivor: KnowledgeSource, leaving: set[str]
 ) -> tuple[list[ConsolidateOpened], bool]:
-    """The other active sources a grant on the survivor's namespace opens, at it and in
-    the collections under it, each with the items it holds, at most CONSOLIDATE_OPENS_MAX,
-    counted side by side: never the survivor, nor a registration the consolidation
-    retires (`leaving`)."""
+    """The other active sources a grant on the survivor's namespace opens to each reader
+    it adds: those every reader of their namespace reads (`counts_shown`), at it and in
+    the collections under it that the caller reads (`authz.readable_among`), each with the
+    items it holds, at most CONSOLIDATE_OPENS_MAX, counted side by side: never the
+    survivor, nor a registration the consolidation retires (`leaving`). A source read per
+    item or by its owner alone is none: a grant opens of its copies only those an item's
+    list admits, and their count is a figure no namespace's admin is shown
+    (`sources.mirror_figures_shown`)."""
     org = survivor.org
     under = await collection_readers.below(org, survivor.namespace)
     skipped = {survivor.source_id, *leaving}
-    found = [s for s in await store.active_sources_in(org, under) if s.source_id not in skipped]
+    found = [
+        s
+        for s in await store.active_sources_in(org, under)
+        if s.source_id not in skipped and counts_shown(s)
+    ]
+    readable = set(
+        await authz.readable_among(
+            org, [s.namespace for s in found], unverified="source_opens_unverified"
+        )
+    )
+    found = [s for s in found if s.namespace in readable]
     found.sort(key=lambda s: (s.namespace, s.name))
     shown = found[:CONSOLIDATE_OPENS_MAX]
-    homes = await mirrors.single_live_mirrors(
-        org, (s.namespace for s in shown if s.access in MIRROR_ACCESS)
+    # A source every reader reads keeps its copies in its namespace: no mirror is named.
+    counts = await bounded_gather(
+        _AT_ONCE, [documents.held_items(org, _copies(s, {})) for s in shown]
     )
-    copies = [overlap.copy_set(s, homes.get(s.namespace, "")) for s in shown]
-    with _mirror_reads(shown):
-        counts = iter(
-            await bounded_gather(
-                _AT_ONCE, [documents.held_items(org, c) for c in copies if c is not None]
-            )
-        )
     out = [
-        ConsolidateOpened(
-            namespace=s.namespace, name=s.name, items=next(counts) if c is not None else 0
-        )
-        for s, c in zip(shown, copies, strict=True)
+        ConsolidateOpened(namespace=s.namespace, name=s.name, items=items)
+        for s, items in zip(shown, counts, strict=True)
     ]
     return out, len(found) > CONSOLIDATE_OPENS_MAX
 

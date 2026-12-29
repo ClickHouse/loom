@@ -228,7 +228,7 @@ LIMIT {_READ_MAX}"""
 # which the ledger's private-namespace rule never drops: a point write's, a bulk write's
 # (its own, and one per entry written alone), a source upload's or batch's and a copy's.
 # Grouped by the `actor` column, the writer's subject with its kind's prefix
-# (`trust.actor_for`): the alias is `writer`.
+# (`principals.actor_for`): the alias is `writer`.
 _AUDIT_WRITERS = f"""
 SELECT org, actor AS writer,
        toUnixTimestamp64Milli(now64(3)) - toUnixTimestamp64Milli(max(ts)) AS age_ms

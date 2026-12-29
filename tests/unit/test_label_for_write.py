@@ -322,7 +322,7 @@ async def test_an_unread_personal_collection_owner_is_derivation_pending(
         raise TimeoutError("down")
 
     monkeypatch.setattr(personal_namespace, "namespace_owner", down)
-    monkeypatch.setattr(own_namespace, "person_behind", lambda auth: "p1@example.com")
+    monkeypatch.setattr(own_namespace, "person_behind", lambda auth, org: "p1@example.com")
     personal = personal_name(ORG, "user:p1")
     world.memory[(personal, "k")] = _row(personal)
     with pytest.raises(DerivationPendingError) as e:

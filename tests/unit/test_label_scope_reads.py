@@ -771,9 +771,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "administers each collection named"
     ),
     "server.knowledge.store.documents:held_items": (
-        "a consolidation's count of the items a registration holds, or another source an "
-        "offered grant opens at or under the survivor's collection: it serves no row, and "
-        "it answers an org admin who administers each collection named"
+        "a consolidation's count of the items a registration holds, or of another source "
+        "every reader of its namespace reads that an offered grant opens, in a collection "
+        "at or under the survivor's that the caller reads (`authz.readable_among`): it "
+        "serves no row, and it answers an org admin who administers each collection named"
     ),
     "server.knowledge.store.documents:item_addresses": (
         "a consolidation's map of one registration's copies to another's, for an org admin "
