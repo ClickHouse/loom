@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1152,12 +1151,16 @@ async def test_the_fan_out_names_the_cut_namespaces_of_its_kinds_up_to_its_cap(
 
 
 @pytest.fixture
-def answer_cut(monkeypatch: pytest.MonkeyPatch) -> coverage_tally.AnswerCut:
-    """An assistant answer's cut, `s` and `j`, held for requests made with its token
-    under its audience, which the request here is."""
-    monkeypatch.setattr(coverage_tally, "current_auth", lambda: SimpleNamespace(token_id="ans-1"))
-    monkeypatch.setattr(coverage_tally.reach, "narrowed", lambda: True)
+def answer_cut() -> coverage_tally.AnswerCut:
+    """An assistant answer's cut, `s` and `j`, which a search of the answer's token reads
+    (`HybridSearchQuery.answer_cut`)."""
     return coverage_tally.AnswerCut("acme", "ans-1", ("s", "j"))
+
+
+def _carrying(cut: coverage_tally.AnswerCut, **kw: Any) -> search.HybridSearchQuery:
+    """The query of a search knowledge.search makes with the answer's token: its legs
+    count the answer's cut (`knowledge_search._namespaces_search`)."""
+    return _query(answer_cut=cut.names, **kw)
 
 
 async def test_the_answers_cut_is_ranked_beside_the_page_and_counted_into_the_answer_alone(
@@ -1178,7 +1181,7 @@ async def test_the_answers_cut_is_ranked_beside_the_page_and_counted_into_the_an
     )
     degradations.begin()
     with coverage_tally.carrying(answer_cut), coverage_tally.collect() as tally:
-        page = await search.hybrid_search(_query(), ch=_Scans(*rows))
+        page = await search.hybrid_search(_carrying(answer_cut), ch=_Scans(*rows))
     assert [(h.namespace, h.source_uri) for h in page] == [("k", "a"), ("k", "b")]
     # The page's last hit is b (0.3): doc/1 and doc/2 are at or nearer, doc/9 past it.
     assert answer_cut.found == {("s", "doc/1"), ("s", "doc/2")}
@@ -1187,8 +1190,19 @@ async def test_the_answers_cut_is_ranked_beside_the_page_and_counted_into_the_an
     # A page of a alone is short: doc/9 counts too, ranked among the cut's nearest two.
     short = coverage_tally.AnswerCut("acme", "ans-1", ("s", "j"))
     with coverage_tally.carrying(short), coverage_tally.collect():
-        await search.hybrid_search(_query(), ch=_Scans(rows[0], rows[2], rows[4]))
+        await search.hybrid_search(_carrying(short), ch=_Scans(rows[0], rows[2], rows[4]))
     assert short.found == {("s", "doc/1"), ("j", "doc/9")}
+
+
+def test_a_shadow_chunk_of_the_answers_cut_counts_for_its_target() -> None:
+    """A cut namespace's readable shadow is ranked with it (`_shadow_scan`), its chunks
+    named by the shadow: each counts for the namespace the cut names, and a shadow of a
+    namespace outside the cut counts for none."""
+    cut = coverage_tally.AnswerCut("acme", "ans-1", ("s",))
+    held = [(("s~derived", "doc/3"), -0.1), (("p~derived", "doc/4"), -0.1)]
+    with coverage_tally.carrying(cut):
+        coverage_tally.rank_withheld("semantic", ("k",), held, [], 2, carried=True)
+    assert cut.found == {("s~derived", "doc/3")}
 
 
 async def test_a_search_of_two_passes_counts_the_answers_cut_against_their_merged_page(
@@ -1205,52 +1219,23 @@ async def test_a_search_of_two_passes_counts_the_answers_cut_against_their_merge
         _row("s", "doc/1", 0.15),
         _row("s", "doc/2", 0.3),
     )
+    q = _carrying(answer_cut)
     with coverage_tally.carrying(answer_cut), coverage_tally.collect() as tally:
         with coverage_tally.passes():
-            await search.hybrid_search(_query(), ch=ch)
-            await search.hybrid_search(dataclasses.replace(_query(), namespaces=("p",)), ch=ch)
+            await search.hybrid_search(q, ch=ch)
+            await search.hybrid_search(dataclasses.replace(q, namespaces=("p",)), ch=ch)
             assert answer_cut.found == set(), "nothing is counted before the passes end"
     assert answer_cut.found == {("s", "doc/1")} and tally.counts() == {}
 
 
-@pytest.mark.parametrize("broken", ["no_room", "fails", "slow"])
-async def test_a_count_of_the_answers_cut_not_sent_or_not_finished_counts_and_marks_nothing(
-    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut, broken: str
-) -> None:
-    """A count of the answer's cut sent into a full pool is not sent, and one that fails or
-    is still running after the wait is stopped: the page is served, nothing is counted,
-    and neither the tally nor the request's notes say anything of it."""
-    _nothing_withheld(monkeypatch)
-    monkeypatch.setattr(coverage_tally, "pool_has_room", lambda slots: broken != "no_room")
-    monkeypatch.setattr(coverage_tally, "COUNT_WAIT_S", 0.01)
-    ch = _CutFails(slow=broken == "slow")
-    degradations.begin()
-    with coverage_tally.carrying(answer_cut), coverage_tally.collect() as tally:
-        page = await search.hybrid_search(_query(), ch=ch)
-    assert [(h.namespace, h.source_uri) for h in page] == [("k", "a")]
-    assert answer_cut.found == set() and tally.counts() == {}
-    assert not tally.audience_uncounted and degradations.current() == []
-    assert ch.stopped is (broken == "slow")
-
-
-async def test_a_request_of_another_token_ranks_none_of_the_answers_cut(
+async def test_the_rewrite_leg_reads_none_of_the_answers_cut(
     monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut
 ) -> None:
+    """The rewrite leg runs beside the vector leg, which counts the answer's cut: its own
+    statements bind none of it, so the cut is counted once, against the vector leg's
+    page. Fails when the rewrite leg ranks the cut too, whose ranking would replace the
+    vector leg's in a search of several passes."""
     _nothing_withheld(monkeypatch)
-    monkeypatch.setattr(coverage_tally, "current_auth", lambda: SimpleNamespace(token_id="x"))
-    ch = _Scans(_row("k", "a", 0.1), _row("s", "doc/1", 0.2))
-    with coverage_tally.carrying(answer_cut), coverage_tally.collect():
-        await search.hybrid_search(_query(), ch=ch)
-    assert answer_cut.found == set()
-
-
-async def test_a_request_in_another_org_ranks_none_of_the_answers_cut(
-    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut
-) -> None:
-    """A cut held for the answer's token in one org is read by no request of another org,
-    even one made with that token's id."""
-    _nothing_withheld(monkeypatch)
-    other = coverage_tally.AnswerCut("other-org", "ans-1", ("s",))
     read: list[list[str]] = []
 
     class Scans(_Scans):
@@ -1258,12 +1243,61 @@ async def test_a_request_in_another_org_ranks_none_of_the_answers_cut(
             read.append(sorted(params["nss"]))
             return await super().query_all(sql, params, **kw)
 
+    q = _carrying(answer_cut, rewrite_vec=[1.0, 0.0])
+    assert search.rewrite_query(q).answer_cut == ()
     ch = Scans(_row("k", "a", 0.1), _row("s", "doc/1", 0.2))
-    with coverage_tally.carrying(other), coverage_tally.collect() as tally:
-        page = await search.hybrid_search(_query(), ch=ch)
+    with coverage_tally.carrying(answer_cut), coverage_tally.collect():
+        rewritten = await search.rewrite_search(q, ch=ch)
+    assert [(h.namespace, h.source_uri) for h in rewritten] == [("k", "a")]
+    assert answer_cut.found == set() and all("s" not in nss for nss in read)
+
+
+@pytest.mark.parametrize("broken", ["no_room", "fails", "slow", "unplanned"])
+async def test_a_count_of_the_answers_cut_not_sent_or_not_finished_counts_and_marks_nothing(
+    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut, broken: str
+) -> None:
+    """A count of the answer's cut sent into a full pool is not sent, and one that fails,
+    whose statements cannot be planned, or that is still running after the wait is
+    stopped: the page is served, nothing is counted, and neither the tally nor the
+    request's notes say anything of it."""
+
+    async def unplanned(q: search.HybridSearchQuery) -> int:
+        raise ConnectionError("the label scope cannot be read")
+
+    _nothing_withheld(monkeypatch)
+    monkeypatch.setattr(search, "pool_has_room", lambda slots: broken != "no_room")
+    monkeypatch.setattr(coverage_tally, "COUNT_WAIT_S", 0.01)
+    if broken == "unplanned":
+        monkeypatch.setattr(search, "_cut_slots", unplanned)
+    ch = _CutFails(slow=broken == "slow")
+    degradations.begin()
+    with coverage_tally.carrying(answer_cut), coverage_tally.collect() as tally:
+        page = await search.hybrid_search(_carrying(answer_cut), ch=ch)
     assert [(h.namespace, h.source_uri) for h in page] == [("k", "a")]
-    assert other.found == set() and tally.counts() == {}
-    assert all("s" not in nss for nss in read), "no statement reads the other org's cut"
+    assert answer_cut.found == set() and tally.counts() == {}
+    assert not tally.audience_uncounted and degradations.current() == []
+    assert ch.stopped is (broken == "slow")
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        coverage_tally.AnswerCut("acme", "another-token", ("s",)),
+        coverage_tally.AnswerCut("other-org", "ans-1", ("s",)),
+    ],
+    ids=["another token", "another org"],
+)
+async def test_a_request_of_another_token_or_org_reads_none_of_the_answers_cut(
+    monkeypatch: pytest.MonkeyPatch, other: coverage_tally.AnswerCut
+) -> None:
+    """A cut held for the answer's token in its org is read by no request made with another
+    token, nor by one of another org made with that token's id: the reply is the one
+    without the cut, and no statement binds the cut."""
+    ItemSets(monkeypatch)
+    plain = await _replied(monkeypatch, None)
+    read: list[list[str]] = []
+    assert await _replied(monkeypatch, other, read=read) == plain
+    assert other.found == set() and read and all("s" not in nss for nss in read)
 
 
 # ---- a count of the answer's cut runs apart from its request
@@ -1331,14 +1365,17 @@ def item_sets(monkeypatch: pytest.MonkeyPatch) -> ItemSets:
 
 
 async def _replied(
-    monkeypatch: pytest.MonkeyPatch, cut: coverage_tally.AnswerCut | None
+    monkeypatch: pytest.MonkeyPatch,
+    cut: coverage_tally.AnswerCut | None,
+    *,
+    read: list[list[str]] | None = None,
 ) -> tuple[Any, ...]:
     """knowledge.search's reply to the answer's token for the group, which reads `k`, sent
     `include_per_item: true`, with `cut` held around it as the answer's tool call holds
     it: the reply whole, coverage block included, the per-item entry the transport adds
     to it, and what the request noted beside: whether its answer is verified, the label
     sets its reads let in, the namespaces its audience cut, and the item rows its memo
-    loaded."""
+    loaded. `read`: the namespaces each vector statement binds, appended."""
     from server.core import ch as ch_mod
 
     class Embedder:
@@ -1356,6 +1393,8 @@ async def _replied(
     class Store(_Scans):
         async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
             if params and "nss" in params and ("n" in params or "keys" in params):
+                if read is not None:
+                    read.append(sorted(params["nss"]))
                 return await super().query_all(sql, params, **kw)
             return []
 

@@ -49,7 +49,7 @@ from dataclasses import dataclass, field
 
 from server.auth import fail_closed, namespace_labels, reach
 from server.auth.context import current_auth
-from server.core import per_item_scope, request_work
+from server.core import naming, per_item_scope, request_work
 from server.core.ch import pool_has_room
 from server.core.read_envelope import WithheldReason
 from server.observability import degradations
@@ -226,7 +226,8 @@ def _count_ranked(rankings: list[_Ranking]) -> None:
     if into is None:
         add_withheld(rankings[0].reason, found)
     else:
-        into.found.update(a for a in found if a[0] in into.names)
+        # A shadow's chunk counts for its target, the namespace the cut names.
+        into.found.update(a for a in found if naming.target_of(a[0]) in into.names)
 
 
 def note_audience_uncounted() -> None:

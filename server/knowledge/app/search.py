@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol, TypedDict, get_args
 
 from server.core import ch_params, label_scope, leg_work, naming, ttl_cache
 from server.core.background import gather_or_cancel
-from server.core.ch import query_step_tag, set_query_tag, stops_when_cut
+from server.core.ch import pool_has_room, query_step_tag, set_query_tag, stops_when_cut
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
 from server.core.read_envelope import WithheldReason
@@ -56,7 +56,6 @@ from server.knowledge.store import documents, lexical, source_candidates
 from server.knowledge.store import vector_copy as copy_repo
 from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
-from server.settings import settings
 
 if TYPE_CHECKING:
     from server.knowledge.app.vector_index_read import ClusteredPage, GraphPage, Plan
@@ -194,6 +193,12 @@ class HybridSearchQuery:
     # page (`_label_nearest`). Set in process, by a search whose answer counts under an
     # audience that narrows what it reads (`reach.narrowed`); no operation carries it.
     counts_labels: bool = False
+    # The answer's cut (`coverage_tally.carried`): the namespaces an assistant answer's
+    # audience cut from what its asker reads, which the vector leg ranks beside its page
+    # in a read apart from the request and counts into the answer alone (`_count_cut`
+    # with `carried`). Set in process by knowledge.search for its legs and cleared for the
+    # rewrite leg, which counts nothing; no operation carries it.
+    answer_cut: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -421,10 +426,10 @@ async def hybrid_search(
     for both `coverage_tally.COUNT_WAIT_S` at most once it is read. A count not sent, or
     one that fails or runs past that wait, which stops it, leaves the page and the other
     count served, is noted `knowledge: audience_uncounted` and marks the tally
-    (`coverage_tally.count_beside`). Under an assistant answer's token the namespaces of
-    the answer's cut (`coverage_tally.carried`) are ranked beside the same way, in a count
-    of their own kept apart from the request's reply, whose chunks at or nearer than the
-    page's last hit go to the answer's cut alone (`_count_cut` with `carried`).
+    (`coverage_tally.count_beside`). The namespaces of an assistant answer's cut
+    (`q.answer_cut`) are ranked beside the same way, in a count of their own kept apart
+    from the request's reply, whose chunks at or nearer than the page's last hit go to the
+    answer's cut alone (`_count_cut` with `carried`).
     """
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
@@ -449,29 +454,24 @@ async def _ranked_by_vector(q: HybridSearchQuery, ch: _CHClient, record: bool) -
     their label (`_label_nearest`) and that of the answer's cut, so a count that fails
     leaves the others standing."""
     page = _vector_page(
-        dataclasses.replace(q, audience_withheld=(), counts_labels=False), ch, record
+        dataclasses.replace(q, audience_withheld=(), counts_labels=False, answer_cut=()),
+        ch,
+        record,
     )
-    carried = coverage_tally.carried(
-        q.org,
-        besides={*q.namespaces, *q.audience_withheld},
-        cap=settings.knowledge_search_max_namespaces,
-    )
-    if not q.audience_withheld and not q.counts_labels and not carried:
+    if not q.audience_withheld and not q.counts_labels and not q.answer_cut:
         return await page
     slots = await _cut_slots(q) if q.audience_withheld else 0
-    answer_cut = dataclasses.replace(q, audience_withheld=carried)
-    # None when the slots could not be read: the answer's cut is then not counted.
-    answer_slots = await coverage_tally.apart(_cut_slots(answer_cut)) if carried else None
     served = asyncio.ensure_future(page)
     counts: list[Awaitable[None]] = []
     if q.audience_withheld:
         counts.append(_count_cut(q, ch, served, slots))
     if q.counts_labels:
         counts.append(_count_labels(q, ch, served))
-    if answer_slots is not None:
-        counts.append(_count_cut(answer_cut, ch, served, answer_slots, carried=True))
+    if q.answer_cut:
+        answer = dataclasses.replace(q, audience_withheld=q.answer_cut, answer_cut=())
+        counts.append(_count_cut(answer, ch, served, 0, carried=True))
     await gather_or_cancel(*counts)
-    return served.result()
+    return await served
 
 
 async def _count_cut(
@@ -485,11 +485,13 @@ async def _count_cut(
     """Count under `audience`, beside `page`, the chunks of the namespaces the request's
     audience cut at or nearer than its last hit (`_cut_nearest`). `carried`: those of the
     answer's cut, read apart from the request (`coverage_tally.apart`) and counted into the
-    answer's cut alone; such a count not sent, failed or past the wait marks nothing."""
+    answer's cut alone; that read loads their label scope once, for its statements and for
+    its read, and asks the pool itself (`_cut_nearest_sent`), so `slots` is 0. Such a
+    count not sent, failed or past the wait marks nothing."""
 
     async def count() -> list[ChunkHit] | None:
         if carried:
-            return await coverage_tally.apart(_cut_nearest(q, ch))
+            return await coverage_tally.apart(_cut_nearest_sent(q, ch))
         return await _cut_nearest(q, ch)
 
     served, hits = await coverage_tally.count_beside(
@@ -513,6 +515,14 @@ async def _count_labels(
         shadows, hits = found
         _rank_withheld(q, served, hits, "label")
         coverage_tally.labels_counted(shadows)
+
+
+async def _cut_nearest_sent(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit] | None:
+    """`_cut_nearest`, sent only when the ClickHouse pool has a free slot for each of the
+    statements it sends at once (`_cut_slots`); None when it has not."""
+    if not pool_has_room(await _cut_slots(q)):
+        return None
+    return await _cut_nearest(q, ch)
 
 
 def _rank_withheld(
@@ -925,14 +935,15 @@ REWRITE_DROPPED = "rewrite_dropped"
 def rewrite_query(q: HybridSearchQuery) -> HybridSearchQuery:
     """The rewrite leg's statement of `q`: ranked by `q.rewrite_vec`, each hit's distance
     from the query measured beside (`measured_from`). It reads none of the namespaces the
-    request's audience cut, nor the rows it withheld for their label: the vector leg
-    beside it counts them."""
+    request's audience cut, nor the rows it withheld for their label, nor the answer's
+    cut: the vector leg beside it counts them."""
     return dataclasses.replace(
         q,
         query_vec=q.rewrite_vec,
         measured_from=q.query_vec,
         audience_withheld=(),
         counts_labels=False,
+        answer_cut=(),
     )
 
 
