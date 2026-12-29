@@ -125,8 +125,11 @@ _SCALED = re.compile(r"\b(?:before|after) (?:rescaling|scaling|conversion|conver
 
 
 def requested(query: str) -> bool:
-    """A guard placed around a conversion is a converter request in any order or unit."""
-    return bool(_REJECT.search(query) and _SCALED.search(query))
+    """A question about a guard around a conversion, in any order or unit.
+
+    A symptom can state both without asking for either.
+    """
+    return any(_REJECT.search(c) and _SCALED.search(c) for c in _ASK.split(query)[1:])
 
 
 class Entry(NamedTuple):

@@ -151,10 +151,13 @@ def needs_join(catalog: FileCatalog, query: str) -> bool:
     )
 
 
+# The path is the result of the join, not another part of the report.
+_JOINED = re.compile(r"\b(?:combine|join|merge) [^.?!]+ with [^.?!]+? (?:to|into|for) ([^.?!]+)")
+
+
 def requested(query: str) -> bool:
     """Joining two operands to a default path needs the join check, however they are named."""
-    text = query.lower()
-    return bool(_PATH.search(text) and re.search(r"\b(?:combine|join|merge) .+ with ", text))
+    return any(_PATH.search(goal[1]) for goal in _JOINED.finditer(query.lower()))
 
 
 def paths(

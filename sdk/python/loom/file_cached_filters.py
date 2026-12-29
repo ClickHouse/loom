@@ -113,13 +113,15 @@ def request(query: str, terms: _Terms) -> Request | None:
 
 _KEPT_THEN_FILTERED = re.compile(
     r"\bwhere (?:is|are) .+ (?:(?:cached|stored|saved|kept|retained)|for (?:later )?reuse)\b"
-    r".* (?:before|after) .*\bfilter(?:s|ed|ing)?\b",
+    r".* (?:before|after) .*\b(?:filter (?:runs|is applied|[a-z]+s (?:the )?"
+    r"(?:results?|output|list|collection))|"
+    r"filtering (?:[\w ]+ )?by)\b",
     re.I,
 )
 
 
 def requested(query: str) -> bool:
-    """The order of the save and the filter identifies the request, whatever either names."""
+    """The order of a save and a filter that acts identifies the request, whatever either names."""
     return _KEPT_THEN_FILTERED.search(query) is not None
 
 

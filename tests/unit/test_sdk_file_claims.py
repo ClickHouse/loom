@@ -36,6 +36,15 @@ _REFUSED = [
     # A consumer that iterates something the report never mentions.
     "A coupon callback returns a replacement with new credits. Where does a callback's return "
     "value replace the coupon, and where does the wallet iterate those orders to collect totals?",
+    # A stream for one kind of entry and a size for another.
+    "We upload a stream as an avatar. Where is the stream length measured and the cursor "
+    "restored, and where is the byte count added to the rendered labels to size the image entry?",
+    # A repeated form key with a report that shows no form.
+    "My form drops every second value. Where are booleans and nulls converted to text, and where "
+    "does the form encoder repeat the key for each item?",
+    # An alias without the two versions it links.
+    "The wallet list has a stale entry. Where is the legacy alias emitted, and where are the "
+    "tags included in the coupon tag list?",
     # Names that belong to a declaration, indexed or not.
     f"The Vault keeps an expired coupon after checkout. {_VALIDATE}, and {_CREDIT}",
     f"An expired coupon still earns a credit. {_VALIDATE}, and where does Vault apply the credit?",
@@ -95,6 +104,13 @@ def test_a_recognized_request_never_reaches_the_ranking(query: str) -> None:
         "cached price list?",
         "The invoice is off by one cent with a discount. Where does the invoice round the "
         "discount before adding the tax?",
+        # The words of a strict form, split between the symptom and the question.
+        "Checkout rejects zero totals after converting the currency. Where does the application "
+        "round the converted amount before showing the total?",
+        "The default export folder is empty after an upgrade. Where does the application merge "
+        "the saved settings with the new ones?",
+        "The dashboard forgets my choices when I come back the next day. Where are the choices "
+        "saved after I change a filter?",
     ],
 )
 def test_an_ordinary_report_stays_with_the_ranking(query: str) -> None:
@@ -130,6 +146,8 @@ def test_a_claimed_symptom_and_action_get_no_passage_match() -> None:
         ("Never include the receipt.", True),
         ("Make sure the answer does not include the wallet.", True),
         ("Make sure the reply doesn’t mention the wallet.", True),
+        ("Make sure it does not include the wallet.", True),
+        ("Please ensure the response doesn't show the wallet.", True),
         ("The result does not include the wallet.", True),
         ("The search doesn't include the wallet.", True),
     ],
@@ -163,6 +181,16 @@ def test_two_people_sharing_a_thing_is_not_an_inherited_field(
     )
     assert file_passages.actions(query)
     assert not file_claims.claimed(_catalog(files), query, _terms)
+
+
+@pytest.mark.parametrize("relative", ["An open source build", "A parent account"])
+def test_a_shared_key_that_nothing_copies_is_not_an_inherited_field(relative: str) -> None:
+    query = (
+        f"{relative} uses the same cache key as the paid build. Where is the key created, and "
+        "where is the cached page refreshed?"
+    )
+    assert file_passages.actions(query)
+    assert not file_claims.claimed(_catalog(_GO), query, _terms)
 
 
 @pytest.mark.parametrize("name", ["A", "I", "JSON", "CSV"])
@@ -262,7 +290,9 @@ def test_a_question_without_a_report_can_still_find_its_words() -> None:
 
 
 _SEARCH = ("shortlist", "_specific_paths", "_class_paths", "_rank_sources", "_report_paths")
-# Text helpers and the rankings themselves. file_handoffs only dispatches to other parsers.
+# Text helpers and the rankings themselves. file_handoffs sends a query to other parsers, which
+# are followed. Its own parser takes any two operations with an object each, so it cannot tell
+# a request of its own from an ordinary report.
 _NOT_CHECKS = {
     "file_claims",
     "file_handoffs",
@@ -273,12 +303,16 @@ _NOT_CHECKS = {
 }
 
 
+_DISPATCHERS = ("loom.file_sources", "loom.file_handoffs", "loom.file_result_uses")
+
+
 def _asked(function: Callable[..., Any], seen: set[Callable[..., Any]]) -> None:
-    """Collect every module function that receives the query, through the dispatchers."""
+    """Collect every module function that receives the query, or its two questions, through
+    the dispatchers."""
     names = inspect.unwrap(function).__globals__
     for call in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(function)))):
         if not isinstance(call, ast.Call) or not any(
-            isinstance(arg, ast.Name) and arg.id == "query" for arg in call.args
+            isinstance(arg, ast.Name) and arg.id in ("query", "pair") for arg in call.args
         ):
             continue
         match call.func:
@@ -294,7 +328,7 @@ def _asked(function: Callable[..., Any], seen: set[Callable[..., Any]]) -> None:
             and target not in seen
         ):
             seen.add(target)
-            if target.__module__ in ("loom.file_sources", "loom.file_handoffs"):
+            if target.__module__ in _DISPATCHERS:
                 _asked(target, seen)
 
 

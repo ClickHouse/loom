@@ -180,7 +180,6 @@ def _request(query: str) -> _Request | None:
 
 
 _INHERITED = re.compile(rf"\b(?:shares|uses the same)\b|\b{_READ} {_OWNER}'s ")
-_RELATIVE = re.compile(r"\b(?:parent|source)\b")
 _ATTACHED = re.compile(
     r"\bis .*\b(?:attached|stored|added|registered|appended|set up|established|made|created)\b"
 )
@@ -197,11 +196,7 @@ def requested(catalog: FileCatalog, query: str) -> bool:
     if not (pair := paired_locations(query)):
         return False
     report, first, second = (part.lower() for part in pair)
-    return bool(
-        _INHERITED.search(report)
-        and _ATTACHED.search(first)
-        and (_RELATIVE.search(report) or _COPIED.search(second))
-    )
+    return bool(_INHERITED.search(report) and _ATTACHED.search(first) and _COPIED.search(second))
 
 
 def _candidate(link: Link, request: _Request) -> bool:

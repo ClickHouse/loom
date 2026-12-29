@@ -29,6 +29,7 @@ from loom import (
     file_defaults,
     file_delegation,
     file_diagnostics,
+    file_encoded_fields,
     file_encoders,
     file_endpoints,
     file_escapes,
@@ -39,6 +40,7 @@ from loom import (
     file_hooks,
     file_intervals,
     file_java_conditions,
+    file_keyed_records,
     file_lookups,
     file_omissions,
     file_operations,
@@ -63,11 +65,13 @@ from loom import (
     file_sequences,
     file_slices,
     file_stage_links,
+    file_stream_sizes,
     file_string_parts,
     file_subjects,
     file_tail,
     file_traversals,
     file_validators,
+    file_version_aliases,
 )
 from loom.file_intent import class_subject, paired_locations
 
@@ -92,9 +96,11 @@ _BY_QUERY: tuple[Callable[[str], object], ...] = (
     file_conflicts.request,
     file_defaults._request,
     file_diagnostics._request,
+    file_encoded_fields.requested,
     file_escapes.escape_request,
     file_flow_roles.requested,
     file_intervals.names_boundary,
+    file_keyed_records.requested,
     file_omissions._request,
     file_operators._request,
     file_options._request,
@@ -104,8 +110,10 @@ _BY_QUERY: tuple[Callable[[str], object], ...] = (
     file_sequences._request,
     file_slices.slice_request,
     file_stage_links._request,
+    file_stream_sizes.requested,
     file_tail.tail_request,
     file_traversals.walk_request,
+    file_version_aliases.requested,
 )
 _BY_TERMS: tuple[Callable[[str, _Terms], object], ...] = (
     file_generators.request,
