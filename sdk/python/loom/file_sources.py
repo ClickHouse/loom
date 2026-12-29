@@ -1650,7 +1650,7 @@ def _preview_request(
     files = _checked_files(namespace, preview)
     if not files or preview["as_of"]["commit"] != catalog.commit:
         return None
-    if file_result_uses.asks_about_result(query):
+    if file_result_uses.asks_about_result(query, _terms):
         request = file_result_uses.request(query, _terms)
         rows = preview["results"][:2]
         if (
@@ -1705,7 +1705,7 @@ def check_classes(
     ):
         return False
     return (
-        file_result_uses.asks_about_result(query)
+        file_result_uses.asks_about_result(query, _terms)
         or catalog._missing_class(query, paths)
         or (method_roles(source_command(query, catalog._owners), preview) is not None)
     )
@@ -2305,7 +2305,7 @@ class SourceCatalog:
         """A recognized condition, writer flag or string request requires source evidence."""
         if values := file_call_values.request(query):
             return file_call_values.paths(query, values, self._handoffs.routes)
-        if file_result_uses.asks_about_result(query):
+        if file_result_uses.asks_about_result(query, _terms):
             if not isinstance(file_result_uses.request(query, _terms), file_result_uses.Request):
                 return ()
             return pair_paths(query, self._handoffs, _terms)

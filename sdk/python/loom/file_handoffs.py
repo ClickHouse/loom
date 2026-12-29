@@ -361,6 +361,7 @@ def result_link(request: file_result_uses.Request, evidence: Calls, terms: _Term
         for row in evidence.verified
         if isinstance(row.use, file_result_uses.Use)
         and request.names(row.target.declaration, terms)
+        and (not request.owner or row.link.caller.qualified.split("::")[1:-1] == [request.owner])
         and request.matches(row.use)
     ]
     return matches[0] if len(matches) == 1 else None

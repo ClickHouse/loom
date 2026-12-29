@@ -14,6 +14,7 @@ from loom import (
     file_encoded_fields,
     file_flow_roles,
     file_keyed_records,
+    file_local_calls,
     file_stream_sizes,
     file_version_aliases,
 )
@@ -45,6 +46,7 @@ class Request(NamedTuple):
     report: frozenset[bytes]
     operation: _Words
     use: Use
+    owner: str = ""
 
     def names(self, name: str, terms: _Terms) -> bool:
         return bool(re.fullmatch("[a-z]+_[a-z]+", name)) and tuple(terms(name)) == self.operation
@@ -60,7 +62,7 @@ class Request(NamedTuple):
         )
 
 
-_FIRST = re.compile(r"[Ww]here does (?:the )?([a-z]+) ([a-z]+) (?:the |an? )?([a-z]+)")
+_FIRST = re.compile(r"[Ww]here does (?:the )?([A-Za-z]+) ([a-z]+) (?:the |an? )?([a-z]+)")
 _NEXT = re.compile(
     r"[Ww]here does it use (?:this|that|the) ([a-z]+) to ([a-z]+) (?:the |an? )?([a-z]+)"
 )
@@ -164,7 +166,7 @@ def request(query: str, terms: _Terms) -> _Flow | None:
         return None
     role, operation, name = first.groups()
     result, action, receiver = second.groups()
-    if result != name or role == "it":
+    if result != name or role.lower() == "it":
         return None
     subject = frozenset(terms(role))
     if pair.report and role in {"service", "system", "app", "client"}:
@@ -178,15 +180,19 @@ def request(query: str, terms: _Terms) -> _Flow | None:
     report = frozenset(terms(pair.report))
     if pair.report and len(report) < 2:
         return None
-    return Request(report, producer, use)
+    return Request(report, producer, use, role if role[0].isupper() else "")
 
 
-def asks_about_result(query: str) -> bool:
-    """Keep a failed argument check from falling through to a word match."""
-    if len(query) > 256 or " use " not in query:
+def asks_about_result(query: str, terms: _Terms) -> bool:
+    """An unsupported spelling or extra operand still needs an argument check."""
+    if len(query) > 256 or not re.search(r"\bwhere\s+does\s+it\s+use\b.+\bto\b", query, re.I):
         return False
-    pair = paired_locations(query)
-    return bool(pair and _FIRST.fullmatch(pair.first) and _NEXT.fullmatch(pair.second))
+    if len(re.findall(r"\bwhere\b", query, re.I)) < 2:
+        return False
+    # More specific requests, such as detecting the byte order, have
+    # their own checks for the returned value.
+    flow = request(query, terms)
+    return flow is None or isinstance(flow, Request)
 
 
 def candidate(link: Link, req: _Flow, terms: _Terms) -> bool:
@@ -625,6 +631,7 @@ class ResultIndex:
         self._references = cache(file_version_aliases.referenced_members)
         self._versions: dict[ast.FunctionDef, file_version_aliases.Table | None] = {}
         self._replacements = cache(file_keyed_records.replacements)
+        self._overrides = cache(file_local_calls._writes)
         # Capturing the index here would keep the checkout alive in a cycle.
         replacements = self._replacements
         self._changed_fields = cache(
@@ -845,7 +852,16 @@ class ResultIndex:
             if use and (
                 not self._returns(target[0])
                 or (cls and (cls.decorator_list or cls.keywords))
-                or (owner, fn.name) in self._replacements(tree)
+                or fn.name in self._scope(tree).redirected
+                or (
+                    cls
+                    and (
+                        not self._overrides(tree).isdisjoint(
+                            {"*", fn.name, owner + "::*", owner + "::" + fn.name}
+                        )
+                        or self._bindings(cls)["__getattribute__"]
+                    )
+                )
             ):
                 return None
             if not use:

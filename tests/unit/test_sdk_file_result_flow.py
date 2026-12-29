@@ -182,3 +182,56 @@ async def test_the_live_rows_must_name_both_verified_endpoints(
     assert choice.shortlist == expected
     post.assert_awaited_once()
     assert post.await_args and post.await_args.args[0] == "/v1/code.search"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("thumbnail", "Thumbnail"),
+        ("the scale,", "the scale and the format,"),
+        ("that scale", "the resulting scale"),
+        ("use that", "use  that"),
+    ],
+)
+async def test_an_unsupported_request_cannot_bypass_the_argument_check(
+    deferred: bool, old: str, new: str
+) -> None:
+    query = _ASK.replace(old, new)
+    files = {**_FILES, _RENDER: _FILES[_RENDER].replace("resize(scale)", "resize(other)")}
+    catalog = _catalog(files, links=_LINK)
+    local = (
+        catalog.defer_sources(Mock(return_value=files), expected_commit=_REV)
+        if deferred
+        else catalog.with_sources(files, expected_commit=_REV)
+    )
+    assert local
+    agent = Mock(org="main")
+    preview = _preview(catalog, files)
+    agent.transport.post = AsyncMock(return_value=preview)
+    choice = await CodeClient(agent).file_selection(query, namespace="code-parcel", sources=local)
+    assert choice.preview is preview
+    assert not choice.shortlist
+    assert not local.shortlist(query, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "store",
+    [
+        "    def __init__(self): self.show = lambda image: image.copy()\n",
+        "    def __init__(obj): setattr(obj,'show',other)\n",
+        "    def __init__(self): self.__dict__['show'] = other\n",
+    ],
+)
+def test_only_the_selected_class_can_hide_its_method(store: str) -> None:
+    shadow = _INLINE.replace("class Thumbnail:\n", "class Thumbnail:\n" + store)
+    unrelated = _INLINE + "\nclass Other:\n" + store
+    for query in (_ASK, _QUERY, _ASK.replace("thumbnail", "Thumbnail")):
+        _check({**_FILES, _RENDER: shadow}, query, (), links=((0, 2, 1, 0),))
+        _check({**_FILES, _RENDER: unrelated}, query, _PAIR, links=_LINK)
+
+
+def test_a_global_function_is_not_a_method() -> None:
+    text = _INLINE.replace("class Thumbnail:\n", "class Thumbnail:\n    global show\n")
+    _check({**_FILES, _RENDER: text}, _ASK, (), links=_LINK)
