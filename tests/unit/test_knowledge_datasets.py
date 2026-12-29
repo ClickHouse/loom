@@ -1040,19 +1040,33 @@ _SNAPSHOT_DELETES: dict[str, Callable[[RecordingCH], Awaitable[None]]] = {
 }
 
 
-def _catalog(ids: list[str], id_reads: list[bool]) -> RecordingCH:
+def _catalog(ids: list[str], id_reads: list[bool], later: list[bool]) -> RecordingCH:
     """A catalog whose read of the source's dataset ids answers `ids` and notes in
-    `id_reads` whether it ran at sequential consistency; no later row keeps a snapshot."""
+    `id_reads` whether it ran at sequential consistency; no later row keeps a snapshot.
+    `later` notes the same of each statement sent after that read: the read of the
+    snapshots a later row keeps and each delete."""
 
     def dataset_ids(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
         id_reads.append(sequential_reads_active())
         return [{"dataset_id": i} for i in ids]
 
-    return (
+    def kept_snapshots(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        later.append(sequential_reads_active())
+        return []
+
+    ch = (
         RecordingCH()
         .on("SELECT DISTINCT dataset_id", dataset_ids)
-        .on("SELECT DISTINCT snapshot_id", [])
+        .on("SELECT DISTINCT snapshot_id", kept_snapshots)
     )
+    original = ch.execute
+
+    async def execute(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> int:
+        later.append(sequential_reads_active())
+        return await original(sql, params, **kw)
+
+    ch.execute = execute  # type: ignore[method-assign]
+    return ch
 
 
 def _authority(monkeypatch: pytest.MonkeyPatch, authority: str) -> None:
@@ -1078,10 +1092,12 @@ async def test_a_delete_of_snapshots_reads_the_dataset_ids_with_sequential_consi
 ) -> None:
     """Each delete of a source's snapshots reads the datasets' ids from the catalog at
     sequential consistency, under either authority, then deletes the rows of the ids it
-    read before their catalog rows; the scope ends with the read."""
+    read before their catalog rows; the scope ends with the read: every statement after
+    it runs outside the scope."""
     _authority(monkeypatch, authority)
     id_reads: list[bool] = []
-    ch = _catalog(["ds_1"], id_reads)
+    later: list[bool] = []
+    ch = _catalog(["ds_1"], id_reads, later)
     await _SNAPSHOT_DELETES[which](ch)
     assert id_reads == [True]
     deletes = ch.statements(kind="execute")
@@ -1090,15 +1106,21 @@ async def test_a_delete_of_snapshots_reads_the_dataset_ids_with_sequential_consi
         f"DELETE FROM {repo.DATASETS}",
     ]
     assert deletes[0].params["ids"] == ["ds_1"]
+    # after the id read: the read of the snapshots a later row keeps, which only the
+    # delete up to a version sends, then the two deletes
+    assert later == [False] * (3 if which == "up to a version" else 2)
     assert not sequential_reads_active()
 
 
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
 @pytest.mark.parametrize("which", sorted(_SNAPSHOT_DELETES))
 async def test_a_delete_of_snapshots_of_a_source_with_no_dataset_sends_no_delete(
-    which: str, monkeypatch: pytest.MonkeyPatch
+    which: str, authority: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _authority(monkeypatch, "clickhouse")
+    """With no dataset id answered, and none named by Postgres under that authority, no
+    delete is sent."""
+    _authority(monkeypatch, authority)
     id_reads: list[bool] = []
-    ch = _catalog([], id_reads)
+    ch = _catalog([], id_reads, [])
     await _SNAPSHOT_DELETES[which](ch)
     assert len(id_reads) == 1 and ch.statements(kind="execute") == []

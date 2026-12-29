@@ -268,10 +268,10 @@ async def test_a_pass_reads_the_versions_it_deletes_from_the_chunks_their_copies
     assert retired.params["rows"] == [("a.md", 0), ("a.md", 1)]
 
 
-def _version(uri: str, version: int, *, ns: str = NS) -> dict[str, Any]:
+def _version(uri: str, version: int, *, ns: str = NS, org: str = ORG) -> dict[str, Any]:
     """The key of one chunk version of an address, as each of its three tables holds it."""
     return {
-        "org": ORG,
+        "org": org,
         "namespace": ns,
         "embedding_model": "m",
         "source_uri": uri,
@@ -286,7 +286,7 @@ async def test_a_pass_deletes_a_version_only_its_vector_copies_hold_on_clickhous
     """The read of the chunk versions runs on clickhouse-local over the production tables.
     A version of the slice's address below its version floor is named once, whichever of
     the three tables holds a row of it, the vector copies alone too; a version at the
-    floor, another address and another namespace are not."""
+    floor, another address, another namespace and another org are not."""
     kept = KeptCH(
         tmp_path,
         ddl("chunks"),
@@ -303,11 +303,25 @@ async def test_a_pass_deletes_a_version_only_its_vector_copies_hold_on_clickhous
             {**_version("a.md", 104), "chunk_idx": 0},  # at the floor
             {**_version("b.md", 101), "chunk_idx": 0},  # outside the slice
             {**_version("a.md", 100, ns="other"), "chunk_idx": 0},
+            # another org's, at a version no row of the purged org holds
+            {**_version("a.md", 98, org="org-b"), "chunk_idx": 0},
         ],
     )
-    await kept.insert("loom.chunks", [{**_version("a.md", 102), "chunk_idx": 0, "content": "text"}])
     await kept.insert(
-        "loom.chunk_supersessions", [{**_version("a.md", 102), "superseded_at": REMOVED}]
+        "loom.chunks",
+        [
+            {**_version("a.md", 102), "chunk_idx": 0, "content": "text"},
+            # no vector copy and no retirement of this version
+            {**_version("a.md", 103), "chunk_idx": 0, "content": "text"},
+        ],
+    )
+    await kept.insert(
+        "loom.chunk_supersessions",
+        [
+            {**_version("a.md", 102), "superseded_at": REMOVED},
+            # no chunk row and no vector copy of this version
+            {**_version("a.md", 99), "superseded_at": REMOVED},
+        ],
     )
     world.heads = {"a.md": _head(3, "A", live=False)}
     ch = _client(world, chunk_tables=tmp_path)
@@ -315,7 +329,7 @@ async def test_a_pass_deletes_a_version_only_its_vector_copies_hold_on_clickhous
         ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
     )
     assert ch.statements("SELECT DISTINCT source_uri, doc_version")[0].params["vers"] == [104]
-    assert world.versions == [[("a.md", 101), ("a.md", 102)]]
+    assert world.versions == [[("a.md", 99), ("a.md", 101), ("a.md", 102), ("a.md", 103)]]
 
 
 async def test_vectors_has_no_default_and_now_asks_for_the_rebuild(world: _World) -> None:
