@@ -26,6 +26,7 @@ from server.cli import cell_move_remove as remove
 from server.cli import cell_retire
 from server.core import pg
 from server.core.ch import ExternalCHClient, get_client
+from server.erasure.app import org_delete
 from server.erasure.store import org_scope
 from server.settings import settings
 from tests.integration._pg_database import own_database
@@ -158,17 +159,13 @@ async def test_deleted_rows_name_each_deleted_org_with_the_tables_left_holding_i
                 )
             finally:
                 await conn.close()
-            monkeypatch.setattr(remove, "ORGS_PER_READ", 2)
+            monkeypatch.setattr(org_delete, "ORGS_PER_DELETE", 2)
             assert await cell_retire.deleted_rows([a, b, c, d]) == {
                 a: ["loom.agent_events", "loom.instance_transfer_orgs"],
                 b: [org_scope.BATCH_LOGS],
                 c: ["pg:loom.org_token_issuers"],
             }
         finally:
-            for table, engine, org in (
-                ("loom.agent_events", "MergeTree", a),
-                ("loom.instance_transfer_orgs", "ReplacingMergeTree", a),
-                (org_scope.BATCH_LOGS, "MergeTree", b),
-            ):
-                await org_scope.delete_orgs(table, engine, [org], wait_s=60)
+            # The suite's purge takes a's rows; the batch logs have no `org` column.
+            await org_scope.delete_orgs(org_scope.BATCH_LOGS, "MergeTree", [b], wait_s=60)
             await pg.close_pool()

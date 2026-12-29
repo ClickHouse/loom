@@ -1,8 +1,9 @@
 """`loom cell retire` (server/cli/cell_retire.py) and the router's rule on the row
 (`directory.retire_refusal`): a cell leaves service only once it is a serving later cell,
 closed, holding no org, and its stores keep nothing of any org it held. The census's reads
-run here over stand-ins for the router, the cell's stores and its bucket; the moved orgs'
-read over real stores is in tests/integration/test_cell_retire_census.py."""
+run here over stand-ins for the router, the cell's stores and its bucket; its reads of the
+moved and the deleted orgs also run over real stores in
+tests/integration/test_cell_retire_census.py."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import pytest
 from server.cli import cell_control, cell_move, cell_move_remove, cell_retire
 from server.cli import cell_move_inventory as inventory
 from server.core import cell, ch, ch_names, object_store, pg
+from server.erasure.app import org_delete
 from server.erasure.store import org_scope
 from server.router import directory, moves
 from server.settings import settings
@@ -210,7 +212,7 @@ async def test_deleted_rows_count_each_table_once_a_batch_as_decision_reads(
         return [{"t": "loom.audit_outbox", "n": 1 if org == "a" else 0}]
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    monkeypatch.setattr(cell_move_remove, "ORGS_PER_READ", 2)
+    monkeypatch.setattr(org_delete, "ORGS_PER_DELETE", 2)
     assert await cell_retire.deleted_rows(["a", "b", "c"]) == {
         "a": ["pg:loom.audit_outbox"],
         "b": ["loom.agent_events"],
@@ -253,7 +255,7 @@ async def test_deleted_rows_count_the_batch_logs_by_content_directory_id(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
-    monkeypatch.setattr(cell_move_remove, "ORGS_PER_READ", 2)
+    monkeypatch.setattr(org_delete, "ORGS_PER_DELETE", 2)
     assert await cell_retire.deleted_rows(["a", "b", "c"]) == {
         "b": ["loom.agent_events"],
         "c": [org_scope.BATCH_LOGS],
