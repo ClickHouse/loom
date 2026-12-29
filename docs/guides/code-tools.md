@@ -295,6 +295,15 @@ or an assignment that gives another name to `self.__dict__`. This check
 cannot follow arbitrary aliases, generated classes or changes at runtime.
 Use live search when the client cannot establish the call.
 
+If a complete listing omits call links, an unrelated module can still
+contain code that updates an object through a parameter. For a direct
+call between top-level functions such as `rates.convert(amount)`, the
+client checks imports from both files and the package initializer. It
+can set aside a dynamic write through a parameter only when that module
+lies outside these imports. This check covers a single package at the
+root or under `src/` and follows at most 64 modules from each end. An
+uncertain local import or a reachable write leaves the call unconfirmed.
+
 In a JavaScript or TypeScript listing, the same option can also locate a
 nested function by its enclosing name. For example, if `factory` declares
 `readFrame`, try `catalog.shortlist("factory.readFrame", expected_commit=sha)`.

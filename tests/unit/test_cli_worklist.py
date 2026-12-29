@@ -490,8 +490,14 @@ def test_a_waiting_kind_prints_its_whole_reason(
     assert (code, err) == (0, "")
     header, reason = out.split("\n")[:2]
     assert header == "review: 1 waiting, settled by writer (stewardship.review)"
-    assert "A signed-in person who can write the namespace records a review; an agent's" in reason
-    assert "token cannot." in reason
+    assert reason.strip() == BY_NAME["review"].reason
+    assert "An admin scheduled a check" in reason
+    assert "The review owner follows up." in reason
+    assert (
+        "Any signed-in writer or admin with access can record a review. A service account cannot."
+        in reason
+    )
+    assert "Open Owners & review dates" in reason
 
 
 def test_without_a_namespace_it_reads_the_tokens_default_and_says_so(

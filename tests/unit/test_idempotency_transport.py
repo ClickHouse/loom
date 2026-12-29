@@ -1,9 +1,9 @@
 """One idempotency decision for both transports (`gates.idempotency_check`):
 the key is scoped to the verified caller, the end user its token is pinned to
 included, or for an anonymous call to the authorized org; the validated input is
-hashed; a read-only op, one that keeps no replay (`replays`), a dry run of one whose
-dry run keeps none (`dry_run_replays`), a call its op keeps no answer of (`keeps_answer`)
-or a call without a key never reads the cache, and a keyed write of any other op does."""
+hashed; a read-only op, one that keeps no replay (`replays`), a call its op keeps no
+answer of (`keeps_answer`: a dry run, a call that names a disclosure) or a call without
+a key never reads the cache, and a keyed write of any other op does."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from server.auth.jwt import AuthInfo
 from server.core.errors import BackendUnavailableError
 from server.core.read_envelope import AudienceInput
 from server.knowledge.app import source_publication
-from server.operations.base import Operation, Role
+from server.operations.base import Operation, Role, no_dry_run
 from server.transport import gates
 from tests.unit.nesting_transports import IDENT, probe, wire
 
@@ -488,7 +488,7 @@ def test_a_dry_run_of_a_source_update_never_replays(reads: list[Any]) -> None:
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME["knowledge.source.update"]
-    assert op.replays and not op.dry_run_replays
+    assert op.replays and op.keeps_answer is no_dry_run
 
     def decide(**sent: Any) -> gates.Replay:
         inp = KnowledgeSourceUpdateInput(org="acme", namespace="n", name="docs", **sent)
@@ -561,7 +561,7 @@ def test_a_call_that_names_a_disclosure_never_replays(reads: list[Any], name: st
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME[name]
-    assert op.replays and op.dry_run_replays and not op.read_only
+    assert op.replays and op.keeps_answer is not no_dry_run and not op.read_only
 
     def decide(**sent: Any) -> gates.Replay:
         inp = op.input_model.model_validate({**_SENT[name], **sent})

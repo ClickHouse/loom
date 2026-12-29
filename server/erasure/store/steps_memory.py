@@ -102,7 +102,6 @@ from server.erasure.store.predicates import (
     UID,
     USER_SUMMARY_IDS,
     memory_act,
-    names_user,
     resolver_pattern,
     table_session_pred,
 )
@@ -139,7 +138,7 @@ from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
 from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
 from server.memory.domain.refusals import CAPTURE_SKEW_S
-from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
+from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, names_user
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.observability.event_args import (
     _MAX_IDENT_CHARS,

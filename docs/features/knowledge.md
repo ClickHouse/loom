@@ -1792,21 +1792,33 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   reads after the switch only the items whose list, sent by the worker's next full turn,
   names them. A token's namespace claim reads a plain namespace without a grant and is
   not listed. `losing_reach_truncated` is true past 200, or when a collection above that
-  you cannot see grants someone not listed. `decisions.move` counts the decisions mined
-  from the copies that a person confirmed or pinned, or whose outcome was recorded: the
-  switch keeps them. `loom knowledge source assign --dry-run` prints both as
-  `Loses reach:` and `Decisions kept:` lines, and the dashboard's review shows them
-  before the save.
+  you cannot see grants someone not listed. `decisions` counts the decisions mined from
+  the copies that only they support: `move` those a person confirmed, pinned or edited,
+  or whose outcome was recorded, which the switch keeps, and `retire` the unreviewed
+  ones. `loom knowledge source assign --dry-run` prints who loses reach and the `move`
+  count as `Loses reach:` and `Decisions kept:` lines, and the dashboard's review shows
+  them before the save.
 - **To `namespace` (widening)** lets every reader of the namespace read the copies, so
   it needs a confirmed preview. The preview answers `switch: widen`, the `copies` the
   source holds, of those the `access_stale` ones, the people who then read them through
   grants on the namespace and on each collection above it (`readers`), and a
   `preview_sha256` over the live grants made on the namespace itself. The assignment
-  sent with that hash confirms it. Without it, the call answers
-  `PRECONDITION_FAILED` (409, `reason: preview_required`). If a grant on the namespace
-  or the source changed since the preview, the call answers `PRECONDITION_FAILED` (409,
-  `reason: preview_changed`): preview again. The counts are not part of the hash, so
-  ingestion between the preview and the confirm does not refuse it.
+  sent with that hash confirms it. Without it, the call answers `PRECONDITION_FAILED`
+  (409, `reason: preview_required`). If a grant on the namespace or the source changed
+  since the preview, the call answers `PRECONDITION_FAILED` (409,
+  `reason: preview_changed`): preview again. The preview's `decisions` says what happens
+  to the decisions mined from the mirror's copies: once the switch is stored, the `move`
+  ones a person confirmed, pinned or edited move into the namespace with their ids, keys
+  and history, and the `retire` ones nobody reviewed are removed and mined again from
+  the namespace's copies. A confirmed decision whose documents were all removed before
+  the switch is in neither count and stays out of the namespace, read by no one. A
+  decision that could not move yet is named `decisions_left` in the answer's `degraded`,
+  and assigning the source again moves it. Until the worker has sent the copies to the
+  namespace, which it starts once the mirror's copies are retired and finishes with its
+  next complete full sync, a confirmed decision whose documents have a copy in neither
+  place is named `decisions_left` too: an assignment after that sync moves it, or leaves
+  it out when its documents were removed. The counts are not part of the hash, so
+  ingestion or mining between the preview and the confirm does not refuse it.
 
 ```bash
 loom knowledge source assign --namespace docs --name notes --worker-subject sa:docs-sync \
@@ -1818,6 +1830,7 @@ loom knowledge source assign --namespace docs --name notes --worker-subject sa:d
 This widens who reads the copies: every reader of docs reads them once you confirm.
 Copies now: 12.
 Readers then: 3 people, through grants on the namespace and the collections above it.
+2 decisions people confirmed move into docs with their ids; 5 unreviewed decisions are removed and mined again from the copies in docs.
 Read by: every reader of the namespace.
 To confirm: loom knowledge source assign --namespace docs --name notes ... --preview-sha256 <hash>
 ```
@@ -9942,31 +9955,65 @@ Search finds a passage; three other reads cover the rest of the work with a long
   citation of anything else (a chunk past `max_windows`, an index that does not exist,
   another document) is removed from `answer` and listed in `unsupported_citations`,
   since following it would read something the answer did not come from.
-  `cited_chunks` lists each chunk the kept citations name, with the document
-  `revision` the chunk was written as and, for an ingested file, its `locator`. A bracket
-  holding anything else, or naming a source with a blank, comma or semicolon, is prose
-  and stays as written (of nested brackets, the innermost is read). An answer that is
-  empty (no letter or digit) as written or once those citations are removed abstains
-  with `abstain_reason="empty_answer"`. A call sent again with the same idempotency key
-  runs again and answers from the documents its caller may read at that time.
+  Of a list, the items that name chunks read stay, and each other item is removed and
+  listed, so a kept list can be narrower than the one the model wrote; a list none of
+  whose items names a chunk read is removed and listed whole. A window holds documents
+  whose citations are kept or documents whose citations are not, never both, so the list
+  a window is cited by is kept whole or removed whole. Which documents those are is
+  decided over every document of the call, whether or not `max_windows` cuts the read. A
+  chunk's text is data in its window's prompt: it stands between markers that carry the
+  chunk's label, and each note is data in the prompt that folds it
+  ([prompt safety](../architecture/security.md#prompt-safety)). `window_chars` counts
+  each chunk with its markers, and the notes of one fold the same way. The label is the
+  document's address as the model reads it, then `#` and the chunk's index: a character
+  of the address other than a letter, a digit or one of `_ . : / @ + -` reads `_`, as
+  does a letter that renders as a blank. An address longer than 190 characters, and one
+  that cannot stand in a citation, reads as at most its first 173 characters, `.` and 16
+  hexadecimal characters of the SHA-256 of the whole address. The model cites a chunk by
+  its label, and `answer` and `citations` name it by its document's address as stored: a
+  chunk of `wiki/Refunds?rev=3`, which the model reads as `wiki/Refunds_rev_3#0`, is
+  cited as `[wiki/Refunds?rev=3#0]`. An address cannot stand in a citation when it holds
+  a blank, `,`, `;`, `[` or `]`, which end a citation's source, a character whose
+  compatibility form holds one of them (a full-width comma or bracket, or a spacing
+  accent such as `´`, whose form holds a blank), or a character a reader does not see
+  (such as a control or format character, the zero-width joiners among them, a variation
+  selector or a letter that renders as a blank). No citation of its chunks is kept: each
+  is removed from `answer` and listed in `unsupported_citations`, so a citation an
+  answer keeps holds the stored address of a document the call read. A document that
+  should be cited takes an address without those characters, such as a URL with each of
+  them percent-encoded, a blank as `%20`. An address that holds `#` is cited as stored,
+  and a citation's index or range is its last `#` field: `[guide#3#0]` cites chunk 0 of
+  `guide#3`. `unsupported_citations` holds each removed citation as the model wrote it.
+  `cited_chunks` lists each chunk the kept citations name by its address as stored, with
+  the document `revision` the chunk was written as and, for an ingested file, its
+  `locator`. Two documents of one call whose addresses read alike reach the model under
+  one label, so a citation of that form names neither: it is removed from `answer` and
+  listed in `unsupported_citations`, as a citation of a chunk that was not read is. A
+  bracket holding anything else, or naming a source with a blank, comma or semicolon, is
+  prose and stays as written (of nested brackets, the innermost is read). An answer that
+  is empty (no letter or digit) as written or once those citations are removed, or that
+  still changes on the eighth pass that grounds its brackets, abstains with
+  `abstain_reason="empty_answer"`. A call sent again with the same idempotency key runs
+  again and answers from the documents its caller may read at that time.
   With `datasets` (up to four, `source_uri`, `dataset_id` and an `alias`, as
   `knowledge.query` takes them; `source_uris` is then optional), the model reads the
-  task and the datasets' schemas and proposes a `knowledge.query` plan, which the
-  server checks and runs over every row; the result is a note the answer cites as
-  `[knowledge.query#1]`, and `calculations` returns it with its `receipt`. The model
-  never writes SQL, and a plan it proposes cannot name another dataset. It abstains
-  rather than guesses: `needs_clarification` when a dataset's schema needs an answer
-  (`knowledge.dataset_approve`), `ambiguous` when the model would need to ask which
-  column, unit, period or relation is meant (`clarification` holds the question), and
-  `invalid_plan` when no plan it proposes holds (it is told why once and tries again).
-  It needs a real LLM provider.
+  task and the datasets' schemas, their names as data, and proposes a `knowledge.query`
+  plan, which the server checks and runs over every row; the result is a note the answer
+  cites as `[knowledge.query#1]`, and `calculations` returns it with its `receipt`. The
+  model never writes SQL, and a plan it proposes cannot name another dataset. It
+  abstains rather than guesses: `needs_clarification` when a dataset's schema needs an
+  answer (`knowledge.dataset_approve`), `ambiguous` when the model would need to ask
+  which column, unit, period or relation is meant (`clarification` holds the question),
+  and `invalid_plan` when no plan it proposes holds (it is told why once and tries
+  again). It needs a real LLM provider.
 
 `memory.ask` also reads knowledge: it runs one hybrid knowledge search over the same
 namespace, a collection with the collections inside it, and appends the passages as a
 citable block, each named by its namespace when they come from several (per request
 `knowledge=false` opts out). It routes a summary-shaped question to
 `knowledge.synthesize` when the knowledge search concentrates on a few documents of one
-namespace, and reads them there. See [search and ask](./memory/search-and-ask.md).
+namespace, and reads them there; the answer then cites a chunk as that read's `answer`
+does. See [search and ask](./memory/search-and-ask.md).
 
 ### Reading an item's links
 
