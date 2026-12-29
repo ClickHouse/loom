@@ -1,13 +1,14 @@
 """The masking and compaction passes on content shards
 (server/erasure/app/content_masking.py, server/erasure/app/content_compaction.py,
 server/erasure/store/content_passes.py) without stores: the tables each delete names and how
-its statement reads the run's keys, a version restored or being restored left; a run's
-order, from its one staging insert to its watermarks, which advance only after every delete;
-deleted versions in each table's one delete, with no writer stopped; a live training's hold
-on the watermark and the first run after it; held and dropped namespaces; the compaction's
-centre slices, then its erased heads below what both passes read, group deletion under the
-writer leases and part batches; the worker's interval and its failed shards; and the
-receipts a content scope leaves unstamped.
+its statement reads the run's keys, a version restored or being restored left, and the
+markers a run stages once their restores can no longer land; a run's order, from its one
+staging insert to its watermarks, which advance only after every delete; deleted versions
+in each table's one delete, with no writer stopped; a live training's hold on the watermark
+and the first run after it; held and dropped namespaces; the compaction's centre slices,
+then its erased heads below what both passes read, group deletion under the writer leases
+and part batches; the worker's interval and its failed shards; and the receipts a content
+scope leaves unstamped.
 tests/integration/test_content_passes_pg.py runs both passes on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -132,7 +133,7 @@ def test_each_delete_reads_its_runs_keys_by_kind_with_its_tables_key_first() -> 
 def test_a_delete_that_takes_deleted_versions_leaves_those_restored_or_being_restored() -> None:
     # A restore makes a deleted version live again and writes its rows again, after its
     # marker and before its head: each delete that takes `deleted` reads both when it
-    # applies and leaves those versions.
+    # applies and leaves those versions, by a marker only while its head can still land.
     restored = "NOT IN (\n    SELECT org_id, ns_id, doc_key, content_version FROM heads"
     for table, states in store.MASKED.items():
         sql = store.mask_sql(table, states, dropping=False)
@@ -143,7 +144,8 @@ def test_a_delete_that_takes_deleted_versions_leaves_those_restored_or_being_res
             assert (
                 "OR (org_id, ns_id, doc_key, content_version, max(head_version)) IN (\n"
                 "            SELECT org_id, ns_id, doc_key, content_version, head_version "
-                "FROM pass_sets\n            WHERE run = 0 AND kind = 'restoring'))"
+                "FROM pass_sets\n            WHERE run = 0 AND kind = 'restoring'\n"
+                "              AND ins_time > {marker_cutoff:DateTime64(3)}))"
             ) in sql
     assert {t for t, s in store.MASKED.items() if store.DELETED in s} == {
         "vector_codes",
@@ -151,6 +153,36 @@ def test_a_delete_that_takes_deleted_versions_leaves_those_restored_or_being_res
         "postings",
         "embed_queue",
     }
+
+
+async def test_a_run_stages_the_markers_whose_restores_can_no_longer_land() -> None:
+    # A marker counts until the orphan lag past it: a run stages those its namespace's
+    # window less the lag holds, which its deletes no longer count.
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class _Client:
+        async def execute(self, sql: str, params: dict[str, Any], **_kw: Any) -> None:
+            sent.append((sql, params))
+
+    lag = timedelta(minutes=25)
+    windows = [
+        store.Window(7, 11, NOW - timedelta(hours=1), 0),
+        store.Window(7, 12, cm.EPOCH, 0),
+    ]
+    client: Any = _Client()
+    await store.stage(
+        client, 42, windows, upto=NOW, orphans_to=0, orphan_lag_s=lag.total_seconds(), dropping=[]
+    )
+    [(sql, params)] = sent
+    assert params["markers_after"] == [NOW - timedelta(hours=1) - lag, cm.EPOCH]
+    assert params["marker_cutoff"] == store.marker_cutoff(NOW, lag.total_seconds()) == NOW - lag
+    assert (
+        "SELECT org_id, ns_id, {run:UInt64}, 'deleted', doc_key, content_version, 0,\n"
+        "       any(org), any(namespace)\nFROM heads\n"
+    ) in sql
+    assert "WHERE run = 0 AND kind = 'restoring' AND (org_id, ns_id) IN {keys:" in sql
+    assert "AND ins_time <= {marker_cutoff:DateTime64(3)})\n" in sql
+    assert "HAVING toString(argMax(state, head_version)) = 'deleted'\nUNION ALL" in sql
 
 
 def test_a_rewrite_names_a_content_table_and_batches_parts() -> None:
@@ -287,9 +319,12 @@ async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advanc
         (11, NOW - timedelta(hours=1)),
         (12, cm.EPOCH),
     ]
-    # One delete a table: every table for the dropped namespace, the staged states each.
+    # One delete a table: every table for the dropped namespace, the staged states each,
+    # each counting the restore markers a later run's insert stages.
     masks = {c[1][0]: (c[1][2], c[1][3]) for c in _named(shard.calls, "mask")}
     assert list(masks) == list(store.DROPPED)
+    cutoff = upto - timedelta(seconds=cm.orphan_lag_s())
+    assert {c[2]["cutoff"] for c in _named(shard.calls, "mask")} == {cutoff}
     assert masks["heads"] == (["head"], True)
     assert masks["segments"] == (["erased"], True)
     assert masks["term_df"] == ([], True)

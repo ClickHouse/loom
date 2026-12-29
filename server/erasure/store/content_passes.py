@@ -9,8 +9,9 @@ INSERT … SELECT, then sends one lightweight delete per table that reads them b
 (`mask`). Each delete reads its subquery while it applies, so it runs with
 `allow_nondeterministic_mutations`, and nothing changes the run's rows until every delete
 has returned and the run's partition is dropped (`drop_run`). A delete that takes deleted
-versions reads their heads then too, and leaves each one a restore made live again or is
-making live: a restore inserts its marker before the version's rows (`_RESTORED`).
+versions reads their heads then too, and leaves each one a restore made live again or can
+still make live: a restore inserts its marker before the version's rows (`_RESTORED`), and
+a later run stages the version of a marker whose restore can no longer land.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from __future__ import annotations
 import secrets
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 from uuid import UUID
 
@@ -73,6 +74,10 @@ _COLUMNS = "org_id, ns_id, run, kind, doc_key, content_version, head_version, or
 # - each version whose segments its namespace's orphan window holds and that has no head
 #   row: a batch that never reached its head insert, which no head insert can still land
 #   for, staged as `withdrawn`, as its closing record would end it;
+# - each version a restore's marker inserted in its namespace's window less the orphan lag
+#   names, whose newest head is still `deleted`: a restore that did not land and no longer
+#   can, staged as `deleted`, so its rows go, and the version's own that a run left for the
+#   marker;
 # - each dropped namespace.
 _STAGE = f"""/* content:masking_stage */
 INSERT INTO pass_sets ({_COLUMNS})
@@ -110,14 +115,27 @@ WHERE (org_id, ns_id) IN {_KEYS}
       WHERE (org_id, ns_id) IN {_KEYS} AND ins_time > {{headed_since:DateTime64(3)}})
 GROUP BY org_id, ns_id, doc_key, content_version
 UNION ALL
+SELECT org_id, ns_id, {{run:UInt64}}, '{DELETED}', doc_key, content_version, 0,
+       any(org), any(namespace)
+FROM heads
+WHERE (org_id, ns_id) IN {_KEYS}
+  AND (org_id, ns_id, doc_key, content_version) IN (
+      SELECT org_id, ns_id, doc_key, content_version FROM pass_sets
+      WHERE run = {RESTORES_RUN} AND kind = '{RESTORING}' AND (org_id, ns_id) IN {_KEYS}
+        AND ins_time > {{markers_after:Array(DateTime64(3))}}[{_AT}]
+        AND ins_time <= {{marker_cutoff:DateTime64(3)}})
+GROUP BY org_id, ns_id, doc_key, content_version
+HAVING toString(argMax(state, head_version)) = '{DELETED}'
+UNION ALL
 SELECT d.1, d.2, {{run:UInt64}}, '{DROPPING}', toFixedString('', 16), 0, 0, '', ''
 FROM (SELECT arrayJoin({{dropping:Array(Tuple(UInt64, UInt64))}}) AS d)
 """
-# The run's deleted versions a restore made live again or is making live when a delete
-# reads them, whose rows the delete leaves: those whose newest head is `live`, and those a
-# restore's marker names at their newest head. A restore inserts its marker before the
-# version's rows and its head after them, so a delete that could take those rows, which
-# reads its subquery after the rows it may take were inserted, finds one or the other.
+# The run's deleted versions a restore made live again or can still make live when a
+# delete reads them, whose rows the delete leaves: those whose newest head is `live`, and
+# those a restore's marker names at their newest head, inserted after `marker_cutoff`. A
+# restore inserts its marker before the version's rows and its head after them, so a delete
+# that could take those rows, which reads its subquery after the rows it may take were
+# inserted, finds one or the other. An older marker's restore has landed or never will.
 _RESTORED = f"""(org_id, ns_id, doc_key, content_version) NOT IN (
     SELECT org_id, ns_id, doc_key, content_version FROM heads
     WHERE (org_id, ns_id, doc_key, content_version) IN (
@@ -127,7 +145,8 @@ _RESTORED = f"""(org_id, ns_id, doc_key, content_version) NOT IN (
     HAVING toString(argMax(state, head_version)) = 'live'
         OR (org_id, ns_id, doc_key, content_version, max(head_version)) IN (
             SELECT org_id, ns_id, doc_key, content_version, head_version FROM pass_sets
-            WHERE run = {RESTORES_RUN} AND kind = '{RESTORING}'))"""
+            WHERE run = {RESTORES_RUN} AND kind = '{RESTORING}'
+              AND ins_time > {{marker_cutoff:DateTime64(3)}}))"""
 _STAGED = (
     "/* content:masking_staged */ SELECT kind, count() AS n FROM pass_sets "
     "WHERE run = {run:UInt64} GROUP BY kind"
@@ -165,7 +184,7 @@ def _key(table: str) -> tuple[str, str]:
 
 def mask_sql(table: str, states: Collection[str], dropping: bool) -> str:
     """The run's one delete on `table`: the rows of the staged versions of `states`, but
-    those of a deleted version a restore made live again or is making live, and with
+    those of a deleted version a restore made live again or can still make live, and with
     `dropping` every row of the run's dropped namespaces."""
     terms = []
     if states:
@@ -264,6 +283,12 @@ async def write_marks(c: ch.ContentShardClient, rows: Sequence[Mapping[str, Any]
         await c.insert("pass_marks", [dict(r) for r in rows])
 
 
+def marker_cutoff(upto: datetime, orphan_lag_s: float) -> datetime:
+    """The newest restore marker a run whose window ends at `upto` no longer counts: the
+    orphan lag before it, by when the marker's restore has landed its head or never will."""
+    return utc(upto) - timedelta(seconds=orphan_lag_s)
+
+
 async def stage(
     c: ch.ContentShardClient,
     run: int,
@@ -275,8 +300,9 @@ async def stage(
     dropping: Iterable[tuple[int, int]],
 ) -> None:
     """Stage run `run`'s keys (`_STAGE`): the versions whose heads changed in each window up
-    to `upto`, the headless versions written in each orphan window up to `orphans_to`, and
-    the namespaces of `dropping`."""
+    to `upto`, the headless versions written in each orphan window up to `orphans_to`, the
+    deleted versions of the restore markers inserted in each window less the orphan lag,
+    and the namespaces of `dropping`."""
     since = [utc(w.since) for w in windows]
     after = [w.orphans_after for w in windows]
     orphans_from = min(after, default=orphans_to)
@@ -284,6 +310,8 @@ async def stage(
     # Every head row of a version written in an orphan window is inserted after the version
     # was written; the lag covers the writer's clock against the shard's.
     headed_since = datetime.fromtimestamp(max(0.0, orphans_from / 1e9 - orphan_lag_s), UTC)
+    epoch = datetime.fromtimestamp(0, UTC)
+    lag = timedelta(seconds=orphan_lag_s)
     # A retry selects again what a cut attempt left: a deduplication token, which names each
     # block by its index, would drop the retry's first blocks whatever they hold.
     await c.execute(
@@ -299,6 +327,8 @@ async def stage(
             "orphans_to": orphans_to,
             "orphans_after": after,
             "headed_since": headed_since,
+            "markers_after": [max(epoch, s - lag) for s in since],
+            "marker_cutoff": marker_cutoff(upto, orphan_lag_s),
             "dropping": sorted(dropping),
         },
         dedup=False,
@@ -312,13 +342,21 @@ async def staged(c: ch.ContentShardClient, run: int) -> dict[str, int]:
 
 
 async def mask(
-    c: ch.ContentShardClient, table: str, run: int, states: Collection[str], dropping: bool
+    c: ch.ContentShardClient,
+    table: str,
+    run: int,
+    states: Collection[str],
+    dropping: bool,
+    *,
+    cutoff: datetime,
 ) -> None:
     """Run `run`'s delete on `table` (`mask_sql`), returned once applied: a patch part on a
-    table of `PATCHED`, a mask every replica has applied on any other."""
+    table of `PATCHED`, a mask every replica has applied on any other. It counts the restore
+    markers inserted after `cutoff` (`marker_cutoff`)."""
     sql = mask_sql(table, states, dropping)
+    params = {"run": run, "states": sorted(states), "marker_cutoff": utc(cutoff)}
     with governance_journal.not_journalled("content.masking"):
-        await c.execute(sql, {"run": run, "states": sorted(states)}, settings=mask_settings(table))
+        await c.execute(sql, params, settings=mask_settings(table))
 
 
 def new_run() -> int:

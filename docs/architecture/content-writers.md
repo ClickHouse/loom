@@ -238,7 +238,8 @@ bug leaves.
    that carries its version's segments indexes them again. A restore of a deleted version
    first inserts its marker in `pass_sets` (`content_batch.restore_marker`), answered
    before any other row goes, so a masking delete that could take the rows it writes
-   leaves the version ([the masking pass](content-shards.md#the-masking-pass)).
+   leaves the version while its head can still land ([the masking
+   pass](content-shards.md#the-masking-pass)).
 5. **Heads.** The commit point. The insert carries a guard beside the start guard
    (`ch.insert_guard`, `content_placement.head_guard`): it lands only while the
    namespace's `placement` row is `active` at the writer's generation, or, for an erasure

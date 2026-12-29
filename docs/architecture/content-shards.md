@@ -107,7 +107,7 @@ rebuilds them on its target.
 | `metering`, `writer_epochs`                          | SummingMergeTree `(…, hour, metric)`; MergeTree `(…, writer_bucket, epoch)`                                                          | usage counts; a writer bucket's epochs                                                                                                                   |
 | `held_keys`                                          | ReplacingMergeTree, `(…, doc_key, content_version, hold_no)`                                                                         | a held version's document key, wrapped under its hold's key                                                                                              |
 | `document_blobs`                                     | ReplacingMergeTree(`created_at`), `(…, sha256, hold_no, part)`                                                                       | an original's sealed bytes, one row per part of at most 64 MiB, read back in `part` order                                                                |
-| `pass_marks`, `hold_waits`, `pass_sets`              | ReplacingMergeTree `(…, pass)` and `(…, hold, erasure, doc_key)`; MergeTree `(…, run, kind, doc_key, content_version, head_version)` | the passes' watermarks and marks, the documents a step skipped under a hold, a pass run's keys                                                           |
+| `pass_marks`, `hold_waits`, `pass_sets`              | ReplacingMergeTree `(…, pass)` and `(…, hold, erasure, doc_key)`; MergeTree `(…, run, kind, doc_key, content_version, head_version)` | the passes' watermarks and marks, the documents a step skipped under a hold, a pass run's keys and the restores' markers                                 |
 | the cell's per-document tables of a content document | the cell table's engine, `(org_id, ns_id, …)` with `doc_key` for the address                                                         | through a join with the document's head                                                                                                                  |
 
 The per-document tables are the datasets, discussion turns, parses, anchors, facets, links,
@@ -151,7 +151,9 @@ covers its originals with its other rows.
 `ns_id = X`, an `IN` list and a tuple `(org_id, ns_id) IN`, so a namespace's reads open only
 its partition's parts. `document_blobs` takes the same partition. `pass_sets` is partitioned
 by run, so a finished run's keys leave by `DROP PARTITION`, which is not a mutation; its
-30-day TTL removes an abandoned run's. `term_changes` is partitioned by hour, so an hour the
+30-day TTL removes an abandoned run's. Its partition 0 holds the restores' markers, which no
+`DROP PARTITION` removes: they leave with the TTL, or with their namespace's drop ([the
+masking pass](#the-masking-pass)). `term_changes` is partitioned by hour, so an hour the
 term statistics refresh has copied leaves by `DROP PARTITION` too. Every other table is
 unpartitioned. No table has a projection.
 
@@ -1621,6 +1623,9 @@ random, then reads them back by kind under sequential consistency:
   namespace's window less the orphan lag, twice `content_writer_lease_ttl_seconds` plus the
   send bound: a batch that never reached its head insert, for which no head insert can still
   land, staged `withdrawn`, as its next holder's closing record would end it;
+- each version that a restore's marker inserted in its namespace's window less the orphan
+  lag names and whose newest head is still `deleted`: a restore that did not land and no
+  longer can, staged `deleted` (below);
 - each dropped namespace, as one `dropping` row.
 
 Each table then gets one lightweight delete, with `allow_nondeterministic_mutations`, that
@@ -1638,18 +1643,22 @@ A superseded version keeps its head rows and segments for history reads, and a d
 its vectors and per-document rows, which `knowledge.restore` brings back with the code rows,
 chunk terms and postings it writes again. A delete that takes deleted versions leaves each
 one whose newest head is `live` when it reads it, or that a restore's marker names at its
-newest head. A writer's restore of a deleted version inserts that marker, a `pass_sets` row
-in partition 0, which no run number takes, before the version's rows, and its head after
-them ([the batch](content-writers.md#the-batch)). A delete takes only rows inserted before
-it reads its subquery, so one that could take a restore's rows finds its marker or its head.
-A restore that does not land after its marker leaves the version's rows to the
-retired-version purge, as no later run stages the version until one of its heads changes.
-Every other table loses rows only with a dropped namespace: term counts, centres, access
-groups and bitmaps hold no document, an original's rows are shared by every upload of its
-bytes, and a head row names no sync entry. The deletes on `heads`, `vectors` and
-`chunk_terms` run with `lightweight_delete_mode = 'lightweight_update_force'` and write a
-patch part ([partitions and parts](#partitions-and-parts)); a posting's delete matches the
-staged keys' first 8 bytes, its `doc_key8`.
+newest head while that restore's head can still land. A writer's restore of a deleted
+version inserts that marker, a `pass_sets` row in partition 0, which no run number takes,
+before the version's rows, and its head after them ([the
+batch](content-writers.md#the-batch)). A delete takes only rows inserted before it reads its
+subquery, so one that could take a restore's rows finds its marker or its head. A delete
+counts only the markers inserted after its run's window end less the orphan lag, by when an
+older marker's restore has landed its head or never will. A restore that did not land leaves
+the version `deleted` at the head its marker names, since its close writes no head for a
+version that has one; the run whose window less the orphan lag holds the marker stages the
+version, and its deletes take the restore's rows and the version's own rows that an earlier
+run left for the marker. Every other table loses rows only with a dropped namespace: term
+counts, centres, access groups and bitmaps hold no document, an original's rows are shared
+by every upload of its bytes, and a head row names no sync entry. The deletes on `heads`,
+`vectors` and `chunk_terms` run with `lightweight_delete_mode = 'lightweight_update_force'`
+and write a patch part ([partitions and parts](#partitions-and-parts)); a posting's delete
+matches the staged keys' first 8 bytes, its `doc_key8`.
 
 Once every delete has returned, each dropped namespace's restore markers, its batch logs and
 term statistics (on the cell's service, [the batch log](content-writers.md#the-batch-log),

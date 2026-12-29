@@ -12,10 +12,11 @@ Each run of a shard, on its writer service:
 2. stages, in one insert into `pass_sets` under its run number, the versions whose head
    rows were inserted since each namespace's watermark and up to the recount's settle time
    ago, by their newest head; the headless versions of a batch that never reached its head
-   insert, once no head insert can land for them; and the dropped namespaces;
+   insert, once no head insert can land for them; the deleted versions of a restore that
+   did not land, once it no longer can; and the dropped namespaces;
 3. sends one lightweight delete per table (`census.CONTENT_MASKS`, and every table for a
    dropped namespace), each reading the run's keys by kind, but a deleted version a
-   restore made live again or is making live (`content_passes._RESTORED`);
+   restore made live again or can still make live (`content_passes._RESTORED`);
 4. once every delete has returned, deletes each dropped namespace's restore markers, batch
    logs and lease rows and turns its `placement` row `dropped`, drops the run's partition,
    and only then advances the watermarks.
@@ -100,8 +101,9 @@ def _ns(at: datetime) -> int:
 
 
 def orphan_lag_s() -> float:
-    """How long after a version was written a head insert can still land for it: a lease
-    holder's batch lands within its lease's TTL past its last renewal and the send bound."""
+    """How long after a version was written, or a restore's marker inserted, a head insert
+    can still land for it: a lease holder's batch lands within its lease's TTL past its last
+    renewal and the send bound."""
     return 2 * settings.content_writer_lease_ttl_seconds + rmt_carry.send_bound_s()
 
 
@@ -225,13 +227,15 @@ async def mask_shard(shard_id: int, result: Result) -> None:
         kinds = await store.staged(c, run)
     result.staged += sum(kinds.values())
     dropping = DROPPING in kinds
+    # The deletes count the restore markers inserted after it, which a later run stages.
+    cutoff = store.marker_cutoff(upto, lag_s)
     for table in store.DROPPED:
         states = [s for s in store.MASKED.get(table, ()) if s in kinds]
         if not states and not dropping:
             continue
         pass_context.check_stop()
         with within():
-            await store.mask(c, table, run, states, dropping)
+            await store.mask(c, table, run, states, dropping, cutoff=cutoff)
         result.deletes += 1
     if found.dropped:
         await _finish_drops(c, found.dropped)

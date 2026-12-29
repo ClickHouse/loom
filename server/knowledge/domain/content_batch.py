@@ -570,7 +570,8 @@ def chunk_terms(doc_key: bytes, rows: Iterable[Any]) -> list[dict[str, Any]]:
 # A restore's marker: a `pass_sets` row in a partition no pass run's number takes, naming
 # the deleted version a restore makes live again and the head it read. The batch inserts it
 # before the version's rows, so a masking delete that could take them reads it and leaves
-# the version (docs/architecture/content-shards.md#the-masking-pass).
+# the version while the restore's head can still land; a later run stages the version of
+# one that did not land (docs/architecture/content-shards.md#the-masking-pass).
 RESTORES_RUN: Final = 0
 RESTORING: Final = "restoring"
 

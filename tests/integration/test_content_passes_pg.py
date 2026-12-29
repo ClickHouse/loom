@@ -7,12 +7,14 @@ to a read that skips the patch parts. An erased withdrawn version keeps only the
 its erasure wrote. A superseded version keeps its heads and segments, a deleted one its
 vectors too, and both lose their code rows, chunk terms, postings and queued chunks; a
 version restored while a run deletes keeps the rows its restore wrote, one whose restore was
-between its rows and its head included. A headless version that no head insert can still
-land for loses its segments. A dropped namespace's old id loses its rows of every table but
-its `dropped` `placement` row, its restore markers, and its batch logs, term statistics and
-lease rows. An erased head leaves only once the masking pass and the centre recompute have
-read it, and one whose version kept an earlier row stays. An access group a record a day old
-found unreferenced goes with its members, under the writer leases, which go back."""
+between its rows and its head included, and one whose restore failed after its marker keeps
+them until its head could no longer land, then loses them. A headless version that no head
+insert can still land for loses its segments. A dropped namespace's old id loses its rows of
+every table but its `dropped` `placement` row, and its restore markers, batch logs, term
+statistics and lease rows. An erased head leaves only once the masking pass and the centre
+recompute have read it, and one whose version kept an earlier row stays. An access group a
+record a day old found unreferenced goes with its members, under the writer leases, which go
+back."""
 
 from __future__ import annotations
 
@@ -369,6 +371,51 @@ async def test_a_restore_between_its_rows_and_its_head_keeps_them_across_a_run(
     assert (await _stored(c, entry, THEIRS)).state == "live"
     rows = await _version_rows(c, entry, THEIRS, version)
     assert all(rows.values()), rows
+
+
+async def test_a_restore_that_failed_after_its_marker_loses_its_rows_once_it_cannot_land(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    entry = await _namespace("cp-restore-failed")
+    shard_id, c = await _shard(entry)
+    version, restore = await _deleted_version(entry, c)
+    deleted = await _heads(c, entry, THEIRS)
+    real_heads = cw._insert_heads
+    armed = [True]
+
+    async def insert_heads(*args: Any, **kw: Any) -> bool:
+        # The restore's marker and rows are in; its head insert fails.
+        if armed and armed.pop():
+            raise RuntimeError("the heads insert failed")
+        return await real_heads(*args, **kw)
+
+    monkeypatch.setattr(cw, "_insert_heads", insert_heads)
+    with pytest.raises(writer_client.OutcomeUnknown):
+        await cw.submit(entry, [restore])
+    # Its close writes no head for a version that has one: the version stays deleted.
+    await cw.release(cw._writers.buckets[(entry.org, entry.namespace, 0)])
+    assert await _heads(c, entry, THEIRS) == deleted
+    # The run that stages the deleted head meets the marker, which its restore's head could
+    # still land past: every row of the version stays.
+    await _mask(shard_id)
+    rows = await _version_rows(c, entry, THEIRS, version)
+    assert all(rows.values()), rows
+    real_now = store.now
+    past = timedelta(seconds=content_masking.orphan_lag_s() + 60)
+
+    async def later(c: ch.ContentShardClient) -> Any:
+        return await real_now(c) + past
+
+    # Past the orphan lag a run stages the version from its marker alone, which its deletes
+    # no longer count: the restore's rows go, and the version's own the first run left.
+    monkeypatch.setattr(store, "now", later)
+    result = await _mask(shard_id)
+    assert result.staged >= 1
+    rows = await _version_rows(c, entry, THEIRS, version)
+    derived = {"vector_codes": 0, "chunk_terms": 0, "postings": 0, "embed_queue": 0}
+    assert {t: rows[t] for t in derived} == derived, rows
+    assert rows["heads"] == len(deleted) and rows["segments"] and rows["vectors"]
 
 
 async def test_an_erased_head_waits_for_the_masking_pass_and_the_centres(

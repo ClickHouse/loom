@@ -1700,7 +1700,8 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
         b.lists, shard, b.entry.org_id, b.entry.ns_id, built.coded
     )
     with _sending(b):
-        # A masking delete that could take a restored version's rows reads its marker first.
+        # The markers go first: a masking delete that could take a restored version's rows
+        # then reads its marker or its head.
         await shard_writes.insert(shard, "pass_sets", built.restoring)
         await _send_before_heads(shard, built)
         try:
