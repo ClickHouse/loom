@@ -2,9 +2,10 @@
 the documents whose read carried no title, link or date, one read per answer.
 
 A row is read only at an address a verified receipt named, inside the answer's set, whose
-namespaces are never mirrors, so no mirror row is read. A failed read leaves the fields as
-the receipts gave them and notes the degradation: the answer and its verification never
-depend on it.
+namespaces are never mirrors, so no mirror row is read. Its title and tags are masked under
+its item for the request, as a search hit's are (`field_masking.mask_texts`). A failed
+read, of the rows or of the field classes, leaves the fields as the receipts gave them
+and notes the degradation: the answer and its verification never depend on it.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from typing import Any
 
 from server.assistant.api.models import AssistantCitation
 from server.assistant.domain.citation_fields import row_fields
-from server.knowledge.app import hit_documents
+from server.knowledge.app import field_masking, hit_documents
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -25,18 +26,25 @@ async def live_rows(
     org: str, namespaces: Sequence[str], refs: Sequence[tuple[str, str]]
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """`row_fields` of the live documents at `refs`, each `(namespace, source_uri)`, in
-    one read: a ref outside `namespaces` is never read. A failed read answers {} and
-    notes `assistant: citation_rows_unread`."""
+    one read: a ref outside `namespaces` is never read. Each row's title and tags are
+    masked under its item first. A failed read, or field classes that cannot be read,
+    answers {} and notes `assistant: citation_rows_unread`."""
     wanted = sorted({(ns, uri) for ns, uri in refs if uri and ns in namespaces})
     if not wanted:
         return {}
     try:
         rows = await hit_documents.page_rows(org, wanted)
+        keys = [(row["namespace"], row["source_uri"]) for row in rows]
+        texts = [(str(row.get("title") or ""), *(row.get("tags") or ())) for row in rows]
+        masked = await field_masking.mask_texts(org, list(zip(keys, texts, strict=True)), "search")
     except Exception as e:  # noqa: BLE001 — a citation keeps the fields its read gave it
         degradations.partial("assistant", "citation_rows_unread", e)
         log.warning("citation rows unread: %s", type(e).__name__)
         return {}
-    return {(row["namespace"], row["source_uri"]): row_fields(row) for row in rows}
+    return {
+        key: row_fields({**row, "title": title, "tags": tags})
+        for key, row, (title, *tags) in zip(keys, rows, masked, strict=True)
+    }
 
 
 async def fill(org: str, namespaces: Sequence[str], citations: Sequence[AssistantCitation]) -> None:

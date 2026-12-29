@@ -70,7 +70,7 @@ from server.core.per_item_scope import Rows
 from server.erasure.api.erasure import ExportMatchedId, ExportPersonScope
 from server.erasure.app import speaker_added, speaker_outside, speaker_preview
 from server.erasure.app.saga_steps import folded_spellings
-from server.erasure.domain import per_item_rows
+from server.erasure.domain import export_pages, per_item_rows
 from server.erasure.domain.keep_out import FormKind
 from server.erasure.domain.scope_sentences import (
     EXPORT_OUTSIDE_SENTENCE,
@@ -154,13 +154,16 @@ def _recorded_person(org: str, scope: SpeakerScope, person: HashedPerson) -> boo
 
 async def person(org: str, scope_value: str, caller: AuthInfo | None) -> Person:
     """The export's person, its Loom user ids not read (`loom_users`): the caller
-    authorized on every namespace of the request as a preview of them is, then the record
-    read for the namespaces it still holds, in one statement, and its person row, each
-    while a saga could still copy the record. A record that holds none of them, or no
-    person row, refuses `preview_stale`; a request naming an identifier the person row
-    does not hold refuses `preview_mismatch`."""
+    authorized on every namespace of the request as a preview of them is, and refused as
+    a preview is where a field class is hidden from the request in one of them
+    (`speaker_preview.refuse_hidden_classes`), then the record read for the namespaces it
+    still holds, in one statement, and its person row, each while a saga could still copy
+    the record. A record that holds none of them, or no person row, refuses
+    `preview_stale`; a request naming an identifier the person row does not hold refuses
+    `preview_mismatch`."""
     scope = parse_speaker_scope(scope_value)
     await speaker_preview.authorized_namespaces(org, scope.namespaces, caller)
+    await speaker_preview.refuse_hidden_classes(org, scope.namespaces, export_pages.OP)
     held = await speaker_items.preview_markers(
         org, scope.preview_id, scope.namespaces, younger_than=speaker_items.PREVIEW_COPYABLE
     )

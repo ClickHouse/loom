@@ -9,8 +9,9 @@ check's verdict on the draft's stored tokens, made on this call under the caller
 token (`citation_passage.passages`), with the text around the quotes when every one of
 them stands. Nothing of the evidence is stored: it reflects the document as it is now
 and what the caller may read, so a document the caller cannot read gives a verdict and
-no text. One check is made per draft, each inside the quote check's own limits, one
-after the other (docs/architecture/curator.md).
+no text, and the text reads `masked` in place of each value of a field class the request
+does not read. One check is made per draft, each inside the quote check's own limits,
+one after the other (docs/architecture/curator.md).
 
 The section also counts the drafts decided in the last 30 days: accepted, rejected
 and rewritten by their reviewer. One statement counts them, and no id, key, text or
@@ -148,13 +149,16 @@ async def _checked(
     org: str, namespace: str, pointer: Mapping[str, Any]
 ) -> list[citation_passage.Passage]:
     """The quote check's answer for each token the pointer stores, under the caller's
-    token; none, and no check, for a pointer that is no reference the check takes or
-    that stores no token."""
+    token, its passage masked for the request under the document it was cut from
+    (`citation_passage.masked`); none, and no check, for a pointer that is no reference
+    the check takes or that stores no token."""
     stored = {part: pointer[part] for part in _REFERENCE if part in pointer}
     references = citation_pointer.listed([stored], namespace)
     if not any(reference["recheck"] for reference in references):
         return []
-    return await citation_passage.passages(org, namespace, references)
+    found = await citation_passage.passages(org, namespace, references)
+    (masked,) = await citation_passage.masked(org, [found], written=False)
+    return masked
 
 
 def evidence(

@@ -7,24 +7,34 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.assistant.api.models import AssistantAskOutput, AssistantCitation
-from server.assistant.app import citation_rows, evidence
+from server.assistant.app import citation_rows, evidence, runtime
 from server.assistant.app.tools import Receipt
+from server.assistant.domain.answer_set import AnswerSet
 from server.assistant.domain.citation_fields import (
     CITATION_TAGS_MAX,
     SNIPPET_CHARS,
     display_date,
 )
+from server.auth import reach
+from server.core.field_classes import MASKED, Declaration, Held
 from server.insights.app import doc_sets
 from server.knowledge.api.models_docset import DocSetSpec
-from server.knowledge.app import hit_documents
+from server.knowledge.app import field_masking, hit_documents
 from server.observability import degradations
 from tests.unit import _decision_reads as decision_reads
 from tests.unit._assistant_script import Turn, citations_of, run_answer
+from tests.unit._field_class_world import (
+    classed_world,
+    parties_world,
+    requests_with_another_party,
+)
+from tests.unit.principals import acting_as, principal
 
 HOME = "acme-handbook"
 MODIFIED, CREATED, SYNCED = (
@@ -239,6 +249,109 @@ def test_an_unreadable_row_leaves_the_fields_empty_and_the_citation_verified(
     (cited,), noted = _checked("[doc:handbook/oncall.md]", [_grep((HOME, "handbook/oncall.md"))])
     assert cited.verified and (cited.title, cited.link, cited.date) == ("", "", "")
     assert noted == ["assistant: citation_rows_unread (ConnectionError)"]
+
+
+# A namespace that declares a field class, a document of it whose title and one tag hold
+# a value of the class, and a citation of that document a grep line verified, which
+# carries no title: its live row completes it.
+CLASSED = [Declaration("a", "customer", "customer_id", "facet:plans/customer")]
+CLASSED_URI = "doc://made-up/one"
+
+
+def _classed_row() -> dict[str, Any]:
+    return _row(CLASSED_URI, namespace="a", title="Call with ACME-7", tags=["plans", "ACME-7"])
+
+
+def _untitled_hit(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
+    """A search whose one hit names the classed document and carries no title, link or
+    date, so its citation is completed from the live row."""
+    hit = {"source_uri": CLASSED_URI, "chunk_idx": 0, "content": "freeze", "namespace": "a"}
+    return {"results": [hit] if name == "loom_knowledge_search" else []}
+
+
+def test_a_citation_completed_from_its_live_row_masks_the_title(
+    reads: Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a citation completed from its live row carries, in its title or a tag,
+    a value of a field class the request does not read; when a request that reads the
+    class gets it masked; or when field classes that cannot be read fail the answer or
+    take away what the citation's own read gave it."""
+    world = classed_world(monkeypatch, CLASSED)
+    world.value(CLASSED_URI, "ACME-7", ns="a")
+    reads.rows = [_classed_row()]
+    text, receipts = f"[doc:{CLASSED_URI}]", [_grep(("a", CLASSED_URI))]
+
+    (cited,), noted = _checked(text, receipts, ("a",))
+    assert cited.verified and cited.title == f"Call with {MASKED}"
+    assert (cited.tags, cited.link) == (
+        ["plans", MASKED],
+        f"https://wiki.example.com/{CLASSED_URI}",
+    )
+    assert noted == [] and world.counted == [("customer_id", "search", 2)]
+
+    world.held["a"] = Held(False, frozenset({"customer_id"}))
+    (cited,), _ = _checked(text, receipts, ("a",))
+    assert (cited.title, cited.tags) == ("Call with ACME-7", ["plans", "ACME-7"])
+
+    async def unread(org: str) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    (cited,), noted = _checked(text, receipts, ("a",))
+    assert cited.verified and (cited.title, cited.tags, cited.link) == ("", [], "")
+    assert (cited.snippet, cited.namespace) == ("freeze", "a")
+    assert noted == ["assistant: citation_rows_unread (field_classes_unavailable)"]
+
+
+def test_a_citations_title_is_masked_by_the_classes_every_party_of_the_request_reads(
+    reads: Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the title a citation takes from its live row is served whole to a
+    request one of whose parties does not read its field class (an audience, the bot
+    behind an agent, the bot a person's call runs through, a trusted caller that carries
+    the call), inside the op's bound reach or in an answer that streams once its route's
+    reach block ended; or when the asker alone, who reads the class, gets it masked."""
+    parties_world(monkeypatch, CLASSED)
+
+    async def item_values(org: str, items: Any, pairs: Any, **_: Any) -> list[Any]:
+        return [field_masking.store.ItemValue("a", CLASSED_URI, "customer", "ACME-7", "keyword")]
+
+    monkeypatch.setattr(field_masking.store, "item_values", item_values)
+    reads.rows = [_classed_row()]
+    text, receipts = f"[doc:{CLASSED_URI}]", [_grep(("a", CLASSED_URI))]
+    alone = principal("admin", org="acme", namespaces=("a",), subject="ci", service_account=False)
+    with acting_as(alone):
+        (cited,), _ = _checked(text, receipts, ("a",))
+    assert cited.title == "Call with ACME-7"
+
+    requests = asyncio.run(
+        requests_with_another_party(monkeypatch, "assistant.ask", org="acme", namespace="a")
+    )
+    assert len(requests) == 5
+    masked = (f"Call with {MASKED}", ["plans", MASKED], [])
+    for auth, bound in requests:
+        with acting_as(auth), reach.bound(bound, metered=False):
+            (cited,), noted = _checked(text, receipts, ("a",))
+        assert (cited.title, cited.tags, noted) == masked
+        # Once the block that bound the reach ended, the answer's ticket alone holds it.
+        ticket = SimpleNamespace(answer_reach=bound)
+        with acting_as(auth), runtime._reach_again(ticket):  # type: ignore[arg-type]
+            (cited,), noted = _checked(text, receipts, ("a",))
+        assert (cited.title, cited.tags, noted) == masked
+
+    # The stream of an agent's answer, whose bot the reach alone names.
+    agent, bound = requests[1]
+    assert (agent.subject, bound.bot, reach.current()) == ("sa:helper:triage", "helper", None)
+    with acting_as(agent):
+        answer, _ = run_answer(
+            monkeypatch,
+            "When do deploys freeze?",
+            turns=[Turn(calls=[("loom_knowledge_search", {"query": "freeze"})]), Turn(text)],
+            tools_answer=_untitled_hit,
+            answer_set=AnswerSet("a", ("a",)),
+            answer_reach=bound,
+        )
+    assert [(c.verified, c.title) for c in answer.citations] == [(True, f"Call with {MASKED}")]
 
 
 def test_the_date_shown_is_the_modified_one_else_the_created_one(reads: Reads) -> None:

@@ -30,20 +30,23 @@ from typing import Any, get_args
 import pytest
 from pydantic import ValidationError
 
+from server.auth import reach
 from server.auth.directory import ClassificationUnavailable
 from server.core import tenant_pool
 from server.core.errors import BackendUnavailableError
+from server.core.field_classes import MASKED, Declaration
 from server.core.hashing import served_content_sha256
 from server.core.tenant_pool import TenantPool
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.api.models_citations import CitationAnswer
-from server.knowledge.app import gap_drafts, gaps
+from server.knowledge.app import field_masking, gap_drafts, gaps
 from server.knowledge.app.citation_passage import Passage
 from server.knowledge.app.corrections import CorrectionLink
 from server.knowledge.app.document_state import HeadState
 from server.knowledge.app.report_counts import OpenReportCounts, ReportedTarget, ReportedTargets
 from server.knowledge.domain.citations import EXCERPT_BREAK, joined_passages
+from server.knowledge.store import field_classes as field_values
 from server.memory.api.models_curator import (
     CuratorFinding,
     CuratorStatusInput,
@@ -84,8 +87,10 @@ from server.tasks.domain.session_runs import (
     request_run_id,
 )
 from server.workers import registry
+from tests.unit._field_class_world import parties_world, requests_with_another_party
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, view
 from tests.unit.clock_fake import ManualClock
+from tests.unit.principals import acting_as, principal
 from tests.unit.switch_state import switch_off, switch_stale
 from tests.unit.test_stewardship_assign import NS as WORLD_NS
 from tests.unit.test_stewardship_assign import ORG as WORLD_ORG
@@ -4584,6 +4589,64 @@ async def test_an_unread_drafts_section_is_said(monkeypatch: pytest.MonkeyPatch)
     assert [note.split(" (")[0] for note in degradations.current()] == [
         "curator.status: drafts_unread"
     ]
+
+
+async def test_a_drafts_evidence_passage_masks_the_values_of_a_class_the_request_does_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the passage a draft's evidence shows holds a value of a field class
+    one party of the request does not read (an audience, the bot behind an agent, the bot
+    a person's call runs through, a trusted caller that carries the call), or its quote
+    spans do not follow the masked text; when the admin alone reads it masked; or when
+    field classes that cannot be read serve a passage or fail the op, where the section
+    is said unread."""
+    _store(monkeypatch)
+    quote = "the plan is the annual one"
+    passage = f"Renewal call with ACME-7: {quote}."
+    start = passage.index(quote)
+    found = _found(passage, start, start + len(quote))
+    found.answer._stored_at = (NS, "kb://doc-1.md")
+    rows = [_draft(1, tokens=(_token(start, len(quote)),))]
+    _draft_reads(monkeypatch, rows=rows, checks={"kb://doc-1.md": [found]})
+    parties_world(monkeypatch, [Declaration(NS, "customer", "customer_id", "facet:plans/customer")])
+
+    async def item_values(org: str, items: Any, pairs: Any, **_: Any) -> list[Any]:
+        return [field_values.ItemValue(NS, "kb://doc-1.md", "customer", "ACME-7", "keyword")]
+
+    monkeypatch.setattr(field_values, "item_values", item_values)
+
+    async def shown() -> Any:
+        drafts = (await _status(sections=["drafts"])).drafts
+        assert drafts is not None
+        return drafts
+
+    alone = principal("admin", org=ORG, namespaces=(NS,), subject="ci", service_account=False)
+    with acting_as(alone):
+        (item,) = (await shown()).items
+    assert (item.evidence.verdict, item.evidence.passage) == ("found", passage)
+    assert item.evidence.quote_spans == [[start, start + len(quote)]]
+
+    masked = passage.replace("ACME-7", MASKED)
+    requests = await requests_with_another_party(
+        monkeypatch, "curator.status", org=ORG, namespace=NS
+    )
+    assert len(requests) == 5
+    for auth, bound in requests:
+        with acting_as(auth), reach.bound(bound, metered=False):
+            (item,) = (await shown()).items
+        assert (item.evidence.verdict, item.evidence.passage) == ("found", masked)
+        ((first, last),) = item.evidence.quote_spans
+        assert masked[first:last] == quote
+
+    async def unread(org: str) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    degradations.begin()
+    with acting_as(auth), reach.bound(bound, metered=False):
+        drafts = await shown()
+    assert (drafts.items, drafts.unavailable) == ([], "unreadable")
+    assert degradations.current() == ["curator.status: drafts_unread (field_classes_unavailable)"]
 
 
 # ---------------------------------------------------------------- a request for opinions

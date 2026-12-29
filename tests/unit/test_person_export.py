@@ -12,9 +12,11 @@ from typing import Any, cast
 
 import pytest
 
+from server.auth import reach
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import ShadowSet, ShadowSets
 from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
+from server.core.field_classes import Declaration
 from server.erasure.app import person_export as pe
 from server.erasure.app import speaker_added
 from server.erasure.domain import added_rows as ar
@@ -26,9 +28,12 @@ from server.erasure.domain.scope_sentences import (
 )
 from server.erasure.domain.speaker_match import ClearPerson, HashedPerson, turn_sha256
 from server.erasure.store import derived_rows, speaker_items
+from server.knowledge.app import field_masking
 from server.knowledge.domain.discussion import Turn
 from server.operations.base import Role
+from tests.unit._field_class_world import parties_world, requests_with_another_party
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.principals import acting_as, principal
 
 ORG = "acme"
 PREVIEW = "6f1c0f8e-2b4a-4c1e-9a57-0d3e5b7c9a10"
@@ -160,6 +165,48 @@ async def test_a_record_with_no_person_row_refuses_the_export_as_stale(record: R
     with pytest.raises(PreconditionFailedError) as refused:
         await pe.person(ORG, _scope(), None)
     assert refused.value.to_detail()["reason"] == "preview_stale"
+
+
+async def test_a_persons_export_through_another_party_is_refused_where_a_class_is_hidden(
+    record: Record, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person's export reads its preview record, and so a document, for a
+    request a field class of a namespace it names is hidden from: an admin under an
+    audience, an agent of a bot, a person whose call runs through a bot, or a person or a
+    bot on a call a trusted caller carries; when it refuses the admin alone; or when the
+    refusal names a value or a party of the request."""
+    from server.erasure.api.erasure import ErasureExportInput
+    from server.erasure.app import handlers as h
+
+    record.marked = {"a", "b"}
+    parties_world(
+        monkeypatch, [Declaration("b", "customer", "customer_id", "facet:plans/customer")]
+    )
+    scope = _scope(namespaces=["a", "b"])
+    alone = principal("admin", org=ORG, namespaces=("a", "b"), subject="ci", service_account=False)
+    with acting_as(alone):
+        person = await pe.person(ORG, scope, alone)
+    assert person.namespaces == ("a", "b") and record.marker_reads == 1
+
+    export = ErasureExportInput(
+        org=ORG, scope_type="speaker", scope_value=scope, requester="ops@example.com"
+    )
+    requests = await requests_with_another_party(
+        monkeypatch, "erasure.export", org=ORG, namespace="b"
+    )
+    assert len(requests) == 5
+    for auth, bound in requests:
+        with acting_as(auth), reach.bound(bound, metered=False):
+            with pytest.raises(AuthInsufficientError) as refused:
+                await h.handle_erasure_export(export)
+        assert refused.value.status_code == 403
+        assert refused.value.extra == {"reason": "field_class_not_granted"}
+        message = refused.value.message
+        assert "erasure.export" in message and "'customer_id'" in message
+        assert pe.speaker_preview._SENT_ALONE in message and field_masking._GRANT_STEP in message
+        named = ("ACME-7", "helper", "group:g", "u1", "gateway")
+        assert not any(word in message for word in named)
+    assert (record.marker_reads, record.reads) == (1, 0)
 
 
 @pytest.mark.parametrize(
