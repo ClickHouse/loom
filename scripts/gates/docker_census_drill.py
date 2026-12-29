@@ -147,6 +147,10 @@ def replaced_run_retires(
         while retire_from_host(compose, row["participant_id"])[0] != 0:
             gates = outside(compose, "retirement-gates", row["participant_id"], host=True)
             print(f"Replaced retirement gates: {json.dumps(gates)}")
+            if not gates["row"]:
+                # The command for an earlier row also retires every other process on the
+                # host that it proves gone; `census-retired` below reads this row's record.
+                break
             assert time.monotonic() < deadline, (
                 f"The host's census must retire a killed and replaced container's participant: "
                 f"{gates}"
