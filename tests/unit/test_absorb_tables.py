@@ -2152,6 +2152,16 @@ def test_an_absorb_leaves_the_grants_to_sql_users_behind() -> None:
     assert "sql_access" in cp.LEFT_BEHIND
 
 
+def test_an_absorb_leaves_the_term_statistics_behind_with_their_org_ids() -> None:
+    """The statistics are keyed by the numeric org ids of the source's content directory,
+    which no absorb copies: the same id can be another org's here, so a copied row could
+    replace that org's."""
+    engine, key = _org_tables()["content_term_stats"]
+    assert engine == "ReplacingMergeTree" and key.lstrip("(").startswith("org_id")
+    assert "content_term_stats" in cc.NOT_CARRIED
+    assert {"content_orgs", "content_namespaces"} <= set(cp.LEFT_BEHIND)
+
+
 def test_an_absorb_leaves_the_entity_records_behind_as_an_export_does() -> None:
     """A record's match and person keys are hashes under the source's entity hash key, which
     no absorb carries, and no record holds the values in clear: a copied record would join
@@ -2202,6 +2212,10 @@ class _KeptClient:
         return argparse.Namespace(result_rows=[tuple(r.values()) for r in rows])
 
     def command(self, sql: str, parameters: Any = None, settings: Any = None) -> None:
+        # `KeptCH.execute` ignores settings, and a mutation not waited for ends with its
+        # process.
+        if (sync := (settings or {}).get("mutations_sync")) is not None:
+            sql += f" SETTINGS mutations_sync = {sync}"
         asyncio.run(self.kept.execute(sql, parameters or {}))
 
     def insert(self, table: str, rows: list[list[Any]], column_names: list[str], **_: Any) -> None:

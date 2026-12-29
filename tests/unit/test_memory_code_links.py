@@ -4333,7 +4333,7 @@ async def test_a_file_link_leaves_a_name_with_the_link_made_for_it(monkeypatch) 
     # with no link made for the name, the one in the memory's file is linked
     files, row = _file_link_world(monkeypatch, memory, commits, index=index)
     (move,) = await anchor_follow._recheck(MEMORY_LINKS, "o", "code-a", [row], changed, "c2", files)
-    assert move.link.qualified_name == "a::helper"
+    assert move.link.qualified_name == "/a.py::helper"
 
 
 async def _moves_written(monkeypatch, moves, revise=()) -> list[dict[str, Any]]:

@@ -105,11 +105,13 @@ def world(monkeypatch):
             session_protection=False,
             answer_mirrors=False,
             traffic_class=None,
+            impersonated_by="",
         ):
             w.delegated["minted"] = (subject, consumer)
             w.delegated["live_accounts"] = live_accounts
             w.delegated["answer_mirrors"] = answer_mirrors
             w.delegated["traffic_class"] = traffic_class
+            w.delegated["impersonated_by"] = impersonated_by
             w.minted = self
             return "answer-token"
 
@@ -230,6 +232,8 @@ def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _Worl
         "live_accounts": False,
         "answer_mirrors": False,
         "traffic_class": None,
+        # alice asks as herself: no bot's call for her.
+        "impersonated_by": "",
     }
 
 

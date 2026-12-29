@@ -234,6 +234,193 @@ class Button:
     _declines({**files, results._RENDER: replaced}, results._QUERY)
 
 
+_RESTORE = """def restore(obj, field, value):
+    object.__setattr__(obj, field, value)
+"""
+
+
+@pytest.mark.parametrize(
+    "sibling",
+    [
+        _RESTORE,
+        """def restore(obj, fields):
+    for field, value in fields:
+        object.__setattr__(obj, field.name, value)
+
+def install(cls):
+    cls.restore_state = restore
+""",
+        """class Descriptor:
+    def __get__(self, instance, owner):
+        cache = instance.__dict__
+        cache[self.name] = value
+""",
+    ],
+)
+def test_unimported_parameter_writes_leave_a_qualified_function_call(sibling: str) -> None:
+    files = _package(versions._FILES)
+    files["lib/state.py"] = sibling
+    files[versions._DESKTOP] += "\ndef load(): return __import__('external')\n"
+    catalog = _catalog(files)
+    local = catalog.with_sources(files, expected_commit=_REV)
+    assert local and local.shortlist(versions._QUERY, expected_commit=_REV) == (
+        versions._DESKTOP,
+        versions._INDEX,
+    )
+    assert not catalog._links
+
+
+@pytest.mark.parametrize("other", ["src/lib/__init__.py", "src/lib.py", "src/external.py"])
+def test_another_local_import_root_keeps_the_package_veto(other: str) -> None:
+    files = _package(versions._FILES)
+    files["lib/state.py"] = _RESTORE
+    files[versions._DESKTOP] += "\ndef load(): return __import__('external')\n"
+    files[other] = "from lib import state\n"
+    _declines(files, versions._QUERY)
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "from . import state",
+        "from .bridge import read",
+        "from .missing import read",
+        "import lib.state",
+        "from somewhere import *",
+        "load = __import__",
+        "__import__(name)",
+        "__import__('lib.state')",
+        "from other import loader as __import__\n__import__('external')",
+        "match loader:\n    case __import__: __import__('external')",
+        "globals()['__import__'](name)",
+        "importlib.import_module(name)",
+        "sys.path.insert(0, local)",
+        "import runpy\nrunpy.run_module(name)",
+        "from pkgutil import resolve_name as load\nload(name)",
+        "from pydoc import locate\nlocate(name)",
+        "import pkgutil as util\nutil.resolve_name(name)",
+        "import pydoc\npydoc.locate(name)",
+        "load('lib:state')",
+        "load('lib/state.py')",
+        "load('state')",
+    ],
+)
+def test_a_reachable_or_uncertain_import_keeps_parameter_writes(instruction: str) -> None:
+    files = _package(versions._FILES)
+    files["lib/state.py"] = _RESTORE
+    files["lib/bridge.py"] = "from . import state\ndef read(): pass\n"
+    for path in (versions._INDEX, versions._DESKTOP, "lib/__init__.py"):
+        _declines({**files, path: files[path] + "\n" + instruction + "\n"}, versions._QUERY)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "from pkgutil import resolve_name\nresolve_name('lib.state').restore",
+        "from pydoc import locate as load\nload('lib.state.restore')",
+        "import pkgutil\npkgutil.resolve_name('lib.state:restore')",
+        "plugin('lib.state:patch')",
+        "apply_patch",
+    ],
+)
+def test_a_module_passed_to_a_loader_or_patch_can_be_replaced(call: str) -> None:
+    files = _package(versions._FILES)
+    files["lib/state.py"] = _RESTORE
+    files[versions._INDEX] += f"\n{call}(desktop, 'bundle_names', archive.bundle_names)\n"
+    _declines(files, versions._QUERY)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "from . import state\nstate.restore",
+        "from . import state as other\nother.restore",
+        "from .state import restore as update\nupdate",
+        "from .state import restore\nrestore",
+        "from pydoc import locate\nlocate('lib.state.restore')",
+        "from pkgutil import resolve_name\nresolve_name('lib.state:restore')",
+    ],
+)
+def test_an_entry_point_can_call_the_writer_before_the_generator(call: str) -> None:
+    files = _package(versions._FILES)
+    files["lib/state.py"] = _RESTORE
+    files["lib/main.py"] = f"""from . import desktop, archive
+{call}(desktop, 'bundle_names', archive.bundle_names)
+from .index import local_bundles
+names = list(local_bundles([]))
+"""
+    _declines(files, versions._QUERY)
+
+
+@pytest.mark.parametrize(
+    ("method", "call"), [("__init__", "Installer"), ("__call__", "Installer()")]
+)
+def test_implicit_calls_can_run_the_writer(method: str, call: str) -> None:
+    files = _package(versions._FILES)
+    files["lib/state.py"] = f"""from . import desktop, archive
+class Installer:
+    def {method}(self, obj, field, value):
+        setattr(obj, field, value)
+{call}(desktop, 'bundle_names', archive.bundle_names)
+"""
+    _declines(files, versions._QUERY)
+
+
+def test_an_installed_writer_can_be_called_in_another_module() -> None:
+    files = _package(versions._FILES)
+    files["lib/state.py"] = _RESTORE + "def install(cls): cls.restore_state = restore\n"
+    files["lib/main.py"] = """from . import desktop, archive, state
+class Settings: pass
+state.install(Settings)
+Settings.restore_state(desktop, 'bundle_names', archive.bundle_names)
+"""
+    _declines(files, versions._QUERY)
+
+
+@pytest.mark.parametrize(
+    "sibling",
+    [
+        "setattr(obj, field, other)",
+        "def patch(obj): setattr(obj, 'bundle_names', other)",
+        "def patch(obj): obj = desktop; setattr(obj, field, other)",
+        "def patch(obj): field = 'bundle_names'; setattr(obj, field, other)",
+        "def patch(obj): obj.__dict__ = other",
+        "def patch(obj): cache = obj.__dict__; cache['bundle_names'] = other",
+        "def patch(obj): setattr(obj.__class__, field, other)",
+        "def patch(): setattr(desktop, field, other)",
+        _RESTORE + "desktop.bundle_names = other",
+        _RESTORE + "from . import desktop\nrestore(desktop, 'bundle_names', other)",
+        _RESTORE + "from . import desktop\nf = restore\nf(desktop, 'bundle_names', other)",
+    ],
+)
+def test_a_concrete_or_nonlocal_write_still_blocks_the_qualified_call(sibling: str) -> None:
+    files = _package(versions._FILES)
+    files["lib/state.py"] = sibling + "\n"
+    _declines(files, versions._QUERY)
+
+
+def test_an_unimported_write_cannot_clear_a_method_or_bare_call() -> None:
+    for files, query in ((results._FILES, results._QUERY), (forms._FORM, forms._REPEAT)):
+        root = next(iter(files)).rpartition("/")[0]
+        _declines({**_package(files), root + "/state.py": _RESTORE}, query)
+
+
+@pytest.mark.parametrize(
+    "path,statement",
+    [
+        ("lib/__init__.py", "desktop = other"),
+        (versions._INDEX, "desktop = other"),
+        (versions._INDEX, "local_bundles = other"),
+        (versions._DESKTOP, "bundle_names = other"),
+    ],
+)
+def test_a_rebound_name_still_blocks_the_qualified_call(path: str, statement: str) -> None:
+    files = _package(versions._FILES)
+    files["lib/state.py"] = _RESTORE
+    files[path] += "\n" + statement + "\n"
+    _declines(files, versions._QUERY)
+
+
 @pytest.mark.parametrize(
     "write",
     [

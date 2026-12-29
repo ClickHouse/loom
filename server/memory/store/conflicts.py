@@ -846,11 +846,7 @@ async def allowlisted_peers(
     hashes the pair holds: the one kept for `memory_key`, then the one kept for the
     peer. Both are '' on an exception by key. A confirmation that two definitions
     disagree exempts no write and is not read."""
-    if pg.enabled():
-        rows = await pg_conflict_allowlist.peers(org, namespace, memory_key)
-    else:
-        with sequential_reads(), decision_reads():
-            rows = await _allowlisted_peers_ch(org, namespace, memory_key, ch)
+    rows = await _allowlisted(org, namespace, [memory_key], ch)
     peers: dict[str, tuple[str, str]] = {}
     for r in rows:
         a, b = str(r["content_sha256_a"]), str(r["content_sha256_b"])
@@ -861,18 +857,35 @@ async def allowlisted_peers(
     return peers
 
 
-async def _allowlisted_peers_ch(
-    org: str, namespace: str, memory_key: str, ch: _CHClient | None
+async def allowlisted_values(
+    org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """The sides of live exceptions, including one by key whose hash is empty.
+    The other side can be outside the caller's batch."""
+    rows = await _allowlisted(org, namespace, keys, ch)
+    return {(r["memory_key_a"], r["content_sha256_a"]) for r in rows} | {
+        (r["memory_key_b"], r["content_sha256_b"]) for r in rows
+    }
+
+
+async def _allowlisted(
+    org: str, namespace: str, keys: list[str], ch: _CHClient | None
 ) -> list[dict[str, Any]]:
-    ch = ch or _default_client()
-    return await ch.query_all(
-        """
-        SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b
-        FROM loom.conflict_allowlist FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND tombstoned_at IS NULL
-          AND confirmed_sha256_a = '' AND confirmed_sha256_b = ''
-          AND (memory_key_a = {k:String} OR memory_key_b = {k:String})
-        """,
-        params={"org": org, "ns": namespace, "k": memory_key},
-    )
+    if not keys:
+        return []
+    if pg.enabled():
+        return await pg_conflict_allowlist.peers(org, namespace, keys)
+    with sequential_reads(), decision_reads():
+        return await query_all_sliced(
+            ch or _default_client(),
+            """
+            SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b
+            FROM loom.conflict_allowlist FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND tombstoned_at IS NULL
+              AND confirmed_sha256_a = '' AND confirmed_sha256_b = ''
+              AND (memory_key_a IN {keys:Array(String)} OR memory_key_b IN {keys:Array(String)})
+            """,
+            {"org": org, "ns": namespace, "keys": keys},
+            "keys",
+        )

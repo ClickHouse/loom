@@ -73,6 +73,8 @@ async def _access(ch: RecordingCH, _c: dict[str, Any]) -> None:
     # admits, and the distinct lists of the source's copies.
     await source_access.group_member_lists(ORG, [(_MIRROR, _SOURCE, "group")], most=50, ch=ch)
     await source_access.distinct_lists(ORG, _MIRROR, _SOURCE, most=5_000, ch=ch)
+    # A read under a bound audience: the lists of a binding's conversation's copies.
+    await source_access.conversation_lists(ORG, _MIRROR, _SOURCE, "slack://T1/C1/", ch=ch)
     # The sources of the org's collections, which a user erasure's status examines.
     await sources.collection_sources(ORG, hidden=[NS], limit=1001, ch=ch)
     # The sources that map a bot's identity labels: by label alone, as the bots listing
@@ -397,6 +399,8 @@ async def _presenters(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await sources.active_with_access(ORG, "observed", ch=ch)
     await presenters.own_rows(ORG, [_SOURCE], ["reader@example.com"], ch=ch)
     await presenters.joined_count(ORG, _SOURCE, besides="reader@example.com", ch=ch)
+    # A bot's read under a group audience: the presenter rows of the group's members.
+    await presenters.people_rows(ORG, _SOURCE, ["reader@example.com"], ch=ch)
     row = presenters.presenter_row(
         ORG,
         NS,
@@ -432,6 +436,8 @@ async def _listing(ch: RecordingCH, _c: dict[str, Any]) -> None:
 
     with patch.object(presenters, "stream_rows", capture):
         await presenters.current_addresses(ORG, _SOURCE, ch=ch)
+    # An access explanation: which presenters' current listing holds one address.
+    await presenters.listing_holders(ORG, _SOURCE, "page/1", ch=ch)
     await presenters.dropped_addresses(
         ORG, _SOURCE, "reader@example.com", before="pass-0", now="pass-1", limit=10, ch=ch
     )

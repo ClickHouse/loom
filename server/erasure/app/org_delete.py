@@ -67,7 +67,7 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-ORGS_PER_DELETE = 1000  # not a setting: orgs one ClickHouse delete names
+ORGS_PER_DELETE = 1000  # not a setting: orgs one delete or count statement of a pass names
 # A round is a count that found rows, or a failed or unconfirmed step.
 ROUNDS = 3  # not a setting: rounds before a deletion stops
 OUTBOX_PAGE = 500  # not a setting: audit rows one publish call takes
@@ -558,8 +558,8 @@ async def _count(work: _Pass) -> None:
     left: dict[str, dict[str, int]] = {org: {} for org in orgs}
     logs = _Logs({})
     with decision_reads():  # a short count closes a deletion with rows live
-        tables = [*await org_scope.org_tables(), "loom.instance_transfer_orgs"]
-        for table in tables:
+        for table in await org_scope.deletion_tables():
+            # Not `org_scope.count_left`: the pass's time bounds the batch logs' count.
             if table == org_scope.BATCH_LOGS:
                 logs = await _logs_held(work, orgs)
                 held = logs.held

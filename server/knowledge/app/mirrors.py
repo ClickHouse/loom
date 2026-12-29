@@ -88,6 +88,13 @@ async def live_mirrors(org: str, namespaces: Sequence[str]) -> dict[str, str]:
     return homes
 
 
+async def every_mirror(org: str, namespace: str) -> list[str]:
+    """Every mirror the namespace has had, written `deleted` or not, in name order, in one
+    read on every replica's writes; none when it never had one."""
+    with sequential_reads():
+        return sorted(await mirrors_of(org, [namespace]))
+
+
 async def single_live_mirrors(org: str, namespaces: Iterable[str]) -> dict[str, str]:
     """Each of `namespaces` that has exactly one live mirror -> that mirror, the one a read
     of its per-item copies binds (none while it has several); one read, none for no

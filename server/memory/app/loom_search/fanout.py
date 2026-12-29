@@ -34,6 +34,7 @@ from server.core.background import gather_or_cancel
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError, VectorInputTooLargeError
+from server.core.ifc import ITEM_ACCESS
 from server.core.read_envelope import (
     LEG_CHARS,
     SERVED_STATES,
@@ -96,6 +97,7 @@ from server.memory.app.ask.reader_render import (
     reader_block,
     reader_instructions,
 )
+from server.memory.app.decision_mirror import PER_ITEM
 from server.memory.app.decision_trust import TrustFields
 from server.memory.app.loom_search.answer_first import (
     HELD_BACK,
@@ -107,6 +109,7 @@ from server.memory.app.loom_search.answer_first import (
     held_back_of,
     named_facts,
 )
+from server.memory.app.loom_search.item_decisions import with_item_decisions
 from server.memory.app.loom_search.plan import memory_address
 from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisions
 from server.memory.app.loom_search.section_audience import label_sections
@@ -862,14 +865,20 @@ class _MemorySection:
         # Its own tally: what its reads withheld for the audience, the label scope its hits
         # are labelled from included, is the memory leg's count and no other leg's.
         with coverage_tally.collect() as tally:
-            found = await memory_with_repo_decisions(
-                _memory_input(plan), repo_namespace="" if page else plan.repo_namespace
+            mem_input = _memory_input(plan)
+            searched = memory_with_repo_decisions(
+                mem_input, repo_namespace="" if page else plan.repo_namespace
             )
+            # A first page folds in the namespace's per-item decisions, read beside it.
+            found = await (searched if page else with_item_decisions(mem_input, searched))
             for hits in (found.results, found.private_results):
                 await drop_off_line_search_hits(
                     plan.org, memory_home(plan), hits, plan.input.include_scoped
                 )
             await label_memory_hits(plan.org, memory_home(plan), served_reads.served_hits(found))
+            for hit in found.results:
+                if hit.access == PER_ITEM:
+                    hit.audience_label = ITEM_ACCESS  # read through its item's list
         fanned = list(plan.namespaces_skipped)
         unread = list(dict.fromkeys([*fanned, *found.namespaces_skipped]))
         limit = "fanout_limit" if fanned else "scope_ceiling"

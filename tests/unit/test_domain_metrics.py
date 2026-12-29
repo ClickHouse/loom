@@ -1193,12 +1193,13 @@ def test_a_first_answer_whose_summary_view_cut_its_sources_counts_under_sources_
     monkeypatch,
 ) -> None:
     """The summary view cuts the sources that are not current to a count where the block
-    is over its bound. Fails when such an answer counts under the states of the sources
-    it still lists alone."""
+    is over its bound, and under names of this length it still lists one of them beside
+    the count of the others. Fails when such an answer counts under the state of the
+    source it lists alone, or under the count alone."""
     rec = _Recorder()
     monkeypatch.setattr(m, "_search_coverage_incomplete", rec)
     behind = [
-        SourceCoverage(name=f"Handbook {n} " + "x" * 200, kind="web", state="behind")
+        SourceCoverage(name=f"Handbook {n} " + "x" * 70, kind="web", state="behind")
         for n in range(8)
     ]
     block = Coverage(
@@ -1208,10 +1209,9 @@ def test_a_first_answer_whose_summary_view_cut_its_sources_counts_under_sources_
         sources=behind,
     )
     answer = finish_coverage(block, empty=False, view="summary")
-    assert answer.sources_more and len(answer.sources) < len(behind)
+    assert len(answer.sources) == 1 and answer.sources_more == len(behind) - 1
     m.record_coverage("search.query", answer)
-    listed = ["source_behind"] if answer.sources else []
-    assert [a["reason"] for _, a in rec.calls] == [*listed, "sources_more"]
+    assert [a["reason"] for _, a in rec.calls] == ["source_behind", "sources_more"]
 
 
 @pytest.mark.parametrize(

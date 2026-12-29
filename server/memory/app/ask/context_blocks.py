@@ -12,7 +12,14 @@ from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_passages import CheckedPassages, collect
 from server.llm.cache import bypass
 from server.memory.app.ask.source_context import PreparedKnowledge, prepare_knowledge
-from server.memory.domain.prompt_fence import NO_NONCE, fence, fence_label, new_nonce
+from server.memory.domain.prompt_fence import (
+    NO_NONCE,
+    fence,
+    fence_label,
+    new_nonce,
+    printed_key,
+    turn_role,
+)
 from server.observability import degradations
 from server.observability.genai import current_stage, llm_stage
 from server.settings import settings
@@ -72,8 +79,7 @@ def knowledge_block(hits: list[Any]) -> tuple[str, list[Any]]:
         label = f"knowledge:{fence_label(f'{place}{src}')}#{idx}"
         body = f"{title}\n{content}" if title else content
         # The markers are measured around no text and the text counts whole: the fence
-        # rewrites a closing marker in it only under the block's own nonce, and then to
-        # a shorter one.
+        # rewrites only text shaped like a marker in it, to a shorter one.
         size = len(_passage(label, "", NO_NONCE)) + len(body)
         if size > block_max:
             continue  # it fits beside no other passage, and the ones after it may fit
@@ -188,28 +194,54 @@ async def knowledge_passages(
         return AskKnowledge()
 
 
+# The label a recent turn's words are fenced under: a turn has no key. The label shares
+# the key space of memory keys: a memory's key is any string, so a memory keyed
+# `recent_turn` opens under the same label, and the block's heading over the turns says
+# what they are.
+_RECENT_TURN_LABEL: Final = "recent_turn"
+
+
+def _recent_turn(head: str, content: str, nonce: str) -> str:
+    """One turn of the recent-turns block: its head, then its words between a memory's
+    markers (`prompt_fence.fence`)."""
+    return f"{head} {fence(_RECENT_TURN_LABEL, content, nonce)}"
+
+
 def recent_turns_block(messages: list[dict[str, Any]]) -> str:
     """Render the caller's recent turns as one block, newest last, bounded
     per turn and in total (the oldest turns are dropped first). Empty when
-    there are no turns with content."""
+    there are no turns with content.
+
+    A turn's words, its role, its speaker's name and its time are text the request
+    carries of a conversation, where an assistant's or a tool's turn can repeat text
+    from anywhere. The words are fenced as a memory's text is in the window, and the head
+    stands outside the fence: the role is named from a closed set
+    (`prompt_fence.turn_role`), and the name and the time print by the fence's label rule
+    (`prompt_fence.printed_key`). A turn's words are cut to their bound before they are
+    fenced, and the block's bound, which counts each turn with its head, its markers and
+    its line break, drops a turn whole, so no bound cuts a marker. The nonce is drawn
+    from the turns the block keeps, so the same turns render the same block."""
     turn_max = settings.memory_ask_recent_turn_max_chars
     block_max = settings.memory_ask_recent_block_max_chars
-    turns: list[str] = []
+    turns: list[tuple[str, str]] = []
     for m in messages[-settings.memory_ask_recent_max_turns :]:
         content = str((m or {}).get("content") or "").strip()
         if not content:
             continue
         if len(content) > turn_max:
             content = content[: turn_max - 13].rstrip() + " …[truncated]"
-        role = str(m.get("role") or "user").strip() or "user"
-        name = str(m.get("name") or "").strip()
-        ts = str(m.get("timestamp") or "").strip()
+        role = turn_role(str(m.get("role") or "user").strip() or "user")
+        name = printed_key(str(m.get("name") or "").strip())
+        ts = printed_key(str(m.get("timestamp") or "").strip())
         who = f"{role} {name}".strip()
-        head = f"[{who} @ {ts}]" if ts else f"[{who}]"
-        turns.append(f"{head} {content}")
-    while turns and sum(len(t) + 1 for t in turns) > block_max:
+        turns.append((f"[{who} @ {ts}]" if ts else f"[{who}]", content))
+    # The markers are measured around no words and the words count whole: the fence
+    # rewrites only text shaped like a marker in them, to a shorter one.
+    sizes = [len(_recent_turn(head, "", NO_NONCE)) + len(content) + 1 for head, content in turns]
+    while turns and sum(sizes[-len(turns) :]) > block_max:
         turns.pop(0)
     if not turns:
         return ""
-    head = "RECENT TURNS (the conversation this question is part of; not memories):"
-    return head + "\n" + "\n".join(turns)
+    nonce = new_nonce(*(f"{head}\x00{content}" for head, content in turns))
+    heading = "RECENT TURNS (the conversation this question is part of; not memories):"
+    return "\n".join([heading, *(_recent_turn(head, content, nonce) for head, content in turns)])

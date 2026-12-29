@@ -8,15 +8,23 @@ and the readers who would read it, and `ack_hash` binds both, so a confirmation 
 roots or the readers changed is refused, while a page added under a known root is not. A
 worker, push or table source declares instead whether its upstream restricts items at all
 (`upstream_rights`), and acknowledges only when it says `per_item`.
+
+A source that takes an acknowledgement or a declaration it lacks is due (`ack_state`). Its
+deadline is its stored `ack_due_at`: before it the source serves, from it the source is
+withheld, and a deadline that does not parse withholds at once. A due source with no
+deadline yet serves until one is stamped.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
+from datetime import datetime
 from typing import Any, Final, Literal
 
+from server.core.datetimes import as_aware_utc
 from server.core.hashing import sha256_text
+from server.knowledge.domain import kinds
 from server.knowledge.domain.assigned_source import with_ack_options
 from server.knowledge.domain.kinds.base import Exposure, ExposureRoot, Support, exposure_of
 from server.knowledge.domain.source_contract import Word
@@ -48,9 +56,10 @@ RIGHTS: Final = (PER_ITEM_RIGHTS, NO_RIGHTS)
 # the rest are counted.
 SUMMARY_ROOTS: Final = 20  # not a setting: what the source card shows of a stored one
 
-# A source's acknowledgement state (`collection_wide_ack.card_state`): `ok`, or due an
-# acknowledgement or a declaration it lacks.
-State = Literal["ok", "ack_due", "declaration_due"]
+# A source's acknowledgement state (`ack_state`): `ok`; due an acknowledgement or a
+# declaration it lacks, serving until its deadline; or `withheld` from it on.
+State = Literal["ok", "ack_due", "declaration_due", "withheld"]
+DUE_STATES: Final = frozenset({"ack_due", "declaration_due"})
 # The capability cell of a kind whose content is meant for the whole namespace.
 _WHOLE_NAMESPACE: Final = "-"
 
@@ -60,6 +69,12 @@ def ack_hash(exposure: Exposure, reader_count: int) -> str:
     exposure hashes (`Exposure.hash_parts`) and the reader count. Neither depends on the
     permission path, so one dry run serves a pick of any path it offered."""
     return sha256_text("\n".join((*exposure.hash_parts(), f"readers:{reader_count}")))
+
+
+def caps_of(kind: str) -> Mapping[Word, Support]:
+    """The capability cells of `kind`; none for a kind the registry does not declare."""
+    spec = kinds.spec(kind)
+    return spec.capabilities if spec is not None else {}
 
 
 def needs_declaration(src: KnowledgeSource) -> bool:
@@ -85,6 +100,73 @@ def needs_ack(src: KnowledgeSource, caps: Mapping[Word, Support], *, mail: bool 
     if has_private_containers(src.kind):
         return private_access(src.kind, src.kind_options) == NAMESPACE_ACCESS
     return True
+
+
+def takes_ack(src: KnowledgeSource, caps: Mapping[Word, Support], *, mail: bool = False) -> bool:
+    """Whether `src`, as its stored row says, takes the acknowledgement: read
+    collection-wide, a native source while its kind (`caps`) and options need one
+    (`needs_ack`), a source assigned to a worker while it declares per-item rights, its
+    card names `mail`, or it holds an acknowledgement or a due stamp: a caller that did
+    not read the card still finds a source a registration stored due for its mail, and an
+    assignment or a declaration that ends its need clears what it holds."""
+    if src.access != NAMESPACE_ACCESS:
+        return False
+    if is_assigned(src):
+        return needs_ack(src, caps, mail=mail) or bool(src.collection_wide_ack or src.ack_due_at)
+    return needs_ack(src, caps)
+
+
+def due_at(stored: str) -> datetime | None:
+    """A stored `ack_due_at` as an aware UTC time, a time with no offset read as UTC; None
+    for one that does not parse."""
+    try:
+        return as_aware_utc(datetime.fromisoformat(stored))
+    except ValueError:
+        return None
+
+
+def past_due(stored: str, now: datetime) -> bool:
+    """Whether the deadline `stored` has come at `now`: a deadline that does not parse
+    has."""
+    at = due_at(stored)
+    return at is None or at <= now
+
+
+def ack_state(
+    src: KnowledgeSource, caps: Mapping[Word, Support], *, mail: bool = False, now: datetime
+) -> State | None:
+    """The acknowledgement state of `src` at `now`, from its stored options alone:
+    `declaration_due` while a source assigned to a worker lacks its declaration, `ok`
+    while it holds the acknowledgement it takes (`takes_ack`) and no stamp since, and
+    `ack_due` while it lacks one or was stamped; a due source past its `ack_due_at` is
+    `withheld`. None for a source that takes neither."""
+    if needs_declaration(src):
+        state: State = "declaration_due"
+    elif not takes_ack(src, caps, mail=mail):
+        return None
+    elif src.collection_wide_ack.get("at") and not src.ack_due_at:
+        return "ok"
+    else:
+        state = "ack_due"
+    if src.ack_due_at and past_due(src.ack_due_at, now):
+        return "withheld"
+    return state
+
+
+def due_counts(
+    sources: Iterable[KnowledgeSource], *, now: datetime, soon: datetime
+) -> tuple[int, int]:
+    """Of `sources`, those due an acknowledgement or a declaration whose deadline comes
+    before `soon`, and those withheld past it at `now` (`ack_state`): what the stamp pass's
+    metric and `loom doctor` count. A due source with no deadline is neither."""
+    due_soon = withheld = 0
+    for src in sources:
+        state = ack_state(src, caps_of(src.kind), now=now)
+        if state == "withheld":
+            withheld += 1
+        elif state in DUE_STATES and (due_at(src.ack_due_at) or soon) < soon:
+            due_soon += 1
+    return due_soon, withheld
 
 
 def names_mail(mail: Any) -> bool:
@@ -179,6 +261,7 @@ def with_ack(
 
 __all__ = [
     "COLLECTION_WIDE_ACK_MIGRATION",
+    "DUE_STATES",
     "NO_RIGHTS",
     "PER_ITEM_RIGHTS",
     "RIGHTS",
@@ -186,13 +269,19 @@ __all__ = [
     "State",
     "ack_hash",
     "ack_record",
+    "ack_state",
     "adds_root",
+    "caps_of",
+    "due_at",
+    "due_counts",
     "item_roots",
     "names_mail",
     "needs_ack",
     "needs_declaration",
+    "past_due",
     "source_roots",
     "stored_exposure",
     "summary",
+    "takes_ack",
     "with_ack",
 ]

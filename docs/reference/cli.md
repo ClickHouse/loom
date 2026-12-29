@@ -934,6 +934,8 @@ python scripts/codegen/docs_reference.py
 | `loom repo-group set` | create a group, or set or change its members | `<name>`, `--member`, `--add`, `--remove`, `--description`, `--if-version`, `--json`, `--org`, `--server`, `--profile` |
 | `loom repo-group delete` | delete a group | `<name>`, `--yes`, `--json`, `--org`, `--server`, `--profile` |
 | `loom docs` | Loom's documents from a terminal with the stored session (`loom docs --help`; `loom knowledge`, in the server package, manages their sources and schema checks). |  |
+| `loom docs collections` | find readable document collections and their namespaces | `--org`, `--audience`, `--server`, `--profile`, `--json`, `--cursor` |
+| `loom docs sources` | check connections that supply documents and their sync status | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json` |
 | `loom docs ls` | list a folder: its documents and subfolders | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<prefix>`, `--tag`, `--all-tags`, `--since`, `--until`, `--no-tag`, `--order`, `--in`, `-l` |
 | `loom docs cat` | print a document, or a range of its lines or characters | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<address>`, `--lines`, `--chars`, `--reply-chars`, `-n`, `--turns`, `--fresh`, `--include-hidden` |
 | `loom docs grep` | print the lines of documents that match a pattern | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<pattern>`, `<prefix>`, `-E`, `-i`, `-C`, `--in`, `--limit`, `--include-hidden` |
@@ -1280,6 +1282,7 @@ python scripts/codegen/docs_reference.py
 | `loom cell move backed-up` | Record this cell's backups once the org flipped here. | `--org`, `--to`, `--router`, `--postgres-start`, `--postgres-backup`, `--clickhouse-start` |
 | `loom cell move remove` | Delete the org's copy at its earlier cell and end the move. | `--org`, `--to`, `--source-env`, `--router` |
 | `loom cell move recover` | End the org's move after a restore of either cell. | `--org`, `--to`, `--source-env`, `--router` |
+| `loom cell retire` | Take an emptied later cell out of service (run with its configuration). | `--cell`, `--router` |
 | `loom cell prepare` | Register this cell in the router's directory and write its rows. | `--cell`, `--host`, `--credential-sha256`, `--probe-url`, `--upstream-url`, `--wait`, `--router` |
 | `loom cell attach` | Attach a prepared cell: place its orgs, serve. | `--cell`, `--wait`, `--scan-budget`, `--dry-run`, `--ch-allow-user`, `--ch-allow-user-directory`, `--ch-allow-object`, `--ch-allow-replica`, `--pg-allow-role`, `--revoke-unprovisioned`, `--router` |
 | `loom cell restore` | Repair a stopped cell's metadata before reconciliation. | `--cell`, `--router`, `--wait`, `--postgres-point`, `--clickhouse-point`, `--accept-loss` |

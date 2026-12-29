@@ -64,6 +64,7 @@ from server.memory.store.rows import (
     created_month,
     identity_key,
     key_in_namespace,
+    memory_head_state,
     next_version,
     row_field,
     version_over,
@@ -248,6 +249,7 @@ async def write_versions_by_ids(
     exact: bool = False,
     guard_sha256: Mapping[str, str] | None = None,
     guard_versions: Mapping[str, int] | None = None,
+    guard_row: MemoryRow | None = None,
     whole: bool = False,
     carry: tuple[str, ...] = (),
 ) -> int:
@@ -262,7 +264,9 @@ async def write_versions_by_ids(
     reads read-your-writes, the status mirror's vector rows included.
     `guard_sha256` keeps additional heads at their reviewed hashes through the write
     fence, without changing those rows. Use `guard_versions` when the decision
-    also depends on dates, labels or status not covered by the hash.
+    also depends on dates, labels or status not covered by the hash. A caller
+    that already has the exact row to guard, even under another storage
+    namespace in the same org, can pass it as `guard_row`.
     `on_written` / `on_unconfirmed` hear what the re-read confirmed or could not (see
     Lifecycle in memory-architecture.md). `judged`: the rows land a verdict reached
     after the write (the conflict resolver's) on the write it judged
@@ -322,6 +326,15 @@ async def write_versions_by_ids(
 
     if not rows or (whole and len(rows) < len(found)):
         return 0
+    if guard_row is not None:
+        key = identity_key(guard_row)
+        if (
+            guard_row.org != org
+            or key in guard_heads
+            or any(identity_key(r) == key for r in sources)
+        ):
+            raise ValueError("a guarded row must be a separate head in the same org")
+        guard_heads[key] = guard_row
     await insert_versions_over_heads(rows, sources, ch=ch, exact=exact, guard_heads=guard_heads)
     confirmed = rows
     if on_written is not None:
@@ -518,6 +531,41 @@ async def finish_followups[T](write: Coroutine[Any, Any, T], *, name: str) -> T:
             note_budget_shape(shape)
 
 
+async def _live_source_guards(
+    rows: list[dict[str, Any]],
+    read: Sequence[MemoryRow | None],
+    sources: Sequence[tuple[str, int]],
+    matches: Callable[[MemoryRow], bool],
+    guard_heads: Mapping[IdentityKey, MemoryRow | None] | None,
+    ch: _CHClient | None,
+) -> dict[IdentityKey, MemoryRow | None]:
+    """Fence the summary's source heads on ClickHouse as Admission does on Postgres.
+
+    A change since the model read a member refuses the summary. Once we
+    locate the exact heads, checked_write holds them through the insert.
+    """
+    org, namespace = rows[0]["org"], rows[0]["namespace"]
+    expected = {identity_key(r): h for r, h in zip(rows, read, strict=True)}
+    guards = dict(guard_heads or {})
+    expected.update(guards)
+    wanted = dict(sources)
+    for name in key_names(namespace):
+        found = await heads_by_ids_for_write(org, name, list(wanted), ch=ch, strong=True)
+        for mid, head in found.items():
+            key = identity_key(head)
+            if (
+                head.version != wanted.pop(mid)
+                or not matches(head)
+                or (key in expected and memory_head_state(expected[key]) != memory_head_state(head))
+            ):
+                raise pg_memory.AdmissionContendedError("a source changed while it was read")
+            if key not in expected:
+                guards[key] = head
+        if not wanted:
+            return guards
+    raise pg_memory.AdmissionContendedError("a source is no longer live")
+
+
 async def _insert_clickhouse_copies(
     rows: list[dict[str, Any]],
     read: Sequence[MemoryRow | None],
@@ -582,7 +630,7 @@ async def insert_versions_over_heads(
     documented: Sequence[bool] | None = None,
     documents: Sequence[Mapping[str, Any]] = (),
     sources: Sequence[tuple[str, int]] = (),
-    live_sources: bool = False,
+    live_source_matches: Callable[[MemoryRow], bool] | None = None,
     policy: Mapping[tuple[str, str], int] | None = None,
     on_commit: Callable[[], None] | None = None,
     exact: bool = False,
@@ -614,10 +662,12 @@ async def insert_versions_over_heads(
     holds at their row's version are settled, and the lanes send a stub of one it did
     not. `documents`, under Postgres: every documented row's search document, whose
     vectors the commit stages for the lanes, which send it after the rows; no settle read
-    runs. `sources`: the revisions the rows copy (`Admission.sources`), with
-    `live_sources` each still its key's live head. `on_commit` is called once the rows
-    are in, before holder cleanup or publication can fail. A commit whose publication is
-    pending is done. `caused`, under Postgres: the jobs the rows cause, enqueued in their
+    runs. `sources`: the revisions the rows copy (`Admission.sources`). With
+    `live_source_matches` each must still match its live head even if versions tie.
+    Postgres checks the predicate at commit. ClickHouse checks it before
+    fencing the exact heads. `on_commit` is called once
+    the rows are in, before holder cleanup or publication can fail. A commit whose
+    publication is pending is done. `caused`, under Postgres: jobs enqueued in the rows'
     commit, so both land or neither does. `reinstates`: the rows bring back older versions
     whole (`namespace.rollback`), so a hypothesis row among them holds the status tags of
     its old version even over a live head.
@@ -628,6 +678,10 @@ async def insert_versions_over_heads(
     if not pg.enabled() or not rows:
         if caused:
             raise ValueError("only a Postgres commit enqueues the jobs it causes")
+        if live_source_matches is not None and sources and rows:
+            guard_heads = await _live_source_guards(
+                rows, read, sources, live_source_matches, guard_heads, ch
+            )
         return await _insert_clickhouse_copies(
             rows,
             read,
@@ -648,7 +702,7 @@ async def insert_versions_over_heads(
         recheck=pg_memory.heads_unchanged(heads),
         head_keys=tuple(heads),
         sources=sources,
-        live_sources=live_sources,
+        live_source_matches=live_source_matches,
         copies={
             identity_key(r): e
             for r, e in zip(rows, read, strict=True)

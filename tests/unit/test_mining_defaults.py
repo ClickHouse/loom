@@ -4,10 +4,11 @@ the switch an add or a first assignment stores with none sent (on only for an or
 that default sent, the answer's `applied` entry naming the setting or the rolling reason,
 the reason stored with the source's mining options, a later assignment with none sent
 keeping the stored switch, one that sends another storing it as an admin's and one that
-sends the stored switch keeping its reason, and the mining options an add sends: stored
-beside the reason once every process mines within them, and refused before any probe for
-a source never mined, a field both sent and reset or a selection field the kind does not
-record."""
+sends the stored switch keeping its reason, a mirrored assignment's default and switch
+waiting for every process to mine a per-item document, and the mining options an add
+sends: stored beside the reason once every process mines within them, and refused before
+any probe for a source never mined, a field both sent and reset or a selection field the
+kind does not record."""
 
 from __future__ import annotations
 
@@ -44,7 +45,8 @@ from server.knowledge.domain.mining_defaults import (
     stored_reason,
 )
 from server.knowledge.domain.source_controls import Controls, StoredControls, defaults
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
+from server.memory.domain.decision_scope import DECISION_SCOPE_MIGRATION
 from server.settings import Settings, settings
 from server.settings._live import coerce, is_live
 from tests.unit.test_assigned_source import _assign, _preview, _refusal
@@ -325,8 +327,9 @@ def test_options_the_source_cannot_take_are_refused_before_any_probe(
 @pytest.mark.parametrize(
     ("changes", "why"),
     [
-        ({"credential_mode": "connected", "credential": ""}, mining.NOT_SHOWN_TO_ALL),
-        ({"credential_mode": "crawl", "credential": ""}, mining.NOT_SHOWN_TO_ALL),
+        ({"credential_mode": "connected", "credential": ""}, mining.CONNECTED_NOT_MINED),
+        # A crawl source is a per-item Drive source that takes no kind options, so rolling.
+        ({"credential_mode": "crawl", "credential": ""}, mining.ROLLING_NOT_MINED),
     ],
     ids=["connected", "crawl"],
 )
@@ -362,7 +365,7 @@ def test_a_rolling_source_s_add_defaults_off_despite_its_listed_origin_and_says_
     [controls] = written
     assert json.loads(controls.mining_json) == {"default_reason": ROLLING}
     # A Drive source an org admin attested the terms of is not rolling: its origin decides.
-    attested = asyncio.run(app._add_mining(_add(), "gdrive", ATTESTED, mirrored=False))
+    attested = asyncio.run(app._add_mining(_add(), "gdrive", ATTESTED, access=NAMESPACE_ACCESS))
     assert attested == (Choice(True, ORIGIN_LISTED), "", "")
 
 
@@ -478,3 +481,32 @@ def test_a_first_assignment_before_the_fleet_stores_no_switch(
     registry.rows.clear()
     assert _refusal(mine_decisions=True)[0] == 503
     assert registry.rows == {}
+
+
+def test_a_mirrored_assignment_s_mining_waits_for_the_fleet_to_mine_per_item(
+    registry: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirrored assignment stores a default or a sent switch before every live
+    process mines a per-item document into the mirror, which an older build refuses on such
+    a source: the default must be skipped and named `mining_default_unset`, a sent switch
+    refused 503 with nothing written; or when that wait holds back an assignment of its
+    namespace."""
+    kept = _assigned_controls(monkeypatch, registry)
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        assigned.degradations, "partial", lambda op, effect, *_: noted.append((op, effect))
+    )
+    registry.fleet_behind.add(DECISION_SCOPE_MIGRATION)
+    out = _assign(access="mirrored")
+    assert out.created is True and kept["inserted"] == []
+    assert "mine_decisions" not in [a.field for a in out.applied]
+    assert noted == [("knowledge.source.worker_assign", "mining_default_unset")]
+    # A later call that sends the switch waits too, and so does a first one.
+    assert _refusal(generation=2, mine_decisions=True) == (503, "OVERLOADED")
+    assert kept["written"] == []
+    registry.rows.clear()
+    assert _refusal(access="mirrored", mine_decisions=True)[0] == 503
+    assert registry.rows == {}
+    # An assignment of its namespace mines no per-item document, and takes its default.
+    assert "mine_decisions" in [a.field for a in _assign().applied]
+    assert len(kept["inserted"]) == 1

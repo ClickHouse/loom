@@ -127,7 +127,6 @@ from server.knowledge.domain import access_list, failures, screen, slack_follow
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
-from server.knowledge.domain.mining import served_mines
 from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
 from server.knowledge.domain.slack import ADDRESS_PREFIX, Person, Rendered
 from server.knowledge.domain.slack_archive import (
@@ -497,11 +496,15 @@ class _Turn:
     beyond: set[str] = field(default_factory=set)
     stopped: bool = False
     # A member-access source: where its member reads stand across turns, the access list
-    # of each channel whose members this turn read, and the start the listing row may
-    # carry once its lists are written (`_member_lists`), None when it may not.
+    # of each channel whose members this turn read, those of them whose read identified
+    # every member, and the start the listing row may carry once its lists are written
+    # (`_member_lists`), None when it may not. `publication_owed` says a publication was
+    # owed when the copies were read: that head was not among them and kept its list.
     cycle: source_sync_mirror.ListsCycle = source_sync_mirror.ListsCycle("", "")
     acls: dict[str, access_list.AccessList] = field(default_factory=dict)
+    identified: set[str] = field(default_factory=set)
     vouched: datetime | None = None
+    publication_owed: bool = False
 
     @property
     def ns(self) -> str:
@@ -581,11 +584,13 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
 def _kept(result: sync.TurnResult, src: KnowledgeSource, detail: dict[str, Any]) -> sync.TurnResult:
     """`result` with each channel's entry as the sync state keeps it
     (`slack_domain.stored_entry`), a read channel's mining notice settled from whether
-    the source mines and the mining confirmations `detail` holds
+    the source mines, a per-item source by the switch in the controls its turn read
+    (`slack_sources.notice_mines`), and the mining confirmations `detail` holds
     (`slack_domain.settled_mining_notice`)."""
     entries = result.kind_state.get("slack_channels")
     if isinstance(entries, dict):
-        mining = served_mines(src)
+        gate = source_gate.current()
+        mining = slack_sources.notice_mines(src, gate.controls if gate is not None else None)
         confirmed = slack_follow.confirmations(detail.get(slack_domain.MINING_CONFIRMED))
         stored = {}
         for cid, entry in entries.items():
@@ -607,10 +612,11 @@ async def _mirrored_turn(
     start `_member_lists` vouches for, and only with no publication owed."""
     async with source_sync_mirror.in_mirror(src, state) as (src, detail, _stamp):
         # A head whose row ClickHouse does not have yet is not among the copies the turn
-        # reads, so one owed then leaves the listing vouching for nothing.
+        # reads, so one owed then leaves the listing vouching for nothing, and no members
+        # read stamped as identifying every member.
         suffix = mirror_uri_suffix(src.source_id)
         owed = await documents.publications_owed(src.org, src.mirror, suffix)
-        result, t = await _turn(src, detail, run)
+        result, t = await _turn(src, detail, run, owed=bool(owed))
         result.mirror = src.mirror
         if t is not None:
             await source_sync_mirror.write_listing(
@@ -620,7 +626,7 @@ async def _mirrored_turn(
 
 
 async def _turn(
-    src: KnowledgeSource, detail: dict[str, Any], run: sync.Pass
+    src: KnowledgeSource, detail: dict[str, Any], run: sync.Pass, *, owed: bool = False
 ) -> tuple[sync.TurnResult, _Turn | None]:
     result = sync.TurnResult()
     sync.start_waits(result, detail)
@@ -673,6 +679,7 @@ async def _turn(
     # The handle a person invites the app by, which a confirmed offer's next step names.
     result.kind_state["bot_name"] = auth.bot_name
     t = _turn_of(src, run, result, token, auth, detail, config, now, gate, excluded, bot_threads)
+    t.publication_owed = owed
     await _legs(t)
     if t.archive_kept:
         log.info(
@@ -1274,6 +1281,10 @@ async def _member_lists(t: _Turn) -> None:
     written = await _rewrite_lists(t, kept=unreached)
     t.unreadable |= unreached
     if written:
+        if not t.publication_owed:
+            # Every copy holds its channel's list of this read: a binding may trust it.
+            for cid in t.identified:
+                t.entries[cid]["members_identified_at"] = t.entries[cid]["members_read_at"]
         vouched = t.cycle.advance(t.now, stopped_at, t.result)
         t.vouched = None if held else vouched
 
@@ -1296,7 +1307,9 @@ async def _member_list(t: _Turn, cid: str, phase: PassBudget) -> str:
     """One channel's access list (`_member_lists`), into `t.acls` and its entry; its
     list state (`slack_domain.ACL_STATES`). A channel whose members are unread or past
     knowledge_source_acl_max_entries is recorded failing with that state (`_unreadable`),
-    as a channel whose read failed is."""
+    as a channel whose read failed is. A read that identified every member joins
+    `t.identified`; its entry says so (`members_identified_at`), which a binding of the
+    channel needs, only once every copy holds the list (`_member_lists`)."""
     members = await _channel_members(t, cid)
     if members is None:
         acl, state = access_list.UNREAD, "unread"
@@ -1305,6 +1318,8 @@ async def _member_list(t: _Turn, cid: str, phase: PassBudget) -> str:
     else:
         ids = await _identities(t, members, phase)
         acl, state = slack_domain.member_access(members, ids), "ok"
+        if slack_domain.identified(members, ids):
+            t.identified.add(cid)
         if len(ids) < len(members):
             source_sync_mirror.note(t.result, IDENTITIES_PENDING)
     t.acls[cid] = acl
@@ -1313,6 +1328,7 @@ async def _member_list(t: _Turn, cid: str, phase: PassBudget) -> str:
     if members is not None:
         entry["members_read_at"] = slack_domain.iso_second(t.now)
         entry["members_count"] = str(len(members))
+        entry["members_identified_at"] = ""
     log.info(
         "knowledge_source_sync: %s channel %s members=%d acl=%s",
         t.src.source_id,

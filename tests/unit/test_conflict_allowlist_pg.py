@@ -196,9 +196,14 @@ async def test_the_conflict_checks_peer_read_reads_postgres(store: Store) -> Non
     # The hash kept for the key first, then the one kept for the peer.
     assert peers == {"a": ("2", "1"), "z": ("3", "4")}
     ((sql, args),) = store.statements
-    assert "(memory_key_a = $3 OR memory_key_b = $3)" in sql
+    assert "(memory_key_a = ANY($3::text[]) OR memory_key_b = ANY($3::text[]))" in sql
     assert "confirmed_sha256_a = '' AND confirmed_sha256_b = ''" in sql
-    assert args == ("o", "n", "k")
+    assert args == ("o", "n", ["k"])
+
+    store.statements.clear()
+    values = await conflicts.allowlisted_values("o", "n", ["a", "z"], ch=NoClickHouse())
+    assert values == {("a", "1"), ("k", "2"), ("k", "3"), ("z", "4")}
+    assert store.statements == [(sql, ("o", "n", ["a", "z"]))]
 
 
 async def test_the_list_pairs_and_dispute_reads_read_postgres(store: Store) -> None:

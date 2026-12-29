@@ -73,10 +73,10 @@ def serve(monkeypatch: pytest.MonkeyPatch, upstream: Upstream) -> None:
 
 
 async def install(
-    org: str, namespace: str, uris: list[str], upstream: Upstream
+    org: str, namespace: str, uris: list[str], upstream: Upstream, *, owner: str = OWNER
 ) -> list[MirroredCopy]:
     """A copy at each of `uris`, stored and, in `upstream`, current under an access list
-    that admits `OWNER`. Each copy's text holds a nonce of its own."""
+    that admits `owner`. Each copy's text holds a nonce of its own."""
     from server.core.naming import new_mirror_name
     from server.knowledge.domain.access_list import AccessList, to_json
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
@@ -85,7 +85,7 @@ async def install(
     mirror = new_mirror_name()
     await mirrors.add_mirror(org, namespace, mirror)
     now = datetime.now(UTC).replace(microsecond=0)
-    admits = AccessList(owner=OWNER)
+    admits = AccessList(owner=owner)
     copies: list[MirroredCopy] = []
     for n, uri in enumerate(uris):
         name, item = f"drive-{n}", f"file-{n}"

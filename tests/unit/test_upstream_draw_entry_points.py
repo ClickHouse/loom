@@ -60,6 +60,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
         _NONE,
         "collection_wide_ack's acknowledgement of a worker source, read from its own rows",
     ),
+    "server.knowledge.app.audience_admission": (_NONE, "slack_sources' stored channel entries"),
     "server.knowledge.app.boilerplate": (
         _NONE,
         "dependency_checks.down on a re-strip's failure: it fetches nothing, so none names the "

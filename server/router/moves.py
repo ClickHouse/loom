@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import shlex
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -31,7 +32,7 @@ from server.core import cell as cell_state
 from server.core import org_names
 from server.core.listed_names import quoted_name
 from server.core.provider_process import PARTICIPANT_TAG
-from server.router import directory
+from server.router import directory, fingerprints
 from server.router.directory import ACTIVE
 from server.settings import settings
 
@@ -207,6 +208,28 @@ async def _audit(conn: Any, action: str, detail: dict[str, Any]) -> None:
     )
 
 
+async def configured_refusal(conn: Any, cell: str, org: str, *, opening: bool = False) -> str:
+    """Why `org` cannot leave `cell` while its current or next fingerprint names it: a first
+    cell keeps its configured orgs; a later cell drops the org with `loom cell update`
+    before the flip (a move of it opens), since its later updates refuse an org placed in
+    another cell. The cell's row is read under a share lock, which `loom cell update` takes
+    for update."""
+    row = await conn.fetchrow(
+        "SELECT is_first, current_fp, next_fp FROM loom_router.cells WHERE cell = $1 FOR SHARE",
+        cell,
+    )
+    if row is None or org not in fingerprints.configured_orgs([row["current_fp"], row["next_fp"]]):
+        return ""
+    if row["is_first"]:
+        return f"org {quoted_name(org)} is a configured org of the first cell, which keeps it"
+    if opening:
+        return ""
+    return (
+        f"the configuration of cell {cell!r} names org {quoted_name(org)}: run `loom cell "
+        f"update --cell {cell} --config` without it, then `--finish`"
+    )
+
+
 async def _locked_cells(conn: Any, names: list[str]) -> dict[str, Any]:
     """Both cells' rows, locked in name order as every holder of two takes them."""
     rows = await conn.fetch(
@@ -276,6 +299,8 @@ async def open_move(org: str, from_cell: str, to_cell: str, owner: Owner) -> Mov
         rows = await _locked_cells(conn, [from_cell, to_cell])
         busy = await conn.fetch(_BUSY, [from_cell, to_cell])
         if reason := _cells_refusal(rows, from_cell, to_cell) or _busy_refusal(busy):
+            raise MoveRefused(reason)
+        if reason := await configured_refusal(conn, from_cell, org, opening=True):
             raise MoveRefused(reason)
         move_id = secrets.token_hex(16)
         row = await conn.fetchrow(
@@ -506,6 +531,11 @@ async def flipping(move_id: str, owner: str) -> dict[str, Any]:
                 raise MoveRefused(
                     f"org {quoted_name(row['org'])} is {state}: only an active org flips"
                 )
+            # An update of the source that commits first is read here; one that commits
+            # after it names the org again only to be refused, since the move is unfinished
+            # (`directory._refuse_moving_out`).
+            if reason := await configured_refusal(conn, row["from_cell"], row["org"]):
+                raise MoveRefused(reason)
             row = await conn.fetchrow(
                 "UPDATE loom_router.moves SET state = 'flipping', state_at = now() "
                 f"WHERE move_id = $1 RETURNING {_COLUMNS}",
@@ -590,7 +620,7 @@ async def abort(move_id: str, owner: str) -> Move:
                 f"move {move_id} is {row['state']}: an abort ends only an open or flipping move"
             )
         if _move(row).kind(owner) not in (ABORT, RECOVER):
-            raise MoveRefused(f"move {move_id} is aborted by an abort's owner alone")
+            raise MoveRefused(f"only an abort's or a recover's owner aborts move {move_id}")
         await _locked_cells(conn, [row["from_cell"], row["to_cell"]])
         changed = await conn.fetchrow(
             "UPDATE loom_router.moves SET state = 'aborted', state_at = now() "
@@ -621,10 +651,28 @@ async def release(move_id: str, owner: str) -> Move:
         return move
 
 
+def recover_command(org: str, to_cell: str) -> str:
+    """The `loom cell move recover` line that ends a move a restore stopped. It runs with
+    the target cell's configuration and the source cell's env file, which `<file>` stands
+    for: the router and `loom cell restore` never hold that file's path, and `remove` does
+    not hand it to the checks that print this line."""
+    return (
+        f"loom cell move recover --org {_shell_word(org)} --to {_shell_word(to_cell)} "
+        "--source-env <file>"
+    )
+
+
+def _shell_word(text: str) -> str:
+    """`text` quoted for a POSIX shell, each character that does not print written as its
+    escape, as the CLI's `printed_command` writes a word: a stored org name may hold any
+    text, and a control character must neither break the line nor drive the terminal."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in shlex.quote(text))
+
+
 def _stopped_reason(move: Move) -> str:
     return (
-        f"a restore stopped move {move.move_id}: run `loom cell move recover --org "
-        f"{move.org} --to {move.to_cell}` first"
+        f"a restore stopped move {move.move_id}: run "
+        f"`{recover_command(move.org, move.to_cell)}` first"
     )
 
 

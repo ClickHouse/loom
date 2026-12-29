@@ -593,10 +593,15 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
 - `accept` writes the suggested text as that person's revision and keeps the pin and the
   protection. It takes `text` alone, and not one that is withheld: any other change is made
   on the memory, which settles the request.
-- `reject` writes nothing to the memory.
-- When the memory changed after the person read it, the answer is 409 `MEMORY_MOVED` with
-  the memory as it is now, and nothing is written. A pin on another memory of the key or a
-  lock refuses an accept as it refuses that person's own edit, and the request stays open.
+- `reject` writes nothing to the memory. Rejects of one change sent together record one
+  decision: the one that waited answers `decided: false` with `rejected`, or 503
+  `OVERLOADED` with `reason: "change_request_busy"` when the other one is still recording
+  after five seconds. The one decision rests on a read with sequential consistency ([what it
+  covers](../../architecture/clickhouse.md#read-your-writes)).
+- When the memory changed after the person read it and the change still waits, the answer is
+  409 `MEMORY_MOVED` with the memory as it is now, and nothing is written. A pin on another
+  memory of the key or a lock refuses an accept as it refuses that person's own edit, and
+  the request stays open.
 - A change that does not wait answers `decided: false` with its `state`, whichever version
   the call names, and nothing is written. The op keeps no stored answer, so a decision
   sent again with its `Idempotency-Key` is decided again and answers the state the first
@@ -1337,6 +1342,24 @@ A `dry_run` call makes the same LLM call per cluster, writes no memory, and reco
 consolidation run and no `loom.memory_drops` row. A merging call asks the model again, so
 its merges can differ from the preview.
 
+Resolve a conflict before you merge similar memories. The preview and the merge leave
+out memories with an open conflict. **Allow both** also keeps each approved value at
+its own key, even when only one side would be in the cluster. If the keys match or one is
+empty, Loom checks that the pair was settled and both values still stand.
+If the decision arrived before its comparison, Loom waits for the missing
+history before it offers either memory.
+An exception by key protects later text too, until an admin removes it under
+**Conflicts**.
+If a member comes under review or receives an exception after the preview,
+`memory.consolidate_apply` skips its cluster as `changed`. Other clusters can still
+merge. If a reviewer is saving **Allow both**, Loom waits for that decision on
+either key. When applying a preview it waits up to two seconds at a time and
+stops waiting after the first 30 seconds of the request.
+If the wait ends first or the reviewer allows both values, Loom
+leaves the group's remaining sources in place. A change to a source while Loom
+prepares the summary also stops the write. A summary already saved stays visible.
+Review the result and preview again.
+
 `memory.consolidate` leaves alone a cluster one of whose keys a
 [required regression suite](../../architecture/regression-suites.md#a-batch-write) covers:
 it asks the model nothing for it, in a `dry_run` too, counts it in
@@ -1355,15 +1378,15 @@ previewed summary and retires the members as a merging call does, with one embed
 for each summary, and records a consolidation run with no model and no tokens. A request
 holds at most 50 clusters, and each is answered with a `status`:
 
-| `status`          | `reason`                                                                                                      | Meaning                                                                                                                                                                                                                                      |
-| ----------------- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `applied`         | none, or `members_left_live`                                                                                  | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, a member changed while the summary was written and stays beside it.                                                           |
-| `already_applied` | none                                                                                                          | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                                                                   |
-| `skipped`         | `changed`                                                                                                     | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review, labelled `high` or became one only a person may change. |
-| `skipped`         | `unsafe_merge`                                                                                                | The previewed text drops a date, quantity, identifier or name a member states now, or holds fewer of a negation than a member (every negation word counts as "not", a stop or quit form as that word).                                       |
-| `skipped`         | `checks_required`                                                                                             | A required regression suite covers one of the cluster's keys.                                                                                                                                                                                |
-| `skipped`         | `not_reached`                                                                                                 | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                                                      |
-| `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `label_pending`, `label_too_wide`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                                                       |
+| `status`          | `reason`                                                                                                      | Meaning                                                                                                                                                                                                                                       |
+| ----------------- | ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied`         | none, or `members_left_live`                                                                                  | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, some sources stayed in place. A source or the summary may have changed or come under review. Compare them before trying again. |
+| `already_applied` | none                                                                                                          | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                                                                    |
+| `skipped`         | `changed`                                                                                                     | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review, labelled `high` or became one only a person may change.  |
+| `skipped`         | `unsafe_merge`                                                                                                | The previewed text drops a date, quantity, identifier or name a member states now, or holds fewer of a negation than a member (every negation word counts as "not", a stop or quit form as that word).                                        |
+| `skipped`         | `checks_required`                                                                                             | A required regression suite covers one of the cluster's keys.                                                                                                                                                                                 |
+| `skipped`         | `not_reached`                                                                                                 | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                                                       |
+| `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `label_pending`, `label_too_wide`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                                                        |
 
 A skipped cluster writes nothing and records no run: preview again to merge what the
 memories hold now. An edited merged text is never applied, since the hash binds the text
@@ -1586,7 +1609,9 @@ charts, its outcome is `no_answer`, its coverage counts `withheld.screen` and na
 nothing, and `loom.done` and the `assistant.ask` answer carry `screen_withheld` (`block`
 or `unavailable`). The chat app then tells the asker, in a private note, that the screen
 held the answer back. Health shows `outbound_screen_unavailable`, with what clears its
-reason, while a replica could not run the screen.
+reason, while a replica could not run the screen. The screen of a mirrored answer still
+runs and withholds, but sets no Health reason and ticks no `loom.outbound_screen.*`
+metric, since its reason can follow what the mirror holds.
 
 The org's admins keep the terms on the dashboard's **Guardrails** page, under **Outbound
 screen terms**, or from a terminal:

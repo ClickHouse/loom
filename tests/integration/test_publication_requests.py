@@ -158,6 +158,59 @@ async def test_a_decline_is_shown_to_the_person_and_ends_the_holders_read(
     assert kind["total"] == 1, kind
 
 
+async def _keyed(
+    d: Requesting, who: str, op: str, body: dict[str, Any], key: str
+) -> httpx.Response:
+    """`who`'s call of `op` sent with the idempotency key `key`."""
+    sent = {"Authorization": f"Bearer {d.w.tokens[who]}", "Idempotency-Key": key}
+    return await d.w.http.post(f"/v1/{op}", json={"org": d.w.org, **body}, headers=sent)
+
+
+async def test_a_request_sent_again_with_its_key_answers_the_request_it_opened(
+    requesting: Requesting,  # noqa: F811
+) -> None:
+    """`memory.publish_request` keeps no stored answer, so the same call sent again with
+    its idempotency key runs the handler: it answers the request the first call opened,
+    as one that was there already, and opens no other."""
+    d, w = requesting, requesting.w
+    memory_id = await d.kept("kept-plan", w.item_p)
+    body = {"memory_id": memory_id, "target": ENG}
+    key = f"request-{uuid.uuid4()}"
+    first = await _keyed(d, "xw", "memory.publish_request", body, key)
+    again = await _keyed(d, "xw", "memory.publish_request", body, key)
+    assert first.status_code == again.status_code == 200, (first.text, again.text)
+    assert "X-Idempotent-Replay" not in first.headers, first.headers
+    assert "X-Idempotent-Replay" not in again.headers, again.headers
+    opened, repeat = first.json(), again.json()
+    assert opened["requested"] is True and opened["request"]["state"] == "open", opened
+    assert repeat["requested"] is False and repeat["holders"] == opened["holders"], repeat
+    asked = ("request_id", "state", "target", "holders")
+    assert [repeat["request"][f] for f in asked] == [opened["request"][f] for f in asked]
+    stored = [(r["request_id"], r["state"]) for r in await d.stored()]
+    assert stored == [(opened["request"]["request_id"], "open")], stored
+
+
+async def test_a_decline_sent_again_with_its_key_answers_it_as_already_made(
+    requesting: Requesting,  # noqa: F811
+) -> None:
+    """`memory.publish_decline` keeps no stored answer, so the same call sent again with
+    its idempotency key runs the handler: the request is closed by then, so the answer is
+    `declined: false`, and the request stays declined."""
+    d, w = requesting, requesting.w
+    memory_id = await d.kept("kept-plan", w.item_p)
+    request = await d.opened(memory_id)
+    body = {"request_id": request["request_id"]}
+    key = f"decline-{uuid.uuid4()}"
+    first = await _keyed(d, "ld", "memory.publish_decline", body, key)
+    again = await _keyed(d, "ld", "memory.publish_decline", body, key)
+    assert first.status_code == again.status_code == 200, (first.text, again.text)
+    assert "X-Idempotent-Replay" not in first.headers, first.headers
+    assert "X-Idempotent-Replay" not in again.headers, again.headers
+    assert (first.json()["declined"], again.json()["declined"]) == (True, False)
+    state = await d.state(memory_id)
+    assert state["state"] == "declined" and state["request_id"] == request["request_id"], state
+
+
 async def test_no_holder_is_refused_and_a_dry_run_stores_nothing(
     requesting: Requesting,  # noqa: F811
 ) -> None:

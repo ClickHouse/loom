@@ -174,6 +174,7 @@ from server.knowledge.app import (
     catalog_leg,
     catalog_probe,
     catalog_tags,
+    collection_wide_ack,
     dependency_checks,
     dependency_holds,
     discussion_writes,
@@ -548,6 +549,10 @@ class TurnResult:
     addresses_touched: set[str] = field(default_factory=set)
     # New files held back past the room.
     held: int = 0
+    # Listed items new or changed upstream that a turn of a source withheld for an
+    # acknowledgement or a declaration past its deadline left unfetched (`sync_item`):
+    # the full listing the acknowledgement asks for takes them.
+    ack_held: int = 0
     # New files held back because the org holds its documents limit.
     quota_held: int = 0
     # Under the Postgres authority, the org's documents room as this turn read it once
@@ -1391,7 +1396,9 @@ async def _usable(active: list[KnowledgeSource]) -> list[KnowledgeSource]:
     read, a slack source of private channels only while it may be read (`_readable`). A
     paused source's freshness is judged `paused`, which the freshness gauges leave out
     (`source_freshness.publish`), and nothing of its sync state changes, so its first turn
-    after the resume starts from its stored cursor and serves a request that waited."""
+    after the resume starts from its stored cursor and serves a request that waited. A
+    source withheld for an acknowledgement or a declaration past its deadline still turns,
+    so its deletions apply, and fetches and writes nothing new (`sync_item`)."""
     return [s for s in active if _syncable(s) and not s.paused and await _readable(s)]
 
 
@@ -1801,8 +1808,10 @@ async def _kind_turn(
     the pass bound leaves, a turn's waves at most: its unchanged copies whose links are
     behind, then the items whose record the source wrote that read `pending`; then its
     upstream's tenant is learned and its overlap with the other registrations of that tenant
-    counted (`overlap.after_turn`). Raises SourceGone, and `mirror_readiness.NotServing`
-    once readiness is not green (`_sync_turn`)."""
+    counted (`overlap.after_turn`). A source withheld for an acknowledgement or a
+    declaration past its deadline derives no links: its turn only lists and retires. Raises
+    SourceGone, and `mirror_readiness.NotServing` once readiness is not green
+    (`_sync_turn`)."""
     # Imported here: it builds on this module's turn types.
     from server.knowledge.app import revalidation
 
@@ -1832,7 +1841,8 @@ async def _kind_turn(
             # the source's items whose record reads pending, every turn: after the
             # revalidation pass, so this source's freshness never waits on derived
             # records, and at most a turn's waves on what the pass bound leaves.
-            await item_links_write.catch_up(src, turn.links_behind, run.budget.exhausted)
+            if not collection_wide_ack.withheld(src):
+                await item_links_write.catch_up(src, turn.links_behind, run.budget.exhausted)
             # Its upstream's tenant, and what it holds in common with the other
             # registrations of that tenant.
             await overlap.after_turn(src, state, turn, deadline=pass_end(run))
@@ -3520,7 +3530,12 @@ async def sync_item(
     `source_gate.meta_of`. Just before the fetch the gate rereads the rules when their
     version moved, so a rule saved during the turn keeps the item out (rules that cannot
     be read fail the turn). No fetch is sent once the pass bound is spent or a dependency
-    holds the turn (`_fetches_stopped`)."""
+    holds the turn (`_fetches_stopped`).
+    A source withheld for an acknowledgement or a declaration past its deadline
+    (`collection_wide_ack.withheld`) fetches and writes nothing: past the gate's check and
+    the unchanged check, a new or changed item is counted (`TurnResult.ack_held`) and left,
+    its stored copy kept, so the turn lists the source whole and still retires what the
+    upstream dropped; the full listing the acknowledgement asks for takes the items left."""
     file_id = str(f["id"])
     revision = str(f.get("modifiedTime") or "")
     turn.checks_seen.add(file_id)
@@ -3542,6 +3557,9 @@ async def sync_item(
         if prior and prior.get("links_behind"):
             turn.links_behind.append(uri)  # derived from its stored row after the listing
         return True  # unchanged: no fetch, no embedding
+    if collection_wide_ack.withheld(src):
+        turn.ack_held += 1  # nothing new while withheld: no fetch, none of the pass bound
+        return True
     if (record := turn.checks_held.get(file_id)) is not None:
         if record.get("revision") != revision:
             _forget_held(turn, file_id)  # changed upstream: handled as any changed file
@@ -4604,7 +4622,10 @@ async def write_document(
     (`screening.masking_policy`), the original is kept as the screen of the item's own
     text keeps it (`screening.quoted`), and the description is still the item's.
     ExclusionsUnreadable as `_may_write`; RulesUnreadable when the rules cannot be read;
-    SuppressionUnreadable as `discussion_writes.turn_suppressor`."""
+    SuppressionUnreadable as `discussion_writes.turn_suppressor`. False, writing nothing,
+    on every path for a source withheld past its deadline (`collection_wide_ack.withheld`)."""
+    if collection_wide_ack.withheld(src):
+        return False
     namespace, tag = home(src)
     if (strip := await source_profile.strip_for(src)) is not None:
         cut = await strip.off_loop(content)
@@ -5158,7 +5179,7 @@ def _pass_record(
             removed=turn.removed,
             unconverted=turn.unconverted,
             skipped=turn.skipped,
-            withheld=turn.held + turn.quota_held + turn.checks_held_total,
+            withheld=turn.held + turn.quota_held + turn.checks_held_total + turn.ack_held,
         ),
         hint_first=first["first_by_hint"],
         poll_first=first["first_by_poll"],
