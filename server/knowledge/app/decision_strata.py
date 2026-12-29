@@ -885,8 +885,8 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     per-item copy past its source's recheck age with no live answer from the source is
     left out of the answer with each per-item item drawn from it, and so is each item a
     per-item decision governed from it quotes; the answer says how many in
-    `caller_unchecked`: a precision item a review stands on, a labelling item drawn from
-    the copy, and a quoted item with a settled gold decision recall counts."""
+    `caller_unchecked`, of those a figure might count: a precision item a review stands
+    on, and a labelling item with a settled gold decision recall counts."""
     await require_fleet()
     org, namespace, task_id = input.org, input.namespace, str(row["task_id"])
     rule = rule_from_json(row["body"])
@@ -935,18 +935,14 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     }
     await store.insert_rows([reported])
     counted = sum(r.outcome != "pending" for r in added) + caller.added
-
-    def unconfirmed(r: Mapping[str, Any]) -> bool:
-        """Whether item `r` is left out because its per-item copy could not be checked
-        now, where a figure might count it: a precision item a review stands on, as
-        `caller_counted` counts one, and a labelling item whatever its gold, whose head
-        is not read, so whether it is live and settled is not known."""
-        if not r["per_item"] or ds.item_address(r) not in adding.unchecked:
-            return False
-        precision = r["item_kind"] == "precision"
-        return not precision or reviews[review_ref(namespace, r)].outcome != "pending"
-
-    unchecked = sum(unconfirmed(r) for r in items)
+    # The precision items left out because their per-item copy could not be checked now
+    # that a figure would count: those a review stands on, as `caller_counted` counts them.
+    unchecked = sum(
+        bool(r["per_item"])
+        and ds.item_address(r) in adding.unchecked
+        and reviews[review_ref(namespace, r)].outcome != "pending"
+        for r in precision
+    )
     answered = (
         {**reported, "body": _report_body([*own, *added], caller, rule.origins)}
         if counted
@@ -1157,6 +1153,10 @@ class _Settled:
     # Who a span names, to the half's own reads alone.
     person: Callable[[str, ds.Span], str]
 
+    def recall_counted(self, items: Iterable[str]) -> list[ds.GoldDecision]:
+        """The settled gold of `items` a recall figure counts: all but `unknown`."""
+        return [g for i in items for g in self.gold.get(i, ()) if g.ref not in self.unknown]
+
 
 def _settled(sets: Mapping[str, ds.SetRows], read: _ScoredSets, names: _Names) -> _Settled:
     """The settled gold of every set of `sets` as a half that reads the items of `read`
@@ -1199,8 +1199,9 @@ class _Scored:
     # stored half.
     added: int = 0
     # The items with a settled gold decision recall counts that the half leaves out because
-    # a per-item decision that quotes them governs from a copy that could not be checked
-    # now (`decision_sample.PerItemOn.unchecked_on`). None in the stored half.
+    # a copy could not be checked now: their own (`_Adding.unchecked`), or the one a
+    # per-item decision that quotes them governs from (`PerItemOn.unchecked_on`). None in
+    # the stored half.
     unchecked: int = 0
 
 
@@ -1264,8 +1265,10 @@ async def _scored(
     the caller's list refuses, or an item whose label the caller's condition leaves out,
     has no head here, so neither its turn map nor its text is read. A per-item item that a
     per-item decision quotes whose governing item's copy could not be checked now is left
-    out of the second half, its gold read neither as found nor as missed, and counted in
-    its `unchecked` when that gold counts in recall."""
+    out of the second half, its gold read neither as found nor as missed. Such an item,
+    and a per-item item whose own copy could not be checked now and that is not marked
+    drifted, is counted in the second half's `unchecked` when its settled gold holds a
+    decision recall counts."""
     per_item_at = {ds.item_address(r) for r in rows if r["per_item"]}
     stored_heads = {
         a: h for a, h in caller_heads.items() if a not in carrying and a not in per_item_at
@@ -1323,8 +1326,7 @@ async def _scored(
         leaves out enter them: an item with a gold decision recall counts, and a decision
         paired with one. A per-item item enters no lineage figure: alone in its set, it
         forms no pair."""
-        gold = [g for i in items for g in settled.gold[i]]
-        counted = [g for g in gold if g.ref not in settled.unknown]
+        counted = settled.recall_counted(items)
         mined = _per_set(found, items)
         m = ds.match(items, settled.joining, mined, unchecked=settled.unknown)
         await names.read(ds.recall_people(counted, mined, m))
@@ -1361,9 +1363,20 @@ async def _scored(
     stored_half = await half(
         stored_settled, stored_items, _placed(stored_found, by_item, stored_items, names)
     )
+    # A per-item item whose copy could not be checked now has no head here, but its gold
+    # settles from its labels: it is counted unless no figure would count it once the
+    # check answers. Whether its document is live is the one thing not known.
+    own_unchecked = {
+        i
+        for i, r in by_item.items()
+        if r["per_item"]
+        and ds.item_address(r) in adding.unchecked
+        and r["state"] != "drifted"
+        and caller_settled.recall_counted([i])
+    }
     labelled_found = [d for d in found if d.carries_label]
     if stored_heads.keys() == caller_heads.keys() and not labelled_found:
-        return stored_half, stored_half
+        return stored_half, replace(stored_half, unchecked=len(own_unchecked))
     per_item = [i for i in caller_items if by_item[i]["per_item"]]
     mirrored = (
         await decision_sample.per_item_on_items(
@@ -1374,8 +1387,8 @@ async def _scored(
     )
     # A per-item decision left out unchecked might pair with the gold of an item it quotes,
     # so such an item's gold is read neither as found nor as missed.
-    unknown = {i for i in per_item if ds.item_address(by_item[i]) in mirrored.unchecked_on}
-    checked = {i: item for i, item in caller_items.items() if i not in unknown}
+    quoted_unchecked = {i for i in per_item if ds.item_address(by_item[i]) in mirrored.unchecked_on}
+    checked = {i: item for i, item in caller_items.items() if i not in quoted_unchecked}
     added_found = [
         *_placed(labelled_found, by_item, checked, names),
         *_placed(mirrored.found, by_item, checked, names),
@@ -1386,9 +1399,8 @@ async def _scored(
         [*_placed(stored_found, by_item, checked, names), *added_found],
         {d.id for d in added_found},
     )
-    gold = caller_settled.gold
-    unchecked = sum(any(g.ref not in caller_settled.unknown for g in gold[i]) for i in unknown)
-    return stored_half, replace(caller_half, unchecked=unchecked)
+    quoted_counted = {i for i in quoted_unchecked if caller_settled.recall_counted([i])}
+    return stored_half, replace(caller_half, unchecked=len(own_unchecked | quoted_counted))
 
 
 def _placed(

@@ -94,8 +94,8 @@ export interface DecisionSample {
    *  The stored report counts none, so `get` answers 0. */
   caller_counted: number;
   /** On a `report` answer, the per-item items it left out because a copy's access could not
-   *  be checked now, their own or that of the item a per-item decision quoting them governs
-   *  from; `get` answers 0. */
+   *  be checked now, that a figure might count: the item's own copy, or that of the item a
+   *  per-item decision quoting it governs from. `get` answers 0. */
   caller_unchecked: number;
   /** The origins whose public stratum passed the gate, on every answer. */
   public_default_origins: string[];

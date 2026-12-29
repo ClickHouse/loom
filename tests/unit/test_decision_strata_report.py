@@ -1522,47 +1522,50 @@ async def test_a_per_item_copy_the_check_could_not_confirm_now_is_left_out_and_c
 
 
 async def test_caller_unchecked_counts_only_what_a_figure_might_count(world: World) -> None:
-    """Fails when `caller_unchecked` counts a precision item no review stands on, or an
-    item a per-item decision left out unchecked quotes whose settled gold is empty, which
-    no figure would count once the check answers, as `caller_counted` leaves them out; or
-    when it leaves out a reviewed precision item, a labelling item, or a quoted item whose
-    gold recall counts. A labelling item whose own copy went unchecked counts whatever its
-    gold: its head is not read. The quoted item with gold is read neither as found nor as
-    missed."""
+    """Fails when `caller_unchecked` counts an item no figure would count once the check
+    answers, as `caller_counted` leaves it out: a precision item no review stands on, an
+    item whose settled gold holds no decision recall counts (its own copy unchecked, or
+    quoted by a per-item decision left out unchecked), or a drifted item; or when it
+    leaves out a reviewed precision item, or an item with such gold. Gold settles from the
+    labels, so only whether an unchecked copy is live is not known. An item quoted by a
+    decision left out unchecked is read neither as found nor as missed, though an admitted
+    decision pairs with its gold."""
     world.mirror = MIRROR
 
-    def labelling(n: int) -> dict[str, Any]:
+    def labelling(n: int, **fields: Any) -> dict[str, Any]:
         return _row(
             "item", f"c{n}", origin="document", source_name="mirrored",
-            item_namespace=MIRROR, source_uri=f"doc://c{n}#src", per_item=1,
+            item_namespace=MIRROR, source_uri=f"doc://c{n}#src", per_item=1, **fields,
         )  # fmt: skip
 
-    own_copy, quoted_empty, quoted_gold = labelling(1), labelling(2), labelling(3)
+    def gold(item: str) -> list[ds.GoldDecision]:
+        return [ds.GoldDecision("d1", item, (ds.Span(0, 0, 9),))]
+
+    empty_copy, quoted_empty, quoted_gold, gold_copy = (labelling(n) for n in (1, 2, 3, 4))
+    drifted = labelling(5, state="drifted")
     pending, reviewed = (
         _precision(n, "document", "mirrored", per_item=1, item_namespace=MIRROR,
                    source_uri=f"doc://p{n}#src")
         for n in (1, 2)
     )  # fmt: skip
-    world.add(own_copy, quoted_empty, quoted_gold, pending, reviewed)
+    world.add(empty_copy, quoted_empty, quoted_gold, gold_copy, drifted, pending, reviewed)
     world.reviews[(NS, reviewed["memory_id"])] = Review("correct")
-    world.rows += _labelled(own_copy, {ANA: [], BO: []})
-    world.rows += _labelled(quoted_empty, {ANA: [], BO: []})
-    golds = [ds.GoldDecision("d1", "c3", (ds.Span(0, 0, 9),))]
-    world.rows += _labelled(quoted_gold, {ANA: golds, BO: golds})
-    world.copies = {(MIRROR, f"doc://{n}#src") for n in ("c1", "c2", "c3", "p1", "p2")}
-    world.unconfirmed = {
-        (MIRROR, "doc://c1#src"),
-        (MIRROR, "doc://p1#src"),
-        (MIRROR, "doc://p2#src"),
-    }
+    for item in (empty_copy, quoted_empty):
+        world.rows += _labelled(item, {ANA: [], BO: []})
+    for item in (quoted_gold, gold_copy, drifted):
+        world.rows += _labelled(item, {ANA: gold(item["item_id"]), BO: gold(item["item_id"])})
+    world.copies = {(MIRROR, f"doc://{n}#src") for n in ("c1", "c2", "c3", "c4", "c5", "p1", "p2")}
+    world.unconfirmed = {(MIRROR, f"doc://{n}#src") for n in ("c1", "c4", "c5", "p1", "p2")}
     world.mined += [
         MinedOn(MIRROR, "decision:k2", ((MIRROR, "doc://c2#src", 2, 6),)),
         MinedOn(MIRROR, "decision:k3", ((MIRROR, "doc://c3#src", 2, 6),)),
+        # Admitted, and it pairs with the quoted item's gold.
+        MinedOn(MIRROR, "decision:k4", ((MIRROR, "doc://c3#src", 2, 6),)),
     ]
     world.unconfirmed_keys = {"decision:k2", "decision:k3"}
 
     out = await app.handle_decision_sample(_input("report"))
-    assert out.caller_unchecked == 3, "the reviewed item, the labelling item, the quoted gold"
+    assert out.caller_unchecked == 3, "the reviewed item, the quoted gold, the copy's gold"
     assert out.caller_counted == 0
     assert out.figures["document"].decision_recall.n == 0
     assert out.figures == (await app.handle_decision_sample(_input("get"))).figures

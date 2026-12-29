@@ -378,10 +378,11 @@ read as a refusal. A copy past its source's recheck age that gets no live answer
 source is neither counted nor refused. The answer leaves out each per-item item drawn
 from it, and each per-item item quoted by a per-item decision governed from it, whose
 gold then reads neither as found nor as missed. `caller_unchecked` counts them as
-`caller_counted` would: a precision item a review stands on, and a quoted item with a
-settled gold decision recall counts. A labelling item drawn from the copy counts whatever
-its gold, since its head is not read. `get` answers 0, and a report after the source
-syncs again counts them. No reply names a per-item item's address.
+`caller_counted` would: a precision item a review stands on, and a labelling item whose
+gold, settled from its labels, holds a decision recall counts and that is not marked
+drifted. A labelling item drawn from the copy counts whether or not its document is still
+live, since its head is not read. `get` answers 0, and a report after the source syncs
+again counts them. No reply names a per-item item's address.
 
 The answer adds per-item items only from the namespace's one live mirror, the one whose
 per-item decisions a read of the namespace folds in, and per-item decisions only from
