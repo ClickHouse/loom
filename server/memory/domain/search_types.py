@@ -419,7 +419,9 @@ class SearchHit:
     tags: list[str] = field(default_factory=list)
     # For a digest hit (source="summary"): the memory keys the digest
     # compressed (`session_summaries.derived_from`). Lets the reader drop a
-    # digest whose facts already hold window slots. Empty for every other plane.
+    # digest whose facts already hold window slots. For a current-state observation
+    # (source="observation"): the key of the memory row it repeats, as stored. Empty
+    # for every other plane.
     derived_from: list[str] = field(default_factory=list)
     # For a chunk hit (source="chunk"): the memory key of the fact the chunk
     # was written under (`memory_chunks.parent_memory_key`). The

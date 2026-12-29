@@ -33,7 +33,7 @@ from server.memory.domain.search_types import (
 )
 from server.memory.store.dedup import CanonicalRow
 from server.observability import degradations
-from tests.unit import clickhouse_local
+from tests.unit import clickhouse_local, schema_ddl
 from tests.unit.test_profile_redaction import _StatefulLocalCH
 
 needs_clickhouse = pytest.mark.skipif(
@@ -644,6 +644,31 @@ async def test_the_trust_read_of_the_memory_table_names_each_row_as_its_hit_does
     assert [(hit.content_excerpt, row.label) for hit, row in found] == [(said["u2"], "pinned")]
 
 
+_IDENTITY_COLUMNS = ("namespace", "agent", "user_id", "session_id", "memory_key")
+
+
+@pytest.mark.parametrize(
+    ("table", "columns"),
+    [
+        ("memory_embeddings", _IDENTITY_COLUMNS),
+        ("memory_versions", _IDENTITY_COLUMNS),
+        ("memory_chunks", ("namespace",)),
+    ],
+)
+def test_a_fact_hits_identity_columns_are_declared_as_the_memory_tables(
+    table: str, columns: tuple[str, ...]
+) -> None:
+    """The check matches the identity a fact hit's leg read to the row the trust read
+    returns from `loom.memory`. A fact leg reads the five columns from
+    `loom.memory_embeddings`, a read at a past time from `loom.memory_versions`, and a
+    chunk of a stored value made into its row's hit keeps the namespace of its
+    `loom.memory_chunks` row. Fails when one of those columns is declared with another
+    type or default than the column of `loom.memory`: one stored row could then read as
+    two forms, and its hit would match no trusted row."""
+    memory, read = schema_ddl.columns("memory"), schema_ddl.columns(table)
+    assert {c: read[c] for c in columns} == {c: memory[c] for c in columns}
+
+
 @pytest.mark.asyncio
 async def test_a_hit_whose_identity_is_no_row_identity_leaves_the_check_out(env) -> None:
     """The match of the trust read to the window fails open, as the read does: a hit
@@ -706,15 +731,17 @@ async def test_a_typed_record_keyed_by_a_pinned_memory_is_not_printed_as_trusted
 async def test_a_hit_whose_leg_read_no_namespace_of_its_row_is_not_printed_as_trusted(
     env,
 ) -> None:
-    """A hit keeps its row's identity and not the namespace the row is in. The wire names
-    a labelled row under its target while the row is stored in the target's derived
-    shadow, so the hit can be either row of the key, and the pinned one is the row in the
-    namespace itself. Fails when the check takes the hit for a row of the request's
-    namespace: it then prints the hit's text under a pin that may be another row's."""
+    """A served hit keeps its row's identity and not the namespace the row is in, and the
+    wire names it under the namespace. The wire names a labelled row under its target
+    while the row is stored in the target's derived shadow, so the hit can be either row
+    of the key, and the pinned one is the row in the namespace itself, of the same writer.
+    Fails when the check takes the hit's namespace from the wire: the hit then matches
+    the pinned row, and its text is printed under a pin that may be another row's."""
     from server.memory.app.ask.handler import handle_memory_ask
 
-    unplaced = _hit("m_pin", "PR 117959 merged on Monday.")
+    unplaced = _served(_stored("m_pin"), "PR 117959 merged on Monday.")
     unplaced._row_namespace = ""
+    assert (unplaced.namespace, unplaced._row_identity) == ("ns", ("a", "u1", "-"))
     assert names_row(unplaced) and not stored_namespace(unplaced)
     env.search_output = MemorySearchOutput(
         results=[unplaced, _hit("m2", "CI is flaky this week.")], embedding_model="fake"
@@ -764,6 +791,30 @@ async def test_an_ask_whose_trust_match_raises_answers_without_the_check(env) ->
     degradations.begin()
     out = await handle_memory_ask(_ask())
     assert env.asked == [["m_pin", "m2"]]
+    assert (out.source, out.answer) == ("synthesized", "PR 117959 is open [m_pin].")
+    assert out.premise_conflict == "" and out.premise_note == ""
+    assert len(env.llm.calls) == 1, "no premise prompt, then the synthesis"
+    assert any(note.startswith("memory.ask: trust_unread (") for note in degradations.current())
+
+
+@pytest.mark.asyncio
+async def test_an_ask_whose_label_scope_load_raises_answers_without_the_check(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The trust read is bounded by the request's label scope, and the load of that scope
+    raises. Fails when the ask fails with it, sends a premise prompt, or leaves the
+    unread trust out of `degraded`."""
+    from server.core import label_scope
+    from server.memory.app.ask.handler import handle_memory_ask
+
+    async def unread(org: str, targets: Any) -> Any:
+        raise RuntimeError("grants unread")
+
+    monkeypatch.setattr(label_scope, "_loader", unread)
+    env.llm._replies = ["PR 117959 is open [m_pin]."]
+    degradations.begin()
+    out = await handle_memory_ask(_ask())
+    assert env.asked == [], "the read is not sent without its scope"
     assert (out.source, out.answer) == ("synthesized", "PR 117959 is open [m_pin].")
     assert out.premise_conflict == "" and out.premise_note == ""
     assert len(env.llm.calls) == 1, "no premise prompt, then the synthesis"

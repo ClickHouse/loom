@@ -1,12 +1,13 @@
 """A cached model response of `memory.ask` lists the memory keys its prompt was written
 from (`window_keys`), and a user erasure and `memory.redact` delete it by those keys. A
 hit that prints the text of memory rows under another key lists their keys beside its
-own: a chunk hit names the memory its passage was cut from (`parent_memory_key`), a
-current-state observation is keyed `observation:<memory_key>` after the memory it repeats,
-and a session digest keeps the keys of the memories it compressed. A synthesis row also
-lists the ranked rows its prompt leaves out of the window, which one line of the prompt
-stands for, and the row of the deep pass's selector lists every candidate its prompt
-prints. The consistency judge's row lists the keys the ask publishes for its window."""
+own, as its leg read them: a chunk hit names the memory its passage was cut from
+(`parent_memory_key`), a current-state observation keeps the key of the memory row it
+repeats and a session digest the keys of the memories it compressed. The ask publishes
+one list once its window is settled, the keys of the pool and of every ranked row outside
+it, and each model call that follows stores it: a synthesis, whose prompt stands for the
+ranked rows it leaves out with one line, the deep pass's selector, whose prompt prints
+every candidate, and the consistency judge."""
 
 from __future__ import annotations
 
@@ -236,10 +237,10 @@ async def test_a_delete_by_the_memorys_key_finds_the_row_written_from_its_hit(
 async def test_the_judges_row_lists_the_memory_keys_the_windows_hits_quote(
     prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The consistency judge sets no keys of its own: its verdict is stored under the
-    keys the ask publishes for its window. Fails when that list holds an observation
-    under its own key alone: a delete by the memory's key then finds no verdict on an
-    answer written from the memory's text."""
+    """The consistency judge's verdict is stored under the keys the ask publishes once
+    its window is settled. Fails when that list holds an observation under its own key
+    alone: a delete by the memory's key then finds no verdict on an answer written from
+    the memory's text."""
     monkeypatch.setattr(settings, "memory_ask_consistency_check", True)
     prec_env.hits = await _window("observation")
     _replies(prec_env, "You live in Oslo [observation:user_city].", VERDICT)
@@ -247,6 +248,26 @@ async def test_the_judges_row_lists_the_memory_keys_the_windows_hits_quote(
     await settle()
     [row] = [r for r in cache.rows.values() if r["stage"] == "ask_consistency"]
     assert (row["text"], row["window_keys"]) == (VERDICT, _LISTED["observation"])
+
+
+@pytest.mark.asyncio
+async def test_an_observation_of_a_key_stored_with_white_space_lists_the_key_as_stored(
+    prec_env: Any, cache: _Cache
+) -> None:
+    """The memory an observation repeats is stored under a key that ends with a space.
+    The observation's own key is made from that key without the space, and its hit keeps
+    the key its leg read. Fails when the row lists a key read back from the observation's
+    own: a delete by the stored key matches a listed key whole, so it then finds no row
+    written from the memory's text. The hit's `derived_from`, which a search serves, stays
+    empty."""
+    stored = "user_city "
+    hit = await _observation(stored, "Oslo")
+    assert (hit.memory_key, hit.derived_from) == ("observation:user_city", [])
+    prec_env.hits = [hit]
+    await _ask(precedents=False)
+    await settle()
+    [row] = cache.rows.values()
+    assert (row["text"], row["window_keys"]) == (ANSWER, ["observation:user_city", stored])
 
 
 def _record(parent: str) -> Any:
@@ -389,6 +410,26 @@ async def test_a_synthesis_row_lists_the_memory_a_chunk_past_the_window_quotes(
     assert "2 more retrieved memories not shown" in user and "Grew up in Oslo" not in user
     [row] = cache.rows.values()
     assert row["window_keys"] == ["m1", "m2", "chunk:s1:3", "m4", "user_bio"]
+
+
+@pytest.mark.asyncio
+async def test_the_judges_row_lists_the_ranked_rows_the_synthesis_left_out(
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The judge's prompt holds an answer a synthesis wrote from a prompt whose one line
+    stood for two ranked rows by their count, dates and keys. The ask publishes one list
+    of keys, and the synthesis's row and the judge's row both hold it. Fails when the
+    judge's row lists the window's keys alone: a delete by the key of a row that line
+    stood for then leaves the verdict on an answer written from that prompt."""
+    monkeypatch.setattr(settings, "memory_ask_consistency_check", True)
+    _four_ranked_rows(prec_env, monkeypatch)
+    _replies(prec_env, ANSWER, VERDICT)
+    await _ask(consistency="inline", precedents=False)
+    await settle()
+    synthesis_prompt, judge_prompt = (user for _system, user in prec_env.llm.calls)
+    assert "keys: m3, m4." in synthesis_prompt and ANSWER in judge_prompt
+    stored = {row["text"]: row["window_keys"] for row in cache.rows.values()}
+    assert stored == {ANSWER: ["m1", "m2", "m3", "m4"], VERDICT: ["m1", "m2", "m3", "m4"]}
 
 
 @pytest.mark.asyncio

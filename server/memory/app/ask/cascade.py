@@ -29,7 +29,6 @@ from server.memory.app.ask.synthesis import (
     _not_recorded_second,
     _synthesize,
     _uncached_when,
-    _window_keys_scope,
 )
 from server.memory.domain.ask_definitions import evidence_rows, holds_definitions_of_one_name
 from server.memory.domain.query_planner import technical_identifiers
@@ -709,14 +708,15 @@ async def _run_deep_pass(
     shared by the serial call and the pre-started task. When `held_out` (the ask's pool
     holds probationary rows out), the turns it opens leave out what probation holds.
     The selector's prompt lists each candidate's excerpt, the ranked rows past the window
-    too, so its cache row lists the candidates' keys (`synthesis._window_keys_scope`), and
-    when a candidate is a raw session turn or a fact shown as its source passage its call
-    skips the response cache (`synthesis._uncached_when`)."""
+    too: its cache row lists them by the keys the ask published for its pool and its
+    ranked rows (`synthesis._publish_window_keys`), and when a candidate is a raw session
+    turn or a fact shown as its source passage its call skips the response cache
+    (`synthesis._uncached_when`)."""
     from server.memory.app.deep_evidence import deep_evidence_pass
 
     pool_n = int(settings.memory_ask_deep_evidence_pool)
     candidates = ranked[:pool_n] or memories
-    with _window_keys_scope(candidates), _uncached_when(_holds_unkeyed_text(candidates)):
+    with _uncached_when(_holds_unkeyed_text(candidates)):
         return await deep_evidence_pass(
             llm=client if selector == "llm" else None,
             question=search_input.query,

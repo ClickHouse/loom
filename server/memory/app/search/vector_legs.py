@@ -331,10 +331,11 @@ def _stamp_row_fields[HitT](leg_hit: Any, wire_hit: HitT) -> HitT:
     """What a service-layer hit read of its stored row, kept on the wire hit privately:
     a fact-table leg's `tags` (chunk / summary / record hits read none and stay unstamped;
     the belt does not judge them), a fact row's identity and the namespace it is in, a
-    chunk's identity, a record's parent, the memory keys a session digest compressed, the
-    label columns of a row with no head of its own, whether the hit is a chunk made into
-    its row's hit, and, for a hit whose text repeats other rows, whether one of them is an
-    `external` row nobody attested."""
+    chunk's identity, a record's parent, the memory keys the leg read the hit as quoting (a
+    digest's compressed memories, the memory an observation repeats), which the wire's
+    `derived_from` is not filled from, the label columns of a row with no head of its own,
+    whether the hit is a chunk made into its row's hit, and, for a hit whose text repeats
+    other rows, whether one of them is an `external` row nobody attested."""
     if _tagged_row_hit(wire_hit):
         _stamp_row_tags(wire_hit, getattr(leg_hit, "tags", None))
     if (identity := getattr(leg_hit, "identity", None)) is not None:

@@ -331,11 +331,10 @@ def trusted_rows(rows: list[dict[str, Any]]) -> dict[RowKey, TrustedRow]:
     return trusted
 
 
-def build_premise_prompt(question: str, trusted: list[Any], rows: list[TrustedRow]) -> str:
-    label = {t.memory_key: t.label for t in rows}
-    _nonce, memories = _fenced_memories(
-        trusted[:_JUDGE_MAX_MEMORIES], lambda _m, key: f" ({label.get(key, 'trusted')})", question
-    )
+def build_premise_prompt(question: str, hit: Any, row: TrustedRow) -> str:
+    """The premise judge's prompt: the question and one trusted memory, the text of
+    `hit` under the label of `row`, the stored row the hit is."""
+    _nonce, memories = _fenced_memories([hit], lambda _m, _key: f" ({row.label})", question)
     return "\n\n".join([f"Question: {question}", "Trusted memories:", *memories])
 
 
@@ -366,7 +365,7 @@ async def premise_check(
             with llm_stage("ask_premise"):
                 res = await llm.complete(
                     _PREMISE_SYSTEM,
-                    build_premise_prompt(question, [m], [row]),
+                    build_premise_prompt(question, m, row),
                     max_tokens=llm_max_tokens("ask_premise"),
                     response_format={"type": "json_object"},
                 )

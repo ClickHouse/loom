@@ -1068,15 +1068,18 @@ memory row's. It prints each trusted fact from the window's hit of that same sto
 one key holds a row for each writer and session, so when the window holds two rows of one
 key, a pin or an attestation on one marks no other. The other model calls of the ask, the
 premise check among them, are cached under the request's `llm_cache` and the rules of the
-[response cache](../../architecture/llm-architecture.md#response-cache). A cached
-response lists each hit its prompt prints under the hit's own key and, where the hit
-carries them, under the keys of the memories the hit quotes: a chunk's parent memory, the
+[response cache](../../architecture/llm-architecture.md#response-cache). The ask
+publishes one list of keys when its window is settled, and every model response it caches
+from then on lists it: the keys of each row of the window and of each ranked row the
+window leaves out. A hit is listed under its own key and, where it carries them, under
+the keys of the memories it quotes: a chunk's parent memory (`parent_memory_key`), the
 memories a session digest compressed, and the memory a current-state observation repeats.
-It also lists the ranked rows a synthesis leaves out of its window: the prompt stands for
-those rows with one line (their count, a date span and some of their keys), and the
-response lists every one of their keys. A hit that carries no key of a memory row (an
-entity summary, a computed row, a typed record or a session passage with no parent
-memory) is listed under its own key.
+A synthesis prompt stands for the ranked rows the window leaves out with one line (their
+count, a date span and some of their keys), the choice of the facts whose source turns to
+open prints them as candidates, and the consistency check reads an answer written from
+such a prompt. A hit that carries no key of a memory row (an entity summary, a computed
+row, a typed record or a session passage with no parent memory) is listed under its own
+key.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text

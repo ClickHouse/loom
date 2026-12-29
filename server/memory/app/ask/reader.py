@@ -120,21 +120,14 @@ def _answer_chars(
 
 
 async def _check_premise(run: _AskRun, *, llm: Any, llm_cheap: Any) -> tuple[Any, str]:
-    """The premise check against the pinned or human-verified
-    rows in the window. Returns (the premise verdict, its system note). A row the window
-    shows as its source passage (`bodies: "source"`) is left out: the pin or the
-    attestation is on the fact's own text, which such a hit does not hold, and none binds
-    the passage. A raw session turn that joined the window as a hit is left out too: its
-    key is made for the hit and is not the key of a row the turn is stored in, so a pin on
-    a memory row a writer stored under the same key is no pin on the turn
-    (`synthesis._unkeyed_hit`). A passage and a current-state observation are left out
-    for the same reason: each is keyed for the hit and carries the identity of the row it
-    quotes (`_QUOTING_SOURCES`), and so is a memory the ask added by identifier under a
-    key that starts with `chunk:`, which `ask.identifiers` builds as a passage. A governed
-    definition is left out: its text is the shared copy's, and the trust read reads
-    `loom.memory`, where a pin is no pin on that copy. So the check's prompts hold memory
-    rows alone, each the text of the hit whose own stored row is the trusted one
-    (`_trusted_in_pool`)."""
+    """The premise check against the pinned or human-verified rows in the window. Returns
+    (the premise verdict, its system note). It judges a hit only when the hit's text is
+    that of its own stored memory row, which a pin or an attestation binds: it leaves out
+    a hit that prints text its key does not name (`synthesis._unkeyed_hit`), a hit keyed
+    for the hit that quotes another row (`_QUOTING_SOURCES`) and a governed definition,
+    whose text is the shared copy's. Each prompt holds the text of the hit whose own
+    stored row is the trusted one (`_trusted_in_pool`). What each kind of hit holds:
+    docs/features/memory/search-and-ask.md, "memory.ask"."""
     search_input, _settings = run.search_input, run.settings
     premise = _ac_premise_default()
     if bool(_settings.memory_ask_premise_check):
@@ -175,16 +168,20 @@ async def _trusted_in_pool(search_input: Any, memories: list[Any]) -> list[tuple
     read did not return, is not trusted. Nor is a hit whose leg did not read the namespace
     its row is in (`stored_namespace`): the wire names a labelled row under its target,
     and the row is stored in the target's derived shadow, so the wire's namespace does not
-    say which of the two rows the hit is. Fails open to none."""
+    say which of the two rows the hit is. Fails open to none: the load of the request's
+    label scope, the read and the match are one step, and an error in any of them leaves
+    the ask without the check."""
     from server.memory.app.answer_consistency import trusted_rows
     from server.memory.store.sql import attested_sql
 
     keys = _keys_of(memories)
-    identity = await memory_identity_where(search_input) if keys else None
-    if not keys or identity is None:
+    if not keys:
         return []
-    where, params = identity
     try:
+        identity = await memory_identity_where(search_input)
+        if identity is None:
+            return []
+        where, params = identity
         from server.core.ch import get_client
 
         ch = get_client()
