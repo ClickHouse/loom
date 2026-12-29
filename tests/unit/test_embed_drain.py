@@ -775,6 +775,34 @@ async def test_an_org_drained_earlier_in_the_turn_has_its_new_chunks_picked_in_i
     assert batches[2] == {ACME[1]: 5, GLOBEX[1]: 5}
 
 
+async def test_an_org_that_queues_during_the_batch_that_drained_it_is_picked_in_the_next(
+    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Globex is drained in the first batch and queues 5 chunks during that batch's call:
+    it leaves the window before the next pick looks over the shard's orgs, so that look
+    reads it again and its new chunks share the second batch with acme's."""
+    monkeypatch.setattr(settings, "content_embed_drain_batch_chunks", 10)
+    monkeypatch.setattr(settings, "content_embed_drain_read_chunks", 100)
+    monkeypatch.setattr(settings, "content_embed_drain_quantum_tokens", 2)
+    world.place(ACME, "team", 11, SERVING)
+    world.place(GLOBEX, "wiki", 12, SERVING)
+    world.write("acme", "team", "doc://a", ["acme words "] * 300, context="")
+    world.write("globex", "wiki", "doc://g", ["globex words "], context="")
+    real = base.embed_many
+
+    async def embed_many(texts: list[str]) -> list[list[float]]:
+        if not base.calls:
+            world.write("globex", "wiki", "doc://g2", ["globex later "] * 5, context="")
+        return await real(texts)
+
+    monkeypatch.setattr(base, "embed_many", embed_many)
+    batches = _batches(monkeypatch)
+    result = await embed_drain.drain([1])
+    assert world.queue == {} and result.landed == 306
+    assert batches[0] == {ACME[1]: 9, GLOBEX[1]: 1}
+    assert batches[1] == {ACME[1]: 5, GLOBEX[1]: 5}
+
+
 SHORT = "prefix:2:short"
 
 

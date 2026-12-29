@@ -15,11 +15,11 @@ work from and those past their daily token budget. It reads each org's chunks ne
 a share of that setting at a time, and reads more as soon as they run out, each read
 starting below the org's last pick (`embed_queue.queued`). An org the turn drained, or that
 passed its budget, leaves the window, and the next org with queued chunks takes its place.
-While the window holds fewer orgs than that, each pick looks over the shard's orgs again
-once the last look went round, so an org that queued chunks since joins it at the next
-batch, one the turn drained read above the newest row the turn found of it. Once the window
-has handed out that many chunks, or emptied, the next one opens. Each batch picks up to
-`content_embed_drain_batch_chunks` and:
+While the window has room for more orgs, each pick looks over the shard's orgs again once
+the last look went round, so an org that queued chunks since joins it at the next batch.
+An org the turn drained is read again only above the newest row the turn found of it. Once
+the window has handed out `content_embed_drain_read_chunks` chunks, or emptied, the next
+one opens. Each batch picks up to `content_embed_drain_batch_chunks` and:
 
 1. reads the heads of its versions beside the segments their windows reach, then unwraps the
    live versions' document keys in one key statement: a version whose head is no longer
@@ -346,6 +346,9 @@ async def _pick(turn: _Turn) -> list[Queued]:
     limit = settings.content_embed_drain_batch_chunks
     picked: list[Queued] = []
     opened = False
+    # An org the last batch drained leaves the window first, so a new scan can take it
+    # back with the chunks it queued during that batch.
+    turn.window = [o for o in turn.window if not turn.orgs[o].done]
     if turn.scan.ended and len(turn.window) < _room():
         turn.scan = _Scan(turn.fair.last, turn.fair.last)
     while len(picked) < limit:
@@ -395,8 +398,8 @@ def _room() -> int:
 
 
 async def _read(turn: _Turn) -> None:
-    """Fill the window from its scan (`_room`), and read each of its orgs whose chunks ran
-    out and are not every one queued: up to an even share of
+    """Fill the window from its scan up to `_room()` orgs, and read each of its orgs whose
+    chunks ran out and are not every one queued: up to an even share of
     `content_embed_drain_read_chunks`, at least a batch. An org past its daily budget leaves
     the window, and so does one the turn drained, each replaced by the scan's next org with
     chunks to pick."""
