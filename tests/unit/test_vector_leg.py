@@ -43,8 +43,10 @@ from server.knowledge.domain.access_groups import (
 )
 from server.knowledge.domain.content_vectors import code_scores, dot, int8_of, sign_code
 from server.knowledge.domain.vector_lists import COARSE, FINE, Candidate, Slice
+from server.knowledge.store import content_metering
 from server.knowledge.store import content_search as search_store
 from server.knowledge.store import vector_codes as store
+from server.knowledge.store.content_vectors import unembedded_metric
 from server.settings import settings
 from server.settings.catalog import PROBE_COARSE_CEILING, KnowledgeSettings, parse_probe_table
 from tests.unit import clickhouse_local
@@ -71,6 +73,7 @@ class Shard:
         "vectors",
         "pass_marks",
         "placement",
+        "metering",
     )
 
     def __init__(self, path: Path) -> None:
@@ -522,6 +525,22 @@ async def test_the_slices_plan_reads_its_generations_mark_and_bitmap_counts(
     shard.insert("pass_marks", [{**mark, "probes": 40, "cleared": 1}])
     cleared = await store.slice_stats(client, ORG, {NS: "m"}, _scope(ANA))
     assert cleared[NS].raised == 0
+
+    # The namespace's count of chunks without a vector under its serving model: the sum of
+    # its signed deltas under the count's hour, and none below 0, which a count's drift
+    # could leave. A row in another hour is no delta of it.
+    def count(ns_id: int, model: str, delta: int) -> dict[str, Any]:
+        return content_metering.count_row(ORG, ns_id, "o", "n", unembedded_metric(model), delta)
+
+    elsewhere = {**count(NS, "m", 100), "hour": "2026-01-01 00:00:00"}
+    shard.insert(
+        "metering",
+        [count(NS, "m", 3), count(NS, "m", -1), count(NS, "n", 5), count(MIRROR, "m", -2)]
+        + [elsewhere],
+    )
+    counted = await store.slice_stats(client, ORG, {NS: "m", MIRROR: "m"}, _scope(ANA))
+    assert (counted[NS].unembedded, counted[MIRROR].unembedded) == (2, 0)
+    assert (await store.slice_stats(client, ORG, {NS: "n"}, _scope(ANA)))[NS].unembedded == 5
     assert all(s == ch.SHARD_KEYED_READ for _, s in shard.sent)
 
 

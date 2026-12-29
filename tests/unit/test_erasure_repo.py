@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -13,7 +14,7 @@ from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_ledgers
 from server.erasure.store import steps_memory as memory_steps
-from server.erasure.store.predicates import STEWARD_OR_ACTOR, label_actors
+from server.erasure.store.predicates import EVENT_SUBJECT_USER, STEWARD_OR_ACTOR, label_actors
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
@@ -155,6 +156,25 @@ async def test_scrub_events_by_user_no_final_clause(monkeypatch: pytest.MonkeyPa
         for params in (sel_params, mut_params):
             assert (params["p"], params["spellings"]) == ("user:alice", spellings)
             assert params["naming"] == ["alice"]
+
+
+@pytest.mark.asyncio
+async def test_delete_last_seen_by_user_binds_the_end_users_key_and_the_entry_list() -> None:
+    """The newest-call delete counts without `FINAL` and sends one `ALTER … DELETE`; both
+    select, in the org, the end user's key (`user:<user_id>`) or a `subject` the ledger
+    step's term matches under the entry list (`naming`), and bind no other list."""
+    ch = StubCH()
+    ch.query_one_returns.append({"n": 3})
+    naming = ["u1", "u1@example.com"]
+    assert await memory_steps.delete_last_seen_by_user("org-a", "u1", naming, ch=ch) == 3
+    ((count, count_params),) = ch.query_one_calls
+    ((delete, delete_params),) = ch.execute_calls
+    assert "FROM loom.subject_last_seen" in count and "FINAL" not in count
+    assert " ".join(delete.split()).startswith("ALTER TABLE loom.subject_last_seen DELETE WHERE")
+    where = f"org = {{org:String}} AND (subject = {{p:String}} OR {EVENT_SUBJECT_USER})"
+    for sql, params in ((count, count_params), (delete, delete_params)):
+        assert where in sql and "{spellings:" not in sql
+        assert (params["org"], params["p"], params["naming"]) == ("org-a", "user:u1", naming)
 
 
 @pytest.mark.asyncio
@@ -787,3 +807,67 @@ async def test_a_user_erasure_scrubs_a_person_audience_under_each_of_their_spell
         ("handle", "bo", "user:bo", "<erased>"),
         ("other", "bo", "user:bo", "user:anabel"),
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_user_erasure_deletes_the_newest_call_rows_of_the_subjects_that_name_the_user(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The newest-call step of a user erasure deletes the rows of its org keyed by
+    `user:<user_id>` or, in any letter case, by a spelling of the entry list, and counts
+    them. A row keyed by a spelling the entry list lacks, by `sa:` before the id, by
+    another end user, by `user:` before a spelling that is not the id as given, by a
+    value that only starts with a spelling, the row with both columns empty and every row
+    of another org stay, each with its time. A second run counts none."""
+    from server.erasure.app import saga_steps
+
+    stay = [
+        ("", ""),
+        ("org-a", "User:u1"),
+        ("org-a", "ci"),
+        ("org-a", "sa:u1"),
+        ("org-a", "u10"),
+        ("org-a", "u2@example.com"),
+        ("org-a", "user:u1@example.com"),
+        ("org-a", "user:u2"),
+        ("org-b", "u1"),
+        ("org-b", "user:u1"),
+    ]
+    go = ["user:u1", "u1", "U1@Example.com", "u1.alias@example.com"]
+    keys = ", ".join(
+        f"('{org}', '{subject}')" for org, subject in [*stay, *(("org-a", s) for s in go)]
+    )
+    kept = KeptCH(tmp_path, ddl("subject_last_seen"))
+    kept.create(
+        "INSERT INTO loom.subject_last_seen (org, subject, last_seen, ts_hwm) "
+        "SELECT org, subject, maxState(ts), max(ts) FROM ("
+        "SELECT org, subject, toDateTime64('2026-01-01 00:00:00', 3) AS ts "
+        f"FROM values('org String, subject String', {keys})) GROUP BY org, subject"
+    )
+    spellings = ["u1", "u1@example.com", "u2@example.com"]
+
+    async def folded(org: str, user_id: str) -> list[str]:
+        return spellings
+
+    async def naming(org: str, user_id: str, of: list[str]) -> list[str]:
+        assert (org, user_id, of) == ("org-a", "u1", spellings)
+        return ["u1", "u1.alias@example.com", "u1@example.com"]
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", folded)
+    monkeypatch.setattr(saga_steps, "naming_spellings", naming)
+    # The step hands no client on: the mutation runner resolves its own.
+    monkeypatch.setattr(erasure_mutations, "_default_client", lambda: kept)
+
+    async def rows() -> list[tuple[str, str, datetime]]:
+        read = await kept.query_all(
+            "SELECT org, subject, maxMerge(last_seen) AS seen FROM loom.subject_last_seen "
+            "GROUP BY org, subject ORDER BY org, subject"
+        )
+        return [(r["org"], r["subject"], r["seen"]) for r in read]
+
+    assert len(await rows()) == len(stay) + len(go)
+    assert await saga_steps._step_delete_last_seen_by_user("org-a", "u1") == len(go)
+    left = [(org, subject, datetime(2026, 1, 1)) for org, subject in stay]
+    assert await rows() == left
+    assert await saga_steps._step_delete_last_seen_by_user("org-a", "u1") == 0
+    assert await rows() == left

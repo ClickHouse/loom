@@ -410,8 +410,7 @@ class FilesMixin(CodeRepoBase):
         body read of a continuation page: the pool row names the ids and
         paths, this returns what the page serves. The column list is the
         legs' own — no vector and no `lexemes` (`* EXCEPT (embedding)` reads
-        56 ms median for five keys, this list 31 ms). Plain WHERE — no
-        PREWHERE in the code plane."""
+        56 ms median for five keys, this list 31 ms)."""
         out: list[dict[str, Any]] = []
         uniq = sorted({(str(p), str(c)) for p, c in keys})
 
@@ -1096,11 +1095,10 @@ class FilesMixin(CodeRepoBase):
         lexical leg scores it (tokens + positional idfs; the writer stores each token once)
         and with the same cosine the vector leg uses. The predicate walks the ORDER BY
         prefix (org, namespace, embedding_model, path), so only those files' granules are
-        read; plain WHERE like every read in this plane. `distance` is -1 for a chunk with
-        no vector or when no query vector was given (arrayResize pads the empty vector so
-        cosineDistance never throws on it; the `if` masks the NaN). On 26.8 with 3072-dim
-        bf16 vectors: one indexed file 8.4 MB / ~20 ms with the vector, 1.1 MB / 12 ms
-        without — the vector column's granule is the bytes."""
+        read. `distance` is -1 for a chunk with no vector or when no query vector was given
+        (arrayResize pads the empty vector so cosineDistance never throws on it; the `if`
+        masks the NaN). On 26.8 with 3072-dim bf16 vectors: one indexed file 8.4 MB / ~20 ms
+        with the vector, 1.1 MB / 12 ms without — the vector column's granule is the bytes."""
         if not paths:
             return []
         vec_expr = (

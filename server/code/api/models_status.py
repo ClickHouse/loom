@@ -269,8 +269,9 @@ class CodeIndexStatusOutput(AudienceEcho):
     # Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty
     # in the brief answer.
     counts: dict[str, int] = Field(default_factory=dict)
-    # Every code_index_state row: {key: {value, detail, updated_at}}; in Postgres mode
-    # without the document sources' sync rows, which `knowledge.source.*` serve.
+    # Every code_index_state row: {key: {value, detail, updated_at}}, without the risk fit of
+    # a namespace whose tracker reads Loom's store; in Postgres mode also without the document
+    # sources' sync rows, which `knowledge.source.*` serve.
     state: dict[str, dict[str, str]] = Field(default_factory=dict)
     # Per `code_*` worker, its enabled flag, interval and last pass; empty in the brief answer.
     workers: dict[str, CodeWorkerStatus] = Field(default_factory=dict)

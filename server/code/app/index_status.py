@@ -39,6 +39,7 @@ from server.code.api.models_status import (
 )
 from server.code.app import groups, pr_decisions_state, repo_settings
 from server.code.app.common import require_code_intel, resolve_code_identity
+from server.code.app.index import risk_fit
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
 from server.code.app.stable_head import unread
@@ -1100,6 +1101,9 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         st.state, st.workers, st.counts = {}, {}, {}
         st.ops, st.request_fields = [], {}
         st.op_maturity, st.op_reach, st.op_toolsets = {}, {}, {}
+    else:
+        # a map of its own where a row is left out: the kept status's stays whole
+        st.state = await risk_fit.state_rows_served(org, ns, st.state)
     set_code_span_attributes(
         lag_commits=st.fast_tier_lag,
         stale=unfinished or st.fast_tier_lag > settings.code_stale_after_commits,

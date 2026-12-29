@@ -377,14 +377,18 @@ async def test_an_overflowing_append_of_text_postgres_cannot_store_archives_noth
 ) -> None:
     """Fails when an append past `char_limit` whose addition or separator holds a NUL
     character answers the size refusal, which names `on_overflow="compact"`, or, sent
-    with that option, archives the block's oldest text before the store refuses its row:
-    each answers what the store answers an append that fits."""
+    with that option, enters the archive's lease or archives the block's oldest text
+    before the store refuses its row: each answers what the store answers an append that
+    fits."""
     from server.memory.app import offload_heads
 
     archived: list[str] = []
+    entered = 0
 
     @asynccontextmanager
     async def lease(names: list[str], **_: Any) -> AsyncIterator[Any]:
+        nonlocal entered
+        entered += 1
         yield lambda value: None
 
     async def fetch(org: str, namespace: str, blob_key: str) -> None:
@@ -410,7 +414,7 @@ async def test_an_overflowing_append_of_text_postgres_cannot_store_archives_noth
             _input(WorkingMemoryAppendInput, **text, on_overflow=option), label=_label()
         )
     assert refused.value.message == fits.value.message
-    assert archived == [] and store.rows[KEY] == block
+    assert entered == 0 and archived == [] and store.rows[KEY] == block
 
 
 async def test_get_and_render_read_postgres(store: Store) -> None:
