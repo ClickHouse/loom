@@ -189,9 +189,9 @@ class WorkerSupervisor:
     def start_all(self, *, sharded_only: bool = False) -> None:
         """Boot all enabled workers, or with `sharded_only` the sharded ones alone (a
         workers pod that does not lead, `leader.runs_shards()`). Idempotent: a worker whose
-        task still runs (one that did not drain when a lost lease stopped them) is not
-        started a second time; it starts again once that task ends. A sharded worker
-        kept running across a lost lease (`stop_all(keep_sharded=True)`) runs on."""
+        task still runs is not started a second time; it starts again once that task ends.
+        A sharded worker kept running across a lost lease (`stop_all(keep_sharded=True)`)
+        runs on."""
         self._tasks = [t for t in self._tasks if not t.done()]
         running = {t.get_name(): t for t in self._tasks}
         kept = {_task_name(spec) for spec in self._workers if _runs_sharded(spec)}
@@ -248,13 +248,14 @@ class WorkerSupervisor:
         self._spawn(spec)
 
     async def stop_all(self, drain_timeout_s: float = 10.0, *, keep_sharded: bool = False) -> None:
-        """Cancel every supervised task and wait (bounded) for graceful exit; with
-        `keep_sharded` (a lost lease on a workers pod) the sharded workers run on.
+        """Cancel every supervised task and wait until each has ended; with `keep_sharded`
+        (a lost lease on a workers pod) the sharded workers run on.
 
-        After cancellation, each worker's `asyncio.CancelledError` should
-        bubble through the inner try/except so the supervised loop exits
-        cleanly. drain_timeout_s caps how long we wait — beyond that,
-        we log a warning but return so the lifespan exit can proceed.
+        A cancelled worker's `asyncio.CancelledError` bubbles through its loop, which queues
+        the cut pass's row on the way out, and the queue is flushed before this returns, so
+        a start after it reads that row. A pass that ignores cancellation holds the wait:
+        past `drain_timeout_s` the tasks are cancelled again, and a warning is logged once
+        they have ended.
         """
         kept = {_task_name(s) for s in self._workers if keep_sharded and _runs_sharded(s)}
         stopping = [t for t in self._tasks if t.get_name() not in kept]
@@ -271,13 +272,8 @@ class WorkerSupervisor:
                 timeout=drain_timeout_s,
             )
         except TimeoutError:
-            still_running = [t.get_name() for t in stopping if not t.done()]
-            log.warning(
-                "WorkerSupervisor: %d tasks did not drain within %ss — %s",
-                len(still_running),
-                drain_timeout_s,
-                still_running,
-            )
+            # Raised once every task has ended: `wait_for` waits out the gather it cancels.
+            log.warning("WorkerSupervisor: the workers took over %ss to drain", drain_timeout_s)
         # A process that lost the lease runs no more passes, so it stops exporting a
         # streak, a tier sweep, a shipped-index backlog or a count of unsafe live sources
         # the new holder's passes would never clear. A workers pod keeps its sharded
@@ -311,7 +307,7 @@ class WorkerSupervisor:
             metrics_gauges.clear_code_paths_apply_backlog()
         # The last pass of a stopping colour reaches the store.
         await status_store.drain()
-        # One that did not drain stays tracked: a restart must not run it twice.
+        # Drop the ended tasks; the sharded workers a workers pod keeps run on.
         self._tasks = [t for t in self._tasks if not t.done()]
 
     def publish_llm_holds(self) -> None:
@@ -369,9 +365,9 @@ class WorkerSupervisor:
         # carries loom.operation=worker.<name> (per-repo code adds org/ns).
         set_worker_identity(spec.name)
         deadline = spec.deadline_seconds()  # refreshed at each pass's admission
-        stagger, state = await _begin_loop(spec)
-        if stagger > 0:
-            await self._sleep_or_drain(stagger)
+        boot_wait, state = await _begin_loop(spec)
+        if boot_wait > 0:
+            await self._sleep_or_drain(boot_wait)
 
         while not self._stopping.is_set():
             if (held := _hold_back(spec)) is not None:
@@ -560,9 +556,9 @@ def _lease_fresh(spec: WorkerSpec) -> bool:
 async def first_pass_is_due(spec: WorkerSpec) -> bool:
     """The worker's own answer to "is your output missing or stale?", bounded by
     FIRST_PASS_DUE_TIMEOUT_SECONDS and fail-quiet — an error or a slow ClickHouse reads as
-    "not due", the default behaviour (stagger, then the interval). No hook → not due. A spec
-    with owned tables and no hook of its own derives one — due when an owned table holds no
-    row for a namespace in scope."""
+    "not due", the default behaviour (the boot wait, then the interval). No hook → not
+    due. A spec with owned tables and no hook of its own derives one — due when an owned
+    table holds no row for a namespace in scope."""
     hook = spec.first_pass_hook()
     if hook is None:
         return False
@@ -573,7 +569,7 @@ async def first_pass_is_due(spec: WorkerSpec) -> bool:
         raise
     except Exception as e:  # noqa: BLE001 — the check never blocks the loop
         log.warning(
-            "%s: first_pass_due failed (%s: %s); keeping the stagger",
+            "%s: first_pass_due failed (%s: %s); keeping the boot wait",
             spec.name,
             type(e).__name__,
             e,
@@ -645,38 +641,37 @@ class LoopState:
 
 
 async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
-    """The boot stagger and the loop's initial state.
+    """The first pass's delay and the loop's initial state.
 
-    Stagger the first pass by a stable hash of the name so the workers do not all query
-    ClickHouse in the boot tick. A worker whose output is missing runs now — the stagger
-    spreads a boot burst, it must not hold a table empty. A worker held for an LLM at boot
-    (`held_for_llm`) looks first within one held wait instead. The resume cursor is read
-    here, once, fail-quiet ('' = start from the beginning), and so are the worker's last
-    pass and last success, which the overdue start and the success age share; a held
-    worker uses neither and skips that read."""
-    stagger = first_pass_delay(spec)
+    A worker whose last pass is known runs its first pass at the due time that pass sets
+    (`_delay_until_due`). One with none waits `crc32(name) % interval`, so the workers do
+    not all query ClickHouse in the boot tick; a sub-2-second loop starts at once
+    (`_has_boot_wait`). A worker whose output is missing runs now — the boot wait must
+    not hold a table empty. A worker held for an LLM at boot (`held_for_llm`) looks first
+    within one held wait instead. The resume cursor is read here, once, fail-quiet (an
+    empty cursor starts from the beginning), and so are the worker's last pass and last
+    success, which the due time and the success age share; a held worker skips that read."""
+    stagger = boot_stagger(spec)
+    boot_wait = stagger
+    waits = _has_boot_wait(spec)
     state = LoopState()
     objective = _success_objective(spec)
     held = held_for_llm(spec.needs_llm)
-    reads = not held and (stagger > 0 or objective is not None)
+    reads = not held and (waits or objective is not None)
     last = await _last_passes(spec) if reads else None
     if held:
         # Offset by its name, a phase the held workers keep between looks, so an LLM
         # coming into force does not start them all in one second.
         recheck = _llm_recheck_seconds(spec)
-        stagger = _name_phase(spec, recheck)
-    elif stagger > 0 and await first_pass_is_due(spec):
-        log.info(
-            "%s: first pass is due — running now instead of after the %.0fs boot stagger",
-            spec.name,
-            stagger,
-        )
-        stagger = 0.0
+        boot_wait = _name_phase(spec, recheck)
+    elif waits and await first_pass_is_due(spec):
+        log.info("%s: first pass is due — running now instead of after the boot wait", spec.name)
+        boot_wait = 0.0
         state.trigger = "first_pass"
-    elif stagger > 0 and last is not None:
-        overdue = _overdue_delay(spec, stagger, last.finished)
-        if overdue is not None:
-            stagger, state.trigger = overdue, "overdue"
+    elif waits and last is not None and last.finished is not None:
+        boot_wait, state.trigger = _delay_until_due(
+            spec, stagger, last.finished, cut=last.cut, trigger=last.trigger
+        )
     # A workers pod's sharded worker continues where this pod's last pass stopped: each pod
     # runs its own entries.
     state.cursor = await status_store.resume_cursor(spec.name, this_host=_runs_sharded(spec))
@@ -684,58 +679,82 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
         # The age starts at the last success, or at the process start when none is
         # recorded, so a worker that never succeeds still crosses its objective.
         _publish_success(spec, last.succeeded.timestamp() if last.succeeded else None)
-    return stagger, state
+    return boot_wait, state
 
 
 async def _last_passes(spec: WorkerSpec) -> status_store.LastPasses:
-    """The worker's last pass and last success in this deployment family, one read."""
+    """The worker's last pass and last success in this deployment family, one read. A
+    workers pod's sharded worker reads this pod's last pass, when it has one: each pod
+    runs its own entries."""
     from server.observability.instance import instance_label
 
     family = status_store.label_family(instance_label())
     with query_tag("worker.supervisor.last_passes"):
-        return await status_store.last_passes(spec.name, family)
+        return await status_store.last_passes(spec.name, family, this_host=_runs_sharded(spec))
 
 
-# A worker whose last pass (in this deployment family) is older than its interval is
-# overdue; it starts within this spread of boot instead of after its crc32 stagger, so
-# frequent restarts cannot keep resetting a long stagger (a daily worker could otherwise go
-# days without a pass). The spread keeps a boot's overdue workers from starting in one tick.
-OVERDUE_SPREAD_SECONDS = 300.0
+# The span of the name phase added to a due time, so the workers a boot finds due do not
+# start in one tick.
+# not a setting: any few minutes keep them apart, so there is nothing to tune
+DUE_SPREAD_SECONDS = 300.0
 
 
-def _overdue_delay(spec: WorkerSpec, stagger: float, last: datetime | None) -> float | None:
-    """The shortened first delay for an overdue worker, whose `last` pass in this
-    deployment family finished longer than its interval ago; None when it is not overdue
-    or its last pass is unknown (fail-quiet: the crc32 stagger holds)."""
-    if last is None:
-        return None
-    age = (datetime.now(UTC) - last).total_seconds()
-    if age < float(spec.interval_seconds):
-        return None
-    spread = min(stagger, OVERDUE_SPREAD_SECONDS)
-    delay = _name_phase(spec, spread)
+def _delay_until_due(
+    spec: WorkerSpec, stagger: float, last: datetime, *, cut: bool, trigger: str
+) -> tuple[float, str]:
+    """The first delay of a worker whose last pass (`_last_passes`) finished at `last`, ran
+    for `trigger` and was `cut` short by a stop or not, and the first pass's trigger.
+
+    The delay is the time left until `last` plus the interval (none once that has passed,
+    at most one interval whatever a skewed clock wrote), plus the phase its name picks
+    within the shorter of DUE_SPREAD_SECONDS and its crc32 `stagger`. The plain interval
+    counts, not a shorter or longer wait the last pass chose (idle, behind, a failed
+    leg's or a failure's backoff). A pass a stop cut is due at once unless it was a rerun
+    itself: a pass that loses the workers lease by holding the loop past a renewal would
+    otherwise stop every worker again within minutes, at each boot. The rerun resumes
+    from the cursor `resume_cursor` reads (none for a sharded worker on a host that left
+    none). The trigger is `rerun` for a rerun, `overdue` when the pass was already due,
+    else `interval`."""
+    interval = float(spec.interval_seconds)
+    now = time.time()
+    age = now - last.timestamp()
+    rerun = cut and trigger != "rerun"
+    due = now if rerun else min(last.timestamp(), now) + interval
+    left = max(0.0, due - now)
+    delay = left + _name_phase(spec, min(stagger, DUE_SPREAD_SECONDS))
+    note = ""
+    if rerun:
+        note = ", cut by a stop"
+    elif cut:
+        note = ", a rerun cut by a stop again"
     log.info(
-        "%s: last pass %.1f h ago exceeds its %.1f h interval — "
-        "first pass in %.0fs instead of the %.0fs boot stagger",
+        "%s: last pass %.0fs ago%s, next due at %s (%.0fs interval) — first pass in %.0fs",
         spec.name,
-        age / 3600,
-        spec.interval_seconds / 3600,
+        age,
+        note,
+        datetime.fromtimestamp(due, UTC).isoformat(timespec="seconds"),
+        interval,
         delay,
-        stagger,
     )
-    return delay
+    if rerun:
+        return delay, "rerun"
+    return delay, "overdue" if left == 0 else "interval"
 
 
-def first_pass_delay(spec: WorkerSpec) -> float:
-    """Seconds to hold the first pass: `crc32(name) % interval` — stable
-    across processes and restarts (Python's `hash()` is salted per process),
-    0 for sub-2-second intervals so tests and hot loops start at once. The
-    stagger keeps every worker's first read from hitting ClickHouse in one
-    boot tick."""
-    interval = int(spec.interval_seconds)
-    if interval < 2:
+def boot_stagger(spec: WorkerSpec) -> float:
+    """The boot stagger, `crc32(name) % interval`, stable across processes and restarts
+    (Python's `hash()` is salted per process); 0 for sub-2-second intervals, so tests and
+    hot loops start at once. It holds the first pass of a worker with no known last pass,
+    so the workers' first reads do not hit ClickHouse in one boot tick, and bounds the
+    phase added to a known pass's due time."""
+    if not _has_boot_wait(spec):
         return 0.0
-    return _name_phase(spec, interval)
+    return _name_phase(spec, int(spec.interval_seconds))
+
+
+def _has_boot_wait(spec: WorkerSpec) -> bool:
+    """A worker with an interval of 2 s or more waits at boot; a faster loop starts at once."""
+    return int(spec.interval_seconds) >= 2
 
 
 def _name_phase(spec: WorkerSpec, span: float) -> float:

@@ -20186,6 +20186,7 @@ class CuratorProposals(TypedDict, total=False):
     rejected_7d: NotRequired[int]
     accepted_30d: NotRequired[int]
     rejected_30d: NotRequired[int]
+    decided_unavailable: NotRequired[str]
     overridden_30d: NotRequired[int]
     overridden_since: NotRequired[Optional[str]]
     overridden_unavailable: NotRequired[str]

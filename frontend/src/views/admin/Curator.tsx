@@ -353,11 +353,26 @@ function overriddenLine(proposals: CuratorProposals, now: number): string {
   return `${said} since ${utcDay(proposals.overridden_since ?? "")}, as far back as the stored opinions reach.`;
 }
 
-/** Under the queue's figures: what was accepted and rejected over 7 and 30 days, then the
- *  decisions against the model's opinion. Nothing for a server that sends no such counts. */
+/** What the Proposals card says in place of the decided counts when they were not counted. */
+function decidedUnavailableLine(code: string): string {
+  return code === "too_large"
+    ? `Decisions of the last ${DECISION_WINDOW_DAYS} days are not counted: they carry too many labels to read.`
+    : `Decisions of the last ${DECISION_WINDOW_DAYS} days are not available.`;
+}
+
+/** Under the queue's figures: what was accepted and rejected over 7 and 30 days, or why it
+ *  was not counted, then the decisions against the model's opinion. Nothing for a server
+ *  that sends no such counts. */
 function DecidedLine({ proposals }: { proposals: CuratorProposals }) {
   if (typeof proposals.accepted_30d !== "number") return null;
   const against = overriddenLine(proposals, Date.now());
+  if (proposals.decided_unavailable)
+    return (
+      <Line>
+        {decidedUnavailableLine(proposals.decided_unavailable)}
+        {against && ` ${against}`}
+      </Line>
+    );
   return (
     <Line>
       Last 7 days: {fmtInt(proposals.accepted_7d)} accepted, {fmtInt(proposals.rejected_7d)} rejected. Last{" "}
@@ -424,7 +439,10 @@ function ProposalsCard({
             {full && (
               <>
                 <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
-                <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+                <Stat
+                  label="Decided in 7 days"
+                  value={proposals.decided_unavailable ? "—" : fmtInt(proposals.decided_7d)}
+                />
               </>
             )}
           </div>
