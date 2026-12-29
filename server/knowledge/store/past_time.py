@@ -310,19 +310,17 @@ async def retired_in_second(
     ch: _CHClient | None = None,
 ) -> int:
     """How many documents of the namespace (or whether `source_uri`) have an ingestion
-    retired in the second `k_s`, under the namespace or a derived shadow its reader may
-    read: a retirement is recorded to the second, so one made later in that second than
-    the time asked counts as made by it. The documents in `besides` are left out: the
-    caller counted them."""
-    names = label_scope.read_names(await label_scope.scope(org, [namespace]))
+    retired in the second `k_s`: a retirement is recorded to the second, so one made
+    later in that second than the time asked counts as made by it. The documents in
+    `besides` are left out: the caller counted them."""
     one = " AND source_uri = {uri:String}" if source_uri else ""
     rest = " AND source_uri NOT IN {besides:Array(String)}" if besides else ""
     row = await (ch or _default_client()).query_one(
         f"SELECT uniqExact(source_uri) AS n FROM {SUPERSESSIONS_TABLE}"
-        f" WHERE {_NAMES}{one}{rest} AND superseded_at = {{k_s:DateTime}}",
+        f" WHERE {_NS}{one}{rest} AND superseded_at = {{k_s:DateTime}}",
         params={
             "org": org,
-            "nss": names,
+            "ns": namespace,
             "uri": source_uri,
             "besides": besides or [],
             "k_s": k_s,
@@ -353,11 +351,16 @@ async def other_model_ingestions(
 
 
 async def retained_from(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """The stamp of the namespace's oldest stored ingestion; 0 when it stores none."""
+    """The stamp of the oldest stored ingestion the request's label condition admits, under
+    the namespace and the derived shadows it may read, the chunks a read at a past time
+    takes; 0 when it stores none. Its chunks carry the label columns, so a chunk the
+    condition leaves out is not counted."""
+    params: dict[str, Any] = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await (ch or _default_client()).query_one(
         f"SELECT min(doc_version) AS v, count() AS n FROM loom.chunks"
-        f" WHERE {_NS} AND doc_superseded_at IS NULL",
-        params={"org": org, "ns": namespace},
+        f" WHERE org = {{org:String}} AND {names} AND doc_superseded_at IS NULL",
+        params=params,
     )
     return int(row["v"]) if row and int(row["n"]) else 0
 

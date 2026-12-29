@@ -238,8 +238,9 @@ class _Restores:
 
 
 async def history_start(org: str, namespace: str) -> datetime | None:
-    """The record time the namespace's stored ingestions start at; None when it stores
-    none. No text is read."""
+    """The record time the stored ingestions the caller may read start at, in the
+    namespace or its derived shadow (`store.retained_from`); None when it stores none. No
+    text is read."""
     first = await store.retained_from(org, namespace)
     return bound_time(first) if first else None
 
@@ -465,7 +466,7 @@ class ServedPassages:
     # Each document's live revision number and ingestion stamp; a document with no
     # live ingestion is absent.
     live: dict[str, tuple[int, int]]
-    # When each ingestion was retired, by (source_uri, doc_version).
+    # When each ingestion of `stored` was retired, by (source_uri, doc_version).
     retired: dict[tuple[str, int], datetime]
 
 
@@ -505,17 +506,19 @@ async def passages_as_served(
     fenced = {user for user, first in oldest.items() if await _fenced(org, namespace, user, first)}
     kept = [r for r in rows if str(r["user_id"]) not in fenced]
     hidden = {str(r["source_uri"]) for r in rows if str(r["user_id"]) in fenced}
+    stored = frozenset((str(r["source_uri"]), int(r["doc_version"])) for r in kept)
     return ServedPassages(
         text={
             (str(r["source_uri"]), int(r["doc_version"]), int(r["chunk_idx"])): str(r["content"])
             for r in kept
             if int(r["named"])
         },
-        stored=frozenset((str(r["source_uri"]), int(r["doc_version"])) for r in kept),
+        stored=stored,
         live={
             uri: (head.revision, head.version) for uri, head in heads.items() if uri not in hidden
         },
-        retired={key: at for key, at in retired.items() if key[0] not in hidden},
+        # The retirements carry no label column: only those of ingestions read are kept.
+        retired={key: at for key, at in retired.items() if key[0] not in hidden and key in stored},
     )
 
 
