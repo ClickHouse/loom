@@ -2608,6 +2608,10 @@ def _put_memories(
             author=_hit_author(actors, input, h, label=_writer_label),
             changed_in=session_change.changed_in(tags_of[id(h)]),
         )
+        # Snippet fitting can otherwise leave only the relocation note for a
+        # later hit reached by an overflow pointer.
+        if input.overflow_pointers and getattr(h, "code_moved", None):
+            item = replace(item, whole=True)
         section.add(item, h)
     room = _section_budget(input, "memories", st.default_section_tokens.get("memories", 300))
     if input.snippet_chars is not None:
@@ -2714,12 +2718,10 @@ class _MemoryLines:
         for hit, item, detail, lead, claims in zip(
             self.hits, self.items, details, leads, under, strict=True
         ):
-            # A pointer showing only a dispute or move note would count an unseen row.
+            # A lead alone would revive a claim omitted by snippet fitting.
             line = item
-            if lead:
+            if lead and item.text.strip():
                 line = replace(item, text=f"{lead} {item.text}", whole=True)
-            elif getattr(hit, "code_moved", None):
-                line = replace(item, whole=True)
             if detail is not None and disputed(detail):
                 listed = tuple(
                     cited.get(o.memory_key) or f"memory:{home}/{o.memory_key}"
