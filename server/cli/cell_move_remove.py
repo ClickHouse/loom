@@ -55,7 +55,8 @@ from server.settings import settings
 MOVE_OUT = "org.move_out"
 # Rows one Postgres delete batch takes.
 BATCH = 5000  # not a setting: bounds one transaction's locks
-# Orgs one statement of a residue read names.
+# Orgs one statement of a census names: removal's residue read and `loom cell retire`'s count
+# of a deleted org's tables (`cell_retire.deleted_rows`).
 ORGS_PER_READ = 1000  # not a setting: bounds one statement's list
 # Deleted after the other Postgres tables and the ClickHouse statements: while they remain,
 # the cell's SQL surface still leaves out the org's restricted namespaces.

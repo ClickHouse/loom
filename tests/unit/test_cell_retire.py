@@ -210,7 +210,7 @@ async def test_deleted_rows_count_each_table_once_a_batch_as_decision_reads(
         return [{"t": "loom.audit_outbox", "n": 1 if org == "a" else 0}]
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    monkeypatch.setattr(cell_retire, "_BATCH", 2)
+    monkeypatch.setattr(cell_move_remove, "ORGS_PER_READ", 2)
     assert await cell_retire.deleted_rows(["a", "b", "c"]) == {
         "a": ["pg:loom.audit_outbox"],
         "b": ["loom.agent_events"],
@@ -253,7 +253,7 @@ async def test_deleted_rows_count_the_batch_logs_by_content_directory_id(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
-    monkeypatch.setattr(cell_retire, "_BATCH", 2)
+    monkeypatch.setattr(cell_move_remove, "ORGS_PER_READ", 2)
     assert await cell_retire.deleted_rows(["a", "b", "c"]) == {
         "b": ["loom.agent_events"],
         "c": [org_scope.BATCH_LOGS],
