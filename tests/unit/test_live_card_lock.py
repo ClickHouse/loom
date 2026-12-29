@@ -86,6 +86,7 @@ EXEMPT = {
     "knowledge.source.worker.commit": "writes at its own source's addresses only",
     "knowledge.source.worker.claim": "writes at its own source's addresses only",
     "knowledge.source.remove": "retires its source's copies, which a card is not",
+    "knowledge.source.consolidate": "retires a source's copies, which a card is not",
     "knowledge.source.exclude": "retires its source's copies, which a card is not",
     "knowledge.source.set_rules": "retires its source's copies, which a card is not",
     "knowledge.source.held": "rewrites its source's held values; a card has no source",

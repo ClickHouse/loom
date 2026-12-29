@@ -19,10 +19,13 @@ from typing import Any
 
 import pytest
 
+from server.code.app import index_status
 from server.core import admission, ch, object_store, pg, retirement, tenant_pool, tenant_slots
 from server.core.admission import Admission, PayloadTooLargeError, ServerBusyError
 from server.core.errors import OverloadedError, RateLimitedError
 from server.core.tenant_pool import TenantPool
+from server.memory.api.models_curator import CuratorStatusInput
+from server.memory.app import curator_status
 from server.settings import settings
 from tests.unit.pg_pool_fake import FakePool
 
@@ -842,10 +845,197 @@ async def test_a_listing_waits_past_the_wait_a_transfer_is_refused_at(
     assert await asyncio.wait_for(asyncio.gather(*stalled, fifth), 5) == [0] * 5
 
 
+# ---------------------------------------------------------------- status computations
+
+STATUS_BUSY = "every code index status slot of this process is busy; retry shortly"
+
+
+async def _statuses(held: AsyncExitStack, org: str, n: int) -> None:
+    """A status slot for each of `org`'s namespaces `code-0` to `code-<n - 1>`, held until
+    `held` closes. Each status has a key of its own: two of one key wait on the key's turn."""
+    for i in range(n):
+        key = (org, f"code-{i}")
+        await held.enter_async_context(index_status._status_slot(key, time.monotonic()))
+
+
+async def _computed(key: tuple[str, str], wait_s: float) -> None:
+    """The slot of a status of `key` that would be a TTL old in `wait_s` seconds, taken
+    and given back."""
+    began = time.monotonic() - settings.code_status_ttl_s + wait_s
+    async with index_status._status_slot(key, began):
+        pass
+
+
+async def _status_refused(key: tuple[str, str]) -> OverloadedError:
+    """The refusal of a status of `key` that waits a tenth of a second for its slot."""
+    t0 = time.perf_counter()
+    with pytest.raises(OverloadedError) as refused:
+        await _computed(key, 0.1)
+    assert time.perf_counter() - t0 >= 0.05  # after its wait
+    return refused.value
+
+
+def _held_calls(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], asyncio.Event]:
+    """`curator.status` computed by a stand-in that waits for the event: the org of each
+    call that computes, in the order they took their turns."""
+    computing: list[str] = []
+    leave = asyncio.Event()
+
+    async def computed(input: CuratorStatusInput) -> str:
+        computing.append(input.org)
+        await leave.wait()
+        return input.org
+
+    monkeypatch.setattr(curator_status, "_status", computed)
+    return computing, leave
+
+
+async def _curator_status(org: str) -> Any:
+    with _as(org):
+        return await curator_status.handle_curator_status(
+            CuratorStatusInput(org=org, namespace="a")
+        )
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_an_org_computes_six_code_statuses_at_once_and_a_quiet_org_the_next() -> None:
+    """A quarter keeps two of the eight status slots. Fails when an org computing six
+    statuses takes a seventh slot, when the refusal is not the 503 of busy status slots
+    after the status's wait, when an org that holds none is refused the next slot or takes
+    a second, or when a status that ended leaves its slot counted."""
+    async with AsyncExitStack() as held:
+        await _statuses(held, "org-a", 6)
+        refused = await _status_refused(("org-a", "code-6"))
+        assert refused.status_code == 503 and refused.message == STATUS_BUSY
+        assert refused.extra == {"retry_after_s": 1, "reason": "status_busy"}
+        await _statuses(held, "org-b", 1)  # no status ended meanwhile: its slot was free
+        assert (await _status_refused(("org-b", "code-1"))).message == STATUS_BUSY
+        slots = index_status._status_slots
+        assert slots.held == {"org-a": 6, "org-b": 1}
+    assert slots.in_use == 0 and slots.held == {}
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_a_freed_status_slot_goes_to_the_waiting_org_that_holds_none() -> None:
+    """Fails when a freed status slot goes to the oldest waiter, a status of an org that
+    holds six, and not to the waiting status of an org that holds none."""
+    computing: list[str] = []
+    leave = {org: asyncio.Event() for org in ("org-a", "org-b", "org-c", "org-d")}
+
+    async def compute(org: str, i: int, wait_s: float = settings.code_status_ttl_s) -> None:
+        began = time.monotonic() - settings.code_status_ttl_s + wait_s
+        async with index_status._status_slot((org, f"code-{i}"), began):
+            computing.append(org)
+            await leave[org].wait()
+
+    holders = [asyncio.create_task(compute("org-a", i)) for i in range(6)]
+    holders += [asyncio.create_task(compute(org, 0)) for org in ("org-b", "org-c")]
+    await _until(lambda: len(computing) == 8)
+    waiting = asyncio.create_task(compute("org-a", 6, 0.4))  # the older waiter
+    late = asyncio.create_task(compute("org-d", 0, 2.0))
+    await _until(lambda: index_status._status_slots.waiters == 2)
+    assert not waiting.done()
+    leave["org-c"].set()
+    await _until(lambda: len(computing) == 9)
+    assert computing[-1] == "org-d"
+    with pytest.raises(OverloadedError) as refused:
+        await asyncio.wait_for(waiting, 2)
+    assert refused.value.message == STATUS_BUSY
+    for left in leave.values():
+        left.set()
+    await asyncio.gather(*holders, late)
+    assert index_status._status_slots.held == {}
+
+
+async def test_a_status_counts_under_the_org_of_its_key_whatever_key_the_caller_holds() -> None:
+    """Fails when a status slot counts under the tenant key of the call that started the
+    computation: the callers of one computation share it, and it runs in a copy of its
+    first caller's context."""
+    with _as("org-b"):
+        async with index_status._status_slot(("org-a", "code-0"), time.monotonic()):
+            assert index_status._status_slots.held == {"org-a": 1}
+    assert index_status._status_slots.held == {}
+
+
+@pytest.mark.parametrize(("share", "serves"), [(0.0, True), (0.25, False)])
+async def test_without_a_reserve_eight_statuses_and_two_calls_run_at_once(
+    monkeypatch: pytest.MonkeyPatch, share: float, serves: bool
+) -> None:
+    """At a reserve of 0, and in a process that serves no request, one org takes every
+    status slot and both `curator.status` turns. Fails when a pool keeps a slot or a turn
+    back there."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: serves)
+    monkeypatch.setattr(settings, "tenant_pool_reserve", share)
+    async with AsyncExitStack() as held:
+        await _statuses(held, "org-a", 8)
+        assert index_status._status_slots.held == {"org-a": 8}
+        assert (await _status_refused(("org-b", "code-0"))).message == STATUS_BUSY
+    computing, leave = _held_calls(monkeypatch)
+    calls = [asyncio.create_task(_curator_status("org-a")) for _ in range(2)]
+    await _until(lambda: len(computing) == 2)
+    assert curator_status._computing.held == {"org-a": 2}
+    leave.set()
+    assert await asyncio.wait_for(asyncio.gather(*calls), 5) == ["org-a", "org-a"]
+    assert curator_status._computing.held == {}
+
+
+async def test_a_curator_status_call_counts_under_its_tenant_key_whatever_org_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `curator.status` turn counts under the org the call names and not
+    under the tenant key of the request that makes it."""
+    computing, leave = _held_calls(monkeypatch)
+    with _as("org-b"):
+        call = asyncio.create_task(
+            curator_status.handle_curator_status(CuratorStatusInput(org="org-a", namespace="a"))
+        )
+    await _until(lambda: computing == ["org-a"])
+    assert curator_status._computing.held == {"org-b": 1}
+    leave.set()
+    assert await asyncio.wait_for(call, 5) == "org-a"
+    assert curator_status._computing.held == {}
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_a_cancelled_wait_for_a_status_slot_holds_nothing() -> None:
+    """Fails when a status cancelled in its wait for a slot stays queued for one, or is
+    counted as holding one."""
+    slots = index_status._status_slots
+    async with AsyncExitStack() as held:
+        await _statuses(held, "org-a", 6)
+        waiting = asyncio.create_task(_computed(("org-a", "code-6"), settings.code_status_ttl_s))
+        await _until(lambda: slots.waiters == 1)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        assert slots.in_use == 6 and slots.waiters == 0
+    assert slots.in_use == 0 and slots.held == {}
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_a_status_a_ttl_old_takes_a_free_slot_and_is_refused_where_its_org_may_take_none() -> (
+    None
+):
+    """Fails when a status already a TTL old is refused a free slot its org may take, or
+    when it waits for a slot, or takes one, where its org may take none."""
+    slots = index_status._status_slots
+    await _computed(("org-a", "code-0"), 0)
+    assert slots.in_use == 0 and slots.held == {}
+    async with AsyncExitStack() as held:
+        await _statuses(held, "org-a", 6)
+        with pytest.raises(OverloadedError) as refused:
+            await asyncio.wait_for(_computed(("org-a", "code-6"), 0), 2)
+        assert refused.value.message == STATUS_BUSY
+        assert slots.held == {"org-a": 6} and slots.waiters == 0
+    assert slots.in_use == 0 and slots.held == {}
+
+
 # ---------------------------------------------------------------- census
 
 # The per-process gates outside the reserve, and why each stays outside it.
 OUTSIDE_RESERVE = {
+    ("server/code/app/index_status.py", "_status_turns"): "one key's turn to compute its "
+    "status: a permit a key, shared by no org",
     ("server/core/ch.py", "_heartbeat_slots"): "the process's own liveness statements: no org's",
     ("server/core/ch.py", "_proof_slots"): "a coordination proof is shared by every request "
     "waiting on it",
@@ -859,11 +1049,13 @@ OWN_CONNECTIONS = {
     "_HEARTBEAT": "the process's own liveness statements: no org's",
 }
 FILES = (
+    "server/code/app/index_status.py",
     "server/core/admission.py",
     "server/core/ch.py",
     "server/core/object_store.py",
     "server/core/pg.py",
     "server/core/tenant_slots.py",
+    "server/memory/app/curator_status.py",
 )
 
 
@@ -897,16 +1089,19 @@ def _own_connections() -> list[str]:
 
 def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails on a pool a request takes from that bypasses `TenantPool`: an admission pool,
-    the ClickHouse slots, their share or the stream slots, the Postgres places, or the
-    document bucket's transfer, stream or listing slots, or a new semaphore in the files
-    that hold them, or a new connection beside the Postgres pool, that OUTSIDE_RESERVE or
-    OWN_CONNECTIONS does not name with its reason."""
+    the ClickHouse slots, their share or the stream slots, the Postgres places, the
+    document bucket's transfer, stream or listing slots, the code index status slots or
+    the turns of `curator.status`, or a new semaphore in the files that hold them, or a
+    new connection beside the Postgres pool, that OUTSIDE_RESERVE or OWN_CONNECTIONS does
+    not name with its reason."""
     monkeypatch.setattr(settings, "ch_pool_maxsize", 8)
     client = ch.CHClient()
     pools: dict[str, Any] = {name: admission._POOLS[name] for name in admission.POOLS}
     pools["clickhouse slots"] = client._slots
     pools["clickhouse share"] = client._share_slots
     pools["clickhouse streams"] = client._stream_slots
+    pools["code status slots"] = index_status._status_slots
+    pools["curator.status turns"] = curator_status._computing
 
     async def of_a_loop() -> None:
         pools["postgres pool"] = pg._pool_places()

@@ -69,10 +69,10 @@ def source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Source:
     s = Source()
-    gated = instances.fleet_state
+    gated = instances.fleet_state_cached
 
-    async def fleet_state(ch: Any, migration: int) -> bool | None:
-        return True if migration == media.SOURCE_MEDIA_MIGRATION else await gated(ch, migration)
+    async def fleet_state_cached(migration: int) -> bool | None:
+        return True if migration == media.SOURCE_MEDIA_MIGRATION else await gated(migration)
 
     @contextlib.asynccontextmanager
     async def opened(job: dict[str, Any], ref: MediaSourceRef) -> AsyncIterator[Any]:
@@ -83,7 +83,7 @@ def source(
         s.written.append(await stored())
         return s.write()
 
-    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state_cached)
     monkeypatch.setattr(media_sources, "opened", opened)
     monkeypatch.setattr(media_sources, "write_job", write_job)
     return s

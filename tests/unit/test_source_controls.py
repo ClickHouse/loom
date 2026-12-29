@@ -137,6 +137,17 @@ class TestDecodeControls:
         )
         assert sc.disclosure_of(_row(disclosure="everyone"), SID) == "off"
 
+    # Fails when a value this build does not write reads as an option the source stores,
+    # `off` included: a read would answer it as the source's choice.
+    def test_stored_disclosure_tells_an_unwritten_value_from_a_stored_off(self) -> None:
+        assert sc.stored_disclosure(None, SID) == "declassify_role"
+        assert sc.stored_disclosure(_row(), SID) == "declassify_role"
+        assert sc.stored_disclosure(_row(disclosure="off"), SID) == "off"
+        assert sc.stored_disclosure(_row(disclosure="off", source_id="other"), SID) == (
+            "declassify_role"
+        )
+        assert sc.stored_disclosure(_row(disclosure="everyone"), SID) is None
+
     def test_slack_decodes_its_retention_and_its_reaction(self) -> None:
         assert "slack" in sc.RETENTION_KINDS and sc.REACTION_KINDS == {"slack"}
         row = _row(retention_days=30, optout_reaction="no_entry_sign")

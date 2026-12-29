@@ -1018,6 +1018,54 @@ reads the same copies when two things hold:
   holds, and the bot's registered roles are not a grant, so without one the ask is
   refused 403.
 
+### Answering a team in its conversation
+
+A bot that answers a team in the team's own conversation reads for every member at once.
+A namespace admin enrols it on a source read per item and binds it to the team's group
+audience, on their own sign-in (MCP refuses it):
+
+```bash
+# The dry run writes nothing: it prints what each binding admits and the hash.
+loom knowledge source update --namespace support --name drive \
+  --audience-admission triage-bot=group:support-team@example.com@C0123ABCD --dry-run
+# The same flags again, with the printed hash, store the binding:
+loom knowledge source update --namespace support --name drive \
+  --audience-admission triage-bot=group:support-team@example.com@C0123ABCD \
+  --preview-sha256 <preview_sha256 of the dry run>
+```
+
+Each `--audience-admission` is `BOT=GROUP@CONVERSATION`, the conversation's id after the
+last `@`, as a private chat source of the same collection holds it; a conversation its
+source reports public, joinable or a group conversation is refused 422
+`conversation_not_private`, and one no private chat source holds
+`conversation_unverified`. When the bot's host keeps its answers to the team, give
+`BOT=GROUP` with `--host-enforced`, which needs no chat source. The person accountable for
+each binding is you, or the active Loom person `--accountable <email>` names. The flags
+name every binding the source keeps, and replace the stored ones;
+`--no-audience-admission` clears them. `--accountable` and `--host-enforced` apply to
+every binding of the run, so bindings that name different accountable people, or
+host-enforced bindings beside ones in a conversation, are set on the source card. The
+dashboard's source card sets the same under Access → **Answer in team channels**.
+
+The dry run prints, per binding, the team's members as the source's group evidence holds
+them, whether their number lies within `LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MIN_MEMBERS` and
+`LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MAX_MEMBERS` (2 and 50 by default), and how many of the
+source's items every member and the accountable person may read, and on how many of the
+items' lists the accountable person is; on an observed source, how many members present
+their own account and whether the accountable person does. Per bot it says what its
+writes cost after an admitted read: each write of its run within
+`LOOM_LABELS_TOKEN_RUN_WINDOW_S` carries a per-item label naming the items read, or is
+kept in the person's own scope, unless a platform admin registered the bot with
+`--isolates-contexts`, which counts only the reads of the write's own context. A binding the source does not hold needs the printed hash: 409
+`preview_required` without one, `preview_changed` when the source or the bindings changed
+since. Once stored, the bot's requests under `group:<team>` read an item only when every
+binding of that bot and team holds and the item's list admits every member, the
+accountable person and the person the bot acts for
+([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
+To see why one item is not served, run Explain access with the bot as `sa:<bot>` and the
+audience `group:<team>`: `loom call knowledge.access.explain --namespace <ns> item=<address>
+principal=sa:<bot> audience=group:<team>`.
+
 ## 6. When the bot is quiet
 
 Run `loom doctor --client` on the bot's machine. It reports each of the usual causes on its

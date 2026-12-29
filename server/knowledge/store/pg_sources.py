@@ -501,6 +501,23 @@ async def by_ids(org: str, source_ids: Sequence[str]) -> list[dict[str, Any]]:
     return await rows("org = $1 AND source_id::text = ANY($2::text[])", org, ids)
 
 
+# A row whose options hold an audience admission. CASE, not AND, guards the cast: Postgres
+# does not promise the order AND evaluates in.
+_HOLDS_ADMISSION = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    "THEN jsonb_typeof(options_json::jsonb) = 'object' "
+    "AND options_json::jsonb ? 'audience_admission' END, false)"
+)
+
+
+async def admission_rows(org: str) -> list[dict[str, Any]]:
+    """Every column of the org's rows, active or not, whose options hold an audience
+    admission, by namespace and name."""
+    if not _held(org):
+        return []
+    return await rows(f"org = $1 AND {_HOLDS_ADMISSION}", org)
+
+
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:
     ids = _names(connection_ids)
     if not ids or not _held(org, namespace):
@@ -912,21 +929,22 @@ _EVIDENCE = (
 
 
 async def mirrored_registrations(
-    org: str, namespaces: Sequence[str], *, mappings: bool = False
+    org: str, namespaces: Sequence[str], *, mappings: bool = False, observed: bool = False
 ) -> list[dict[str, Any]]:
-    """The active mirrored rows of `namespaces`: the native ones and every worker row, with
-    its kinds, config, worker subject, `discover_org_wide`, `recheck_after_s` and
-    `group_evidence`, which the caller filters (`source_access`), and with `mappings` its
-    stored options."""
+    """The active mirrored rows of `namespaces`, and with `observed` the observed ones: the
+    native ones and every worker row, with its access, kinds, config, worker subject,
+    `discover_org_wide`, `recheck_after_s` and `group_evidence`, which the caller filters
+    (`source_access`), and with `mappings` its stored options."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
+    access = "access IN ('mirrored', 'observed')" if observed else "access = 'mirrored'"
     found = await pg.fetch(
-        "SELECT namespace, name, kind, source_kind, credential_mode, source_id::text AS "
-        "source_id, owner_subject, worker_subject, config_json, "
+        "SELECT namespace, name, kind, source_kind, credential_mode, access, source_id::text "
+        "AS source_id, owner_subject, worker_subject, config_json, "
         f"{'options_json, ' if mappings else ''}{_DISCOVERS}, "
         f"{_RECHECK_AFTER}, {_EVIDENCE} FROM {TABLE} WHERE org = $1 "
-        "AND namespace = ANY($2::text[]) AND active AND access = 'mirrored' "
+        f"AND namespace = ANY($2::text[]) AND active AND {access} "
         f"AND (NOT {WORKER_HISTORY} OR credential_mode = 'worker') ORDER BY namespace, name",
         org,
         sorted(set(names)),
@@ -1237,6 +1255,7 @@ __all__ = [
     "ASSIGNED",
     "COLUMNS",
     "TABLE",
+    "admission_rows",
     "copy",
     "org_cursor",
     "refuse",

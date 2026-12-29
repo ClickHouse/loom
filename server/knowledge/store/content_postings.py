@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import bm25, ch, ch_params
+from server.core import bm25, ch
 from server.knowledge.domain.content_postings import (
     CORPUS_TERM,
     LAST_TERM,
@@ -22,6 +22,7 @@ from server.knowledge.domain.content_postings import (
     TermRead,
     full_keys,
 )
+from server.knowledge.store import shard_writes
 
 # The `pass_marks` pass of the daily recount's mark.
 RECOUNT = "recount"
@@ -35,10 +36,9 @@ async def insert_term_counts(
     c: ch.ContentShardClient, rows: Sequence[TermCount], token: str
 ) -> None:
     """One `term_df` delta under its deduplication token (`content_postings.dedup_token`): a
-    retry within the table's deduplication window adds nothing."""
-    await c.insert(
-        "term_df", [r._asdict() for r in rows], settings={"insert_deduplication_token": token}
-    )
+    retry within the table's deduplication window adds nothing to `term_df`, nor to the
+    `term_changes` its view fills when it lands in the same hour (`shard_writes.insert`)."""
+    await shard_writes.insert(c, "term_df", [r._asdict() for r in rows], token)
 
 
 async def mark_recount(
@@ -362,15 +362,13 @@ async def touched(
     keys: Sequence[tuple[int, int]],
     since_ms: int,
 ) -> set[tuple[int, int]]:
-    """The (term, level) keys of `keys` held by a document whose head changed after
-    `since_ms` (epoch milliseconds, the shard's clock)."""
-    out: set[tuple[int, int]] = set()
-    for part in ch_params.chunks(list(keys)):
-        rows = await c.query_all(
-            TOUCHED_SQL, {"org_id": org_id, "ns_id": ns_id, "keys": part, "since": since_ms}
-        )
-        out.update((int(r["term"]), int(r["level"])) for r in rows)
-    return out
+    """The (term, level) keys of `keys`, one parameter's worth (`ch_params.chunks`), held by a
+    document whose head changed after `since_ms` (epoch milliseconds, the shard's clock). The
+    caller sends one statement for each chunk, so each can get a bound of its own."""
+    rows = await c.query_all(
+        TOUCHED_SQL, {"org_id": org_id, "ns_id": ns_id, "keys": list(keys), "since": since_ms}
+    )
+    return {(int(r["term"]), int(r["level"])) for r in rows}
 
 
 # -- statistics ---------------------------------------------------------------------------

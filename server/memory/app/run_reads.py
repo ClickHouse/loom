@@ -298,6 +298,16 @@ def person_read_as(auth: AuthInfo) -> str:
     return reader_identity.reader_subject(auth)
 
 
+def item_reader(auth: AuthInfo) -> str:
+    """The person a request's item entries name as their reader: none for a bot's read
+    under a group audience (`reach.Reach.bot_for_group`), whose items its group's members
+    read and no one person; else the person the request reads as (`person_read_as`)."""
+    bound = reach.current()
+    if bound is not None and bound.bot_for_group:
+        return ""
+    return person_read_as(auth)
+
+
 def items_recorded() -> bool:
     """Whether item entries are recorded: once every live replica runs
     `PER_ITEM_MIGRATION`, whose erasure steps and document purge take them."""
@@ -443,8 +453,8 @@ class Recording:
     run keys they go under, the caller's own session run that has no begin row yet ('' for
     none), whose begin row goes with the first read recorded under it, the writer identity
     key its item reads go under ('' while items are not recorded, `writer_key`), the
-    person they are read as (`person_read_as`), and whether the call writes
-    (`content_writes.writes`)."""
+    person its item entries name as their reader (`item_reader`), and whether the call
+    writes (`content_writes.writes`)."""
 
     org: str
     principal: Principal
@@ -517,7 +527,7 @@ async def recording(
                 _row(org, key, INCOMPLETE, "", 0, audience, p, ident),
                 room=run_reads_pg.NAMESPACE_ROOM,
             )
-    person = person_read_as(auth) if writer and auth is not None else ""
+    person = item_reader(auth) if writer and auth is not None else ""
     writes = content_writes.writes(op.name, input_obj)
     return Recording(org, p, ident, audience, tuple(keys), begins, writer, person, writes)
 

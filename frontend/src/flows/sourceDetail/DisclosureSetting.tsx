@@ -21,10 +21,12 @@ export const DISCLOSURE_OPTIONS = [
  * A mirrored source's disclosure setting, shown to the place's administrator: who may
  * publish a memory drawn from its items to readers their lists do not admit. A change is
  * saved as soon as it is picked, alone, as the server takes it. A setting the server could
- * not read shows no choice, which the choices' description says: either pick is sent. A
- * choice saved here shows until a later read of the details reads the setting, and
- * `onSaved` has the details read again: a read that started before the save answers the
- * choice stored before it.
+ * not read, or whose stored choice it does not write, shows no choice, which the choices'
+ * description says: either pick is sent, and the server refuses it until it reads the
+ * stored choice, so the description promises no save. A choice saved here shows until a
+ * later read of the details reads the setting, and `onSaved` hands it to the details, which
+ * hold it over a read that started before the save: that read answers the choice stored
+ * before it.
  */
 export function DisclosureSetting({
   org,
@@ -39,13 +41,14 @@ export function DisclosureSetting({
   namespace: string;
   name: string;
   value: SourceDisclosure;
-  /** The server could not read the stored choice: `value` is the `off` it answers then,
-   *  which says nothing of what is stored. */
+  /** The server could not read the stored choice, or it is one this build does not write:
+   *  `value` is the `off` it answers then, which says nothing of what is stored. */
   unread: boolean;
   /** The number of the read of the details that answered `value` and `unread`. */
   readNumber: number;
-  /** The server stored a choice. */
-  onSaved: () => void;
+  /** The server stored a choice: the choice, reported whether or not the setting is still
+   *  on the page. */
+  onSaved: (choice: SourceDisclosure) => void;
 }) {
   const mounted = useMounted();
   // The choice saved here; until one is, the choice the server read, or none.
@@ -68,7 +71,7 @@ export function DisclosureSetting({
         governance: true,
         labels: SOURCE_FIELD_LABELS,
       });
-      onSaved();
+      onSaved(next);
       if (!mounted.current) return;
       setSaved(next);
       toast(next === "off" ? `Disclosure from ${name} turned off` : `Disclosure from ${name} allowed`, "ok");
@@ -91,7 +94,7 @@ export function DisclosureSetting({
         // Why no choice is selected, which a reader who moves to the choices hears.
         description={
           held === ""
-            ? "Loom couldn't read this source's disclosure setting. Pick a choice to set it, or open the source again in a minute."
+            ? "Loom couldn't read this source's disclosure setting, or it holds a choice this server does not offer. Open the source again in a minute, or after the upgrade. Until Loom can read it, a choice picked here is not saved."
             : undefined
         }
       />

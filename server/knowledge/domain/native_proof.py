@@ -40,6 +40,7 @@ NATIVE_PROVEN: Final[Mapping[str, frozenset[Word]]] = MappingProxyType(
         ),
         "linear": frozenset({"listing", "revisions", "removal_evidence"}),
         "notion": frozenset({"listing", "list_changes", "revisions", "removal_evidence"}),
+        "recording": frozenset({"document_permissions"}),
         "repository": frozenset({"listing", "revisions", "complete_enumeration"}),
         "slack": frozenset({"listing", "removal_evidence"}),
     }

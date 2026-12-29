@@ -104,6 +104,9 @@ _READ_SLOT_NAMES = _UPKEEP_SLOT_NAMES | {methods.TABLE_SLOT}
 _PAIRED_SLOTS = index_state.read_slots_sql(DOCUMENT_INDEX.state_table).replace(
     "<of>", index_state.OF_PAIRS
 )
+# The deployment-wide read of the memory derived shadows' builds every pass counts among
+# the builds in flight (`IndexSpec.side_builds`).
+_MEMORY_SIDE_BUILDS = index_state.read_slots_sql(MEMORY_INDEX.state_table).replace("<of>", "")
 # The times, as ages in seconds, of a ready index whose parts the build moved in twice
 # the fake's TTL merge period and an audit period ago (`Pass.ttl_grace_s`).
 _MERGED = {vi.STARTED_AT: 34_000, vi.DROPPED_AT: 33_990, vi.READY_AT: 33_000}
@@ -547,6 +550,8 @@ class _CH:
         if sql == _PAIRED_SLOTS:
             assert p["slots"] == [methods.COPY_SLOT]
             return []  # no copy counted yet: its graph serves, and no clusters build begins
+        if sql == _MEMORY_SIDE_BUILDS and p["slots"] == list(MEMORY_INDEX.side_builds):
+            return []  # nor is a memory shadow's
         if sql == repo.LOAD_PROBE_STAGING:
             own = (p["of_uri"], p["of_idx"], p["of_v"])
             staged = self.staging.get(scope, [])
