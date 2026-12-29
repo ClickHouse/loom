@@ -124,17 +124,24 @@ async def thread_of(
     return Answer(status="too_large") if thread is None else thread
 
 
-async def past_cap(reason: str) -> bool:
-    """Whether a thread whose list was refused for `reason` is answered `acl_too_large`:
-    its list is past the deployment's entry cap, never truncated, and the claim lists
-    `mail_terms` (`mail_access.mail_terms_open`), so the worker knows the status."""
-    return reason == TOO_MANY_ENTRIES and await mail_access.mail_terms_open()
+async def past_cap(turn: turns.Turn, reason: str) -> bool:
+    """Whether a thread of `turn` whose list was refused for `reason` is answered
+    `acl_too_large`: its list is past the deployment's entry cap, never truncated, the
+    turn's claim listed `mail_access.MEMBERS_FEATURE` (`mail_access.members_declared`),
+    so its worker knows the status, and every live process runs the member check
+    (`mail_access.mail_terms_open`). Otherwise it stays `access_missing`, which every
+    worker counts."""
+    return (
+        reason == TOO_MANY_ENTRIES
+        and mail_access.members_declared(turn.detail, turn.holder)
+        and await mail_access.mail_terms_open()
+    )
 
 
-async def list_past_cap(answer: Answer) -> Answer:
+async def list_past_cap(turn: turns.Turn, answer: Answer) -> Answer:
     """A thread's answer before its record is read: `acl_too_large` for a list past the
     deployment's entry cap (`past_cap`); any other answer as it is."""
-    if answer.status == "access_missing" and await past_cap(answer.reason):
+    if answer.status == "access_missing" and await past_cap(turn, answer.reason):
         return Answer(status=mail_access.TOO_LARGE)
     return answer
 
@@ -151,12 +158,17 @@ async def _admitted(
     the private scope of a mirror (`write`)."""
     admitted = await worker_originals.admit(turn, input, checked, now, fmt="")
     if isinstance(admitted, Answer):
-        return await list_past_cap(admitted)
+        return await list_past_cap(turn, admitted)
     inflated = turns.upload_text(input)
     if inflated is None:
         return Answer(status="too_large")
     turn = admitted.turn
-    gate = mail_guard.ThreadGate(turn.src, turn.detail, functools.partial(turns.turn_terms, turn))
+    gate = mail_guard.ThreadGate(
+        turn.src,
+        turn.detail,
+        functools.partial(turns.turn_terms, turn),
+        members=mail_access.members_declared(turn.detail, turn.holder),
+    )
     thread = await thread_of(gate, inflated[0], input.document_id, admitted.access)
     if isinstance(thread, Answer):
         return thread

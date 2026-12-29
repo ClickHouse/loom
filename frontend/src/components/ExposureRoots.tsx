@@ -58,9 +58,11 @@ export function ExposureRoots({ exposure }: { exposure: SourceExposure }) {
   );
 }
 
+const threads = (n: number) => `${fmtInt(n)} ${n === 1 ? "thread" : "threads"}`;
+
 /** What a mail source exposes, as its acknowledgement shows it: each mailbox with the
  *  people its worker last listed as reading it and the threads the source holds from it,
- *  the largest first as the server orders them. */
+ *  the largest first as the server orders them, and the threads that name none of them. */
 export function MailboxRoots({ exposure }: { exposure: SourceExposure }) {
   const { shown, more } = shownRoots(exposure);
   return (
@@ -87,6 +89,9 @@ export function MailboxRoots({ exposure }: { exposure: SourceExposure }) {
         </table>
       </div>
       {more > 0 && <p className="m-0 text-xs text-text-muted">and {fmtInt(more)} more mailboxes</p>}
+      {exposure.other > 0 && (
+        <p className="m-0 text-xs text-text-muted">{threads(exposure.other)} that name none of these mailboxes</p>
+      )}
     </div>
   );
 }

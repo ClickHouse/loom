@@ -209,13 +209,15 @@ the same preview answers its `ack_hash`, which the assignment sends as
 `collection_wide_ack` beside `preview_sha256`. What it exposes is its mailboxes: each
 root has `kind` `mailbox`, `members`, the size of the list its worker last reported as
 complete (null before one), and `items`, the threads the source holds from it (null while
-the source is being added or its threads are read per thread). The hash binds the
-mailboxes, not the counts, so an assignment or a card edit that adds a mailbox asks for
-the acknowledgement again: a person's assignment without the new hash is refused, and a
-bot's assignment or a card edit stores the source withheld, so no reader reads its
-threads until a person renews the acknowledgement from the source card. Until every live
-process runs the build that keeps acknowledgements, either stores the source due with no
-deadline instead and drops the acknowledgement it outgrew ([the grace period of a due
+the source is being added or its threads are read per thread). A thread that names none of
+the mailboxes, such as one received only by Bcc or through an alias, is counted in `other`,
+and `counted` holds every thread. The hash binds the mailboxes, not the counts, so an
+assignment or a card edit that adds a mailbox asks for the acknowledgement again: a
+person's assignment without the new hash is refused, and a bot's assignment or a card edit
+stores the source withheld, so no reader reads its threads until a person renews the
+acknowledgement from the source card. Until every live process runs the build that keeps
+acknowledgements, either stores the source due with no deadline instead and drops the
+acknowledgement it outgrew ([the grace period of a due
 source](../features/knowledge.md#the-grace-period-of-a-due-source)). Either way the
 answer says so: the assignment's `applied`, or the card edit's `knowledge.source.update`
 answer's `applied`, has an entry `collection_wide_ack` with reason `acknowledgement_due`.
@@ -261,7 +263,11 @@ first pass after that. A thread checked against the report before the change ans
 refused put left its held copy as it was: its revision still differs, or its list is
 still due. These checks hold once every live process runs the release that added them:
 until then the claim does not list `mail_terms` among its `server_features`, and the
-worker sends no member report.
+worker sends no member report. They hold only for a turn whose claim lists `mail_members`
+among its `features`, as a worker of that release does. A worker of an earlier release
+reports no member and knows none of these statuses, so a thread it sends with the list its
+mapping reads is written with that list unchecked, and one whose list is past the cap
+answers `access_missing`, until the worker is upgraded.
 
 ## Senders
 

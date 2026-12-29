@@ -1,7 +1,8 @@
 /**
  * The acknowledgement a mail source takes lists each mailbox it reads with the people its
  * worker last listed as reading it and the threads the source holds from it; a mailbox
- * not yet listed in full shows no member count.
+ * not yet listed in full shows no member count, and the threads that name none of its
+ * mailboxes are counted below the table.
  */
 import { describe, expect, it } from "vitest";
 import type { SourceExposure } from "../lib/knowledgeSources";
@@ -31,5 +32,19 @@ describe("AcknowledgementPanel", () => {
       "support@acme.example.com121,204",
       "sales@acme.example.comNot listed yet0",
     ]);
+    expect(screen.queryByText(/that name none of these mailboxes/)).toBeNull();
+  });
+
+  it("counts the threads that name none of a mail source's mailboxes", () => {
+    render(
+      <AcknowledgementPanel
+        exposure={{ ...MAIL, other: 3, counted: 1207 }}
+        readerCount={40}
+        noun="mail source"
+        checked={false}
+        onChange={() => {}}
+      />,
+    );
+    expect(screen.getByText("3 threads that name none of these mailboxes")).toBeInTheDocument();
   });
 });

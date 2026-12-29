@@ -248,7 +248,9 @@ class KnowledgeSourceWorkerClaimInput(BaseModel):
         description=f"What this worker runs of the turn protocol, at most {FEATURES_MAX} "
         "short lower-case words: `qualify_canary` puts the access probe a qualification "
         "turn names; `qualify_revision` qualifies a revision of a source's spec it holds "
-        "beside the assigned one. A word this server does not know is ignored.",
+        "beside the assigned one; `mail_members` reports each mailbox's members and sends "
+        "each thread of a mirrored mail source with them, and the server holds the thread's "
+        "list to that report. A word this server does not know is ignored.",
     )
     kinds: list[TurnKind] = Field(
         default=["documents"],

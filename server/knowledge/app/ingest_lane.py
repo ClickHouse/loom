@@ -303,7 +303,8 @@ class _Lane:
         if self._mail is None:
             turn = self.turn
             terms = functools.partial(turns.turn_terms, turn)
-            self._mail = mail_guard.ThreadGate(turn.src, turn.detail, terms)
+            members = mail_access.members_declared(turn.detail, turn.holder)
+            self._mail = mail_guard.ThreadGate(turn.src, turn.detail, terms, members=members)
         return self._mail
 
     def withheld_counts(self) -> Counter[str]:
@@ -540,7 +541,9 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         )
     except AccessRefused as e:
         lane.withheld.append((i, e.reason))
-        if entry.mime_type == email_thread.MEDIA_TYPE and await worker_mail.past_cap(e.reason):
+        if entry.mime_type == email_thread.MEDIA_TYPE and await worker_mail.past_cap(
+            lane.turn, e.reason
+        ):
             raise Answered(mail_access.TOO_LARGE) from None
         raise Answered("access_missing", reason=e.reason) from None
     lane.latched = lane.latched or permissions is not None

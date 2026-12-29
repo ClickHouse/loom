@@ -8,12 +8,16 @@ list's hash, its size and whether the listing was complete (`mail_guard.reported
 server keeps no member list of its own: the list lives in each thread copy's
 `access_json`, where the person erasure reaches it. A put is written only when its list
 hashes to the mailbox's latest complete report (`check_access`), so every thread written
-since that report carries the same list. The worker sends a thread only when it changed
-upstream or its list is due, half the source's `permission_lag_bound_s` after the list was
-read, so after a member change a thread that did neither keeps the list it was written
-with until then. A put checked against the report of the pass before a member change is
-refused and sent again at the next pass, since the refused put left its held copy as it
-was: its revision still differs, or its list is still due.
+since that report carries the same list. The check applies once every live process runs
+`MAIL_TERMS_MIGRATION`, and only to a turn whose claim lists `mail_members` among its
+`features` (`members_declared`): a worker that does not list it reports no member and
+sends each thread with the list its mapping reads, which is written unchecked, as every
+thread is before every process runs the check. The worker sends a thread only when it
+changed upstream or its list is due, half the source's `permission_lag_bound_s` after the
+list was read, so after a member change a thread that did neither keeps the list it was
+written with until then. A put checked against the report of the pass before a member
+change is refused and sent again at the next pass, since the refused put left its held
+copy as it was: its revision still differs, or its list is still due.
 
 A message from a sender outside the org's verified domains is kept as the source's
 `external_senders` says, and its body only when the terms in force say
@@ -62,6 +66,13 @@ log = logging.getLogger(__name__)
 # `MAIL_TERMS_MIGRATION`: a worker then reports each mailbox's members, sends each
 # thread's list from its own listing of the mailbox, and declares `outside_bodies`.
 FEATURE: Final = "mail_terms"
+# The word of a claim's `features` that says the worker reports each mailbox's members at
+# its last commit and sends each thread of a mirrored source with its own listing of the
+# mailbox: only such a turn's threads are held to their mailbox's report.
+MEMBERS_FEATURE: Final = "mail_members"
+# {holder}: the turn of a mirrored mail source whose claim listed `MEMBERS_FEATURE`; the
+# source's next claim drops it.
+MEMBERS_TURN_KEY: Final = "mail_members_turn"
 # The put statuses of a thread the member check refuses, beside `access_missing`.
 MEMBERS_UNKNOWN: Final = "mailbox_members_unknown"
 MISMATCH: Final = "access_mismatch"
@@ -98,8 +109,15 @@ async def mail_terms_state() -> bool | None:
 async def mail_terms_open() -> bool:
     """Whether every live process runs `MAIL_TERMS_MIGRATION`, False while the processes
     cannot be read: what the claim's `mail_terms` word and `acl_too_large`, a status only
-    a worker past the gate knows, wait for."""
+    a worker that lists `MEMBERS_FEATURE` knows, wait for."""
     return await instances.fleet_at_cached(MAIL_TERMS_MIGRATION)
+
+
+def members_declared(detail: Mapping[str, Any], holder: str) -> bool:
+    """Whether the turn of `holder` is one whose claim listed `MEMBERS_FEATURE`, as the
+    claim recorded it in the sync state's `detail` (`MEMBERS_TURN_KEY`)."""
+    held = detail.get(MEMBERS_TURN_KEY)
+    return isinstance(held, Mapping) and bool(holder) and held.get("holder") == holder
 
 
 def fleet_unread() -> BackendUnavailableError:
@@ -229,6 +247,8 @@ __all__ = [
     "DOMAINS_UNREAD",
     "FEATURE",
     "FLEET_UNREAD",
+    "MEMBERS_FEATURE",
+    "MEMBERS_TURN_KEY",
     "MEMBERS_UNKNOWN",
     "MISMATCH",
     "TOO_LARGE",
@@ -238,6 +258,7 @@ __all__ = [
     "inside_domains",
     "mail_terms_open",
     "mail_terms_state",
+    "members_declared",
     "members_sha256",
     "sender_rules",
     "terms_answer",

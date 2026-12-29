@@ -460,17 +460,22 @@ class ThreadGate:
     a claim does: on the card's mail fields, read once, the evidence `detail` (the turn's
     sync state) holds and the person stores' facts about it, read fresh once a mailbox,
     so a put racing a claim that withholds a mailbox is refused too. `terms` answers the
-    terms in force, which the turn reads once (`source_worker_turns.turn_terms`)."""
+    terms in force, which the turn reads once (`source_worker_turns.turn_terms`).
+    `members`: the turn's claim listed `mail_access.MEMBERS_FEATURE`
+    (`mail_access.members_declared`)."""
 
     def __init__(
         self,
         src: KnowledgeSource,
         detail: Mapping[str, Any],
         terms: Callable[[], Awaitable[Terms]],
+        *,
+        members: bool,
     ) -> None:
         self._src = src
         self._entries = stored_entries(detail)
         self._terms = terms
+        self._members = members
         self._card_read = False
         self._config: MailConfig | None = None  # None too for a source with no mail fields
         self._rules: dict[str, str] = {}
@@ -487,12 +492,14 @@ class ThreadGate:
         """'' when a thread of `mailbox` carrying `access` may be written, else its put
         status: `access_missing` with no list, else `mail_access.check_access`'s. A source
         every reader of its namespace reads holds its puts to no list. A mirrored source's
-        put is held to its mailbox's report once every live process runs
-        `MAIL_TERMS_MIGRATION`: before that no worker reports a mailbox's members, and the
-        put is held to its list as any upload is. While the live processes cannot be read,
-        503 (`mail_access.fleet_unread`): the check is never skipped on a read that
-        failed."""
-        if self._src.access != MIRRORED_ACCESS:
+        put of a turn whose claim listed `mail_access.MEMBERS_FEATURE` is held to its
+        mailbox's report once every live process runs `MAIL_TERMS_MIGRATION`: before that
+        no worker reports a mailbox's members, and the put is held to its list as any
+        upload is. So is a put of a turn whose claim did not list the word, at any time:
+        its worker reports no member and knows none of the check's statuses. While the
+        live processes cannot be read, 503 (`mail_access.fleet_unread`): the check is
+        never skipped on a read that failed."""
+        if self._src.access != MIRRORED_ACCESS or not self._members:
             return ""
         gate = await mail_access.mail_terms_state()
         if gate is None:

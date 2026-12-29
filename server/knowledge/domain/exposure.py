@@ -224,21 +224,27 @@ def mailbox_exposure(
 ) -> Exposure:
     """What a mail source exposes: each of its `mailboxes` a root, with the members its
     worker last reported in a complete listing of it (`entries`, the sync state's mailbox
-    entries; None before one) and the threads the source holds from it (`threads`; None
-    when not counted). Complete, since the mailboxes are the source's own; no mailbox is
-    reported narrower, since a provider tells no one else who opens it."""
+    entries; None before one) and the threads the source holds that name it (`threads`,
+    by the mailbox a thread's copy names; None when not counted). A thread that names none
+    of them, received only by Bcc or through an alias (key ''), or from a mailbox the
+    card no longer names, is counted under no root (`other`). Complete, since the
+    mailboxes are the source's own; no mailbox is reported narrower, since a provider
+    tells no one else who opens it."""
+    held = threads or {}
     roots = [
         ExposureRoot(
             address,
             "",
             "mailbox",
-            None if threads is None else threads.get(address, 0),
+            None if threads is None else held.get(address, 0),
             members=_members(entries.get(address)),
         )
         for address in mailboxes
     ]
-    counted = sum(r.items or 0 for r in roots)
-    return exposure_of(roots, other=0, counted=counted, complete=True, every_root=True)
+    named = set(mailboxes)
+    other = sum(n for address, n in held.items() if address not in named)
+    counted = sum(r.items or 0 for r in roots) + other
+    return exposure_of(roots, other=other, counted=counted, complete=True, every_root=True)
 
 
 def _members(entry: Mapping[str, Any] | None) -> int | None:

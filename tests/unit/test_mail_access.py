@@ -28,6 +28,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import conformance, mail_access, mail_guard, source_windows
+from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, email_thread, rolling
 from server.knowledge.domain import mail_guard as rules
@@ -134,10 +135,29 @@ async def test_a_source_every_reader_reads_holds_no_list_to_a_report(
     no list, is held to a member report it never has."""
     monkeypatch.setattr(mail_access, "mail_terms_state", lambda: _answer(True))
     src = cast(Any, SimpleNamespace(access=NAMESPACE_ACCESS))
-    gate = mail_guard.ThreadGate(src, {}, lambda: _answer(Terms("allowed")))
+    gate = mail_guard.ThreadGate(src, {}, lambda: _answer(Terms("allowed")), members=True)
     assert await gate.access_status(HELP, None) == ""
-    gate = mail_guard.ThreadGate(_mirrored_src(), {}, lambda: _answer(Terms("allowed")))
+    gate = mail_guard.ThreadGate(
+        _mirrored_src(), {}, lambda: _answer(Terms("allowed")), members=True
+    )
     assert await gate.access_status(HELP, AccessList(emails=(A,))) == "mailbox_members_unknown"
+
+
+async def test_a_turn_whose_claim_did_not_list_the_word_holds_no_list_to_a_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a thread of a worker that reports no member, past the gate, is held to a
+    report it never sent, or when its put waits on a read of the live processes whose
+    answer would change nothing."""
+
+    async def unread() -> None:
+        raise AssertionError("the live processes are read for a turn the check skips")
+
+    monkeypatch.setattr(mail_access, "mail_terms_state", unread)
+    gate = mail_guard.ThreadGate(
+        _mirrored_src(), {}, lambda: _answer(Terms("allowed")), members=False
+    )
+    assert await gate.access_status(HELP, AccessList(emails=(A,))) == ""
 
 
 async def _answer(value: Any) -> Any:
@@ -772,7 +792,8 @@ async def test_a_mail_sources_exposure_shows_each_mailbox_with_its_members_and_t
 ) -> None:
     """Fails when what a mail source every reader reads exposes leaves out a mailbox it
     names, shows a member count from a listing its worker did not finish or none from one
-    it did, or counts threads for a source being added or one read per thread."""
+    it did, leaves a thread it holds from a mailbox it no longer names out of its count, or
+    counts threads for a source being added or one read per thread."""
     _person_facts(monkeypatch)
     with _caller(person=False):
         assert (await assigned.handle_knowledge_source_worker_assign(_body())).created
@@ -788,7 +809,7 @@ async def test_a_mail_sources_exposure_shows_each_mailbox_with_its_members_and_t
         (HELP, "mailbox", 12, 30),
         (SALES, "mailbox", None, 0),
     ]
-    assert found.counted == 30
+    assert (found.other, found.counted) == (2, 32)
     for uncounted in (
         await mail_access.exposure(src, (HELP, SALES), adding=True),
         await mail_access.exposure(
@@ -974,19 +995,26 @@ def _open(world: ops._World) -> None:
     ttl_cache.clear_all()
 
 
+# A claim of this build's worker, which lists the word the member check waits for.
+_MEMBERS = {"features": [mail_access.MEMBERS_FEATURE]}
+_EVIDENCE = [{"address": HELP, "type": "shared", "credential_scope": "mailboxes"}]
+
+
 def _reported(world: ops._World, *members: str, complete: bool = True, claim: str = "") -> str:
     """The claim of the turn after `claim` (a new turn's when '') whose last commit
-    reported HELP's evidence and its members as `members`."""
-    evidence = [{"address": HELP, "type": "shared", "credential_scope": "mailboxes"}]
+    reported HELP's evidence and its members as `members`, each claim this build's
+    worker's."""
     report = {
         "address": HELP,
         "members_sha256": mail_access.members_sha256(members) if complete else "",
         "members_n": len(members),
         "complete": complete,
     }
-    ops._done(claim or ops._claim().claim, mailbox_evidence=evidence, mailbox_members=[report])
+    ops._done(
+        claim or ops._claim(**_MEMBERS).claim, mailbox_evidence=_EVIDENCE, mailbox_members=[report]
+    )
     world.now += timedelta(days=1)
-    return ops._claim().claim
+    return ops._claim(**_MEMBERS).claim
 
 
 def _access(world: ops._World, *emails: str, **fields: Any) -> dict[str, Any]:
@@ -1147,6 +1175,100 @@ def test_a_list_past_the_cap_answers_acl_too_large(
     claim = _reported(world, A, B)
     monkeypatch.setattr(settings, "knowledge_source_acl_max_entries", 1)
     assert ops._put(claim, _thread(access=_access(world, A, B))).status == "acl_too_large"
+
+
+# The put statuses a worker of the release before this gate counts: any other fails its
+# turn (`_PUT_COUNTED` and `stored` in its `sync._count_put`).
+_OLDER_WORKER_COUNTS = frozenset(
+    {
+        "stored",
+        "unchanged",
+        "too_large",
+        "over_cap",
+        "over_budget",
+        "access_missing",
+        "mailbox_refused",
+    }
+)
+
+
+def test_an_older_workers_thread_past_the_gate_is_written_with_its_list_unchecked(
+    world: ops._World,
+    lane: ops._Library,
+    mirror: _Mirrors,
+    claims: Any,
+    heads: None,
+    maps: Any,
+    inside: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a turn of a worker that does not list `mail_members`, which deploys apart
+    from the servers and so may run past the gate, is answered a member status it does not
+    know, which fails every turn of the source until the worker is upgraded, or has its
+    thread written with another list than the one it sent; and when a turn of a worker
+    that lists the word is not held to the member report."""
+    src = world.assign(access=MIRRORED_ACCESS, permission_lag_bound_s=7200)
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    # The older worker reports the mailbox's evidence and never its members.
+    ops._done(ops._claim().claim, mailbox_evidence=_EVIDENCE)
+    world.now += timedelta(days=1)
+    claim = ops._claim().claim
+    assert mail_access.MEMBERS_TURN_KEY not in world.detail()
+    uri = assigned_uri(src.source_id, "conv-1") + mirror_uri_suffix(src.source_id)
+    answer = ops._put(claim, _thread(access=_access(world, A, B)))
+    assert answer.status == "stored"
+    assert access_list.from_json(lane.docs[uri]["access_json"]).emails == (A, B)
+    batch = _batch(claim, _thread(document_id="conv-2", access=_access(world, A, B, C)))
+    assert _statuses(batch) == ["stored"]
+    monkeypatch.setattr(settings, "knowledge_source_acl_max_entries", 1)
+    capped = ops._put(claim, _thread(document_id="conv-3", access=_access(world, A, B)))
+    batch = _batch(claim, _thread(document_id="conv-4", access=_access(world, A, B)))
+    assert (capped.status, _statuses(batch)) == ("access_missing", ["access_missing"])
+    assert {answer.status, capped.status, *_statuses(batch)} <= _OLDER_WORKER_COUNTS
+    monkeypatch.setattr(settings, "knowledge_source_acl_max_entries", 100)
+    # This build's worker lists the word: its turn's threads wait for a member report.
+    ops._done(claim)
+    world.now += timedelta(days=1)
+    claim = ops._claim(**_MEMBERS).claim
+    longer = {
+        **RECORD,
+        "messages": [*RECORD["messages"], _message(3, {"name": "Ana", "email": A}, "Done.")],
+    }
+    answer = ops._put(claim, _thread(longer, revision="r2", access=_access(world, A, B)))
+    assert answer.status == "mailbox_members_unknown"
+    assert access_list.from_json(lane.docs[uri]["access_json"]).emails == (A, B)
+
+
+def test_a_mirrored_mail_sources_claim_records_the_word_for_its_own_turn_alone(
+    world: ops._World, mirror: _Mirrors, claims: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the claim's record of `mail_members` names another turn's holder or is
+    kept past the source's next claim, whose worker may not list the word."""
+    world.assign(access=MIRRORED_ACCESS, permission_lag_bound_s=7200)
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    claim = ops._claim(**_MEMBERS).claim
+    detail = world.detail()
+    holder = turns._holder(claim)
+    assert detail[mail_access.MEMBERS_TURN_KEY] == {"holder": holder}
+    assert mail_access.members_declared(detail, holder)
+    assert not mail_access.members_declared(detail, turns._holder("w1.1.another"))
+    ops._done(claim)
+    world.now += timedelta(days=1)
+    ops._claim()
+    assert mail_access.MEMBERS_TURN_KEY not in world.detail()
+
+
+def test_a_claim_of_a_source_with_no_mailbox_records_no_member_check(
+    world: ops._World, mirror: _Mirrors, claims: Any
+) -> None:
+    """Fails when a claim that lists `mail_members` writes the sync state of a mirrored
+    source that names no mailbox, whose threads no member report holds."""
+    world.assign(access=MIRRORED_ACCESS, permission_lag_bound_s=7200)
+    _open(world)
+    ops._claim(**_MEMBERS)
+    assert mail_access.MEMBERS_TURN_KEY not in world.detail()
 
 
 def _bounded_to_a_week(monkeypatch: pytest.MonkeyPatch, src: Any) -> None:

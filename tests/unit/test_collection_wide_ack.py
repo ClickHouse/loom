@@ -1634,3 +1634,17 @@ def test_a_mail_sources_exposure_names_each_mailbox_with_its_members_and_threads
     assert exposure.ack_hash(found, 3) == exposure.ack_hash(uncounted, 3)
     fewer = exposure.mailbox_exposure(_HELP.mailboxes, entries, {help_box: 30})
     assert exposure.ack_hash(fewer, 3) != exposure.ack_hash(found, 3)
+
+
+def test_a_mail_sources_threads_that_name_no_mailbox_it_names_are_counted_under_none() -> None:
+    """Fails when a thread the source holds is left out of what its acknowledgement counts:
+    one whose copy names no mailbox (received only by Bcc or through an alias) or names a
+    mailbox the card no longer names is read collection-wide as any other."""
+    help_box, sales_box = _HELP_SALES.mailboxes
+    threads = {help_box: 30, "": 4, "gone@example.com": 2}
+    found = exposure.mailbox_exposure(_HELP_SALES.mailboxes, {}, threads)
+    assert [(r.id, r.items) for r in found.roots] == [(help_box, 30), (sales_box, 0)]
+    assert (found.other, found.counted, found.complete) == (6, 36, True)
+    shown = cwa.wire_exposure(found)
+    assert (shown.other, shown.counted) == (6, 36)
+    assert exposure.summary(found)["other"] == 6

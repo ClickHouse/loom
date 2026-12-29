@@ -80,7 +80,10 @@ its list admits the reader and is younger than the source's bound
 `access_lists` among its `server_features`, only once every live process stores lists,
 and `discoverability`, a list's class, once every live process reads that too. The claim
 lists `person_listing` once every live process reads a report that names the word, so a
-worker sends that result only then.
+worker sends that result only then. A claim of a mirrored mail source from a worker that
+lists `mail_members` among its `features` is recorded in the sync state
+(`mail_access.MEMBERS_TURN_KEY`), and only that turn's threads are held to their
+mailbox's member report (`mail_access.check_access`).
 
 A claim is `w1.<row version>.<32 random bytes>`, or `i1.` for an identity turn, which
 reads a source's users and groups (`identity_stream`) and ends with the last page of
@@ -922,17 +925,18 @@ async def _under_lease(
     excluded documents are retired, the upstream ids of the exclusion list read here, a
     mail source's mailboxes, the share of `want_rps` reserved for the turn after every
     read that can fail, the turn's item floor, and the qualification it runs and the
-    spec it binds, which the worker's `features` and the digests it `held` decide; None
-    when that state is not `claimable`, for a source whose exclusion list, controls or
-    mail fields cannot be read, or whose stale access probe unread legal holds or a hold
-    placed since the read keep back, which joins `waiting`, and once the claim no longer
-    holds the lease.
+    spec it binds, which the worker's `features` and the digests it `held` decide, as
+    `features` decides whether a mirrored mail source's turn holds its threads to their
+    mailbox's member report (`mail_access.MEMBERS_FEATURE`); None when that state is not
+    `claimable`, for a source whose exclusion list, controls or mail fields cannot be
+    read, or whose stale access probe unread legal holds or a hold placed since the read
+    keep back, which joins `waiting`, and once the claim no longer holds the lease.
     The qualification is judged at the lease's taking, the instant the turn's last commit
     records as its claim, so a request made since waits for the next turn there too. A
-    qualification with an access probe or bound to a revision is recorded in the sync
-    state (`_qualify_noted`) before the count, which then holds no stale probe. Nobody
-    was told the claim yet, so a read or a write that fails or is cancelled gives the
-    lease back, to the end, before it raises."""
+    qualification with an access probe or bound to a revision, and a member check, are
+    recorded in the sync state (`_qualify_noted`) before the count, which then holds no
+    stale probe. Nobody was told the claim yet, so a read or a write that fails or is
+    cancelled gives the lease back, to the end, before it raises."""
     src = found.src
     try:
         stored = await source_ops._read_state(src)
@@ -962,11 +966,28 @@ async def _under_lease(
         claimed_at = await _lease_taken_at(src, claim)
         if claimed_at is None:
             return None
+        # Each pass decides a mail source's mailboxes again, on fresh facts: a person found
+        # since the last pass withholds their mailbox from this one. Before the budget's
+        # share, which a read that fails here would hold until its lease ends.
+        try:
+            mailboxes = await mail_guard.claim_mailboxes(src, detail)
+        except MailUnreadable:
+            waiting.append(_blocked(src, MAIL_UNREADABLE))
+            return None
+        # A worker that does not list the word reports no member, so its turn's threads
+        # are held to no member report; the turn's puts read the claim's record of it.
+        members = (
+            mailboxes is not None
+            and src.access == MIRRORED_ACCESS
+            and mail_access.MEMBERS_FEATURE in features
+        )
         qualify, digest = _qualify_turn(src, found.config, detail, features, held, claimed_at)
-        if _noted(qualify) or any(k in detail for k in _CLAIM_KEYS):
+        if _noted(qualify) or members or any(k in detail for k in _CLAIM_KEYS):
             stale = detail.get(conformance.TURN_KEY)
             try:
-                await _qualify_noted(src, claim, stale, qualify, digest, claimed_at=claimed_at)
+                await _qualify_noted(
+                    src, claim, stale, qualify, digest, claimed_at=claimed_at, members=members
+                )
             except HoldsUnreadableError:
                 # The stale probe stays named for a later claim; only the holds of this
                 # source's home keep it back (unread, or one placed since the read), so
@@ -979,14 +1000,6 @@ async def _under_lease(
         with sequential_reads():  # a replica behind the last turn's uploads
             home = await mirrors.assigned_home(src)
             copies = await store.count_assigned_copies(src.org, home, src.source_id) if home else 0
-        # Each pass decides a mail source's mailboxes again, on fresh facts: a person found
-        # since the last pass withholds their mailbox from this one. Before the budget's
-        # share, which a read that fails here would hold until its lease ends.
-        try:
-            mailboxes = await mail_guard.claim_mailboxes(src, detail)
-        except MailUnreadable:
-            waiting.append(_blocked(src, MAIL_UNREADABLE))
-            return None
         if passes.running_turn(detail) is not None:
             await _fold_lapsed(fresh, home)
         budget = None
@@ -1044,8 +1057,13 @@ def _qualify_turn(
     return qualify, digest
 
 
-# The sync-state keys a claim records its qualification in, which the next claim drops.
-_CLAIM_KEYS: Final = (conformance.TURN_KEY, conformance.REVISION_TURN_KEY)
+# The sync-state keys a claim records its qualification and its member check in, which
+# the next claim drops.
+_CLAIM_KEYS: Final = (
+    conformance.TURN_KEY,
+    conformance.REVISION_TURN_KEY,
+    mail_access.MEMBERS_TURN_KEY,
+)
 
 
 def _noted(qualify: KnowledgeSourceWorkerQualify | None) -> bool:
@@ -1082,17 +1100,20 @@ async def _qualify_noted(
     digest: str,
     *,
     claimed_at: datetime,
+    members: bool,
 ) -> None:
     """Record in the sync state the qualification `qualify` the new turn `claim`, claimed
     at `claimed_at`, runs when it names an access probe (`TURN_KEY`) or binds the
-    revision `digest` (`REVISION_TURN_KEY`, and the claim as the revision's try), in
-    place of the records an earlier turn left, whose access probe (`stale`) is retired
-    first: the copy a last commit keeps named, or the probe of a claim that was lost or a
-    turn that timed out. A retirement that fails raises before the write, so the probe
-    stays named for the next claim: HoldsUnreadableError when unread legal holds or a hold
-    placed since the read keep it back, which skips the source (`_under_lease`). One
-    write under the sources lease, on the state read again there, which a commit writes
-    under the same lease, so neither loses the other's keys."""
+    revision `digest` (`REVISION_TURN_KEY`, and the claim as the revision's try), and,
+    when `members`, that its threads are held to their mailbox's member report
+    (`mail_access.MEMBERS_TURN_KEY`), in place of the records an earlier turn left, whose
+    access probe (`stale`) is retired first: the copy a last commit keeps named, or the
+    probe of a claim that was lost or a turn that timed out. A retirement that fails
+    raises before the write, so the probe stays named for the next claim:
+    HoldsUnreadableError when unread legal holds or a hold placed since the read keep it
+    back, which skips the source (`_under_lease`). One write under the sources lease, on
+    the state read again there, which a commit writes under the same lease, so neither
+    loses the other's keys."""
     if stale_id := _canary_id(stale):
         turn = await current(src.org, src.namespace, src.name, claim)
         await retire_uris(turn, [copy_uri(turn.src, stale_id)])
@@ -1110,6 +1131,8 @@ async def _qualify_noted(
         if qualify is not None and qualify.revision:
             after[conformance.REVISION_TURN_KEY] = {"holder": _holder(claim), "digest": digest}
             after = conformance.revision_claimed(after, digest, claimed_at=claimed_at)
+        if members:
+            after[mail_access.MEMBERS_TURN_KEY] = {"holder": _holder(claim)}
         await store.write_state(
             src.org,
             src.namespace,

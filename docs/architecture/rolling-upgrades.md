@@ -26812,10 +26812,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       so no N-1 process would check a thread against it; below it N's worker sends neither.
       N holds a mirrored thread's put to its mailbox's member report and answers
       `mailbox_members_unknown`, `access_mismatch` and `acl_too_large` only past the gate,
-      since below it no worker reports members, and refuses such a put 503 `fleet_unread`
-      while it cannot read the live processes rather than skip the check; a worker that
-      does not know those statuses fails its turn on them, and it sends no member list, so
-      none of a mirrored mail source's threads could be written from it anyway. The card
+      since below it no worker reports members, and only on a turn whose claim lists
+      `mail_members` among its `features`, which N's worker sends and N's claim records in
+      the sync state (`mail_access.MEMBERS_TURN_KEY`); it refuses such a put 503
+      `fleet_unread` while it cannot read the live processes rather than skip the check. A
+      worker deploys apart from the servers and the gate does not count it, so an N-1
+      worker may run turns past the gate: it lists no `mail_members`, reports no members
+      and fails its turn on a put status it does not know, so N writes each of its threads
+      as below the gate, with the list its mapping's fetch names unchecked, answers a list
+      past the cap `access_missing`, and a thread written so keeps that list until N's
+      worker sends it again, when the thread changes or its list comes due. The card
       fields `external_senders`, `sender_exclusions`, `automated_senders` and
       `attachment_names`, and terms that state `outside_bodies`, are taken on
       `knowledge.source.worker_assign`, its preview and `knowledge.source.update` only past
@@ -26839,10 +26845,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       mailbox (`collection_wide_ack.stored_due`, rule 1044): from the mark that withholds
       it from every reader at once until a person renews the acknowledgement, and before
       the mark it drops the acknowledgement and stores no deadline. N-1's card edit stamps
-      nothing, so its acknowledgement stands for a mailbox N-1 added during the roll. A
-      mirrored mail source writes no thread until the gate, since its puts carry no list,
-      unless its mapping's fetch names access paths, whose list is then written unchecked,
-      as N-1 writes it.
+      nothing, so its acknowledgement stands for a mailbox N-1 added during the roll. On a
+      turn N does not check, below the gate or from an N-1 worker past it, a mirrored mail
+      source writes no thread while its puts carry no list, and one whose mapping's fetch
+      names access paths writes that list unchecked, as N-1 writes it.
       N's rolling leg sweeps a worker-fed source whose terms in force bound its copies,
       purging each copy past its expire age with no fetch, and N writes a put of such a
       copy past its re-derive age anew; N-1's leg skips worker-fed sources and N-1 answers
@@ -26868,14 +26874,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       fields, the commit counts and a thread part's `omitted_bodies`, `external_left_out`
       and `excluded_left_out` are additive. A rollback leaves the sender fields and
       `outside_bodies` stored, which N-1 ignores and drops at its next write of the card,
-      and the member reports in the sync state, which N-1's commit keeps or replaces. N-1
-      ignores the whole sender block, so a thread it writes after the rollback keeps
-      outside bodies, the messages of `sender_exclusions` senders and of outside senders
-      under `external_senders: exclude`, and attachment names under
-      `attachment_names: off`, until N writes it again; N-1 also stops sweeping worker-fed
-      sources. `tests/unit/test_mail_access.py`, `tests/unit/test_rolling_sweep.py` and
-      `source_worker/tests/test_mail_members.py` check the gate, and the mixed-version gate
-      does not check this rule.
+      the member reports in the sync state, which N-1's commit keeps or replaces, and a
+      claim's `mail_members_turn` record, which N-1 reads nowhere. N-1 ignores the whole
+      sender block, so a thread it writes after the rollback keeps outside bodies, the
+      messages of `sender_exclusions` senders and of outside senders under
+      `external_senders: exclude`, and attachment names under `attachment_names: off`,
+      until N writes it again; N-1 also stops sweeping worker-fed sources.
+      `tests/unit/test_mail_access.py`, `tests/unit/test_rolling_sweep.py`,
+      `source_worker/tests/test_mail_members.py` and
+      `source_worker/tests/test_sync_qualify_turn.py` check the gate, and the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

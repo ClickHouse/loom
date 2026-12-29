@@ -4101,8 +4101,9 @@ async def count_mailbox_threads(
     org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """{mailbox: how many email threads from it the assigned source `source_id` holds at
-    `namespace`} (`assigned_copies`), each thread counted once by its first part; a
-    mailbox with none is absent. One statement over the source's key range."""
+    `namespace`} (`assigned_copies`), each thread counted once by its first part, by the
+    mailbox that part names: '' for the threads whose first part names none. A mailbox
+    with none is absent. One statement over the source's key range."""
     rows = await (ch or _default_client()).query_all(
         "SELECT JSONExtractString(metadata, {mailbox_key:String}) AS mailbox, count() AS n "
         f"{_ASSIGNED_COPIES} "

@@ -168,8 +168,10 @@ def _refused(answer: httpx.Response, reason: str) -> dict[str, str]:
     return {box["address"]: box["rule"] for box in detail["mailboxes"]}
 
 
-def _claimed(base: str, worker: str, org: str) -> dict[str, Any]:
-    answer = _post(base, worker, "knowledge.source.worker.claim", {"org": org, **POLL})
+def _claimed(base: str, worker: str, org: str, *features: str) -> dict[str, Any]:
+    """A claim of the source, listing `features` as the worker's protocol words."""
+    poll = {"org": org, **POLL, "features": list(features)}
+    answer = _post(base, worker, "knowledge.source.worker.claim", poll)
     assert answer.status_code == 200, answer.text[:400]
     turn = answer.json()
     assert turn["status"] == "claimed", answer.text[:400]
@@ -193,12 +195,12 @@ def _end(base: str, worker: str, org: str, turn: dict[str, Any], **report: Any) 
     assert done.status_code == 200, done.text[:400]
 
 
-def _next(base: str, worker: str, writer: str, org: str) -> dict[str, Any]:
+def _next(base: str, worker: str, writer: str, org: str, *features: str) -> dict[str, Any]:
     """The next turn, which a writer of the namespace asks for."""
     at = {"org": org, "namespace": HOME, "name": NAME}
     asked = _post(base, writer, "knowledge.source.sync_now", at)
     assert asked.status_code == 200, asked.text[:400]
-    return _claimed(base, worker, org)
+    return _claimed(base, worker, org, *features)
 
 
 def _evidence(address: str, type: str = "shared", **over: str) -> dict[str, str]:
@@ -516,7 +518,7 @@ def test_a_mirrored_thread_is_stored_only_with_the_list_its_mailboxs_report_name
         base, host, "knowledge.source.worker_assign", _assignment(org, shared, access=None)
     )
     assert made.status_code == 200, made.text[:400]
-    turn = _claimed(base, worker, org)
+    turn = _claimed(base, worker, org, mail_access.MEMBERS_FEATURE)
     assert mail_access.FEATURE in turn["server_features"]
     report = {
         "address": shared,
@@ -526,7 +528,7 @@ def test_a_mirrored_thread_is_stored_only_with_the_list_its_mailboxs_report_name
     }
     _end(base, worker, org, turn, mailbox_evidence=[_evidence(shared)], mailbox_members=[report])
 
-    turn = _next(base, worker, writer, org)
+    turn = _next(base, worker, writer, org, mail_access.MEMBERS_FEATURE)
     checked_at = datetime.now(UTC).isoformat()
     listed = {"emails": list(members), "checked_at": checked_at}
     stored = _thread(base, worker, org, turn, shared, "conv-1", access=listed)
