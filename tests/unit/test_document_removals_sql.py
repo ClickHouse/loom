@@ -294,11 +294,12 @@ async def test_a_rewrite_holds_the_version_handed_for_a_record_and_carries_the_o
     kept: KeptCH,
 ) -> None:
     """A rewrite handed the version of the head read at one record's address writes it on
-    that record alone. Fails when a handed version lands on every record of the call, or
-    on none."""
+    that record alone and carries that record's other columns. Fails when a handed
+    version lands on every record of the call or on none, or when the record it names
+    loses a column."""
     await _versions(
         kept,
-        _row("doc://made-up/one", "deferred"),
+        _row("doc://made-up/one", "deferred", rule_id="r1", change_id="c1"),
         _row("doc://made-up/two", "deferred", removed_version=7),
     )
     records = await store.removals_where(ORG, NS, state="deferred", limit=10, ch=kept)
@@ -315,12 +316,12 @@ async def test_a_rewrite_holds_the_version_handed_for_a_record_and_carries_the_o
     )
     assert written == {(r.address_sha256, r.removal_id) for r in records} and len(written) == 2
     rows = await kept.query_all(
-        "SELECT source_uri, state, removed_version FROM loom.document_removals FINAL"
-        " ORDER BY source_uri"
+        "SELECT source_uri, state, rule_id, change_id, pass_id, toString(doc_id) AS doc_id,"
+        " removed_version FROM loom.document_removals FINAL ORDER BY source_uri"
     )
     assert [tuple(r.values()) for r in rows] == [
-        ("doc://made-up/one", "removed", 9),
-        ("doc://made-up/two", "removed", 7),
+        ("doc://made-up/one", "removed", "r1", "c1", "p2", DOC, 9),
+        ("doc://made-up/two", "removed", "", "", "p2", DOC, 7),
     ]
 
 

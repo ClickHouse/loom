@@ -691,7 +691,7 @@ async def set_state(
             raise ValueError(f"a {r.state} removal record does not become {state}")
     if not removals:
         return []
-    # A deleted head that carries the document a record names is the head its removal read.
+    # A deleted head that carries a record's document is the head a removal of it would read.
     read = {
         (r.address_sha256, r.removal_id): h.version
         for r in removals

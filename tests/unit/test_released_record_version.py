@@ -15,7 +15,7 @@ from server.knowledge.app import document_removals as app
 from server.knowledge.app import hold_release
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.legal_holds import HeldSet
-from server.knowledge.domain.removals import Removal, of_purged_document
+from server.knowledge.domain.removals import NIL_DOC_ID, Removal, of_purged_document
 from server.knowledge.store import document_removals as store
 from tests.unit.test_document_removals import (
     DOC_A,
@@ -62,10 +62,12 @@ def _held(row: dict[str, Any]) -> tuple[str, int, str]:
     return row["state"], row["removed_version"], row["doc_id"]
 
 
-# Fails when the write of a record marked removed drops the versions it is handed, when a
-# deleted head of another document or a live head gives the record a version (the purge
-# keeps a deleted head of another document, and a live head is tombstoned by a removal
-# that reads it), or when a record handed no version loses the one it held.
+# Fails when the write of a record marked removed drops the versions it is handed or
+# keeps the one the record held in place of one it is handed, when a deleted head of
+# another document or a live head gives the record a version (the purge deletes only
+# what is older than a deleted head no record of its batch names, and a live head is
+# tombstoned by a removal that reads it), or when a record handed no version loses the
+# one it held.
 @pytest.mark.parametrize(
     ("held_before", "head", "version"),
     [
@@ -74,6 +76,7 @@ def _held(row: dict[str, Any]) -> tuple[str, int, str]:
         (0, None, 0),
         (0, _head(DOC_A, version=9), 0),
         (7, None, 7),
+        (7, _head(DOC_A, deleted=True, version=9), 9),
     ],
     ids=[
         "a deleted head of its document",
@@ -81,6 +84,7 @@ def _held(row: dict[str, Any]) -> tuple[str, int, str]:
         "no head",
         "a live head of its document",
         "no head, a record that held a version",
+        "a deleted head of its document, a record that held a version",
     ],
 )
 async def test_a_record_marked_removed_holds_the_version_of_a_deleted_head_of_its_document_alone(
@@ -102,6 +106,21 @@ async def test_a_record_marked_removed_holds_the_version_of_a_deleted_head_of_it
     assert _held(_stored(world)) == ("removed", version, DOC_A)
 
 
+# Fails when a head with no document id is not read as the head of a record whose row
+# had none: the zero id of a ClickHouse head and the empty id of a Postgres head both
+# name the document of such a record.
+@pytest.mark.parametrize("no_id", [NIL_DOC_ID, ""], ids=["the zero id", "an empty id"])
+async def test_a_record_of_a_row_with_no_id_holds_the_version_of_a_deleted_head_with_none(
+    world: _World, settled: list[list[Removal]], no_id: str
+) -> None:
+    world.heads = {ONE: _head(NIL_DOC_ID, version=7)}
+    await _remove([ONE], held=_Holds({ONE: (7,)}))
+    assert _held(_stored(world)) == ("deferred", 0, NIL_DOC_ID)
+    facts = {ONE: _head(no_id, deleted=True, version=9)}
+    await app.set_state(ORG, NS, [_record(world)], "removed", pass_id="p2", heads=facts)
+    assert _held(_stored(world)) == ("removed", 9, NIL_DOC_ID)
+
+
 # Fails when the facts count for a state other than `removed`: a record deferred again or
 # purged would take the version of a head its removal did not read.
 @pytest.mark.parametrize("state", ["deferred", "purged"])
@@ -120,8 +139,8 @@ async def test_a_record_deferred_or_purged_keeps_the_version_it_held_whatever_fa
     assert _held(_stored(world)) == (state, 7, DOC_A)
 
 
-# Fails when the release marks a record removed by the record alone without the facts it
-# read: the record of a deleted head that carries its document would hold no version.
+# Fails when the release marks a record removed by the record alone without handing the
+# write the facts it read.
 @pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 async def test_a_release_marks_a_record_removed_over_a_deleted_head_with_that_heads_version(
     world: _World,
