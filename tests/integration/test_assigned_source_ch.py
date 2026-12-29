@@ -959,10 +959,17 @@ def test_the_assignment_answer_is_unchanged(
         made = _send(control_plane_url, host, ASSIGN, _assignment(org))
         assert made.status_code == 200, made.text[:300]
         answer = made.json()
-        assert set(answer) == {"name", "source_id", "created", "changed", "switch", "contract"}
+        assert set(answer) == {
+            "name",
+            "source_id",
+            "created",
+            "changed",
+            "switch",
+            "contract",
+            "applied",
+        }
         assert (answer["name"], answer["created"], answer["changed"]) == ("notes", created, created)
-        assert answer["switch"] == ""
-        assert answer["contract"] is None
+        assert (answer["switch"], answer["contract"], answer["applied"]) == ("", None, [])
 
 
 @dataclasses.dataclass
@@ -975,6 +982,7 @@ class _Stage:
     org: str
 
     def token(self, subject: str = HOST, role: str = "admin", **claims: Any) -> str:
+        claims = {"is_service_account": False, **claims}
         return str(
             self.mint(org=self.org, namespaces=[HOME], roles=[role], subject=subject, **claims)
         )

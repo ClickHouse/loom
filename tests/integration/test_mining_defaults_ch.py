@@ -65,7 +65,7 @@ async def _place(served: Any, mint_test_token: Any) -> tuple[str, str, str]:
         served,
         admin,
         "namespace.register",
-        {"org": org, "namespace": ns, "owner_email": "owner@example.com"},
+        {"org": org, "namespace": ns, "owner_email": ""},
     )
     assert r.status_code == 200, r.text[:300]
     return org, ns, admin

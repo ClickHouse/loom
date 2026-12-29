@@ -70,7 +70,7 @@ async def assign(
         [{"org": org, "namespace": home, "owner_email": WORKER, "tags": ["machine:fleet"]}],
     )
     await grant_rows(get_client(), [grant_row(org, home, WORKER, "admin")])
-    admin = str(mint_test_token(org=org, namespaces=[home], roles=["admin"], subject=HOST))
+    admin = str(mint_test_token(org=org, namespaces=[home], roles=["admin"], subject=HOST, is_service_account=False))
     made = await post(
         client,
         admin,
@@ -80,6 +80,7 @@ async def assign(
             "namespace": home,
             "name": name,
             "worker_subject": WORKER,
+            "upstream_rights": "none",
             "reader": reader,
             "ref": f"{name}-1",
             "generation": 1,

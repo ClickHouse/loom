@@ -62,7 +62,7 @@ def _box(local: str) -> str:
 
 def _home(base: str, mint: Any, ch_client: Any, worker_source_org: Any, label: str) -> Any:
     """A fresh org whose agent home holds the worker subject's grant: the org, the host's
-    admin token (a service account's), the worker's token and a writer's token."""
+    admin token (a person's, who declares the upstream's rights), the worker's token and a writer's token."""
     org = worker_source_org(unique_org(label))
     seed_namespaces(
         ch_client,
@@ -73,7 +73,7 @@ def _home(base: str, mint: Any, ch_client: Any, worker_source_org: Any, label: s
         [[org, HOME, WORKER, "admin", WORKER, 1]],
         column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
     )
-    host = mint(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint(org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False)
     worker = mint(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
     writer = mint(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
     return org, host, worker, writer
@@ -91,6 +91,7 @@ def _assignment(
         "namespace": HOME,
         "name": NAME,
         "worker_subject": WORKER,
+        **({"upstream_rights": "none"} if access == "namespace" else {}),
         "reader": "pages",
         "ref": "help-1",
         "generation": 1,
@@ -106,10 +107,16 @@ def _assignment(
 
 def _confirmed(base: str, host: str, assignment: dict[str, Any]) -> dict[str, Any]:
     """`assignment` with the preview_sha256 its preview answers, which a new mail source
-    every reader of the namespace reads is confirmed by."""
+    every reader of the namespace reads is confirmed by, and the acknowledgement of who
+    reads it."""
     preview = _post(base, host, "knowledge.source.worker_assign_preview", assignment)
     assert preview.status_code == 200, preview.text[:400]
-    return {**assignment, "preview_sha256": preview.json()["preview_sha256"]}
+    shown = preview.json()
+    return {
+        **assignment,
+        "preview_sha256": shown["preview_sha256"],
+        "collection_wide_ack": shown["ack_hash"],
+    }
 
 
 def _assigned(base: str, host: str, org: str, *boxes: str) -> list[dict[str, Any]]:
