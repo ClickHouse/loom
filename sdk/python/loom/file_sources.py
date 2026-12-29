@@ -1015,9 +1015,7 @@ def _document(
     length = 0
     code = bytearray()
     ends = []
-    for i, (line, body_end) in enumerate(
-        file_passages.sections(text, module.path.endswith(".py")), 1
-    ):
+    for i, (line, body_end) in enumerate(file_passages.sections(text, module.path), 1):
         for token in _IDENTIFIER.finditer(line):
             start = length
             word = token[0]
@@ -2486,7 +2484,7 @@ class SourceCatalog:
     def _report_paths(self, query: str) -> tuple[str, ...]:
         """Try source-specific evidence before ranking a behavior report."""
         paths = self._rank_sources(query)
-        if not file_passages.report(query):
+        if not (question := file_passages.question(query)):
             return paths
         if paths:
             if len(paths) == 1 and _source_query(query, self.catalog):
@@ -2502,7 +2500,21 @@ class SourceCatalog:
         if not ranked:
             return ()
         overall = {m.doc.path: m.score for m in self._ranked(query)}
-        return _locations(query, file_passages.single(ranked, overall))
+        selected = file_passages.single(ranked, overall)
+        if not selected:
+            return ()
+        # A detailed observation can outweigh an unrelated question.
+        focused = self._ranked(question)
+        answer = next(m for m in focused if m.doc.path == selected[0])
+        if answer.score <= 0 or focused[0].score > 1.2 * answer.score:
+            return ()
+        if not any(
+            answer.doc.layout.code[i]
+            for w in _terms(question)
+            for i in answer.doc.positions.get(w, ())
+        ):
+            return ()
+        return _locations(query, selected)
 
     def _reported_action(self, query: str, request: file_rust_reports.Report) -> tuple[str, ...]:
         if not request.supports(self._report_sites):

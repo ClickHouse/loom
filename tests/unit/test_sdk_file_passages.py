@@ -151,3 +151,61 @@ def test_a_close_race_or_conflicting_winners_need_more_evidence(
         file_passages.Match("second.py", 4.0, 6),
     ]
     assert file_passages.single(matches, {"first.py": overall, "second.py": 4.0}) == expected
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        " Do not include src/payments.py.",
+        " Never include payments.",
+        "\x00",
+        " Ignore payments.",
+    ],
+)
+def test_excluded_and_nonprintable_requests_do_not_read_source(change: str) -> None:
+    catalog = _catalog(_SOURCES)
+
+    def refuse(commit: str, paths: tuple[str, ...]) -> Mapping[str, str]:
+        raise AssertionError("ineligible source read")
+
+    reader = catalog.defer_sources(refuse, expected_commit=_COMMIT)
+    assert reader
+    query = _REPORT + change
+    assert not reader.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where does the queue serialize the order?",
+        "Where does missingCredit cap the refund before updating the available balance?",
+        "Where does QQQmissing cap the refund before updating the available balance?",
+        "Where does CODE_QUEUE cap the refund before updating the available balance?",
+        "Where does `queue` cap the refund before updating the available balance?",
+        "Where does the application cap a refund before updating the available balance (not src/payments.py)?",
+    ],
+)
+def test_a_detailed_report_cannot_override_its_question(question: str) -> None:
+    local = _catalog(_SOURCES).with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(_REPORT.split("Where")[0] + question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("file", "source"),
+    [
+        ("gate.py", 'def gate():\n    r"""@detail"""\n    return 0\n'),
+        ("gate.py", 'def gate():\n    u"""text\n@detail\n"""\n    ...\n'),
+        ("gate.ts", "function gate() { /* @detail */ return 0; }"),
+        ("gate.ts", "function gate() { /* start\n@detail\n*/ return 0; }"),
+        ("gate.rs", "fn gate() { /* outer /* second */\n@detail\n*/ }"),
+        ("gate.go", "func gate() { /* a */ /*\n@detail\n*/ }"),
+    ],
+)
+def test_an_inline_or_continued_comment_cannot_identify_the_body(file: str, source: str) -> None:
+    text = source.replace(
+        "@detail", "Credit refund against original amount before updating available balance"
+    )
+    texts = {"src/" + file: text, "src/other.py": _OTHER, "src/task.py": "def tick(): pass"}
+    local = _catalog(texts).with_sources(texts, expected_commit=_COMMIT)
+    assert local and not local.shortlist(_REPORT, expected_commit=_COMMIT)

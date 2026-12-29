@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from math import log1p
 from typing import TYPE_CHECKING
 
-from loom.file_selection import _EXCLUSION, _context_only, _requested_count
+from loom.file_selection import _EXCLUSION, _context_only, _ordered_anchors, _requested_count
 
 if TYPE_CHECKING:
     from loom.file_sources import _Document
@@ -25,7 +25,7 @@ _UNSUPPORTED = re.compile(
     r"\b(?:defin(?:e[ds]?|itions?)|declar(?:e[ds]?|ations?)|implementations?|"
     r"follow|walk|functions?|methods?|tests?|fixtures?|examples?|docs?|documentation|readme|trac(?:e|ing)|"
     r"callers?|callees?|dependenc(?:y|ies)|files?|paths?|except|exclude|"
-    r"ignore|avoid|compare|versus|instead|unless|where\s+in|at\s+what\s+point)\b",
+    r"ignore|avoid|not|never|omit|skip|compare|versus|instead|unless|where\s+in|at\s+what\s+point)\b",
     re.I,
 )
 _NON_SOURCE = frozenset(
@@ -35,44 +35,80 @@ _NON_SOURCE = frozenset(
 
 
 def report(query: str) -> bool:
+    return bool(question(query))
+
+
+def question(query: str) -> str:
     """Require an observation and a single question about it."""
     if not 1 <= len(query) <= 256 or len(query.split()) < 16 or query.count("?") != 1:
-        return False
+        return ""
     if (
-        _UNSUPPORTED.search(query)
+        not query.isprintable()
+        or any(mark in query for mark in ("/", "\\", "`"))
+        or _UNSUPPORTED.search(query)
         or _EXCLUSION.search(query)
         or _context_only(query)
         or _requested_count(query)
     ):
-        return False
+        return ""
     # Identifier words alone cannot distinguish two status codes or bounds.
     if len(set(re.findall(r"\b\d+\b", query))) > 1:
-        return False
+        return ""
     asks = list(_ASK.finditer(query))
     if len(asks) != 1 or asks[0].start(1) > query.index("?"):
-        return False
-    return len(query[: asks[0].start(1)].split()) >= 4 or len(query.partition("?")[2].split()) >= 4
+        return ""
+    start = asks[0].start(1)
+    ask = query[start:].partition("?")[0]
+    if _ordered_anchors(ask):
+        return ""  # A named target needs a declaration check.
+    if len(query[:start].split()) < 4 and len(query.partition("?")[2].split()) < 4:
+        return ""
+    return ask
 
 
-def sections(text: str, python: bool) -> Iterator[tuple[str, int]]:
-    """Estimate body coverage. Comments still contribute to relevance."""
+_DOC = re.compile(r"""^\s*(?:[rbftu]{0,2})['"]""", re.I)
+_PYTHON_MARK = re.compile(r"""#|'{3}|"{3}""")
+_BLOCK = re.compile(r"//|/\*|\*/")
+
+
+def _python_sections(lines: list[str]) -> Iterator[tuple[str, int]]:
     close = ""
-    for line in text.split("\n"):
-        first = line.lstrip()
-        if close:
-            if close in line:
-                close = ""
-            yield line, 0
-            continue
-        start = first[:3] if python else first[:2]
-        if (python and start in ('"""', "'''")) or (not python and start == "/*"):
-            mark = start if python else "*/"
-            if mark not in first[len(start) :]:
-                close = mark
-            yield line, 0
-            continue
-        cut = line.find("#" if python else "//")
-        yield line, len(line) if cut < 0 else cut
+    for line in lines:
+        cut = 0 if close or _DOC.match(line) else len(line)
+        for marker in _PYTHON_MARK.finditer(line):
+            if close:
+                if marker[0] == close:
+                    close = ""
+            else:
+                cut = min(cut, marker.start())
+                if marker[0] == "#":
+                    break
+                close = marker[0]
+        yield line, cut
+
+
+def sections(text: str, path: str) -> Iterator[tuple[str, int]]:
+    """Only the portion before a possible comment counts as body evidence."""
+    lines = text.split("\n")
+    if path.endswith((".py", ".pyi", ".pyw")):
+        yield from _python_sections(lines)
+        return
+    nested = path.endswith((".rs", ".swift", ".kt", ".kts", ".scala", ".sc"))
+    depth = 0
+    for line in lines:
+        cut = 0 if depth else len(line)
+        for marker in _BLOCK.finditer(line):
+            if depth:
+                if marker[0] == "*/":
+                    depth -= 1
+                elif nested and marker[0] == "/*":
+                    depth += 1
+            elif marker[0] != "*/":
+                cut = min(cut, marker.start())
+                if marker[0] == "//":
+                    break
+                depth = 1
+        yield line, cut
 
 
 @dataclass(frozen=True, slots=True, repr=False)
