@@ -209,7 +209,7 @@ def test_an_acknowledgement_that_no_longer_covers_the_path_is_stamped(
     registry.mail, registry.acl = {"mailed"}, {"ignoring"}
     assert _pass().stamped == 3
     carded = registry.mail | registry.acl
-    stamped = {r.name: cwa.state(r, mail=r.name in carded) for r in registry.written}
+    stamped = {r.name: cwa.state(r, by_card=r.name in carded) for r in registry.written}
     assert stamped == {"acked": "declaration_due", "ignoring": "ack_due", "mailed": "ack_due"}
     assert all(r.ack_due_at for r in registry.written)
 
@@ -278,7 +278,7 @@ def test_a_mail_column_a_later_build_wrote_is_stamped(monkeypatch: pytest.Monkey
     result = _pass()
     assert (result.stamped, result.failed) == (1, 0)
     [row] = registry.written
-    assert row.ack_due_at and cwa.state(row, mail=True) == "ack_due"
+    assert row.ack_due_at and cwa.state(row, by_card=True) == "ack_due"
 
 
 def test_an_assignment_that_outgrew_its_acknowledgement_before_the_mark_is_stamped(

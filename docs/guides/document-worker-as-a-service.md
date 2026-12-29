@@ -1317,7 +1317,11 @@ the administrator who approves the profile approves them too.
   commit, one no person acknowledged is withheld from every reader, with no grace
   period, before any copy of the turn lands, until a person acknowledges it
   ([acknowledging a collection-wide source](../features/knowledge.md#acknowledging-a-collection-wide-source)).
-  A server of an older build ignores the report, and the declaration decides.
+  A source that declares `none` takes no acknowledgement before that first report, so
+  once its worker runs a build that sends it, an admin acknowledges the withheld source
+  with **Renew** on its card; declaring `per_item` in its **Edit assignment** beforehand
+  stores the acknowledgement with the review instead, and nothing is withheld. A server
+  of an older build ignores the report, and the declaration decides.
 - `per_document`: each row says who reads its copy, in `acl_emails`, `acl_groups`,
   `acl_domains` and `acl_anyone`, and when that list was read upstream, in
   `acl_checked_at`. The profile maps all five and sets `permission_lag_s`. Such a source

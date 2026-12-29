@@ -289,13 +289,13 @@ async def add_paths(src: KnowledgeSource) -> list[PathOffer]:
     return await ready_paths(offers, ADD_PATH_GATES)
 
 
-async def assign_paths(row: KnowledgeSource, *, mail: bool, mirrors_on: bool) -> list[PathOffer]:
+async def assign_paths(row: KnowledgeSource, *, by_card: bool, mirrors_on: bool) -> list[PathOffer]:
     """The Who reads offers of the assignment `row`: `namespace`, needing the
-    acknowledgement when its declaration or its card says so (`mail`: it names mail or
+    acknowledgement when its declaration or its card says so (`by_card`: it names mail or
     ignored access columns), and `mirrored` while mirrored sources are on (`mirrors_on`),
     once every live process stores access lists."""
     collection = replace(row, access=domain.NAMESPACE_ACCESS)
-    offers = [PathOffer("namespace", exposure.needs_ack(collection, {}, by_card=mail))]
+    offers = [PathOffer("namespace", exposure.needs_ack(collection, {}, by_card=by_card))]
     if mirrors_on:
         offers.append(PathOffer("mirrored", needs_ack=False))
     return await ready_paths(offers, ASSIGN_PATH_GATES)
@@ -752,9 +752,10 @@ async def table_reported(src: KnowledgeSource, acl_columns: str, *, done: bool) 
     value where its need differs from the one stored (`write_changes`), so every later
     decision counts it (`stored_says`): the turn's last commit (`done`) records it, and so
     does one that stamped. A progress commit of a source that needs no stamp reads
-    nothing. A card that cannot be read raises, refusing the commit with nothing
-    written."""
-    if src.access != domain.NAMESPACE_ACCESS:
+    nothing. A report of '' says nothing, so the card keeps what it records: an `ignore`
+    there still makes the source need the acknowledgement. A card that cannot be read
+    raises, refusing the commit with nothing written."""
+    if src.access != domain.NAMESPACE_ACCESS or not acl_columns:
         return
     stamp = exposure.ignores_acl(acl_columns) and _unacknowledged(src)
     if not done and not stamp:
@@ -781,18 +782,18 @@ def _unacknowledged(src: KnowledgeSource) -> bool:
     return not (src.ack_due_at and exposure.past_due(src.ack_due_at, utc_now()))
 
 
-def state(src: KnowledgeSource, *, mail: bool = False) -> exposure.State | None:
+def state(src: KnowledgeSource, *, by_card: bool = False) -> exposure.State | None:
     """The acknowledgement state of `src` now, as `access_rule` answers it, a source
-    assigned to a worker counted with what its card says (`mail`, `exposure.ack_state`): `ok`,
-    `ack_due` or `declaration_due` before its deadline, `withheld` from it; None for a
-    source that takes neither."""
-    return exposure.ack_state(src, exposure.caps_of(src.kind), by_card=mail, now=utc_now())
+    assigned to a worker counted with what its card says (`by_card`, `exposure.ack_state`):
+    `ok`, `ack_due` or `declaration_due` before its deadline, `withheld` from it; None for
+    a source that takes neither."""
+    return exposure.ack_state(src, exposure.caps_of(src.kind), by_card=by_card, now=utc_now())
 
 
 def withheld(src: KnowledgeSource) -> bool:
     """Whether `src` is withheld now for an acknowledgement or a declaration it lacks: it
     serves nothing, and syncs and mines nothing new. A withheld source holds a deadline,
-    so its card's mail decides nothing."""
+    so what its card says decides nothing."""
     return bool(src.ack_due_at) and state(src) == "withheld"
 
 
@@ -1268,7 +1269,7 @@ async def _stamp_unstamped(
             taken = org_registry.takes_work(org, refused)
             carded = await _carded(org, namespace, listed, result) if taken else set()
             for src in listed:
-                if taken and carded is not None and _due_unstamped(src, mail=src.name in carded):
+                if taken and carded is not None and _due_unstamped(src, by_card=src.name in carded):
                     if spent():
                         result.cut = True
                         return
@@ -1318,10 +1319,11 @@ async def _card_needs(src: KnowledgeSource) -> bool:
     return exposure.card_needs_ack(await catalog_admin.stored_card(src))
 
 
-def _due_unstamped(src: KnowledgeSource, *, mail: bool) -> bool:
+def _due_unstamped(src: KnowledgeSource, *, by_card: bool) -> bool:
     """Whether `src` is due an acknowledgement or a declaration with no deadline: a source
-    assigned to a worker counted with what its card says (`mail`, `exposure.card_needs_ack`)."""
-    return not src.ack_due_at and state(src, mail=mail) in exposure.DUE_STATES
+    assigned to a worker counted with what its card says (`by_card`,
+    `exposure.card_needs_ack`)."""
+    return not src.ack_due_at and state(src, by_card=by_card) in exposure.DUE_STATES
 
 
 async def _stamp_grace(
@@ -1341,7 +1343,7 @@ async def _stamp_grace(
             fresh = await _held_now(src)
             if fresh is None:
                 return
-            if not _due_unstamped(fresh, mail=await _card_needs(fresh)):
+            if not _due_unstamped(fresh, by_card=await _card_needs(fresh)):
                 return
             due = (utc_now() + grace).isoformat(timespec="microseconds")
             await _write(exposure.with_ack(fresh, due=due))

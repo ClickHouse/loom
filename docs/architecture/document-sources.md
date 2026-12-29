@@ -5563,31 +5563,37 @@ listed with the class it takes.
 
 What the server cannot see in a worker source's row it reads from the source's card
 (`loom.knowledge_source_cards`): `mail`, which an assignment writes, and `acl_columns`,
-which a table reader's commits report in `table_contract` with every commit of a turn.
-A turn whose profile reads none of the access columns sends a commit before its first
+which a table reader's commits report in `table_contract` with every commit of a turn. A
+turn whose profile reads none of the access columns sends a commit before its first
 upload (`loom_source_worker.sync`), so the report lands before any copy.
 `collection_wide_ack.table_reported` runs under the commit's sources lease before the
 commit writes anything else: a report that the profile reads none of the access columns
 (`exposure.ignores_acl`, which counts any value but `use` or none as ignoring) of a
-collection-wide source that holds no acknowledgement and no deadline that has come
-stores it due (`stored_due`): withheld at once with no grace period once every live
-process keeps acknowledgements, and before that due with no deadline, said only by its
-card, from which the stamp pass gives it the grace deadline (`_carded`) until its
-worker's next such commit withholds it. Builds that cannot be read refuse the commit
-(`keeping`, 503 `fleet_unread`) with nothing written. The card records the value
-whenever what it decides changes. The source row write ends the turn, as any does, so
-the turn uploads nothing after a commit that withheld its source. Every decision that
-counts the card reads both columns: a declaration and a Renew through
-`collection_wide_ack.stored_says`, an assignment through `_held_card` (the card the call
-read, else the stored one), each a `CardSays` with the mail fields, whose mailboxes are
-the roots the source exposes, and whether the access columns are ignored, and the stamp
-pass through `_carded` and, under the lease, `_card_needs` (`card_needs_ack`). A card
-that cannot be read raises there or fails the namespace's stamps, so no registration,
-declaration or stamp decides without it; the `access_rule` a list or an inspect answers
-reads them through `catalog_admin.cards_of`, which notes `cards_unread` in `degraded`
-instead. An older build (N-1) ignores the report (an extra key of the commit's model)
-and never reads the column, which `rmt_carry` keeps through its card writes; its
-assignment or declaration can clear a stamp, and N's next commit stores it again.
+collection-wide source that holds no acknowledgement and no deadline that has come stores
+it due (`stored_due`): withheld at once with no grace period once every live process
+keeps acknowledgements, and before that due with no deadline, said only by its card, from
+which the stamp pass gives it the grace deadline (`_carded`) until its worker's next such
+commit withholds it. Builds that cannot be read refuse the commit (`keeping`, 503
+`fleet_unread`) with nothing written. The card records the value whenever what it decides
+changes; an empty one reports nothing, so a card that records `ignore` keeps it, where a
+declaration of `none` would otherwise clear the stamp. A source that declares `none`
+takes no acknowledgement before that first report (`update_answer` answers none,
+`acknowledge` refuses 422 `nothing_to_acknowledge`), so the report withholds it until a
+person renews it; one declared `per_item` holds the acknowledgement its assignment's
+review stored, and the report stamps nothing (`_unacknowledged`). The source row write
+ends the turn, as any does, so the turn uploads nothing after a commit that withheld its
+source. Every decision that counts the card reads both columns: a declaration and a Renew
+through `collection_wide_ack.stored_says`, an assignment through `_held_card` (the card
+the call read, else the stored one), each a `CardSays` with the mail fields, whose
+mailboxes are the roots the source exposes, and whether the access columns are ignored,
+and the stamp pass through `_carded` and, under the lease, `_card_needs`
+(`card_needs_ack`). A card that cannot be read raises there or fails the namespace's
+stamps, so no registration, declaration or stamp decides without it; the `access_rule` a
+list or an inspect answers reads them through `catalog_admin.cards_of`, which notes
+`cards_unread` in `degraded` instead. An older build (N-1) ignores the report (an extra
+key of the commit's model) and never reads the column, which `rmt_carry` keeps through
+its card writes; its assignment or declaration can clear a stamp, and N's next commit
+stores it again.
 
 ### Threat model
 

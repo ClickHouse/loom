@@ -4229,9 +4229,9 @@ store, a code host source that reads private repositories
 (`private_repositories_attested`), a mail source on any engine, a worker source that runs
 a mapped spec, and a worker, push or table source that declares `upstream_rights:
 per_item` or whose table profile reads none of the table's access columns (`acl_columns:
-ignore`). A chat source of public
-channels, a sitemap, a code host source of public repositories alone, and a worker, push
-or table source that declares `upstream_rights: none` take none.
+ignore`). A chat source of public channels, a sitemap, a code host source of public
+repositories alone, and a worker, push or table source that declares `upstream_rights:
+none` take none.
 
 A dry run of `knowledge.source.add` (the dashboard's **Check**) answers `paths`, the Who
 reads offers the add takes as `access`, each with `needs_ack`: `namespace` (the column's
@@ -4261,15 +4261,16 @@ that sends `upstream_rights` stores none and names it in `applied` with reason
 assignment without a declaration is refused 422 `upstream_rights_missing`. An agent's, a
 service account's or a bot's add or assignment is stored due and withheld at once,
 until a person acknowledges or declares it (`applied` names `collection_wide_ack` with
-`acknowledgement_due`, or `upstream_rights` with `declaration_due`), though a shared `notion` add from any caller still names its path
-([a shared page store's paths](#a-shared-page-stores-paths)). Until every live process
-runs the build that keeps acknowledgements, an add or assignment without a valid hash or
-declaration is stored due with no deadline ([the grace
-period](#the-grace-period-of-a-due-source)), and refused for nobody, except that a shared
-`notion` add that names no path is still refused 422 `permission_path_missing`. While the
-versions the live processes run cannot be read, an add or assignment without them, from
-any caller, is refused with a retryable 503 `BACKEND_UNAVAILABLE` (`fleet_unread`), and
-nothing is written; a person's with the valid hash and the declaration it needs is not.
+`acknowledgement_due`, or `upstream_rights` with `declaration_due`), though a shared
+`notion` add from any caller still names its path ([a shared page store's
+paths](#a-shared-page-stores-paths)). Until every live process runs the build that keeps
+acknowledgements, an add or assignment without a valid hash or declaration is stored due
+with no deadline ([the grace period](#the-grace-period-of-a-due-source)), and refused for
+nobody, except that a shared `notion` add that names no path is still refused 422
+`permission_path_missing`. While the versions the live processes run cannot be read, an
+add or assignment without them, from any caller, is refused with a retryable 503
+`BACKEND_UNAVAILABLE` (`fleet_unread`), and nothing is written; a person's with the valid
+hash and the declaration it needs is not.
 
 A table source's worker reports with each commit of a turn what its profile does with the
 table's access columns ([the table
@@ -4278,16 +4279,28 @@ keeps it on the source's card. A turn whose profile reads none of them says so i
 commit before its first upload, and from that commit a collection-wide source no person
 acknowledged is withheld, with no grace period, whatever it declared, until a person
 acknowledges it, so none of the turn's copies reaches every reader first; a value the
-server does not know counts as reading none, and a later turn whose profile reads them
-again leaves the source withheld until a person acknowledges it or declares `none`.
-Until every live process runs the build that keeps acknowledgements, the source is due
-with no deadline instead; after that the stamp pass gives it the grace period's deadline
-from its card, and its worker's next such commit withholds it. While the versions the
-live processes run cannot be read, that commit is refused with a retryable 503
-`BACKEND_UNAVAILABLE` (`fleet_unread`) and nothing is written. A card that cannot be read
-refuses the commit that would record it, and the registrations and declarations that
-read it, so no decision is made without it. A turn from a worker that reports nothing
-leaves the declaration to decide.
+server does not know counts as reading none, an empty one reports nothing, and a later
+turn whose profile reads them again leaves the source withheld until a person
+acknowledges it or declares `none`. Until every live process runs the build that keeps
+acknowledgements, the source is due with no deadline instead; after that the stamp pass
+gives it the grace period's deadline from its card, and its worker's next such commit
+withholds it. While the versions the live processes run cannot be read, that commit is
+refused with a retryable 503 `BACKEND_UNAVAILABLE` (`fleet_unread`) and nothing is
+written. A card that cannot be read refuses the commit that would record it, and the
+registrations and declarations that read it, so no decision is made without it. A turn
+from a worker that reports nothing leaves the declaration to decide.
+
+No acknowledgement can be given ahead of that first report to a table source that
+declares `none`, since until then it takes none: its update's dry run answers 422
+`nothing_to_preview`, a hash sent answers 422 `nothing_to_acknowledge`, and its card
+offers no **Renew**. So once its worker runs a build that reports the access columns,
+such a source whose profile reads none of them is withheld from that worker's first
+commit until an admin acknowledges it with **Renew** on its card.
+`loom worklist --namespace <ns> --kind acknowledgement_due` lists it, as does the
+dashboard's Worklist card, and its card's banner says it is withheld. A source whose
+table holds access columns can instead be declared `per_item` in its **Edit
+assignment** beforehand: the review asks for the acknowledgement and the save stores it,
+so the first report withholds nothing.
 
 `access_rule` of a collection-wide source a person acknowledged carries `acknowledged_at`
 and `reader_count`, and the Library's Who reads column reads "Collection-wide · 12 readers
@@ -4327,8 +4340,9 @@ once, with no grace period, its `applied` naming `collection_wide_ack` with
 acknowledgements, both store the source due with no deadline instead and drop the
 acknowledgement it outgrew ([the grace period](#the-grace-period-of-a-due-source)).
 Removing items keeps the acknowledgement. `upstream_rights` sent to a source not assigned
-to a worker is refused 422 `upstream_rights`, a dry run's too. A declaration of `none` that leaves the source needing no acknowledgement drops the
-one it held, and so does an assignment that removes its mail or narrows it to `mirrored`.
+to a worker is refused 422 `upstream_rights`, a dry run's too. A declaration of `none`
+that leaves the source needing no acknowledgement drops the one it held, and so does an
+assignment that removes its mail or narrows it to `mirrored`.
 
 A grant that adds a reader to a source and would raise its readers past the count its
 acknowledgement names renews it in the same call. The readers of an `everyone` grant and
@@ -4369,13 +4383,12 @@ Its worker-subject form, and Edit the assignment on a switch to everyone in the
 namespace, ask for the upstream's rights, except of a source that runs a mapped spec,
 and after the review for the acknowledgement when the declaration, the source's mail or
 its mapped spec needs one. The source card offers **Renew** to a withheld source that
-runs a mapped spec, which declares nothing. Edit items of a
-code host source asks, after the statement for private repositories, for the
-acknowledgement they take (**Acknowledge and save**). A member add, a grant or an approval that
-needs a renewal asks for it in its own confirm (**Renew and add**, **Renew and grant**,
-**Renew and approve**). A recording source's Who reads is in its form and sets its
-audience: Per item reads "Only attendees" and sets `participants`, Collection-wide sets
-`namespace`.
+runs a mapped spec, which declares nothing. Edit items of a code host source asks, after
+the statement for private repositories, for the acknowledgement they take (**Acknowledge
+and save**). A member add, a grant or an approval that needs a renewal asks for it in its
+own confirm (**Renew and add**, **Renew and grant**, **Renew and approve**). A recording
+source's Who reads is in its form and sets its audience: Per item reads "Only attendees"
+and sets `participants`, Collection-wide sets `namespace`.
 
 #### The grace period of a due source
 

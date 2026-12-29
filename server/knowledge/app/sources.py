@@ -1499,7 +1499,7 @@ def _access_rule(
     *,
     items_shown: bool,
     assignment: AssignedSourceConfig | None = None,
-    mail: bool = False,
+    by_card: bool = False,
 ) -> KnowledgeSourceAccessRule:
     """Who reads `src`'s copies, as list, inspect and add answer it. `later_matches`
     follows from the items, so only a caller shown them (`items_shown`) gets it. An
@@ -1510,7 +1510,7 @@ def _access_rule(
     whether its own is above the deployment's cap, which applies instead. A source that
     takes a recheck age (`domain.takes_recheck`) answers it, and any other None. A
     collection-wide source answers its acknowledgement state (`collection_wide_ack.state`),
-    a source assigned to a worker's counting what its card says (`mail`: it names mail or
+    a source assigned to a worker's counting what its card says (`by_card`: it names mail or
     ignored access columns), the deadline it is withheld from while due, and the
     declaration of a source assigned to a worker that runs no mapped spec."""
     rule = domain.access_rule(
@@ -1539,7 +1539,7 @@ def _access_rule(
     state = None
     declared: dict[str, Any] = {}
     if rule.reader_policy == domain.POLICY_COLLECTION_WIDE:
-        state = collection_wide_ack.state(src, mail=mail)
+        state = collection_wide_ack.state(src, by_card=by_card)
         # A mapped spec's source needs the acknowledgement whatever it declared once.
         if (
             domain.is_assigned(src)
@@ -2461,7 +2461,7 @@ async def handle_knowledge_source_list(
                     s,
                     items_shown=details or bool(assigned),
                     assignment=assignment,
-                    mail=s.name in cards.needing_ack,
+                    by_card=s.name in cards.needing_ack,
                 ),
                 mine_decisions=mining.mines(
                     s, mining_raw.get(s.name, ""), windowed=windows[s.name] is not None
@@ -3213,7 +3213,7 @@ async def handle_knowledge_source_inspect(
                 src,
                 items_shown=details or bool(assigned),
                 assignment=assignment,
-                mail=src.name in cards.needing_ack,
+                by_card=src.name in cards.needing_ack,
             ),
             mine_decisions=mining.mines(
                 src, mining_raw.get(src.name, ""), windowed=windows[src.name] is not None

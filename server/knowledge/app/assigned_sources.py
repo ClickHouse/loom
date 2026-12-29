@@ -1287,7 +1287,7 @@ async def _who_reads(
     mailboxes), its readers and the hash that acknowledges both."""
     mirrors_on = source_ops.mirror_refusal("access: mirrored") is None
     offers = await collection_wide_ack.assign_paths(
-        row, mail=mail is not None or acl, mirrors_on=mirrors_on
+        row, by_card=mail is not None or acl, mirrors_on=mirrors_on
     )
     answer: dict[str, Any] = {"paths": collection_wide_ack.wire_paths(offers)}
     if any(o.needs_ack for o in offers):
@@ -1437,7 +1437,7 @@ async def handle_knowledge_source_worker_assign_preview(
         ),
         items_shown=True,
         assignment=config,
-        mail=after_mail is not None or held.ignores_acl,
+        by_card=after_mail is not None or held.ignores_acl,
     )
     limits: dict[str, Any] = (
         {

@@ -250,7 +250,7 @@ async def test_an_update_adding_a_root_stamps_an_acknowledged_source_due(
     _gate(monkeypatch, person=True, keeping=False)
     due = await cwa.regrown(held, wider)
     assert (due.collection_wide_ack, due.ack_due_at) == ({}, "")
-    assert cwa.state(due) == "ack_due" and cwa._due_unstamped(due, mail=False)
+    assert cwa.state(due) == "ack_due" and cwa._due_unstamped(due, by_card=False)
     assert (await cwa.regrown(held, replace(wider, ack_due_at=_LATER))).ack_due_at == _LATER
 
 
@@ -1051,7 +1051,7 @@ def test_a_worker_source_carrying_mail_takes_one_on_its_card() -> None:
     due, shows no acknowledgement row and no Renew, though its update's dry run answers
     one: its card's mail counts, and a list that reads no card goes by the due stamp."""
     declined = _assigned(upstream_rights={"value": "none"})
-    assert cwa.state(declined, mail=True) == "ack_due"
+    assert cwa.state(declined, by_card=True) == "ack_due"
     assert cwa.state(replace(declined, ack_due_at=_LATER)) == "ack_due"
 
 
@@ -1433,7 +1433,7 @@ async def test_an_assignment_adding_a_root_asks_for_the_acknowledgement_again(
         plan, resent, mail=None, held_mail=None, acl=False
     )
     assert (after.row.collection_wide_ack, after.row.ack_due_at) == ({}, "") and after.changed
-    assert cwa.state(after.row) == "ack_due" and cwa._due_unstamped(after.row, mail=False)
+    assert cwa.state(after.row) == "ack_due" and cwa._due_unstamped(after.row, by_card=False)
     assert [(a.field, a.reason) for a in registered.applied] == [
         ("collection_wide_ack", "acknowledgement_due")
     ]
@@ -1466,14 +1466,14 @@ async def test_an_assignments_preview_states_the_acknowledgement_its_write_store
         shown = await assigned_sources._as_stored(
             plan, carried, row, mail=mail, held_mail=None, acl=False
         )
-        return cwa.state(shown, mail=mail is not None)
+        return cwa.state(shown, by_card=mail is not None)
 
     async def written(plan: Any, mail: MailConfig | None = None) -> Any:
         sent: Any = SimpleNamespace(upstream_rights=None, collection_wide_ack=None)
         after, _ = await assigned_sources._acknowledged(
             plan, sent, mail=mail, held_mail=None, acl=False
         )
-        return cwa.state(after.row, mail=mail is not None)
+        return cwa.state(after.row, by_card=mail is not None)
 
     ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
     rights = {"value": "per_item", "at": "2026-01-01T00:00:00+00:00"}
@@ -1742,9 +1742,10 @@ async def test_a_turn_reporting_ignored_access_columns_withholds_the_source(
     access columns leaves a source read collection-wide with no acknowledgement serving,
     gives it a grace period, or does not record the report on its card for later
     decisions; when an acknowledged or mirrored source, or a report that honours them over
-    a card that records nothing, is stamped or written; or when a card that cannot be read
-    lets the commit land with nothing stamped. A progress commit of a source that needs no
-    stamp reads no card."""
+    a card that records nothing, is stamped or written; when a report of '' rewrites a card
+    that records `ignore`, so a declaration of `none` would clear the stamp unacknowledged;
+    or when a card that cannot be read lets the commit land with nothing stamped. A
+    progress commit of a source that needs no stamp reads no card."""
     from server.knowledge.app import catalog_admin
 
     card: list[Any] = [None]
@@ -1792,8 +1793,12 @@ async def test_a_turn_reporting_ignored_access_columns_withholds_the_source(
     cards.clear()
     await cwa.table_reported(declined, "use", done=True)
     assert rows == [] and cards == []
-    # Over a card that recorded `ignore`: the card says so now.
+    # '' over a card that recorded `ignore` reports nothing: the card keeps it.
     card[0] = {"mail": "", "acl_columns": "ignore"}
+    reads.clear()
+    await cwa.table_reported(replace(declined, ack_due_at=_PAST), "", done=True)
+    assert rows == [] and cards == [] and reads == []
+    # `use` over it: the card says so now.
     await cwa.table_reported(declined, "use", done=True)
     assert rows == [] and cards == [{"acl_columns": "use"}]
     # Mirrored: each copy is read by its own list.
@@ -1838,7 +1843,7 @@ async def test_a_turn_reporting_ignored_access_columns_waits_for_the_fleet(
     await cwa.table_reported(declined, "ignore", done=False)
     # The row holds no deadline to drop, so only the card says it is due now.
     assert rows == [] and cards == [{"acl_columns": "ignore"}]
-    assert cwa.state(declined, mail=True) == "ack_due" and not cwa.withheld(declined)
+    assert cwa.state(declined, by_card=True) == "ack_due" and not cwa.withheld(declined)
     # A deadline a stamp pass gave stays: before the mark it is the grace.
     await cwa.table_reported(replace(declined, ack_due_at=_LATER), "ignore", done=False)
     assert rows == []
@@ -1920,7 +1925,7 @@ def test_a_worker_source_running_a_mapped_spec_needs_one_and_declares_nothing() 
         assert exposure.needs_ack(src, {}) and not exposure.needs_declaration(src)
         declared = _mapped(reader, upstream_rights={"value": "none"})
         assert exposure.needs_ack(declared, {}) and not cwa.withheld(declared)
-        assert cwa.state(src) == "ack_due" and cwa._due_unstamped(declared, mail=False)
+        assert cwa.state(src) == "ack_due" and cwa._due_unstamped(declared, by_card=False)
         assert not exposure.needs_ack(_mapped(reader, access=domain.MIRRORED_ACCESS), {})
     table = _mapped("table")
     assert exposure.needs_declaration(table) and not exposure.needs_ack(table, {})
@@ -1987,7 +1992,7 @@ async def test_an_assignment_adding_a_mailbox_asks_for_the_acknowledgement_again
     after, registered = await assigned_sources._acknowledged(
         plan, resent, mail=_HELP_SALES, held_mail=_HELP, acl=False
     )
-    assert cwa.state(after.row, mail=True) == "withheld" and after.row.collection_wide_ack == ack
+    assert cwa.state(after.row, by_card=True) == "withheld" and after.row.collection_wide_ack == ack
     assert [(a.field, a.reason) for a in registered.applied] == [
         ("collection_wide_ack", "acknowledgement_due")
     ]
@@ -1995,17 +2000,17 @@ async def test_an_assignment_adding_a_mailbox_asks_for_the_acknowledgement_again
     stored = await assigned_sources._as_stored(
         plan, row, row, mail=_HELP_SALES, held_mail=_HELP, acl=False
     )
-    assert cwa.state(stored, mail=True) == "withheld"
+    assert cwa.state(stored, by_card=True) == "withheld"
     _gate(monkeypatch, person=False, keeping=False)
     after, _ = await assigned_sources._acknowledged(
         plan, resent, mail=_HELP_SALES, held_mail=_HELP, acl=False
     )
     assert (after.row.collection_wide_ack, after.row.ack_due_at) == ({}, "")
-    assert cwa.state(after.row, mail=True) == "ack_due"
+    assert cwa.state(after.row, by_card=True) == "ack_due"
     stored = await assigned_sources._as_stored(
         plan, row, row, mail=_HELP_SALES, held_mail=_HELP, acl=False
     )
-    assert cwa.state(stored, mail=True) == "ack_due"
+    assert cwa.state(stored, by_card=True) == "ack_due"
     _gate(monkeypatch, person=True, keeping=True)
     after, registered = await assigned_sources._acknowledged(
         plan, resent, mail=_HELP, held_mail=_HELP_SALES, acl=False
@@ -2014,7 +2019,7 @@ async def test_an_assignment_adding_a_mailbox_asks_for_the_acknowledgement_again
     stored = await assigned_sources._as_stored(
         plan, row, row, mail=_HELP, held_mail=_HELP_SALES, acl=False
     )
-    assert cwa.state(stored, mail=True) == "ok"
+    assert cwa.state(stored, by_card=True) == "ok"
 
 
 async def test_a_card_write_adding_a_mailbox_withholds_the_source_until_renewed(
@@ -2042,12 +2047,12 @@ async def test_a_card_write_adding_a_mailbox_withholds_the_source_until_renewed(
     [applied] = await cwa.stamp_mailboxes(acked, _HELP, _HELP_SALES)
     assert (applied.field, applied.reason) == ("collection_wide_ack", "acknowledgement_due")
     [row] = written
-    assert cwa.state(row, mail=True) == "withheld" and row.collection_wide_ack == ack
+    assert cwa.state(row, by_card=True) == "withheld" and row.collection_wide_ack == ack
     _gate(monkeypatch, person=False, keeping=False)
     await cwa.stamp_mailboxes(acked, _HELP, _HELP_SALES)
     _, row = written
     assert (row.collection_wide_ack, row.ack_due_at) == ({}, "")
-    assert cwa.state(row, mail=True) == "ack_due"
+    assert cwa.state(row, by_card=True) == "ack_due"
 
 
 def test_a_mail_sources_exposure_names_each_mailbox_with_its_members_and_threads() -> None:

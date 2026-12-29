@@ -861,7 +861,8 @@ class KnowledgeSourceWorkerTableContract(BaseModel):
         max_length=32,
         description="What the profile does with the access columns the table holds: `use` "
         "reads them, `ignore` reads none, so a source read by every reader of the namespace "
-        "needs a person's acknowledgement, as any value but `use` does; None reports nothing.",
+        "needs a person's acknowledgement, as any value but `use` or `''` does; `''` or None "
+        "reports nothing.",
     )
     kit: KnowledgeSourceWorkerTableKit | None = Field(
         None, description="What the turn's contract checks found; none before they ran."
