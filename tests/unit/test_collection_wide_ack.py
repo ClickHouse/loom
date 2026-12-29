@@ -1528,7 +1528,8 @@ def test_the_access_rule_states_whether_the_source_needs_the_acknowledgement(
     stands, its card counted: true for a withheld source declared `none` whose card says
     its table profile ignores the access columns, false for one whose card says it reads
     them, which the source card offers the declaration of `none` for, and None for a
-    source that takes no acknowledgement."""
+    source that takes no acknowledgement or whose card the list or inspect could not read,
+    since false would offer that declaration where the card would refuse it."""
     from server.knowledge.store import catalog as catalog_store
     from server.knowledge.store import sources as source_store
 
@@ -1588,6 +1589,17 @@ def test_the_access_rule_states_whether_the_source_needs_the_acknowledgement(
     held = _withheld_none(registry)
     for acl_columns, needed in (("ignore", True), ("use", False), ("", False)):
         assert answered(acl_columns) == {("withheld", needed)}, acl_columns
+
+    async def unread(*_: Any, **__: Any) -> dict[Any, Any]:
+        raise ConnectionError("cards unread")
+
+    # A card the list and inspect cannot read: whether the source needs it is not known.
+    said["acl_columns"] = "ignore"
+    with monkeypatch.context() as cards_down:
+        cards_down.setattr(catalog_store, "read_shown_cards", unread)
+        listed, inspected, _previewed = asyncio.run(rules())
+    for rule in (listed, inspected):
+        assert (rule.acknowledgement, rule.acknowledgement_needed) == ("withheld", None)
     # Its stamp gone, it takes no acknowledgement.
     registry.rows["notes"] = exposure.with_ack(held, due="")
     assert answered("use") == {(None, None)}

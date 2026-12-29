@@ -2288,14 +2288,27 @@ workers upgrade in either order. A table source read collection-wide that declar
 acknowledgement until its worker reports that, so it is withheld from the first commit of
 an upgraded worker to an upgraded server until a person with the admin role acknowledges
 it with **Renew** on its card; `loom worklist --namespace <ns> --kind acknowledgement_due`
-lists it. To keep such a source serving, declare it `per_item` before its worker is upgraded, which stores
-the acknowledgement with the declaration: a person with the admin role runs
+lists it. To keep such a source serving, declare it `per_item` before its worker is
+upgraded, which stores the acknowledgement with the declaration: a person with the admin
+role runs
 `loom knowledge source update --namespace <ns> --name <source> --upstream-rights per_item --dry-run`,
 then the same command without `--dry-run` and with `--collection-wide-ack` and the printed
 hash; a service account's token is refused 403 `person_only`. A person who assigned the
 source can instead use its **Edit assignment**, whose review asks for the acknowledgement
 and whose save stores it; an assignment by a bot or a service account stores none, so one
 that declares `per_item` leaves the source withheld until a person acknowledges it.
+
+The same release changes two other kinds of source. A worker source read collection-wide
+that runs a mapped spec (`mcp_mapped`, `http_mapped`) needs the acknowledgement whatever
+it declared: one that holds none gets a deadline at the first `knowledge_source_retire`
+pass an upgraded server runs, now plus `knowledge_collection_wide_ack_grace_days` (14 by
+default), and is withheld from it unless a person with the admin role renews it first,
+with **Renew** on its card or
+`loom knowledge source update --namespace <ns> --name <source> --dry-run`, then
+`--collection-wide-ack` with the printed hash; `loom worklist --namespace <ns> --kind
+acknowledgement_due` lists it. A shared GitHub source needs the acknowledgement only once
+private repositories are attested for it, so one of public repositories alone that was
+due or withheld serves again, with no step.
 
 ## Bots bound to team audiences
 

@@ -17,7 +17,8 @@ import { type AccessRule, readerPolicyShort, renewMessage } from "../../lib/know
  * acknowledgement at today's count. A worker source that has not declared its upstream's
  * rights says so, and where: its assigner's Edit assignment, which then asks for the
  * acknowledgement the declaration needs, or the update command a person with the admin
- * role runs; one that has shows its declaration, who made it and when. A source running a
+ * role runs, its dry run first, whose hash the declaration takes wherever the source then
+ * needs the acknowledgement; one that has shows its declaration, who made it and when. A source running a
  * mapped spec declares nothing: Renew acknowledges it. A due source names its deadline in
  * a banner every reader sees, and one past it is withheld: the banner says it serves
  * nothing until a person with the admin role acts. One that declares `none` and whose rule
@@ -116,7 +117,7 @@ function bannerWords(rule: AccessRule, withheld: boolean, declare: string, redec
   const due = rule.acknowledgement_due_at ? listTimeTitle(rule.acknowledgement_due_at) : "";
   const undeclared = !!declare;
   const act = undeclared
-    ? `its assigner declares its upstream rights in Edit assignment, or a person with the admin role runs \`${declare}\``
+    ? `its assigner declares its upstream rights in Edit assignment, or a person with the admin role ${declareSteps(declare)}`
     : redeclare
       ? `a person with the admin role declares its upstream rights again with \`${redeclare}\``
       : "a person with the admin role renews its acknowledgement";
@@ -137,10 +138,18 @@ function declarationWords(rule: AccessRule): string {
 
 /** A worker source with no declaration, due `by` a deadline ("" for none): its assigner
  *  declares it in Edit assignment, or a person with the admin role with `declare`, the
- *  update command. */
+ *  update command (`declareSteps`). */
 export function declarationDueWords(declare: string, by = ""): string {
   const due = by ? ` · due${by}` : "";
-  return `Upstream rights not declared${due}: its assigner declares them in Edit assignment, or a person with the admin role runs \`${declare}\``;
+  return `Upstream rights not declared${due}: its assigner declares them in Edit assignment, or a person with the admin role ${declareSteps(declare)}`;
+}
+
+/** How a person runs `declare`, the update command that declares the upstream rights: its
+ *  dry run, then the same command with the hash it printed, since `per_item`, and `none`
+ *  on a source whose card names mail or ignored access columns, need the acknowledgement;
+ *  sent alone it is refused there. A declaration that needs none has nothing to preview. */
+function declareSteps(declare: string): string {
+  return `runs \`${declare} --dry-run\`, then the same command with \`--collection-wide-ack <hash>\` in place of \`--dry-run\` (or with neither, where the dry run finds nothing to acknowledge)`;
 }
 
 /** What Renew says when its dry run finds nothing to preview for a source whose stamp

@@ -2761,8 +2761,9 @@ class KnowledgeSourceAccessRule(BaseModel):
     # ignored access columns). False only for a source assigned to a worker that needs it
     # for none of these: one that lacks nothing but its declaration, or holds only an
     # acknowledgement or a due stamp nothing needs now, which no acknowledgement ends and a
-    # person's declaration of `none` does. None for any other source, and from a build
-    # that does not state it.
+    # person's declaration of `none` does. None for any other source, for a source
+    # assigned to a worker whose card could not be read, and from a build that does not
+    # state it.
     acknowledgement_needed: bool | None = None
     # Of a `collection_wide` source assigned to a worker: whether its upstream restricts
     # items per reader, as a person declared it, and when (UTC); None while it declares

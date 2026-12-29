@@ -43,6 +43,8 @@ const DUE = "2026-12-20T08:00:00Z";
 // The update command the card names for the source it shows.
 const UPDATE = "loom knowledge source update --namespace docs --name handbook --upstream-rights";
 const DECLARE = `${UPDATE} <none|per_item>`;
+// What a person with the admin role runs to declare it: the dry run, then its hash.
+const STEPS = `runs \`${DECLARE} --dry-run\`, then the same command with \`--collection-wide-ack <hash>\` in place of \`--dry-run\` (or with neither, where the dry run finds nothing to acknowledge)`;
 
 afterEach(() => {
   cleanup();
@@ -74,7 +76,9 @@ describe("Acknowledgement", () => {
   });
 
   // Fails when a missing declaration names only Edit assignment, which only the source's
-  // assigner can save, and not the update command a person with the admin role runs.
+  // assigner can save, and not the update command a person with the admin role runs, or
+  // names that command without its dry run and hash: sent alone, a declaration that needs
+  // the acknowledgement is refused.
   it("says a widened acknowledgement is due, and a missing declaration with no Renew", () => {
     card({ ...WIDE, acknowledgement: "ack_due" }, true);
     expect(
@@ -84,7 +88,7 @@ describe("Acknowledgement", () => {
     card({ ...WIDE, acknowledged_at: null, acknowledgement: "declaration_due" }, true);
     expect(
       screen.getByText(
-        `Upstream rights not declared: its assigner declares them in Edit assignment, or a person with the admin role runs \`${DECLARE}\``,
+        `Upstream rights not declared: its assigner declares them in Edit assignment, or a person with the admin role ${STEPS}`,
       ),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Renew" })).toBeNull();
@@ -108,7 +112,7 @@ describe("Acknowledgement", () => {
     card({ ...due, acknowledgement: "declaration_due" }, false, vi.fn(), true);
     expect(
       screen.getByText(
-        `Declaration due by ${listTimeTitle(DUE)}: from then it serves nothing until its assigner declares its upstream rights in Edit assignment, or a person with the admin role runs \`${DECLARE}\`.`,
+        `Declaration due by ${listTimeTitle(DUE)}: from then it serves nothing until its assigner declares its upstream rights in Edit assignment, or a person with the admin role ${STEPS}.`,
       ),
     ).toBeInTheDocument();
     expect(screen.getByText(declarationDueWords(DECLARE, ` by ${listTimeTitle(DUE)}`))).toBeInTheDocument();

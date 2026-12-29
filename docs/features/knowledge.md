@@ -4326,8 +4326,9 @@ its update's dry run, and so its card's **Renew**, answers 422 `nothing_to_previ
 the card words as nothing to acknowledge. Only a person ends that withhold: a person with
 the admin role declares `none` again, as the card's banner then says,
 `loom knowledge source update --namespace <ns> --name <source> --upstream-rights none`, or
-a person sends the source's assignment again over HTTP. The same assignment sent again by
-a bot, a service account or an agent over MCP is applied and leaves the source withheld.
+the person who assigned it sends its assignment again over HTTP (anyone else's assignment
+is refused 403 `SOURCE_MANAGED_BY_REGISTRANT`). The same assignment sent again by a bot, a
+service account or an agent over MCP is applied and leaves the source withheld.
 
 No acknowledgement can be given ahead of that first report to a table source that declares
 `none`, since until then it takes none: its update's dry run answers 422
@@ -4359,8 +4360,9 @@ that takes none. `acknowledgement_due_at` carries the deadline of a source that 
 only for a worker source that needs it for none of its declaration, a mapped spec or its
 card's mail or ignored access columns: one that lacks nothing but a declaration, and one
 whose due stamp nothing needs now, which only a declaration of `none` or a person's
-assignment ends), and for a worker source `upstream_rights` and `upstream_rights_at`
-carry its declaration and when it was made.
+assignment ends; absent for a worker source whose card could not be read, with
+`cards_unread` in `degraded`), and for a worker source `upstream_rights` and
+`upstream_rights_at` carry its declaration and when it was made.
 List and inspect also say who made it, in `upstream_rights_by`, as the audit row of the
 update or assignment that stored it names the caller (absent when that row cannot be read,
 as after `LOOM_RETENTION_AUDIT_LOG_DAYS` ages it out; a read of the audit log that fails
