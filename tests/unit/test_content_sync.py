@@ -35,6 +35,7 @@ from tests.unit.test_knowledge_source_sync import (
     _listings,
     _request_worker,
     _source,
+    _uri,
     _World,
 )
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
@@ -493,6 +494,27 @@ def test_a_source_whose_org_holds_every_turn_slot_waits_for_a_later_pass(world: 
     gate.slots = 1
     ran = asyncio.run(source_sync.run_sync(content_gate=gate))
     assert (ran.synced, ran.changed) == (1, 1)
+
+
+@pytest.mark.parametrize("content", [True, False])
+def test_a_source_in_a_content_namespace_is_not_held_to_the_source_bound(
+    world: _World, monkeypatch: pytest.MonkeyPatch, content: bool
+) -> None:
+    """Its org's quotas hold the documents of a source in a content namespace
+    (docs/architecture/content-shards.md#quotas): its turn writes past
+    `knowledge_source_max_documents`, and a source in another namespace, under the same
+    gate, stops at it."""
+    monkeypatch.setattr(settings, "knowledge_source_max_documents", 1)
+    gate = _Gate(placed={(ORG, NS if content else "another-namespace")})
+    _feed(world)
+    world.files = [
+        _file("doc1", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("doc2", DOCS, REV1),
+    ]
+    asyncio.run(source_sync.run_sync(content_gate=gate))
+    written = [_uri("doc1"), _uri("doc2")] if content else [_uri("doc1")]
+    assert sorted(world.docs) == written
+    assert gate.taken == ([ORG] if content else [])
 
 
 def _gate_module(monkeypatch: pytest.MonkeyPatch, gate: _Gate) -> None:

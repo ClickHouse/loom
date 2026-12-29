@@ -3982,11 +3982,15 @@ _UNTRANSCRIBED = {
     "stt_unpriced. A platform admin sets the price.",
 }
 # The warning on route `none` before every process transcribes a source's media, when the
-# answer names no kind (`untranscribed` empty).
+# answer names no kind (`untranscribed` empty): it reads no route then, so a kind no route
+# takes is named only once every process does.
 _ROLLOUT = (
     "Not every Loom process on this deployment transcribes a source's audio and video yet, "
-    "so nothing is transcribed until every one runs the build that does."
+    "so nothing is transcribed for now; a later dry run or check names any kind no "
+    "transcriber takes."
 )
+# What a cost clause adds when a local transcriber takes some of the hours, which cost nothing.
+_REMOTE_SHARE = " for the hours the remote transcriber takes"
 # What an answer says of a source that transcribes when its projection could not be read.
 _UNREAD = (
     "The audio and video this source transcribes could not be counted just now; a later "
@@ -4007,18 +4011,20 @@ def _transcription_lines(t: object) -> list[str]:
     """What an add dry run's or a check's `transcription` projection says, the sentences
     the dashboard shows (`transcriptionLines`): the hours a window transcribes against the
     namespace's daily quota (for a Drive source that transcribes each file once, that it
-    does), the first sync's (Drive) or backfill's (recording) hours, days and cost, and a
-    warning when the quota does not cover a window. In place of them one warning when no
-    transcriber takes the media (`none`), or not every process transcribes it yet (`none`
-    with `untranscribed` empty), or when a remote one with no price takes some of it and
-    the answer, a previous build's, has no `untranscribed`; before them one for each
-    reason a kind no file of which is transcribed is named for (`untranscribed`), and one
-    when a remote transcriber with no price takes some files though no kind is named for
-    it, these alone when no file was counted (`files_counted`). With no file counted at a
-    daily quota of 0, a warning that nothing is transcribed stands in place of the hours,
-    after those. "At least" in place of "about" for a floor (`cut`), "about" for an
-    estimate (`estimated`), else "at most" for a recording source that keeps the store's
-    own meeting transcripts (`meeting_transcripts`), with a line saying why. [] for none."""
+    does), the first sync's (Drive) or backfill's (recording) hours, days and cost (of the
+    hours the remote transcriber takes, said so when a local one takes the rest:
+    `partly_local`), and a warning when the quota does not cover a window. In place of
+    them one warning when no transcriber takes the media (`none`), or not every process
+    transcribes it yet (`none` with `untranscribed` empty), or when a remote one with no
+    price takes some of it and the answer, a previous build's, has no `untranscribed`;
+    before them one for each reason a kind no file of which is transcribed is named for
+    (`untranscribed`), and one when a remote transcriber with no price takes some files
+    though no kind is named for it, these alone when no file was counted
+    (`files_counted`). With no file counted at a daily quota of 0, a warning that nothing
+    is transcribed stands in place of the hours, after those. "At least" in place of
+    "about" for a floor (`cut`), "about" for an estimate (`estimated`), else "at most" for
+    a recording source that keeps the store's own meeting transcripts
+    (`meeting_transcripts`), with a line saying why. [] for none."""
     if not isinstance(t, dict):
         return []
     recording = t.get("backfill_days") is not None
@@ -4052,14 +4058,14 @@ def _transcription_lines(t: object) -> list[str]:
         lines = [
             *warnings,
             f"{about.capitalize()} {_hours(t.get('audio_hours_per_window'))} of audio to "
-            f"transcribe every {window}{_cost(t.get('cost_usd_per_window'))}; {quota}",
+            f"transcribe every {window}{_cost(t.get('cost_usd_per_window'), t)}; {quota}",
         ]
     first = f"{about} {_hours(t.get('backfill_hours'))} of audio"
     if recording:
         first = f"First backfill: {first} over the last {_days(t.get('backfill_days'))}"
     else:
         first = f"First sync: {first}"
-    cost = _cost(t.get("backfill_cost_usd"))
+    cost = _cost(t.get("backfill_cost_usd"), t)
     if t.get("backfill_days_at_quota") is None:  # a quota of 0
         lines.append(f"{first}{cost}, {_NO_QUOTA}.")
     else:
@@ -4107,9 +4113,12 @@ def _days(raw: object) -> str:
     return f"{n:,} day" if n == 1 else f"{n:,} days"
 
 
-def _cost(raw: object) -> str:
-    """A cost clause, ", about $3.60"; '' for none."""
-    return f", about ${raw:,.2f}" if isinstance(raw, int | float) else ""
+def _cost(raw: object, t: Mapping[str, Any]) -> str:
+    """A cost clause, ", about $3.60"; '' for none. Of projection `t` some of whose hours a
+    local transcriber takes (`partly_local`), the clause says it prices only the rest."""
+    if not isinstance(raw, int | float):
+        return ""
+    return f", about ${raw:,.2f}{_REMOTE_SHARE if t.get('partly_local') else ''}"
 
 
 class _AppliedCheck:

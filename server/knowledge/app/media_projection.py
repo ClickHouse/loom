@@ -14,7 +14,8 @@ media a local or priced remote route takes counts: a format no route takes is co
 video goes to an unpriced remote one is `unpriced`, and counts its audio alone; each kind no
 file of which is transcribed is named, with why (`untranscribed`). A source none of whose
 files is transcribed reads no listing: it would count none. Only the hours a priced remote
-route takes cost anything.
+route takes cost anything, and a priced answer some of whose hours a local route takes
+says so (`partly_local`), as its cost leaves them out.
 
 The projection runs right after the probe, within what is left of its bound
 (`Probe.deadline`), and starts from what the probe read: a recording source's count of
@@ -322,8 +323,9 @@ async def _route(
     its cost is read for, each format's route capabilities (None when not read) and the
     kinds no file of which is transcribed (`_untranscribed`): `none` when no route takes
     any format it transcribes, which names every kind, or before every live replica
-    transcribes a source's media, which names none, since a turn counts each item
-    `skipped`, not `no_extractor`; `unread` when the replicas or a route's capabilities
+    transcribes a source's media, which reads no route and so names none: a turn then
+    counts an item a route takes `skipped`, and one no route takes `no_extractor` before
+    it asks the replicas; `unread` when the replicas or a route's capabilities
     could not be read, which names none; `unpriced` when a remote route with no price set
     takes some format, whose files are not transcribed, whatever the other formats'
     routes; else `remote` or `local`. A remote route among the formats' routes decides the
@@ -650,7 +652,8 @@ def _answer(
     transcribes each file once, which no window outruns) and `backfill_s` for the first
     sync or backfill: hours rounded to 0.1 h, costs to 0.01 USD from the rounded hours a
     priced remote route takes, the share of the counted seconds it took, so the figures
-    agree as printed when it takes them all. A local route's hours cost nothing."""
+    agree as printed when it takes them all. A local route's hours cost nothing: a priced
+    answer some of whose seconds a local route took is `partly_local`."""
     quota_s = int(settings.knowledge_stt_daily_audio_seconds)
     backfill = _hours(backfill_s)
     hours = _hours(window_s) if window_s is not None else None
@@ -675,6 +678,7 @@ def _answer(
         backfill_days_at_quota=math.ceil(backfill * 3600 / quota_s) if quota_s else None,
         cost_usd_per_window=cost(window_s),
         backfill_cost_usd=cost(backfill_s),
+        partly_local=route == "remote" and read.remote_seconds < read.seconds,
         route=route,
         meeting_transcripts=meeting_transcripts,
         untranscribed=untranscribed,

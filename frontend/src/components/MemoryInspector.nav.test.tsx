@@ -34,6 +34,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     getMemory: vi.fn(),
+    getMemoryById: vi.fn(),
     memoryHistory: vi.fn(async () => ({ rows: [] })),
     // The server's shape: `results`, each with the entities it shares with this memory.
     memoryRelated: vi.fn(async () => ({
@@ -87,7 +88,7 @@ vi.mock("../api", async (importOriginal) => {
   };
 });
 vi.mock("./SessionBriefPanel", () => ({ SessionBriefPanel: () => null }));
-import { getConversationThread, getMemory, getProvenance, memoryRelated, relatedFacts } from "../api";
+import { getConversationThread, getMemory, getMemoryById, getProvenance, memoryRelated, relatedFacts } from "../api";
 
 const writer: WhoAmI = {
   authenticated: true,
@@ -233,11 +234,34 @@ describe("an entity on a memory opens in place", () => {
   });
 
   it("on the Graph, a redirect follows into the page's own drawer", async () => {
-    vi.mocked(getMemory).mockResolvedValue({ ...DETAIL, status: "duplicate", canonical_key: "api/limits" });
+    vi.mocked(getMemory).mockResolvedValue({
+      ...DETAIL,
+      status: "duplicate",
+      canonical_key: "api/limits",
+      duplicate_of: "original",
+    });
+    vi.mocked(getMemoryById).mockResolvedValue({
+      ...DETAIL,
+      memory_id: "original",
+      namespace: identity.namespace,
+      memory_key: "api/limits",
+      agent: "api",
+      user_id: "docs",
+      session_id: "usage",
+    });
     const onInspectMemory = vi.fn();
     await open({ onInspectMemory });
     await userEvent.click(screen.getByTestId("redirect-badge"));
-    expect(onInspectMemory).toHaveBeenCalledWith("api/limits");
+    expect(onInspectMemory).toHaveBeenCalledWith("api/limits", {
+      identity: {
+        org: identity.org,
+        namespace: identity.namespace,
+        agent: "api",
+        user_id: "docs",
+        session_id: "usage",
+      },
+      memoryId: "original",
+    });
     expect(useStore.getState().inspectedMemoryKey).not.toBe("api/limits");
   });
 
@@ -287,6 +311,46 @@ describe("an entity on a memory opens in place", () => {
     expect(await within(pop).findByText("Couldn't load neighbours: down")).toBeInTheDocument();
     expect(within(pop).queryByText("Mentioned only in this memory")).toBeNull();
     expect(within(pop).queryByText("None recorded")).toBeNull();
+  });
+
+  it("opens a writer’s own mentions after a redirect to the same key", async () => {
+    const source = { ...identity, agent: "copy", user_id: "one", session_id: "first" };
+    const target = { ...source, agent: "original", session_id: "other" };
+    const key = "api/rate-limit";
+    const panel = (writer: typeof source, id: string) => (
+      <MemoryInspector
+        identity={writer}
+        memoryKey={key}
+        expectedId={id}
+        verifyWriter
+        onClose={() => {}}
+        onChanged={() => {}}
+      />
+    );
+    vi.mocked(getMemory).mockResolvedValue({ ...DETAIL, ...source, memory_id: "copy-id" });
+    const drawer = render(panel(source, "copy-id"));
+    await screen.findByText("the public API allows 100 requests a minute");
+    await userEvent.click(chip("rate limiting"));
+    const first = await screen.findByRole("dialog", { name: "Entity rate limiting" });
+    expect(await within(first).findByText("api/quota")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(first).not.toBeInTheDocument());
+    vi.mocked(getMemory).mockResolvedValue({
+      ...DETAIL,
+      ...target,
+      memory_id: "source-id",
+      value: "New cap on API requests",
+    });
+    vi.mocked(memoryRelated).mockResolvedValueOnce({
+      results: [{ memory_key: "limits/requests", shared_entities: ["rate limiting"], overlap_count: 1 }],
+    });
+    drawer.rerender(panel(target, "source-id"));
+    await screen.findByText("New cap on API requests");
+    await userEvent.click(chip("rate limiting"));
+    const second = await screen.findByRole("dialog", { name: "Entity rate limiting" });
+    expect(await within(second).findByRole("button", { name: "limits/requests" })).toBeVisible();
+    expect(within(second).queryByText("api/quota")).toBeNull();
+    expect(memoryRelated).toHaveBeenCalledWith(target, key, 100);
   });
 
   it("reads memory.related once for the memory, however many entity popovers open", async () => {

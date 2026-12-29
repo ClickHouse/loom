@@ -16254,6 +16254,7 @@ type KnowledgeSourceTranscription struct {
 	BackfillDaysAtQuota Optional[int64]                 `json:"backfill_days_at_quota,omitempty"`
 	CostUsdPerWindow    Optional[float64]               `json:"cost_usd_per_window,omitempty"`
 	BackfillCostUsd     Optional[float64]               `json:"backfill_cost_usd,omitempty"`
+	PartlyLocal         *bool                           `json:"partly_local,omitempty"`
 	Route               string                          `json:"route"`
 	Untranscribed       *[]KnowledgeSourceUntranscribed `json:"untranscribed,omitempty"`
 	MeetingTranscripts  *bool                           `json:"meeting_transcripts,omitempty"`

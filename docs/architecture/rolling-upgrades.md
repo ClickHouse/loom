@@ -27131,19 +27131,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       terms, which N-1's closed terms model refuses, and a commit's `mailbox_members`, each
       thread's list from its own listing of the mailbox, which N-1's commit model ignores,
       so no N-1 process would check a thread against it; below it N's worker sends neither.
-      N holds a mirrored thread's put to its mailbox's member report and answers
-      `mailbox_members_unknown`, `access_mismatch` and `acl_too_large` only past the gate,
-      since below it no worker reports members, and only on a turn whose claim lists
-      `mail_members` among its `features`, which N's worker sends and N's claim records in
-      the sync state (`mail_access.MEMBERS_TURN_KEY`); it refuses such a put 503
-      `fleet_unread` while it cannot read the live processes rather than skip the check. A
-      worker deploys apart from the servers and the gate does not count it, so an N-1
-      worker may run turns past the gate: it lists no `mail_members`, reports no members
-      and fails its turn on a put status it does not know, so N writes each of its threads
-      as below the gate, with the list its mapping's fetch names unchecked, answers a list
-      past the cap `access_missing`, and a thread written so keeps that list until N's
-      worker sends it again, when the thread changes or its list comes due. The card
-      fields `external_senders`, `sender_exclusions`, `automated_senders` and
+      N holds a mirrored thread's put to its mailbox's latest member report, when that
+      listing was complete, and answers `mailbox_members_unknown`, `access_mismatch` and
+      `acl_too_large` only past the gate, since below it no worker reports members, and
+      only on a turn whose claim listed `mail_members` among its `features`, which N's
+      worker sends and N's claim records in the sync state (`mail_access.MEMBERS_TURN_KEY`);
+      it refuses such a put 503 `fleet_unread` while it cannot read the live processes
+      rather than skip the check. A worker deploys apart from the servers and the gate does
+      not count it, so an N-1 worker may run turns past the gate. It lists no
+      `mail_members`, so N checks none of its threads and answers it none of those statuses,
+      any of which would end its turn with the last commit's error `internal`. N writes
+      each of its threads as below the gate, with the list its mapping's fetch names
+      unchecked, answers a list past the cap `access_missing`, and a thread written so keeps
+      that list until N's worker sends it again, when the thread changes or its list comes
+      due. The card fields `external_senders`, `sender_exclusions`, `automated_senders` and
       `attachment_names`, and terms that state `outside_bodies`, are taken on
       `knowledge.source.worker_assign`, its preview and `knowledge.source.update` only past
       the gate (503 `OVERLOADED`, `reason: "rollout_incomplete"`): N-1 reads the mail
@@ -27169,53 +27170,52 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       nothing, so its acknowledgement stands for a mailbox N-1 added during the roll. On a
       turn N does not check, below the gate or from an N-1 worker past it, a mirrored mail
       source writes no thread while its puts carry no list, and one whose mapping's fetch
-      names access paths writes that list unchecked, as N-1 writes it.
-      N's rolling leg sweeps a worker-fed source whose terms in force bound its copies,
-      purging each copy past its expire age with no fetch, and N writes a put of such a
-      copy past its re-derive age anew; N-1's leg skips worker-fed sources and N-1 answers
-      such a put `unchanged`, so a copy N-1 kept is purged by N's next sweep and written
-      again by the worker's next put. A copy N-1 writes carries no rolling stamp, as does
-      one written before the source's terms bound its copies: N judges a suite pin of a
-      copy, `loom decisions extract` of one and the decision mining worker's pass over one
-      by the window of the source that wrote it whatever its stamp, reading the active
-      source a copy's address names, and puts a copy whose source it does not find, a
-      removed source's included, under the default window.
-      N-1 reads no window for a worker-fed source and publishes such a pin and its mining
-      worker mines such a copy, and its `loom decisions extract` refuses a copy stamped
-      while its source's terms bound its copies once they bind none, which N mines. N also
-      counts such an unstamped copy as rolling while its source's terms bound its copies
-      or once its source is removed, reading the source's window only where text derived
-      from the copy would be kept and never on a search, so an ask over one skips the
-      response cache and stores no precedent, the curator drafts nothing from one and the
-      restatement search of a decision mined from one stores no statement. N-1 still
-      judges a copy by its stamp and kind alone, so an ask, a curator pass or a
-      restatement search N-1 serves during the roll keeps text derived from an unstamped
-      one as from any other document: a response cache row until the cache's 7-day TTL, a
-      precedent until its 30-day TTL, the restatement's query in the search trace log
-      until its 180-day TTL and in a query node with no TTL, and a curator draft with no
-      TTL, which its review keeps; an erasure of their namespace removes any of them
-      sooner. A copy of such a source a legal hold kept gets a deferred record from N's
-      sweep, which N's release leg judges by the source's window and N-1's removes
-      whatever the copy's age, since N-1 reads no window for a worker-fed source; the
-      worker's next put writes it again. N mines a worker-fed source under a window only
-      on a switch an admin set, and a mirrored one not at all, refusing its switch on
-      (`BAD_CONFIG` naming `mine_decisions`); N-1 reads no window when it mines, so during
-      the roll it mines a namespace one on its origin's default and a mirrored one on its
-      switch, into the mirror, and records no copy range for either.
-      While an N-1 process may write, judged by the heartbeats of processes below the
-      gate, kept once they stop, plus the live window and the shutdown drain, N's sweep
-      counts no read of a worker-fed source's edges as complete, so a read that reaches
-      the last edge, in the namespace or the mirror, is followed by another from the
-      first, and N stamps those decisions due at once, since no range keeps them: model
-      calls spent on decisions N removes. A switch on that N-1
-      takes over that default writes nothing, so N mines the source only once an admin
-      sends it to N. N's sweep also stamps the decisions a mirrored source mined into the
-      mirror before a window bounded its copies, and the decision cascade purges them with
-      the window. The answer fields `mail_terms_line`, `external_senders_effective`,
-      the `applied` of `knowledge.source.update`, which names the stamp of a card edit that
-      adds a mailbox and which N-1 leaves out, and, on list and inspect, the stored sender
-      fields, the commit counts and a thread part's `omitted_bodies`, `external_left_out`
-      and `excluded_left_out` are additive. A rollback leaves the sender fields and
+      names access paths writes that list unchecked, as N-1 writes it. N's rolling leg
+      sweeps a worker-fed source whose terms in force bound its copies, purging each copy
+      past its expire age with no fetch, and N writes a put of such a copy past its
+      re-derive age anew; N-1's leg skips worker-fed sources and N-1 answers such a put
+      `unchanged`, so a copy N-1 kept is purged by N's next sweep and written again by the
+      worker's next put. A copy N-1 writes carries no rolling stamp, as does one written
+      before the source's terms bound its copies: N judges a suite pin of a copy,
+      `loom decisions extract` of one and the decision mining worker's pass over one by
+      the window of the source that wrote it whatever its stamp, reading the active source
+      a copy's address names, and puts a copy whose source it does not find, a removed
+      source's included, under the default window. N-1 reads no window for a worker-fed
+      source and publishes such a pin and its mining worker mines such a copy, and its
+      `loom decisions extract` refuses a copy stamped while its source's terms bound its
+      copies once they bind none, which N mines. N also counts such an unstamped copy as
+      rolling while its source's terms bound its copies or once its source is removed,
+      reading the source's window only where text derived from the copy would be kept and
+      never on a search, so an ask over one skips the response cache and stores no
+      precedent, the curator drafts nothing from one and the restatement search of a
+      decision mined from one stores no statement. N-1 still judges a copy by its stamp
+      and kind alone, so an ask, a curator pass or a restatement search N-1 serves during
+      the roll keeps text derived from an unstamped one as from any other document: a
+      response cache row until the cache's 7-day TTL, a precedent until its 30-day TTL,
+      the restatement's query in the search trace log until its 180-day TTL and in a query
+      node with no TTL, and a curator draft with no TTL, which its review keeps; an
+      erasure of their namespace removes any of them sooner. A copy of such a source a
+      legal hold kept gets a deferred record from N's sweep, which N's release leg judges
+      by the source's window and N-1's removes whatever the copy's age, since N-1 reads no
+      window for a worker-fed source; the worker's next put writes it again. N mines a
+      worker-fed source under a window only on a switch an admin set, and a mirrored one
+      not at all, refusing its switch on (`BAD_CONFIG` naming `mine_decisions`); N-1 reads
+      no window when it mines, so during the roll it mines a namespace one on its origin's
+      default and a mirrored one on its switch, into the mirror, and records no copy range
+      for either. While an N-1 process may write, judged by the heartbeats of processes
+      below the gate, kept once they stop, plus the live window and the shutdown drain,
+      N's sweep counts no read of a worker-fed source's edges as complete, so a read that
+      reaches the last edge, in the namespace or the mirror, is followed by another from
+      the first, and N stamps those decisions due at once, since no range keeps them:
+      model calls spent on decisions N removes. A switch on that N-1 takes over that
+      default writes nothing, so N mines the source only once an admin sends it to N. N's
+      sweep also stamps the decisions a mirrored source mined into the mirror before a
+      window bounded its copies, and the decision cascade purges them with the window. The
+      answer fields `mail_terms_line`, `external_senders_effective`, the `applied` of
+      `knowledge.source.update`, which names the stamp of a card edit that adds a mailbox
+      and which N-1 leaves out, and, on list and inspect, the stored sender fields, the
+      commit counts and a thread part's `omitted_bodies`, `external_left_out` and
+      `excluded_left_out` are additive. A rollback leaves the sender fields and
       `outside_bodies` stored, which N-1 ignores and drops at its next write of the card,
       the member reports in the sync state, which N-1's commit keeps or replaces, and a
       claim's `mail_members_turn` record, which N-1 reads nowhere. N-1 ignores the whole
@@ -27399,6 +27399,43 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback. The switch is one row per org, written whole by its builder
       (`tests/unit/test_org_public_grants.py`); the mixed-version gate turns the
       switch on before it checks rule 867, and does not check this rule.
+
+1080. **A cached response of `memory.ask` lists the memory keys its hits quote, and the
+      premise check prints a trusted row from the window's hit of that row** (no
+      migration; no wire field added or removed; a cache row keeps its shape). On N an ask
+      publishes one list of keys when its window is settled, and every row of
+      `loom.llm_response_cache` it stores from then on lists it (`window_keys`): the keys
+      of each row of the window and of each ranked row the window leaves out. A hit is
+      listed under its own key and, where it carries them, under the keys of the memories
+      it quotes: a chunk's parent memory (`parent_memory_key`), the memories a session
+      digest compressed, and the memory a current-state observation repeats. A synthesis
+      prompt stands for the ranked rows the window leaves out with one line (their count,
+      a date span and some of their keys), the choice of the facts whose source turns to
+      open prints them as candidates, and the consistency judge reads an answer written
+      from such a prompt. A hit that carries no key of a memory row (an entity summary, a
+      computed row, a typed record or a session passage with no parent memory) is listed
+      under its own key. N-1 lists a hit's own key only, and no ranked row the window
+      leaves out. A user erasure and `memory.redact` delete a cache row by the memory keys
+      it lists, by the same predicates on both builds, and the cache key of a call does
+      not change, so each build reads, serves and deletes the rows the other stored. A
+      delete by a memory's key finds a row N-1 wrote from a chunk, an observation or a
+      digest of that memory, or from a ranked row the window left out, only through the
+      other keys the row lists, on either build; otherwise the row expires by the table's
+      TTL, at a merge once 7 days have passed since it was written. N's premise check
+      prints each pinned or human-verified row from the window's hit of that same stored
+      row (namespace, agent, user, session and key), and leaves out a chunk, a
+      current-state observation, a governed definition's shared copy, a hit whose leg read
+      no identity or no namespace of its row, and a hit whose own row the trust read did
+      not return. N-1 matches the trust read to the window by key, so an ask can name a
+      premise conflict on an N-1 replica that N does not where the window holds a hit of a
+      trusted row's key that is not that row (another row of the key, a chunk, an
+      observation, a governed definition's shared copy, or a typed record keyed by it), or
+      that is that row while its leg read no identity or no namespace of it. No operator
+      step is needed. After a rollback N-1 lists a hit's own key in the rows it stores,
+      and serves and deletes the rows N stored by the keys they list; a rollback needs no
+      step. `tests/unit/test_ask_cache_window_keys.py` and
+      `tests/unit/test_ask_premise_check.py` check N's side, and the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

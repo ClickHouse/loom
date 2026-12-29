@@ -538,6 +538,7 @@ for (const width of [1400, 375]) {
             memory_id,
             namespace: NAMESPACE,
             memory_key: canonical ? "profile/home_city" : "profile/user_city",
+            agent: canonical ? "claude-code" : "cursor",
             value: canonical ? "Lives in Berlin" : "The user lives in Berlin, Germany, near the Spree",
             version: 1,
             pinned: false,

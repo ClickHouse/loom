@@ -4105,8 +4105,11 @@ The To decide tabs, in order:
   If the list fails, choose **Retry**. The dashboard shows duplicate lists and repairs to
   admins. An admin with access to only part of the namespace can still review duplicate documents.
   At the limit, **Review the 50 largest groups** previews the loaded groups. Otherwise choose **Review all duplicate memories**. Each selected
-  group lists the memory to keep and the copies to delete. Keep the canonical memory or the newest
-  by first write time. Uncheck any group to leave it alone. This needs no model.
+  group lists the memory to keep and the copies to delete. Choose **Keep the original in each group**
+  to keep the memory the copies point to. **Keep newest in each group** uses the time each
+  memory was first saved. Uncheck any group to leave it alone. This needs no model.
+  If two keys look the same, compare the writers and memory IDs. Open a copy and choose
+  **Open original** to follow it by ID. If the ID no longer matches, refresh the list.
   **Preview merges** skips memories in open conflicts and values kept with
   **Allow both**. It asks the model for the text of each group and writes nothing.
   Under `LOOM_LLM_PROVIDER=none` it is
