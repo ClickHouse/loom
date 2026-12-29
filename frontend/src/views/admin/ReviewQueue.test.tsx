@@ -3220,9 +3220,19 @@ describe("ReviewQueue", () => {
     },
   );
 
-  it.each(["first", "last"])(
-    "uses the newer recheck of earlier decisions when an older poll finishes %s",
-    async (order) => {
+  it.each([
+    ["first", "capped"],
+    ["last", "capped"],
+    ["first", "zero"],
+    ["first", "missing"],
+    ["last", "missing"],
+    ["first", "positive"],
+    ["first", "fails"],
+    ["first", "joined"],
+    ["last", "joined"],
+  ] as const)(
+    "uses the newer recheck of earlier decisions when an older poll finishes %s (%s)",
+    async (order, outcome) => {
       const work = counted({ conflict: 1 });
       work.counts.names_replaced.capped = true;
       vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
@@ -3230,15 +3240,19 @@ describe("ReviewQueue", () => {
       seed("ns-a", "admin");
       render(<ReviewQueue />);
       const again = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
-      const older = counted({ conflict: 4 });
-      older.counts.names_replaced.capped = true;
+      const older = counted({ conflict: 4, names_replaced: outcome === "positive" ? 1 : 0 });
+      older.counts.names_replaced.capped = outcome === "capped" || outcome === "joined";
+      if (outcome === "missing") {
+        delete older.counts.names_replaced;
+        older.unknown = ["names_replaced"];
+      }
       let finishPoll = () => {};
       let finishClick = () => {};
       invalidateShared("review_work:");
       vi.mocked(readReviewWork)
         .mockReturnValueOnce(
-          new Promise((r) => {
-            finishPoll = () => r(older);
+          new Promise((r, reject) => {
+            finishPoll = () => (outcome === "fails" ? reject(new Error("offline")) : r(older));
           }),
         )
         .mockReturnValueOnce(
@@ -3246,21 +3260,67 @@ describe("ReviewQueue", () => {
             finishClick = () => r(counted({ names_replaced: 2 }));
           }),
         );
-      const poll = readReviewCounts({ org: ORG, namespace: "ns-a" });
+      const id = { org: ORG, namespace: "ns-a" };
+      const poll = readReviewCounts(id).catch(() => null);
       await userEvent.click(again);
       expect(again).toHaveAttribute("aria-busy", "true");
+      const calls = vi.mocked(readReviewWork).mock.calls.length;
+      const joined = outcome === "joined" ? readReviewCounts(id) : null;
       const reply = async () => {
         finishPoll();
-        await poll;
+        await Promise.all([poll, joined]);
       };
       if (order === "first") await act(reply);
       await act(async () => finishClick());
       if (order === "last") await act(reply);
-      expect(tabNames()).toEqual(["Conflicts4", "Upstream changes2"]);
+      expect(tabNames()).toEqual([outcome === "fails" ? "Conflicts1" : "Conflicts4", "Upstream changes2"]);
       expect(again).not.toBeInTheDocument();
-      expect(older.counts.names_replaced.capped).toBe(true);
+      expect(vi.mocked(readReviewWork)).toHaveBeenCalledTimes(calls);
+      expect(older.counts.names_replaced?.n).toBe(outcome === "positive" ? 1 : outcome === "missing" ? undefined : 0);
+      expect(useStore.getState().reviewWork[`${ORG}/ns-a`]).toMatchObject({ unknown: [] });
     },
   );
+
+  it("withholds earlier decisions when the recheck says this role can no longer read them", async () => {
+    const work = counted({ conflict: 1 });
+    work.counts.names_replaced.capped = true;
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    const again = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
+    vi.mocked(readReviewWork).mockResolvedValueOnce({ counts: {}, hidden: ["names_replaced"], unknown: [] });
+    await userEvent.click(again);
+    await waitFor(() => expect(again).not.toBeInTheDocument(), WAIT);
+    expect(tabNames()).toEqual(["Conflicts1"]);
+    expect(useStore.getState().reviewWork[`${ORG}/ns-a`]).toMatchObject({ hidden: ["names_replaced"] });
+    expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
+  });
+
+  it("finishes checking earlier decisions while browsing the same namespace", async () => {
+    const work = counted({ conflict: 1 });
+    work.counts.names_replaced.capped = true;
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const again = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
+    let finish = () => {};
+    vi.mocked(readReviewWork).mockReturnValueOnce(
+      new Promise((r) => {
+        finish = () => r(counted({ names_replaced: 2 }));
+      }),
+    );
+    await userEvent.click(again);
+    await userEvent.click(screen.getByRole("button", { name: "Browse" }));
+    expect(again).not.toBeInTheDocument();
+    selected(/Auto-resolved/);
+    await act(async () => finish());
+    selected(/Auto-resolved/);
+    await userEvent.click(screen.getByRole("button", { name: "To decide" }));
+    expect(tabNames()).toEqual(["Conflicts1", "Upstream changes2"]);
+    expect(screen.queryByRole("button", { name: "Recheck count" })).toBeNull();
+  });
 
   it("rechecks earlier decisions alone and preserves the other worklist counts", async () => {
     const work = counted({ conflict: 2, upstream_changed: 1 });

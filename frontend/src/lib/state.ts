@@ -1118,8 +1118,37 @@ interface ReviewSnapshot extends ReviewWork {
 }
 
 let reviewRead = 0;
-export function nextReviewRead(): number {
-  return ++reviewRead;
+// A sidebar read can join a poll already in flight. Only the request has a start order.
+const pollOrder = new WeakMap<Promise<ReviewWork>, number>();
+
+/** Reserve the count at click time. An older poll can still update the other
+ * counts, but must not remove a pending recheck or replace its answer. */
+export function startEarlierCheck(scope: string): number | null {
+  const { reviewWork } = useStore.getState();
+  const work = reviewWork[scope];
+  if (!work || work === "failed" || !work.counts.names_replaced || work.hidden.includes("names_replaced")) return null;
+  const earlierCheck = ++reviewRead;
+  useStore.setState({ reviewWork: { ...reviewWork, [scope]: { ...work, earlierCheck } } });
+  return earlierCheck;
+}
+
+/** A role restriction supersedes a count. An incomplete poll may omit it. */
+export function withEarlierCount(
+  work: ReviewSnapshot,
+  earlierCheck: number,
+  count: ReviewWork["counts"][string] | undefined,
+): ReviewSnapshot {
+  const counts = { ...work.counts };
+  const hidden = work.hidden;
+  if (count) counts.names_replaced = count;
+  else delete counts.names_replaced;
+  return {
+    ...work,
+    earlierCheck,
+    counts,
+    unknown: work.unknown.filter((k) => k !== "names_replaced"),
+    hidden: !count && !hidden.includes("names_replaced") ? [...hidden, "names_replaced"] : hidden,
+  };
 }
 
 /** The sidebar and the queue share each namespace's worklist. A full read can
@@ -1128,25 +1157,25 @@ export function nextReviewRead(): number {
 export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
   const asked = useStore.getState().reviewDecisions;
   const scope = `${id.org}/${id.namespace}`;
-  const poll = nextReviewRead();
+  const request = sharedReviewWork(id);
+  const poll = pollOrder.get(request) ?? ++reviewRead;
+  pollOrder.set(request, poll);
   const keep = (work: ReviewWork | "failed") => {
     const state = useStore.getState();
     if (state.reviewDecisions !== asked) return;
     const held = state.reviewWork[scope];
     const prior = held === "failed" ? null : held;
-    if (prior?.poll && prior.poll > poll) return;
+    if (prior?.poll && prior.poll >= poll) return;
     let next: ReviewSnapshot | "failed" = work === "failed" ? work : { ...work, poll };
     if (prior?.earlierCheck && prior.earlierCheck > poll) {
       if (next === "failed") return;
-      // Never restore a count the current answer withholds.
-      if (next.counts.names_replaced && !next.hidden.includes("names_replaced")) {
-        next.earlierCheck = prior.earlierCheck;
-        next.counts = { ...next.counts, names_replaced: prior.counts.names_replaced };
+      if (!next.hidden.includes("names_replaced")) {
+        next = withEarlierCount(next, prior.earlierCheck, prior.counts.names_replaced);
       }
     }
     useStore.setState({ reviewWork: { ...state.reviewWork, [scope]: next } });
   };
-  return sharedReviewWork(id).then(
+  return request.then(
     (work) => {
       keep(work);
       return work;

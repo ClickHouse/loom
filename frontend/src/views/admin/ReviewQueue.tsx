@@ -80,7 +80,8 @@ import { ProposalsPanel } from "./Proposals";
 import { restateNoteOf, restateOf, useRestates } from "./restates";
 import {
   readReviewCounts,
-  nextReviewRead,
+  startEarlierCheck,
+  withEarlierCount,
   reviewDecided,
   STEWARDSHIP_ITEM_KEYS,
   setViewParam,
@@ -632,7 +633,8 @@ function countNotice(
 
 /** The search for memories about earlier decisions can run out of time before its first
  * match. Recount just that kind on request, leaving the other counts and every list alone. */
-function RecheckEarlierDecisions() {
+function RecheckEarlierDecisions({ visible }: { visible: boolean }) {
+  const mounted = useMounted();
   const { org, namespace } = useIdentity();
   const button = useRef<HTMLButtonElement | null>(null);
   // Either this click or a background poll can remove the focused control.
@@ -642,40 +644,36 @@ function RecheckEarlierDecisions() {
   }, []);
   const [phase, setPhase] = useState<"idle" | "checking" | "incomplete">("idle");
   const retry = async () => {
+    const scope = `${org}/${namespace}`;
     const decisions = useStore.getState().reviewDecisions;
-    const earlierCheck = nextReviewRead();
+    const earlierCheck = startEarlierCheck(scope);
+    if (earlierCheck === null) return;
     setPhase("checking");
     const result = await readReviewWork({ org, namespace }, { fresh: true }, ["names_replaced"]).catch(() => null);
-    const scope = `${org}/${namespace}`;
     const state = useStore.getState();
     // A later poll or a decision owns the new answer, even if this click finishes last.
-    if (!button.current) return;
+    if (!mounted.current) return;
     const work = state.reviewWork[scope];
-    if (
-      !work ||
-      work === "failed" ||
-      state.reviewDecisions !== decisions ||
-      (work.poll ?? 0) > earlierCheck ||
-      (work.earlierCheck ?? 0) > earlierCheck ||
-      !work.counts.names_replaced ||
-      work.hidden.includes("names_replaced")
-    ) {
+    if (!work || work === "failed" || state.reviewDecisions !== decisions || work.earlierCheck !== earlierCheck) {
       setPhase("idle");
       return;
     }
-    const count = result?.counts.names_replaced;
-    if (!count || (count.capped && !count.n)) {
+    const hidden = result?.hidden.includes("names_replaced");
+    const count = hidden ? undefined : result?.counts.names_replaced;
+    if (!hidden && (!count || (count.capped && !count.n))) {
       setPhase("incomplete");
       return;
     }
     forgetShared(`review_work:${scope}`);
-    const next = { ...work, earlierCheck, counts: { ...work.counts, names_replaced: count } };
+    const next = withEarlierCount(work, earlierCheck, count);
     useStore.setState({ reviewWork: { ...state.reviewWork, [scope]: next } });
+    if (!count || !button.current) return;
     toast(
       count.n ? "Updated the count for earlier decisions." : "No memories need review for earlier decisions.",
       "ok",
     );
   };
+  if (!visible) return null;
   return (
     <div className="mb-3 flex flex-wrap items-center gap-2">
       <span role="status" className="text-sm text-text-muted">
@@ -1189,13 +1187,14 @@ export function ReviewQueue() {
           {notice}
         </p>
       )}
-      {notice &&
+      {/* Keep an in-flight count when the reader switches to Browse. */}
+      {memory &&
         wholeNamespace &&
         held &&
         held !== "failed" &&
         held.counts.names_replaced?.capped &&
         !held.counts.names_replaced.n &&
-        !held.hidden.includes("names_replaced") && <RecheckEarlierDecisions key={scopeKey} />}
+        !held.hidden.includes("names_replaced") && <RecheckEarlierDecisions key={scopeKey} visible={!!notice} />}
       {tab === null ? (
         choose || work === null || first !== null ? (
           <TableSkeleton label="Loading the review queue" />
