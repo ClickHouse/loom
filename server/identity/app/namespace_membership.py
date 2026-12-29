@@ -25,7 +25,7 @@ from server.core.errors import AuthInsufficientError, NotFoundError
 from server.core.grant_sql import LIVE_GRANT, UNENDED_GRANT, unended_grant
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
-from server.core.principals import is_public
+from server.core.principals import is_platform, is_public, subject_in
 from server.identity.api.models import (
     NamespaceAccessibleEntry,
     NamespaceCancelRequestInput,
@@ -45,7 +45,7 @@ from server.identity.api.models import (
 )
 from server.identity.app import namespace as _registry
 from server.identity.app import namespace_kinds
-from server.identity.app.grants import last_admin_taken, public_reserved
+from server.identity.app.grants import PLATFORM_BY_CREATE, last_admin_taken, public_reserved
 from server.identity.app.invites import tell_admins
 from server.identity.app.namespace_classification import RESTRICTED, config_classification
 from server.identity.domain import join_policy as _jp
@@ -110,7 +110,9 @@ async def handle_namespace_join(
     then the row spelled as the caller. A row stored under the reserved subject `public`
     is the public principal's and no person's (`_row_spellings`): the join neither counts
     it nor writes over it, and a join as `public`, which only a server with sign-in off
-    takes, writes nothing.
+    takes, writes nothing. A platform admin's join in another org, where it is
+    `platform:<subject>`, is refused: an org admin gives its grants with `grants.create`
+    alone (`PLATFORM_BY_CREATE`).
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
@@ -124,13 +126,16 @@ async def handle_namespace_join(
     _refuse_outside_role_map("namespace.join", input.org, input.namespace)
     if is_collection(input.namespace):
         raise ValidationError("a collection is shared by grants, not joined")
+    auth = current_auth()
+    if auth is not None and is_platform(subject_in(auth, input.org)):
+        raise ValidationError(PLATFORM_BY_CREATE)
     # The gate's label step; a waiting caller holds no read of the name, so keep its labels.
-    shown = await namespace_labels.admits(current_auth(), input.org, input.namespace, keep="labels")
+    shown = await namespace_labels.admits(auth, input.org, input.namespace, keep="labels")
     if shown is None:
         raise _unverified(input)
     if not shown:
         raise _absent(input)
-    caller = _registry.resolve_subject(input.subject)
+    caller = _registry.resolve_subject(input.org, input.subject)
     held = sorted(await _caller_rows(input.org, input.namespace, caller), key=_write_order)
     subject = held[0][0] if held else caller
     async with grant_change(input.org, input.namespace, subject):
@@ -605,7 +610,7 @@ async def handle_namespace_leave(
     a row dropped before it stays dropped.
     """
     _refuse_outside_role_map("namespace.leave", input.org, input.namespace)
-    caller = _registry.resolve_subject(input.subject)
+    caller = _registry.resolve_subject(input.org, input.subject)
     with own_write_reads():
         held = [
             (subject, row)
@@ -745,7 +750,7 @@ async def handle_namespace_cancel_request(
     spelling, or one of several, is audited as its write lands (`_drop`). Answers with the
     first request cleared."""
     _refuse_outside_role_map("namespace.cancel_request", input.org, input.namespace)
-    caller = _registry.resolve_subject(input.subject)
+    caller = _registry.resolve_subject(input.org, input.subject)
     out = NamespaceCancelRequestOutput(cancelled=False, namespace=input.namespace)
     asking = [
         subject
@@ -1096,7 +1101,7 @@ async def handle_namespace_list_mine(
     from server.identity.app.namespace_kinds import configured_kinds
 
     ch = get_client()
-    caller = _registry.resolve_subject(input.subject)
+    caller = _registry.resolve_subject(input.org, input.subject)
 
     # The personal namespace is provisioned by the transports' admission
     # gate (server.transport.gates.authorize →
@@ -1473,14 +1478,14 @@ async def _grant_state(ch: Any, org: str, subject: str) -> _Grants:
     return _Grants(subjects, live, seen & live)
 
 
-def _taker() -> str:
-    """The subject whose acts take a namespace up: the token's, and with sign-in off the
-    single user."""
+def _taker(org: str) -> str:
+    """The subject whose acts take a namespace of `org` up: the token's as it is in `org`
+    (`subject_in`), and with sign-in off the single user."""
     from server.auth.context import current_auth
     from server.auth.default_namespace import auth_off_subject
 
     auth = current_auth()
-    return auth.subject if auth is not None else auth_off_subject()
+    return subject_in(auth, org) if auth is not None else auth_off_subject()
 
 
 async def taken_up(
@@ -1514,7 +1519,7 @@ async def taken_up(
         for ns in namespaces
         if auth is not None and (names_namespace(auth, org, ns) or owns_personal(auth, org, ns))
     }
-    subject = _taker()
+    subject = _taker(org)
     unnamed = set(namespaces) - taken
     if not unnamed or not subject:
         return [ns for ns in namespaces if ns in taken]
@@ -1544,7 +1549,7 @@ async def taken_up_memory_namespaces(org: str, home: str) -> list[str]:
     answer: the list answers after the slower of the two, not after both in turn."""
     from server.auth.fanout import namespaces_to_search
 
-    subject = _taker()
+    subject = _taker(org)
     own = asyncio.ensure_future(_grant_state(get_client(), org, subject)) if subject else None
     try:
         split = await namespaces_to_search(org, home, "all_mine", kinds="memory")
@@ -1566,7 +1571,7 @@ async def taken_up_document_namespaces(org: str, home: str) -> list[str]:
     from server.auth.fanout import resolve_fanout
     from server.settings import settings
 
-    subject = _taker()
+    subject = _taker(org)
     own = asyncio.ensure_future(_grant_state(get_client(), org, subject)) if subject else None
     try:
         kinds = str(settings.knowledge_search_fanout_kinds)
@@ -1621,7 +1626,7 @@ async def handle_namespace_mark_seen(
     `is_new` indicator on subsequent list_mine calls."""
     _refuse_outside_role_map("namespace.mark_seen", input.org, input.namespace)
     ch = get_client()
-    caller = _registry.resolve_subject(input.subject)
+    caller = _registry.resolve_subject(input.org, input.subject)
     now = datetime.now(UTC).replace(tzinfo=None)
     # Committed, not batched: the table is partitioned by org, so a shared flush still
     # makes a part per org, and a flush that spans more than 100 orgs fails for every

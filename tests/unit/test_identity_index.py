@@ -713,7 +713,7 @@ def register(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
         events.append(f"gone {email}")
 
     monkeypatch.setattr(namespace, "get_client", Client)
-    monkeypatch.setattr(namespace, "resolve_subject", lambda: "bob")
+    monkeypatch.setattr(namespace, "resolve_subject", lambda _org: "bob")
     monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=Role.ADMIN))
     monkeypatch.setattr(identity_index, "on", lambda: True)
     monkeypatch.setattr(identity_index, "bounded", bounded)

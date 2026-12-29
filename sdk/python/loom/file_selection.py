@@ -841,7 +841,26 @@ def _preview_conflict(
     return _competing_declaration(query, stem, names, rivals)
 
 
+_ADDED_WRAPPERS = r"(?:i|we) (?:added|installed|registered|supplied|attached|configured)"
+
+
+def needs_wrapper_order(query: str, paths: Iterable[str]) -> bool:
+    """Neither a matching name nor a preview can establish how the wrappers nest."""
+    return (
+        len(query) <= 256
+        and re.match(_ADDED_WRAPPERS + " ", query, re.I) is not None
+        and len(re.findall(r"\bwhere\b", query, re.I)) == 2
+        and re.search(r"\b(?:wrap|chain|decorate|nesting|wrapping|composition)\b", query, re.I)
+        is not None
+        and re.search(r"\b(?:first|last)\b", query, re.I) is not None
+        and re.search(r"\b(?:outermost|innermost|outside|inside)\b", query, re.I) is not None
+        and any(p.endswith((".ts", ".tsx", ".mts", ".cts")) for p in paths)
+    )
+
+
 def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...] | None:
+    if needs_wrapper_order(query, files):
+        return None
     anchors = _anchors(query)
     chosen = _declarations(query, anchors, rows, files)
     if not chosen:
