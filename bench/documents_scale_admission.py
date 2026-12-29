@@ -17,7 +17,9 @@ call answered or too many failing.
 Setup, before the window, on the source and people of the observed setup (`OBSERVED`),
 which the arm shares with the observed and recheck arms:
 
-- each reader presents on the source; one the source holds as stopped presents again;
+- each reader presents on the source with a complete listing, as admission counts a
+  member only then: one the source holds as stopped presents again, and the arm waits for
+  the listing the source's pass gives them;
 - the group `GROUP_ID`. A request names a group audience only when the org holds the
   group live with a member, and a group audience reads the shared collections its grants
   name, so the group holds the readers' accounts, written in the bench process through
@@ -29,8 +31,9 @@ which the arm shares with the observed and recheck arms:
   exchanged for;
 - its enrolment, by the collection admin's session over HTTP: `knowledge.source.update`
   with `audience_admission` binding the bot to the group, host-enforced, the first reader
-  accountable, sent as a dry run and then with the dry run's `preview_sha256`. A confirm
-  whose answer does not hold the binding withholds the arm.
+  accountable, sent as a dry run and then with the dry run's `preview_sha256`. A dry run
+  that does not count every member and the accountable person presenting with a fresh
+  listing, or a confirm whose answer does not hold the binding, withholds the arm.
 
 The bot writes nothing in the window. The enrolment is an option of the source, so the
 observed setup's teardown, which removes the source, removes it too; the bot and the
@@ -40,13 +43,14 @@ group stay in the bench org, as every bench person does.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import random
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import Any, Final
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 import jwt
@@ -69,6 +73,9 @@ from bench.documents_scale_arms import (
 )
 from bench.scale_load import answer_of, call_outcome, unbuilt
 
+if TYPE_CHECKING:
+    from server.knowledge.store.presenters import PresenterRow
+
 ADMISSION_ADDED_P95_MS: Final = 200  # what admission may add to a read's p95 for 50 members
 NAME: Final = "admission"
 GROUP_ID: Final = "obs-readers"
@@ -81,6 +88,11 @@ UPDATE: Final = "knowledge.source.update"
 ASSERTION_TYPE: Final = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 ASSERTION_S: Final = 120  # how long the bot's key assertion is good for
 GROUP_ACTOR: Final = "bench"  # who the audit names as the group's writer
+# How long a reader presenting again is waited for until the source's pass lists them.
+LISTED_MAX_S: Final = dso.PRESENTING_READABLE_P95_S
+# The group evidence says it was read this long ago: a replica whose clock trails the
+# bench host's by less reads it as fresh, and the window ends well within its bound.
+EVIDENCE_LEAD_S: Final = 60
 # What the arm keeps of the dry run's preview of its binding.
 COUNTS: Final = (
     "members",
@@ -162,6 +174,21 @@ def dry_run_counts(answer: Mapping[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def presenting_refusal(counts: Mapping[str, Any]) -> str | None:
+    """Why the dry run's counts of the binding (`dry_run_counts`) show reads the bot would
+    not be served: admission serves a copy only while every member and the accountable
+    person present with a fresh listing. None when they all do."""
+    if not counts:
+        return f"the enrolment's dry run previews no binding of {BOT} to {AUDIENCE}"
+    members, accountable = counts["members_presenting"], counts["accountable_presenting"]
+    if members == MEMBERS and accountable is True:
+        return None
+    return (
+        f"the enrolment's dry run counts members_presenting {members} of {MEMBERS} and "
+        f"accountable_presenting {accountable}"
+    )
+
+
 def _refused(r: httpx.Response) -> str:
     """Why an enrolment call did not serve: a build that does not take the field, or its
     refusal; '' when it served."""
@@ -173,8 +200,9 @@ def _refused(r: httpx.Response) -> str:
 async def enrol(run: ArmRun, held: dso.Held, accountable: str) -> dict[str, Any] | str:
     """The bot enrolled by the collection admin's session over HTTP: the dry run, then the
     same call with its `preview_sha256`. The dry run's counts of the binding, or why the
-    arm cannot run: a build without the field, a refusal, or a confirm whose answer does
-    not store the binding."""
+    arm cannot run: a build without the field, a refusal, a dry run that counts a member
+    or the accountable person not presenting (`presenting_refusal`), sent no confirm, or a
+    confirm whose answer does not store the binding."""
     assert held.admin is not None
     body = {
         "org": run.org,
@@ -192,18 +220,23 @@ async def enrol(run: ArmRun, held: dso.Held, accountable: str) -> dict[str, Any]
         if why := _refused(dry):
             return why
         preview = answer_of(dry)
+        counts = dry_run_counts(preview)
+        if absent := presenting_refusal(counts):
+            return absent
         sha = (preview.get("audience_admission") or {}).get("preview_sha256") or ""
         confirm = await send({**body, "preview_sha256": sha})
     if why := _refused(confirm):
         return why
     if not granted(answer_of(confirm)):
         return f"the enrolment's confirm stores no binding of {BOT} to {AUDIENCE}"
-    return dry_run_counts(preview)
+    return counts
 
 
 @dataclass
 class Bot:
-    """The bot's key and its token, exchanged again within `RENEW_S` of its expiry."""
+    """The bot's key and its token, exchanged again within `RENEW_S` of its expiry. Not
+    the SDK's `loom.machine.MachineLogin`, which sends with module-level `httpx` and so
+    not through the bench's client and its transport (`client`)."""
 
     run: ArmRun
     key_pem: str
@@ -232,7 +265,7 @@ async def register_bot(run: ArmRun) -> Bot:
     key = made.get("private_key_pem")
     if not r.is_success or not isinstance(key, str) or not key:
         raise PeopleRefused(f"/v1/admin/bots.create answered {dso.refusal(r)}")
-    return Bot(run, key, str(made.get("subject") or BOT))
+    return Bot(run, key, made["subject"])
 
 
 async def bot_session(run: ArmRun, key_pem: str, subject: str) -> Session:
@@ -269,15 +302,23 @@ async def bot_session(run: ArmRun, key_pem: str, subject: str) -> Session:
 
 
 async def write_group(org: str, members: Sequence[str]) -> None:
-    """The group `GROUP_ID` holding `members`, as the server's group route writes it:
-    under the group's claim, over the stored row; nothing when it holds them already."""
+    """The group `GROUP_ID` holding `members`, nothing when it holds them already. Written
+    through the group route's row builder and writer, under the group's claim and above
+    its stored version, as the route writes it, but with account subjects as members,
+    which the route, taking `user:<id>` alone, refuses."""
     from server.auth.grant_claims import group_change
+    from server.core import pg
     from server.identity.app import scim_groups
 
     async with group_change(org, GROUP_ID):
         current = await scim_groups.fetch_group(org, GROUP_ID)
         if current is not None and set(current["members"]) == set(members):
             return
+        if current is not None:
+            after = int(current["version"])
+        else:
+            # Above a deleted group of this id; Postgres versions it under the row lock.
+            after = 0 if pg.enabled() else await scim_groups._stored_version(org, GROUP_ID)
         row = scim_groups.group_row(
             org,
             GROUP_ID,
@@ -285,7 +326,7 @@ async def write_group(org: str, members: Sequence[str]) -> None:
             external_id="",
             members=list(members),
             created_at=current["created_at"] if current else None,
-            after=int(current["version"]) if current else 0,
+            after=after,
         )
         event = "scim.group_replaced" if current else "scim.group_created"
         await scim_groups._write(row, event=event, actor=GROUP_ACTOR)
@@ -303,29 +344,48 @@ class _Keyed:
 
 async def write_evidence(run: ArmRun, held: dso.Held, emails: Sequence[str]) -> None:
     """The source's group evidence of the group: its membership row naming `emails`, read
-    now, one version past every row of the source."""
+    `EVIDENCE_LEAD_S` ago, one version past every row of the source."""
     from server.knowledge.store import group_members as store
 
     key = _Keyed(run.org, held.mirror, held.source_id, dso.SOURCE_NAME)
     version = await store.version_for(key.org, key.mirror, key.source_id)
-    row = store.membership_row(key, GROUP_ID, sorted(emails), datetime.now(UTC), version)
+    read_at = datetime.now(UTC) - timedelta(seconds=EVIDENCE_LEAD_S)
+    row = store.membership_row(key, GROUP_ID, sorted(emails), read_at, version)
     await store.insert([row])
 
 
-async def readers_presenting(run: ArmRun, held: dso.Held) -> str | None:
-    """Each reader presenting: one the source holds as stopped, or not at all, presents
-    again. Why one cannot, else None."""
+def _listed(row: PresenterRow | None) -> bool:
+    """Whether a presenter row presents with a complete listing."""
+    return row is not None and row.state == "presenting" and bool(row.complete_pass)
+
+
+async def readers_listed(run: ArmRun, held: dso.Held) -> str | None:
+    """Each reader presenting with a complete listing: one the source holds as stopped, or
+    not at all, presents again, which starts them with none, and the readers' rows are
+    read every `dso.POLL_S` until the source's pass lists each, for up to `LISTED_MAX_S`.
+    Why one cannot, else None."""
     from server.knowledge.store import presenters as store
 
     assert held.people is not None
-    states = {r.person: r.state for r in await store.source_rows(run.org, held.source_id)}
-    for p in held.readers:
-        email = held.workload.email(p)
-        if states.get(held.people.subject(email), "stopped") != "stopped":
+    readers = {held.people.subject(held.workload.email(p)): p for p in held.readers}
+
+    async def rows() -> dict[str, PresenterRow]:
+        return {r.person: r for r in await store.source_rows(run.org, held.source_id)}
+
+    found = await rows()
+    for person, p in readers.items():
+        if (row := found.get(person)) is not None and row.state != "stopped":
             continue
         r = await dso.present(run, held, p, True, NAME)
         if not r.is_success:
+            email = held.workload.email(p)
             return f"knowledge.source.presenter_set for {email} answered {dso.refusal(r)}"
+    deadline = time.monotonic() + LISTED_MAX_S
+    while unlisted := [p for person, p in readers.items() if not _listed(found.get(person))]:
+        if time.monotonic() > deadline:
+            return f"{len(unlisted)} readers have no complete listing after {LISTED_MAX_S:,} s"
+        await asyncio.sleep(dso.POLL_S)
+        found = await rows()
     return None
 
 
@@ -337,7 +397,7 @@ async def _set_up(
     before the window."""
     assert held.people is not None
     emails = [held.workload.email(p) for p in held.readers]
-    if why := await readers_presenting(run, held):
+    if why := await readers_listed(run, held):
         return why
     await write_group(run.org, [held.people.subject(e) for e in emails])
     grant = {"org": run.org, "namespace": dso.OBS_NS, "subject": AUDIENCE, "role": "viewer"}

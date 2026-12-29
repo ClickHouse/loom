@@ -3017,7 +3017,9 @@ source's items, under the same mix after the base schedule, judged as the row
 `arms.admission`. It reads the source, people and setup of the observed arms, so it runs
 alone or beside them.
 
-**Setup.** The group `obs-readers` is the 50 reading presenters. The source's group
+**Setup.** The group `obs-readers` is the 50 reading presenters, each presenting with a
+complete listing: admission counts a member only then, so a reader the source holds as
+stopped presents again and the arm waits for their first listing. The source's group
 evidence holds one membership row naming their verified addresses, written again right
 before the window, so it is fresh for the whole window. The org holds the group with
 their accounts and a `viewer` grant on `col-obs`: a request names a group audience only
@@ -3025,8 +3027,9 @@ when the org holds that group with a member, and a group audience reads only the
 collections its grants name. A bench bot registered with a key is enrolled on the source
 and bound to the group, host-enforced, with the first reader accountable, by the
 collection admin's `knowledge.source.update` with `audience_admission`: a dry run, whose
-counts the report keeps, then the confirm with its `preview_sha256`. A confirm whose
-answer stores no binding withholds the arm.
+counts the report keeps, then the confirm with its `preview_sha256`. A dry run that
+counts a member or the accountable person not presenting with a fresh listing withholds
+the arm before the confirm, as does a confirm whose answer stores no binding.
 
 **The arm** sends 500 pairs of `search.query` calls over `col-obs`, one call a second:
 the bot's under the audience `group:obs-readers`, on the token its key's assertion is

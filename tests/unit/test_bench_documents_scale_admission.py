@@ -12,7 +12,7 @@ import time
 import urllib.parse
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -227,11 +227,19 @@ class _World:
     exchanges: int = 0
     stored: list[dict[str, Any]] | None = None  # what a confirm answers stored; None: as sent
     expires_in: int = 3_600
+    # What the dry run counts presenting with a fresh listing: the members, the accountable.
+    presenting: tuple[int, bool] = (50, True)
+    # The rows a reader presenting again reads with no listing before the pass lists them.
+    unlisted_reads: int = 1
+    stopped: set[int] = field(default_factory=set, init=False)  # the second reader, at first
+    unlisted: dict[int, int] = field(default_factory=dict)
+    deleted_version: int = field(default_factory=lambda: time.time_ns() + 10**12)
     keys: tuple[bytes, bytes] = field(default_factory=lambda: _key())
     held: dso.Held = field(init=False)
 
     def __post_init__(self) -> None:
         from server.auth import grant_claims
+        from server.core import pg
         from server.identity.app import scim_groups
         from server.knowledge.store import group_members, presenters
 
@@ -245,17 +253,27 @@ class _World:
             people.sessions[email] = arms.Session(f"tok-{p}", time.time() + 3_600, f"sub-{p}")
         admin.sessions[dso.ADMIN_EMAIL] = arms.Session("tok-admin", time.time() + 3_600, "s")
         held.people, held.admin = people, admin
-        stopped = self.readers[1]
+        self.stopped = {self.readers[1]}
+
+        def row(org: str, source_id: str, p: int) -> Any:
+            stored = presenters.presenter_row(
+                org, dso.OBS_NS, source_id, f"sub-{p}", connection_id=f"k{p}",
+                consented_at=datetime.now(UTC), notice_version=3, version=1,
+                state="stopped" if p in self.stopped else "presenting",
+            )  # fmt: skip
+            if p in self.stopped:
+                return stored
+            if self.unlisted.get(p, 0) > 0:
+                self.unlisted[p] -= 1
+                return stored
+            listed = datetime.now(UTC) - timedelta(minutes=5)
+            return dataclasses.replace(
+                stored, complete_pass="pass-1", last_complete_listing_at=listed
+            )
 
         async def source_rows(org: str, source_id: str, **kw: Any) -> list[Any]:
-            return [
-                presenters.presenter_row(
-                    org, dso.OBS_NS, source_id, f"sub-{p}", connection_id=f"k{p}",
-                    consented_at=datetime.now(UTC), notice_version=3, version=1,
-                    state="stopped" if p == stopped else "presenting",
-                )
-                for p in self.readers
-            ]  # fmt: skip
+            self.order.append("presenters")
+            return [row(org, source_id, p) for p in self.readers]
 
         @contextlib.asynccontextmanager
         async def held_claim(org: str, group_id: str) -> AsyncIterator[None]:
@@ -264,6 +282,9 @@ class _World:
 
         async def no_group(org: str, group_id: str) -> None:
             return None
+
+        async def stored_version(org: str, group_id: str) -> int:
+            return self.deleted_version
 
         async def write_group(row: dict[str, Any], *, event: str, actor: str) -> None:
             self.groups.append((row, event))
@@ -292,6 +313,8 @@ class _World:
 
         m = self.monkeypatch
         m.setattr(presenters, "source_rows", source_rows)
+        m.setattr(pg, "enabled", lambda: False)
+        m.setattr(scim_groups, "_stored_version", stored_version)
         m.setattr(grant_claims, "group_change", held_claim)
         m.setattr(scim_groups, "fetch_group", no_group)
         m.setattr(scim_groups, "_write", write_group)
@@ -302,6 +325,7 @@ class _World:
         m.setattr(dso, "server_versions", versions_read)
         m.setattr(dso, "PAIRS", 4)
         m.setattr(dso, "PAIR_RATE", 1_000.0)
+        m.setattr(dso, "POLL_S", 0.0)
 
     @property
     def readers(self) -> list[int]:
@@ -317,6 +341,10 @@ class _World:
     def answer(self, request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
         path = request.url.path
         self.order.append(path)
+        if path == "/v1/knowledge.source.presenter_set" and body["present"]:
+            p = int(request.headers["authorization"].removeprefix("Bearer tok-"))
+            self.stopped.discard(p)
+            self.unlisted[p] = self.unlisted_reads
         if path == "/v1/admin/bots.create":
             made = {"private_key_pem": self.keys[0].decode(), "subject": f"sa:{dsa.BOT}"}
             return httpx.Response(200, json=made)
@@ -343,6 +371,8 @@ class _World:
                     "bot": dsa.BOT,
                     "members": 50,
                     "members_within_bounds": True,
+                    "members_presenting": self.presenting[0],
+                    "accountable_presenting": self.presenting[1],
                     "items": 9,
                     "items_admitted": 7,
                 }
@@ -380,14 +410,21 @@ async def test_the_arm_binds_the_bot_to_the_readers_and_measures_each_pair(
     assert run.windows == [dsa.NAME]
     emails = sorted(world.w.email(p) for p in world.readers)
 
-    # The stopped reader presents again, from their own session.
+    # The stopped reader presents again, from their own session, and the group is written
+    # once the source's pass lists them: the third read of the readers' rows.
     [present] = world.sent("/v1/knowledge.source.presenter_set")
     assert present.body["present"] is True
     assert present.headers["authorization"] == f"Bearer tok-{world.readers[1]}"
+    reads = [i for i, x in enumerate(world.order) if x == "presenters"]
+    assert len(reads) == 3
+    assert reads[0] < world.order.index(present.path) < reads[2]
+    assert reads[2] < world.order.index(f"claim:{dsa.GROUP_ID}")
 
-    # The group holds the readers' accounts and reads the collection by its grant.
+    # The group holds the readers' accounts, above a deleted group's version, and reads
+    # the collection by its grant.
     [(group, event)] = world.groups
     assert group["group_id"] == dsa.GROUP_ID and event == "scim.group_created"
+    assert group["version"] == world.deleted_version + 1
     assert group["members"] == sorted(f"sub-{p}" for p in world.readers)
     [grant] = world.sent("/v1/grants.create")
     assert grant.body == {
@@ -406,6 +443,7 @@ async def test_the_arm_binds_the_bot_to_the_readers_and_measures_each_pair(
             "acl-mirror", "s1", dsa.GROUP_ID
         )  # fmt: skip
         assert row_["members"] == emails and not row_["deleted"]
+        assert row_["read_at"] <= datetime.now(UTC) - timedelta(seconds=dsa.EVIDENCE_LEAD_S)
     assert again["version"] > first["version"]
     confirm_at = max(i for i, x in enumerate(world.order) if x == f"/v1/{dsa.UPDATE}")
     evidence_at = [i for i, x in enumerate(world.order) if x == "evidence"]
@@ -472,6 +510,38 @@ async def test_a_confirm_that_stores_no_binding_withholds_the_arm_before_the_win
     )
     assert run.windows == [] and not world.sent("/v1/search.query")
     assert world.order.count("evidence") == 1
+
+
+@pytest.mark.parametrize("presenting", [(49, True), (50, False)])
+async def test_a_dry_run_counting_a_reader_not_presenting_withholds_before_the_confirm(
+    monkeypatch: pytest.MonkeyPatch, presenting: tuple[int, bool]
+) -> None:
+    world = _World(monkeypatch, presenting=presenting)
+    run = world.run()
+    row = await dsa.measure_admission(run, None)  # type: ignore[arg-type]
+    members, accountable = presenting
+    assert row["verdict"] == "withheld"
+    assert row["reason"] == (
+        f"the enrolment's dry run counts members_presenting {members} of 50 and "
+        f"accountable_presenting {accountable}"
+    )
+    [dry] = world.sent(f"/v1/{dsa.UPDATE}")
+    assert dry.body["dry_run"] is True
+    assert run.windows == [] and not world.sent("/v1/search.query")
+    assert world.order.count("evidence") == 1
+
+
+async def test_a_reader_presenting_again_and_never_listed_withholds_before_the_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(monkeypatch, unlisted_reads=1_000)
+    monkeypatch.setattr(dsa, "LISTED_MAX_S", -1)
+    run = world.run()
+    row = await dsa.measure_admission(run, None)  # type: ignore[arg-type]
+    assert row["verdict"] == "withheld"
+    assert row["reason"] == "1 readers have no complete listing after -1 s"
+    assert len(world.sent("/v1/knowledge.source.presenter_set")) == 1
+    assert world.groups == [] and world.evidence == [] and run.windows == []
 
 
 async def test_a_refused_enrolment_withholds_the_arm_naming_the_refusal(

@@ -1497,7 +1497,8 @@ async def test_the_sources_collection_is_a_shared_one_a_refusal_of_which_withhol
     run = _Run(transport=_transport(taken, []))
     async with arms.client(run, run.admin) as http:
         assert await dso._register(run, http) == (
-            f"collection.create {dso.OBS_NS}: 409:COLLECTION_NAME_TAKEN: the name is in use"
+            f"collection.create {dso.OBS_NS}: 409:COLLECTION_NAME_TAKEN: the name is in use; "
+            "send the admin token of the subject that made it, or use a new bench org"
         )
 
 

@@ -1066,10 +1066,17 @@ async def _preflight(run: ArmRun, args: argparse.Namespace) -> str | None:
 
 
 async def _register(run: ArmRun, http: httpx.AsyncClient) -> str | None:
-    """The source's collection, made by the admin token: a later run's create of it
-    answers the same collection (`created: false`)."""
+    """The source's collection, made by the admin token and owned by its subject: a later
+    run's create answers the same collection (`created: false`) only for that subject,
+    and refuses any other's with COLLECTION_NAME_TAKEN, so every run of a bench org sends
+    an admin token of one subject."""
     r = await http.post("/v1/collection.create", json={"org": run.org, "namespace": OBS_NS})
-    return None if r.is_success else f"collection.create {OBS_NS}: {refusal(r)}"
+    if r.is_success:
+        return None
+    why = f"collection.create {OBS_NS}: {refusal(r)}"
+    if refusal_code(r) == "COLLECTION_NAME_TAKEN":
+        why += "; send the admin token of the subject that made it, or use a new bench org"
+    return why
 
 
 def presenting(w: ObservedWorkload) -> set[int]:

@@ -2065,6 +2065,9 @@ embedder the first ingest takes hours and spends nothing. Everything is kept in 
 bench org, so a later run with the same workload passes `--observed-reuse` and skips it.
 A later run without it keeps the source an earlier run added: the add answers
 `SOURCE_EXISTS`, and a `knowledge.source.check` of the source sends the same probe.
+The collection `col-obs` belongs to the subject of the `admin` token that made it, and a
+later run's `collection.create` answers it again only for that subject, so mint every
+run's `admin` token in a bench org for one subject (`sa:bench-admin` above).
 A kept source that states another cadence than `--observed-cadence-s` is set to it by
 the collection admin's `knowledge.source.update`, so every run lists at its own flag.
 `--observed-teardown` removes the source and revokes the presenters' `viewer` grants
@@ -2177,15 +2180,22 @@ the arm as admission not applied.
 
 Before its window the arm writes, in the bench org:
 
+- a present for each reader the source holds as stopped, after which the arm waits up
+  to an hour for the reader's first complete listing, since admission counts a member
+  only while they present with one;
 - the group `obs-readers` with the readers' accounts, written in the bench process
   through the server's own group writer, and its `viewer` grant on `col-obs`, which the
   `admin` token sends;
 - the source's group evidence, one membership row naming the readers' verified
-  addresses, written again right before the window;
+  addresses, stamped as read a minute before it is written, so a replica whose clock
+  trails the bench host's still reads it as fresh, and written again right before the
+  window;
 - the bot `obs-admission-bot`, registered by the `admin` token with a new key on every
   run, which replaces the key of the run before;
 - the bot's enrolment on the source, sent by the collection admin as a dry run and then
-  as the confirm.
+  as the confirm. A dry run that counts fewer than the 50 members, or not the
+  accountable person, presenting with a fresh listing withholds the arm before the
+  confirm.
 
 `--observed-teardown` removes the source and the enrolment with it. The bot, the group
 and its grant stay in the bench org, and the next run writes them again.
