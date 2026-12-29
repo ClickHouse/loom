@@ -136,11 +136,12 @@ async def build_pr_pack(
     degrades to absence rather than failing the pack. `unlisted_files` counts the changed
     files whose symbols are not among `changed_symbols`: those an earlier pass wrote, for a
     commit too big for one, and those the walk kept that a later commit changed again
-    (`newer_content`). Each element the build joins is one line of the pack: a signature
-    is written with every run of whitespace as one space and none at its ends, and a
-    character of any other text that `str.splitlines` ends a line at is written as its
-    escape (`\\n`, `\\x0c`, `\\u2028`), every other character as it is; the head line is
-    stripped first, so whitespace at the end of a title is left out."""
+    (`newer_content`). Each element the build joins is one line of the pack: a signature is
+    written with every run of whitespace as one space and none at its ends, and where the
+    build joins its elements a character `str.splitlines` ends a line at is written as its
+    escape (`\\n`, `\\x0c`, `\\u2028`) and every other character as it is. The head line is
+    stripped at its ends before the join, so whitespace at the end of a title is left
+    out."""
     header = (
         f"merge commit: {commit_sha[:12]} · files changed: {len(changed_paths)}"
         f" · symbols touched: {len(changed_symbols)}"
