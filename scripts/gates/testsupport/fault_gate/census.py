@@ -386,6 +386,7 @@ MECHANISMS: tuple[Mechanism, ...] = (
             " killed midway leaves rows its next run deletes"
         ),
     ),
+    # A lease near the content directory that guards no content.
     Mechanism(
         name="document rules lease",
         protects="two changes of one namespace's document rules, made at once, both stay",
@@ -395,7 +396,8 @@ MECHANISMS: tuple[Mechanism, ...] = (
         leases=("document-rules",),
         reason=(
             "it guards one row of settings, stored by one insert, so a setter killed midway"
-            " leaves the old rules or the new ones, and the next is refused until its lease ends"
+            " leaves the old rules or the new ones, and the next is refused until its lease ends."
+            " One paused past its lease can still replace a later change, which no case checks"
         ),
     ),
     # The content writer's lease, whose cases (cases.PLAN) land with the content profile.
