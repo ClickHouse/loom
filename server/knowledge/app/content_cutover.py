@@ -35,7 +35,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID
 
-from server.core import ch, content_directory, content_placement, pg, pg_cursors
+from server.core import ch, content_directory, content_placement, content_tables, pg, pg_cursors
 from server.core.content_directory import Entry
 from server.core.listed_names import leading_names, quoted_name
 from server.core.vectors.prefix import parse_prefix_label
@@ -137,7 +137,13 @@ async def cutover_org(org: str) -> list[str]:
 async def cutover_namespace(org: str, namespace: str) -> bool:
     """Copy one namespace to its shard and verify it; False for one already verified.
     CutoverMismatch when a head's segments would not hold main's text, or when the shard
-    holds other rows than main holds."""
+    holds other rows than main holds. Its reads of main's document tables pass the guard
+    on them (`content_tables.migrating`)."""
+    with content_tables.migrating():
+        return await _cutover_namespace(org, namespace)
+
+
+async def _cutover_namespace(org: str, namespace: str) -> bool:
     if await store.done(org, namespace):
         return False
     entry, fresh = await _place(org, namespace)

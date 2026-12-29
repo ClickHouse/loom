@@ -1593,6 +1593,31 @@ yet. For a namespace it:
 A namespace whose directory row a stopped copy made is copied again from the start: its rows
 on the shard are deleted first. ClickHouse-only and Loom Lite never run it.
 
+## Stale readers
+
+Once a Postgres-mode deployment's documents live on content shards, main's tables of the
+same rows stay in the cell's schema with no rows, so a reader that still named one would
+answer empty. `server/core/content_tables.py` holds the guard that makes such a reader fail
+instead. Its set, `GUARDED`, is every cell table that heads, segments, the vector tables,
+postings and `term_df` replace, and every per-document table that moves whole to a shard.
+The link tables are not in it: only their rows derived from a content document move, and the
+cell keeps the rest.
+
+`content_tables.guard` is a statement guard of the ClickHouse client. It refuses, with
+`ContentTableInPostgresMode`, a statement or an insert that names a table of the set in the
+cell's own database, by the `loom` alias or the configured name. A shard's statements name
+their tables without a database and run in the shard's, so it never matches them. Inside
+`content_tables.migrating()` it lets everything through: the cutover copy runs there, since
+it reads main's tables. The schema migrations name these tables through the migration
+runner's own client, which the guard does not see.
+
+Every run-time listing of the cell's tables that sends a statement to what it lists, org
+deletion and `loom backup` among them, leaves out the guard's set,
+`content_tables.guarded()`, so it never sends one the guard refuses.
+`tests/unit/test_content_table_guard.py` fails on a module that lists the cell's org-keyed
+tables without reading it. With no guard registered, as in ClickHouse-only and Loom Lite,
+the set is empty and every listing keeps every table.
+
 ## The recall check
 
 The recall check (`server/knowledge/app/recall_check.py`) measures what probing costs a

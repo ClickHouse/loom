@@ -25,7 +25,7 @@ from typing import Any, Literal
 
 from server.cli import absorb_objects, consolidate_people, move_ch
 from server.cli.move_ch import Endpoint, Table
-from server.core import absorbs_here, ch, ch_errors, ch_params
+from server.core import absorbs_here, ch, ch_errors, ch_params, content_tables
 from server.core.ch_names import SCHEMA, TELEMETRY
 
 # The tables an absorb does not copy, and why: those a move does not copy
@@ -163,7 +163,9 @@ class AbsorbReport:
 
 
 def org_tables(client: Any, database: str) -> dict[str, Table]:
-    """This side's tables with an `org` column that an absorb copies."""
+    """This side's tables with an `org` column that an absorb copies: none content shards
+    replace (`content_tables.guarded`)."""
+    guarded = content_tables.guarded()
     names = {
         r[0]
         for r in client.query(
@@ -175,7 +177,11 @@ def org_tables(client: Any, database: str) -> dict[str, Table]:
     return {
         n: t
         for n, t in inv.items()
-        if n in names and n not in NOT_CARRIED and not t.keyed and not n.startswith("_")
+        if n in names
+        and n not in NOT_CARRIED
+        and f"loom.{n}" not in guarded
+        and not t.keyed
+        and not n.startswith("_")
     }
 
 
