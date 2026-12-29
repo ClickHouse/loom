@@ -774,17 +774,20 @@ class Tools:
             arguments = {**arguments, _LIVE_DEADLINE: _live_deadline_ms(left_ms)}
 
         # The tool's cost and its waits on model providers are the answer's too.
-        async def requested() -> tuple[LabelledReply, CostWatch, endpoint_posture.Quotes, set[str]]:
+        async def requested() -> tuple[
+            LabelledReply, CostWatch, endpoint_posture.Quotes, set[str], set[str]
+        ]:
             with (
                 watch_costs() as watch,
                 request_work.watch_provider_waits(),
                 endpoint_posture.watch_quotes() as quoted,
                 audience_label.watch_refined_labelled() as refined,
+                audience_label.watch_judged_items() as judged,
             ):
                 answered = await self._request(p.tool, arguments)
-            return answered, watch, quoted, refined
+            return answered, watch, quoted, refined, judged
 
-        (reply, ifc), watch, quoted, refined = await _isolated(requested())
+        (reply, ifc), watch, quoted, refined, judged = await _isolated(requested())
         if watch.unknown:
             raise AssistantUpstreamError(
                 "an assistant tool used an unpriced model", reason="tool_failed"
@@ -813,7 +816,7 @@ class Tools:
                 self.seen[sent_key(record.op, record.arguments)] = Sent(record.call_id, p.search)
             p.ended = True
             return _refused(record, "recoverable", refusal)
-        withheld = await self._withheld(p.tool, reply, ifc, refined)
+        withheld = await self._withheld(p.tool, reply, ifc, refined, judged)
         if withheld:
             # Nothing of it reaches the model: no content, quote, page or call to read on.
             result: dict[str, Any] = withheld_result(withheld)
@@ -861,10 +864,12 @@ class Tools:
         reply: dict[str, Any],
         ifc: dict[str, Any] | None,
         refined: AbstractSet[str],
+        judged: AbstractSet[str],
     ) -> int:
         """How many items of `tool`'s structured `reply`, labelled `ifc`, the answer's
         destination may not read (`sink.withheld_items`), `refined` naming the namespaces
-        whose `labelled` label its read refined for the destination; 0 for an answer to its
+        whose `labelled` label its read refined for the destination and `judged` those whose
+        per-item copies it judged for it; 0 for an answer to its
         asker alone, which checks nothing."""
         if not self.narrowed:
             return 0
@@ -877,6 +882,7 @@ class Tools:
             self.destination,
             content_op=op.returns_content,
             refined=refined,
+            judged=judged,
         )
         return found.withheld
 
