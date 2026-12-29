@@ -2202,3 +2202,24 @@ async def test_the_pass_row_counts_the_correction_step_in_codes_only(
         {"code": "waiting", "title": codes.CORRECTION_TITLES["waiting"], "count": 3},
         {"code": "target_changed", "title": "target_changed", "count": 1},
     ]
+
+
+async def test_later_member_contribution_gets_another_publication_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.memory.domain.proposal_policy import ProposalPolicy, TeamPromotion
+
+    policy = ProposalPolicy(promotion=TeamPromotion(topic="lesson", key_prefix="tips/"))
+    monkeypatch.setattr(worker.proposals, "policy_for", AsyncMock(return_value=policy))
+    monkeypatch.setattr(gates, "mode_on", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        store,
+        "opinion_rows",
+        AsyncMock(return_value=[{"memory_key": "tips/runbook"}, {"memory_key": "other/note"}]),
+    )
+    decide = AsyncMock(return_value=[("tips/runbook", "accept", {})])
+    monkeypatch.setattr(worker.proposals, "apply_policy", decide)
+    assert await worker._publish("o", "team") == 1
+    decide.assert_awaited_once_with("o", "team", ["tips/runbook"], publication_only=True)

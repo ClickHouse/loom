@@ -2115,6 +2115,7 @@
             "questions",
             "post",
             "json",
+            "rules",
             "choose",
             "plan",
             "recover",
@@ -2138,6 +2139,7 @@
           {
            "required": false,
            "dests": [
+            "rules",
             "choose",
             "plan",
             "recover"
@@ -2272,6 +2274,21 @@
            "required": false,
            "help": "print a review plan or receipt. Keep this file private",
            "metavar": null
+          },
+          {
+           "option_strings": [
+            "--rules"
+           ],
+           "dest": "rules",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "preview scoped team maintenance rules, or run the selected actions with --apply",
+           "metavar": "FILE"
           },
           {
            "option_strings": [

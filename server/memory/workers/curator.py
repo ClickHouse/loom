@@ -16,8 +16,9 @@ cost cap of a pass, and closes the row with the opinions. It closes a request no
 took in time, or whose worker stopped, without a call. What is open, who took it and
 when are the row and the lease.
 
-The row says when the pass ran, how it ended and what it counted. A pass changes no
-fact. It runs the namespace's usage report, integrity report and worklist and stores
+The row says when the pass ran, how it ended and what it counted. Only a separate publication
+rule lets a pass publish team copies. A pass runs the namespace's usage report,
+integrity report and worklist and stores
 the count of each rule, one row a namespace and UTC day, once every live replica has
 the migration that adds that table; it stores no finding. In `assist` mode its row
 also holds the model's answers (`curator_opinions`) and
@@ -53,6 +54,7 @@ from server.memory.app import (
     curator_questions,
     curator_status,
     finding_counts,
+    proposals,
 )
 from server.memory.app import curator_gates as gates
 from server.memory.domain import curator as codes
@@ -414,6 +416,7 @@ async def _recorded_pass(
     found: _Found | None = None
     # None for a pass whose correction step did not run.
     corrected: curator_corrections.CorrectionWork | None = None
+    published = 0
     try:
         outcome = await _count(org, namespace, began, counts, unavailable)
         if counts_ready and outcome == codes.OUTCOME_OK:
@@ -438,12 +441,20 @@ async def _recorded_pass(
             corrected = await _correct(org, namespace, began, started_s, work)
             if work.mode_changed:
                 outcome = codes.OUTCOME_MODE_CHANGED
+        if (
+            outcome == codes.OUTCOME_OK
+            and counts.get("proposals")
+            and time.monotonic() - began < codes.PASS_SECONDS
+        ):
+            pass_context.check_stop()
+            published = await _publish(org, namespace)
         # An erasure that reaches the namespace may have deleted what was counted, a
         # proposal the model step names, a question the walk decided, or a fact or a
         # report the correction step counted.
         if await gaps.erasure_since(org, namespace, started_s, set()):
             outcome, counts, unavailable, walked = codes.OUTCOME_ERASURE, {}, {}, None
             corrected = None
+            published = 0
             if work is not None:
                 work.opinions, work.unanswered = [], []
     except Exception:
@@ -461,7 +472,25 @@ async def _recorded_pass(
     stored = _metadata(outcome, counts, unavailable, began, mode=mode, findings_stored=kept)
     stored |= (work.metadata() if work else {}) | (walked.metadata() if walked else {})
     stored |= corrected.metadata() if corrected else {}
+    if published:
+        stored["copies_published"] = published
     await run.close_pass(row, failed=False, metadata=stored)
+
+
+async def _publish(org: str, namespace: str) -> int:
+    """Revisit copies whose grades arrived before the last contributor."""
+    policy = await proposals.policy_for(org, namespace, fresh=True)
+    rule = policy.promotion
+    if not rule or not await gates.mode_on(org, namespace):
+        return 0
+    rows = await store.opinion_rows(org, namespace, limit=settings.memory_proposals_scan_cap)
+    keys = sorted(
+        {row["memory_key"] for row in rows if row["memory_key"].startswith(rule.key_prefix)}
+    )
+    if not keys:
+        return 0
+    pass_context.check_stop()
+    return len(await proposals.apply_policy(org, namespace, keys, publication_only=True))
 
 
 # When a pass started its reports, and what they counted.

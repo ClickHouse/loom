@@ -2703,7 +2703,11 @@ a failure never grants and a lost claim applies within the cache's life, as a re
 grant does. The entry is the credential's (its id and subject): a default
 `loom mint-token` token and a personal token share a subject, and only the second acts as
 the person. A server pass that chose its rows itself, the owner's policy, decides as
-`proposals.INTERNAL`, which rejects and never accepts.
+`proposals.INTERNAL`, which rejects and never accepts. The separate
+[team promotion rule](curator.md#publication-of-team-copies) can publish only
+copies covered by both the member's and the administrator's opt-ins. The
+internal decision binds the ID, version and value hash and leaves verification
+empty. A grade never lends its caller's review privileges to this decision.
 
 ### Person or agent for documents
 

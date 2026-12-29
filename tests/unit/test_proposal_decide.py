@@ -1027,3 +1027,46 @@ async def test_an_unread_rule_refuses_the_proposers_batch(
     with over_http():
         [theirs] = await bench.decide("accept", {"theirs": _BOTH["theirs"]})
     assert theirs.decided and rule.asked == 1
+
+
+@needs_clickhouse
+async def test_graded_copy_is_published_once_across_member_keys(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise grouping, reading and committing the exact row on the memory table."""
+    from unittest.mock import AsyncMock
+
+    from server.memory.app import team_promotion as team
+    from server.memory.domain.delete_marks import copy_rule_trace
+
+    policy = pp.ProposalPolicy(
+        promotion=pp.TeamPromotion(key_prefix="tips/", topic="lesson", min_contributors=2)
+    )
+    keys = ["tips/a", "tips/b"]
+    value = "Check replica lag before the rollout."
+    consent = set()
+    for n, key in enumerate(keys, 1):
+        origin = copy_rule_trace(f"member-{n}", 1)
+        consent.add((origin, f"notes-{n}", f"member-{n}"))
+        row = _row(n, key, value, actor=f"human:member-{n}").replace("'a',", "'-',", 1)
+        await bench.ch.execute(
+            f"INSERT INTO loom.memory ({_COLUMNS}, memory_type, tags, source_trace, "
+            "cross_promoted_from_namespace, cross_promoted_from_memory_id) VALUES "
+            f"{row[:-1]}, 'semantic', ['share-with-team','auto-publish','lesson'], "
+            f"'{origin}', 'notes-{n}', '{_id(n + 20)}')"
+        )
+    no_text_history(monkeypatch)
+    grades = {k: p.GradedCounts(passes=2) for k in keys}
+    monkeypatch.setattr(p, "policy_for", AsyncMock(return_value=policy))
+    monkeypatch.setattr(p, "graded_counts", AsyncMock(return_value=grades))
+    monkeypatch.setattr(team, "permitted", AsyncMock(return_value=True))
+    monkeypatch.setattr(team, "_consents", AsyncMock(return_value=consent))
+    monkeypatch.setattr(team.usage, "usage_totals", AsyncMock(return_value={}))
+    assert await p.apply_policy("o", "n", keys, ch=bench.ch) == [
+        (keys[0], "accept", grades[keys[0]])
+    ]
+    assert await p.apply_policy("o", "n", keys, ch=bench.ch) == []
+    heads = await bench.table()
+    assert heads[(keys[0], _id(1))][0] == "active"
+    assert heads[(keys[1], _id(2))] == ("proposed", 1)
+    assert bench.mirrored == [keys[0]] and bench.audits[0][0]["policy_accepted"]

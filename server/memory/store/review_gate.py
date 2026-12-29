@@ -16,7 +16,7 @@ from server.core.error_summary import error_summary
 from server.core.errors import OverloadedError
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import review_policy
-from server.memory.domain.proposal_review import rule_scope
+from server.memory.domain.proposal_review import is_automatic, rule_scope
 from server.memory.domain.protection import Protection, rule_on
 from server.memory.domain.review_policy import NamespaceRules, Rules
 from server.memory.store import protection_gate
@@ -36,6 +36,8 @@ def use_admin_check(check: Callable[[str, str], Awaitable[bool]]) -> None:
 
 async def rule_for(org: str, namespace: str, actor: str, rules: NamespaceRules) -> str:
     """The review rule for this writer. Check admin access only where required."""
+    if is_automatic():
+        return review_policy.WRITER_PROPOSALS if rules.writer_proposals else rules.review
     if rules.writer_proposals and (
         not review_policy.is_person(actor)
         or _own_admin is None
@@ -168,7 +170,7 @@ async def rules_for(
     (the process's client when None). A failed read refuses the write with 503. It is never
     cached: a rule turned on holds for the next write."""
     reviewed, guarded = _asked(rows), protection_gate.asked(rows)
-    known = review_policy.known_rules()
+    known = {} if is_automatic() else review_policy.known_rules()
     rules = {scope: known[scope] for scope in reviewed | guarded if scope in known}
     unread = sorted((reviewed | guarded) - rules.keys())
     for org, scopes in groupby(unread, key=itemgetter(0)):
