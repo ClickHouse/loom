@@ -255,6 +255,25 @@ async def test_a_requests_sources_read_a_shared_conversation_and_person_once(
     assert (await app.bind(_source(), MIRROR, READ)).code == "accountable_person_inactive"
 
 
+async def test_an_erased_accountable_person_is_no_one_and_is_never_looked_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the word a user erasure writes in an accountable person's place is
+    looked up in the directory, or reads as an active person: a binding that names it
+    admits nothing."""
+    asked: list[list[str]] = []
+
+    async def resolve_readers(org: str, subjects: Any, **_: Any) -> dict[str, Any]:
+        asked.append(list(subjects))
+        return {s: ReaderIdentity(s, frozenset({s}), frozenset()) for s in subjects}
+
+    monkeypatch.setattr(reader_identity, "resolve_readers", resolve_readers)
+    monkeypatch.setattr(scim, "any_deactivated", AsyncMock(return_value=False))
+    people = await app.active_people(ORG, [admission.ERASED, ANN])
+    assert people[admission.ERASED] is None and people[ANN] is not None
+    assert asked == [[ANN]]
+
+
 async def test_an_observed_bound_reads_only_its_peoples_presenter_rows(
     evidence: _Evidence, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -635,7 +654,8 @@ async def test_a_binding_whose_accountable_person_left_waits_for_a_new_one(
         None,  # type: ignore[arg-type]
     )
     assert (total, capped) == (2, False)
-    assert resolved == [[ANN, BO]] and sorted(checked) == [[ANN], [BO]]
+    # One check of every address, then one a person to tell who was deactivated.
+    assert resolved == [[ANN, BO]] and checked == [[ANN, BO], [ANN], [BO]]
     assert [(e.target_kind, e.target_key, e.ref, e.label, e.state) for e in entries] == [
         ("binding", name, BOT, "group:eng", "accountable_person_inactive")
         for name in ("design-decks", "plans")

@@ -353,8 +353,8 @@ def test_the_accountable_people_resolve_in_one_read_and_are_checked_together(
 ) -> None:
     """Fails when each accountable person costs reads of their own, which the confirm
     runs under the sources lease: the people resolve in one batch and their addresses are
-    checked in one read, and only a deactivated one is looked for person by person, to
-    name them."""
+    checked in one read, and only when one is deactivated are they looked for person by
+    person, to name them."""
     asked: list[list[str]] = []
     checked: list[list[str]] = []
 
@@ -376,7 +376,7 @@ def test_the_accountable_people_resolve_in_one_read_and_are_checked_together(
     world.deactivated.add(BO)
     e = _refusal(_admit(*teams, dry_run=True))
     assert _reason(e) == "binding_incomplete" and BO in str(e) and ANN not in str(e)
-    assert asked == [[ANN, BO, CY]] and checked == [[ANN, BO, CY], [ANN], [BO]]
+    assert asked == [[ANN, BO, CY]] and checked == [[ANN, BO, CY], [ANN], [BO], [CY]]
 
 
 def test_an_unknown_key_of_a_binding_is_refused_by_name() -> None:
