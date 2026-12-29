@@ -156,7 +156,11 @@ async def test_an_item_served_from_an_admitted_copy_is_noted_as_its_label_names_
         await item_labels.label_hits(ORG, [admitted, refused, own])
         await item_labels.label_answer(ORG, fetched, MIRROR, "a#1")
         await item_labels.label_answer(ORG, other, MIRROR, "b#1")
-    assert served == {("hall", "doc:1"), ("hall", "a")}
+        assert served == {("hall", "doc:1"), ("hall", "a")}
+        # Another source's copy of the same passage, which the read did not admit.
+        refused.ref = "doc:1"
+        await item_labels.label_hits(ORG, [refused, admitted])
+    assert served == {("hall", "a")}
 
 
 async def test_labelling_keeps_whether_a_program_wrote_a_cited_passage(

@@ -101,11 +101,12 @@ _KIND_TARGETS: Final[dict[str, str | None]] = {
 
 class _AdmittedItems(NamedTuple):
     """The per-item copies a watched request admitted for its group audience, each by the
-    mirror row that stores it, and the items of its reply served from them, each by the
-    namespace and the ref the reply's label names it by."""
+    mirror row that stores it, and the items of its reply served from them and from any
+    other row, each by the namespace and the ref the reply's label names it by."""
 
     copies: set[tuple[str, str]]
     served: set[tuple[str, str]]
+    others: set[tuple[str, str]]
 
 
 # The namespaces whose `labelled` label a request made inside `watch_refined_labelled`
@@ -176,7 +177,7 @@ def watch_admitted_items() -> Iterator[set[tuple[str, str]]]:
     (`source_access.ReadPlan`): each as (namespace, ref), as the reply's label names it
     (`ifc.ResultItemLabel`). For the same caller as `watch_refined_labelled`: any other
     `item_access` item was not read for the audience."""
-    seen = _AdmittedItems(set(), set())
+    seen = _AdmittedItems(set(), set(), set())
     token = _admitted_items.set(seen)
     try:
         yield seen.served
@@ -194,9 +195,17 @@ def note_admitted_copy(stored: tuple[str, str]) -> None:
 
 def note_served_item(stored: tuple[str, str], namespace: str, ref: str) -> None:
     """Note the item a reply serves from the row `stored`, under the `namespace` and `ref`
-    it names, when that row is a copy the request admitted (`note_admitted_copy`)."""
-    if (seen := _admitted_items.get()) is not None and stored in seen.copies:
-        seen.served.add((namespace, ref))
+    it names, when that row is a copy the request admitted (`note_admitted_copy`). Two
+    copies of one address in a namespace share a name: one served from any other row takes
+    the name off."""
+    if (seen := _admitted_items.get()) is None:
+        return
+    named = (namespace, ref)
+    if stored not in seen.copies:
+        seen.others.add(named)
+        seen.served.discard(named)
+    elif named not in seen.others:
+        seen.served.add(named)
 
 
 def _noted(labels: dict[str, str], refined: dict[str, str]) -> dict[str, str]:

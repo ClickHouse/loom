@@ -1468,7 +1468,9 @@ async def _graph_alone(
         namespace=input.namespace,
         source_class=walk.seeds[0].source_class,
     )
-    await item_labels.label_answer(input.org, output, walk.seeds[0].namespace)
+    seed = walk.seeds[0]  # an entity record names no stored row
+    stored, address = seed._stored_at or (seed.namespace, "")
+    await item_labels.label_answer(input.org, output, stored, address)
     output._projection = keep
     item_links_read.note_walk(output, walk, input)
     room = graph_room(output, input)
