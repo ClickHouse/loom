@@ -1042,10 +1042,11 @@ async def test_over_mcp_a_refusal_s_least_is_the_same_whatever_time_a_composite_
     monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
 ) -> None:
     """A composite call's entry names its run's time in its `stats`, in each part's
-    `elapsed_ms`, in the legs of its own coverage and of each part's, and in a part's
-    answer. A call refused beside it names one least whatever those times were, and sent
-    again with it answers its first row. Fails when one of those places is measured as
-    the run reports it."""
+    `elapsed_ms`, in the legs of its own coverage and of each part's, and in a search
+    part's answer: its `fallback_elapsed_ms`, and the `stage_ms` and `loop_lag_ms` of its
+    `retrieval_work`, which carry a fraction. A call refused beside it names one least
+    whatever those times were, and sent again with it answers its first row. Fails when
+    one of those places is measured as the run reports it."""
     from server.live.api.models import CompositePart, LiveCallStats
 
     took = _timed(monkeypatch)
@@ -1053,6 +1054,21 @@ async def test_over_mcp_a_refusal_s_least_is_the_same_whatever_time_a_composite_
     def legs(name: str) -> read_envelope.Coverage:
         leg = read_envelope.LegCoverage(leg=name, state="searched", hits=1, ms=took["ms"])
         return read_envelope.present_coverage([leg], empty=False, view="summary")
+
+    def found() -> dict[str, Any]:
+        # A search's answer as `search.query` writes its memory section.
+        stages = {
+            "plan": took["ms"] / 10,
+            "vector_legs": took["ms"] / 2,
+            "total": float(took["ms"]),
+        }
+        work = {"embedding_calls": 1, "loop_lag_ms": took["ms"] / 100, "stage_ms": stages}
+        memory = {
+            "results": [{"id": "a"}],
+            "fallback_elapsed_ms": took["ms"],
+            "retrieval_work": work,
+        }
+        return {"memory": memory}
 
     async def router(
         org: str, namespace: str, name: str, call: LiveCallIn, reach: Any, deadline: float
@@ -1063,7 +1079,7 @@ async def test_over_mcp_a_refusal_s_least_is_the_same_whatever_time_a_composite_
             status="ok",
             coverage=legs("part:lines"),
             elapsed_ms=took["ms"],
-            result={"results": [{"id": "a"}], "elapsed_ms": took["ms"]},
+            result=found(),
         )
         return LiveCallResult(
             id="",
@@ -1091,49 +1107,76 @@ async def test_over_mcp_a_refusal_s_least_is_the_same_whatever_time_a_composite_
     assert composite.parts is not None and composite.parts[0].elapsed_ms == 70_000
 
 
-async def test_the_reply_with_no_rows_measures_the_same_when_a_longer_run_cuts_its_coverage_legs(
-    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+@pytest.mark.parametrize("over_mcp", [True, False], ids=["mcp", "http"])
+async def test_a_refusal_s_least_counts_the_coverage_legs_a_reply_with_a_row_keeps(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles, over_mcp: bool
 ) -> None:
-    """The coverage block is cut to its bound by dropping each leg's hits and time, and a
-    leg's time counts toward the bound, so a longer run can cut a block a shorter one
-    keeps. With the bound at the block of a run of 7 ms, a run of 70,000 ms answers bare
-    legs. The planner's measure of the reply with no rows is the same for both, and no
-    less than either reply as written. Fails when the block is measured as each run built
-    it: the longer run then measures the bare legs."""
+    """A coverage block ends with the sentence on an empty answer while no call holds a
+    row, and the sentence counts toward the block's bound. With the bound at the block of
+    a reply that holds a row, the reply with no rows cuts its legs to their names, and the
+    reply that holds the first row keeps their hits and times, which over six calls are
+    longer than the sentence. The least a refusal names counts the longer block: sent
+    again with it, the call answers its first row, with every leg's time. Fails when the
+    reply with no rows is measured with its own block alone: the first row is then taken
+    off the reply sent again."""
     took = _timed(monkeypatch)
-    _serve(monkeypatch, engine, small=_rows(1, 40), other=_rows(1, 40))
-    calls = [_call("small"), _call("other")]
-    budget = _over_mcp(calls, 40_000)
-    brief = await _ask(*calls, chars=None)
-    block = len(json.dumps(brief.coverage.model_dump(mode="json")))
-    monkeypatch.setattr(read_envelope, "SUMMARY_VIEW_MAX_CHARS", block)
-    took["ms"] = 70_000
-    long = await _ask(*calls, chars=None)
-    assert [leg.ms for leg in brief.coverage.legs] == [7, 7]
-    assert [leg.ms for leg in long.coverage.legs] == [None, None]
+    took["ms"] = query.WIDEST_MS
+    none = ("none_a", "none_b", "none_c", "none_d", "none_e")
+    _serve(monkeypatch, engine, wide=_rows(3, 3000, first=3200), **dict.fromkeys(none, []))
+    calls = [_call("wide"), *(_call(name) for name in none)]
 
-    measures = {query._measure(query._untimed(out), budget, widest=True) for out in (brief, long)}
-    assert len(measures) == 1
-    assert measures.pop() >= max(query._measure(out, budget) for out in (brief, long))
+    async def ask(chars: int) -> LiveQueryOutput:
+        if over_mcp:
+            out, _ = await _ask_over_mcp(calls, chars)
+            return out
+        return await _ask(*calls, chars=chars)
+
+    whole = await _ask(*calls, chars=None)
+    assert whole.coverage.summary.count(read_envelope.ABSENCE_SENTENCE) == 0
+    monkeypatch.setattr(
+        read_envelope, "SUMMARY_VIEW_MAX_CHARS", read_envelope._size(whole.coverage)
+    )
+    out = await ask(1500)
+    refused = out.calls[0]
+    assert (refused.status, refused.reason) == ("refused", "reply_budget_too_small")
+    assert refused.rewrite is not None
+    assert [leg.ms for leg in out.coverage.legs] == [None] * len(calls)
+    out = await ask(refused.rewrite["min_reply_chars"])
+    c = out.calls[0]
+    assert (c.status, c.row_count) == ("ok", 1), (c.status, c.row_count, c.rewrite)
+    assert [leg.ms for leg in out.coverage.legs] == [query.WIDEST_MS] * len(calls)
 
 
 def test_widest_times_widens_every_time_of_an_entry_and_leaves_its_rows() -> None:
-    """Every `elapsed_ms` and `ms` is written at its widest, at any depth, and a cell of
-    either name under `rows` or `constants` stays the source's data."""
+    """A number at the key `ms` or at one that ends in `_ms`, and each number of a
+    mapping there, is written no narrower than the widest, a whole one as a whole number
+    and one with a fraction with two decimals, at any depth. A longer number, a value
+    that is no number and a cell of such a name under `rows` or `constants` stay as
+    written."""
+    work = {"embedding_calls": 1, "loop_lag_ms": 0.36, "stage_ms": {"plan": 0.3, "total": 46.0}}
     entry = {
         "stats": {"elapsed_ms": 7, "rows_read": 3},
         "coverage": {"legs": [{"leg": "live:team/events", "ms": 7, "hits": 1}]},
-        "parts": [{"elapsed_ms": 7, "result": {"elapsed_ms": 7, "rows": [{"ms": 7}]}}],
+        "parts": [{"elapsed_ms": 7, "result": {"fallback_elapsed_ms": 7, "retrieval_work": work}}],
+        "receipt": {"params": {"timeout_ms": 2_500_000, "strict_ms": True, "since_ms": "7"}},
         "rows": [{"ms": 7, "elapsed_ms": 7}],
         "constants": {"ms": 7},
         "ms": None,
     }
-    widest = query.WIDEST_MS
+    widest, fraction = query.WIDEST_MS, query.WIDEST_MS + 0.99
+    work = {
+        "embedding_calls": 1,
+        "loop_lag_ms": fraction,
+        "stage_ms": {"plan": fraction, "total": fraction},
+    }
+    result = {"fallback_elapsed_ms": widest, "retrieval_work": work}
     assert query.widest_times(entry) == {
         "stats": {"elapsed_ms": widest, "rows_read": 3},
         "coverage": {"legs": [{"leg": "live:team/events", "ms": widest, "hits": 1}]},
-        "parts": [{"elapsed_ms": widest, "result": {"elapsed_ms": widest, "rows": [{"ms": 7}]}}],
+        "parts": [{"elapsed_ms": widest, "result": result}],
+        "receipt": {"params": {"timeout_ms": 2_500_000, "strict_ms": True, "since_ms": "7"}},
         "rows": [{"ms": 7, "elapsed_ms": 7}],
         "constants": {"ms": 7},
         "ms": None,
     }
+    assert json.dumps(fraction) == "999999.99"

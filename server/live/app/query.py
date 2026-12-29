@@ -62,6 +62,7 @@ from server.core.naming import validate_namespace_name
 from server.core.read_envelope import (
     LEG_CHARS,
     PAGE_MARGIN_CHARS,
+    WIDEST_MS,
     Applied,
     Cut,
     CutReason,
@@ -179,12 +180,10 @@ _TRIMS: Final = 3
 # reply before its handles are stored (`_plan`).
 _PLACEHOLDER_ID: Final = "lh_" + "z" * 10 + "_" + "0" * 32
 _PLACEHOLDER_EXPIRY: Final = datetime(9999, 12, 31, 23, 59, 59, 999_999, tzinfo=UTC)
-# not a setting: the widest time a reply names, in ms, past any request's deadline
-# (`live_query_deadline_max_s` is at most 600 s). A call's time differs from run to run,
-# and the least budget a refusal names must hold for the call sent again.
-WIDEST_MS: Final = 999_999
-# The keys a reply names a time at: a call's and a part's `elapsed_ms`, a leg's `ms`.
-_TIME_KEYS: Final = frozenset({"elapsed_ms", "ms"})
+# not a setting: the widest time a reply names with a fraction, in ms: a search part's
+# answer names its stages to a tenth and its loop lag to a hundredth (`WIDEST_MS` is the
+# widest whole one).
+_WIDEST_FRACTION_MS: Final = WIDEST_MS + 0.99
 # The keys a reply holds a source's rows at. A cell there is the source's data, a column
 # named as a time too.
 _ROW_KEYS: Final = frozenset({"rows", "constants"})
@@ -1317,20 +1316,21 @@ async def _plan(
     a table that it wraps only beside a row (`_add_fences`). The reply with no rows at all
     (the skeleton) is measured once, with each call that can store its rows answered as a
     cut whose handle and `next` are as long as any it is given, so the cuts never take the
-    reply past the budget, with every time it names at its widest and its coverage block
-    as the shortest run writes it (`widest_times`, `_untimed`), so the measure is the same
-    for the call sent again, and with the line that says what the fences mean when a row a
-    reply can hold is fenced, has a constant fenced or holds a marker (`_needs_note`). A
-    refusal's least budget is the skeleton and the call's first row as it is sent, the
-    markers around the constants fenced beside that row alone among them, and counts that
-    line too when a row a reply of that least can hold needs it, so the least serves the
-    call's first row; a call that answers whole leaves that room unused. What the skeleton
-    leaves is shared by `fairshare.allocate`. A call within its share answers whole;
-    another answers the whole rows that fit its share, found by bisection, and `store`
-    keeps all its rows for its `next`. A call whose first row needs more than all that is
-    left answers `reply_budget_too_small`, and its share goes to the others. The filled
-    reply is measured again, and what it is over taken from the largest previews; a routed
-    call arrives fitted to its own share and is never cut."""
+    reply past the budget, with every time it names at its widest (`widest_times`), so the
+    measure is the same for the call sent again, with its coverage block as the longer of
+    the one it writes and the one a reply that holds a row writes (`_with_a_row`), and
+    with the line that says what the fences mean when a row a reply can hold is fenced,
+    has a constant fenced or holds a marker (`_needs_note`). A refusal's least budget is
+    the skeleton and the call's first row as it is sent, the markers around the constants
+    fenced beside that row alone among them, and counts that line too when a row a reply
+    of that least can hold needs it, so the least serves the call's first row; a call that
+    answers whole leaves that room unused. What the skeleton leaves is shared by
+    `fairshare.allocate`. A call within its share answers whole; another answers the whole
+    rows that fit its share, found by bisection, and `store` keeps all its rows for its
+    `next`. A call whose first row needs more than all that is left answers
+    `reply_budget_too_small`, and its share goes to the others. The filled reply is
+    measured again, and what it is over taken from the largest previews; a routed call
+    arrives fitted to its own share and is never cut."""
     reason = budget.cut_reason
     for d in done:
         if d.fmt == "table":
@@ -1356,12 +1356,10 @@ async def _plan(
     # The transport names what set every budget it binds; one that names nothing is the
     # call's, never a planner that raises.
     bound_by = budget.bound_by or "call"
-    skeleton = _measure(
-        _untimed(_fill(out, done, reason, placeholder=store is not None)),
-        budget,
-        noted=noted,
-        widest=True,
-    ) + _margin(budget)
+    bare = _fill(out, done, reason, placeholder=store is not None)
+    forms = [bare] if (held := _with_a_row(bare)) is None else [bare, held]
+    skeleton = max(_measure(f, budget, noted=noted, widest=True) for f in forms)
+    skeleton += _margin(budget)
     available = max(0, budget.chars - skeleton)
     for d in done:
         first = d.prefix[1] if len(d.prefix) > 1 else 0
@@ -1405,9 +1403,11 @@ async def _plan(
 
 def widest_times(dumped: Any) -> Any:
     """`dumped`, the JSON of a reply or of one entry, with every time it names at its
-    widest (`WIDEST_MS`), at any depth: the same call sent again takes another time, and
-    a number one digit longer would put a reply that fitted its budget over it. Rows are
-    left as written (`_ROW_KEYS`)."""
+    widest, at any depth: the same call sent again takes another time, and a number one
+    digit longer would put a reply that fitted its budget over it. A time is a number at
+    the key `ms` or at one that ends in `_ms` (a call's and a part's `elapsed_ms`, a
+    leg's `ms`, a search's `fallback_elapsed_ms` and `loop_lag_ms`) or in a mapping there
+    (a search's `stage_ms`). Rows are left as written (`_ROW_KEYS`)."""
     if isinstance(dumped, list):
         return [widest_times(v) for v in dumped]
     if not isinstance(dumped, dict):
@@ -1416,27 +1416,35 @@ def widest_times(dumped: Any) -> Any:
     for key, value in dumped.items():
         if key in _ROW_KEYS:
             widest[key] = value
-        elif key in _TIME_KEYS and isinstance(value, int):
-            widest[key] = WIDEST_MS
+        elif key == "ms" or key.endswith("_ms"):
+            widest[key] = _widest(value)
         else:
             widest[key] = widest_times(value)
     return widest
 
 
-def _untimed(out: LiveQueryOutput) -> LiveQueryOutput:
-    """`out` with its coverage block as the shortest run of its calls writes it, built
-    from each call's time at 0. The block is cut to its bound by what its legs hold
-    (`read_envelope.present_coverage`), a leg's time among it, so a run's time decides
-    whether the legs keep their hits and times; from a time of 0 they keep them whenever
-    a run's block does. Measured with `widest_times`, the block is then as long as any
-    run's and the same for every run."""
-    calls = [
-        c.model_copy(update={"stats": c.stats.model_copy(update={"elapsed_ms": 0})})
-        if c.stats is not None
-        else c
-        for c in out.calls
-    ]
-    return out.model_copy(update={"coverage": _coverage(calls)})
+def _widest(time: Any) -> Any:
+    """`time`, a number of milliseconds, no narrower than the widest a reply writes
+    (`WIDEST_MS`, `_WIDEST_FRACTION_MS`), and each time of a mapping of them; a value that
+    is no number as it is."""
+    if isinstance(time, dict):
+        return {name: _widest(value) for name, value in time.items()}
+    if isinstance(time, bool) or not isinstance(time, int | float):
+        return time
+    return max(time, WIDEST_MS if isinstance(time, int) else _WIDEST_FRACTION_MS)
+
+
+def _with_a_row(bare: LiveQueryOutput) -> LiveQueryOutput | None:
+    """`bare`, the reply with no rows, with its coverage block as a reply that holds a
+    row writes it; None when that block is no longer than its own. A block ends with the
+    sentence on an empty answer only while no call holds a row, and the sentence counts
+    toward the block's bound (`read_envelope.finish_coverage`): with it the legs can be
+    cut to their names where, without it, they keep their hits and times, which are
+    longer than the sentence from a few calls on. Only then do the legs differ."""
+    held = _coverage(bare.calls, holds_row=True)
+    if bare.coverage is None or held.legs == bare.coverage.legs:
+        return None
+    return bare.model_copy(update={"coverage": held})
 
 
 def _trim(done: Sequence[_Done], over: int) -> bool:
@@ -1784,15 +1792,18 @@ def _rewrite(name: str, r: LegResult) -> dict[str, Any] | None:
     return None
 
 
-def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
+def _coverage(
+    calls: Sequence[LiveCallResult], *, holds_row: bool = False
+) -> read_envelope.Coverage:
     """One leg per call, named by the live source it read (`live:<namespace>/<name>`), or
     by the address sent when it read none; a name that repeats is told apart by `#<n>`.
     A leg's hits are its call's rows, or the items a composite call's parts answered
-    (`_hits`), and its state and reason come from `_leg_state`. Each part of a composite
-    call skipped for the request's audience counts one under `withheld["audience"]`, so
-    `asker_note` tells the asker whatever the call's leg reads. Under an audience that
-    narrows the read, the summary names neither a leg whose reason is `audience` nor the
-    `audience` count; each keeps the answer incomplete."""
+    (`_hits`), and its state and reason come from `_leg_state`. The answer is empty when
+    no leg has a hit, unless `holds_row` says a call is to hold one (`_with_a_row`). Each
+    part of a composite call skipped for the request's audience counts one under
+    `withheld["audience"]`, so `asker_note` tells the asker whatever the call's leg reads.
+    Under an audience that narrows the read, the summary names neither a leg whose reason
+    is `audience` nor the `audience` count; each keeps the answer incomplete."""
     seen: dict[str, int] = {}
     legs: list[LegCoverage] = []
     for c in calls:
@@ -1816,7 +1827,7 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
     return read_envelope.present_coverage(
         legs,
         withheld={"audience": cut},
-        empty=not any(leg.hits for leg in legs),
+        empty=not holds_row and not any(leg.hits for leg in legs),
         view="summary",
         narrowed=auth_reach.narrowed(),
     )

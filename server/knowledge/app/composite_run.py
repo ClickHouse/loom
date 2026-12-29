@@ -349,7 +349,7 @@ def fit_entry(entry: LiveCallResult, budget: ReplyBudget) -> LiveCallResult:
             over = _measure(fitted, budget) - budget.chars
             if over <= 0:
                 return fitted
-    least = query.alone_chars() + _measure(fitted, budget, widest_times=True)
+    least = query.alone_chars() + _measure(fitted, budget, widest=True)
     bound_by = budget.bound_by or "call"
     rewrite = {
         "min_reply_chars": least,
@@ -377,9 +377,9 @@ def _left_out(entry: LiveCallResult, at: list[int], budget: ReplyBudget) -> Live
     return entry.model_copy(update={"parts": parts, "truncated": True, "cut": cut})
 
 
-def _measure(entry: LiveCallResult, budget: ReplyBudget, *, widest_times: bool = False) -> int:
+def _measure(entry: LiveCallResult, budget: ReplyBudget, *, widest: bool = False) -> int:
     dumped = entry.model_dump(mode="json")
-    return units.text_block_chars(query.widest_times(dumped) if widest_times else dumped, budget)
+    return units.text_block_chars(query.widest_times(dumped) if widest else dumped, budget)
 
 
 # ---- one part
