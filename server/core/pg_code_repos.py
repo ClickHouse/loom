@@ -16,7 +16,8 @@ the token column (`copy_step`, the one-time step `STEP`). Until that step has pa
 statement on the head refuses (`mode_steps.ready`): a reader before it would find
 an empty registry.
 
-ClickHouse-only deployments never reach this module: each caller branches on `pg.enabled()`.
+A ClickHouse-only deployment sends no statement from this module: each caller that sends one
+branches on `pg.enabled()`, and a restore reads its names under either authority.
 """
 
 from __future__ import annotations

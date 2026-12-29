@@ -1248,7 +1248,8 @@ def _restore_failure(error: str, head: int) -> str:
             return (
                 f"{error}: the backup was taken under the Postgres authority, where Postgres "
                 f"holds the head of {m[1]}: set LOOM_STORAGE_AUTHORITY=postgres and "
-                f"LOOM_PG_DSN to the Postgres restored with this backup, {again}"
+                f"LOOM_PG_DSN to the Postgres that holds it (the source's, or a copy of it "
+                f"for a drill), {again}"
             )
         return (
             f"{error}: the definition of {m[1] if m else 'a table'} in the backup differs "
