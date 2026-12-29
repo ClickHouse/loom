@@ -301,6 +301,7 @@ def test_an_applying_absorb_with_the_source_s_root_refuses_where_nothing_seals(
         from_clickhouse="https://h",
         from_postgres=None,
         orgs=["globex"],
+        as_org=None,
         source_secret_file=root,
         live=True,
         dry_run=False,
@@ -333,6 +334,7 @@ def test_the_absorb_refuses_a_deployment_it_cannot_write(monkeypatch: pytest.Mon
         from_clickhouse="https://h",
         from_postgres=None,
         orgs=[],
+        as_org=None,
         source_secret_file=None,
         live=False,
         dry_run=True,
@@ -417,6 +419,7 @@ def test_a_last_pass_refuses_until_every_replica_runs_the_absorb_migration(
         from_clickhouse="https://h",
         from_postgres=None,
         orgs=["globex"],
+        as_org=None,
         source_secret_file=None,
         live=live,
         dry_run=dry_run,
@@ -615,6 +618,22 @@ def test_a_source_with_no_active_org_left_is_fenced_whole() -> None:
     # suspended already, is left as it is.
     (suspended,) = src.inserts["org_directory"]
     assert (suspended["org"], suspended["state"]) == ("initech", "suspended")
+
+
+def test_last_org_fences_the_source_after_an_earlier_rename(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        instance_absorb,
+        "_landed_rows",
+        lambda dst, db, prefix: [{"move_id": prefix + "hooli=west"}],
+    )
+    src = _Source(["initech", "hooli"], {"hooli": "suspended"})
+    _fence(src, ["initech"], here=("west",))
+    assert src.inserts["deployment_moves"][0]["state"] == "moved"
+    src = _Source(["initech", "hooli"], {"hooli": "suspended"})
+    _fence(src, ["initech"], here=("hooli",))
+    assert src.inserts["deployment_moves"][0]["state"] == "copied"
 
 
 def test_a_whole_fence_stopped_between_its_writes_is_finished_by_the_rerun() -> None:
@@ -2638,3 +2657,35 @@ def test_the_reads_that_decide_an_org_is_new_here_see_what_other_replicas_took(
     assert len(sent) == 6 and all(s["select_sequential_consistency"] == 1 for s in sent)
     assert all(s.items() >= ch.decision_settings().items() for s in sent)
     assert asyncio.run(absorbs_here.unlanded(Server(), ["acme"])) == {}
+
+
+def test_rename_checks_the_original_audit_hash_and_preserves_the_event() -> None:
+    from server.observability import audit
+
+    event = audit.audit_row("memory.set", "acme", "team", "alice", {"org": "acme"})
+    row = {**event, "org": "west"}
+    cc._rename_fields("audit_log", row, "acme", {})
+    assert audit.row_matches_hash(row)
+    assert row["subject"] == event["subject"]
+    assert row["row_hash"] != event["row_hash"]
+    with pytest.raises(move_ch.MoveRefused, match="audit hash"):
+        cc._rename_fields("audit_log", {**event, "actor": "other", "org": "west"}, "acme", {})
+
+
+def test_renamed_extraction_replays_in_the_new_org_only() -> None:
+    payload = {"org": "acme", "messages": [{"role": "user", "content": "acme"}]}
+    row = {"org": "west", "payload": json.dumps(payload)}
+    cc._rename_fields("memory_extraction_queue", row, "acme", {})
+    assert json.loads(row["payload"]) == {**payload, "org": "west"}
+    with pytest.raises(move_ch.MoveRefused, match="another org"):
+        cc._rename_fields("memory_extraction_queue", row, "acme", {})
+
+
+@pytest.mark.parametrize("table", ["shared", "shared_versions"])
+def test_rename_preserves_a_promotion_source_with_slashes(table: str) -> None:
+    entry = "team/agent/user/session/acme/path"
+    row: dict[str, Any] = {"org": "west", "namespace": "team", "promoted_from": ["acme/" + entry]}
+    cc._rename_fields(table, row, "acme", {})
+    assert row["promoted_from"] == ["west/" + entry]
+    with pytest.raises(move_ch.MoveRefused, match="another scope"):
+        cc._rename_fields(table, row, "acme", {})
