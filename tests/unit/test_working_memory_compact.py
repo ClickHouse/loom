@@ -614,6 +614,29 @@ async def test_an_overflow_refusal_leaves_the_option_out_for_a_summary_postgres_
 
 
 @pytest.mark.asyncio
+async def test_an_overflowing_append_keeps_a_nul_under_the_clickhouse_authority(
+    monkeypatch,
+) -> None:
+    """Fails when an overflowing append whose addition holds a NUL character, which
+    ClickHouse stores, is refused as text Postgres cannot store: its 422 names
+    `on_overflow="compact"`, and sent with it the append archives and stores the
+    addition."""
+    ch = StubCH()
+    ch.block_rows = [[_head_row(_OLDER, char_limit=320)]]
+    _patch_ch(monkeypatch, ch)
+    append = WorkingMemoryAppendInput(**_ident(), addition="extra\x00" * 10)
+
+    with pytest.raises(HTTPException) as named:
+        await wm_handlers.handle_working_memory_append(append, label=UNLABELLED)
+    assert named.value.detail["message"].endswith(wm_handlers._COMPACT_REMEDY)
+    out = await wm_handlers.handle_working_memory_append(
+        append.model_copy(update={"on_overflow": "compact"}), label=UNLABELLED
+    )
+    [row] = [rows[0] for table, rows in ch.insert_calls if table == "loom.working_memory"]
+    assert out.archived_chars > 0 and row["content"].endswith(append.addition)
+
+
+@pytest.mark.asyncio
 async def test_append_on_overflow_compact_archives_prefix_and_appends(monkeypatch) -> None:
     ch = StubCH()
     lines = [f"entry-{i:02d}: details about step {i}" for i in range(1, 16)]
