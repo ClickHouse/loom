@@ -842,6 +842,49 @@ async def test_an_externally_indexed_entry_asked_without_a_state_reads_its_own_i
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stage", "setting"),
+    [
+        ("indexing", "code_status_building_counts_ttl_s"),
+        ("", "code_status_steady_counts_ttl_s"),
+    ],
+    ids=["building", "steady"],
+)
+async def test_kept_coverage_is_read_again_at_the_ceiling_of_the_entry_s_stage(
+    monkeypatch, clock: ManualClock, stage: str, setting: str
+) -> None:
+    """While an entry's index is built its rows move under one head, so its coverage has a
+    ceiling of its own. The ceiling is a live setting, checked at each read."""
+    index_status.reset_repo_status_cache()
+    reads: list[str] = []
+
+    class _Repo:
+        async def refresh_coverage(self, org: str, ns: str, *, fingerprint: str) -> Any:
+            reads.append(ns)
+            return {"code_files": len(reads)}, {"files": 0}, None
+
+    monkeypatch.setattr(settings, "code_status_building_counts_ttl_s", 500.0)
+    monkeypatch.setattr(settings, "code_status_steady_counts_ttl_s", 500.0)
+    monkeypatch.setattr(settings, setting, 100.0)
+    state = {"git_head": {"value": "a" * 40}, "bootstrap_stage": {"value": stage}}
+
+    async def _code_files() -> int:
+        found, _ = await index_status._coverage_cached(_Repo(), "acme", "code-x", state)
+        return found["code_files"]
+
+    assert await _code_files() == 1
+    clock.advance(99)
+    assert await _code_files() == 1
+    clock.advance(1)
+    assert await _code_files() == 2
+    clock.advance(60)
+    assert await _code_files() == 2
+    monkeypatch.setattr(settings, setting, 60.0)
+    assert await _code_files() == 3
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
 async def test_a_computation_that_fails_past_the_ttl_fails_the_call_and_keeps_nothing(
     monkeypatch, clock: ManualClock
 ) -> None:
