@@ -616,7 +616,7 @@ function RepositoriesHome({
   const operator = useStore((s) => isAuthDisabled() || hasPlatformAdminClaim(s.whoami));
   const [query, setQuery] = useState("");
   // The repository whose Documents panel a refused removal asked to open, and when.
-  const [documentsOf, setDocumentsOf] = useState<{ repo: string; at: number } | null>(null);
+  const [documentsOf, setDocumentsOf] = useState<{ org: string; repo: string; at: number } | null>(null);
   // Most orgs hold a handful of repositories: the pager draws once there are more than fit
   // the smallest page.
   const [page, setPage] = useState(0);
@@ -628,8 +628,8 @@ function RepositoriesHome({
   const delegated = useStore((s) => !!s.whoami?.delegated);
   const claim = useStore((s) => s.whoami?.namespaces);
   const cards = useMemo(
-    () => buildCards(repos ?? [], tracker.sources, delegated, claim),
-    [repos, tracker.sources, delegated, claim],
+    () => buildCards(org, repos ?? [], tracker.sources, delegated, claim),
+    [org, repos, tracker.sources, delegated, claim],
   );
   // The cards filter by the text a render behind the box, so a keystroke paints the box
   // first; the memoised cards render again only when what they show changes.
@@ -640,6 +640,7 @@ function RepositoriesHome({
     return cards.filter(
       (c) =>
         c.repo.toLowerCase().includes(q) ||
+        c.sharedOrg?.toLowerCase().includes(q) ||
         (c.code?.branches ?? []).some(
           (b) => b.branch.toLowerCase().includes(q) || b.namespace.toLowerCase().includes(q),
         ) ||
@@ -717,18 +718,18 @@ function RepositoriesHome({
         );
         onChanged();
       } catch (e) {
-        if (documentsPlaced(e)) placedSteps(b.repo);
+        if (documentsPlaced(e)) placedSteps(b);
         else toastError(`Couldn't retire ${b.namespace}`, e);
       }
     });
   };
   // A removal the server refused because the documents are in a collection: the two steps,
   // and the action that opens the repository's Documents panel.
-  const placedSteps = (repo: string) =>
+  const placedSteps = ({ org, repo }: CodeRepoSummary) =>
     toast(DOCUMENTS_PLACED_STEPS, "error", {
-      key: `documents-placed:${repo}`,
+      key: `documents-placed:${org}/${repo}`,
       stays: true,
-      action: { label: "Open Documents", run: () => setDocumentsOf({ repo, at: Date.now() }) },
+      action: { label: "Open Documents", run: () => setDocumentsOf({ org, repo, at: Date.now() }) },
     });
   const removeRepository = async (g: CodeFacet) => {
     const mine = retireAllTargets(g.branches, selfService);
@@ -750,10 +751,10 @@ function RepositoriesHome({
           mine.map((b) => b.namespace),
         );
         toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
-        if (out.refused.some(documentsPlaced)) placedSteps(anchor.repo);
+        if (out.refused.some(documentsPlaced)) placedSteps(anchor);
         onChanged();
       } catch (e) {
-        if (documentsPlaced(e)) placedSteps(anchor.repo);
+        if (documentsPlaced(e)) placedSteps(anchor);
         else toastError(`Couldn't remove ${anchor.repo}`, e);
       }
     });
@@ -1021,14 +1022,18 @@ function RepositoriesHome({
         <div ref={repoList} id="repositories-list" tabIndex={-1} className="space-y-2">
           {pageCards.map((c) => (
             <RepositoryCard
-              key={c.repo}
+              key={JSON.stringify([c.code?.head.org, c.repo])}
               card={c}
               busy={busy}
               code={cardCode}
               record={cardRecord}
               adminOpsPresent={tracker.selfService}
-              trackerNote={trackerNote}
-              openDocuments={documentsOf?.repo === c.repo ? documentsOf.at : 0}
+              trackerNote={c.code && c.code.head.org !== org ? "Switch organizations to manage trackers." : trackerNote}
+              openDocuments={
+                documentsOf?.org === c.code?.head.org && documentsOf?.repo.toLowerCase() === c.repo.toLowerCase()
+                  ? documentsOf.at
+                  : 0
+              }
             />
           ))}
         </div>

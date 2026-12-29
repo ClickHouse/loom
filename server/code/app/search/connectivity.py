@@ -139,7 +139,7 @@ def _named_skeletons(
 
 def _roots(
     query: str, ranked: list[CodeUnit], ids: dict[str, str], allowed: Callable[[str], bool]
-) -> tuple[dict[str, CodeUnit], set[str]]:
+) -> tuple[dict[str, CodeUnit], set[str], bool]:
     # A compound identifier contributes one concept, even when several definitions
     # match its parts. Two overloads of a spelling cannot start a walk.
     terms = [word for word in re.findall(r"[A-Za-z_]\w+", query) if len(word) >= 3]
@@ -165,7 +165,7 @@ def _roots(
         if sid and unit.kind == "function":
             (literal if named else partial).append((name, sid, unit))
     for name, sid, unit in literal + partial:
-        if len(seeds) == _MAX_SEEDS:
+        if len(used) == len(whole):
             break
         if sid in seeds or name.lower() in names or not allowed(unit.path):
             continue
@@ -183,6 +183,9 @@ def _roots(
             )
         )
         if concept and concept not in used:
+            # A full batch is partial only if another eligible concept was omitted.
+            if len(seeds) == _MAX_SEEDS:
+                return seeds, exact, True
             seeds[sid] = unit
             # A prose word can also name unrelated classes, methods and test fixtures.
             # Only the selected whole-name match earns a slot for this concept.
@@ -195,7 +198,7 @@ def _roots(
                     concepts.pop(token, None)
             used.add(concept)
             names.add(name.lower())
-    return seeds, exact
+    return seeds, exact, False
 
 
 async def _edges(
@@ -625,7 +628,7 @@ async def rank_connected(
         return ranked
     allowed = _eligible(org, ns, path_prefix, query)
     ids = {key: values[0] for key, values in symbol_ids.items() if len(values) == 1}
-    seeds, exact = _roots(query, ranked, ids, allowed)
+    seeds, exact, clipped = _roots(query, ranked, ids, allowed)
     if len(seeds) < 2:
         return ranked
     exact.update(str(row["chunk_id"]) for row in st.definition_rows)
@@ -678,7 +681,7 @@ async def rank_connected(
         work["connectivity_candidates"] = len(values.keys() | set(helpers))
         return [by_id[u] for u in order], frozenset(exact.union(values, helpers))
 
-    return await _bounded_ranking(repo, org, ns, st, ranked, method, build)
+    return await _bounded_ranking(repo, org, ns, st, ranked, method, build, seeds_clipped=clipped)
 
 
 def _pin(state: IndexState | None) -> IndexState:
@@ -718,6 +721,14 @@ async def _stable_walk(repo: CodeRepo, org: str, ns: str, build: _Build) -> _Ord
     return order
 
 
+def walk_budget_ms(remaining_ms: int | None) -> float:
+    """Time for graph ranking after leaving room to render the search page."""
+    limit = _MAX_SECONDS * 1000
+    if remaining_ms is None:
+        return limit
+    return min(limit, max(0.0, remaining_ms - _PAGE_RESERVE_MS))
+
+
 async def _bounded_ranking(
     repo: CodeRepo,
     org: str,
@@ -726,11 +737,12 @@ async def _bounded_ranking(
     ranked: list[CodeUnit],
     method: str,
     build: _Build,
+    *,
+    seeds_clipped: bool,
 ) -> list[CodeUnit]:
     result, work = st.result, st.work
-    seconds = _MAX_SECONDS
-    if result.budget is not None:
-        seconds = min(seconds, (result.budget.left_ms() - _PAGE_RESERVE_MS) / 1000)
+    remaining = result.budget.left_ms() if result.budget is not None else None
+    seconds = walk_budget_ms(remaining) / 1000
     started = time.monotonic()
 
     def check() -> None:
@@ -761,10 +773,13 @@ async def _bounded_ranking(
         # File saturation re-sorts by fusion score. A graph-only hit has no such score.
         st.reranked = protected
         work[f"connectivity_{method}"] = 1
-        if not work.get("connectivity_sampled"):
+        if work.get("connectivity_sampled"):
+            reason = "seed limit, neighbors sampled" if seeds_clipped else "neighbors sampled"
+        elif seeds_clipped:
+            reason = "seed limit"
+        else:
             return order
         ranked = order
-        reason = "neighbors sampled"
     except _Gap as exc:
         reason = exc.reason
     except TimeoutError:

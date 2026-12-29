@@ -1101,7 +1101,10 @@ content's class. Access never reads them; a write declares the agent, the sessio
 downgraded class (`derived`, `external`, `imported`), the end user comes from the token,
 and `knowledge.search` returns all of them on each hit and filters on the session and the
 class. A rewrite of the same text keeps them; new text, or a new original, takes the
-writer's.
+writer's. The class has one more rule: no write that keeps the text stores an `imported`
+or `external` document under a weaker class, and one that declares the text copied stores
+the stricter of that class and the document's, so `external` declared over `imported`
+stores `imported` ([provenance](../features/provenance.md#fields)).
 
 A user erasure (`scope_type = user_id`) deletes every version of the documents and chunks
 that user wrote in any namespace of the org (an end-user token, or a token minted with
@@ -1131,9 +1134,10 @@ other account holds, or, while their account holds a verified email, a verified 
 theirs that no other account holds; an email their account stores unverified names them
 only as such an alias), whole or as the ledger stored it cut, has that entry and the
 digest of its arguments scrubbed, and keeps its caller's identity and every other entry.
-The newest-call row of `user:<id>` is deleted. Deleting a SCIM group revokes the grants
-that named it, so a group made later under the same id starts with none. Collections that
-hold other writers' documents stay: Loom deletes only what its writer asked to delete.
+The newest-call row of each subject that names the user is deleted: `user:<id>` and, in
+any letter case, each spelling of that list. Deleting a SCIM group revokes the grants that
+named it, so a group made later under the same id starts with none. Collections that hold
+other writers' documents stay: Loom deletes only what its writer asked to delete.
 `collection.delete` purges what its collection held (a namespace erasure that takes the
 rows off disk) before the collection leaves the tree. A user-scope `erasure.export`
 returns the chunks and the conversation rows (transcript turns, saved messages and

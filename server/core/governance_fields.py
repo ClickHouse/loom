@@ -830,6 +830,11 @@ OVERRIDE_LIMITS: Final[Mapping[str, tuple[tuple[str, ...], FieldRule]]] = {
         ("per_process",),
         FieldRule("limit", "org", "/v1/admin/tenant_inflight.set", unlimited=_UNSET),
     ),
+    # An org's content embedding controls: its daily token budget is the limit.
+    "content.embedding": (
+        ("daily_tokens",),
+        FieldRule("limit", "org", "/v1/admin/content_embedding.set", unlimited=_UNSET),
+    ),
 }
 # Quota units whose 0 is no room rather than no limit (`org_quota.default_limit`): an org
 # held to 0 repository indexes may add none, so 0 is the tightest limit there.
@@ -1366,12 +1371,12 @@ REDO: Final[Mapping[str, Redo]] = {
     ),
     "knowledge_source_rules": Redo(
         "exclusion rule removed",
-        "Document sources",
+        "Documents",
         "a namespace admin removes the rule again (`knowledge.source.set_rules`)",
     ),
     "knowledge_sources": Redo(
         "source opened, declared, resumed, kept or designated the org's identity source",
-        "Document sources",
+        "Documents",
         "a namespace admin sets the source's access or declared rights again, or resumes it "
         "(`knowledge.source.update`, `knowledge.source.worker_assign`); a source the restore "
         "removed again is added again (`knowledge.source.add`); an org admin designates the "
@@ -1379,7 +1384,7 @@ REDO: Final[Mapping[str, Redo]] = {
     ),
     "knowledge_group_members": Redo(
         "source group member added",
-        "Document sources",
+        "Documents",
         "the source's next sync lists the members again; a namespace admin can sync now "
         "(`knowledge.source.sync_now`)",
     ),
@@ -1470,6 +1475,11 @@ REDO: Final[Mapping[str, Redo]] = {
         "org in-flight limit raised",
         NO_CONTROL,
         "a platform admin raises it again (`/v1/admin/tenant_inflight.set`)",
+    ),
+    "content.embedding": Redo(
+        "org embedding budget raised",
+        NO_CONTROL,
+        "a platform admin raises it again (`/v1/admin/content_embedding.set`)",
     ),
     "setting": Redo(
         "deployment setting widened",

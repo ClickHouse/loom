@@ -58,7 +58,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
     async def org_entries(_org: str, names: Any = None) -> list[Directory]:
         return [e for e in f.entries if names is None or e.namespace in names]
 
-    async def take(_org: str, _ns: str, bucket: int) -> None:
+    async def take(_org: str, _ns: str, bucket: int, *, entry: object = None) -> None:
         if bucket == f.take_fails:
             raise content_writer.WriterStarting(1)
         f.calls.append(f"take:{bucket}")

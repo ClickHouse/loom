@@ -3257,6 +3257,32 @@
           "type": "integer",
           "description": "Clusters merged concurrently by memory.consolidate; 1 = sequential."
         },
+        "content_backup_concurrency": {
+          "default": 2,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Backups of content shards one service of a warehouse Loom backs up runs at once: a look starts none for a shard while this many others run there, so a warehouse's shards do not all back up in the same hour beside its inserts and merges. A shard whose due backup waits or starts more than two hours after it fell due is reported. Read at each look; the default is an estimate."
+        },
+        "content_backup_destination": {
+          "default": "",
+          "type": "string",
+          "description": "The object store prefix the shards of content warehouses that no ClickHouse Cloud service backs up are backed up to (docs/architecture/content-shards.md#backups), as ClickHouse's S3() takes it: https://<bucket>.s3.<region>.amazonaws.com/<prefix>, or http(s)://<host>/<bucket>/<prefix> for another S3 API store. Each shard's service writes there with the static keys its `<s3>` configuration holds for the endpoint, or with its own credentials (environment, instance role) where Loom's ClickHouse user has `s3_allow_server_credentials_in_user_queries`; without either it refuses every backup. Loom lists and deletes the backups with boto3's credentials (the `aws` extra). A deployment with such a warehouse refuses to start without it."
+        },
+        "content_backup_hours": {
+          "default": 24,
+          "maximum": 168,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Hours between a content shard's backups: Loom's of a shard, and the most a ClickHouse Cloud warehouse's backup period may be. A shard whose newest complete backup started more than twice this long ago is reported."
+        },
+        "content_backup_window_days": {
+          "default": 7,
+          "maximum": 8,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days back any of which a content shard's restore can reach: Loom takes a full backup each this many days and increments between, and keeps each chain until the next full one is this old; a ClickHouse Cloud warehouse's backup retention must cover it and a backup period. The batch logs a restore replays are kept 9 days, so this window, content_backup_hours and 3 hours must fit in 9 days."
+        },
         "content_candidate_threads": {
           "default": 32,
           "maximum": 256,
@@ -3264,12 +3290,97 @@
           "type": "integer",
           "description": "Threads a content search's candidate statement runs on, half a 62-vCPU search replica's (docs/architecture/content-shards.md#a-content-search). An estimate until the candidate statement's wall time is measured by thread count."
         },
+        "content_cloud_api_url": {
+          "default": "https://api.clickhouse.cloud",
+          "type": "string",
+          "description": "The ClickHouse Cloud API, which the backup configuration of each content warehouse's Cloud service is read from."
+        },
+        "content_cloud_organization": {
+          "default": "",
+          "type": "string",
+          "description": "The ClickHouse Cloud organization that holds the content warehouses' services."
+        },
         "content_codes_merge_share": {
           "default": 0.0025,
           "exclusiveMaximum": 1,
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Share of a `vector_codes` partition's rows outside its largest part past which the forced merge merges the partition into one part."
+        },
+        "content_compaction_group_page": {
+          "default": 10000,
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Access groups of a namespace one compaction run records as unreferenced, and deletes with their members once a run a day later finds them unreferenced still (docs/architecture/content-shards.md#access-groups). Read at each run; the default is an estimate."
+        },
+        "content_compaction_part_batch": {
+          "default": 64,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Parts of a table one compaction statement rewrites without the rows its patch parts mask, each statement applied before the next, since a rewrite of a whole table runs at the merge pool's pace. Read at each table; the default is an estimate."
+        },
+        "content_compaction_pass_seconds": {
+          "default": 7200,
+          "maximum": 86400,
+          "minimum": 600,
+          "type": "integer",
+          "description": "Seconds one compaction pass of content shards may run (docs/architecture/content-shards.md#the-compaction-pass); a shard it leaves midway is compacted again by the next pass."
+        },
+        "content_embed_backlog_pause_hours": {
+          "default": 6.0,
+          "exclusiveMinimum": 0,
+          "maximum": 168,
+          "type": "number",
+          "description": "Hours of its drain share an org's queued chunks may hold before a sync turn of its sources in content namespaces pauses (docs/architecture/content-shards.md#backpressure)."
+        },
+        "content_embed_budget_read_seconds": {
+          "default": 60.0,
+          "exclusiveMinimum": 0,
+          "maximum": 3600,
+          "type": "number",
+          "description": "Seconds the drain keeps its read of the tokens an org with a daily embedding budget was sent today, beside the tokens it sent since: each process draining one of the org's shards may send what was left at its read, so P of them may pass the budget by P - 1 times that, plus a batch each."
+        },
+        "content_embed_drain_batch_chunks": {
+          "default": 1000,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most chunks one drain batch sends to the embedder, whose keys it unwraps in one statement."
+        },
+        "content_embed_drain_interval_seconds": {
+          "default": 10,
+          "maximum": 600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between passes of the embedding drain, which sends each content shard's queued chunks to the content embedder and steps the namespaces that change model (docs/architecture/content-shards.md#the-embedding-drain)."
+        },
+        "content_embed_drain_lease_ttl_seconds": {
+          "default": 30,
+          "maximum": 300,
+          "minimum": 6,
+          "type": "integer",
+          "description": "Seconds a shard's embedding drain lease, and the lease of the model switches' steps, live past their last renewal."
+        },
+        "content_embed_drain_pass_seconds": {
+          "default": 300,
+          "maximum": 3600,
+          "minimum": 30,
+          "type": "integer",
+          "description": "Seconds one embedding drain pass may run: each shard's turn takes an even share of what is left. A sync turn's backpressure leaves out an org's backlog on a shard read over less (docs/architecture/content-shards.md#backpressure)."
+        },
+        "content_embed_drain_quantum_tokens": {
+          "default": 8192,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Tokens a round of the drain's round-robin gives each org with queued chunks, times its weight (`/v1/admin/content_embedding.set`): with a chunk, the most an org takes ahead of its share."
+        },
+        "content_embed_drain_read_chunks": {
+          "default": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Queued chunks a shard's drain reads ahead: its round-robin runs over as many orgs as this holds a batch of, reads each an even share at a time, at least a batch, and moves on to the next orgs once it picked this many."
         },
         "content_embedding_base_url": {
           "default": "",
@@ -3319,6 +3430,13 @@
           "type": "integer",
           "description": "Code rows a namespace's slice of a shard holds under a model before it is trained into IVF lists, read at each batch; a search scans every code row of a slice at or below it and probes the lists of a larger one, read at each search (docs/architecture/content-shards.md#training). Its rule: the largest count whose exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at least 0.995. The default is an estimate of it."
         },
+        "content_extract_backlog_pause_hours": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "maximum": 168,
+          "type": "number",
+          "description": "Hours an org's oldest open extraction job (an upload or a transcription) may wait before a sync turn of its sources in content namespaces pauses."
+        },
         "content_glossary_names_max": {
           "default": 8,
           "maximum": 64,
@@ -3351,6 +3469,20 @@
           "minimum": 1,
           "type": "integer",
           "description": "Code rows a slice's IVF list holds at its training: a training gives the slice its rows over this many lists, fewer when its sample cannot hold them."
+        },
+        "content_masking_interval_seconds": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between masking passes, each of which deletes from every content shard the rows of the versions whose heads ended them since its last run and every row of a dropped namespace (docs/architecture/content-shards.md#the-masking-pass)."
+        },
+        "content_masking_pass_seconds": {
+          "default": 3000,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds one masking pass may run over every shard; a shard it does not reach, or leaves midway, is masked again by the next pass."
         },
         "content_model_switches": {
           "default": 4,
@@ -3464,6 +3596,26 @@
           "type": "integer",
           "description": "Vector candidates a search rescores by their int8 vectors at a time, after the union of the shards' candidates."
         },
+        "content_restore_page_bytes": {
+          "default": 67108864,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Logged payload bytes a content shard's restore reads at once while it replays a namespace, shared by its writer buckets, and holds of the batches it decided before it inserts what the shard lacks of them; a read or a page passes this by at most one batch. Beside these it holds one parsed batch a writer bucket waiting for its turn and the heads of the batches whose outcome no record names; a parsed batch takes several times its payload. Read at each namespace; the default is an estimate."
+        },
+        "content_restore_page_rows": {
+          "default": 100,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Batch log rows a content shard's restore reads at once while it replays a namespace (docs/architecture/content-shards.md#restore), shared by its writer buckets as content_restore_page_bytes is: each bucket holds the rows it read until their batches are decided. One row is one batch, whose size no setting bounds. Read at each namespace; the default is an estimate."
+        },
+        "content_restore_queue_page_rows": {
+          "default": 10000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Queue rows a content shard's restore reads at once, with their heads, vectors and parked rows, while it deletes the rows of a namespace the drain has nothing to send for. Read at each namespace; the default is an estimate."
+        },
         "content_retrain_growth": {
           "default": 2.0,
           "exclusiveMinimum": 1,
@@ -3482,12 +3634,31 @@
           "type": "number",
           "description": "How many of its class's budgets old a plan or term statistics read another content search started may be for a search to join it; an older one may have stalled, so the search sends its own (docs/architecture/content-shards.md#a-content-search)."
         },
+        "content_source_feed_changes_per_turn": {
+          "default": 10000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Changes one turn of a Drive source in a content namespace reads from its change list, up to the page that passes it; the next turn reads on from where it stopped."
+        },
+        "content_source_reconcile_query_files": {
+          "default": 5000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Files past which one query of a reconciliation turn of a Drive source in a content namespace is cut, at the first page whose files then hold more than one stamp; the next turn lists on from where it stopped (docs/architecture/content-shards.md#change-feeds)."
+        },
         "content_stage_floor_share": {
           "default": 0.5,
           "exclusiveMinimum": 0,
           "maximum": 1,
           "type": "number",
           "description": "The least share of the time left that a content search's stage keeps once it starts, whatever the later stages' p99s set aside: those come only from stages that ran, so without it a slow spell would leave a stage no time and its times would never fall (docs/architecture/content-shards.md#a-content-search). A stage keeps this share alone while a later stage is not timed yet, so it is above 0. An estimate until each stage's share of the deadline is measured."
+        },
+        "content_sync_org_turns": {
+          "default": 4,
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Sync turns of one org's sources in content namespaces that the cell runs at once; `knowledge_source_sync_concurrency` stays the cap of one process."
         },
         "content_training_check_seconds": {
           "default": 600.0,
@@ -9739,7 +9910,7 @@
         "restricted_audit_inline": {
           "default": true,
           "type": "boolean",
-          "description": "Wait for the `namespace.restricted_access` audit row of each admitted restricted read before answering; false writes it beside the answer, lost if the process dies first."
+          "description": "Wait for the `namespace.restricted_access` audit row of each admitted restricted read, and the `namespace.platform_access` row of each namespace a platform grant admitted, before answering; false writes them beside the answer, lost if the process dies first."
         },
         "restricted_serve": {
           "default": true,
@@ -10093,7 +10264,7 @@
             "open"
           ],
           "type": "string",
-          "description": "Browser self-signup: \"off\" (endpoint 404s) or \"open\" (/v1/auth/self-signup mints JWTs scoped to the requested namespace). A non-loopback bind refuses \"open\" unless identity_provider is \"trust-network\", allow_insecure is set, or oauth_login_provider is \"oidc\" (which closes sign-up)."
+          "description": "Browser self-signup: \"off\" (endpoint 404s) or \"open\" (/v1/auth/self-signup claims the requested namespace as a password account and starts its sign-in session). A non-loopback bind refuses \"open\" unless identity_provider is \"trust-network\", allow_insecure is set, or oauth_login_provider is \"oidc\" (which closes sign-up)."
         },
         "self_signup_new_org": {
           "default": false,
@@ -10160,7 +10331,7 @@
         "serves_traffic": {
           "default": true,
           "type": "boolean",
-          "description": "False for a process no load balancer routes to (a workers-only container): its instance row does not count as a replica."
+          "description": "False for a process no load balancer routes to (a workers-only container): its instance row does not count as a replica, and its pools keep no tenant reserve (tenant_pool_reserve)."
         },
         "session_brief_llm": {
           "default": true,
@@ -10432,7 +10603,7 @@
           "maximum": 0.5,
           "minimum": 0.0,
           "type": "number",
-          "description": "Share of each per-process pool (request and held slots, body bytes, uploads, ClickHouse and document bucket slots, and the pools listed with them in docs/architecture/failure-and-recovery.md) that only orgs holding at most an eighth of that share may take; a Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none."
+          "description": "Share of each per-process pool (request and held slots, body bytes, uploads, ClickHouse and document bucket slots, and the pools listed with them in docs/architecture/failure-and-recovery.md) that only orgs holding at most an eighth of that share may take; a Postgres web process adds 2 such connections beside pg_pool_max_size. A process with serves_traffic false keeps none. 0 = none."
         },
         "tiering_agent_events_warm_days": {
           "default": 0,

@@ -411,7 +411,8 @@ class SliceStats:
     """What a search plans a slice's probes by: the lists of its serving model's newest
     complete generation (0: none), its code rows and the caller's readable rows as the
     bitmaps count them, both upper bounds, and the probes the recall check raised it to
-    (0: none)."""
+    (0: none). Beside them, kept with them, its chunks without a vector under that model as
+    `metering` counts them, which a search's coverage names (0: none)."""
 
     ns_id: int
     model: str
@@ -419,6 +420,7 @@ class SliceStats:
     rows: int
     readable: int
     raised: int = 0
+    unembedded: int = 0
 
     @property
     def share(self) -> float:

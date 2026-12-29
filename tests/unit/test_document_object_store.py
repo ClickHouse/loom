@@ -1660,6 +1660,13 @@ class _StalledBucket:
     list_objects_v2 = get_object = put_object = _call
 
 
+class _NoThread:
+    """An executor that hands no call to a thread."""
+
+    def submit(self, *args: object, **kwargs: object) -> Any:
+        raise RuntimeError("can't start new thread")
+
+
 async def _until(check: Callable[[], bool]) -> None:
     for _ in range(500):
         if check():
@@ -1688,6 +1695,34 @@ async def test_a_cancelled_listing_keeps_its_slot_until_its_thread_is_done(
     )
     bucket.gate.set()
     assert await asyncio.wait_for(later, 5) == 0
+
+
+async def test_a_listing_cancelled_while_it_waits_for_a_slot_takes_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A listing waits for its slot with no bound. Fails when one cancelled in that wait
+    stays among the waiters, is handed a slot, or leaves one counted."""
+    monkeypatch.setattr(object_store, "_LISTINGS", weakref.WeakKeyDictionary())
+    bucket = _StalledBucket()
+    monkeypatch.setattr(object_store, "_client", lambda: bucket)
+    n = object_store.LISTING_SLOTS
+    listings = object_store._slots(object_store._LISTINGS, n)
+    before = tenant_pool.set_key("org-a")
+    try:
+        holders = [asyncio.create_task(object_store.count_under("b", f"p{i}/")) for i in range(n)]
+        await _until(lambda: bucket.running == n)
+        waiting = asyncio.create_task(object_store.count_under("b", "q/"))
+        await _until(lambda: listings.waiters == 1)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+    finally:
+        tenant_pool.set_key(before)
+    assert listings.waiters == 0 and listings.held == {"org-a": n}
+    bucket.gate.set()
+    assert await asyncio.wait_for(asyncio.gather(*holders), 5) == [0] * n
+    await _until(lambda: listings.in_use == 0)
+    assert listings.held == {}
 
 
 async def test_a_cancelled_transfer_keeps_its_slot_until_its_thread_is_done(
@@ -1862,6 +1897,35 @@ async def test_a_failed_bucket_call_gives_its_slot_back(
     streams = object_store._slots(object_store._STREAMS, object_store.STREAM_SLOTS)
     await _until(lambda: transfers.in_use == 0 and streams.in_use == 0)
     assert transfers.held == {} and streams.held == {}
+
+
+async def test_a_bucket_call_that_cannot_start_gives_its_slot_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a stream, a read or a listing whose call is not handed to a bucket
+    thread leaves its slot counted."""
+    sizes = {
+        "_STREAMS": object_store.STREAM_SLOTS,
+        "_TRANSFERS": object_store._TRANSFER_SLOTS,
+        "_LISTINGS": object_store.LISTING_SLOTS,
+    }
+    for registry in sizes:
+        monkeypatch.setattr(object_store, registry, weakref.WeakKeyDictionary())
+    monkeypatch.setattr(object_store, "_EXECUTOR", _NoThread())
+    loc = object_store.new_location("org-a", "a", "0" * 64)
+    before = tenant_pool.set_key("org-a")
+    try:
+        with pytest.raises(RuntimeError, match="new thread"):
+            await object_store.stream(loc).__anext__()
+        with pytest.raises(RuntimeError, match="new thread"):
+            await object_store.read(loc)
+        with pytest.raises(RuntimeError, match="new thread"):
+            await object_store.count_under("b", "p/")
+    finally:
+        tenant_pool.set_key(before)
+    for registry, size in sizes.items():
+        slots = object_store._slots(getattr(object_store, registry), size)
+        assert (slots.in_use, slots.held) == (0, {}), registry
 
 
 def test_a_write_slower_than_its_upload_budget_is_refused_and_names_no_object(

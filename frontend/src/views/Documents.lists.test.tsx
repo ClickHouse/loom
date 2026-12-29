@@ -56,8 +56,7 @@ const ROWS = [
 ];
 
 const toolbar = () => screen.getByLabelText("Search and filters");
-// The record time and the date range wait behind the Dates button (the toolbar's, and a
-// phone's under it: jsdom draws both).
+// The record time and the date range wait behind the Dates button.
 const openDates = () => userEvent.click(screen.getAllByRole("button", { name: "Dates" })[0]);
 
 describe("Library list", () => {
@@ -95,6 +94,7 @@ describe("Library list", () => {
       "Move to…",
       "Owners & review dates…",
       "Copy URI",
+      "Copy for agent",
       "Delete",
     ]);
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Download PDF, 1.8 MB" }));
@@ -103,6 +103,43 @@ describe("Library list", () => {
       "docs/refunds.md",
       "Refund escalation v7.pdf",
     );
+  });
+
+  it.each([
+    ["col-handbook", "col-handbook"],
+    [undefined, "team"],
+  ])("copies only the address an agent needs for the row in %s", async (namespace, expected) => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText");
+    const uri = 'docs/"guide" & notes.md';
+    api.listKnowledge.mockResolvedValue({ rows: [{ ...ROWS[0], namespace, source_uri: uri }], next_cursor: null });
+    render(<Documents />);
+    await user.click(await screen.findByRole("button", { name: "Actions for Refund escalation" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Copy for agent" }));
+    expect(JSON.parse(write.mock.calls[0]![0])).toEqual({
+      name: "loom_fetch",
+      arguments: { namespace: expected, source_uri: uri },
+    });
+    write.mockRestore();
+  });
+
+  it.each(["catalog://support/handbook", "ENTITY:person/one", "entity:person/one"])(
+    "keeps only Copy URI when a fetch would resolve %s as another object",
+    async (source_uri) => {
+      api.listKnowledge.mockResolvedValue({ rows: [{ ...ROWS[0], source_uri }], next_cursor: null });
+      render(<Documents />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for Refund escalation" }));
+      expect(screen.getByRole("menuitem", { name: "Copy URI" })).toBeVisible();
+      expect(screen.queryByRole("menuitem", { name: "Copy for agent" })).toBeNull();
+    },
+  );
+
+  it("does not represent a past document as the current one", async () => {
+    history.replaceState(null, "", "/documents?known_as_of=2025-01-01T00:00:00Z");
+    render(<Documents />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for Refund escalation" }));
+    expect(screen.getByRole("menuitem", { name: "Copy URI" })).toBeVisible();
+    expect(screen.queryByRole("menuitem", { name: "Copy for agent" })).toBeNull();
   });
 
   it("names a text-only document's download for the Markdown it saves", async () => {

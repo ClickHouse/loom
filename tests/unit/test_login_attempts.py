@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from server.auth import attempts, keyring, login, revocation
 from server.auth.passwords import hash_password
 from server.core.ch_writes import async_insert_settings
+from server.core.tenant_pool import TenantPool
 
 _HASH = hash_password("correct horse battery staple")
 _ROW = {
@@ -487,7 +488,9 @@ def test_the_keys_known_over_their_limit_stay_bounded(
 def test_a_limit_this_process_is_too_busy_to_check_still_refuses(
     auth_attempts: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(attempts, "_semaphore", lambda: asyncio.Semaphore(0))
+    full = TenantPool(lambda: 1)
+    assert full.take("org-b")
+    monkeypatch.setattr(attempts, "_slots", lambda: full)
     monkeypatch.setattr(attempts, "_SLOT_WAIT_S", 0.01)
     assert asyncio.run(attempts.Attempts("k", 1, 60).allow("x")) is False
     assert auth_attempts.rows == []

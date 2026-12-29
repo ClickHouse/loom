@@ -483,3 +483,75 @@ def test_the_privacy_cause_reads_own_edges_first() -> None:
 def test_a_verdict_names_the_first_gone_document_when_no_privacy() -> None:
     edges = [edge(**GONE), replace(edge(**GONE), doc_cause="moved")]
     assert verdict(head(), edges) == Verdict("retire", "deleted")
+
+
+ORPHANED = {"state": "retired", "cause": lineage.ORPHANED_CAUSE}
+
+
+@pytest.mark.parametrize(
+    ("name", "h", "frozen"),
+    [
+        ("served frozen", head(), "a person confirmed it"),
+        ("rejected", head(served=False, rejected=True), ""),
+        ("tombstoned", head(served=False, tombstoned=True), ""),
+        ("no head", None, ""),
+    ],
+)
+@pytest.mark.parametrize("earlier", [False, True])
+def test_an_orphaned_mark_deletes_the_whole_key_ahead_of_r0(
+    name: str, h: HeadView | None, frozen: str, earlier: bool
+) -> None:
+    """Fails when an edge carrying the orphaned purge's mark, the key's own or an earlier
+    incarnation's, does not decide `delete` with cause `orphaned` whatever the head: a
+    frozen head kept, a rejection's own rule taken first, or a gone head dropped."""
+    marked = edge(**ORPHANED, memory_id=EARLIER if earlier else M)
+    edges = [edge(), marked] if h is not None else [marked]
+    assert verdict(h, edges, frozen) == Verdict("delete", lineage.ORPHANED_CAUSE), name
+
+
+def test_a_deleted_orphaned_edge_marks_nothing() -> None:
+    """Fails when an edge the purge already wrote `deleted` still decides the key: a purged
+    key whose edges read deleted is left to the other rules."""
+    gone = edge(state="deleted", cause=lineage.ORPHANED_CAUSE)
+    assert not lineage.orphan_marked([gone])
+    assert lineage.orphan_marked([gone, edge(**ORPHANED)])
+
+
+@pytest.mark.parametrize(
+    ("name", "h", "edges", "want"),
+    [
+        (
+            "a provider's terms took a document",
+            head(),
+            [edge(**ORPHANED), edge(doc_live=False, doc_cause="rolling_expired")],
+            "rolling_expired",
+        ),
+        (
+            "an erasure stamped an own kept edge",
+            head(),
+            [edge(**ORPHANED), edge(state="kept", kept_by="attested", cause="erasure")],
+            "erasure",
+        ),
+        (
+            "an erasure stamped an earlier edge",
+            head(served=False, tombstoned=True),
+            [edge(**ORPHANED), edge(state="kept", cause="erasure", memory_id=EARLIER)],
+            "erasure",
+        ),
+        (
+            "the mark took the kept edge of a removed document",
+            None,
+            [edge(**ORPHANED, doc_live=False, doc_cause="source_removed")],
+            "source_removed",
+        ),
+        ("no privacy cause", head(), [edge(**ORPHANED), edge(**GONE)], lineage.ORPHANED_CAUSE),
+    ],
+)
+def test_an_orphaned_key_is_deleted_under_the_privacy_cause_behind_it(
+    name: str, h: HeadView | None, edges: list[EdgeView], want: str
+) -> None:
+    """Fails when the orphaned purge's mark hides a privacy cause the key carries: deleted
+    under `orphaned`, a provider's terms would leave the rows derived from it and an
+    erasure would leave its edges' rows; or when a key no privacy removal reached is not
+    deleted under `orphaned`."""
+    assert verdict(h, edges, "a person confirmed it") == Verdict("delete", want), name

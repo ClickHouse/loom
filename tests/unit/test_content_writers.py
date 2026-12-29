@@ -28,7 +28,15 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server import boot
-from server.core import ch, content_directory, content_placement, leases, pg, rmt_carry
+from server.core import (
+    ch,
+    content_directory,
+    content_placement,
+    embed_controls,
+    leases,
+    pg,
+    rmt_carry,
+)
 from server.core.content_directory import Entry as Directory
 from server.core.content_directory import Resolution, ShardRange
 from server.core.errors import (
@@ -38,6 +46,7 @@ from server.core.errors import (
     LoomServerError,
     OverloadedError,
 )
+from server.core.vectors.prefix import CONTENT_DIMS
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app import writer_client, writer_listener
@@ -67,6 +76,7 @@ from server.knowledge.domain.legal_holds import (
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import batch_logs, shard_writes, source_keys
 from server.knowledge.store import vector_codes as code_store
+from server.knowledge.store.content_vectors import unembedded_metric
 from server.observability import metrics
 from server.settings import settings
 from tests.unit.claims_fake import FakeLeaseRows
@@ -616,9 +626,13 @@ async def test_a_batch_logs_first_inserts_before_its_heads_and_its_sync_entries_
     assert order[heads + 1 :] == ["sync_entries"]
     names = [n for n, _ in fakes.calls]
     assert names.index("recheck") > names.index("heads")
-    # The batch's rows name no `ins_time`, and its heads carry its head version.
+    # The batch's rows name no `ins_time` but its queue rows, which hold one time the writer
+    # read, in their key, so a retry or a replay inserts the same rows; its heads carry its
+    # head version.
     inserted = [(n, v) for n, v in fakes.calls if n in cb.INSERT_ORDER]
-    assert all("ins_time" not in r for _, found in inserted for r in found)
+    assert all("ins_time" not in r for n, found in inserted if n != "embed_queue" for r in found)
+    queued = [r for n, found in inserted if n == "embed_queue" for r in found]
+    assert queued and len({r["ins_time"] for r in queued}) == 1
     rows = dict(inserted)
     [head] = rows["heads"]
     assert head["head_version"] == cb.head_version(2, 1) and head["state"] == "live"
@@ -785,6 +799,39 @@ async def test_a_restore_writes_a_live_head_and_indexes_its_version_again(fakes:
     order = _tables(fakes)
     assert {"postings", "term_df", "chunk_terms"} <= set(order) and "segments" not in order
     assert _inserted(fakes)["heads"][0]["state"] == "live"
+    # Its marker, naming the deleted head it read, is answered before any row of it goes,
+    # so a masking delete that could take those rows reads it.
+    names = [n for n, _ in fakes.calls]
+    assert names.index("pass_sets") < min(names.index(t) for t in ("postings", "chunk_terms"))
+    assert dict(fakes.calls)["pass_sets"] == [
+        {
+            **b.ids(),
+            **b.names(),
+            "run": cb.RESTORES_RUN,
+            "kind": cb.RESTORING,
+            "doc_key": KEY,
+            "content_version": 100,
+            "head_version": cb.head_version(1, 1),
+        }
+    ]
+
+
+async def test_a_restore_whose_marker_fails_sends_none_of_its_rows(fakes: _Fakes) -> None:
+    fakes.heads = [_head(100, cb.head_version(1, 1), "deleted")]
+    fakes.stored = [_stored()]
+    fakes.fail = "pass_sets"
+    restore = Entry(
+        URI,
+        Op.RESTORE,
+        over=Read(100, cb.head_version(1, 1)),
+        content_version=100,
+        segments=(_segment(),),
+        contexts=("",),
+        group=GROUP,
+    )
+    with pytest.raises(RuntimeError, match="pass_sets insert failed"):
+        await cw.run(_bucket(VECTORS), [restore])
+    assert _tables(fakes) == ["log"]
 
 
 async def test_a_write_supersedes_the_live_version_and_marks_the_recount(fakes: _Fakes) -> None:
@@ -808,6 +855,7 @@ async def test_a_take_back_writes_a_taken_back_head_and_marks_the_recount(
     take_back = Entry(URI, Op.TAKE_BACK, over=Read(200, cb.head_version(1, 2)), content_version=200)
     assert await cw.run(b, [take_back]) == [None]
     assert _tables(fakes) == ["log", "heads", "pass_marks"]
+    assert "pass_sets" not in dict(fakes.calls)
     [head] = _inserted(fakes)["heads"]
     assert (head["content_version"], head["state"], head["head_version"]) == (
         200,
@@ -848,6 +896,52 @@ async def test_a_write_queues_its_chunks_under_the_models_of_the_cached_director
     fakes.cached = {"team": moved}
     await cw.run(b, [_write("doc://b")])
     assert b.entry is switching
+
+
+async def test_a_write_counts_each_chunk_it_inserts_without_a_vector_under_each_model(
+    fakes: _Fakes,
+) -> None:
+    """+1 a chunk and model in the namespace's `metering` count of chunks without a vector,
+    in the batch that queues it, before its head."""
+    switching = Directory(**{**DIRECTORY.__dict__, "models": ("a", "b")})
+    fakes.cached = {"team": switching}
+    two = (_segment(), Segment(chunk=1, chunk_count=2, window_start=0, window_end=4, text="next"))
+    first = Segment(chunk=0, chunk_count=2, window_start=0, window_end=25, text=two[0].text)
+    entry = replace(_write(), segments=(first, two[1]), contexts=("", ""))
+    assert await cw.run(_bucket(switching), [entry]) == [None]
+    rows = _inserted(fakes)
+    assert len(rows["embed_queue"]) == 4
+    counted = {(r["metric"], r["value"], r["ns_id"], r["namespace"]) for r in rows["metering"]}
+    assert counted == {
+        (unembedded_metric("a"), 2, NS_ID, "team"),
+        (unembedded_metric("b"), 2, NS_ID, "team"),
+    }
+    order = _tables(fakes)
+    assert order.index("metering") < order.index("heads")
+
+
+async def test_a_write_outside_its_orgs_embedding_cap_queues_nothing_and_still_counts(
+    fakes: _Fakes,
+) -> None:
+    """The cap's window reads when the upstream changed the document; its sources, the
+    write's source (the zero id for a direct write). A chunk outside it is never queued for
+    the embedder, and counts as a chunk without a vector, which a search's coverage names."""
+    old = datetime(2020, 1, 1, tzinfo=UTC)
+    embed_controls.set_controls("acme", embed_controls.Controls(window_days=30))
+    try:
+        assert await cw.run(_bucket(), [_write(changed_at=old)]) == [None]
+        rows = _inserted(fakes)
+        assert "embed_queue" not in rows
+        assert [r["value"] for r in rows["metering"]] == [1]
+        fakes.calls.clear()
+        assert await cw.run(_bucket(), [_write("doc://new")]) == [None]
+        assert len(_inserted(fakes)["embed_queue"]) == 1
+        embed_controls.set_controls("acme", embed_controls.Controls(sources=frozenset()))
+        fakes.calls.clear()
+        assert await cw.run(_bucket(), [_write("doc://other")]) == [None]
+        assert "embed_queue" not in _inserted(fakes)
+    finally:
+        embed_controls.clear_controls("acme")
 
 
 async def test_a_write_under_a_row_that_names_no_model_writes_nothing(fakes: _Fakes) -> None:
@@ -2363,7 +2457,7 @@ def test_a_vector_its_model_cannot_hold_is_refused_where_it_is_made() -> None:
         {"values": (1, -2, 128)},  # past int8
         {"values": (1, -129, 0)},
         {"values": (1, 2)},  # not the model's width
-        {"model": "m"},  # not a content model's label
+        {"model": "m"},  # an endpoint's model, of 1,024 dimensions
         {"scale": float("nan")},
         {"scale": -0.5},
     ]
@@ -2404,6 +2498,37 @@ async def test_returned_vectors_land_before_the_heads_with_their_version_in_the_
     assert len(timed) == 1
 
 
+async def test_a_landed_vector_takes_one_back_from_its_models_count_and_a_dropped_one_none(
+    fakes: _Fakes,
+) -> None:
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    _, landed = await cw._batch(_bucket(VECTORS), [], [_vector(100), _vector(90)])
+    assert landed == [True, False]
+    [row] = _inserted(fakes)["metering"]
+    assert (row["metric"], row["value"], row["org"], row["namespace"]) == (
+        unembedded_metric(MODEL),
+        -1,
+        "acme",
+        "team",
+    )
+
+
+def test_an_endpoint_models_vector_holds_the_content_width() -> None:
+    wide = (1,) * CONTENT_DIMS
+    v = cb.Embedded(**{**_vector(100).__dict__, "model": "endpoint-model", "values": wide})
+    assert len(v.values) == CONTENT_DIMS
+    with pytest.raises(ValueError):
+        cb.Embedded(**{**_vector(100).__dict__, "model": "endpoint-model"})
+
+
+def test_an_entrys_upstream_change_time_crosses_the_wire_and_names_its_zone() -> None:
+    at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    assert cb.entry_from_wire(cb.entry_to_wire(_write(changed_at=at))).changed_at == at
+    assert cb.entry_from_wire(cb.entry_to_wire(_write())).changed_at is None
+    with pytest.raises(ValueError):
+        _write(changed_at=datetime(2026, 1, 2))
+
+
 async def test_a_vector_of_a_version_its_own_batch_erases_is_dropped(fakes: _Fakes) -> None:
     fakes.heads = [_head(100, cb.head_version(1, 1))]
     b = _bucket(VECTORS)
@@ -2425,13 +2550,14 @@ async def test_a_batch_of_vectors_alone_writes_no_head_and_rechecks_its_lease(
     fakes.renewed = False
     with pytest.raises(cw.OutcomeUnknown):
         await cw._batch(b, [], [_vector(100)])
-    # Its code row, and its version's group interned again with its bitmap row.
+    # Its code row, its version's group interned again with its bitmap row, and its count.
     assert _tables(fakes) == [
         "log",
         "vectors",
         "vector_codes",
         "access_groups",
         "access_principal_groups",
+        "metering",
     ]
     assert [n for n, _ in fakes.calls][-1] == "recheck"
 
@@ -3470,7 +3596,9 @@ async def test_a_bucket_change_stops_every_writer_then_writes_the_count_then_rel
     async def read_for_write(_org: str, _ns: str) -> Directory:
         return TWO
 
-    async def take_for_operation(_org: str, _ns: str, bucket: int) -> leases.RowLease:
+    async def take_for_operation(
+        _org: str, _ns: str, bucket: int, *, entry: object = None
+    ) -> leases.RowLease:
         steps.append(("take", bucket))
         if len([s for s in steps if s[0] == "take"]) % 2 == 0:
             both.set()
@@ -3572,7 +3700,9 @@ async def test_a_bucket_changes_close_that_fails_unanswered_ends_before_any_rele
     async def read_for_write(_org: str, _ns: str) -> Directory:
         return DIRECTORY
 
-    async def take_for_operation(_org: str, _ns: str, bucket: int) -> leases.RowLease:
+    async def take_for_operation(
+        _org: str, _ns: str, bucket: int, *, entry: object = None
+    ) -> leases.RowLease:
         return leases.RowLease(cw.lease_name(7, NS_ID, bucket), ttl_s=30)
 
     async def open_epoch(b: cw.Bucket, _shard: Any) -> None:

@@ -563,7 +563,7 @@ async def test_a_call_writes_what_follows_its_stopped_erasure(
     async def replay_row(*args: Any, **kwargs: Any) -> None:
         written.append("replay")
 
-    monkeypatch.setattr(collections, "resolve_subject", lambda: "u")
+    monkeypatch.setattr(collections, "resolve_subject", lambda _org: "u")
     monkeypatch.setattr(collections, "delete_namespace", remove)
     monkeypatch.setattr(_common, "emit_op_audit", audit_row)
     monkeypatch.setattr(idempotency, "store", replay_row)

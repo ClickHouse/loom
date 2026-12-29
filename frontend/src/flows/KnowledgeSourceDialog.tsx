@@ -385,6 +385,9 @@ type AddSourceProps = DialogProps & {
   /** Opens a second Add a source with this form, for the customer requests of a tracker
    *  source that the place picked does not read; absent where none can be opened. */
   onRouteCustomerRequests?: (form: SourceForm) => void;
+  /** Opens the Library's upload for mail exported as files, from a mail source's form;
+   *  absent where the page has none. */
+  onUploadMail?: () => void;
 };
 
 export function AddSourceDialog(props: AddSourceProps) {
@@ -411,6 +414,7 @@ function SourceRegistration({
   seed,
   layer,
   onRouteCustomerRequests,
+  onUploadMail,
 }: AddSourceProps) {
   const allowShared = destination ? destination.admin : fixedShared;
   const noun = destination?.noun ?? openedNoun;
@@ -987,6 +991,7 @@ function SourceRegistration({
             footer={assignFooter}
             onAssigned={onAssigned}
             onOpenChange={onOpenChange}
+            onUploadMail={onUploadMail}
           />
         </Suspense>
       )}

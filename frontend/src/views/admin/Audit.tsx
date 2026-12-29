@@ -1137,7 +1137,11 @@ export function Audit() {
           )}
         </Tabs.Content>
         <Tabs.Content value="exposure">
-          {exposureReason ? <p className="m-0 text-sm text-text-muted">{exposureReason}</p> : <ExposurePanel />}
+          {exposureReason ? (
+            <p className="m-0 text-sm text-text-muted">{exposureReason}</p>
+          ) : (
+            <ExposurePanel showReads={seesReads} />
+          )}
         </Tabs.Content>
         {seesReads && (
           <Tabs.Content value="reads">

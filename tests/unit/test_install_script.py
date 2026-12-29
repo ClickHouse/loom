@@ -953,25 +953,11 @@ def test_a_new_env_holds_a_sealing_root_apart_from_the_signing_root(install) -> 
     assert env["LOOM_SEALING_SECRET"] != env["LOOM_JWT_SECRET"]
 
 
-def _sealing_refusal(target: Path) -> str:
-    """The refusal that sends an install older than the release that moves values to the
-    sealing root to that release's own installer, which this one is not."""
-    return (
-        "Loom installer: Install Loom 1.5.0 with its own installer first: curl -fsSL "
-        "https://github.com/ClickHouse/loom/releases/download/v1.5.0/install.sh -o "
-        "loom-install-1.5.0.sh && LOOM_VERSION=1.5.0 "
-        f"LOOM_INSTALL_DIR={target} sh loom-install-1.5.0.sh. It sets LOOM_SEALING_SECRET "
-        "and reseals stored credentials under it, which this installer does not, and the "
-        "releases after 1.5.0 open them only under that root. Then run this installer "
-        "again. Nothing was changed."
-    )
-
-
 def _installed(target: Path) -> dict[str, bytes]:
     return {name: (target / name).read_bytes() for name in (".env", "compose.yaml", "VERSION")}
 
 
-@pytest.mark.parametrize(("installed", "refusal"), [("1.4.2", "release"), ("9.9.8", "removed")])
+@pytest.mark.parametrize(("installed", "refusal"), [("1.4.2", "offline"), ("9.9.8", "removed")])
 def test_an_upgrade_without_a_sealing_root_is_refused_before_any_file_changes(
     install, installed: str, refusal: str
 ) -> None:
@@ -993,7 +979,7 @@ def test_an_upgrade_without_a_sealing_root_is_refused_before_any_file_changes(
         "LOOM_SEALING_KMS_KEY) back in .env, then run this installer again. Nothing was "
         "changed."
     )
-    refusals = {"release": _sealing_refusal(target), "removed": removed}
+    refusals = {"offline": "the 1.4 upgrade needs Docker", "removed": removed}
     assert [name for name, text in refusals.items() if text in result.stderr] == [refusal]
     assert _installed(target) == before
 
@@ -1103,7 +1089,7 @@ def test_a_check_that_fails_refuses_the_upgrade_and_shows_its_output(
     assert result.returncode == 1
     assert output in result.stderr
     refusals = {
-        "release": _sealing_refusal(target),
+        "offline": "the 1.4 upgrade needs Docker",
         "entered": _entered_again(target),
         "not_run": CHECK_NOT_RUN,
     }
@@ -1134,23 +1120,19 @@ def test_the_checks_own_lines_come_before_the_refusal(
     assert f"{named}\n{lapse}\n{REMAIN}\n{_entered_again(target)}" in result.stderr
 
 
-@pytest.mark.parametrize("bundle", ["1.5.0", "9.9.9"])
+@pytest.mark.parametrize("bundle", ["1.5.0-rc.1", "1.5.0", "9.9.9"])
 @pytest.mark.parametrize("root", [True, False])
-def test_an_older_install_goes_through_the_sealing_releases_own_installer(
+def test_14_upgrade_stops_before_resealing_and_verifies_before_boot(
     install, installer_env: dict[str, str], tmp_path: Path, bundle: str, root: bool
 ) -> None:
-    """Fails when this installer installs the release that moves values to the sealing
-    root, or a later one, over an older install: it neither gives `.env` that root nor
-    reseals, so the values would stay under the signing root. The check is not run: an
-    older release has none."""
     run, target = install
     assert run().returncode == 0
     (target / "VERSION").write_text("1.4.2\n")
+    env_path = target / ".env"
+    original = _env(target)
     if not root:
-        env_path = target / ".env"
         lines = [x for x in env_path.read_text().splitlines() if not x.startswith("LOOM_SEALING_")]
         env_path.write_text("\n".join(lines) + "\n")
-    before = _installed(target)
     _, docker_log = _start_stubs(installer_env)
     archive, checksum = _build(tmp_path / "named", bundle)
     result = run(
@@ -1159,10 +1141,119 @@ def test_an_older_install_goes_through_the_sealing_releases_own_installer(
         LOOM_INSTALL_BUNDLE=str(archive),
         LOOM_INSTALL_CHECKSUM=str(checksum),
     )
-    assert result.returncode == 1
-    assert _sealing_refusal(target) in result.stderr
+    assert result.returncode == 0, result.stderr
+    env = _env(target)
+    assert env["LOOM_VERSION"] == bundle
+    assert env["LOOM_JWT_SECRET"] == original["LOOM_JWT_SECRET"]
+    if root:
+        assert env["LOOM_SEALING_SECRET"] == original["LOOM_SEALING_SECRET"]
+    assert re.fullmatch("[0-9a-f]{64}", env["LOOM_SEALING_SECRET"])
+    assert env["LOOM_SEALING_SECRET"] != env["LOOM_JWT_SECRET"]
+    calls = docker_log.read_text()
+    for secret in (env["LOOM_JWT_SECRET"], env["LOOM_SEALING_SECRET"]):
+        assert secret not in calls + result.stdout + result.stderr
+    commands = iter(calls.splitlines())
+    for cmd in (
+        "pull loom",
+        "stop loom",
+        "up -d --wait clickhouse",
+        "secrets reseal --from-1-4 --dry-run",
+        "loom migrate --dry-run --strict",
+        "loom migrate",
+        "secrets reseal --from-1-4",
+        "secrets reseal --check-open",
+        "up -d",
+    ):
+        assert any(c.endswith(cmd) for c in commands), calls
+
+
+@pytest.mark.parametrize(
+    ("setting", "message"),
+    [
+        ("LOOM_JWT_SECRET_PREVIOUS=rotating", "signing key rotation"),
+        ("LOOM_SEALING_SECRET_PREVIOUS=rotating", "sealing key rotation"),
+        ("LOOM_STORAGE_AUTHORITY=postgres", "requires ClickHouse alone"),
+    ],
+)
+def test_14_upgrade_rejects_the_wrong_configuration_before_stopping(
+    install, installer_env: dict[str, str], setting: str, message: str
+) -> None:
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text("1.4.2\n")
+    with (target / ".env").open("a") as env:
+        env.write(f"\n{setting}\n")
+    before = _installed(target)
+    _, log = _start_stubs(installer_env)
+    result = run(LOOM_SKIP_START="0")
+    assert result.returncode == 1 and message in result.stderr
     assert _installed(target) == before
-    assert not docker_log.exists() or "--check-open" not in docker_log.read_text()
+    assert "stop loom" not in log.read_text()
+
+
+@pytest.mark.parametrize("profile", [None, ""])
+def test_14_upgrade_starts_only_the_installed_bundled_clickhouse(
+    install, installer_env: dict[str, str], profile: str | None
+) -> None:
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text("1.4.2\n")
+    env = target / ".env"
+    lines = [
+        line for line in env.read_text().splitlines() if not line.startswith("COMPOSE_PROFILES=")
+    ]
+    if profile is not None:
+        lines.extend(["COMPOSE_PROFILES=", "LOOM_CH_HOST=ch.example"])
+    env.write_text("\n".join(lines) + "\n")
+    _, log = _start_stubs(installer_env)
+    result = run(LOOM_SKIP_START="0")
+    assert result.returncode == 0, result.stderr
+    before_import = log.read_text().split("secrets reseal --from-1-4 --dry-run")[0]
+    assert ("up -d --wait clickhouse" in before_import) == (profile is None)
+    assert _env(target)["COMPOSE_PROFILES"] == ("bundled" if profile is None else "")
+
+
+def test_14_upgrade_keeps_version_until_the_image_pin_is_saved(
+    install, installer_env: dict[str, str]
+) -> None:
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text("1.4.2\n")
+    env = target / ".env"
+    env.write_text(env.read_text().replace("LOOM_VERSION=9.9.9", "LOOM_VERSION=1.4.2"))
+    _start_stubs(installer_env)
+    move = Path(installer_env["PATH"].split(":")[0]) / "mv"
+    move.write_text('#!/bin/sh\ncase "$1" in */env.updated) exit 17 ;; esac\nexec /bin/mv "$@"\n')
+    move.chmod(0o755)
+    assert run(LOOM_SKIP_START="0").returncode == 17
+    assert (target / "VERSION").read_text().strip() == _env(target)["LOOM_VERSION"] == "1.4.2"
+    move.unlink()
+    assert run(LOOM_SKIP_START="0").returncode == 0
+    assert (target / "VERSION").read_text().strip() == _env(target)["LOOM_VERSION"] == "9.9.9"
+
+
+@pytest.mark.parametrize("failure", ["--from-1-4 --dry-run", "--strict", "--check-open"])
+def test_14_upgrade_retries_with_the_same_root_and_keeps_loom_stopped_on_failure(
+    install, installer_env: dict[str, str], failure: str
+) -> None:
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text("1.4.2\n")
+    env_path = target / ".env"
+    lines = [x for x in env_path.read_text().splitlines() if not x.startswith("LOOM_SEALING_")]
+    env_path.write_text("\n".join(lines) + "\n")
+    _, log = _start_stubs(installer_env, docker_body=f'case "$*" in *"{failure}") exit 1 ;; esac')
+    failed = run(LOOM_SKIP_START="0")
+    assert failed.returncode == 1
+    assert "Keep Loom stopped" in failed.stderr and failure in failed.stderr
+    assert (target / "VERSION").read_text().strip() == "1.4.2"
+    key = _env(target)["LOOM_SEALING_SECRET"]
+    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+    assert not any(c.endswith(" up -d") for c in log.read_text().splitlines())
+    assert log.read_text().rstrip().endswith(failure)
+    _start_stubs(installer_env)
+    assert run(LOOM_SKIP_START="0").returncode == 0
+    assert _env(target)["LOOM_SEALING_SECRET"] == key
 
 
 @pytest.mark.parametrize(("installed", "bundle"), [("1.4.2", "1.4.3"), ("9.9.9", "1.5.0")])

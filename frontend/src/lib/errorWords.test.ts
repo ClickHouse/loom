@@ -560,8 +560,9 @@ describe("humanizeError", () => {
       expect(humanizeError(refused())).toBe("Your role doesn't allow this: m.");
     });
 
-    // Fails if a connected account refused for a sign-in that is no single sign-on (a password
-    // sign-in, a token) reads as a missing role, or says to sign out where that cannot help.
+    // Fails if a connected account refused for a token that is no sign-in session (one opened
+    // from a link, a minted one) reads as a missing role, names single sign-on as the only way
+    // in, or says to sign out where that cannot help.
     describe("a connected account refused for how the person signed in", () => {
       const refused = (code = "AUTH_INSUFFICIENT") =>
         new ApiError({
@@ -581,29 +582,23 @@ describe("humanizeError", () => {
         }
       };
 
-      it("says to sign out and sign in with single sign-on where this host offers it", () =>
-        withFlags({ sso: true }, () => {
-          for (const opts of [{}, { bare: true }, { read: true }])
-            expect(humanizeError(refused(), opts)).toBe(SIGN_IN_SESSION_LINES.signIn);
-          expect(SIGN_IN_SESSION_LINES.signIn).toBe(
-            "Connected accounts need a single sign-on sign-in. Sign out, then sign in with single sign-on.",
-          );
-        }));
-
-      it("says to ask an admin, with no sign-out step, where this host offers no single sign-on", () =>
-        withFlags({ sso: false }, () => {
-          expect(humanizeError(refused())).toBe(SIGN_IN_SESSION_LINES.noSso);
-          expect(SIGN_IN_SESSION_LINES.noSso).toBe(
-            "Connected accounts need a single sign-on sign-in, which this sign-in page does not offer. Ask an admin to set up single sign-on.",
-          );
-          expect(SIGN_IN_SESSION_LINES.noSso).not.toMatch(/sign out/i);
-        }));
+      it("says to sign out and sign in again, with a password or single sign-on alike", () => {
+        for (const sso of [true, false])
+          withFlags({ sso }, () => {
+            for (const opts of [{}, { bare: true }, { read: true }])
+              expect(humanizeError(refused(), opts)).toBe(SIGN_IN_SESSION_LINES.signIn);
+          });
+        expect(SIGN_IN_SESSION_LINES.signIn).toBe(
+          "Connected accounts need your own sign-in session, which this page's token is not. Sign out, then sign in again.",
+        );
+        expect(Object.values(SIGN_IN_SESSION_LINES).join(" ")).not.toMatch(/single sign-on|admin/i);
+      });
 
       it("says the proxy's sign-in cannot hold them behind a proxy that supplies the token", () =>
         withFlags({ sso: true, proxy: true }, () => {
           expect(humanizeError(refused())).toBe(SIGN_IN_SESSION_LINES.proxy);
           expect(SIGN_IN_SESSION_LINES.proxy).toBe(
-            "Connected accounts need your own single sign-on sign-in, and the sign-in this page's proxy supplies cannot hold them.",
+            "Connected accounts need your own sign-in session, which the sign-in this page's proxy supplies cannot hold.",
           );
           expect(SIGN_IN_SESSION_LINES.proxy).not.toMatch(/sign out|set up/i);
         }));

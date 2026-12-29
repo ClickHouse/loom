@@ -47,8 +47,10 @@ copies withheld for a stale access list and documents not stored without one; `l
 not resolve, in words, or the answer as JSON with `--json`. `assign`
 names the worker subject that syncs a source and takes no credential; with `--dry-run` it
 previews the assignment in words and writes nothing. A switch of its `--access` to
-`namespace` widens who reads the copies, so it needs `--preview-sha256`: sent without it,
-the command prints the preview and the command that confirms it, and exits 2.
+`namespace` widens who reads the copies, and so does a new mail source sent `--access
+namespace` (one sent no `--access` is read per thread) or an assigned namespace source
+first given `--shape`, so each needs `--preview-sha256`: sent without it, the command
+prints the preview and the command that confirms it, and exits 2.
 `--identity-stream` turns on the identity turns that read the source's users and groups,
 and `--identity-kind` names the entity kind its users are recorded as. `exclude`
 keeps documents out of a source by their addresses, and with `--remove` lets them back
@@ -115,6 +117,11 @@ from server.core.hashing import sha256_text
 from server.core.principals import GROUP
 from server.knowledge.domain import rate_budget
 from server.knowledge.domain.audience_admission import CONVERSATION_RE
+from server.knowledge.domain.mail_guard import (
+    ATTACHMENT_NAMES,
+    AUTOMATED_SENDERS,
+    EXTERNAL_SENDERS,
+)
 from server.knowledge.domain.removals import REASONS
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
@@ -297,10 +304,12 @@ def _register_assign(ssub: Any) -> None:
         choices=("namespace", "mirrored"),
         default=None,
         help="Who reads the copies: namespace, every reader of the namespace; mirrored, only "
-        "the readers each upload's access list names. Left out: namespace for a new source, "
-        "and an assigned source keeps its own access and bound. Another access switches the "
-        "source: its copies are retired and every document is sent again; a switch to "
-        "namespace needs --preview-sha256",
+        "the readers each upload's access list names. Left out: mirrored for a new mail "
+        "source, namespace for any other new source, and an assigned source keeps its own "
+        "access and bound. Another access switches the source: its copies are retired and "
+        "every document is sent again; a switch to namespace, a new mail source sent "
+        "namespace, and an assigned namespace source first given --shape need "
+        "--preview-sha256",
     )
     p_assign.add_argument(
         "--permission-lag-bound-s",
@@ -348,9 +357,10 @@ def _register_assign(ssub: Any) -> None:
         "--preview-sha256",
         default="",
         metavar="HASH",
-        help="Confirms a switch to --access namespace: the preview_sha256 its --dry-run "
-        "printed. Without it the switch is refused, and its preview is printed with the "
-        "command that confirms it",
+        help="Confirms a switch to --access namespace, a new mail source sent --access "
+        "namespace, or an assigned namespace source first given --shape: the "
+        "preview_sha256 its --dry-run printed. Without it the call is "
+        "refused, and its preview is printed with the command that confirms it",
     )
     _acknowledging(p_assign, "assignment", rights=True)
     p_assign.add_argument(
@@ -1838,6 +1848,40 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         help="A person admin's acknowledgement that the credential's reach cannot be checked "
         "against the named mailboxes; never admits one that reaches more",
     )
+    p.add_argument(
+        "--external-senders",
+        choices=EXTERNAL_SENDERS,
+        default=None,
+        help="Messages from senders outside the organization: include them, keep each turn "
+        "without its body (omit_bodies), or leave them out (exclude). Unless the provider's "
+        "terms allow outside senders' bodies, include keeps no body",
+    )
+    excluding = p.add_mutually_exclusive_group()
+    excluding.add_argument(
+        "--sender-exclusion",
+        action="append",
+        default=None,
+        metavar="ADDRESS_OR_@DOMAIN",
+        help="A sender whose messages are left out, an address or an @domain; repeatable. "
+        "The exclusions given replace the stored list",
+    )
+    excluding.add_argument(
+        "--clear-sender-exclusions",
+        action="store_true",
+        help="Clear the stored sender exclusions",
+    )
+    p.add_argument(
+        "--automated-senders",
+        choices=AUTOMATED_SENDERS,
+        default=None,
+        help="Messages from automated senders: exclude (the default) leaves them out",
+    )
+    p.add_argument(
+        "--attachment-names",
+        choices=ATTACHMENT_NAMES,
+        default=None,
+        help="List attachment names and sizes in each message's turn; content is never read",
+    )
 
 
 def _mail_body(args: argparse.Namespace) -> dict[str, Any]:
@@ -1853,6 +1897,11 @@ def _mail_body(args: argparse.Namespace) -> dict[str, Any]:
         body["mailbox_attestations"] = acts
     if args.acknowledge_wide_credential is not None:
         body["mailbox_credential_ack"] = args.acknowledge_wide_credential
+    for field in ("external_senders", "automated_senders", "attachment_names"):
+        if (value := getattr(args, field)) is not None:
+            body[field] = value
+    if args.sender_exclusion is not None or args.clear_sender_exclusions:
+        body["sender_exclusions"] = list(dict.fromkeys(args.sender_exclusion or []))
     return body
 
 
@@ -1911,7 +1960,8 @@ def _agreed(prompt: str) -> bool:
 
 
 def _mailbox_lines(out: Mapping[str, Any]) -> list[str]:
-    """Each mailbox an answer names, with its line, and the refusal of a refused one."""
+    """Each mailbox an answer names, with its line, and the refusal of a refused one; then
+    the server's terms line and what it keeps of outside senders' messages, as answered."""
     lines = []
     for m in out.get("mailboxes") or []:
         lines.append(f"mailbox {m.get('address')}: {m.get('text')}")
@@ -1919,6 +1969,10 @@ def _mailbox_lines(out: Mapping[str, Any]) -> list[str]:
             lines.append(f"  {m.get('scope_text')}")
         if m.get("refusal"):
             lines.append(f"  {m.get('refusal')}")
+    if text := out.get("mail_terms_line"):
+        lines.append(str(text))
+    if rule := out.get("external_senders_effective"):
+        lines.append(f"external senders in force: {rule}")
     return lines
 
 
@@ -3891,10 +3945,37 @@ def _asked(body: Mapping[str, Any]) -> list[str]:
 _NO_QUOTA = (
     "and this namespace transcribes nothing until knowledge_stt_daily_audio_seconds is raised"
 )
+# The warning in place of the hours at a daily quota of 0 when no file was counted, as a
+# connected source's answer counts none.
+_NO_QUOTA_WARNING = (
+    "This namespace's daily quota is 0, so it transcribes nothing until "
+    "knowledge_stt_daily_audio_seconds is raised."
+)
 # Why a recording source's hours may be fewer: the meetings counted have no transcript file.
 _MEETING_TRANSCRIPTS = (
     "These hours count meetings without a transcript file; one the store has a meeting "
     "transcript for is written from it and not transcribed (transcripts: all)."
+)
+# The warning that the files a remote route with no price takes are not transcribed.
+_UNPRICED = (
+    "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files "
+    "routed to it are not transcribed: each of their jobs ends stt_unpriced. A platform admin "
+    "sets the price."
+)
+# The warning of the kinds no file of which is transcribed (`untranscribed`), by why.
+_UNTRANSCRIBED = {
+    "no_route": "{kinds} files are not transcribed: no transcriber on this deployment takes "
+    "them, so each is counted no_extractor. An operator adds a route for them "
+    "(document_extractors_json).",
+    "unpriced": "{kinds} files are not transcribed: the remote transcriber that takes them "
+    "has no price (knowledge_stt_price_per_minute_usd), so each of their jobs ends "
+    "stt_unpriced. A platform admin sets the price.",
+}
+# The warning on route `none` before every process transcribes a source's media, when the
+# answer names no kind (`untranscribed` empty).
+_ROLLOUT = (
+    "Not every Loom process on this deployment transcribes a source's audio and video yet, "
+    "so nothing is transcribed until every one runs the build that does."
 )
 # What an answer says of a source that transcribes when its projection could not be read.
 _UNREAD = (
@@ -3917,26 +3998,35 @@ def _transcription_lines(t: object) -> list[str]:
     the dashboard shows (`transcriptionLines`): the hours a window transcribes against the
     namespace's daily quota (for a Drive source that transcribes each file once, that it
     does), the first sync's (Drive) or backfill's (recording) hours, days and cost, and a
-    warning when the quota does not cover a window; in place of them one warning when no
-    transcriber, or no price, would take the media. "At least" in place of "about" for a
-    floor (`cut`), "about" for an estimate (`estimated`), else "at most" for a recording
-    source that keeps the store's own meeting transcripts (`meeting_transcripts`), with a
-    line saying why. [] for none."""
+    warning when the quota does not cover a window. In place of them one warning when no
+    transcriber takes the media (`none`), or not every process transcribes it yet (`none`
+    with `untranscribed` empty), or when a remote one with no price takes some of it and
+    the answer, a previous build's, has no `untranscribed`; before them one for each
+    reason a kind no file of which is transcribed is named for (`untranscribed`), and one
+    when a remote transcriber with no price takes some files though no kind is named for
+    it, these alone when no file was counted (`files_counted`). With no file counted at a
+    daily quota of 0, a warning that nothing is transcribed stands in place of the hours,
+    after those. "At least" in place of "about" for a floor (`cut`), "about" for an
+    estimate (`estimated`), else "at most" for a recording source that keeps the store's
+    own meeting transcripts (`meeting_transcripts`), with a line saying why. [] for none."""
     if not isinstance(t, dict):
         return []
     recording = t.get("backfill_days") is not None
     if t.get("route") == "none":
+        if t.get("untranscribed") == []:  # every kind is named when no route takes it
+            return [_ROLLOUT]
         item = "meeting without a transcript" if recording else "audio or video file"
         return [
             "No transcriber serves audio or video on this deployment, so nothing is "
             f"transcribed: each {item} is counted no_extractor. An operator enables one (the "
             "chart's transcriber.enabled, or audio and video routes in document_extractors_json)."
         ]
-    if t.get("route") == "unpriced":
-        return [
-            "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so "
-            "nothing is transcribed: each job ends stt_unpriced. A platform admin sets the price."
-        ]
+    if t.get("route") == "unpriced" and "untranscribed" not in t:
+        return [_UNPRICED]  # a previous build's hours count the files it never transcribes
+    warnings = _untranscribed_lines(t)
+    no_quota = t.get("backfill_days_at_quota") is None
+    if not t.get("files_counted") and (warnings or no_quota):
+        return [*warnings, *([_NO_QUOTA_WARNING] if no_quota else [])]
     if t.get("cut"):
         about = "at least"
     else:
@@ -3944,11 +4034,15 @@ def _transcription_lines(t: object) -> list[str]:
     window = _days(t.get("window_days"))
     quota = f"this namespace transcribes up to {_hours(t.get('daily_quota_hours'))} a day."
     if t.get("audio_hours_per_window") is None:
-        lines = [f"Each audio or video file is transcribed once, as it is new or changed; {quota}"]
+        lines = [
+            *warnings,
+            f"Each audio or video file is transcribed once, as it is new or changed; {quota}",
+        ]
     else:
         lines = [
+            *warnings,
             f"{about.capitalize()} {_hours(t.get('audio_hours_per_window'))} of audio to "
-            f"transcribe every {window}{_cost(t.get('cost_usd_per_window'))}; {quota}"
+            f"transcribe every {window}{_cost(t.get('cost_usd_per_window'))}; {quota}",
         ]
     first = f"{about} {_hours(t.get('backfill_hours'))} of audio"
     if recording:
@@ -3975,6 +4069,20 @@ def _transcription_lines(t: object) -> list[str]:
         )
     if t.get("route") == "unread":
         lines.append("The transcriber could not be read just now, so its cost is not known.")
+    return lines
+
+
+def _untranscribed_lines(t: Mapping[str, Any]) -> list[str]:
+    """The warnings of a projection whose route is not `none` for the media it does not
+    transcribe: one for each reason `untranscribed` names kinds for, then `_UNPRICED` when
+    the route is `unpriced` and no kind is named `unpriced` (some of a kind's files)."""
+    named = [u for u in t.get("untranscribed") or [] if isinstance(u, dict)]
+    lines = []
+    for reason, line in _UNTRANSCRIBED.items():
+        if kinds := sorted(str(u.get("kind")) for u in named if u.get("reason") == reason):
+            lines.append(line.format(kinds=" and ".join(kinds).capitalize()))
+    if t.get("route") == "unpriced" and not any(u.get("reason") == "unpriced" for u in named):
+        lines.append(_UNPRICED)
     return lines
 
 
@@ -4193,24 +4301,35 @@ def _rule_line(out: Mapping[str, Any]) -> str:
 
 
 def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
-    """What a previewed switch of a held source's access does, as of the preview: which
-    way, the copies the source holds now, of a mirrored source's those whose list is past
-    its bound; for a widening the people who then read them through grants on the
-    namespace and the collections above it and the decisions mined from the copies that
-    move or are mined again (`_decision_lines`), and for a narrowing the grant subjects
-    who lose reach and the decisions it keeps, each where the answer carries it (an older
-    server's answers neither). No line for an answer with no switch."""
+    """What a previewed widening or switch of a source's access does, as of the preview:
+    for a mail source the call makes one every reader of the namespace reads, new or
+    held, that and the people who then read its threads through grants on the namespace
+    and the collections above it; for a switch of a held source, which way, the copies
+    the source holds now, of a mirrored source's those whose list is past its bound, for
+    a widening those people and the decisions mined from the copies that move or are
+    mined again (`_decision_lines`), and for a narrowing the grant subjects who lose reach
+    and the decisions it keeps, each where the answer carries it (an older server's
+    answers neither). No line for an answer with neither."""
     switch = out.get("switch")
     copies, stale = out.get("copies", 0), out.get("access_stale", 0)
     held = f"Copies now: {copies}" + (f", {stale} with a list past its bound." if stale else ".")
+    readers = out.get("readers", 0)
+    reach = (
+        f"Readers then: {readers} {'person' if readers == 1 else 'people'}, through grants "
+        "on the namespace and the collections above it."
+    )
+    if not switch and out.get("preview_sha256"):
+        return [
+            f"This widens who reads the copies: every reader of {namespace} reads each "
+            "thread, not only its mailbox's delegates or members, once you confirm.",
+            reach,
+        ]
     if switch == "widen":
-        readers = out.get("readers", 0)
         return [
             f"This widens who reads the copies: every reader of {namespace} reads them once "
             "you confirm.",
             held,
-            f"Readers then: {readers} {'person' if readers == 1 else 'people'}, through grants "
-            "on the namespace and the collections above it.",
+            reach,
             *_decision_lines(out.get("decisions"), namespace),
         ]
     if switch == "narrow":
@@ -4296,6 +4415,16 @@ def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:
         ack = args.acknowledge_wide_credential
         words.append("--acknowledge-wide-credential" if ack else "--no-acknowledge-wide-credential")
     words += _switch_flags(args.mining)
+    for flag, given in (
+        ("--external-senders", args.external_senders),
+        ("--automated-senders", args.automated_senders),
+        ("--attachment-names", args.attachment_names),
+    ):
+        if given is not None:
+            words += option(flag, given)
+    for entry in args.sender_exclusion or []:
+        words += option("--sender-exclusion", entry)
+    words += ["--clear-sender-exclusions"] * bool(args.clear_sender_exclusions)
     words += option("--preview-sha256", preview_sha256)
     return printed_command(words, session_words(args))
 
@@ -4554,6 +4683,11 @@ _CARD_OPTIONS = (
     "attest_mailbox",
     "withdraw_attestation",
     "acknowledge_wide_credential",
+    "external_senders",
+    "sender_exclusion",
+    "clear_sender_exclusions",
+    "automated_senders",
+    "attachment_names",
 )
 
 

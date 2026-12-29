@@ -1,14 +1,15 @@
 """Browser-driven namespace self-signup endpoint.
 
 Gated by `LOOM_SELF_SIGNUP=open`. When enabled, any caller reaching
-`POST /v1/auth/self-signup` can mint a JWT scoped to a namespace they
-choose. The token carries:
+`POST /v1/auth/self-signup` can claim a namespace they choose, as a password
+account, and gets the sign-in session a password sign-in starts
+(`oauth.password_session`). Its token carries:
     sub        = the namespace name (caller's identity going forward)
     org        = settings.self_signup_org (a request naming another is refused)
     namespaces = [<the namespace>]
     roles      = ['writer']: a name a setting or a grant empowers cannot
                  be claimed (`refuse_empowered`)
-    sa         = false  (user token, not service account)
+    sid        = the session, which the dashboard refreshes and ends at sign-out
 
 For trusted-network deployments where reachability is the access
 boundary. Hardened deployments should front this with a federated
@@ -33,12 +34,13 @@ import idna
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from server.auth import namespace_rows, pg_service_accounts, sign_in_client, tenancy
+from server.auth import namespace_rows, oauth, pg_service_accounts, tenancy
 from server.auth.attempts import Attempts, client_address
 from server.auth.claim_codes import hash_claim_code_off_loop
 from server.auth.directory import directory
 from server.auth.grant_claims import account_change
 from server.auth.jwt import mint_token
+from server.auth.login import session_refused
 from server.auth.passwords import (
     PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,
@@ -171,16 +173,23 @@ class SelfSignupInput(BaseModel):
     password: Annotated[
         str, Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH, repr=False)
     ]
-    ttl_days: Annotated[int, Field(ge=1, le=3650)] = 365
+    # Served and ignored, and named in the answer's `ignored_args`: the sign-up's token is a
+    # session's, which lasts `oauth_access_token_ttl_seconds` and refreshes.
+    ttl_days: int | None = None
 
 
 class SelfSignupOutput(BaseModel):
+    # The session's access token, and the refresh token that replaces it at `/oauth/token`
+    # (client `loom-dashboard`) and ends the session at `/oauth/revoke`, as a sign-in's.
     token: str = Field(repr=False)
+    refresh_token: str = Field(repr=False)
     namespace: str
     org: str
     subject: str
     namespaces: list[str] = []
+    # When the access token ends (UTC); the refresh token outlives it.
     expires_at: datetime | None = None
+    ignored_args: list[str] = []
 
 
 def _signup_gate() -> None:
@@ -236,10 +245,13 @@ async def self_signup(input: SelfSignupInput, request: Request) -> SelfSignupOut
     # deployment-wide claim, so a second sign-up on any replica is refused.
     # The account claim too, which namespace.register holds (order: `grant_claims`).
     async with signup_claims(org, namespace, input.email):
-        return await _claim_account(input, org, namespace)
+        since = await _claim_account(input, org, namespace)
+    return await _signed_in(input, org, namespace, since, client_address(request))
 
 
-async def _claim_account(input: SelfSignupInput, org: str, namespace: str) -> SelfSignupOutput:
+async def _claim_account(input: SelfSignupInput, org: str, namespace: str) -> int:
+    """Write the account; the time just before it was written, which its session's issue
+    reads revocations since."""
     subject = namespace
 
     # First-claim-wins. If the namespace already exists, refuse — without
@@ -277,7 +289,7 @@ def valid_signup_email(email: str) -> bool:
 
 async def _claim_checked(
     input: SelfSignupInput, org: str, namespace: str, subject: str, ch: Any
-) -> SelfSignupOutput:
+) -> int:
     if await namespace_rows.registered(org, namespace, ch=ch) or await directory().in_use(
         org, namespace, ch=ch
     ):
@@ -305,19 +317,7 @@ async def _claim_checked(
                 ),
             },
         )
-    ttl_seconds = int(input.ttl_days) * 86400
-    # Sign-up confers no role: the email is unverified and a platform-admin
-    # handle cannot be claimed here (`refuse_empowered`).
-    token = mint_token(
-        subject=subject,
-        org=org,
-        namespaces=[namespace],
-        roles=["writer"],
-        ttl_seconds=ttl_seconds,
-        is_service_account=False,
-        sign_in_client=sign_in_client.DASHBOARD,
-        credential_kind="person",
-    )
+    since = int(time.time())
     await provision_account(
         org=org,
         namespace=namespace,
@@ -326,19 +326,40 @@ async def _claim_checked(
         password_hash=await hash_password_off_loop(input.password),
         description="Created via self-signup.",
     )
+    return since
 
-    # Approximate expiry; mint_token uses time.time() internally.
-    expires_at = datetime.now(UTC).replace(tzinfo=None, microsecond=0) + timedelta(
-        seconds=ttl_seconds
-    )
 
+async def _signed_in(
+    input: SelfSignupInput, org: str, namespace: str, since: int, address: str
+) -> SelfSignupOutput:
+    """The new account's sign-in session (`oauth.password_session`, which counts it against
+    the session limits of the account and of `address`), started after its claims are
+    released. A sign-up sent again finds the name taken, so one whose session could not be
+    issued sends the person to sign in."""
+    # Sign-up confers no role: the email is unverified and a platform-admin
+    # handle cannot be claimed here (`refuse_empowered`).
+    try:
+        with sequential_reads():  # the account, which a replica may not have yet
+            issued = await oauth.password_session(
+                (namespace, org, [namespace], ["writer"]), since, address=address
+            )
+    except oauth.OAuthError as e:
+        # A session limit that refused it refuses a sign-in from this address now too.
+        when = " later" if e.status_code == 429 else ""
+        unfinished = (
+            "the account was created, but its sign-in did not finish; sign in with your"
+            f" email and password{when}"
+        )
+        raise session_refused(e, unfinished=unfinished, resend=False) from None
     return SelfSignupOutput(
-        token=token,
+        token=issued.body["access_token"],
+        refresh_token=issued.body["refresh_token"],
         namespace=namespace,
         namespaces=[namespace],
         org=org,
-        subject=subject,
-        expires_at=expires_at,
+        subject=namespace,
+        expires_at=datetime.fromtimestamp(issued.expires_at, UTC).replace(tzinfo=None),
+        ignored_args=["ttl_days"] if input.ttl_days is not None else [],
     )
 
 

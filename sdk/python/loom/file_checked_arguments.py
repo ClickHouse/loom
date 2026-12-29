@@ -131,6 +131,14 @@ def request(query: str) -> Request | None:
     return None
 
 
+def requested(query: str) -> bool:
+    """The predicate question alone identifies the request. The rest can contradict it."""
+    if not (pair := paired_locations(query)):
+        return False
+    first = pair.first.lower()
+    return bool(_SEQUENCE.fullmatch(first) or _CALLABLE.fullmatch(first))
+
+
 class _Candidate(NamedTuple):
     link: Link
     owner: _Declaration

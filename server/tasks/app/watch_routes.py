@@ -39,9 +39,10 @@ from fastapi import APIRouter, Request
 from starlette.responses import StreamingResponse
 
 from server.auth import agents, namespace_labels
-from server.core import ratelimit, tenant_slots
+from server.core import per_item_scope, ratelimit, request_work, tenant_slots
 from server.core.listed_names import quoted_name
 from server.core.naming import sent_name_refusal
+from server.core.principals import subject_in
 from server.observability import budget
 from server.operations.base import Role
 from server.settings import settings
@@ -181,7 +182,10 @@ async def _resolve_key(
     bucket here, which its early charge could not. An org name past the bound a call may
     send is a 422 for every caller, before any check, slot, bucket or read holds it."""
     from server.auth import tenancy
-    from server.identity.app.restricted_access import note_restricted_access
+    from server.identity.app.restricted_access import (
+        note_platform_access,
+        note_restricted_access,
+    )
     from server.tasks.app.common import _in_scope, _poster_cursor_subject
     from server.tasks.store import repo as repo
 
@@ -199,6 +203,7 @@ async def _resolve_key(
     traffic_class = str(getattr(auth, "traffic_class", "") or "")
     person_read = partial(agents.person_read, "task.updates", auth, traffic_class)
     if inbox:
+        request_work.ensure()  # where the gate keeps a platform grant's admission
         row = await repo.fetch_inbox_row(org, inbox)
         # Someone who cannot even read the owner namespace gets the unknown-
         # inbox 404 (as task.updates does), so the refusal names no inbox; a
@@ -212,7 +217,7 @@ async def _resolve_key(
             "task.updates",
             row["owner_namespace"],
             org=token_org or org,
-            actor=getattr(auth, "subject", None),
+            actor=subject_in(auth, org) if auth is not None else None,
             label="task.watch",
             traffic_class=traffic_class,
             org_tier=not ratelimit.org_charged(),
@@ -222,6 +227,7 @@ async def _resolve_key(
         await note_restricted_access(
             auth, op="task.watch", org=org, namespace=row["owner_namespace"], transport="http"
         )
+        await note_platform_access(auth, op="task.watch", transport="http")
         return task_wakeups.inbox_key(org, inbox), inbox, None
     if not posted_by_me:
         raise _err(422, "VALIDATION_FAILED", "name inbox= or posted_by_me=1")
@@ -234,7 +240,7 @@ async def _resolve_key(
         person_read=person_read,
     )
     await budget.admit_bot_of(auth, token_org or org)
-    subject = _poster_cursor_subject(from_subject)
+    subject = _poster_cursor_subject(org, from_subject)
     return task_wakeups.poster_key(org, subject), None, subject
 
 
@@ -257,6 +263,7 @@ async def task_watch(
     generator assumes authorization is done."""
     from server.auth.context import set_current_auth
     from server.core.ch import set_query_tag
+    from server.identity.app.per_item_facts import request_facts
     from server.tasks.store import repo as repo
 
     # Not a registry op, so no transport tags this route's reads; the stream's
@@ -281,20 +288,32 @@ async def task_watch(
         )
         ratelimit.keep_charge()
     warning_scope = _warning_read_filters()
+    # The per-item scope of a `task.updates` call, from the facts the op endpoint resolves
+    # it from: the check of a labelled line's items admits the readers their lists name.
+    facts = request_facts(
+        "task.updates",
+        auth,
+        transport="http",
+        sdk=request.headers.get("X-Loom-SDK"),
+        read=request.headers.get("X-Loom-Read"),
+    )
+    scope = per_item_scope.resolve(per_item_scope.CensusClass.READ, None, facts)
 
     async def read(cursor: int) -> EventPage:
-        # The stream lasts up to `MAX_MAX_SECONDS`: each read checks the items' lists anew.
-        namespace_labels.renew_items_memo()
-        return await repo.events_since(
-            org,
-            since_seq=cursor,
-            lag_s=task_cursors.LAG_SECONDS,
-            inbox=inbox_filter,
-            from_subject=subject,
-            warning_scope=warning_scope,
-            limit=READ_LIMIT,
-            keep=functools.partial(per_item.events_streamed, org),
-        )
+        # The stream lasts up to `MAX_MAX_SECONDS`: each read checks the items' lists anew,
+        # under the scope and in a request's work of its own, which that check marks.
+        with per_item_scope.bound(scope), request_work.bind(request_work.RequestWork()):
+            namespace_labels.renew_items_memo()
+            return await repo.events_since(
+                org,
+                since_seq=cursor,
+                lag_s=task_cursors.LAG_SECONDS,
+                inbox=inbox_filter,
+                from_subject=subject,
+                warning_scope=warning_scope,
+                limit=READ_LIMIT,
+                keep=functools.partial(per_item.events_streamed, org),
+            )
 
     frames = event_stream(
         key=key,

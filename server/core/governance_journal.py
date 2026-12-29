@@ -214,6 +214,48 @@ class PathRule:
     governance: frozenset[str] = frozenset()
 
 
+# Every content table of a shard a dropped namespace leaves (`content_passes.DROPPED`, less
+# the tables holding ids and times alone): what the masking pass and a restore delete whole.
+_SHARD_CONTENT = frozenset(
+    f"content.{t}"
+    for t in (
+        "heads",
+        "segments",
+        "vectors",
+        "vector_codes",
+        "vector_centres",
+        "chunk_terms",
+        "postings",
+        "term_df",
+        "term_changes",
+        "document_blobs",
+        "held_keys",
+        "sync_entries",
+        "access_groups",
+        "access_members",
+        "access_principal_groups",
+        "datasets",
+        "dataset_rows",
+        "discussion_turns",
+        "document_parses",
+        "document_anchors",
+        "document_facets",
+        "document_facet_items",
+        "document_links",
+        "document_link_targets",
+        "document_marks",
+        "document_mark_events",
+        "document_open_marks",
+        "item_derivations",
+        "knowledge_held_items",
+        "item_links",
+        "item_link_ends",
+        "address_aliases",
+        "address_alias_owners",
+        "link_audit_labels",
+    )
+)
+
 _MEMORY = frozenset(
     {
         "loom.memory",
@@ -635,6 +677,18 @@ _PATHS: dict[str, PathRule] = {
             "search's candidates, and the head check decides what is served"
         ),
     ),
+    # A content namespace's access groups that no head row referenced at two compaction runs
+    # a day apart (`access_groups.delete`).
+    "knowledge.group_deletion": PathRule(
+        "housekeeping",
+        frozenset({"content.access_groups", "content.access_members"}),
+        "worker",
+        reason=(
+            "deletes the access groups no head row of any state referenced at two compaction "
+            "runs a day apart, with their members: a group names who may read, no content, "
+            "and a batch that references one writes it again"
+        ),
+    ),
     # A content slice's training deleting every generation of a model's space but the one
     # it keeps (`vector_codes.delete_centres_but`, `delete_codes_but`).
     "knowledge.vector_training": PathRule(
@@ -656,6 +710,55 @@ _PATHS: dict[str, PathRule] = {
             "deletes the centre rows a recompute replaced with the unit means of what their "
             "lists keep, after inserting the new ones: a centre is derived from the code "
             "rows, which stay"
+        ),
+    ),
+    # The content shards' masking pass (`server/erasure/app/content_masking.py`): its
+    # deletes of the rows of ended versions, by key, and of a dropped namespace, whole.
+    "content.masking": PathRule(
+        "housekeeping",
+        _SHARD_CONTENT,
+        "worker",
+        reason=(
+            "deletes the rows of versions whose newest head ended them, which the head check "
+            "already refuses to every read, and every row of a namespace an erasure gave a "
+            "fresh id, which no directory row names; the head, erasure and drop that ended "
+            "them were recorded"
+        ),
+    ),
+    # The content shards' compaction pass (`server/erasure/app/content_compaction.py`).
+    "content.compaction": PathRule(
+        "housekeeping",
+        frozenset({"content.heads", "content.vectors", "content.chunk_terms"}),
+        "worker",
+        reason=(
+            "rewrites parts without the rows a recorded delete already removed from every "
+            "read, and deletes an erased head once its evidence window has passed and no "
+            "earlier head row of its version is left"
+        ),
+    ),
+    # A content shard's restore (`server/knowledge/app/content_restore.py`): on the shard
+    # it brings back, the rows of a namespace no directory row places there, and an org's
+    # rows a per-org restore copies back from its backup.
+    "content.restore": PathRule(
+        "housekeeping",
+        _SHARD_CONTENT,
+        "cli",
+        reason=(
+            "deletes from a restored shard the rows of a namespace an erasure gave a fresh "
+            "id, an org deletion dropped or a move took elsewhere, which no directory row "
+            "places there, and an org's current rows before their backed-up copy and the "
+            "batch logs since bring them back; what ended them was recorded"
+        ),
+    ),
+    # A dropped content namespace's batch logs, once its shard rows are gone
+    # (`content_masking.finish_drops`).
+    "content.namespace_drop": PathRule(
+        "housekeeping",
+        frozenset({"loom.content_batch_logs", "loom.content_term_stats"}),
+        "worker",
+        reason=(
+            "deletes the batch logs and the term statistics of a namespace an erasure gave a "
+            "fresh id, once its rows have left its shards; the erasure was recorded"
         ),
     ),
     "reembed.delete_old": PathRule(

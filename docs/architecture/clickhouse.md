@@ -4940,6 +4940,11 @@ adds `select_sequential_consistency = 1` where it matters:
   window run under `sequential_reads()`
   ([conversation state](storage-layout.md#conversation-state)); `conversation.compact`
   reads its window that way always.
+- **A list of a namespace's sources** (`knowledge.source.list`) reads the source rows and
+  their sync states under `sequential_reads()` on ClickHouse alone (under the Postgres
+  authority both are read from Postgres): the dashboard reads a list right after each change
+  of a source's items or channels and draws what it answers, so a replica behind that change
+  would show it undone.
 
 The scope is a context variable, so spawned tasks inherit it.
 
@@ -4987,6 +4992,22 @@ process to one replica, which covers each of them, the facet read included;
 Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
 check does not rest on this: on such a cluster it asks every replica and refuses the save
 when one does not answer.
+
+**A delete that empties the last quorum part.** On ReplicatedMergeTree, Keeper names the
+last part an insert with `insert_quorum_parallel = 0` wrote to each partition, and a
+sequentially consistent read needs that part, or one that covers it. An erasure, an org's
+deletion or a TTL can take every row of it. ClickHouse then removes the empty part by
+default while Keeper still names it, and every such read of the table fails on every
+replica with code 289 (`REPLICA_IS_NOT_IN_QUORUM`) until the next quorum insert into the
+partition. So `loom migrate` turns `remove_empty_parts` off on the replicated tables that
+take these inserts (`server/core/schema/quorum_parts.py`): the empty part stays until a
+merge takes it in. A table partitioned by org keeps the default, since its empty part would
+hold a deleted org's name. That is `loom.namespaces` where the ClickHouse authority's
+migrations made it, and it takes no such insert under that authority. A deployment that
+changed to the Postgres authority over that table takes them: there the deletion of an org
+whose rows were written since leaves the table's sequentially consistent reads failing, and
+an operator repairs it as [troubleshooting](../operations/troubleshooting.md#reads-fail-with-code-289-replica_is_not_in_quorum)
+says. SharedMergeTree and a single server need no change and get none.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own
@@ -5189,8 +5210,17 @@ commands require, its reads are Postgres statements), a mirror's per-row permiss
 and its admission of the access lists a catalogue count is kept by (`ReadPlan.admits`),
 the source retirement listing, the reads that decide which namespaces' vector indexes a
 user or session erasure drops and the listing of the partitions it drops, a document
-source's reads of its stored copies, every read
-of an admin's link check (`knowledge.source.locate`), its mirror copy stream included, the
+source's reads of its stored copies, the governance pass's active sources (read once a
+pass at sequential consistency in `source_governance.PassReads.active_sources` for the
+sources, rolling, catalogue and advice legs), the rolling leg's reads that pick the
+sources it sweeps, the copies it removes and the decisions it stamps (the sources' sync
+states, which each sweep reads again at sequential consistency, the removed sources, the
+live mirrors its sources' copies are in, the older builds' heartbeats, the edges
+`decision_lineage.mark_source` stamps with each stamp's read back, the heads of the
+addresses it removes or purges versions below, their removal records and the copies a
+legal hold deferred; the source, sync-state, mirror and heartbeat reads are Postgres
+statements under the Postgres authority), every read of an
+admin's link check (`knowledge.source.locate`), its mirror copy stream included, the
 tracker feed's checks of a bound repository's rows and its retirement pages, the reads
 of a namespace's withhold cards, their sources and clocks, and of the tags of the
 addresses a read holds while a native source is withheld, every statement a task sends

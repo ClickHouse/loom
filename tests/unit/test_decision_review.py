@@ -802,6 +802,24 @@ async def test_a_running_namespace_erasure_or_an_unread_ledger_stores_nothing(
     assert world.records == []
 
 
+async def test_an_attester_past_the_spellings_read_stores_nothing_and_answers_409(
+    world: _World, ledger: _Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An upgrade record whose actor more pairs of handle and address name than the
+    spellings read takes is not stored: a request path answers 409 `too_many_spellings`
+    with what to do next, which no retry clears, and a worker path skips the record."""
+
+    async def past_the_read(org: str, subject: str) -> list[str]:
+        raise dr.aliases.TooManySpellings
+
+    monkeypatch.setattr(dr.aliases, "spellings", past_the_read)
+    assert await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="skip") is None
+    with pytest.raises(PreconditionFailedError) as e:
+        await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="refuse")
+    assert e.value.extra["reason"] == "too_many_spellings"
+    assert "`loom claim-release`" in e.value.message and world.records == []
+
+
 async def test_a_process_attestation_is_stored_as_is_during_a_persons_erasure(
     world: _World, ledger: _Ledger
 ) -> None:

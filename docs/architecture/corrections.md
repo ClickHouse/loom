@@ -633,9 +633,11 @@ revision.
 
 `outcomes` holds one entry per item an accept reached:
 `{item, state, memory_id, version, version_text, content_sha256, code, reason}`, and for
-an applied definition item `promoted` and `promotion_event`. An applied procedure item
-holds `memory_key`, `version`, `revision`, `digest` and `under_test`, with no
-`memory_id` and no `content_sha256`.
+an applied definition item `promoted` and `promotion_event`. For an applied item that is
+no procedure, `content_sha256` is the hash a read of the published row serves; where the
+read that follows the write does not find the plan's row at the key, it is the hash the
+write answered. An applied procedure item holds `memory_key`, `version`, `revision`,
+`digest` and `under_test`, with no `memory_id` and no `content_sha256`.
 
 | `state`   | Means                                                                                              |
 | --------- | -------------------------------------------------------------------------------------------------- |
@@ -1003,7 +1005,13 @@ that name the user, through the GIN index on `person_keys`: `<org>/<name>` for e
 in `people`, the user id and `decided_by`, lower-cased, which every write of a row sets. The
 read stays on that index whatever share of the table names the user. The Postgres row is the
 newest version alone, and a stage only adds to `people`, so the row names everyone a
-correction rests on. A cleared correction keeps its version.
+correction rests on. A cleared correction keeps its version. A correction whose keys name
+the user while none of its names does would match every page of the user: the page that
+reads one deletes and clears its other corrections, and then the step fails. The erasure's
+`failure_reason` counts such corrections of the page and names none, and the server log
+names each by its namespace and id, as many as one line holds, with a count of the rest.
+Every later run fails the same way after its page: the erasure completes only after an
+operator has repaired the correction, so that its keys name the people its names do.
 
 ## Rolling upgrades
 

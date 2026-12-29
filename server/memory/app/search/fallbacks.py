@@ -16,6 +16,7 @@ from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import keep_one_hint
 from server.memory.app.search.scoring import drop_rerank_trail
 from server.memory.app.search.verdict import gate_order
+from server.memory.domain.context_block import seat_promoted
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_types import hit_row_key, hit_sort_key
 from server.observability import degradations
@@ -153,7 +154,7 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
                     final_hits, ctx.page_tail, input.namespace, ctx.actual_work
                 )
             final_hits.sort(key=hit_sort_key)
-            ctx.final_hits = final_hits[: input.top_k]
+            ctx.final_hits = seat_promoted(final_hits, input.top_k)[: input.top_k]
         except VectorInputTooLargeError:
             raise
         except Exception as e:  # noqa: BLE001 — the first pass's hits answer without the retry's

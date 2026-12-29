@@ -194,7 +194,7 @@ async def test_the_runtime_fixes_the_callers_declaration_in_the_answer(
     set_current_traffic_class("bench", "claim")
     with request_declaration({"headers": [_HEADER] if caller_protected else []}):
         token, _ = await runtime.answer_token(
-            parent, "example", ("notes",), ["notes"], mirrored=mirrored
+            parent, "example", ("notes",), ["notes"], mirrored=mirrored, jti=runtime.answer_jti()
         )
     answer = verify_token(token)
     assert answer.traffic_class == "bench"

@@ -10,7 +10,9 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom import (
     file_class_questions,
+    file_composition,
     file_paired_inputs,
+    file_passages,
     file_preview_owners,
     file_reported_owner,
     file_scoped_pairs,
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
     from tree_sitter import Node, Parser
 
     from loom.file_catalog import FileCatalog, _Declaration
+    from loom.file_links import Link
 
 _Terms = Callable[[str], Iterator[bytes]]
 _Words = frozenset[bytes]
@@ -41,7 +44,13 @@ _METHODS = {
     "function_declaration",
     "function_definition",
 }
-_QUESTION = re.compile(r"\b(?:where|why|how|what|which|who)\b", re.I)
+# "When a parcel arrives" can be a condition. "When does it arrive"
+# asks for a separate answer that one matching branch cannot establish.
+_QUESTION = re.compile(
+    rf"\b(?:where|why|how|what|which|who|when\s+(?:{file_passages.AUXILIARY}|"
+    r"is|are|am|was|were|has|have|had))\b",
+    re.I,
+)
 _OTHER = re.compile(
     r"\b(?:not|no|never|only|after|before|except|unless|another file|elsewhere|"
     r"declarations?|definitions?|implements?|defines?|instead|caller|callee|references?)\b|n['’]t\b",
@@ -94,6 +103,7 @@ def _observation(query: str, terms: _Terms) -> tuple[_Words, _Words, bool] | Non
     if (
         not re.match(r"(?:where|what|which) ", action, re.I)
         or len(_QUESTION.findall(query)) != 1
+        or re.search(r"(?:\b(?:and|or|plus|then|also)\b|,)\s*when\b", action, re.I)
         or any(
             p.asked
             or _COMMAND.match(p.action)
@@ -407,6 +417,32 @@ class BranchIndex(NamedTuple):
     filters: frozenset[tuple[str, bytes]] = frozenset()
     scoped: tuple[file_scoped_pairs.Method, ...] = ()
     direct: tuple[file_scoped_pairs.Method, ...] = ()
+    composition: file_composition.Site | None = None
+
+
+def _branch_roots(
+    parser: Parser,
+    sources: Mapping[str, str],
+    conditional: set[str],
+    calls: tuple[Link, ...],
+    roots: dict[str, Node],
+) -> Iterator[tuple[str, Node]]:
+    """Reuse each parse and keep both ends of a composition only within the syntax budget."""
+    endpoints = {d.path for edge in calls for d in (edge.caller, edge.target)}
+    remaining = 65_536
+    for path, text in sources.items():
+        if path not in conditional and path not in endpoints:
+            continue
+        root = parser.parse(text.encode()).root_node
+        if path in endpoints:
+            remaining -= root.descendant_count
+            if root.has_error or root.descendant_count > 30_000 or remaining < 0:
+                endpoints.clear()
+                roots.clear()
+            else:
+                roots[path] = root
+        if path in conditional:
+            yield path, root
 
 
 def branches(
@@ -439,6 +475,8 @@ def branches(
     overloads: set[tuple[str, bytes]] = set()
     filters: set[tuple[str, bytes]] = set()
     eligible = {path for path, *_ in targets}
+    calls = file_composition.calls(catalog)
+    roots: dict[str, Node] = {}
     # Only directly owned Python methods can supply evidence without a branch.
     classes = {
         d.path
@@ -446,12 +484,11 @@ def branches(
         for d in rows
         if d.kind == "class" and d.path.endswith(".py")
     }
-    for path, text in sources.items():
-        if path not in eligible or ("if" not in text and path not in classes):
-            continue
+    conditional_files = {p for p in eligible if p in classes or "if" in sources.get(p, "")}
+    for path, root in _branch_roots(parser, sources, conditional_files, calls, roots):
         # Filter sites in this file share one module scope.
         owners = cache(filter_owners)
-        for fn in _methods(parser.parse(text.encode()).root_node):
+        for fn in _methods(root):
             conditional = b"if" in (fn.text or b"")
             if not conditional and path not in classes:
                 continue
@@ -495,6 +532,7 @@ def branches(
         frozenset(filters),
         tuple(m for m in scoped if m.conditions),
         tuple(scoped),
+        file_composition.site(calls, roots, digest),
     )
 
 

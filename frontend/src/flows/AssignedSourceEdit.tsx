@@ -80,7 +80,10 @@ import {
   mailboxRefusals,
   mailFields,
   MailSourceFields,
+  mailTermsLines,
   mailUnapplied,
+  sendersLine,
+  sendersUnapplied,
   type MailDraft,
 } from "./MailSourceFields";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
@@ -795,6 +798,9 @@ interface CreateProps {
   footer: HTMLElement | null;
   onAssigned?: (name: string, to: { namespace: string; title: string } | undefined, answered: boolean) => void;
   onOpenChange: (v: boolean) => void;
+  /** Opens the Library's upload for mail exported as files, in place of this form; unset
+   *  where the page has none. */
+  onUploadMail?: () => void;
 }
 
 /** A review the server answered, with the request it was made for. */
@@ -807,6 +813,9 @@ interface Reviewed {
   lines: string[];
   /** The answer makes a new source and states who reads its copies. */
   savable: boolean;
+  /** The `preview_sha256` of a new mail source every reader reads, which its save sends to
+   *  confirm it; "" otherwise. */
+  confirm: string;
   /** The deployment's limits on a mirrored source's bound, in seconds; null when the
    *  answer carries none. */
   bounds: { min: number; max: number; fallback: number } | null;
@@ -883,6 +892,7 @@ export function AssignedSourceCreate({
   footer,
   onAssigned,
   onOpenChange,
+  onUploadMail,
 }: CreateProps) {
   const mounted = useMounted();
   const id = useId();
@@ -990,7 +1000,8 @@ export function AssignedSourceCreate({
           ...(owner && draft.derived ? { derived: true } : {}),
           ...mailed,
           ...(rights ? { upstream_rights: rights } : {}),
-          // Left out for everyone in the namespace: a new source reads `namespace` then.
+          // Left out for everyone in the namespace: a new source reads `namespace` then. A
+          // mail source reads `mirrored` when left out, so its `namespace` is sent.
           ...(mirrored
             ? {
                 access: "mirrored" as const,
@@ -998,7 +1009,9 @@ export function AssignedSourceCreate({
                   ? { permission_lag_bound_s: trust * (draft.trustUnit === "hours" ? 3600 : 60) }
                   : {}),
               }
-            : {}),
+            : mail.on
+              ? { access: "namespace" as const }
+              : {}),
         };
   // A review and a refusal stand only for the request the fields now hold.
   const request = body ? JSON.stringify([namespace, body]) : null;
@@ -1047,7 +1060,10 @@ export function AssignedSourceCreate({
       // mail source a server a release behind would take as a plain one.
       const refusedMailbox = anyRefused(out.mailboxes);
       const unapplied = mailUnapplied(body, out);
-      const savable = out.created && rule.stated && !refusedMailbox && !unapplied;
+      // Nor one a server that runs the guard but not the sender rules would store with the
+      // default rules in place of those sent.
+      const sendersMissed = unapplied ? [] : sendersUnapplied(body, out);
+      const savable = out.created && rule.stated && !refusedMailbox && !unapplied && !sendersMissed.length;
       setShown({
         key: reviewKey,
         body,
@@ -1062,10 +1078,14 @@ export function AssignedSourceCreate({
                 ...copyLines(out),
                 ASSIGN_WORDS.named(out.item_count, listed),
                 ...mailboxLines(out.mailboxes),
+                ...(out.created && out.preview_sha256 ? [MAIL_WORDS.wide(out.readers ?? 0, noun)] : []),
+                ...mailTermsLines(out),
                 ...(refusedMailbox ? [MAIL_WORDS.refused] : []),
                 ...(unapplied ? [MAIL_WORDS.unapplied] : []),
+                ...(sendersMissed.length ? [sendersLine(sendersMissed)] : []),
               ],
         savable,
+        confirm: out.created ? (out.preview_sha256 ?? "") : "",
         bounds: boundsOf(out),
         // A mirrored source is read per item, so the server stores no acknowledgement for it.
         ack: savable && body.access !== "mirrored" ? ackOf(out) : null,
@@ -1109,13 +1129,20 @@ export function AssignedSourceCreate({
       // The reviewed request, never one built again from the fields.
       const out = await assignSource(
         { org, namespace },
-        reviewed.ack ? { ...sent, collection_wide_ack: reviewed.ack.hash } : sent,
+        {
+          ...sent,
+          ...(reviewed.ack ? { collection_wide_ack: reviewed.ack.hash } : {}),
+          ...(reviewed.confirm ? { preview_sha256: reviewed.confirm } : {}),
+        },
       );
       if (!mounted.current) return;
       const saved = out.name || sent.name;
       // A server a release behind took the mail fields as unknown: the source it made reads
       // its items with no guard, which the admin must hear until they dismiss it.
+      const sendersMissed = sendersUnapplied(sent, out);
       if (mailUnapplied(sent, out)) toast(MAIL_WORDS.unappliedSaved(saved), "error", { stays: true });
+      // Its threads keep what the default rules keep, which may be more than the admin asked.
+      else if (sendersMissed.length) toast(sendersLine(sendersMissed, saved), "error", { stays: true });
       else if (out.created) toast(ASSIGN_WORDS.assigned(saved, sent.worker_subject, sent.paused), "ok");
       // The same assignment was made between the review and the save.
       else toast(out.changed ? ASSIGN_WORDS.assignedMeanwhile(saved) : UNCHANGED, "info");
@@ -1274,7 +1301,16 @@ export function AssignedSourceCreate({
         )}
         <Note id={`${id}-items-note`}>{listed ? ASSIGN_WORDS.containerNote : IDS_NOTE}</Note>
       </div>
-      <MailSourceFields draft={mail} onDraft={setMail} disabled={busy} />
+      <MailSourceFields
+        draft={mail}
+        onDraft={(next) => {
+          // A mail source reads per thread by default: its mailbox's delegates or members.
+          if (next.on && !mail.on && listsReady) change({ access: "mirrored" });
+          setMail(next);
+        }}
+        disabled={busy}
+        onUpload={onUploadMail}
+      />
       <ChoiceGroup
         label={ASSIGN_WORDS.whoReads}
         value={mirrored ? "mirrored" : "namespace"}

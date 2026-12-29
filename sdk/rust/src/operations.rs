@@ -5361,6 +5361,25 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::DecisionPrBlockOutput>, crate::CallFailure> {
         self.call("decision.pr_block", &request, options).await
     }
+    /// Call `decision.purge_orphaned`.
+    pub async fn decision_purge_orphaned(
+        &self,
+        request: crate::DecisionPurgeOrphanedInput,
+    ) -> Result<crate::DecisionPurgeOrphanedOutput, crate::Error> {
+        self.decision_purge_orphaned_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `decision.purge_orphaned` with per-request options and metadata.
+    pub async fn decision_purge_orphaned_with_options(
+        &self,
+        request: crate::DecisionPurgeOrphanedInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DecisionPurgeOrphanedOutput>, crate::CallFailure> {
+        self.call("decision.purge_orphaned", &request, options)
+            .await
+    }
     /// Call `hypothesis.record`.
     pub async fn hypothesis_record(
         &self,
@@ -7315,6 +7334,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::OrgIdentitySourceOutput>, crate::CallFailure> {
         self.call("org.identity_source", &request, options).await
     }
+    /// Call `org.platform_grants`.
+    pub async fn org_platform_grants(
+        &self,
+        request: crate::OrgPlatformGrantsInput,
+    ) -> Result<crate::OrgPlatformGrantsOutput, crate::Error> {
+        self.org_platform_grants_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.platform_grants` with per-request options and metadata.
+    pub async fn org_platform_grants_with_options(
+        &self,
+        request: crate::OrgPlatformGrantsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgPlatformGrantsOutput>, crate::CallFailure> {
+        self.call("org.platform_grants", &request, options).await
+    }
     /// Call `org.scim.issue`.
     pub async fn org_scim_issue(
         &self,
@@ -7458,6 +7495,42 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::OrgIssuersDeleteOutput>, crate::CallFailure> {
         self.call("org.issuers.delete", &request, options).await
+    }
+    /// Call `org.owner.get`.
+    pub async fn org_owner_get(
+        &self,
+        request: crate::OrgOwnerGetInput,
+    ) -> Result<crate::OrgOwner, crate::Error> {
+        self.org_owner_get_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.owner.get` with per-request options and metadata.
+    pub async fn org_owner_get_with_options(
+        &self,
+        request: crate::OrgOwnerGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgOwner>, crate::CallFailure> {
+        self.call("org.owner.get", &request, options).await
+    }
+    /// Call `org.owner.set`.
+    pub async fn org_owner_set(
+        &self,
+        request: crate::OrgOwnerSetInput,
+    ) -> Result<crate::OrgOwnerSet, crate::Error> {
+        self.org_owner_set_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.owner.set` with per-request options and metadata.
+    pub async fn org_owner_set_with_options(
+        &self,
+        request: crate::OrgOwnerSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgOwnerSet>, crate::CallFailure> {
+        self.call("org.owner.set", &request, options).await
     }
     /// Call `org.domain.add`.
     pub async fn org_domain_add(

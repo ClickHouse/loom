@@ -13,7 +13,8 @@ import {
 import { VIEW_LOADERS } from "../views/registry";
 import { sameIdentity } from "./boot";
 import type { ReviewWork } from "../api/reviewWork";
-import { invalidateReviewWork, sharedReviewWork } from "./sharedReads";
+import type { EarlierCheck } from "./earlierCheck";
+import { invalidateReviewWork } from "./sharedReads";
 import { NAMESPACE_NAME, canReadNamespace, isCollectionName, sameAnswer, withReached } from "./namespace";
 import { hasOwnReach, readsOrg } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
@@ -794,6 +795,8 @@ export interface AppState {
    *  (`readReviewCounts`): the sidebar's badge and the page's tabs draw the same answer.
    *  `failed` when that read failed. */
   reviewWork: Record<string, ReviewWork | "failed">;
+  /** Keep request order even when a refusal clears the visible worklist. */
+  reviewPolls: Record<string, { order: number; check?: EarlierCheck; refusal?: number }>;
   inspect: (
     memoryKey: string | null,
     opts?: {
@@ -1026,6 +1029,7 @@ export const useStore = create<AppState>((set, get) => ({
   runsNeedYou: null,
   reviewDecisions: 0,
   reviewWork: {},
+  reviewPolls: {},
   inspect: (inspectedMemoryKey, opts) => {
     const { identity, deniedNamespace } = get();
     // A memory opens in the namespace the page reads (the palette searches that one): a
@@ -1109,27 +1113,6 @@ export const useStore = create<AppState>((set, get) => ({
 export function reviewDecided(): void {
   invalidateReviewWork();
   useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
-}
-
-/** The Review queue's counts for `id` (`sharedReviewWork`), kept in the store for the
- *  namespace. An answer to a read asked before a later decision is dropped: the read after
- *  that decision answers. */
-export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
-  const asked = useStore.getState().reviewDecisions;
-  const keep = (work: ReviewWork | "failed") => {
-    if (useStore.getState().reviewDecisions !== asked) return;
-    useStore.setState((s) => ({ reviewWork: { ...s.reviewWork, [`${id.org}/${id.namespace}`]: work } }));
-  };
-  return sharedReviewWork(id).then(
-    (work) => {
-      keep(work);
-      return work;
-    },
-    (e: unknown) => {
-      keep("failed");
-      throw e;
-    },
-  );
 }
 
 /** Save a namespace pick: in this browser, and as the server-side default, which steers the
