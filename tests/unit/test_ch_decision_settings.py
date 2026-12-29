@@ -2982,7 +2982,8 @@ async def _reader_check(client: _SettingsRecorder) -> None:
     every reader."""
     access = AccessList(owner="ada@example.com", groups=("eng@example.com",))
 
-    async def evidence(org: str, items: Any) -> Any:
+    async def evidence(org: str, items: Any, *, every: bool) -> Any:
+        assert every
         return [(access, (_LABEL_ITEM.mirror, "s1"))], {}
 
     reader = ReaderIdentity("bo@example.com", frozenset({"bo@example.com"}), frozenset())
