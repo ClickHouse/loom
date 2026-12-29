@@ -862,7 +862,11 @@ def _doctor_empty_parts_check(settings: Any) -> tuple[str, str, str]:
         return ("remove_empty_parts", WARN, f"could not read system.tables: {e}")
     lacking = quorum_parts.lacking((r["name"], r["engine_full"]) for r in rows)
     if not lacking:
-        return ("remove_empty_parts", PASS, "no table `loom migrate` sets it on lacks it")
+        detail = (
+            "no table `loom migrate` sets it on lacks it (it leaves out a loom.namespaces "
+            "partitioned by org)"
+        )
+        return ("remove_empty_parts", PASS, detail)
     return (
         "remove_empty_parts",
         WARN,
