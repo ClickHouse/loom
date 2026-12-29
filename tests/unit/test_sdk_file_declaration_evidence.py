@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import ast
 from dataclasses import replace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
-from loom import file_claims, file_passage_terms
+from loom import file_claims, file_declaration_evidence, file_passage_terms
 from loom.file_sources import SourceCatalog
 
 from tests.unit.test_sdk_file_handoffs import _REV, _catalog
@@ -141,11 +142,66 @@ def test_a_strict_check_retains_its_claim(monkeypatch: pytest.MonkeyPatch) -> No
     assert not local.declaration_evidence(_MEMBER, expected_commit=_REV)
 
 
-def test_a_same_size_source_missing_its_target_cannot_confirm_a_call() -> None:
-    source = _FILES | {_LABEL: _FORMAT.replace("print_label", "print_price")}
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        _FORMAT.replace("print_label", "print_price"),
+        'def print_price(msg):\n    return "print_label"\n',
+        "def print_price(x):\n    return x # print_label\n",
+        "def print_label(x): return x\n# shortened range\n",
+        "class print_label:\n    value = 1".ljust(len(_FORMAT) - 1) + "\n",
+        "class Page:\n    def print_label(): pass".ljust(len(_FORMAT) - 1) + "\n",
+    ],
+)
+def test_a_same_size_source_missing_its_target_cannot_confirm_a_call(replacement: str) -> None:
+    source = _FILES | {_LABEL: replacement}
     local = _catalog(_FILES, _LINKS).with_sources(source, expected_commit=_REV)
     assert local
     assert not local.declaration_evidence(_MEMBER, expected_commit=_REV)
+
+
+def test_async_and_decorated_declarations_start_at_the_definition() -> None:
+    source = _FILES | {
+        _BATCH: _MODEL.replace("    def", "    @property\n    def"),
+        _LABEL: "@trace\nasync " + _FORMAT,
+    }
+    # The fixture lists synchronous functions. Keep identical offsets and line numbers.
+    indexed = source | {_LABEL: source[_LABEL].replace("async def", "def      ")}
+    local = _catalog(indexed, _LINKS).with_sources(source, expected_commit=_REV)
+    assert local
+    assert local.declaration_evidence(_MEMBER, expected_commit=_REV) == (
+        ("indexed_member_call", (_BATCH, 3, 4), (_LABEL, 2, 3)),
+    )
+
+
+def test_setup_reuses_trees_and_skips_excessive_or_unlinked_inputs() -> None:
+    files = _FILES | {"lib/other.py": "class Other: pass\n"}
+    local = _local(files)
+    trees = {p: ast.parse(text) for p, text in _FILES.items()}
+    sites = file_declaration_evidence.sites
+    modules = tuple(replace(m, size_bytes=128 * 1024) for m in local.catalog._modules)
+    with patch.object(ast, "parse", side_effect=AssertionError):
+        assert sites(local.catalog, files, trees, local._passage_links)
+        assert not sites(local.catalog, files, {}, {})
+        assert not sites(replace(local.catalog, _modules=modules), files, {}, local._passage_links)
+        assert local.declaration_evidence(_MEMBER, expected_commit=_REV)
+
+
+@pytest.mark.parametrize("other", ["Ledger", "Invoice"])
+def test_the_other_named_class_need_not_exist_in_the_index(other: str) -> None:
+    ledger = {"lib/ledger.py": "class Ledger:\n    def post(self): return 4\n"}
+    local = _local(_FILES | ledger)
+    for query in (
+        _MEMBER.replace("the screen", f"the {other} class"),
+        _MEMBER.replace("that label", f"the {other} class"),
+        _MEMBER[:-1] + f" in {other}?",
+        _USE.replace("the driver release it", f"the {other} class release it"),
+    ):
+        assert not local.declaration_evidence(query, expected_commit=_REV)
+    keys = _local({_BATCH: _DECLARATION, _DRIVER: _READER} | ledger, ())
+    assert not keys.declaration_evidence(
+        _KEY.replace("the writer", f"the {other} class"), expected_commit=_REV
+    )
 
 
 @pytest.mark.parametrize(
@@ -157,6 +213,7 @@ def test_a_same_size_source_missing_its_target_cannot_confirm_a_call() -> None:
         "save_changes  # SAVE_CHANGES",
         "save_changes" + " " * 2050 + " or 'SAVE_CHANGES'",
         "SAVE_CHANGES or SAVE_CHANGES",
+        "lambda: SAVE_CHANGES",
     ],
 )
 def test_a_key_must_appear_once_in_code_inside_the_declaration(text: str) -> None:

@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import ast
 import re
-from bisect import bisect_right
+from collections import Counter, defaultdict
+from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from loom import file_claims, file_passages
 from loom.file_intent import IDENTIFIER_PART, class_subject
 from loom.file_links import _DIRECTION
+from loom.file_local_calls import source_tree
+from loom.file_passage_links import Links
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _locations, source_command
-from loom.file_sources import _digest, _limit_request, _literal, _terms
+from loom.file_sources import _digest, _limit_request, _terms
+from loom.file_validators import _bindings
 
 if TYPE_CHECKING:
-    from loom.file_catalog import _Declaration
+    from loom.file_catalog import FileCatalog, _Declaration
     from loom.file_sources import SourceCatalog
 
 
@@ -37,34 +42,122 @@ def _span(row: _Declaration) -> EvidenceSpan:
     return EvidenceSpan(row.path, row.start, row.end)
 
 
-def _supported(sources: SourceCatalog, row: _Declaration) -> bool:
-    # Declaration equality ignores tier and extent. Two overloads can compare equal.
-    peers = [
-        other
-        for other in sources.catalog._owners.get(row.name, ())
-        if other.qualified == row.qualified
-    ]
-    module = row.path[:-3].replace("/", ".") if "/" in row.path else "/" + row.path
-    scope, *names = row.qualified.split("::")
-    # A missing name at the declaration can expose a same-size source mismatch.
-    doc = next((d for d in sources._documents if d.path == row.path), None)
-    word = _literal(row.name) or next(_terms(row.name), None)
-    if doc is None or word is None:
-        return False
-    section = (row.start - 1) // file_passages.SECTION_LINES
-    return (
-        row.tier == "treesitter"
-        and len(peers) == 1
-        and peers[0] is row
-        and scope == module
-        and 1 <= len(names) <= 2
-        and names[-1] == row.name
-        and all(part.isidentifier() for part in names)
-        and any(
-            doc.layout.code[i] and bisect_right(doc.layout.ends, i) == section
-            for i in doc.positions.get(word, ())
+class Site(NamedTuple):
+    declaration: _Declaration
+    loads: tuple[tuple[bytes, int], ...]
+
+
+def _member_words(name: str) -> str:
+    parts = IDENTIFIER_PART.findall(name)
+    return " ".join(parts) if len(parts) >= 2 and "".join(parts) == name.replace("_", "") else ""
+
+
+def _loads(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, keys: set[bytes]
+) -> Iterator[tuple[bytes, int]]:
+    pending: list[ast.AST] = list(fn.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id.isupper():
+            symbol = _digest(node.id)
+            if symbol in keys and node.end_col_offset == node.col_offset + len(node.id):
+                yield symbol, node.lineno
+        pending.extend(ast.iter_child_nodes(node))
+
+
+def _definitions(
+    path: str,
+    tree: ast.Module | ast.ClassDef,
+    scope: str,
+    rows: Mapping[str, _Declaration],
+    keys: set[bytes],
+) -> Iterator[tuple[str, Site]]:
+    bindings = _bindings(tree, namespace_only=True)
+    for node in tree.body:
+        if not isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        name = scope + "::" + node.name
+        row = rows.get(name)
+        if (
+            not row
+            or row.path != path
+            or row.name != node.name
+            or bindings[node.name] != 1
+            or (row.start, row.end) != (node.lineno, node.end_lineno)
+        ):
+            continue
+        if isinstance(node, ast.ClassDef):
+            if isinstance(tree, ast.Module) and row.kind == "class":
+                yield name, Site(row, ())
+                yield from _definitions(path, node, name, rows, keys)
+        elif row.kind == "function" or (isinstance(tree, ast.ClassDef) and row.kind == "method"):
+            yield name, Site(row, tuple(_loads(node, keys)) if keys else ())
+
+
+def sites(
+    catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module], links: Links
+) -> dict[str, Site]:
+    """Verify only linked endpoints and discard the syntax trees after setup."""
+    if (
+        not links
+        or catalog.path_prefix
+        or catalog.extension not in ("", ".py")
+        or not 2 <= len(sources) <= 64
+        or sum(m.size_bytes or 0 for m in catalog._modules) > 1024 * 1024
+        or sum(map(len, catalog._owners.values())) > 4096
+    ):
+        return {}
+    declarations = [row for group in catalog._owners.values() for row in group]
+    counts = Counter(row.qualified for row in declarations)
+    rows = {
+        r.qualified: r for r in declarations if counts[r.qualified] == 1 and r.tier == "treesitter"
+    }
+    names = {
+        (r.path, _digest(r.name.upper()))
+        for r in rows.values()
+        if r.kind == "function" and r.qualified.count("::") == 1
+    }
+    calls = {
+        (e.caller.path, e.target.path, _digest(e.target.name))
+        for e in catalog._links
+        if e.kind == "calls"
+        and (
+            e.target.kind == "class"
+            or (e.caller.qualified.count("::") == 2 and _member_words(e.caller.name))
         )
-    )
+    }
+    paths: set[str] = set()
+    keys: dict[str, set[bytes]] = defaultdict(set)
+    for group in links.values():
+        for link in group:
+            a, b = (link.a, link.b) if link.from_left else (link.b, link.a)
+            if link.kind == "state" and (a, link.symbol) in names:
+                keys[a].add(link.symbol)
+                keys[b].add(link.symbol)
+            elif link.kind in ("typed", "construct") and (a, b, link.symbol) in calls:
+                paths.update((a, b))
+    paths.update(keys)
+    if (
+        sum(m.size_bytes or 0 for m in catalog._modules if m.path in paths and m.path not in trees)
+        > 256 * 1024
+    ):
+        return {}
+    verified: dict[str, Site] = {}
+    try:
+        for path in sorted(paths):
+            module = path[:-3].replace("/", ".") if "/" in path else "/" + path
+            tree = source_tree(path, sources, trees)
+            verified.update(_definitions(path, tree, module, rows, keys[path]))
+    except (SyntaxError, ValueError, OverflowError, RecursionError):
+        return {}
+    return verified
+
+
+def _supported(sources: SourceCatalog, row: _Declaration) -> bool:
+    site = sources._declaration_sites.get(row.qualified)
+    return site is not None and site.declaration is row
 
 
 def _subject(sources: SourceCatalog, report: str) -> _Declaration | None:
@@ -105,12 +198,8 @@ def _calls(
         for row in group:
             if row.path != owner.path or row.qualified.rpartition("::")[0] != owner.qualified:
                 continue
-            parts = IDENTIFIER_PART.findall(row.name)
-            if (
-                len(parts) >= 2
-                and "".join(parts) == row.name.replace("_", "")
-                and re.search(r"\b" + " ".join(parts) + r"\b", question, re.I)
-            ):
+            words = _member_words(row.name)
+            if words and re.search(r"\b" + words + r"\b", question, re.I):
                 members.append(row)
     if len(members) > 1:
         return ()
@@ -155,34 +244,14 @@ def _calls(
     return ()
 
 
-def _sections(sources: SourceCatalog, path: str, key: str) -> set[int]:
-    # The case-sensitive index scans full lines. A second spelling at the end
-    # of a long line can escape the folded index's comment and literal masks.
-    # Require the leading term to be unique in the full section as well.
-    sections = []
-    for docs, word in (
-        (sources._documents, _digest("@" + key)),
-        (sources._documents, next(_terms(key), None)),
-        (sources._passage_docs, _digest("@" + key.lower())),
-    ):
-        doc = next((d for d in docs if d.path == path), None)
-        if doc is None or word is None:
-            return set()
-        hits: dict[int, bool] = {}
-        for offset in doc.positions.get(word, ()):
-            index = bisect_right(doc.layout.ends, offset)
-            hits[index] = index not in hits and doc.layout.code[offset] == 1
-        sections.append({index for index, ok in hits.items() if ok})
-    return set.intersection(*sections)
-
-
 def _keys(sources: SourceCatalog, owner: _Declaration) -> tuple[DeclarationEvidence, ...]:
     key = owner.name.upper()
+    key_digest = _digest(key)
     matches = [
         edge
         for group in sources._passage_links.values()
         for edge in group
-        if edge.kind == "state" and edge.symbol == _digest(key)
+        if edge.kind == "state" and edge.symbol == key_digest
     ]
     if len(matches) != 1:
         return ()
@@ -195,15 +264,9 @@ def _keys(sources: SourceCatalog, owner: _Declaration) -> tuple[DeclarationEvide
     if {doc.path for doc in sources._documents if spelling in doc.positions} != {origin, related}:
         return ()
     size = file_passages.SECTION_LINES
-    if (
-        sum(
-            owner.start < n * size + 1 and (n + 1) * size <= owner.end
-            for n in _sections(sources, origin, key)
-        )
-        != 1
-    ):
+    loads = sources._declaration_sites[owner.qualified].loads
+    if sum(symbol == edge.symbol for symbol, _ in loads) != 1:
         return ()
-    sections = _sections(sources, related, key)
     result = []
     # A one-line site's exclusive upper window bound identifies its section.
     for _, end in reads:
@@ -216,7 +279,10 @@ def _keys(sources: SourceCatalog, owner: _Declaration) -> tuple[DeclarationEvide
             and row.kind in ("function", "method")
             and row.start <= first <= last <= row.end
         ]
-        if end - 1 not in sections or len(readers) != 1 or not _supported(sources, readers[0]):
+        if len(readers) != 1 or not _supported(sources, readers[0]):
+            return ()
+        loads = sources._declaration_sites[readers[0].qualified].loads
+        if sum(symbol == edge.symbol and first <= line <= last for symbol, line in loads) != 1:
             return ()
         result.append(
             DeclarationEvidence(
@@ -246,7 +312,11 @@ def associations(sources: SourceCatalog, question: str) -> tuple[DeclarationEvid
         or file_passages._SEARCH_SCOPE.search(question)
         or source_command(question, catalog._owners) != question
         or not (owner := _subject(sources, parts[0]))
-        or any(class_subject(part) for part in parts[1:])
+        or any(
+            class_subject(part)
+            or any(m.start() and not m[0].islower() for m in file_claims._WORD.finditer(part))
+            for part in parts[1:]
+        )
         or _limit_request(catalog, question) is not None
         or file_claims.recognized(catalog, question, _terms)
     ):

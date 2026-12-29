@@ -344,6 +344,10 @@ names a class or decorator and asks two related questions. Build the
 catalog from the same reader's authorized checkout. Directory filters,
 a mismatched commit or ambiguous declarations leave the result empty.
 Request `include_links=True` when building the listing to inspect calls.
+The lookup checks declarations against the supplied Python source at
+setup. It needs 2 to 64 files, at most 1 MiB in total and at most 4,096
+declarations. If the candidate files need more than 256 KiB of additional
+parsing, the lookup returns no evidence.
 
 Each item has a `kind` and two inclusive ranges, `origin` and `related`.
 For `indexed_class_call` and `indexed_member_call`, the ranges cover
