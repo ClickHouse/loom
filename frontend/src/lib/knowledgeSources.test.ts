@@ -1691,6 +1691,12 @@ describe("a transcription projection", () => {
     `No transcriber serves audio or video on this deployment, so nothing is transcribed: each ${item} is ` +
     "counted no_extractor. An operator enables one (the chart's transcriber.enabled, or audio and video " +
     "routes in document_extractors_json).";
+  const unpriced = {
+    text:
+      "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files routed to it are " +
+      "not transcribed: each of their jobs ends stt_unpriced. A platform admin sets the price.",
+    warning: true,
+  };
 
   it("says a Drive source's window and first sync", () => {
     expect(transcriptionLines(drive)).toEqual([
@@ -1749,21 +1755,113 @@ describe("a transcription projection", () => {
     expect(none.map((l) => l.warning)).toEqual([false, false, true]);
   });
 
-  it("says only a warning when no transcriber or no price takes the media", () => {
+  it("says only a warning when no transcriber, or only an unpriced one, takes the media", () => {
     expect(transcriptionLines({ ...drive, route: "none" })).toEqual([
       { text: noRoute("audio or video file"), warning: true },
     ]);
     expect(transcriptionLines({ ...recording, route: "none" })).toEqual([
       { text: noRoute("meeting without a transcript"), warning: true },
     ]);
-    expect(transcriptionLines({ ...drive, route: "unpriced" })).toEqual([
-      {
-        text:
-          "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so nothing is transcribed: " +
-          "each job ends stt_unpriced. A platform admin sets the price.",
-        warning: true,
-      },
+    // Not every process transcribes a source's media yet: no kind is named, and the
+    // warning names no missing transcriber.
+    for (const t of [drive, recording])
+      expect(transcriptionLines({ ...t, route: "none", files_counted: 0, untranscribed: [] })).toEqual([
+        {
+          text:
+            "Not every Loom process on this deployment transcribes a source's audio and video yet, so nothing is " +
+            "transcribed until every one runs the build that does.",
+          warning: true,
+        },
+      ]);
+    // Nothing counted, as a connected source's answer has it: the warning alone.
+    expect(transcriptionLines({ ...drive, route: "unpriced", files_counted: 0, untranscribed: [] })).toEqual([
+      unpriced,
     ]);
+  });
+
+  // Fails when a connected source's answer at a daily quota of 0, which counts nothing, is
+  // told hours of 0.0 h, or nothing at all: the quota transcribes none of its media.
+  it("says a quota of 0 transcribes nothing when no file was counted", () => {
+    const uncounted = {
+      ...drive,
+      audio_hours_per_window: null,
+      window_days: null,
+      daily_quota_hours: 0,
+      fits: false,
+      files_counted: 0,
+      backfill_hours: 0,
+      backfill_days_at_quota: null,
+      untranscribed: [],
+    };
+    const noQuota = {
+      text: "This namespace's daily quota is 0, so it transcribes nothing until knowledge_stt_daily_audio_seconds is raised.",
+      warning: true,
+    };
+    expect(transcriptionLines(uncounted)).toEqual([noQuota]);
+    expect(transcriptionLines({ ...uncounted, route: "unpriced" })).toEqual([unpriced, noQuota]);
+  });
+
+  // Fails when a source with some media types of a kind on an unpriced remote route and the
+  // rest on a local one is told nothing is transcribed, or not told the rest's hours.
+  it("says what an unpriced route leaves untranscribed before the hours of the rest", () => {
+    const lines = transcriptionLines({ ...drive, route: "unpriced", untranscribed: [] });
+    expect(lines).toEqual([unpriced, ...transcriptionLines(drive)]);
+    expect(lines.some((l) => /nothing is transcribed/.test(l.text))).toBe(false);
+  });
+
+  // Fails when a previous build's answer, which has no `untranscribed` and counts the files
+  // an unpriced route never transcribes, is told those hours or the quota they pass.
+  it("says only the unpriced warning of a previous build's answer", () => {
+    expect(transcriptionLines({ ...drive, route: "unpriced", fits: false })).toEqual([unpriced]);
+  });
+
+  // Fails when a kind no file of which is transcribed is not warned of on a route that
+  // transcribes the rest, or is warned of twice for one cause.
+  it("warns once for each reason a kind is not transcribed", () => {
+    const noRouteFor = (kinds: string) => ({
+      text:
+        `${kinds} files are not transcribed: no transcriber on this deployment takes them, so each is counted ` +
+        "no_extractor. An operator adds a route for them (document_extractors_json).",
+      warning: true,
+    });
+    const unpricedFor = (kinds: string) => ({
+      text:
+        `${kinds} files are not transcribed: the remote transcriber that takes them has no price ` +
+        "(knowledge_stt_price_per_minute_usd), so each of their jobs ends stt_unpriced. A platform admin sets the price.",
+      warning: true,
+    });
+    const hours = transcriptionLines(drive);
+    expect(transcriptionLines({ ...drive, untranscribed: [{ kind: "video", reason: "no_route" }] })).toEqual([
+      noRouteFor("Video"),
+      ...hours,
+    ]);
+    // The kind named stands for the unpriced route's general warning.
+    expect(
+      transcriptionLines({ ...drive, route: "unpriced", untranscribed: [{ kind: "video", reason: "unpriced" }] }),
+    ).toEqual([unpricedFor("Video"), ...hours]);
+    const uncounted = { ...drive, files_counted: 0, route: "unpriced" as const };
+    expect(
+      transcriptionLines({
+        ...uncounted,
+        untranscribed: [
+          { kind: "video", reason: "unpriced" },
+          { kind: "audio", reason: "unpriced" },
+        ],
+      }),
+    ).toEqual([unpricedFor("Audio and video")]);
+    expect(
+      transcriptionLines({
+        ...uncounted,
+        untranscribed: [
+          { kind: "video", reason: "no_route" },
+          { kind: "audio", reason: "unpriced" },
+        ],
+      }),
+    ).toEqual([noRouteFor("Video"), unpricedFor("Audio")]);
+    // On `none` every kind is named no_route: its one warning says so.
+    expect(
+      transcriptionLines({ ...drive, route: "none", untranscribed: [{ kind: "audio", reason: "no_route" }] }),
+    ).toEqual([{ text: noRoute("audio or video file"), warning: true }]);
   });
 
   it("says the hours of an unread route and that its cost is not known", () => {

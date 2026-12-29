@@ -1797,6 +1797,15 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   (`id_namespace.one_reached_holder`, so a soft-deleted collection or an unverified grant
   refuses) and admits the row, else answers missing. `namespace_for_id` itself is
   unchanged, so an update, verify or review by id answers a mirror decision as missing.
+- **Sensitive reads.** The `memory.sensitive_read` row of a read of a `high` per-item
+  decision by key, by id or through its history is filed under the collection, and its
+  `row_labels` names the item it governs from (`audit_label.item_entry`). `audit.list`,
+  `erasure.export`, a namespace snapshot's audit tail and the audit chain of
+  `memory.lineage` serve the row only to a caller that item's current list admits, on
+  its own read under no audience, as the decision is read, so a viewer of the collection
+  the list leaves out is served neither the row nor the decision's key or id. A page of
+  `audit.list` is still paged by the rows it read, such a row among them, as the paging
+  rule of [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says.
 - **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at
   most) of the mirror's decisions that match the same filters, from the position its
   `mirror_cursor` carries, admits them in one batch and merges them newest first, the

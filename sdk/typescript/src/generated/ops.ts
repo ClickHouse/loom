@@ -14788,7 +14788,7 @@ export interface KnowledgeSourceTranscription {
   daily_quota_hours: number;
   /** Whether the daily quota transcribes every media file of a rolling Drive source within a copy's life (its window less 24 hours), or a recording window's hours… */
   fits: boolean;
-  /** The media files or meetings the projection counted; a Drive source counts no file its retention or exclusion rules keep out. */
+  /** The media files or meetings the projection counted: none that no transcriber or an unpriced remote one takes, and for a Drive source none its retention or… */
   files_counted?: number;
   /** The hours are an estimate: some lengths were estimated from file size, or a recording scope's count was scaled from the people read. */
   estimated?: boolean;
@@ -14804,10 +14804,19 @@ export interface KnowledgeSourceTranscription {
   cost_usd_per_window?: number | null;
   /** USD the first sync or backfill costs on a priced remote transcriber; null as for cost_usd_per_window. */
   backfill_cost_usd?: number | null;
-  /** The transcriber the source's audio and video would go to: local or remote; none when this deployment has no transcriber for them, so each item is counted… */
+  /** The transcriber the source's audio and video would go to: local or remote; none when nothing is transcribed, as this deployment has no transcriber for them, so… */
   route: "local" | "remote" | "none" | "unpriced" | "unread";
+  /** Each media kind the source includes no file of which is transcribed, with why; a kind some of whose files a transcriber takes is not named. Empty when every… */
+  untranscribed?: KnowledgeSourceUntranscribed[];
   /** A recording source that keeps the store's own meeting transcripts (transcripts: all, with the credential's scope for them): a counted meeting the store has one… */
   meeting_transcripts?: boolean;
+}
+
+export interface KnowledgeSourceUntranscribed {
+  /** The media kind: audio or video. */
+  kind: "audio" | "video";
+  /** Why: no_route when no transcriber on this deployment takes the kind, so each item is counted no_extractor; unpriced when a remote one without… */
+  reason: "no_route" | "unpriced";
 }
 
 export interface TierCheckView {

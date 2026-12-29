@@ -3704,6 +3704,9 @@ type KnowledgeSourceUnresolved = wire.KnowledgeSourceUnresolved
 // KnowledgeSourceUnshare is a model used by Loom operations.
 type KnowledgeSourceUnshare = wire.KnowledgeSourceUnshare
 
+// KnowledgeSourceUntranscribed is a model used by Loom operations.
+type KnowledgeSourceUntranscribed = wire.KnowledgeSourceUntranscribed
+
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
 type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput
 

@@ -16227,20 +16227,21 @@ type KnowledgeSourceTermsAttestation struct {
 
 // KnowledgeSourceTranscription is a model used by Loom operations.
 type KnowledgeSourceTranscription struct {
-	AudioHoursPerWindow Optional[float64] `json:"audio_hours_per_window,omitempty"`
-	WindowDays          Optional[int64]   `json:"window_days,omitempty"`
-	DailyQuotaHours     float64           `json:"daily_quota_hours"`
-	Fits                bool              `json:"fits"`
-	FilesCounted        *int64            `json:"files_counted,omitempty"`
-	Estimated           *bool             `json:"estimated,omitempty"`
-	Cut                 *bool             `json:"cut,omitempty"`
-	BackfillHours       float64           `json:"backfill_hours"`
-	BackfillDays        Optional[int64]   `json:"backfill_days,omitempty"`
-	BackfillDaysAtQuota Optional[int64]   `json:"backfill_days_at_quota,omitempty"`
-	CostUsdPerWindow    Optional[float64] `json:"cost_usd_per_window,omitempty"`
-	BackfillCostUsd     Optional[float64] `json:"backfill_cost_usd,omitempty"`
-	Route               string            `json:"route"`
-	MeetingTranscripts  *bool             `json:"meeting_transcripts,omitempty"`
+	AudioHoursPerWindow Optional[float64]               `json:"audio_hours_per_window,omitempty"`
+	WindowDays          Optional[int64]                 `json:"window_days,omitempty"`
+	DailyQuotaHours     float64                         `json:"daily_quota_hours"`
+	Fits                bool                            `json:"fits"`
+	FilesCounted        *int64                          `json:"files_counted,omitempty"`
+	Estimated           *bool                           `json:"estimated,omitempty"`
+	Cut                 *bool                           `json:"cut,omitempty"`
+	BackfillHours       float64                         `json:"backfill_hours"`
+	BackfillDays        Optional[int64]                 `json:"backfill_days,omitempty"`
+	BackfillDaysAtQuota Optional[int64]                 `json:"backfill_days_at_quota,omitempty"`
+	CostUsdPerWindow    Optional[float64]               `json:"cost_usd_per_window,omitempty"`
+	BackfillCostUsd     Optional[float64]               `json:"backfill_cost_usd,omitempty"`
+	Route               string                          `json:"route"`
+	Untranscribed       *[]KnowledgeSourceUntranscribed `json:"untranscribed,omitempty"`
+	MeetingTranscripts  *bool                           `json:"meeting_transcripts,omitempty"`
 }
 
 // KnowledgeSourceTraversal is a model used by Loom operations.
@@ -16291,6 +16292,12 @@ type KnowledgeSourceUnshare struct {
 	Binds          *string         `json:"binds,omitempty"`
 	Deferred       *int64          `json:"deferred,omitempty"`
 	Missed         *int64          `json:"missed,omitempty"`
+}
+
+// KnowledgeSourceUntranscribed is a model used by Loom operations.
+type KnowledgeSourceUntranscribed struct {
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
 }
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
