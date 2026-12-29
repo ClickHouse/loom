@@ -309,17 +309,14 @@ async def test_the_registry_is_read_again_once_the_pass_holds_its_leases(
 
 
 @pytest.mark.parametrize("pg_mode", [True, False], ids=["postgres", "clickhouse"])
-@pytest.mark.parametrize("single", [True, False], ids=["code.refresh", "worker pass"])
 async def test_no_write_starts_on_a_registry_snapshot_that_could_not_be_read_again(
-    monkeypatch: pytest.MonkeyPatch, single: bool, pg_mode: bool
+    monkeypatch: pytest.MonkeyPatch, pg_mode: bool
 ) -> None:
-    """The targeted pass of a code.refresh and a worker pass without per-entry leases read
-    the registry again before serving, and serve nothing when the read fails."""
+    """The targeted pass of a code.refresh reads the registry again before serving, and serves
+    nothing when the read fails. A worker pass reads it under its leases, above."""
     from server.code.app.index import entry_lock, shards
     from server.code.domain.index import repos as domain_repos
 
-    if pg_mode and not single:
-        pytest.skip("the Postgres worker pass reads under its leases, above")
     cfg = _shared(monkeypatch)
     order: list[str] = []
     _registry(monkeypatch, order, readable=False)
@@ -340,7 +337,7 @@ async def test_no_write_starts_on_a_registry_snapshot_that_could_not_be_read_aga
     monkeypatch.setattr(shards, "owned", AsyncMock(side_effect=lambda r: r))
     result = ingest_pass.CodeIngestResult()
 
-    await ingest_pass._run(result, *(("o", "n") if single else ("", "")))
+    await ingest_pass._run(result, "o", "n")
 
     assert order == ["registry:False:False", "registry:True:True"]  # the pass reads, then again
     assert served.await_count == 0

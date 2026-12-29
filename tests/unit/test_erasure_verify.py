@@ -177,7 +177,7 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # what each presenter's account listed for those sources, and the presenter sets of
     # the namespace's mirrors
     assert {"loom.knowledge_presenter_listing", "loom.knowledge_presenter_sets"} <= set(out)
-    assert len(out) == 212 and sum(out.values()) == 0
+    assert len(out) == 213 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql

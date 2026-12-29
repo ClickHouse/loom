@@ -1086,8 +1086,6 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         st.groups = await groups.holding(org, ns)
     except Exception as e:  # noqa: BLE001 — a group read must not fail the status
         degradations.partial("code_index", "groups_unread", e)
-    if entry is not None and not external:
-        await _name_holder(st, org, ns)
     st.build_commit = settings.build_commit
     cat = code_op_catalogue()
     st.ops, st.request_fields = cat.ops, cat.request_fields
@@ -1119,6 +1117,9 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     else:
         # a map of its own where a row is left out: the kept status's stays whole
         st.state = await risk_fit.state_rows_served(org, ns, st.state)
+    if entry is not None and not external:
+        # Last: the call's notes are capped, and one that says a row was left out comes first.
+        await _name_holder(st, org, ns)
     set_code_span_attributes(
         lag_commits=st.fast_tier_lag,
         stale=unfinished or st.fast_tier_lag > settings.code_stale_after_commits,
