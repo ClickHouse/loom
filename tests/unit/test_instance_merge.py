@@ -44,7 +44,18 @@ def test_memory_history_is_an_export_choice_bound_to_the_plan(
     settings.touch()
     args = ("--from-env", str(settings), "--org", "acme")
     source = merge.source_of(_parse(*args, "--with-memory-history"))
-    assert source.state("") != merge.source_of(_parse(*args)).state("")
+    plain = merge.source_of(_parse(*args))
+    saved = {
+        "source": f"env:{settings.resolve()}",
+        "orgs": ["acme"],
+        "namespaces": [],
+        "map_sha256": hashlib.sha256(b"").hexdigest(),
+    }
+    (tmp_path / merge.STATE).write_text(json.dumps(saved))
+    assert merge._prepared(plain, tmp_path, "") == tmp_path / merge.BUNDLE
+    with pytest.raises(merge.MergeRefused, match="run the dry run again"):
+        merge._prepared(source, tmp_path, "")
+    assert source.state("") == {**saved, "with_memory_history": True}
     calls: list[list[str]] = []
 
     def run(argv: list[str], **kwargs: Any) -> Any:

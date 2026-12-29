@@ -58,7 +58,7 @@ class Source:
             "source": f"{self.kind}:{self.where}",
             "orgs": sorted(self.orgs),
             "namespaces": sorted(self.namespaces),
-            "with_memory_history": self.with_memory_history,
+            **({"with_memory_history": True} if self.with_memory_history else {}),
             "map_sha256": hashlib.sha256(map_text.encode()).hexdigest(),
         }
 
