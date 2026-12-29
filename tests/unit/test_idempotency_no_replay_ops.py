@@ -56,6 +56,10 @@ NO_REPLAY_WRITES = {
     "grants.accept_invite": "the role its caller holds now",
     "delegation.grant": "a consent's code",
     "delegation.revoke": "a read under the caller's access now",
+    # Each call writes the preview record a confirmation reads.
+    "erasure.speaker_preview": (
+        "a person's emails, turns and titles, which a stored answer would keep past erasure"
+    ),
     "org.scim.issue": "a token, kept out of every store",
     "assistant.ask": "a read under the caller's access now",
     "assistant.feedback.submit": "a read under the caller's access now",
@@ -127,7 +131,8 @@ def test_a_read_whose_answer_must_not_be_stored_is_safe_to_resend(name: str) -> 
     A keyed call stores no answer. Its role, above viewer, keeps it from being read-only:
     its MCP `readOnlyHint` stays false and the `readonly` toolset leaves it out."""
     op = OPERATIONS_BY_NAME[name]
-    assert op.idempotent and not op.read_only and not op.audit
+    assert op.idempotent and not op.audit and op.required_role is not Role.VIEWER
+    assert not op.read_only
     assert not op.replays, f"{name} answers {NO_REPLAY_READS[name]}"
 
 
@@ -152,9 +157,6 @@ def test_an_audited_read_whose_answer_must_not_be_stored_is_safe_to_resend(name:
 # answer holds.
 NO_REPLAY_AUDITED_READS_ABOVE_VIEWER = {
     "erasure.export": "a person's rows, which a stored answer would keep past erasure",
-    "erasure.speaker_preview": (
-        "a person's emails, turns and titles, which a stored answer would keep past erasure"
-    ),
     "grants.resolve": "the grants as they are now",
     "instance.bundle.get_part": "other orgs' rows",
 }
