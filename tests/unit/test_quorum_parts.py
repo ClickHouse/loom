@@ -16,16 +16,17 @@ from server.core.hashing import sha256_text
 from server.core.schema import migrate as _migrate
 from server.core.schema import quorum_parts as step
 from server.core.schema.partition_layout import TENANT_PARTITIONED
+from tests.unit.clickhouse_local import CLICKHOUSE, run
 
 SERVER = Path(step.__file__).parents[2]
 _KEPT = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 0, index_granularity = 8192"
 _BARE = "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192"
 _ON = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 1"
-# Each module that sends such an insert, and the tables it sends it to.
+# Each module that sends such an insert, and the tables it sends it to, kept by hand.
 WRITERS = {
     "core/audit_keys.py": {"audit_keys"},
     "core/authority_copy.py": {"authority_copy"},
-    # `loom.storage_authority`'s probes and rows; `quorum_insert_settings` itself is here.
+    # `loom.storage_authority`'s probes and rows.
     "cli/authority_mover.py": {"storage_authority"},
     "core/pg_profile.py": {"storage_authority"},
     "insights/store/security_canary.py": {"security_canaries"},
@@ -59,7 +60,8 @@ def _sends(tree: ast.AST) -> bool:
     return False
 
 
-def test_every_table_a_sequential_quorum_insert_writes_is_named() -> None:
+def test_every_module_that_sends_a_sequential_quorum_insert_has_its_tables_named() -> None:
+    """A new module fails here; a new table in one of `WRITERS` is added there by hand."""
     found = {
         str(path.relative_to(SERVER))
         for path in SERVER.rglob("*.py")
@@ -107,13 +109,39 @@ def test_a_server_with_no_replicated_table_gets_no_statement() -> None:
     ch = _CH({})
     assert step.apply(ch, lambda stmt: {}) == 0
     assert ch.commands == []
-    assert "startsWith(engine, 'Replicated')" in step.ENGINES_SQL
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_only_a_replicated_table_not_partitioned_by_org_is_asked_about() -> None:
+    """The step's read over rows of `system.tables`, with `name`, `engine` and
+    `partition_key` as ClickHouse has them."""
+    rows = {
+        "audit_keys": ("ReplicatedReplacingMergeTree", ""),
+        "authority_copy": ("SharedMergeTree", ""),
+        "code_repos": ("ReplacingMergeTree", ""),
+        "label_sets": ("ReplicatedReplacingMergeTree", "(org, toYYYYMM(at))"),
+        "namespaces": ("ReplicatedReplacingMergeTree", "org"),
+        "run_reads": ("ReplicatedMergeTree", "toYYYYMM(read_at)"),
+        "security_canaries": ("ReplicatedMergeTree", "cityHash64(org_id)"),
+        "documents": ("ReplicatedReplacingMergeTree", ""),
+    }
+    values = ", ".join(f"('loom', '{t}', '{e}', '{p}', '{e}')" for t, (e, p) in rows.items())
+    setup = [
+        "CREATE TABLE loom.tables (database String, name String, engine String,"
+        " partition_key String, engine_full String) ENGINE = Memory",
+        f"INSERT INTO loom.tables VALUES {values}",
+    ]
+    found = run(
+        setup,
+        step.ENGINES_SQL.replace("system.tables", "loom.tables"),
+        {"db": "loom", "tables": list(step.TABLES)},
+    )
+    assert [r["name"] for r in found] == ["audit_keys", "run_reads", "security_canaries"]
 
 
 def test_the_only_table_that_can_be_partitioned_by_org_is_the_registrys_mirror() -> None:
     """The step leaves it out where it is, by its partition key."""
     assert TENANT_PARTITIONED.keys() & set(step.TABLES) == {"namespaces"}
-    assert "NOT match(partition_key, " in step.ENGINES_SQL
 
 
 def test_a_dry_run_prints_the_statement_and_sends_nothing(

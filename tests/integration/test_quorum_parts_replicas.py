@@ -24,6 +24,7 @@ pytestmark = [
 ]
 
 _NOT_IN_QUORUM = 289
+_NO_ROW_LEFT = "server default, no row left"
 # The table's cleanup runs every second, so the default removes the empty part in the test,
 # and no background merge takes that part in first: only the OPTIMIZE a case sends merges.
 _SETTINGS = (
@@ -47,12 +48,13 @@ def emptied(
     two_replica_shape: ReplicaStack, replicas: tuple[Any, Any], request: pytest.FixtureRequest
 ) -> Iterator[str]:
     """A copy of `loom.code_repos` with the setting the migration gave it, or with the
-    server's own when the case asks, whose last quorum part a delete emptied."""
+    server's own when the case asks, whose last quorum part a delete emptied: every row of
+    the table when the case says so."""
     first, _ = replicas
     table = f"{two_replica_shape.database}.quorum_parts_{uuid.uuid4().hex[:8]}"
     first.command(f"CREATE TABLE {table} AS {two_replica_shape.database}.code_repos")
     try:
-        if request.param == "server default":
+        if request.param != "migrated":
             first.command(f"ALTER TABLE {table} RESET SETTING remove_empty_parts")
         first.command(f"ALTER TABLE {table} MODIFY SETTING {_SETTINGS}")
         for org in ("kept", "deleted"):
@@ -62,9 +64,8 @@ def emptied(
                 column_names=["org", "namespace"],
                 settings=sequential_quorum_insert_settings(),
             )
-        first.command(
-            f"ALTER TABLE {table} DELETE WHERE org = 'deleted'", settings={"mutations_sync": 2}
-        )
+        gone = "1" if request.param == _NO_ROW_LEFT else "org = 'deleted'"
+        first.command(f"ALTER TABLE {table} DELETE WHERE {gone}", settings={"mutations_sync": 2})
         yield table
     finally:
         first.command(f"DROP TABLE IF EXISTS {table} SYNC")
@@ -122,9 +123,23 @@ def test_reads_go_on_after_a_delete_empties_the_last_quorum_part(
     assert [_orgs(c, emptied) for c in replicas] == [["kept"], ["kept"]]
 
 
-@pytest.mark.parametrize("emptied", ["server default"], indirect=True)
-def test_the_servers_default_refuses_the_reads_until_a_quorum_insert(
-    replicas: tuple[Any, Any], emptied: str
+# The repairs of docs/operations/troubleshooting.md for a partition with rows and without.
+_INSERT = (
+    "INSERT INTO {t} SELECT * FROM {t} WHERE _partition_id = 'all' LIMIT 1 "
+    "SETTINGS insert_quorum = 'auto', insert_quorum_parallel = 0, async_insert = 0, "
+    "insert_deduplicate = 0"
+)
+_DROP = "ALTER TABLE {t} DROP PARTITION ID 'all'"
+
+
+@pytest.mark.parametrize(
+    ("emptied", "repair", "left"),
+    [("server default", _INSERT, ["kept", "kept"]), (_NO_ROW_LEFT, _DROP, [])],
+    indirect=["emptied"],
+    ids=["a row left", "no row left"],
+)
+def test_the_servers_default_refuses_the_reads_until_the_repair(
+    replicas: tuple[Any, Any], emptied: str, repair: str, left: list[str]
 ) -> None:
     first, _ = replicas
     wait_until(
@@ -133,9 +148,5 @@ def test_the_servers_default_refuses_the_reads_until_a_quorum_insert(
         interval=0.5,
         description="the empty part removed on both replicas",
     )
-    # the repair of docs/operations/troubleshooting.md: one of the table's own rows again
-    first.command(
-        f"INSERT INTO {emptied} SELECT * FROM {emptied} LIMIT 1 SETTINGS insert_quorum = 'auto', "
-        "insert_quorum_parallel = 0, async_insert = 0, insert_deduplicate = 0"
-    )
-    assert [_orgs(c, emptied) for c in replicas] == [["kept", "kept"], ["kept", "kept"]]
+    first.command(repair.format(t=emptied), settings={"alter_sync": 2})
+    assert [_orgs(c, emptied) for c in replicas] == [left, left]

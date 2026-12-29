@@ -160,10 +160,11 @@ it. A boot runs the step only when files are pending
 ([merges and skip indexes](../architecture/clickhouse.md#merges-and-skip-indexes)).
 
 The same runs then turn `remove_empty_parts` off on each ReplicatedMergeTree table that
-takes sequential quorum inserts (`TABLES` in `server/core/schema/quorum_parts.py`), on the
-same terms ([read-your-writes](../architecture/clickhouse.md#read-your-writes)). A
-table that starts to take such an insert is added to that list
-(`tests/unit/test_quorum_parts.py`).
+takes sequential quorum inserts (`TABLES` in `server/core/schema/quorum_parts.py`), except
+one partitioned by org, on the same terms ([read-your-writes](../architecture/clickhouse.md#read-your-writes)). A
+table that starts to take such an insert is added to that list;
+`tests/unit/test_quorum_parts.py` fails on a new module that sends one, not on a new table
+in a module it knows.
 
 **Block-number columns.** A lightweight `UPDATE` needs `enable_block_number_column` and
 `enable_block_offset_column` on its table, which `032_table_settings.sql` and

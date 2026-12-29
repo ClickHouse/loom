@@ -34,7 +34,8 @@ Invariants:
   statement it would send. A boot with nothing pending runs no migration and leaves the
   setting to `loom migrate`.
 - The same runs then turn `remove_empty_parts` off on the replicated tables that take
-  sequential quorum inserts (`quorum_parts`), on the same terms.
+  sequential quorum inserts (`quorum_parts`), except one partitioned by org, on the
+  same terms.
 
 Connection: the `LOOM_CH_*` settings, read through `server.settings` so `.env`
 applies; port 8443 or `LOOM_CH_SECURE=true` opens TLS.

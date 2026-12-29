@@ -88,29 +88,44 @@ each field means is in [monitoring](./monitoring.md#health-checks).
 
 ### Reads fail with code 289, REPLICA_IS_NOT_IN_QUORUM
 
-On self-hosted ClickHouse replicas, a delete emptied the last part that a quorum insert wrote
-to a table, and ClickHouse removed that part while Keeper still named it. Every sequentially
-consistent read of the table then fails on every replica, so an org's deletion can end
-`stuck` and the workers that read the table fail each pass. `loom migrate` sets
-`remove_empty_parts = 0` on the tables this can happen to, but for one partitioned by org.
-That prevents it and does not repair a table already in that state. The error names the part,
-and the part's name starts with its partition's id. For a table with no partition key
-(`all`), the next quorum insert into it repairs it. Without one, insert one of its own rows
-again, which a ReplacingMergeTree table merges away:
+- **Symptom:** on self-hosted ClickHouse replicas, every sequentially consistent read of one
+  table fails on every replica with `Replica doesn't have part '<part>' which was
+  successfully written to quorum`. An org's deletion can end `stuck`, and the workers that
+  read the table fail each pass.
+- **Cause:** a delete emptied the last part that a quorum insert wrote to a partition, and
+  ClickHouse removed the part while Keeper still named it. `loom migrate` prevents this by
+  setting `remove_empty_parts = 0` on the replicated tables that take sequential quorum
+  inserts (`TABLES` in `server/core/schema/quorum_parts.py`). It leaves out one partitioned
+  by org, which can still meet the error, and it repairs no table already in that state.
+- **Check:** the partition's id is the part's name up to the first `_` (`all` for a table with
+  no partition key). Count the rows it still holds on each replica, without
+  `select_sequential_consistency`:
 
-```sql
-INSERT INTO loom.namespaces SELECT * FROM loom.namespaces LIMIT 1
-SETTINGS insert_quorum = 'auto', insert_quorum_parallel = 0, async_insert = 0,
-         insert_deduplicate = 0;
-```
+  ```sql
+  SELECT count() FROM loom.<table> WHERE _partition_id = '<id>';
+  ```
 
-For a partitioned table, drop the partition once
-`SELECT sum(rows) FROM system.parts WHERE database = 'loom' AND table = '<table>' AND active
-AND partition_id = '<id>'` answers 0:
+- **Fix:** the next quorum insert into the partition repairs it. To repair it now, stop every
+  Loom server and worker first: a row written between the count and the drop would be dropped
+  with the partition, and a row deleted while it is inserted again would come back. Then run a
+  sequential read and the count again on each replica, and go on only when every read still
+  answers 289. Drop the partition when every count is 0:
 
-```sql
-ALTER TABLE loom.<table> DROP PARTITION ID '<id>';
-```
+  ```sql
+  SELECT count() FROM loom.<table> SETTINGS select_sequential_consistency = 1;
+  SELECT count() FROM loom.<table> WHERE _partition_id = '<id>';
+  ALTER TABLE loom.<table> DROP PARTITION ID '<id>';
+  ```
+
+  When it holds rows, insert one of them again. A `ReplacingMergeTree` table merges the copy
+  away; `run_reads` and `security_canaries` keep it until its TTL, and `authority_copy` until
+  its marker is deleted:
+
+  ```sql
+  INSERT INTO loom.<table> SELECT * FROM loom.<table> WHERE _partition_id = '<id>' LIMIT 1
+  SETTINGS insert_quorum = 'auto', insert_quorum_parallel = 0, async_insert = 0,
+           insert_deduplicate = 0;
+  ```
 
 ### Writes take seconds after a ClickHouse Cloud replica restart
 
