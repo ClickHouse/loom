@@ -651,6 +651,25 @@ async def test_a_group_consent_that_does_not_hold_the_caller_answers_as_missing(
     assert world.opted == [] and world.revoked == []
 
 
+async def test_an_operator_from_another_org_is_no_member_whose_consents_it_ends(
+    world: World,
+) -> None:
+    """Fails when an operator's sign-in in acme is taken for acme's member who shares its
+    handle: it would revoke that member's consent, or opt them out of a group consent, as
+    that person. In its own org the operator is the person."""
+    operator = _person(
+        org="ops", namespaces=("*",), roles=(authz.Role.PLATFORM_ADMIN,), first_party=True
+    )
+    world.consents.append(_covered().covering[0])
+    world.coverage = {"helpdesk": _covered()}
+    for consent_id in (CID, GROUP_CID):
+        with pytest.raises(NotFoundError):
+            await _revoke(operator, consent_id)
+    assert world.revoked == [] and world.opted == [] and world.covering_asked == []
+    await _revoke(replace(operator, org="acme"))
+    assert world.revoked == [(CID, "ada@example.com", "delegation_revoked")]
+
+
 async def test_a_group_consent_whose_hold_cannot_be_read_answers_as_missing_and_says_so(
     world: World,
 ) -> None:

@@ -525,10 +525,6 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
         1,
         "whose aliases and personal tokens are own, after an operator was answered alone",
     ),
-    "server/identity/app/delegation.py::_person": (
-        1,
-        "whose consents are listed or revoked, read in the token's own org",
-    ),
     "server/identity/app/me_service_accounts.py::me_personal_tokens_create": (
         1,
         "only whether a person's session asks; the token is minted in the session's org",

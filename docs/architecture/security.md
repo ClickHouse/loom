@@ -665,8 +665,9 @@ gave it, audited in the org.
   (`code.repos`, `grants.pending_for_me`, the collection reads), no verified identity to
   read mirrored lists as (`reader_identity.reader_in`), no row kept for or labelled to the
   member and no publication request naming it (`run_reads.person_read_as`,
-  `namespace_labels.requested`), no question the member asked (`tasks.per_item.identities`)
-  and no namespace to own (`own_namespace.caller_owns`). The person behind its token there
+  `namespace_labels.requested`), no question the member asked (`tasks.per_item.identities`),
+  no consent of the member's to revoke or opt out of (`delegation.revoke`) and no namespace
+  to own (`own_namespace.caller_owns`). The person behind its token there
   (`own_namespace.person_behind`, `knowledge.people.token_person`, both of which take the
   org) is that subject too: its knowledge reports, corrections, gap misses and decision
   labels name it, never the member, and it keeps no private notes in that org, where no home
@@ -682,7 +683,7 @@ gave it, audited in the org.
   remote (`registration.refuse_platform_creator`). `tests/unit/test_subject_in_census.py`
   fails on a grant read passed a token's subject straight, an `actor_for` call fed one
   outside `server/core/principals.py`, and an unlisted `getattr(auth, "subject")` or call of
-  `person_behind` or `token_person`.
+  `person_behind`, `token_person` or `reader_subject`.
 
 **Why.** An org admin can see which operator reads which namespace and until when, and end
 it, from the org's own audit log and grant list. A member's grants are the member's: the
