@@ -665,12 +665,29 @@ async def _statistics(
     *,
     max_age_s: float,
 ) -> tuple[Synonyms | None, ScopeStats | None]:
-    """The glossary leg's names, once its match settles beside the query's embeds
-    (`embedding`), and then the scope's term statistics of every term the lexical leg reads
-    (`_term_stats`), the names' words with the query's."""
-    leg = await content_glossary.settle(match, embedding, until) if match is not None else None
-    read = leg.terms() if leg is not None else terms
-    return leg, await _term_stats(org_id, entries, read, until, found, max_age_s=max_age_s)
+    """The glossary leg's names and the scope's term statistics. The query's terms are read
+    at once (`_term_stats`), beside the match, which settles beside the query's embeds
+    (`embedding`); the words the names add are read once it has. Names whose words are not
+    read by `until` are withheld (`Match.withhold`), and the lexical leg keeps the query's
+    terms."""
+    reading = _term_stats(org_id, entries, terms, until, found, max_age_s=max_age_s)
+    if match is None:
+        return None, await reading
+    stats, leg = await asyncio.gather(reading, content_glossary.settle(match, embedding, until))
+    words = [t for t in leg.terms() if t not in terms] if leg is not None else []
+    # A query read that failed or ran late leaves no lexical leg for the names to join.
+    if not words or (stats is None and terms):
+        return leg, stats
+    try:
+        async with asyncio.timeout(max(until - time.monotonic(), 0.0)):
+            slices = content_bm25.slices(entries)
+            more = await content_bm25.scope_stats(org_id, slices, words, max_age_s=max_age_s)
+    except Exception as e:  # noqa: BLE001 — the query's own terms answer without the names
+        match.withhold(e)
+        return None, stats
+    if stats is None:
+        return leg, more
+    return leg, ScopeStats(stats.chunks, stats.length, {**more.terms, **stats.terms})
 
 
 def _lexical_plan(
@@ -976,12 +993,14 @@ async def _read_segments(
 @dataclass(frozen=True)
 class _Page:
     """The page in fused order, what the head check passed, whether the page is short after
-    its last refill round (`short`), and how many of the fused list were checked."""
+    its last refill round (`short`), how many of the fused list were checked, and the refill
+    rounds run."""
 
     page: list[Fused]
     checked: dict[ChunkKey, _Checked]
     short: bool = False
     walked: int = 0
+    rounds: int = 0
 
 
 async def _page(
@@ -1005,16 +1024,15 @@ async def _page(
     `content_refill_heads` each, none past the deadline; then the replacements' segments in
     one more statement a shard. At most `room` of the page are glossary-only. Every
     statement answers by the deadline or loses its part (`lost`). From an `earlier` page,
-    the walk goes on from what it checked and passed."""
+    the walk goes on from what it checked and passed, with the refill rounds it left."""
     if earlier is None:
         batch = fused[: size + settings.content_page_margin]
         checked = await _check(org_id, batch, size, scope, check, shown, lost, deadline)
         passed = await _admitted(checked, by_ns, mirrors, lost, deadline)
-        walked = len(batch)
+        walked, rounds = len(batch), 0
     else:
-        passed, walked = earlier.checked, earlier.walked
+        passed, walked, rounds = earlier.checked, earlier.walked, earlier.rounds
     walk = domain.walk(fused, passed, checked=walked, size=size, room=room)
-    rounds = 0
     while walk.short and rounds < settings.content_refill_rounds:
         if time.monotonic() >= deadline:
             lost.cut = True
@@ -1026,7 +1044,7 @@ async def _page(
         walk = domain.walk(fused, passed, checked=walk.checked + len(batch), size=size, room=room)
         rounds += 1
     await _read_segments(org_id, walk.page, passed, lost, deadline)
-    return _Page(walk.page, passed, short=walk.short, walked=walk.checked)
+    return _Page(walk.page, passed, short=walk.short, walked=walk.checked, rounds=rounds)
 
 
 async def _hits(
@@ -1036,32 +1054,33 @@ async def _hits(
     lost: _Lost,
     deadline: float,
     names: Sequence[str] = (),
-) -> tuple[list[ContentHit], set[ChunkKey]]:
-    """The page's passages: one Postgres statement reads the source keys their heads name,
-    and each document key is unwrapped and its segments opened. A candidate whose head holds
-    no key or whose source key was deleted, both erased, is left out. A key read the
-    deadline cuts serves no passage, and says so in `lost`. A glossary-only candidate is
-    served with the first of the glossary leg's `names` its text holds whole, and left out
-    when it holds none: those come back apart, for the page to refill."""
+) -> tuple[dict[ChunkKey, ContentHit], set[ChunkKey]]:
+    """The page's passages by key, in page order: one Postgres statement reads the source
+    keys their heads name, and each document key is unwrapped and its segments opened. A
+    candidate whose head holds no key or whose source key was deleted, both erased, is left
+    out. A key read the deadline cuts serves no passage, and says so in `lost`. A
+    glossary-only candidate is served with the first of the glossary leg's `names` its text
+    holds whole, and left out when it holds none: those come back apart, for the page to
+    refill."""
     refs = set()
     for f in page.page:
         head = page.checked[f.key].head
         if head["wrapped_key"]:
             refs.add((by_ns[f.key[0]].namespace, head["source_id"], int(head["key_no"])))
     if not refs:
-        return [], set()
+        return {}, set()
     if time.monotonic() >= deadline:
         lost.cut = True
-        return [], set()
+        return {}, set()
     try:
         async with asyncio.timeout(deadline - time.monotonic()):
             async with pg.connection() as conn:
                 keys = await source_keys.read_keys(conn, org, refs)
     except TimeoutError:
         lost.cut = True
-        return [], set()
+        return {}, set()
     prepared = [(n, Name.of(n)) for n in names]
-    out = []
+    out: dict[ChunkKey, ContentHit] = {}
     unnamed: set[ChunkKey] = set()
     for f in page.page:
         c = page.checked[f.key]
@@ -1091,20 +1110,18 @@ async def _hits(
         if f.glossary and name is None:
             unnamed.add(f.key)
             continue
-        out.append(
-            ContentHit(
-                namespace=entry.namespace,
-                source_uri=str(c.head["source_uri"]),
-                title=str(c.head["title"]),
-                tags=tuple(c.head["tags"] or ()),
-                content_version=version,
-                chunk=chunk,
-                text=text,
-                score=f.score,
-                vector_rank=f.vector_rank,
-                lexical_rank=f.lexical_rank,
-                glossary_name=name,
-            )
+        out[f.key] = ContentHit(
+            namespace=entry.namespace,
+            source_uri=str(c.head["source_uri"]),
+            title=str(c.head["title"]),
+            tags=tuple(c.head["tags"] or ()),
+            content_version=version,
+            chunk=chunk,
+            text=text,
+            score=f.score,
+            vector_rank=f.vector_rank,
+            lexical_rank=f.lexical_rank,
+            glossary_name=name,
         )
     return out, unnamed
 
@@ -1161,17 +1178,17 @@ async def _page_stage(
     """The page stage, by the deadline: the page of `limit` (`_page`) and its passages
     (`_hits`), timed as one stage, with what it lost added to `lost`. With the glossary
     leg's names, at most a quarter of the page is glossary-only, and one whose text holds no
-    whole name leaves it: the page refills once from where its walk stopped, and reads its
-    source keys again."""
+    whole name leaves it: the page walks on once from where it stopped, within the refill
+    rounds left, and opens only what it adds."""
     started = time.monotonic()
     paging = _Lost()
     by_ns = {e.ns_id: e for e in scope.entries}
     org_id = scope.entries[0].org_id
     leg = scope.synonyms
     room = glossary_search.glossary_room(limit) if leg is not None else None
-    names = leg.labels if leg is not None else ()
+    names = [label for label, _ in leg.sought] if leg is not None else []
 
-    async def walk(earlier: _Page | None = None) -> _Page:
+    async def fetch_page(earlier: _Page | None = None) -> _Page:
         return await _page(
             org_id,
             fused,
@@ -1187,16 +1204,22 @@ async def _page_stage(
             earlier=earlier,
         )
 
-    page = await walk()
+    page = await fetch_page()
     hits, unnamed = await _hits(org, page, by_ns, paging, scope.deadline, names)
     if unnamed:
+        first = {f.key for f in page.page}
         for key in unnamed:
             del page.checked[key]
-        page = await walk(page)
-        hits, _ = await _hits(org, page, by_ns, paging, scope.deadline, names)
+        page = await fetch_page(page)
+        added = _Page([f for f in page.page if f.key not in first], page.checked)
+        more, unnamed = await _hits(org, added, by_ns, paging, scope.deadline, names)
+        hits |= more
+        if unnamed:
+            kept = [f for f in page.page if f.key not in unnamed]
+            page = dataclasses.replace(page, page=kept, short=page.walked < len(fused))
     _timed(scope.shape, Stage.PAGE, started, sent=paging.sent)
     lost.add(paging)
-    return page, hits
+    return page, [hits[f.key] for f in page.page if f.key in hits]
 
 
 def _ranked(r: Rescored) -> domain.Ranked:
@@ -1236,179 +1259,153 @@ async def search(
     if include_hidden:
         document_rules.require_person("include_hidden")
     started = time.monotonic()
-    match = await content_glossary.begin(
+    async with content_glossary.matching(
         org, namespaces, query, glossary=glossary, glossary_namespaces=glossary_namespaces
-    )
-    try:
-        return await _search(
-            org,
-            namespaces,
-            query,
-            principals,
-            match,
-            started=started,
-            limit=limit,
-            whole_org=whole_org,
-            early=early,
-            include_hidden=include_hidden,
-            shared_only=shared_only,
-            strict=strict,
-            audience=audience,
-            labels=labels,
-            mirrors=mirrors or {},
-            lexical_weight=lexical_weight,
+    ) as match:
+        plans = mirrors or {}
+        shown = frozenset(
+            source
+            for name, plan in plans.items()
+            for source in access_scope.shown_sources(plan, name)
         )
-    finally:
-        if match is not None:
-            match.cancel()
+        terms = content_bm25.query_terms(query)
+        vectors: dict[str, LegQuery] = {}
+        room = glossary_search.glossary_room(limit)
+        for attempt in range(2):
+            scope, found = await _candidates(
+                org,
+                namespaces,
+                principals,
+                query,
+                terms,
+                vectors,
+                audience=audience,
+                strict=strict,
+                shown=shown,
+                whole_org=whole_org,
+                early=early,
+                started=started,
+                last=attempt == 1,
+                match=match,
+                room=room,
+            )
+            if not found.moved:
+                break
+            content_directory.forget(org)
+        else:
+            raise BackendUnavailableError(
+                "a namespace moved during the search; retry",
+                reason="namespace_moved",
+                retry_after_s=1,
+            )
+        # What rescoring and its follow-ups lose. Completion notes its losses apart, so they
+        # do not void the vector leg's recall sample, and the page its own, for its stage's
+        # time; both are added here.
+        lost = _Lost()
+        if not scope.entries:
+            empty = _Page([], {})
+            coverage = _coverage(
+                found, lost, early=early, unembedded=(), rescoring_cut=False, page=empty
+            )
+            return ContentAnswer([], coverage, 0, 0, match.result() if match is not None else None)
+        org_id = scope.entries[0].org_id
+        keep = vector_leg.keep(len(scope.shards))
+        # A namespace with no serving model has no vectors yet: its lexical leg is all it
+        # has.
+        unembedded = [e.namespace for e in scope.entries if e.models and e.models[0] not in vectors]
+        # Rescoring, its follow-ups and completion end by their cut-off, leaving the page
+        # its p99.
+        stage_started = time.monotonic()
+        until = _cut_off(scope.shape, scope.deadline, (Stage.PAGE,))
 
+        async def more(c: ShardCandidates) -> ShardCandidates:
+            s = scope.shards[c.shard]
+            sent = _send(
+                s,
+                org_id,
+                scope.access,
+                vectors,
+                scope.plan,
+                keep=keep,
+                lexical=0,
+                shown=shown,
+                kind=FOLLOW_UP,
+                after=c.last,
+            )
+            answer = (await lost.wait({c.shard: sent}, until)).get(c.shard)
+            if answer is None:
+                return ShardCandidates(c.shard, [], None)
+            served = _served(s, answer, found, last=True, follow_up=True)
+            return vector_leg.shard_candidates(c.shard, answer.vector, keep, served)
 
-async def _search(
-    org: str,
-    namespaces: Sequence[str],
-    query: str,
-    principals: frozenset[bytes],
-    match: Match | None,
-    *,
-    started: float,
-    limit: int,
-    whole_org: bool,
-    early: bool,
-    include_hidden: bool,
-    shared_only: bool,
-    strict: bool,
-    audience: Collection[str],
-    labels: LabelScope | None,
-    mirrors: Mapping[str, ReadPlan],
-    lexical_weight: float,
-) -> ContentAnswer:
-    """`search` once its request is checked, with the glossary leg's `match`."""
-    plans = mirrors
-    shown = frozenset(
-        source for name, plan in plans.items() for source in access_scope.shown_sources(plan, name)
-    )
-    terms = content_bm25.query_terms(query)
-    vectors: dict[str, LegQuery] = {}
-    for attempt in range(2):
-        scope, found = await _candidates(
-            org,
-            namespaces,
-            principals,
-            query,
-            terms,
-            vectors,
-            audience=audience,
-            strict=strict,
-            shown=shown,
-            whole_org=whole_org,
-            early=early,
-            started=started,
-            last=attempt == 1,
-            match=match,
-            room=glossary_search.glossary_room(limit),
+        async def rescore(shard: int, part: Sequence[Candidate]) -> list[Rescored]:
+            sent = hedged(
+                shard,
+                RESCORE,
+                lambda client, qid: vector_codes.rescore(
+                    client, org_id, part, vectors, query_id=qid
+                ),
+            )
+            return (await lost.wait({shard: sent}, until)).get(shard, [])
+
+        vector = [
+            vector_leg.shard_candidates(shard, a.vector, keep, found.served[shard])
+            for shard, a in sorted(found.answers.items())
+        ]
+        # Each shard sends its best `room` passages the glossary leg's names alone found,
+        # and the page serves at most `room`: the rest would only take completion's places
+        # and push ordinary passages down in fusion. The margin covers those the page drops.
+        lexical = domain.named_at_most(
+            domain.by_read_score(
+                (shard, h)
+                for shard, a in found.answers.items()
+                for h in a.lexical
+                if h.ns_id in found.served[shard]
+            ),
+            room + settings.content_page_margin,
         )
-        if not found.moved:
-            break
-        content_directory.forget(org)
-    else:
-        raise BackendUnavailableError(
-            "a namespace moved during the search; retry", reason="namespace_moved", retry_after_s=1
+        count = completion_count(scope.entries)
+        completing = _Lost()
+        rescoring, completed = await asyncio.gather(
+            vector_leg.rescore_rounds(vector, send=rescore, more=more, until=until),
+            _complete(org_id, lexical[:count], scope.plan, completing, until, scope.synonyms),
         )
-    # What rescoring and its follow-ups lose. Completion notes its losses apart, so they do
-    # not void the vector leg's recall sample, and the page its own, for its stage's time;
-    # both are added here.
-    lost = _Lost()
-    if not scope.entries:
-        empty = _Page([], {})
+        _timed(scope.shape, Stage.RESCORING, stage_started, sent=lost.sent or completing.sent)
+        # Only a rescoring nothing cut short or lost a part of is a sample of the leg's
+        # recall.
+        if not (
+            rescoring.cut or found.late or found.failed or found.cut or lost.failed or lost.cut
+        ):
+            slices = {shard: scope.shards[shard].planned.slices for shard in found.answers}
+            names = {e.ns_id: e.namespace for e in scope.entries}
+            recall_check.offer(
+                org, org_id, slices, names, vectors, scope.access, rescoring.rescored, shown=shown
+            )
+        lost.add(completing)
+        fusion = read_fusion(lexical_weight)
+        fused = domain.fuse(
+            [_ranked(r) for r in rescoring.rescored],
+            [
+                domain.Ranked(c.shard, c.key, c.score, c.hidden, c.hidden_passage, c.named)
+                for c in completed
+            ],
+            depth=settings.knowledge_content_fusion_depth,
+            k=fusion.k,
+            weights=fusion.weights,
+        )
+        check = HeadCheck(labels, include_hidden, shared_only)
+        page, hits = await _page_stage(org, fused, limit, scope, check, shown, plans, lost)
         coverage = _coverage(
-            found, lost, early=early, unembedded=(), rescoring_cut=False, page=empty
+            found,
+            lost,
+            early=early,
+            unembedded=unembedded,
+            rescoring_cut=rescoring.cut,
+            page=page,
+            glossary_cut=match is not None and match.cut,
         )
-        return ContentAnswer([], coverage, 0, 0, match.result() if match is not None else None)
-    org_id = scope.entries[0].org_id
-    keep = vector_leg.keep(len(scope.shards))
-    # A namespace with no serving model has no vectors yet: its lexical leg is all it has.
-    unembedded = [e.namespace for e in scope.entries if e.models and e.models[0] not in vectors]
-    # Rescoring, its follow-ups and completion end by their cut-off, leaving the page its p99.
-    stage_started = time.monotonic()
-    until = _cut_off(scope.shape, scope.deadline, (Stage.PAGE,))
-
-    async def more(c: ShardCandidates) -> ShardCandidates:
-        s = scope.shards[c.shard]
-        sent = _send(
-            s,
-            org_id,
-            scope.access,
-            vectors,
-            scope.plan,
-            keep=keep,
-            lexical=0,
-            shown=shown,
-            kind=FOLLOW_UP,
-            after=c.last,
-        )
-        answer = (await lost.wait({c.shard: sent}, until)).get(c.shard)
-        if answer is None:
-            return ShardCandidates(c.shard, [], None)
-        served = _served(s, answer, found, last=True, follow_up=True)
-        return vector_leg.shard_candidates(c.shard, answer.vector, keep, served)
-
-    async def rescore(shard: int, part: Sequence[Candidate]) -> list[Rescored]:
-        sent = hedged(
-            shard,
-            RESCORE,
-            lambda client, qid: vector_codes.rescore(client, org_id, part, vectors, query_id=qid),
-        )
-        return (await lost.wait({shard: sent}, until)).get(shard, [])
-
-    vector = [
-        vector_leg.shard_candidates(shard, a.vector, keep, found.served[shard])
-        for shard, a in sorted(found.answers.items())
-    ]
-    lexical = domain.by_read_score(
-        (shard, h)
-        for shard, a in found.answers.items()
-        for h in a.lexical
-        if h.ns_id in found.served[shard]
-    )
-    count = completion_count(scope.entries)
-    completing = _Lost()
-    rescoring, completed = await asyncio.gather(
-        vector_leg.rescore_rounds(vector, send=rescore, more=more, until=until),
-        _complete(org_id, lexical[:count], scope.plan, completing, until, scope.synonyms),
-    )
-    _timed(scope.shape, Stage.RESCORING, stage_started, sent=lost.sent or completing.sent)
-    # Only a rescoring nothing cut short or lost a part of is a sample of the leg's recall.
-    if not (rescoring.cut or found.late or found.failed or found.cut or lost.failed or lost.cut):
-        slices = {shard: scope.shards[shard].planned.slices for shard in found.answers}
-        names = {e.ns_id: e.namespace for e in scope.entries}
-        recall_check.offer(
-            org, org_id, slices, names, vectors, scope.access, rescoring.rescored, shown=shown
-        )
-    lost.add(completing)
-    fusion = read_fusion(lexical_weight)
-    fused = domain.fuse(
-        [_ranked(r) for r in rescoring.rescored],
-        [
-            domain.Ranked(c.shard, c.key, c.score, c.hidden, c.hidden_passage, c.named)
-            for c in completed
-        ],
-        depth=settings.knowledge_content_fusion_depth,
-        k=fusion.k,
-        weights=fusion.weights,
-    )
-    check = HeadCheck(labels, include_hidden, shared_only)
-    page, hits = await _page_stage(org, fused, limit, scope, check, shown, plans, lost)
-    coverage = _coverage(
-        found,
-        lost,
-        early=early,
-        unembedded=unembedded,
-        rescoring_cut=rescoring.cut,
-        page=page,
-        glossary_cut=match is not None and match.cut,
-    )
-    glossary = match.result() if match is not None else None
-    return ContentAnswer(hits, coverage, len(scope.shards), len(found.answers), glossary)
+        block = match.result() if match is not None else None
+        return ContentAnswer(hits, coverage, len(scope.shards), len(found.answers), block)
 
 
 __all__ = [

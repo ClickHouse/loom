@@ -1,25 +1,13 @@
-"""The glossary leg of a content search
-(docs/architecture/content-shards.md#the-glossary-leg). Postgres mode only, with the content
-search: ClickHouse-only and Loom Lite keep knowledge.search's glossary pass
-(`glossary_search`).
-
-A content search runs the leg when its request sends `glossary: true`, or sends none while
-`content_search_glossary` is on. It compares the governed definitions of
-`glossary_namespaces`, or of the addressed namespace, each checked as a read before anything
-is read, and matches the query against them (`named_definitions`) from the search's start,
-beside scope resolution and the query's embeds. The candidate statements wait for the match
-at most `memory_term_leg_wait_ms` after the embeds are done: past that they go without the
-names, the `glossary` block says `timed_out` and the coverage says the deadline cut it.
-knowledge.search's own rules decide what the match adds (`glossary_search.decide`), so the
-two searches cannot drift apart; the leg looks for at most `content_glossary_names_max` of
-the other names, the first in the definition's order, in each shard's one candidate
-statement (`content_glossary.synonyms`)."""
+"""The glossary leg of a content search, Postgres mode only
+(docs/architecture/content-shards.md#the-glossary-leg): ClickHouse-only and Loom Lite keep
+knowledge.search's glossary pass (`glossary_search`), whose decision the leg shares."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,9 +22,9 @@ from server.settings import settings
 
 @dataclass
 class Match:
-    """One search's match of its query against the compared namespaces' definitions, a task
-    a namespace, and, once the candidate statements stop waiting for it, its decision and
-    whether that wait cut it (`cut`)."""
+    """One search's match of its query against the governed definitions of the `compared`
+    namespaces, a task for each; its decision once settled, and whether its wait was cut
+    (`cut`)."""
 
     query: str
     compared: list[str]
@@ -44,41 +32,53 @@ class Match:
     decision: Decision | None = None
     cut: bool = False
 
-    def cancel(self) -> None:
-        for task in self.tasks:
-            task.cancel()
-
     def result(self) -> GlossaryResult | None:
         """The answer's `glossary` block, None while undecided."""
         if self.decision is None:
             return None
         return GlossaryResult(status=self.decision.status, definitions=self.decision.receipts)
 
+    def withhold(self, reason: BaseException) -> None:
+        """Add no name after all, as `reason` kept the names' term statistics from the
+        search: past the cut-off (TimeoutError) the block says `timed_out` and the wait was
+        cut, otherwise `failed`."""
+        glossary_search.withheld(reason)
+        late = isinstance(reason, TimeoutError)
+        self.cut = self.cut or late
+        self.decision = Decision("timed_out" if late else "failed")
 
-async def begin(
+
+@contextlib.asynccontextmanager
+async def matching(
     org: str,
     namespaces: Sequence[str],
     query: str,
     *,
     glossary: bool | None,
     glossary_namespaces: Sequence[str],
-) -> Match | None:
-    """The match of a search of `namespaces` (the first the addressed one) for `query`,
-    started now, or None when the leg does not run: `glossary` False, or None while
-    `content_search_glossary` is off. Each compared namespace is checked as a read first:
-    AuthInsufficientError (403) for the first the caller may not read."""
+) -> AsyncIterator[Match | None]:
+    """The match of a search of `namespaces` (the addressed one first) for `query`, running
+    until the block exits, or None when the leg does not run: `glossary` False, or None
+    while `content_search_glossary` is off. Each compared namespace is checked as a read
+    first: AuthInsufficientError (403) for the first the caller may not read."""
     on = settings.content_search_glossary if glossary is None else glossary
     if not on or not namespaces:
-        return None
+        yield None
+        return
     compared = await glossary_search.compared(org, namespaces[0], list(glossary_namespaces) or None)
-    return Match(query, compared, glossary_search.start_match(org, compared, query))
+    tasks = glossary_search.start_match(org, compared, query)
+    try:
+        yield Match(query, compared, tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
 
 
 async def settle(match: Match, embedded: asyncio.Future[Any], until: float) -> Synonyms | None:
-    """The leg's names, once `match` is done, or `memory_term_leg_wait_ms` after the embeds
-    (`embedded`) are done, or the monotonic `until`, whichever comes first; a match still
-    running then is cancelled and decides `timed_out`. None when the decision adds no name.
-    Decided once: a second pass of the search takes the first's decision."""
+    """The leg's names once `match` is done, `memory_term_leg_wait_ms` after the embeds
+    (`embedded`) are, or at the monotonic `until`, whichever comes first; a match still
+    running then decides `timed_out`. None when the decision adds no name. Decided once: a
+    second pass of the search takes the first's decision."""
     if match.decision is None:
         await _wait(match.tasks, embedded, until)
         match.cut = not all(t.done() for t in match.tasks)
@@ -87,9 +87,8 @@ async def settle(match: Match, embedded: asyncio.Future[Any], until: float) -> S
     decision = match.decision
     if decision.status != "expanded":
         return None
-    held = glossary_search.held_names(match.query, decision.kept)
-    found = decision.names[: settings.content_glossary_names_max]
-    return content_glossary.synonyms(match.query, decision.kept, held, found)
+    sought = decision.names[: settings.content_glossary_names_max]
+    return content_glossary.synonyms(match.query, decision.kept, decision.held, sought)
 
 
 async def _wait(
@@ -114,4 +113,4 @@ async def _wait(
         timer.cancel()
 
 
-__all__ = ["Match", "begin", "settle"]
+__all__ = ["Match", "matching", "settle"]

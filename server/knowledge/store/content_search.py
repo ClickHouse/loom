@@ -194,16 +194,16 @@ def _glossary_sql(
     params: dict[str, Any], union: str, read: Collection[int], leg: Synonyms, room: int
 ) -> str:
     """The lexical leg's scoring with the glossary leg's names over the postings `union`
-    read, the terms of `read`: each chunk version counts its names' occurrences, a name of
-    several words as its rarest read word, adds them to each of the term's words, and is
-    scored over the scored terms (`content_glossary`). A chunk version that holds none of
-    the query's own terms was found by the names alone (`named`) and is kept only when it
-    holds every read word of a name the query does not; the best `keep` of the others and
-    the best `room` of those come back. Values bound in `params`."""
+    reads, the terms of `read` (`content_glossary`): each chunk version adds its names'
+    occurrences to each of the term's words. One that holds none of the query's own terms
+    was found by the names alone (`named`) and is kept only when it holds every read word
+    of a sought name. The best `keep` of the others and the best `room` (at least 1) of
+    those come back, each kept in one bounded sorted array, so the rows are scored once and
+    never sorted whole. Values bound in `params`."""
     params.update(
         x_words=list(leg.words),
         x_names=content_glossary.statement_names(leg.names, read),
-        x_found=content_glossary.statement_names(leg.found, read),
+        x_sought=content_glossary.statement_names(leg.sought_terms(), read),
         x_plain=list(leg.plain),
         x_room=room,
     )
@@ -217,7 +217,7 @@ def _glossary_sql(
         "arraySum(n -> arrayMin(w -> tfs[indexOf(ts, w)], n), "
         "{x_names:Array(Array(UInt64))}) AS occ, "
         "NOT hasAny(ts, {x_plain:Array(UInt64)}) AS named, "
-        "arrayExists(n -> hasAll(ts, n), {x_found:Array(Array(UInt64))}) AS found "
+        "arrayExists(n -> hasAll(ts, n), {x_sought:Array(Array(UInt64))}) AS holds_sought "
         f"FROM ({grouped})"
     )
     tf = "(tfs[indexOf(ts, t)] + if(has({x_words:Array(UInt64)}, t), occ, 0))"
@@ -225,16 +225,19 @@ def _glossary_sql(
     scored = (
         f"SELECT {_LEXICAL_KEY}, hidden, hidden_passage, named, "
         f"arraySum((t, idf) -> {term}, {{x_terms:Array(UInt64)}}, {{x_idfs:Array(Float64)}}) "
-        f"AS score FROM ({counted}) WHERE NOT named OR found"
+        f"AS score FROM ({counted}) WHERE NOT named OR holds_sought"
     )
-    ranked = (
-        f"SELECT *, row_number() OVER (PARTITION BY named ORDER BY score DESC, {_LEXICAL_KEY}) "
-        f"AS place FROM ({scored}) WHERE score > 0"
+    # Ascending by the negated score, then the key: best first, equal scores by key.
+    row = f"(-score, {_LEXICAL_KEY}, hidden, hidden_passage, named)"
+    best = (
+        f"SELECT arrayJoin(arrayConcat(groupArraySortedIf({{x_keep:UInt32}})({row}, NOT named), "
+        f"groupArraySortedIf({{x_room:UInt32}})({row}, named))) AS r "
+        f"FROM ({scored}) WHERE score > 0"
     )
     return (
-        f"SELECT {_LEXICAL_KEY}, hidden, hidden_passage, score, named FROM ({ranked}) "
-        "WHERE place <= if(named = 1, {x_room:UInt32}, {x_keep:UInt32}) "
-        f"ORDER BY score DESC, {_LEXICAL_KEY}"
+        "SELECT r.2 AS ns_id, r.3 AS doc_key8, r.4 AS content_version, r.5 AS chunk, "
+        "r.6 AS group_index, r.7 AS hidden, r.8 AS hidden_passage, -r.1 AS score, "
+        f"r.9 AS named FROM ({best}) ORDER BY score DESC, {_LEXICAL_KEY}"
     )
 
 

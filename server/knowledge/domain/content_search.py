@@ -69,7 +69,7 @@ def complete(
     extra, named, counted = 0, False, True
     if synonyms is not None:
         extra, words, named = synonyms.occurrences(tf), synonyms.words, synonyms.only(tf)
-        counted = not named or synonyms.holds_found(tf)
+        counted = not named or synonyms.holds_sought(tf)
     score = 0.0
     if counted:
         for term, idf in idfs.items():
@@ -96,6 +96,20 @@ def by_read_score(hits: Iterable[tuple[int, Hit]]) -> list[tuple[int, Hit]]:
             sh[1].chunk,
         ),
     )
+
+
+def named_at_most(hits: Sequence[tuple[int, Hit]], most: int) -> list[tuple[int, Hit]]:
+    """`hits` in order, less the rows the glossary leg's names alone found (`named`) past
+    the first `most`."""
+    out = []
+    named = 0
+    for shard, h in hits:
+        if h.named:
+            named += 1
+            if named > most:
+                continue
+        out.append((shard, h))
+    return out
 
 
 @dataclass(frozen=True)
@@ -259,5 +273,6 @@ __all__ = [
     "completion_count",
     "cut_off",
     "fuse",
+    "named_at_most",
     "walk",
 ]

@@ -29609,6 +29609,7 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
         return
     from server.auth.context import current_auth_var
     from server.auth.jwt import AuthInfo
+    from server.core.ch import get_client
     from server.core.errors import AuthInsufficientError
     from server.knowledge.app import content_search, glossary_search
     from server.knowledge.domain.access_groups import principals
@@ -29618,6 +29619,8 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     from server.memory.domain.definition_check import SharedDefinition
     from server.operations.base import Role
 
+    # The planner reads the cell's term statistics.
+    await get_client().connect()
     a, b = unique_org("leak-gloss-a"), unique_org("leak-gloss-b")
     shard = content_shards.pooled[0]
     for org in (a, b):
@@ -29656,10 +29659,11 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
 
     theirs = await search(a)
     assert asked == [(a, "docs")] and theirs.glossary.status == "no_match"
-    assert sent and all("x_names" not in p for p in sent)
+    # Org A's statement has its lexical leg, and no name in it.
+    assert sent and all("x_terms" in p and "x_names" not in p for p in sent)
     own = await search(b)
     assert own.glossary.status == "expanded"
-    assert [p["x_found"] for p in sent] == [[[term_id("phoenix")]]]
+    assert [p["x_sought"] for p in sent] == [[[term_id("phoenix")]]]
     # A compared namespace the token cannot read: refused before anything is read.
     viewer = AuthInfo(
         subject="ana", org=a, namespaces=["docs"], roles=[Role.VIEWER], is_service_account=False

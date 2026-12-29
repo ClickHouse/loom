@@ -1,15 +1,6 @@
-"""The glossary leg of a content search, its parts that touch no store: the names a matched
-governed definition adds to the lexical leg, scored as the words of the definition's term
-(docs/architecture/content-shards.md#the-glossary-leg).
-
-A query that names a definition by one of its names is scored as though it named the term:
-the term's words take the place of the name the query holds, each occurrence of another name
-in a passage counts as one occurrence of each of the term's words, and a word's document
-frequency counts the passages that hold the word or another name. A passage that says only
-another name then scores as it would had it said the term. A passage that holds none of the
-query's own words was found by the names alone: it is glossary-only.
-
-Pure: no I/O."""
+"""The glossary leg of a content search, its parts that touch no store: a matched governed
+definition's other names, scored as the words of its term
+(docs/architecture/content-shards.md#the-glossary-leg). Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -27,26 +18,27 @@ def name_terms(text: str) -> tuple[int, ...]:
 
 @dataclass(frozen=True)
 class Synonyms:
-    """A search's names from one governed definition, each name as its words' term ids.
+    """A search's names from one governed definition, each as its words' term ids.
 
-    `words`: the words every other name scores as, the term's. `names`: every name but the
-    term, the query's own among them: one occurrence of each is one of each of `words`.
-    `found`: the names the query does not hold, a whole one of which a glossary-only passage
-    must hold, as written in `labels`. `plain`: the query's own terms. `scored`: the terms
-    the lexical leg scores, the query's with the words of the names it holds replaced by
-    `words`."""
+    `words`: the term's words, which the other names score as. `names`: the names whose
+    occurrences add to `words`. `sought`: the names the query does not hold, each with its
+    words, one of which a glossary-only passage must hold whole. `plain`: the query's own
+    terms. `scored`: the terms the lexical leg scores."""
 
     words: tuple[int, ...]
     names: tuple[tuple[int, ...], ...]
-    found: tuple[tuple[int, ...], ...]
-    labels: tuple[str, ...]
+    sought: tuple[tuple[str, tuple[int, ...]], ...]
     plain: tuple[int, ...]
     scored: tuple[int, ...]
 
     def terms(self) -> list[int]:
         """Every term the leg reads: the scored ones, then the names' words."""
-        named = (t for name in (*self.names, *self.found) for t in name)
+        named = (t for name in (*self.names, *self.sought_terms()) for t in name)
         return list(dict.fromkeys([*self.scored, *named]))
+
+    def sought_terms(self) -> list[tuple[int, ...]]:
+        """The sought names' words."""
+        return [terms for _, terms in self.sought]
 
     def occurrences(self, tf: Callable[[int], int]) -> int:
         """The names' occurrences in a passage whose count of each term is `tf`: a name of
@@ -58,35 +50,34 @@ class Synonyms:
         terms: the names alone found it."""
         return not any(tf(t) for t in self.plain)
 
-    def holds_found(self, tf: Callable[[int], int]) -> bool:
-        """Whether a passage whose count of each term is `tf` holds every word of a name the
-        query does not hold."""
-        return any(all(tf(t) for t in name) for name in self.found)
+    def holds_sought(self, tf: Callable[[int], int]) -> bool:
+        """Whether a passage whose count of each term is `tf` holds every word of a sought
+        name."""
+        return any(all(tf(t) for t in name) for name in self.sought_terms())
 
 
 def synonyms(
-    query: str, kept: Sequence[str], held: Sequence[str], found: Sequence[str]
+    query: str, kept: Sequence[str], held: Sequence[str], sought: Sequence[str]
 ) -> Synonyms | None:
-    """The leg's names for `query` from a definition whose names every compared namespace
-    keeps are `kept`, in its order: `held`, those of them the query holds, and `found`, the
-    others the search looks for. The name the others score as is the first of `kept` a
-    posting can hold, the term unless it is too short to index or a later definition took
-    it. None when no name of `found` has a word a posting can hold, as no passage can then
-    be found through the names."""
-    plain = name_terms(query)
-    looked = [(n, terms) for n in found if (terms := name_terms(n))]
+    """The leg's names for `query` from a definition whose names are `kept`, in its order:
+    `held`, those the query holds, and `sought`, the others the search looks for, each with
+    a word a posting can hold (`glossary_search.other_names`). The others score as the first
+    of `kept` a posting can hold, the term unless it is too short to index. None when
+    nothing is sought."""
     scored_as = next((n for n in kept if name_terms(n)), None)
-    if not looked or scored_as is None:
+    if not sought or scored_as is None:
         return None
     words = name_terms(scored_as)
-    names = [t for n in [*held, *found] if (t := name_terms(n)) and t != words]
+    # A name that shares a word with the term adds nothing: that word already counts it,
+    # and postings hold no positions to tell the name apart from the term.
+    names = [t for n in [*held, *sought] if (t := name_terms(n)) and set(words).isdisjoint(t)]
+    plain = name_terms(query)
     held_words = {t for n in held for t in name_terms(n)}
     scored = [t for t in plain if t not in held_words] + list(words)
     return Synonyms(
         words,
         tuple(dict.fromkeys(names)),
-        tuple(t for _, t in looked),
-        tuple(n for n, _ in looked),
+        tuple((n, name_terms(n)) for n in sought),
         plain,
         tuple(dict.fromkeys(scored)),
     )

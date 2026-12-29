@@ -289,7 +289,7 @@ async def test_an_alias_finds_a_passage_that_says_only_the_term_within_the_quart
     params.clear()
     on = await _glossary_search(entry, "payment migration status", glossary=True)
     assert sent == [entry.shard_of_bucket(0)]
-    assert params[0]["x_found"] == [[term_id("phoenix")]]
+    assert params[0]["x_sought"] == [[term_id("phoenix")]]
     assert params[0]["x_names"] == [[term_id("payment"), term_id("migration")]]
     named = [h for h in on.hits if h.glossary_name]
     assert [(h.source_uri, h.glossary_name, h.text) for h in named] == [

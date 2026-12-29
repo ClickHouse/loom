@@ -133,7 +133,7 @@ def _retrieved(task: asyncio.Task[NamedDefinitions]) -> None:
         task.exception()
 
 
-def _withheld(reason: BaseException) -> None:
+def withheld(reason: BaseException) -> None:
     degradations.partial("knowledge.search", "glossary_withheld", reason)
 
 
@@ -141,18 +141,18 @@ def outcome(task: asyncio.Task[NamedDefinitions]) -> Matched:
     """What one namespace's match found, or the status that withheld it."""
     if not task.done():
         task.cancel()
-        _withheld(TimeoutError())
+        withheld(TimeoutError())
         return "timed_out"
     if task.cancelled():
-        _withheld(asyncio.CancelledError())
+        withheld(asyncio.CancelledError())
         return "failed"
     if (e := task.exception()) is not None:
-        _withheld(e)
+        withheld(e)
         log.warning("glossary matching failed, nothing added: %s", error_summary(e))
         return "failed"
     named = task.result()
     if named.status == "timed_out":  # the term leg's work bound
-        _withheld(TimeoutError())
+        withheld(TimeoutError())
     return named
 
 
@@ -160,13 +160,14 @@ def outcome(task: asyncio.Task[NamedDefinitions]) -> Matched:
 class Decision:
     """What the compared namespaces' matches decide, for both searches: the `glossary`
     block's status and receipts and, under `expanded`, the names every compared namespace's
-    copy of the definition keeps in its order (`kept`), and of them the other names a search
-    looks for (`names`, `other_names`)."""
+    copy of the definition keeps in its order (`kept`), of them those the query holds
+    (`held`), and the other names a search looks for (`names`, `other_names`)."""
 
     status: GlossaryStatus
     receipts: list[GlossaryDefinition] = field(default_factory=list)
     kept: list[str] = field(default_factory=list)
     names: list[str] = field(default_factory=list)
+    held: list[str] = field(default_factory=list)
 
 
 def decide(query: str, compared: list[str], matched: list[Matched]) -> Decision:
@@ -191,9 +192,10 @@ def decide(query: str, compared: list[str], matched: list[Matched]) -> Decision:
     receipts = [_receipt(ns, d) for ns, _, d in copies]
     # The names every namespace's copy keeps: a later definition may take one in one.
     kept = [m.names.get(d.memory_key, []) for _, m, d in copies]
-    held = set.intersection(*({fold_name(n) for n in k} for k in kept))
-    names = [n for n in kept[0] if fold_name(n) in held]
-    return Decision("expanded", receipts, names, other_names(query, names))
+    common = set.intersection(*({fold_name(n) for n in k} for k in kept))
+    names = [n for n in kept[0] if fold_name(n) in common]
+    held = held_names(query, names)
+    return Decision("expanded", receipts, names, other_names(names, held), held)
 
 
 async def with_glossary(
@@ -212,7 +214,7 @@ async def with_glossary(
     try:
         added, notes = await _added(input, output, names, room) if names and room else ([], None)
     except Exception as e:  # noqa: BLE001 — the glossary's pass never fails the ordinary answer
-        _withheld(e)
+        withheld(e)
         log.warning("glossary pass failed, nothing added: %s", error_summary(e))
         return _answered(output, "failed")
     # Past the free slots, each added passage takes the place of the lowest-ranked hit
@@ -282,20 +284,15 @@ def _answered(
     return answer
 
 
-def other_names(query: str, names: list[str]) -> list[str]:
-    """The names, each once by its folded form as first written, that `query` does not
-    hold and that a lexical search can find (one word of the tokenizer's length at
-    least)."""
-    chars = joined_chars(query_text(query))
-    folded = "".join(chars).casefold()
+def other_names(names: list[str], held: list[str]) -> list[str]:
+    """The names, each once by its folded form as first written, but those the query holds
+    (`held`, `held_names` of `names`) and those a lexical search cannot find (no word of
+    the tokenizer's length)."""
     unique: dict[str, str] = {}
     for n in names:
         unique.setdefault(fold_name(n), n)
-    return [
-        n
-        for n in unique.values()
-        if name_start(chars, Name.of(n), folded) is None and knowledge_bm25.tokenize(n)
-    ]
+    skip = set(held)
+    return [n for n in unique.values() if n not in skip and knowledge_bm25.tokenize(n)]
 
 
 async def _added(

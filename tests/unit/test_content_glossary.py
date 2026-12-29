@@ -4,16 +4,18 @@ clickhouse-local: the candidate statement scores a matched definition's other na
 term's words, keeps a passage the names alone found only when it holds a whole name the
 query does not, and returns at most the page's quarter of those apart; completion scores as
 the statement does. On fakes: the settings and when the leg runs, the match beside scope
-resolution and the embeds and its wait, the first `content_glossary_names_max` names, the
-governed definitions alone, a disputed name, the page's quarter and its refill when a
-glossary-only passage holds no whole name, one statement a shard, and the decision the
-cell's glossary pass shares. tests/integration/test_content_search_pg.py runs the leg on
-ClickHouse and Postgres."""
+resolution and the embeds and its wait, the query's term statistics read at once and the
+names' words once the match settles, the first `content_glossary_names_max` names, the
+governed definitions alone, a disputed name, completion's share of glossary-only rows, the
+page's quarter and its refill when a glossary-only passage holds no whole name, one
+statement a shard, and the decision the cell's glossary pass shares.
+tests/integration/test_content_search_pg.py runs the leg on ClickHouse and Postgres."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import time
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
@@ -22,8 +24,8 @@ from typing import Any
 import pytest
 
 from server.core import bm25, pg
-from server.core.errors import AuthInsufficientError
-from server.knowledge.app import content_glossary, glossary_search
+from server.core.errors import AuthInsufficientError, BackendUnavailableError
+from server.knowledge.app import content_bm25, content_glossary, glossary_search
 from server.knowledge.app import content_search as app
 from server.knowledge.domain import content_glossary as leg_domain
 from server.knowledge.domain import content_postings as postings
@@ -32,7 +34,7 @@ from server.knowledge.domain.content_postings import Hit, ScopeStats, Summed, Te
 from server.knowledge.domain.content_search import Fused
 from server.knowledge.store import content_search as store
 from server.knowledge.store import source_keys
-from server.knowledge.store.content_search import HeadCheck
+from server.knowledge.store.content_search import HeadCheck, ShardAnswer
 from server.memory.app.search.term_leg import NamedDefinitions
 from server.memory.domain.definition_check import SharedDefinition
 from server.observability import degradations
@@ -97,10 +99,43 @@ def test_a_name_the_query_holds_is_scored_as_the_terms_words() -> None:
     # one of each; a passage the names alone found must hold a name the query does not.
     assert by_term.scored == by_alias.scored == (ERASURE, LEDGER)
     assert by_term.names == by_alias.names == ((QUILL,),)
-    assert (by_term.found, by_term.plain) == (((QUILL,),), (ERASURE, LEDGER))
-    assert (by_alias.found, by_alias.plain) == (((ERASURE, LEDGER),), (QUILL,))
-    # A name no posting can hold adds nothing to look for.
-    assert leg_domain.synonyms("erasure ledger", ["erasure ledger", "EL"], [], ["EL"]) is None
+    assert (by_term.sought, by_term.plain) == ((("Quillfeather", (QUILL,)),), (ERASURE, LEDGER))
+    assert by_alias.sought == (("erasure ledger", (ERASURE, LEDGER)),)
+    assert by_alias.plain == (QUILL,)
+    # Nothing left to look for adds nothing.
+    assert leg_domain.synonyms("erasure ledger", ["erasure ledger", "EL"], [], []) is None
+
+
+PROJECT, PHOENIX = postings.term_id("project"), postings.term_id("phoenix")
+MIGRATION = (postings.term_id("payment"), postings.term_id("migration"))
+
+
+@pytest.mark.parametrize(
+    ("kept", "query"),
+    [
+        (["Project Phoenix", "Phoenix", "payment migration"], "Phoenix"),
+        (["Project Phoenix", "Phoenix", "payment migration"], "payment migration"),
+        (["Phoenix", "Project Phoenix", "payment migration"], "payment migration"),
+    ],
+)
+def test_a_name_that_shares_a_word_with_the_term_adds_nothing(kept: list[str], query: str) -> None:
+    """A short form inside the term, or a long form around it, is already counted by the
+    word it shares: adding its occurrences would count a passage that says the term twice,
+    and its document frequency would count the word's twice. "payment migration", which
+    shares no word, still adds both."""
+    held = glossary_search.held_names(query, kept)
+    leg = leg_domain.synonyms(query, kept, held, glossary_search.other_names(kept, held))
+    assert leg is not None
+    assert leg.names == (MIGRATION,)
+    held_terms = {t: TermStats(n, ((0, 0, n),)) for t, n in ((PROJECT, 4), (PHOENIX, 6))}
+    held_terms |= {t: TermStats(1, ((0, 0, 1),)) for t in MIGRATION}
+    base = Summed(10, 10.0, {t: 9.0 for t in leg.terms()})
+    idfs = leg_domain.summed(base, ScopeStats(10, 100, held_terms), leg).idfs
+    dfs = {PROJECT: 4, PHOENIX: 6}
+    assert {t: idfs[t] for t in leg.words} == {t: bm25.idf(dfs[t] + 1, 10) for t in leg.words}
+    # A passage that says "Project Phoenix" once holds no other name.
+    counts = {PROJECT: 1, PHOENIX: 1}
+    assert leg.occurrences(lambda t: counts.get(t, 0)) == 0
 
 
 def _stats() -> ScopeStats:
@@ -283,7 +318,7 @@ async def test_the_leg_runs_when_asked_or_when_the_setting_is_on(
     assert ("x_names" in glossary.statement()) == runs
     if runs:
         assert answer.glossary is not None and answer.glossary.status == "expanded"
-        assert glossary.statement()["x_found"] == [[QUILL]]
+        assert glossary.statement()["x_sought"] == [[QUILL]]
     else:
         assert answer.glossary is None
 
@@ -306,7 +341,7 @@ async def test_the_match_starts_beside_scope_resolution_and_waits_after_the_embe
     answer = await _search(glossary)
     assert glossary.started[0] < resolved[0]
     assert answer.glossary is not None and answer.glossary.status == "expanded"
-    assert glossary.statement()["x_found"] == [[QUILL]] and answer.coverage == []
+    assert glossary.statement()["x_sought"] == [[QUILL]] and answer.coverage == []
     # One that does not is cut: no names, `timed_out`, withheld and a deadline note.
     glossary.delay, glossary.fakes.delays["embed"] = 5.0, 0.0
     started = time.monotonic()
@@ -318,6 +353,85 @@ async def test_the_match_starts_beside_scope_resolution_and_waits_after_the_embe
     assert [(c.leg, c.reason) for c in answer.coverage] == [("knowledge", "deadline")]
 
 
+async def test_the_query_terms_statistics_wait_for_neither_the_embeds_nor_the_match(
+    glossary: _Glossary,
+) -> None:
+    """With the embeds and the match both hung past the cut-off, the query's own term
+    statistics are read at once: the statement keeps its lexical leg and only the names are
+    cut."""
+    glossary.delay, glossary.fakes.delays["embed"] = 30.0, 30.0
+    started = time.monotonic()
+    answer = await _search(glossary)
+    assert time.monotonic() - started < 2.0
+    params = glossary.statement()
+    assert params["x_terms"] and "x_names" not in params
+    assert answer.glossary is not None and answer.glossary.status == "timed_out"
+
+
+@pytest.mark.parametrize("names_read", ["read", "failed", "late"])
+async def test_the_names_words_are_read_apart_once_the_match_settles(
+    glossary: _Glossary, monkeypatch: pytest.MonkeyPatch, names_read: str
+) -> None:
+    """The query's terms are read beside the match and the words the names add once it
+    settles. Names whose words are not read are withheld, `failed` or, past the cut-off,
+    `timed_out` with a deadline note, and the statement keeps the query's terms."""
+    read: list[list[int]] = []
+    fake = content_bm25.scope_stats
+
+    async def scope_stats(org_id: int, scope: Any, terms: Sequence[int], **kw: Any) -> Any:
+        read.append(list(terms))
+        if QUILL in terms and names_read == "failed":
+            raise BackendUnavailableError("the statistics failed")
+        if QUILL in terms and names_read == "late":
+            await asyncio.sleep(5)
+        return await fake(org_id, scope, terms, **kw)
+
+    monkeypatch.setattr(content_bm25, "scope_stats", scope_stats)
+    answer = await _search(glossary)
+    assert read == [[ERASURE, LEDGER], [QUILL]]
+    params = glossary.statement()
+    assert params["x_terms"] == [ERASURE, LEDGER]
+    assert answer.glossary is not None
+    if names_read == "read":
+        assert params["x_names"] == [[QUILL]] and answer.glossary.status == "expanded"
+        assert answer.coverage == []
+        return
+    assert "x_names" not in params and glossary.withheld == ["glossary_withheld"]
+    status = "failed" if names_read == "failed" else "timed_out"
+    assert answer.glossary.status == status and answer.glossary.definitions == []
+    reasons = [] if names_read == "failed" else [("knowledge", "deadline")]
+    assert [(c.leg, c.reason) for c in answer.coverage] == reasons
+
+
+async def test_completion_takes_at_most_the_pages_quarter_and_margin_of_glossary_only_rows(
+    glossary: _Glossary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each shard sends its best quarter of the page found by the names alone; across the
+    shards the completion list keeps that quarter and the page margin, so they take no
+    ordinary passage's place."""
+    monkeypatch.setattr(settings, "content_page_margin", 2)
+    fake = store.candidates
+
+    async def candidates(*a: Any) -> ShardAnswer:
+        answer = await fake(*a)
+        named = [Hit(NS, d, 1, 0, 1, 0, 0, 10.0 - d / 100, 1) for d in range(2, 32)]
+        plain = [Hit(NS, d, 1, 0, 1, 0, 0, 1.0) for d in range(32, 40)]
+        return dataclasses.replace(answer, lexical=[*named, *plain])
+
+    taken: list[Hit] = []
+
+    async def complete(org_id: int, hits: Sequence[tuple[int, Hit]], *a: Any) -> list[Any]:
+        taken.extend(h for _, h in hits)
+        return []
+
+    monkeypatch.setattr(store, "candidates", candidates)
+    monkeypatch.setattr(app, "_complete", complete)
+    await _search(glossary)
+    # A page of 20 serves at most 5 glossary-only passages; 2 more cover those it drops.
+    assert [h.doc_key8 for h in taken if h.named] == list(range(2, 9))
+    assert [h.doc_key8 for h in taken if not h.named] == list(range(32, 40))
+
+
 async def test_a_definition_adds_its_first_eight_other_names_a_posting_can_hold(
     glossary: _Glossary,
 ) -> None:
@@ -327,7 +441,7 @@ async def test_a_definition_adds_its_first_eight_other_names_a_posting_can_hold(
     params = glossary.statement()
     # The query holds codename3, and EL is too short to index: neither is looked for.
     kept = [0, 1, 2, 4, 5, 6, 7, 8]
-    assert params["x_found"] == [[postings.term_id(f"codename{i}")] for i in kept]
+    assert params["x_sought"] == [[postings.term_id(f"codename{i}")] for i in kept]
     # The query's own alias counts as the term's words too.
     names = [[postings.term_id(f"codename{i}")] for i in [3, *kept]]
     assert params["x_names"] == names
@@ -344,7 +458,7 @@ async def test_a_definition_adds_no_name_until_it_is_governed(glossary: _Glossar
     glossary.define("docs", TERM)
     answer = await _search(glossary)
     assert answer.glossary is not None and answer.glossary.status == "expanded"
-    assert glossary.statement()["x_found"] == [[QUILL]]
+    assert glossary.statement()["x_sought"] == [[QUILL]]
 
 
 async def test_a_name_two_namespaces_define_differently_adds_nothing_and_lists_both(
@@ -405,7 +519,8 @@ async def test_both_searches_take_their_names_from_one_decision(
     match.decision = glossary_search.decide("codename1 notes", ["docs"], [defined])
     leg = await content_glossary.settle(match, asyncio.get_running_loop().create_future(), 0.0)
     assert leg is not None
-    assert looked == [list(leg.labels)] == [["erasure ledger", "codename0", "codename2"]]
+    labels = [label for label, _ in leg.sought]
+    assert looked == [labels] == [["erasure ledger", "codename0", "codename2"]]
 
 
 # -- the page -------------------------------------------------------------------------------
@@ -456,15 +571,9 @@ async def _no_connection() -> Any:
     yield None
 
 
-async def test_a_glossary_only_passage_holding_no_whole_name_leaves_and_the_page_refills(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Passage 0, found by the names alone, says `quill feather`: no whole name. It leaves
-    the page, which refills from where its walk stopped, and passage 1, which says
-    Quillfeather, is served with its name."""
-    monkeypatch.setattr(settings, "content_page_margin", 0)
-    texts = {0: "the quill feather", 1: "the Quillfeather notes", 2: "erasure", 3: "ledger"}
-    fused = [_fused(0, glossary=True), _fused(1, glossary=True), _fused(2), _fused(3)]
+def _page_fakes(monkeypatch: pytest.MonkeyPatch, texts: dict[int, str], opened: list[int]) -> None:
+    """Head checks that pass every candidate with one segment, source keys that all open,
+    and each passage's text by its document from `texts`, recorded in `opened`."""
 
     async def check(org_id: int, batch: Sequence[Fused], wanted: int, *a: Any) -> dict[Any, Any]:
         head = {"wrapped_key": "00", "source_id": "s", "key_no": 1, "source_uri": "u",
@@ -474,23 +583,85 @@ async def test_a_glossary_only_passage_holding_no_whole_name_leaves_and_the_page
     async def read_keys(conn: Any, org: str, refs: Any) -> dict[Any, Any]:
         return {ref: "key" for ref in refs}
 
+    def window_text(rows: Any, i: int) -> str:
+        opened.append(rows[0]["chunk"])
+        return texts[rows[0]["chunk"]]
+
     monkeypatch.setattr(app, "_check", check)
     monkeypatch.setattr(pg, "connection", _no_connection)
     monkeypatch.setattr(source_keys, "read_keys", read_keys)
     monkeypatch.setattr(app.content_seal, "subkeys", lambda source: (source, source))
     monkeypatch.setattr(app.content_seal, "unwrap", lambda key, wrapped: b"k")
     monkeypatch.setattr(app.segments, "opened", lambda rows, *a: rows)
-    monkeypatch.setattr(app.segments, "window_text", lambda rows, i: texts[rows[0]["chunk"]])
+    monkeypatch.setattr(app.segments, "window_text", window_text)
+
+
+def _glossary_scope() -> Any:
     leg = leg_domain.synonyms(
         "erasure ledger", ["erasure ledger", "Quillfeather"], ["erasure ledger"], ["Quillfeather"]
     )
-    entry = _entry("docs", NS, 1)
-    scope = app._Scope([entry], _scope(ANA), {}, app._NO_LEXICAL, app.ONE,
-                       time.monotonic() + 60, leg)  # fmt: skip
-    _, hits = await app._page_stage(
-        "acme", fused, 2, scope, HeadCheck(), frozenset(), {}, app._Lost()
+    return app._Scope([_entry("docs", NS, 1)], _scope(ANA), {}, app._NO_LEXICAL, app.ONE,
+                      time.monotonic() + 60, leg)  # fmt: skip
+
+
+async def test_a_glossary_only_passage_holding_no_whole_name_leaves_and_the_page_refills(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Passage 0, found by the names alone, says `quill feather`: no whole name. It leaves
+    the page, which refills from where its walk stopped, and passage 1, which says
+    Quillfeather, is served with its name."""
+    monkeypatch.setattr(settings, "content_page_margin", 0)
+    texts = {0: "the quill feather", 1: "the Quillfeather notes", 2: "erasure", 3: "ledger"}
+    fused = [_fused(0, glossary=True), _fused(1, glossary=True), _fused(2), _fused(3)]
+    opened: list[int] = []
+    _page_fakes(monkeypatch, texts, opened)
+    page, hits = await app._page_stage(
+        "acme", fused, 2, _glossary_scope(), HeadCheck(), frozenset(), {}, app._Lost()
     )
     assert [(h.text, h.glossary_name) for h in hits] == [
         ("the Quillfeather notes", "Quillfeather"),
         ("erasure", None),
     ]
+    # The refill opens only the passage it adds, and the page is not short.
+    assert opened == [0, 2, 1] and not page.short
+
+
+async def test_a_refilled_glossary_only_passage_holding_no_whole_name_leaves_the_page_short(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page refills once: when the passage it adds holds no whole name either, it
+    leaves too, and the page, short while the fused list holds more, says so."""
+    monkeypatch.setattr(settings, "content_page_margin", 0)
+    monkeypatch.setattr(settings, "content_refill_heads", 1)
+    texts = {0: "the quill feather", 1: "a quill", 2: "erasure", 3: "ledger", 4: "more"}
+    fused = [_fused(0, glossary=True), _fused(1, glossary=True), _fused(2), _fused(3), _fused(4)]
+    _page_fakes(monkeypatch, texts, [])
+    page, hits = await app._page_stage(
+        "acme", fused, 2, _glossary_scope(), HeadCheck(), frozenset(), {}, app._Lost()
+    )
+    assert [h.text for h in hits] == ["erasure"] and page.short
+
+
+async def test_a_page_walking_on_runs_only_the_refill_rounds_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "content_refill_rounds", 2)
+    checked: list[int] = []
+
+    async def check(org_id: int, batch: Sequence[Fused], wanted: int, *a: Any) -> dict[Any, Any]:
+        checked.append(len(batch))
+        return {f.key: app._Checked(1, {}, ["s"]) for f in batch}
+
+    async def read_segments(*a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(app, "_check", check)
+    monkeypatch.setattr(app, "_read_segments", read_segments)
+    fused = [_fused(n) for n in range(10)]
+    earlier = app._Page([], {}, walked=0, rounds=2)
+    by_ns = {NS: _entry("docs", NS, 1)}
+    found = await app._page(
+        ORG, fused, 5, _scope(ANA), HeadCheck(), frozenset(), by_ns, {}, app._Lost(),
+        time.monotonic() + 60, room=1, earlier=earlier,
+    )  # fmt: skip
+    assert checked == [] and found.short and found.rounds == 2
