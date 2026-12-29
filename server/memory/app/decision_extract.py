@@ -91,8 +91,16 @@ Mining a document is a derivation leg (`server.workers.derivation_census.DERIVAT
 each decision it writes carries the label derived from the document into the rows'
 namespace (`labels.derive_label`), so a decision mined from a document whose namespace
 carries a removal carries the same removal. A document whose derived label names a
-namespace is not mined, since a decision's record is kept only in the namespace itself;
-nor is a document of an access mirror, which its own access list serves.
+namespace is not mined, since a decision's record is kept only in the namespace itself.
+
+A document of an access mirror (a per-item item) is mined into the mirror, once every live
+server reads a decision there through its item's list (`decision_gates.per_item_ready`):
+its scope is its list origin (`decision_scope.item_scope`), so its decisions are placed
+only onto the extractor's decisions of that list origin, each new one keyed by it
+(`decision_scope.item_key`) and recording the list origin and the item it came from, and
+joined to no decision of the collection or of another list origin, not even by a link
+(`decision_lineage_write.link_scopes`). Such a decision carries the mirror's label and no
+item entry: who reads it is the item's list.
 """
 
 from __future__ import annotations
@@ -115,6 +123,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from server.auth.authz import row_in_scope
+from server.auth.context import current_auth
 from server.code.app.prose_candidates import CodeDiscovery, discover_candidates
 from server.code.domain.extract.lang_markdown import is_markdown_path
 from server.code.domain.index.repos import derived_once
@@ -139,6 +148,7 @@ from server.memory.app import decision_lineage_write as placing
 from server.memory.app import decisions as svc
 from server.memory.app.check_flag_inputs import entity_names, glossary_terms
 from server.memory.app.decision_people_resolve import from_display_name, from_turn
+from server.memory.app.decision_scope_keys import other_stores, revised_keys
 from server.memory.domain import decision_attribution as attribution
 from server.memory.domain import decision_extract as dx
 from server.memory.domain import decision_versions
@@ -155,7 +165,7 @@ from server.memory.domain.decision_schema import (
     window_tag,
     windowed,
 )
-from server.memory.domain.decision_scope import scope_of
+from server.memory.domain.decision_scope import Scope, disambiguated, item_scope, scope_of
 from server.memory.domain.decision_statement import alternatives, collapse_ws
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.files import detect_value_files, normalize_files
@@ -562,8 +572,9 @@ class Target:
     """Where a run reads and writes: the namespace holding the document, the one whose code
     index resolves its names, the one its rows go to, the repository's `repo:<id>` tag
     (empty with no repository, or one with no remote), the end of the window of a rolling
-    copy the decision mining worker recorded (None for any other document), and the window
-    tag of each decision the run writes or tags (`_window_tags`)."""
+    copy the decision mining worker recorded (None for any other document), the window
+    tag of each decision the run writes or tags (`_window_tags`), and for a per-item
+    document, its list origin's scope in the collection's mirror (`item`)."""
 
     doc_namespace: str
     code_namespace: str
@@ -571,6 +582,23 @@ class Target:
     repo_tag: str = ""
     window_end: datetime | None = None
     window_tags: Mapping[str, str] | None = None
+    item: Scope | None = None
+
+    @property
+    def scope(self) -> Scope:
+        """The scope the run's decisions are placed in: the per-item document's list
+        origin, else the namespace its rows go to."""
+        return self.item or scope_of(self.rows_namespace)
+
+    @property
+    def source_namespace(self) -> str:
+        """The namespace that registers the document's source: the per-item document's
+        collection, else the document's own namespace, wherever its rows go."""
+        return self.item.namespace if self.item else self.doc_namespace
+
+    def key_of(self, category: str, scenario: str) -> str:
+        """The key a new decision of the run with `category` and `scenario` takes."""
+        return self.scope.key(category, scenario)
 
     @property
     def row_tag(self) -> str:
@@ -679,6 +707,8 @@ async def _target(
     # First, so nothing about the document's namespace reaches a caller who cannot read it.
     if not await _may(org, namespace, Role.VIEWER):
         return f"not allowed to read {org}/{namespace}"
+    if is_mirror_name(namespace) and (refused := await _per_item_refusal(repo, into)):
+        return refused
     if into not in (None, "repo", "source"):
         return f"--into is repo or source, not {into!r}"
     if not repo:
@@ -710,6 +740,11 @@ async def _target(
 
 
 async def _may(org: str, namespace: str, role: Role) -> bool:
+    """Whether the caller may act on `namespace` at `role`. A mirror opens to no token, so
+    only a run with no caller (the mining worker, the operator's CLI) reads or writes
+    one."""
+    if is_mirror_name(namespace):
+        return current_auth() is None
     try:
         # The refusal is the whole answer: an unverifiable grant counts as the server's.
         return await row_in_scope(org, namespace, role)
@@ -750,20 +785,19 @@ async def extract_document(
     its window, or an earlier one (`_window_tags`). So is a Slack copy whose channel's
     members were not told that a model reads it (`mining_notice.copy_mining_hold`), unless
     `notice_checked`: the mining worker left such copies out already. A document of an
-    access mirror is refused before any read, and one whose decisions cannot take the
-    label derived from it (`_label`) before any chunk read. One written again while the run
+    access mirror is mined into the mirror under its list origin's scope, once every live
+    server runs the scope gate (`_per_item_refusal`, which refuses it before then and with
+    `--repo` or `--into`), and only for a source that may mine (`copy_refusal`, which
+    refuses a copy of a person's connected account before any chunk read, a dry run's
+    too). One whose decisions cannot take the label derived from it
+    (`_label`) is refused before any chunk read. One written again while the run
     read it waits (`_moved`). `compare_again` names decisions of the document a mining of
     another link scope asked to compare again (`ExtractSource.compare_again`)."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
     from server.knowledge.app.document_reads import document_chunks, ordinary_read
-    from server.knowledge.app.mining_notice import copy_mining_hold
+    from server.knowledge.app.mining_notice import copy_mining_hold, copy_refusal
 
     report = ExtractReport(source_uri, dry_run)
-    if is_mirror_name(namespace):
-        # A mirrored document is read through its own access list, which no decision row
-        # carries: every reader of the namespace would read what is mined from it.
-        report.error = "a document of an access mirror is not mined"
-        return report
     if error := no_model_error():
         report.error = error
         return report
@@ -779,13 +813,22 @@ async def extract_document(
             report.error = f"no live document {source_uri!r} in {org}/{namespace}"
             return report
         meta = doc.metadata or {}
-        if refused := await _rolling_refusal(org, namespace, source_uri, meta, head, rolling_copy):
+        if is_mirror_name(namespace):
+            t = replace(t, item=await _item_scope(org, namespace, source_uri, head.access_json))
+            if why := await copy_refusal(
+                org, t.doc_namespace, t.source_namespace, source_uri, head.tags
+            ):
+                report.error = f"{source_uri!r}: {why}"
+                return report
+        if refused := await _rolling_refusal(
+            org, t.source_namespace, source_uri, meta, head, rolling_copy
+        ):
             report.error, report.label_wait, report.label_wait_own = refused
             return report
         if rolling_copy is not None:
             t = replace(t, window_end=rolling_copy.ends)
         if not notice_checked and (
-            hold := await copy_mining_hold(org, namespace, source_uri, meta)
+            hold := await copy_mining_hold(org, t.source_namespace, source_uri, meta)
         ):
             report.error = (
                 f"{source_uri!r} is a copy of a Slack channel whose members were not told that "
@@ -811,13 +854,12 @@ async def extract_document(
         from server.identity.app import decision_categories
         from server.settings import settings
 
-        meta = doc.metadata or {}
         item_type = _item_type(meta)
         profile = dx.profile_for(item_type)
         categories: tuple[str, ...] = ()
         if profile == "discussion":
             try:
-                categories = await decision_categories.of(org, t.rows_namespace)
+                categories = await decision_categories.of(org, t.scope.namespace)
             except _REPORTED_ERRORS as e:
                 # Before any model call: a conversation's decisions take its categories.
                 report.error = f"could not read the decision categories: {_refusal(e)}"
@@ -885,6 +927,38 @@ async def _rolling_refusal(
         "rolling source's copies are mined only by the decision mining worker, which tracks "
         "each mined revision's window"
     )
+
+
+# The error of an extraction of a document of an access mirror before every live server
+# reads its decisions through the item's list.
+_PER_ITEM_ROLLOUT_REFUSAL: Final = (
+    "a document of an access mirror is mined only once every live server reads a decision "
+    "there through its item's list; run it again once every server runs this version"
+)
+
+
+async def _per_item_refusal(repo: str, into: Into | None) -> str:
+    """Why a document of an access mirror is not mined now: a repository or a destination
+    named (`repo`, `into`), since a per-item decision goes only to the mirror and is filed
+    under no repository's code names, or a live server that reads no decision in a mirror
+    (`decision_gates.per_item_ready`); '' when it is mined."""
+    if repo or into:
+        return (
+            "a document of an access mirror is mined into the mirror, never with --repo or --into"
+        )
+    if not await decision_gates.per_item_ready():
+        return _PER_ITEM_ROLLOUT_REFUSAL
+    return ""
+
+
+async def _item_scope(org: str, mirror: str, source_uri: str, access_json: str) -> Scope:
+    """The scope of the per-item document at `source_uri` in `mirror`, from the access list
+    its served row stores (`access_json`): the list origin it names, else the document's
+    own address, in the collection the mirror belongs to."""
+    from server.knowledge.app.mirrors import home_of
+    from server.knowledge.domain.access_list import from_json
+
+    return item_scope(await home_of(org, mirror), mirror, from_json(access_json).origin, source_uri)
 
 
 class _Unlabelled(NamedTuple):
@@ -1037,7 +1111,8 @@ async def extract_source(
             "answered nothing and failed when read again"
         )
     if report.error:
-        # Held, out of time or nothing read: such a run must not write or retire anything.
+        # Held, out of time, its keys unread or nothing read: such a run must not write or
+        # retire anything.
         return report
     try:
         t = replace(t, window_tags=await _window_tags(org, t, source, state, own))
@@ -1165,7 +1240,7 @@ async def _link_state(
     async def link_scopes() -> list[str] | None:
         if state.classify is None:
             return []
-        return await placing.link_scopes(org, scope_of(t.rows_namespace))
+        return await placing.link_scopes(org, t.scope)
 
     state.unlinked, scopes = await asyncio.gather(unlinked(), link_scopes())
     state.link_scopes = None if scopes is None else tuple(scopes)
@@ -1372,7 +1447,7 @@ async def _record_edges(
     `edges_moved`, and a failure lists every key of the batch in `edges_unwritten`, since
     it may come after part of the batch landed: the rows stand, and a later run (or, for
     a document, the lineage worker) writes a missing edge."""
-    cands = {svc.decision_key(c.category, c.scenario): c for c, _section, _texts in state.kept}
+    cands = {state.key_of(t, c.category, c.scenario): c for c, _section, _texts in state.kept}
     bodies = {
         r.memory_key: r.body
         for r in report.records
@@ -1461,6 +1536,7 @@ async def _wanted_edges(
                 said_at=said_time(quotes, loc.item_time if loc else None),
                 speaker=quotes[0].speaker if quotes else "",
                 speaker_keys=speaker_person_keys(quotes, loc.turn_map if loc else None),
+                scope=t.scope.value,
                 stance="states",
             )
         if flags.whole or stored is None:
@@ -1599,10 +1675,10 @@ async def _write_kept(
         for key, heir in state.heirs.items()
         if state.still.get(key) is not False and state.still.get(heir) is not True
     }
-    for cand, section, texts in _cap_order(source, state):
+    for cand, section, texts in _cap_order(t, source, state):
         if not _may_go_on(report, may_write):
             return None
-        key = svc.decision_key(cand.category, cand.scenario)
+        key = state.key_of(t, cand.category, cand.scenario)
         if key in kept_by:
             report.dropped.append(
                 Dropped(section, f"restates {kept_by[key]}, not found gone", cand.quote)
@@ -1723,7 +1799,9 @@ _HOLDS_A_ROW: Final[frozenset[Action]] = frozenset(
 )
 
 
-def _cap_order(source: ExtractSource, state: _Kept) -> list[tuple[dx.Candidate, str, list[str]]]:
+def _cap_order(
+    t: Target, source: ExtractSource, state: _Kept
+) -> list[tuple[dx.Candidate, str, list[str]]]:
     """The kept candidates in the order `_write_kept` reconciles them: under a cap the
     own rows' first, in the reply's order, so a revision of a row the text edited keeps
     its place before a new decision takes it, under the row's key or, when the text
@@ -1736,7 +1814,7 @@ def _cap_order(source: ExtractSource, state: _Kept) -> list[tuple[dx.Candidate, 
         if key in state.own_keys and state.still.get(key) is False
     }
     return sorted(
-        state.kept, key=lambda k: svc.decision_key(k[0].category, k[0].scenario) not in first
+        state.kept, key=lambda k: state.key_of(t, k[0].category, k[0].scenario) not in first
     )
 
 
@@ -2383,6 +2461,16 @@ class _Kept:
     heir_votes: dict[str, list[tuple[bool, str]]] = field(default_factory=dict)
     # Keys this run recorded (written or revised), which can take a retired row's place.
     recorded: set[str] = field(default_factory=set)
+    # The keys of the document's own rows, of the run's new decisions and of the store's
+    # decisions of the run's scope a candidate restates (`_take_revised`): one recorded
+    # beside a decision of the collection's other store holds its key's disambiguated
+    # form (`key_of`).
+    taken: set[str] = field(default_factory=set)
+    # The candidate keys `_take_revised` read, which a later window does not read again,
+    # and whether the run's collection has another store, read at its first such window
+    # (`decision_scope_keys.other_stores`): with none, no key is disambiguated.
+    revisions_read: set[str] = field(default_factory=set)
+    beside_other_store: bool | None = None
     # Candidate keys that write nothing (`_held`): a candidate the support check names as
     # a line of the PR's unedited block, as a team decision a run linked to the PR
     # recorded, or as a decision a person deleted; `deleted` starts with the deleted keys.
@@ -2452,6 +2540,14 @@ class _Kept:
     # The namespaces of the run's link scopes (`placing.link_scopes`), read once for a run
     # that places its candidates; None when they could not be read.
     link_scopes: tuple[str, ...] | None = ()
+
+    def key_of(self, t: Target, category: str, scenario: str) -> str:
+        """The key of the run's decision with `category` and `scenario`: `t`'s, or its
+        disambiguated form when the decision holds that one (`taken`), recorded beside a
+        decision of the collection's other store under it."""
+        key = t.key_of(category, scenario)
+        moved = disambiguated(key, t.scope)
+        return moved if moved in self.taken else key
 
 
 @dataclass(frozen=True, slots=True)
@@ -2602,7 +2698,7 @@ async def _candidates(
         recorded=asked,
     )
     read_support = functools.partial(_read_support, llm, profile=profile, deadline=deadline)
-    state = _Kept(max_per_section, deleted={d.key for d in deleted})
+    state = _Kept(max_per_section, deleted={d.key for d in deleted}, taken=set(statements))
     stored = [(key, statements[key]) for key, _c, _s in known]
     # Read only with candidates to compare them to: none of them is the extractor's row.
     others = (
@@ -2634,14 +2730,65 @@ async def _candidates(
         if report.reads_stopped():
             break
         if verdicts is not None:
-            _check_window(org, t, source, grounded, verdicts, state, report)
-    if not report.reads_stopped():
+            support = _support_checked(source, grounded, verdicts)
+            try:
+                await _take_revised(org, t, [c for c, _notes in support if c is not None], state)
+            except _REPORTED_ERRORS as e:
+                # Before any of the window's keys is kept: a decision recorded at its
+                # disambiguated key would be placed, and written, beside it.
+                report.error = f"could not read the keys its decisions stand at: {_refusal(e)}"
+                break
+            _check_window(org, t, source, grounded, support, verdicts, state, report)
+    if not report.reads_stopped() and not report.error:
         await _confirm_gone(read_support, sent, stored, state, report)
     if report.held is not None:
         report.error = _held_error(org, report.held)
     elif report.out_of_time:
         report.error = "the run's time to read the document ran out; nothing was written"
     return state, answered
+
+
+def _support_checked(
+    source: ExtractSource,
+    grounded: list[tuple[dx.Candidate, str, list[str]]],
+    verdicts: dx.Verdicts,
+) -> list[tuple[dx.Candidate | None, list[str]]]:
+    """Each of a window's `grounded` candidates as the support check keeps it, with only
+    its supported claims, or None when it is dropped, and what was left out
+    (`dx.supported`). A decision read from a PR description is kept only with a
+    supported reason."""
+    out: list[tuple[dx.Candidate | None, list[str]]] = []
+    for i, (cand, _section, _texts) in enumerate(grounded):
+        checked, notes = dx.supported(i, cand, verdicts)
+        if checked is not None and source.profile == "pr_description" and not checked.reasons:
+            notes.append(dx.PR_NO_SUPPORTED_REASON)
+            checked = None
+        out.append((checked, notes))
+    return out
+
+
+async def _take_revised(org: str, t: Target, kept: list[dx.Candidate], state: _Kept) -> None:
+    """Add to `state.taken` the disambiguated key of each of a window's `kept` candidates,
+    those the support check keeps (`_support_checked`), whose decision of the run's scope
+    stands there (`revised_keys`), before any of their keys is read, so the run places and
+    reconciles it at the key its record revises. A key the run already holds or read, or
+    that names nothing, is not read: one read for the window's keys, none without one or
+    in a collection with no other store, which the run's first window with a key reads."""
+    keys: set[str] = set()
+    for cand in kept:
+        try:
+            key = state.key_of(t, cand.category, cand.scenario)
+        except ValueError:
+            continue  # nothing to key on: `_duplicate_or_unfit` drops it
+        if key not in state.taken and key not in state.revisions_read:
+            keys.add(key)
+    if not keys:
+        return
+    if state.beside_other_store is None:
+        state.beside_other_store = bool(await other_stores(org, t.scope))
+    if state.beside_other_store:
+        state.taken |= await revised_keys(org, keys, t.scope)
+    state.revisions_read |= keys
 
 
 def _sent(source: ExtractSource, w: Window) -> _Sent:
@@ -2691,22 +2838,20 @@ def _check_window(
     t: Target,
     source: ExtractSource,
     grounded: list[tuple[dx.Candidate, str, list[str]]],
+    support: list[tuple[dx.Candidate | None, list[str]]],
     verdicts: dx.Verdicts,
     state: _Kept,
     report: ExtractReport,
 ) -> None:
-    """Keep each grounded candidate of one window that the support check supports, with
-    only its supported claims, in `state`, reporting each dropped one and each left-out
-    claim; and record the window's verdicts on the stored rows. A verdict on a block
-    line, a run's decision or a deleted decision is no stored row's: the candidate it
-    names as the same is held (`_held`)."""
+    """Keep each grounded candidate of one window that the support check keeps
+    (`support`, from `_support_checked`), with only its supported claims, in `state`,
+    reporting each dropped one and each left-out claim; and record the window's verdicts
+    on the stored rows. A verdict on a block line, a run's decision or a deleted decision
+    is no stored row's: the candidate it names as the same is held (`_held`)."""
     keys: dict[int, str] = {}
-    for i, (cand, section, texts) in enumerate(grounded):
-        checked, notes = dx.supported(i, cand, verdicts)
-        if checked is not None and source.profile == "pr_description" and not checked.reasons:
-            # A decision read from a PR description states its reason.
-            notes.append(dx.PR_NO_SUPPORTED_REASON)
-            checked = None
+    for i, ((cand, section, texts), (checked, notes)) in enumerate(
+        zip(grounded, support, strict=True)
+    ):
         for note in notes:
             report.dropped.append(Dropped(section, note, cand.quote))
         if checked is None:
@@ -2750,7 +2895,7 @@ def _duplicate_or_unfit(
 ) -> tuple[str, str]:
     """(why a candidate the support check kept is still dropped, or ''; its key)."""
     try:
-        key = svc.decision_key(cand.category, cand.scenario)
+        key = state.key_of(t, cand.category, cand.scenario)
     except ValueError:
         # No letter or digit (punctuation, symbols or marks alone): nothing to key on.
         return "no letters or digits to build a key from", ""
@@ -3094,7 +3239,7 @@ async def _candidate(
         # Only the PR's files, those the candidate names first.
         files = dx.pr_files_for(files, source.files, cand.quotes())
     inp = _record_input(org, t, source, cand, section, normalize_files(files))
-    key = svc.decision_key(inp.category, inp.scenario)
+    key = state.key_of(t, inp.category, inp.scenario)
     if window := t.window_tag_of(key):
         inp = inp.model_copy(update={"tags": [*inp.tags, window]})
     inp = _said(inp, key, cand, state)
@@ -3165,7 +3310,17 @@ async def _reconcile(
     if not dry_run:
         people = _people_of(source, state, key, {})
         sets_window = t.window_tag_of(key) is not None
-        await _record_decision(inp, key, names, people, reads.label, sets_window=sets_window)
+        rec.memory_key = await _record_decision(
+            inp,
+            key,
+            names,
+            people,
+            reads.label,
+            t.scope,
+            source.source_uri,
+            sets_window=sets_window,
+        )
+        state.taken.add(rec.memory_key)
     return rec
 
 
@@ -3315,7 +3470,16 @@ async def _reconcile_stored(
         # document states, so it takes the document's class as a first run would and not
         # the class its row held: `decision.kept_class` is for text kept of another source.
         sets_window = t.window_tag_of(key) is not None
-        await _record_decision(inp, key, names, people, reads.label, sets_window=sets_window)
+        await _record_decision(
+            inp,
+            key,
+            names,
+            people,
+            reads.label,
+            t.scope,
+            source.source_uri,
+            sets_window=sets_window,
+        )
     return rec
 
 
@@ -3359,7 +3523,9 @@ async def _place(
     ctx = _place_context(org, t, source, section, texts, state, state.classify)
     quotes = state.quotes.get(key, ())
     people = _people_of(source, state, key, {})
-    return await placing.place_candidate(ctx, inp, quotes, people, hits, reads, names=names)
+    return await placing.place_candidate(
+        ctx, inp, quotes, people, hits, reads, key=key, names=names
+    )
 
 
 async def _match_scope(
@@ -3527,7 +3693,7 @@ def _place_context(
     loc = state.located
     return placing.PlaceContext(
         org=org,
-        scope=scope_of(t.rows_namespace),
+        scope=t.scope,
         doc_namespace=t.doc_namespace,
         source_uri=source.source_uri,
         section=section,
@@ -3696,14 +3862,21 @@ async def _record_decision(
     entities: list[str],
     people: People,
     label: LabelSet | None,
+    scope: Scope,
+    source_uri: str,
     *,
     sets_window: bool = False,
-) -> None:
+) -> str:
     """decision.record of `inp` under `key` with the `entities` its quotes name, the
-    `people` the run checked and the label derived from its source, then its audit row. A
-    decision whose publication is pending under Postgres is committed with its record,
-    edges and supersedes, so it is audited as written. Its reserved window tag is written
-    as `inp.tags` holds it when `sets_window`, else kept as stored."""
+    `people` the run checked and the label derived from its source, then its audit row; a
+    per-item decision with its `scope`'s list origin and the item at `source_uri` it was
+    mined from, which a decision recorded again keeps as stored. Answers the key it was
+    recorded under: a new decision whose key the collection's other store holds takes a
+    disambiguated one, where a decision of its scope recorded so is revised
+    (`decision_scope_keys.recorded_key`). A decision whose publication is pending under
+    Postgres is committed with its record, edges and supersedes, so it is audited as
+    written. Its reserved window tag is written as `inp.tags` holds it when `sets_window`,
+    else kept as stored."""
     from server.memory.app.decision import handle_decision_record
 
     # decision.record takes no precondition: a decision.outcome that lands between the run's
@@ -3712,12 +3885,22 @@ async def _record_decision(
     # people its quotes state: never the extractor as its maker.
     try:
         with _window_writer(sets_window):
-            await handle_decision_record(
-                inp, provenance=DecisionProvenance(), entities=entities, people=people, label=label
+            out = await handle_decision_record(
+                inp,
+                provenance=DecisionProvenance(),
+                entities=entities,
+                people=people,
+                label=label,
+                key=key,
+                scope=scope,
+                origin_item=source_uri if scope.per_item else "",
             )
-    except PublicationPending:
+        key = out.memory_key
+    except PublicationPending as e:
+        key = str(e.extra.get("memory_key") or key)
         log.warning("decisions extract: %s is written; its publication is pending", key)
     await _audit("decision.record", inp)
+    return key
 
 
 def _window_writer(sets_window: bool) -> contextlib.AbstractContextManager[None]:

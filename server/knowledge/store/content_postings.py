@@ -7,19 +7,16 @@ decision settings and under sequential consistency."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
 
-from server.core import bm25, ch
+from server.core import ch
 from server.knowledge.domain.content_postings import (
     CORPUS_TERM,
     LAST_TERM,
-    Hit,
     Posting,
     TermCount,
-    TermRead,
     full_keys,
 )
 from server.knowledge.store import shard_writes
@@ -403,109 +400,3 @@ FROM (
     GROUP BY org_id, ns_id, term
 )
 """
-
-
-# -- the lexical leg ----------------------------------------------------------------------
-
-
-def readable_groups(groups: Mapping[int, Sequence[int]]) -> tuple[str, dict[str, Any]]:
-    """The leg's test of a posting's group index against the caller's readable group indexes
-    of each namespace, as a bitmap: SQL over `ns_id` and `group_index`, and its parameters.
-    A namespace not in `groups` reads nothing."""
-    arms: list[str] = []
-    params: dict[str, Any] = {}
-    for i, (ns, indexes) in enumerate(sorted(groups.items())):
-        params[f"rn{i}"], params[f"rg{i}"] = ns, sorted(indexes)
-        arms.append(
-            f"ns_id = {{rn{i}:UInt64}}, "
-            f"bitmapContains(bitmapBuild({{rg{i}:Array(UInt32)}}), group_index)"
-        )
-    if not arms:
-        return "0", params
-    return f"multiIf({', '.join(arms)}, 0)", params
-
-
-def leg_sql(
-    org_id: int,
-    ns_ids: Sequence[int],
-    reads: Sequence[TermRead],
-    idfs: Mapping[int, float],
-    avgdl: float,
-    readable: tuple[str, Mapping[str, Any]],
-    keep: int,
-) -> tuple[str, dict[str, Any]]:
-    """The lexical leg's statement on one shard: the scope's namespaces `ns_ids` there, one
-    key range a term read (`TermRead`), or a read's `limit` best postings, each posting
-    kept only when `readable` (SQL over `ns_id` and `group_index`, with its parameters)
-    admits its group, scored by BM25 with the scope's statistics, the best `keep` chunk
-    versions a group index. A chunk under two group indexes after a permission change is
-    two rows with one score."""
-    test, test_params = readable
-    params: dict[str, Any] = {
-        "org_id": org_id,
-        "ns_ids": list(ns_ids),
-        "terms": list(idfs),
-        "idfs": [float(v) for v in idfs.values()],
-        "avgdl": float(avgdl) or 1.0,
-        "keep": keep,
-        **test_params,
-    }
-    # The columns the score and the rows take.
-    columns = (
-        "ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, "
-        "term, term_count, chunk_length"
-    )
-    where = f"org_id = {{org_id:UInt64}} AND ns_id IN {{ns_ids:Array(UInt64)}} AND {test}"
-    ranges: list[str] = []
-    capped: list[str] = []
-    for i, r in enumerate(reads):
-        params[f"t{i}"] = r.term
-        head = f"term = {{t{i}:UInt64}}"
-        if r.limit is not None:
-            params[f"n{i}"] = r.limit
-            capped.append(
-                f"SELECT {columns} FROM postings WHERE {where} AND {head} "
-                f"ORDER BY level, doc_key8 LIMIT {{n{i}:UInt32}}"
-            )
-        elif r.level is None:
-            ranges.append(f"({head})")
-        elif r.key is None:
-            params[f"l{i}"] = r.level
-            ranges.append(f"({head} AND level <= {{l{i}:UInt16}})")
-        else:
-            params[f"l{i}"], params[f"k{i}"] = r.level, r.key
-            ranges.append(
-                f"({head} AND (level < {{l{i}:UInt16}} OR (level = {{l{i}:UInt16}} "
-                f"AND doc_key8 < {{k{i}:UInt64}})))"
-            )
-    ranged = f"SELECT {columns} FROM postings WHERE {where} AND ({' OR '.join(ranges) or '0'})"
-    read = [ranged, *capped]
-    idf = "transform(term, {terms:Array(UInt64)}, {idfs:Array(Float64)}, toFloat64(0))"
-    score = bm25.bm25_term_sql("term_count", idf, dl="chunk_length", avgdl="{avgdl:Float64}")
-    sql = f"""
-SELECT ns_id, doc_key8, content_version, chunk, group_index,
-    any(hidden) AS hidden, any(hidden_passage) AS hidden_passage, sum({score}) AS score
-FROM ({" UNION ALL ".join(f"({q})" for q in read)})
-GROUP BY ns_id, doc_key8, content_version, chunk, group_index
-ORDER BY score DESC, ns_id, doc_key8, content_version, chunk, group_index
-LIMIT {{keep:UInt32}}
-"""
-    return sql, params
-
-
-async def leg(c: ch.ContentShardClient, sql: str, params: Mapping[str, Any]) -> list[Hit]:
-    """Run a leg statement `leg_sql` built."""
-    rows = await c.query_all(sql, dict(params))
-    return [
-        Hit(
-            int(r["ns_id"]),
-            int(r["doc_key8"]),
-            int(r["content_version"]),
-            int(r["chunk"]),
-            int(r["group_index"]),
-            int(r["hidden"]),
-            int(r["hidden_passage"]),
-            float(r["score"]),
-        )
-        for r in rows
-    ]

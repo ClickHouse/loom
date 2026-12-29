@@ -107,6 +107,7 @@ function ParentAudience({
   const audience = useAudience({
     org,
     collection: parent,
+    inheritedOnly: true,
     byName,
     repeated,
     truncated,
@@ -115,7 +116,7 @@ function ParentAudience({
   });
   return (
     <div role="status" aria-busy={audience.reading || undefined} className="space-y-1">
-      <p>{`Everyone who can see ${distinctTitle(parent, repeated)} will see it.`}</p>
+      {!audience.signInOff && <p>{`Access inherited from ${distinctTitle(parent, repeated)}.`}</p>}
       <div className="flex">{audience.line}</div>
     </div>
   );

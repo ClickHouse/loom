@@ -1,0 +1,837 @@
+"""A content namespace's reads by address on its shards
+(docs/architecture/content-shards.md#get-list-and-grep): `get`, `list_page` and `grep`.
+Postgres mode only, and reached by no op until the content tier's cutover routes
+`knowledge.get`, `knowledge.list` and `knowledge.grep` here; ClickHouse-only and Loom Lite
+keep main's reads.
+
+Each read resolves its namespaces and the caller's access scope once, then sends one
+statement to each shard it reads (`store.shard_reads`), hedged as a search's are.
+"""
+
+from __future__ import annotations
+
+import base64
+import time
+from collections.abc import AsyncGenerator, Awaitable, Collection, Mapping, Sequence
+from contextlib import aclosing
+from dataclasses import dataclass, replace
+from datetime import datetime
+from typing import Any, Final, NamedTuple
+
+from server.core import ch_errors, content_directory, pg
+from server.core.content_directory import Entry, Resolution
+from server.core.label_scope import LabelScope
+from server.core.naming import is_mirror_name
+from server.core.read_envelope import LegCoverage
+from server.knowledge.app import access_scope, document_rules, hidden_reads
+from server.knowledge.app.content_search import hedged
+from server.knowledge.app.grep import GREP_DEADLINE_S, passage_lines
+from server.knowledge.app.source_access import ReadPlan
+from server.knowledge.domain import content_postings, content_seal, grep_match, segments
+from server.knowledge.domain import shard_reads as domain
+from server.knowledge.domain.access_groups import AccessScope, MirroredCopy
+from server.knowledge.domain.content_seal import SourceKey, doc_address
+from server.knowledge.domain.grep_match import DocText, Found, Mode
+from server.knowledge.domain.hidden_text import ServedPassage
+from server.knowledge.domain.segments import Segment
+from server.knowledge.domain.shard_reads import Window
+from server.knowledge.store import shard_reads as store
+from server.knowledge.store import source_keys
+from server.knowledge.store.content_search import HeadCheck
+from server.knowledge.store.shard_reads import ListFilter, Pick, ShardRows
+from server.memory.domain.provenance import fenced_class
+from server.observability.budget_shape import note_budget_shape
+from server.settings import settings
+
+# The hedging kinds of these reads' statements (`content_search.answer_times`).
+GET_KIND: Final = "get"
+LIST_KIND: Final = "list"
+GREP_TERMS_KIND: Final = "grep_terms"
+GREP_SIZES_KIND: Final = "grep_sizes"
+GREP_KIND: Final = "grep"
+# `knowledge.get`'s budget shape for a content namespace (`OP_SHAPE_BUDGETS_P99_MS`).
+GET_SHAPE: Final = "content"
+
+
+@dataclass(frozen=True)
+class ContentDocument:
+    """A document as a get serves it: its head's plain columns and its served text, the
+    hidden passages it lists and how many it left out."""
+
+    namespace: str
+    source_uri: str
+    title: str
+    tags: tuple[str, ...]
+    revision: int
+    content_version: int
+    content_sha256: str
+    state: str  # live, or superseded or deleted for a history read
+    source_link: str
+    source_class: str
+    author_kind: str
+    actor: str
+    user_id: str
+    agent: str
+    session_id: str
+    ins_time: datetime
+    text: str
+    passages: tuple[ServedPassage, ...]
+    omitted: int
+
+
+@dataclass(frozen=True)
+class ContentGet:
+    document: ContentDocument | None
+    coverage: list[LegCoverage]
+
+
+@dataclass(frozen=True)
+class ListedDocument:
+    """A document as a list serves it: its newest head's plain columns."""
+
+    source_uri: str
+    title: str
+    tags: tuple[str, ...]
+    revision: int
+    content_version: int
+    deleted: bool
+    user_id: str
+    agent: str
+    source_class: str
+    ins_time: datetime
+
+
+@dataclass(frozen=True)
+class ContentListing:
+    """A list's page, in key order, and the document key it reads past next (None: the
+    namespace's last head was read). A page the caller's access thinned is short with a
+    next key."""
+
+    documents: list[ListedDocument]
+    after: bytes | None
+    coverage: list[LegCoverage]
+
+
+async def _scope(
+    org: str,
+    namespaces: Sequence[str],
+    principals: frozenset[bytes],
+    *,
+    audience: Collection[str],
+    strict: bool,
+    fetched: Mapping[str, Sequence[str]] | None = None,
+) -> tuple[Resolution, AccessScope]:
+    """The namespaces the caller reads, with those the directory leaves out, and the
+    request's access scope, which refuses a strict caller whose withhold state was not
+    read (`access_scope.shard_scope`)."""
+    resolution = await content_directory.resolve(org, namespaces)
+    asked = {name: e.ns_id for name, e in resolution.placed.items()}
+    scope = await access_scope.shard_scope(
+        org, asked, principals, audience=audience, strict=strict, fetched=fetched
+    )
+    readable = {n: e for n, e in resolution.placed.items() if e.ns_id in scope.terms}
+    return replace(resolution, placed=readable), scope
+
+
+def _coverage(left_out: Collection[str]) -> list[LegCoverage]:
+    left = content_directory.left_out_coverage(sorted(left_out))
+    return [left] if left is not None else []
+
+
+def _segment_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "chunk": row["chunk"],
+        "chunk_count": row["chunk_count"],
+        "window_start": row["window_start"],
+        "window_end": row["window_end"],
+        "enc": base64.b64decode(str(row["enc"])),
+        "hidden": row["hidden"],
+        "hidden_reason": row["hidden_reason"],
+        "hidden_passage": row["hidden_passage"],
+    }
+
+
+def _key_ref(namespace: str, head: Mapping[str, Any]) -> source_keys.SourceKeyRef:
+    return (namespace, head["source_id"], int(head["key_no"]))
+
+
+async def _source_keys(
+    org: str, refs: Collection[source_keys.SourceKeyRef]
+) -> dict[source_keys.SourceKeyRef, SourceKey]:
+    """The source keys `refs` name, in one Postgres statement."""
+    if not refs:
+        return {}
+    async with pg.connection() as conn:
+        return await source_keys.read_keys(conn, org, refs)
+
+
+def _opened(
+    entry: Entry,
+    head: Mapping[str, Any],
+    rows: Sequence[Mapping[str, Any]],
+    source: SourceKey | None,
+) -> list[Segment] | None:
+    """A version's segments, opened under its document key: None when its head holds no
+    key or its source key was deleted (both erased), or its rows are not each of its chunks
+    once from 0, so the version reads as missing."""
+    found = [r for r in rows if r["chunk_count"]]
+    if not head["wrapped_key"] or source is None or not found:
+        return None
+    wrap_key, _ = content_seal.subkeys(source)
+    document_key = content_seal.unwrap(wrap_key, bytes.fromhex(str(head["wrapped_key"])))
+    doc_key = bytes.fromhex(str(head["doc_key_hex"]))
+    opened = segments.opened(
+        [_segment_row(r) for r in found],
+        document_key,
+        entry.org_id,
+        entry.ns_id,
+        doc_key,
+        int(head["content_version"]),
+    )
+    return opened if segments.whole(opened, len(opened)) else None
+
+
+async def _mirror_kept(
+    entry: Entry, shard: int, row: Mapping[str, Any], plan: ReadPlan | None
+) -> bool:
+    """Whether a mirrored copy's stored list, its newest head's group as that head's source
+    last read it, admits the plan's reader now (`access_scope.mirror_admitted`, as a read
+    by address); none without a plan."""
+    if plan is None:
+        return False
+    client = await content_directory.search_client(shard)
+    group = bytes(row["newest_group"])
+    lists = await access_scope.group_lists(client, entry.org_id, entry.ns_id, [group])
+    copy = {b"": MirroredCopy(group, str(row["newest_checked_at"]))}
+    admitted = await access_scope.mirror_admitted(plan, entry.namespace, copy, lists, shown=False)
+    return b"" in admitted
+
+
+# -- knowledge.get ------------------------------------------------------------------------
+
+
+async def get(
+    org: str,
+    namespace: str,
+    source_uri: str,
+    principals: frozenset[bytes],
+    *,
+    revision: int | None = None,
+    known_as_of: datetime | None = None,
+    include_superseded: bool = False,
+    include_hidden: bool = False,
+    shared_only: bool = False,
+    strict: bool = False,
+    audience: Collection[str] = (),
+    labels: LabelScope | None = None,
+    mirror: ReadPlan | None = None,
+) -> ContentGet:
+    """The document at `source_uri` of `namespace`, as a caller of `principals` reads it:
+    the current version (a deleted one too, `include_superseded`), the newest of
+    `revision`, or the one live at `known_as_of`, with access decided by its newest head.
+    `include_hidden` is refused before any read unless a person asks over HTTP; a mirrored
+    copy is served only when the mirror leg's plan `mirror` admits it. One statement on the
+    document's shard and one Postgres statement for its source key."""
+    if include_hidden:
+        document_rules.require_person("include_hidden")
+    note_budget_shape(GET_SHAPE)
+    doc_key = doc_address(source_uri)
+    resolution, scope = await _scope(
+        org,
+        [namespace],
+        principals,
+        audience=audience,
+        strict=strict,
+        fetched={namespace: [source_uri]},
+    )
+    if namespace not in resolution.placed:
+        return ContentGet(None, _coverage(resolution.left_out))
+    check = HeadCheck(labels, include_hidden, shared_only)
+    pick = Pick(revision, known_as_of, include_superseded)
+
+    async def statement(shard: int, held: Sequence[Entry]) -> ShardRows:
+        [entry] = held
+        sql, params = store.get_sql(entry.org_id, entry.ns_id, doc_key, scope, check, pick)
+        return await hedged(
+            shard, GET_KIND, lambda client, qid: store.run(client, sql, params, store.keyed(qid))
+        )
+
+    read = await store.read_shards(
+        org, resolution, statement, shards=lambda e: {e.shard_of(doc_key)}
+    )
+    coverage = _coverage(read.left_out)
+    rows = read.all_rows()
+    entry = read.entries.get(namespace)
+    if entry is None or not rows:
+        return ContentGet(None, coverage)
+    head = rows[0]
+    if is_mirror_name(namespace) and not await _mirror_kept(
+        entry, entry.shard_of(doc_key), head, mirror
+    ):
+        return ContentGet(None, coverage)
+    ref = _key_ref(namespace, head)
+    keys = await _source_keys(org, {ref} if head["wrapped_key"] else set())
+    opened = _opened(entry, head, rows, keys.get(ref))
+    if opened is None:
+        return ContentGet(None, coverage)
+    text = hidden_reads.counted(
+        domain.served(opened, head["visible"], include_hidden=include_hidden),
+        op="knowledge.get",
+        include=include_hidden,
+    )
+    document = ContentDocument(
+        namespace=namespace,
+        source_uri=str(head["source_uri"]),
+        title=str(head["title"]),
+        tags=tuple(head["tags"] or ()),
+        revision=int(head["revision"]),
+        content_version=int(head["content_version"]),
+        content_sha256=str(head["content_sha256"]),
+        state=str(head["state"]),
+        source_link=str(head["source_link"]),
+        source_class=fenced_class(str(head["source_class"])),
+        author_kind=str(head["author_kind"]),
+        actor=str(head["actor"]),
+        user_id=str(head["user_id"]),
+        agent=str(head["agent"]),
+        session_id=str(head["session_id"]),
+        ins_time=head["ins_time"],
+        text=text.text,
+        passages=text.passages,
+        omitted=text.omitted,
+    )
+    return ContentGet(document, coverage)
+
+
+# -- knowledge.list -----------------------------------------------------------------------
+
+
+def _listed(row: Mapping[str, Any]) -> ListedDocument:
+    return ListedDocument(
+        source_uri=str(row["source_uri"]),
+        title=str(row["title"]),
+        tags=tuple(row["tags"] or ()),
+        revision=int(row["revision"]),
+        content_version=int(row["content_version"]),
+        deleted=row["state"] != "live",
+        user_id=str(row["user_id"]),
+        agent=str(row["agent"]),
+        source_class=fenced_class(str(row["source_class"])),
+        ins_time=row["ins_time"],
+    )
+
+
+def _window(
+    rows: Sequence[dict[str, Any]], window: int, *, limit: int
+) -> Window[bytes, dict[str, Any]]:
+    """A shard's list window: its passing rows within `limit`, its last key read, and
+    whether it read all `window` heads it could."""
+    last = next((r for r in rows if r["last"]), None)
+    return Window(
+        [r for r in rows if r["passed"] and int(r["rank"]) <= limit],
+        bytes.fromhex(str(last["doc_key_hex"])) if last is not None else None,
+        last is not None and int(last["scanned"]) >= window,
+    )
+
+
+async def list_page(
+    org: str,
+    namespace: str,
+    principals: frozenset[bytes],
+    *,
+    limit: int = 50,
+    after: bytes | None = None,
+    prefixes: Sequence[str] = (),
+    tags: Sequence[str] = (),
+    include_superseded: bool = False,
+    shared_only: bool = False,
+    strict: bool = False,
+    audience: Collection[str] = (),
+    labels: LabelScope | None = None,
+) -> ContentListing:
+    """A page of `namespace`'s documents past the document key `after`, in key order, as a
+    caller of `principals` reads them: live ones (deleted ones too, `include_superseded`),
+    under one of `prefixes` and carrying one of `tags` when given. One statement a shard
+    holding the namespace, each reading `knowledge_content_list_scan_heads` heads; the page
+    ends at the least last key of a shard whose window was full."""
+    resolution, scope = await _scope(org, [namespace], principals, audience=audience, strict=strict)
+    if namespace not in resolution.placed:
+        return ContentListing([], None, _coverage(resolution.left_out))
+    check = HeadCheck(labels, False, shared_only)
+    keep = ListFilter(include_superseded, tuple(prefixes), tuple(tags))
+    window = settings.knowledge_content_list_scan_heads
+
+    async def statement(shard: int, held: Sequence[Entry]) -> ShardRows:
+        [entry] = held
+        sql, params = store.list_sql(
+            entry.org_id,
+            [entry.ns_id],
+            scope,
+            check,
+            keep,
+            after=(entry.ns_id, after) if after is not None else None,
+            limit=limit,
+            window=window,
+        )
+        return await hedged(
+            shard,
+            LIST_KIND,
+            lambda client, qid: store.run(client, sql, params, store.keyed(qid, in_order=True)),
+        )
+
+    read = await store.read_shards(org, resolution, statement)
+    coverage = _coverage(read.left_out)
+    if namespace not in read.entries:
+        return ContentListing([], None, coverage)
+    windows = [_window(rows, window, limit=limit) for rows in read.answers.values()]
+    rows, cut = domain.merged(windows, lambda r: bytes.fromhex(str(r["doc_key_hex"])))
+    page = rows[:limit]
+    if len(page) == limit:
+        cut = bytes.fromhex(str(page[-1]["doc_key_hex"]))
+    return ContentListing([_listed(r) for r in page], cut, coverage)
+
+
+# -- knowledge.grep -----------------------------------------------------------------------
+
+# A place's line past every line of its document: the next page starts after it.
+PAST: Final = -1
+
+# A document's place in grep's key order: its namespace's id and its document key.
+_Key = tuple[int, bytes]
+
+
+@dataclass(frozen=True)
+class GrepPlace:
+    """Where a grep resumes, in key order: the document `doc_key` of the namespace `ns_id`,
+    after its line `line` (0: from its first line; `PAST`: from the document after it). It
+    names the namespace by id, so a grep resumes there though the namespace is not read
+    now."""
+
+    ns_id: int
+    doc_key: bytes
+    line: int
+
+
+@dataclass(frozen=True)
+class ContentGrep:
+    """A grep's matching lines in key order, at most its limit, where the next page starts
+    (None: no document is left), and how many documents it scanned."""
+
+    lines: list[Found]
+    after: GrepPlace | None
+    scanned: int
+    coverage: list[LegCoverage]
+
+
+@dataclass
+class _Grep:
+    """A grep's request: its namespaces, access scope and head check, its deadline, the
+    namespaces its reads left out so far, and `first`, which `grep` alone clears once it
+    has scanned the first page."""
+
+    org: str
+    resolution: Resolution
+    scope: AccessScope
+    check: HeadCheck
+    deadline: float
+    left_out: set[str]
+    first: bool = True
+
+    def seconds(self) -> float | None:
+        """A page statement's time limit: none on the first page, which a call reads
+        whatever the clock says so it moves past its cursor; then the time left."""
+        return None if self.first else self.deadline - time.monotonic()
+
+
+class _Doc(NamedTuple):
+    """A document a grep page read: its namespace's row, its key and its rows, one a
+    segment, each beside its head's columns."""
+
+    entry: Entry
+    doc_key: bytes
+    rows: list[dict[str, Any]]
+
+    @property
+    def key(self) -> _Key:
+        return (self.entry.ns_id, self.doc_key)
+
+    @property
+    def head(self) -> dict[str, Any]:
+        return self.rows[0]
+
+    @property
+    def uri(self) -> str:
+        return str(self.rows[0]["source_uri"])
+
+
+class _Candidate(NamedTuple):
+    """A document grep's narrowing found: its namespace's id and its posting key."""
+
+    ns_id: int
+    key8: int
+
+
+def _posting_shard(e: Entry, key8: int) -> int:
+    """The shard of `e` holding the documents whose posting key is `key8`."""
+    return e.shard_of(content_postings.full_keys(key8)[0])
+
+
+# A page of a grep: its passing documents in key order, and the key the page after it starts
+# past (None: the last page).
+_Page = tuple[list[_Doc], _Key | None]
+
+
+async def _in_time[T](read: Awaitable[T]) -> T | None:
+    """`read`'s answer, or None when one of its statements ran past its time limit."""
+    try:
+        return await read
+    except Exception as e:  # narrowed to a statement's time limit, re-raised otherwise
+        if not ch_errors.timed_out(e):
+            raise
+        return None
+
+
+async def _narrow(
+    g: _Grep, branches: Sequence[frozenset[int]], start: tuple[int, int] | None, inclusive: bool
+) -> tuple[list[_Candidate], tuple[int, int] | None]:
+    """One narrowing statement a shard, by the time left: the documents from `start` whose
+    postings hold a branch's terms, in key order up to the least last key of a shard that
+    found `knowledge_content_grep_candidates` of them, and that cut (None: none did)."""
+    limit = settings.knowledge_content_grep_candidates
+    seconds = g.deadline - time.monotonic()
+
+    async def statement(shard: int, held: Sequence[Entry]) -> ShardRows:
+        sql, params = store.grep_terms_sql(
+            held[0].org_id,
+            [e.ns_id for e in held],
+            g.scope,
+            branches,
+            start=start,
+            inclusive=inclusive,
+            limit=limit,
+        )
+        return await hedged(
+            shard,
+            GREP_TERMS_KIND,
+            lambda client, qid: store.run(client, sql, params, store.keyed(qid, seconds=seconds)),
+        )
+
+    read = await store.read_shards(g.org, g.resolution, statement)
+    g.left_out |= set(read.left_out)
+    windows = []
+    for shard, answered in read.answers.items():
+        # A window is full by every row its LIMIT counted, a namespace's not read among them.
+        keys = sorted({(int(r["ns_id"]), int(r["doc_key8"])) for r in answered})
+        kept = {(int(r["ns_id"]), int(r["doc_key8"])) for r in read.rows(shard)}
+        found = [_Candidate(ns, key8) for ns, key8 in keys if (ns, key8) in kept]
+        windows.append(Window(found, keys[-1] if keys else None, len(answered) >= limit))
+    return domain.merged(windows, lambda c: c)
+
+
+def _row_key(row: Mapping[str, Any]) -> _Key:
+    return (int(row["ns_id"]), bytes.fromhex(str(row["doc_key_hex"])))
+
+
+class _Sized(NamedTuple):
+    """A passing document a page's sizes statement found: its key and its text's size."""
+
+    key: _Key
+    size: int
+
+
+async def _sizes(
+    g: _Grep, start: _Key | None, inclusive: bool, candidates: Sequence[_Candidate]
+) -> tuple[list[_Sized], _Key | None]:
+    """One sizes statement a shard: of the shards holding `candidates`, their documents;
+    with none, the next `knowledge_content_grep_page_documents` documents from `start` on
+    every shard. The passing documents in key order up to the least last key of a full
+    window, and that cut (None: each shard's were read)."""
+    window = settings.knowledge_content_grep_page_documents
+    seconds = g.seconds()
+    # Routed by the entry the read passes: a retry after a move reads the new shards.
+    wanted: dict[int, list[int]] = {}
+    for c in candidates:
+        wanted.setdefault(c.ns_id, []).append(c.key8)
+
+    async def statement(shard: int, held: Sequence[Entry]) -> ShardRows:
+        sql, params = store.grep_sizes_sql(
+            held[0].org_id,
+            [e.ns_id for e in held],
+            g.scope,
+            g.check,
+            docs=[
+                (e.ns_id, k)
+                for e in held
+                for k in wanted.get(e.ns_id, ())
+                if _posting_shard(e, k) == shard
+            ],
+            start=start,
+            inclusive=inclusive,
+            window=window,
+        )
+        return await hedged(
+            shard,
+            GREP_SIZES_KIND,
+            lambda client, qid: store.run(
+                client, sql, params, store.keyed(qid, in_order=True, seconds=seconds)
+            ),
+        )
+
+    def shards(e: Entry) -> set[int]:
+        return {_posting_shard(e, k) for k in wanted.get(e.ns_id, ())}
+
+    read = await store.read_shards(
+        g.org, g.resolution, statement, shards=shards if candidates else None
+    )
+    g.left_out |= set(read.left_out)
+    windows: list[Window[_Key, _Sized]] = []
+    for shard, answered in read.answers.items():
+        # The window's end is the statement's, a namespace's not read among its rows.
+        last = next((r for r in answered if r["last"]), None)
+        full = not candidates and last is not None and int(last["read"]) >= window
+        found = [_Sized(_row_key(r), int(r["size"])) for r in read.rows(shard) if r["passed"]]
+        windows.append(Window(found, None if last is None else _row_key(last), full))
+    return domain.merged(windows, lambda d: d.key)
+
+
+async def _texts(g: _Grep, kept: Sequence[_Key]) -> list[_Doc]:
+    """One text statement a shard holding a document of `kept`: the passing ones in key
+    order, each with its rows."""
+    if not kept:
+        return []
+    seconds = g.seconds()
+    # Routed by the entry the read passes: a retry after a move reads the new shards.
+    by_ns: dict[int, list[bytes]] = {}
+    for ns, doc_key in kept:
+        by_ns.setdefault(ns, []).append(doc_key)
+
+    async def statement(shard: int, held: Sequence[Entry]) -> ShardRows:
+        keys = [
+            (e.ns_id, k) for e in held for k in by_ns.get(e.ns_id, ()) if e.shard_of(k) == shard
+        ]
+        sql, params = store.grep_sql(
+            held[0].org_id, [e.ns_id for e in held], g.scope, g.check, keys
+        )
+        return await hedged(
+            shard,
+            GREP_KIND,
+            lambda client, qid: store.run(client, sql, params, store.keyed(qid, seconds=seconds)),
+        )
+
+    def shards(e: Entry) -> set[int]:
+        return {e.shard_of(k) for k in by_ns.get(e.ns_id, ())}
+
+    read = await store.read_shards(g.org, g.resolution, statement, shards=shards)
+    g.left_out |= set(read.left_out)
+    by_id = {e.ns_id: e for e in read.entries.values()}
+    docs: dict[_Key, _Doc] = {}
+    for r in read.all_rows():
+        key = _row_key(r)
+        docs.setdefault(key, _Doc(by_id[key[0]], key[1], [])).rows.append(r)
+    return [docs[key] for key in sorted(docs)]
+
+
+async def _page(
+    g: _Grep, start: _Key | None, inclusive: bool, candidates: Sequence[_Candidate] = ()
+) -> _Page:
+    """A page from `start` (past it unless `inclusive`), of `candidates` when given: the
+    documents its sizes statements found, in key order while their text fits
+    `knowledge_content_grep_page_chars`, all shards together, and at least the first, read
+    by the text statements. The page ends at the sizes' cut, or at its last document when
+    the next did not fit."""
+    sized, cut = await _sizes(g, start, inclusive, candidates)
+    kept = domain.fitted(sized, lambda d: d.size, settings.knowledge_content_grep_page_chars)
+    if len(kept) < len(sized):
+        cut = kept[-1].key
+    return await _texts(g, [d.key for d in kept]), cut
+
+
+async def _doc_texts(g: _Grep, docs: Sequence[_Doc]) -> list[DocText]:
+    """The page's documents' served text: one Postgres statement reads their source keys,
+    and each is opened and cut as a get cuts it. A document whose key is gone or whose
+    rows are not all there is passed over and not counted."""
+    refs = {_key_ref(d.entry.namespace, d.head) for d in docs if d.head["wrapped_key"]}
+    keys = await _source_keys(g.org, refs)
+    include = g.check.include_hidden
+    out = []
+    for d in docs:
+        opened = _opened(d.entry, d.head, d.rows, keys.get(_key_ref(d.entry.namespace, d.head)))
+        if opened is None:
+            out.append(DocText(d.entry.namespace, d.uri, b"", hit=False, counted=False))
+            continue
+        s = hidden_reads.counted(
+            domain.served(opened, d.head["hidden_visible"], include_hidden=include),
+            op="knowledge.grep",
+            include=include,
+        )
+        out.append(
+            DocText(
+                d.entry.namespace,
+                d.uri,
+                s.text.encode(),
+                hit=True,
+                hidden=passage_lines(s.text, s.passages),
+                source_class=fenced_class(str(d.head["source_class"])),
+            )
+        )
+    return out
+
+
+async def _scan(g: _Grep, start: _Key | None, inclusive: bool) -> AsyncGenerator[_Page]:
+    """Pages of every document in key order from `start` (past it unless `inclusive`). Ends
+    without its last page when a statement ran out of time."""
+    while True:
+        page = await _in_time(_page(g, start, inclusive))
+        if page is None:
+            return
+        yield page
+        _, cut = page
+        if cut is None:
+            return
+        start, inclusive = cut, False
+
+
+async def _narrowed(
+    g: _Grep, branches: Sequence[frozenset[int]], start: _Key | None, inclusive: bool
+) -> AsyncGenerator[_Page]:
+    """Pages of the documents whose postings hold a branch's terms, from `start` (past it
+    unless `inclusive`), a page of the narrowed ones at a time, narrowing again once they
+    run out while a shard had more. A first narrowing past its time pages every document
+    instead; a later statement's ends the pages without their last."""
+    size = settings.knowledge_content_grep_page_documents
+    while True:
+        at, with_key = None, inclusive
+        if start is not None:
+            at = (start[0], content_postings.doc_key8(start[1]))
+            # Two documents may share a posting key: narrow from `start`'s own posting key
+            # unless no document key of it lies past `start`.
+            with_key = inclusive or start[1] != content_postings.full_keys(at[1])[1]
+        found = await _in_time(_narrow(g, branches, at, with_key))
+        if found is None:
+            if g.first:
+                async for scanned in _scan(g, start, inclusive):
+                    yield scanned
+            return
+        candidates, narrowed = found
+        while candidates:
+            batch = candidates[:size]
+            page = await _in_time(_page(g, start, inclusive, batch))
+            if page is None:
+                return
+            docs, cut = page
+            if cut is None:
+                # The next page starts past every key the batch's last posting key names.
+                cut = (batch[-1].ns_id, content_postings.full_keys(batch[-1].key8)[1])
+                candidates = candidates[size:]
+            else:
+                # The batch's text did not fit the page: the candidates from the posting key
+                # of the page's last document on.
+                last = (cut[0], content_postings.doc_key8(cut[1]))
+                candidates = [c for c in candidates if c >= last]
+            done = not candidates and narrowed is None
+            yield docs, None if done else cut
+            if done:
+                return
+            start, inclusive = cut, False
+        if narrowed is None:
+            yield [], None
+            return
+        # Every shard's candidates up to the narrowing's cut were read: narrow again past it.
+        start, inclusive = (narrowed[0], content_postings.full_keys(narrowed[1])[1]), False
+
+
+async def grep(
+    org: str,
+    namespaces: Sequence[str],
+    principals: frozenset[bytes],
+    pattern: str,
+    *,
+    mode: Mode = "literal",
+    ignore_case: bool = False,
+    limit: int = 100,
+    context: int = 0,
+    after: GrepPlace | None = None,
+    include_hidden: bool = False,
+    shared_only: bool = False,
+    strict: bool = False,
+    audience: Collection[str] = (),
+    labels: LabelScope | None = None,
+) -> ContentGrep:
+    """The lines of `namespaces`' live documents matching `pattern`, in key order from
+    `after`, at most `limit`, each with `context` lines either side, numbered in each
+    document's served text, as a caller of `principals` reads them. A pattern that requires
+    whole words pages through the documents its narrowing finds; any other pages through
+    every document. No page starts after `GREP_DEADLINE_S`. The first page's statements and
+    scan run whatever the clock says, so a call moves past its cursor, and every other
+    statement, a first narrowing too, stops at that deadline. `include_hidden` is refused
+    before any read unless a person asks over HTTP."""
+    if include_hidden:
+        document_rules.require_person("include_hidden")
+    matcher = grep_match.build(pattern, mode, ignore_case)
+    branches = domain.grep_terms(pattern, mode, ignore_case)
+    deadline = time.monotonic() + GREP_DEADLINE_S
+    resolution, scope = await _scope(org, namespaces, principals, audience=audience, strict=strict)
+    if not resolution.placed:
+        return ContentGrep([], None, 0, _coverage(resolution.left_out))
+    check = HeadCheck(labels, include_hidden, shared_only)
+    g = _Grep(org, resolution, scope, check, deadline, set(resolution.left_out))
+    start = None if after is None else (after.ns_id, after.doc_key)
+    inclusive = after is None or after.line != PAST
+    line = after.line if after is not None and after.line > 0 else 0
+    resume = start if line else None
+    pages = (
+        _scan(g, start, inclusive) if branches is None else _narrowed(g, branches, start, inclusive)
+    )
+    found: list[Found] = []
+    scanned = 0
+    place = after
+
+    def answer(at: GrepPlace | None) -> ContentGrep:
+        return ContentGrep(found[:limit], at, scanned, _coverage(g.left_out))
+
+    async with aclosing(pages):
+        async for docs, cut in pages:
+            held = next((d for d in docs if d.key == resume), None)
+            resumed = None if held is None else (held.entry.namespace, held.uri, line)
+            result = grep_match.scan_rows(
+                await _doc_texts(g, docs),
+                matcher,
+                context=context,
+                resume=resumed,
+                room=limit + 1 - len(found),
+                # The first page scans whatever the clock says, so a call moves on.
+                deadline=None if g.first else deadline,
+            )
+            g.first = False
+            found += result.found
+            scanned += result.counted
+            if result.stopped_by == "room":
+                last = found[limit]
+                where = (last.namespace, last.source_uri)
+                doc = next(d for d in docs if (d.entry.namespace, d.uri) == where)
+                return answer(GrepPlace(doc.entry.ns_id, doc.doc_key, last.line - 1))
+            if result.stopped_by == "deadline":
+                doc = docs[result.documents]
+                return answer(GrepPlace(doc.entry.ns_id, doc.doc_key, line if doc is held else 0))
+            if cut is None:
+                return answer(None)
+            place = GrepPlace(*cut, PAST)
+            if time.monotonic() >= deadline:
+                return answer(place)
+            resume = None
+    return answer(place)
+
+
+__all__ = [
+    "GET_SHAPE",
+    "PAST",
+    "ContentDocument",
+    "ContentGet",
+    "ContentGrep",
+    "ContentListing",
+    "GrepPlace",
+    "ListedDocument",
+    "get",
+    "grep",
+    "list_page",
+]

@@ -544,7 +544,7 @@ for (const width of [1400, 375]) {
       await expect(name).toBeFocused();
       // The destination is the place the dialog opened from, with who can see it under it.
       await expect(dialog.getByLabel("Destination", { exact: true })).toContainText("Research");
-      await expect(dialog.getByRole("group", { name: "Who can see it" })).toContainText("No one is named on it");
+      await expect(dialog.getByRole("group", { name: "Who can see it" })).toContainText("No members listed");
       await expect(dialog.getByRole("radio", { name: "My connected account", exact: true })).toBeChecked();
       await expect(dialog.getByText(`Using ${SUBJECT}.`, { exact: true })).toBeVisible();
       // A writer is not the collection's admin: the shared credential stays listed, unavailable.

@@ -800,7 +800,7 @@ def test_arms_parse_as_a_comma_list_beside_the_identity_providers_address() -> N
     plain = dsl.parser().parse_args(_argv())
     assert plain.arms == [] and not plain.dry_run
     assert (plain.idp_host, plain.idp_port) == (arms.IDP_HOST, arms.IDP_PORT)
-    assert set(dsl.ARMS) == {"observed", "recheck", "per-item"}
+    assert set(dsl.ARMS) == {"observed", "recheck", "admission", "per-item"}
     assert dsl.ARMS["per-item"] is dpi.ARM
     assert (plain.per_item_rows, plain.per_item_baseline) == (dpi.DEFAULT_ROWS, None)
 
@@ -827,6 +827,10 @@ def test_the_per_item_arm_is_refused_under_the_postgres_authority_before_any_cal
     [
         (["--arms", "nope"], "no such arm: nope"),
         (["--arms", "observed"], "--upstream-cert must name a readable file"),
+        (
+            ["--arms", "admission"],
+            "--upstream-cert must name a readable file for the arms admission",
+        ),
         (
             ["--arms", "recheck", "--upstream-cert", "{cert}"],
             "--upstream-key must name a readable file",
@@ -868,7 +872,8 @@ def test_the_dry_run_prints_the_order_the_checks_and_each_arms_wall_time(
     key.write_text("k")
     files = ["--upstream-cert", str(cert), "--upstream-key", str(key)]
     cap = ["--observed-presenters", "10000"]
-    assert dsl.main(_argv("--arms", "recheck,observed", *files, *cap, "--dry-run")) == 0
+    requested = "recheck,observed,admission"
+    assert dsl.main(_argv("--arms", requested, *files, *cap, "--dry-run")) == 0
     out = capsys.readouterr().out
     assert "the identity provider on 127.0.0.1:7787" in out
     # The deployment's rate model of the default workload, read in this process.
@@ -878,6 +883,7 @@ def test_the_dry_run_prints_the_order_the_checks_and_each_arms_wall_time(
     assert "the deployment lists 10,000 presenters of 442 requests each" in shared
     assert "4. arm recheck: 17 min under the mix, after the observed setup" in out
     assert "5. arm observed: 2.0 h under the mix\n" in out
+    assert "6. arm admission: 17 min under the mix\n" in out
 
 
 def _arm_world(order: list[str], *, shared_why: str | None = None) -> dict[str, arms.Arm]:

@@ -500,8 +500,7 @@ _INSTEAD: dict[str, str] = {
         "the CLI's `loom call` with this operation",
     ),
     "knowledge.source.held": person_decision(
-        "on the dashboard's Document sources page, where a source's Held link lists each "
-        "held value masked",
+        "in Documents → Sources, where a source's Held link lists each held value masked",
         "`loom sources held` with the source's namespace and name (the SDK CLI)",
     ),
     "knowledge.source.import_archive": person_decision(
@@ -923,8 +922,8 @@ _PERSON_FIELD_INSTEAD = {
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
     **dict.fromkeys(LABEL_FIELDS, _LABEL_SETTINGS),
     "confirm_channels": (
-        "A person confirms a channel's notice: in the dashboard (Document sources → the "
-        "source → Channels waiting for their notice) or with `loom knowledge source update "
+        "A person confirms a channel's notice in Documents → Sources → the "
+        "source → Channels waiting for their notice or with `loom knowledge source update "
         "--namespace <ns> --name <source> --confirm-channel <id>`, which prints the notice to "
         f"post and the command that confirms it, pinned to that notice. {_NO_WORKAROUND}"
     ),
@@ -1025,8 +1024,9 @@ _PERSON_FIELD_INSTEAD = {
 }
 # The texts of a field whose refusal says something else on one op, by (op, field): an
 # export's `scope_type` is refused only for a person's words and items, a grant's
-# `subject` only for `public`, and an assignment's `profile_digest` only for a digest
-# the source is not bound to.
+# `subject` only for `public`, an assignment's `profile_digest` only for a digest the
+# source is not bound to, and its `upstream_rights` only for a `none` the source does
+# not hold.
 _OP_FIELD_INSTEAD = {
     ("grants.create", "subject"): _PUBLIC_GRANT,
     ("knowledge.source.worker_assign", "profile_digest"): (
@@ -1036,6 +1036,13 @@ _OP_FIELD_INSTEAD = {
         "--profile-digest <digest>` and the assignment's other flags (the server CLI). To "
         "change another field of an assignment, send the digest it is already bound to. "
         f"{_NO_WORKAROUND}"
+    ),
+    ("knowledge.source.worker_assign", "upstream_rights"): (
+        "A person declares that a worker source's upstream restricts no items per reader, "
+        "which lets every reader of its namespace read it with no acknowledgement: in the "
+        "dashboard (the source's Edit assignment), or over HTTP with `loom call "
+        "knowledge.source.worker_assign` and upstream_rights=none. Declaring per_item stays "
+        f"callable here. {_NO_WORKAROUND}"
     ),
     ("erasure.export", "scope_type"): (
         "Only the speaker scope is refused here: a person previews a person's words and "

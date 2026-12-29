@@ -50,6 +50,8 @@ NS = "docs"
 DECKS = "00000000-0000-4000-8000-0000000000d1"
 NOTES = "00000000-0000-4000-8000-0000000000d2"
 CHAT = "00000000-0000-4000-8000-0000000000c1"
+# The namespace's mirror, where a per-item source's copies live.
+MIRROR = "acl-0123456789abcdef01234567"
 # The instant the pass's clock reads (`utc_now`), fixed for the run; the row versions are
 # the wall clock's, as the store's are, so they follow it.
 NOW = datetime.now(UTC)
@@ -952,6 +954,25 @@ def test_a_source_in_backfill_or_new_to_the_last_scan_waits_while_another_scans(
     clock = dm.PassClock.starting(600.0)
     ready = asyncio.run(dm.discover(ORG, sources, clock, dm.MiningPassResult()))
     assert [m.sid for m in ready] == [NOTES] and world.scans == []
+
+
+def test_a_source_withheld_for_an_acknowledgement_mines_nothing(world: _World) -> None:
+    """Fails when a source withheld past the deadline of an acknowledgement it lacks is
+    named to mine, or one that mined when the pass found it and is withheld when its
+    turn comes is still mined."""
+    past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    held = dataclasses.replace(
+        _drive(), items=[{"type": "folder", "id": FOLDER}], credential_mode="shared"
+    )
+    assert dm.collection_wide_ack.state(held) == "ack_due"
+    world.sources = [held, _drive("notes", NOTES)]
+    found = asyncio.run(dm.mining_sources(ORG, world.sources))
+    assert [m.sid for m in found] == [DECKS, NOTES]
+    assert asyncio.run(dm._still_mines(found[0]))
+    world.sources = [dataclasses.replace(held, ack_due_at=past), _drive("notes", NOTES)]
+    assert dm.collection_wide_ack.withheld(world.sources[0])
+    assert not asyncio.run(dm._still_mines(found[0]))
+    assert [m.sid for m in asyncio.run(dm.mining_sources(ORG, world.sources))] == [NOTES]
 
 
 # --- Mining ---
@@ -1903,6 +1924,55 @@ def test_a_chat_document_waits_for_its_channel_s_notice(world: _World) -> None:
     reasons = sorted(r.reason for r in world.table.rows.values() if r.state == "waiting")
     assert reasons == ["no_entry", "pending_notice"]
     assert world.gauge[-1] == (1, 1)
+
+
+def test_a_per_item_chat_source_mines_its_mirror_copies_once_told_and_the_fleet_reads_them(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a copy of a chat source kept for its channels' members, which lives in
+    its namespace's mirror, is mined by the switch its registration row holds rather than
+    the one in its controls, before its channel's members were told by a notice that names
+    mining, or before every live build reads a decision there through its item's list."""
+    from server.memory.app import decision_gates
+
+    ready = False
+
+    async def per_item_ready() -> bool:
+        return ready
+
+    monkeypatch.setattr(decision_gates, "per_item_ready", per_item_ready)
+    src = dataclasses.replace(
+        _chat(),
+        access=MIRRORED_ACCESS,
+        mirror=MIRROR,
+        kind_options={"private_channels": {"access": "members"}},
+        mine_decisions=True,
+    )
+    world.sources = [src]
+    told = {"read_from": "2026-12-01T00:00:00+00:00", "status": "ok", "mining_notice": "named"}
+    world.follow[CHAT] = {
+        "slack_channels": {"G1": told, "G2": {**told, "mining_notice": "pending"}}
+    }
+    copies = [f"slack://T0ACME01/{c}/1765700000.000100#{CHAT}" for c in ("G1", "G2", "G3")]
+    for uri in copies:
+        world.write(
+            uri,
+            src=dataclasses.replace(src, namespace=MIRROR),
+            item_type="slack_thread",
+            said=NOW - timedelta(days=1),
+        )
+    world.run()
+    assert world.mined == []  # its row's switch is no admin's choice
+    world.controls_of(src, '{"mine_decisions": true}')
+    world.run()
+    assert world.mined == []
+    waits = {r.source_uri: r.reason for r in world.table.rows.values() if r.state == "waiting"}
+    assert waits == dict(zip(copies, ["rollout", "pending_notice", "no_entry"], strict=True))
+    ready = True
+    world.shift = timedelta(seconds=mining.LAST_WAIT_S)
+    world.run()
+    assert world.uris_mined() == [copies[0]]
+    assert {r.doc_namespace for r in world.table.rows.values()} == {MIRROR}
 
 
 # --- Uploads ---

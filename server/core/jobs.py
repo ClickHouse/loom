@@ -541,13 +541,14 @@ FROM loom.jobs j WHERE j.kind = $1 AND j.created_at < now() - make_interval(secs
 ORDER BY j.created_at, j.id LIMIT $5
 """
 # The candidates still of the kind, past the retention and quiet, with their payloads: an
-# upload or a run that began since the read keeps its job for a later pass. Fenced as the
-# sweeps are.
+# upload or a run that began since the read keeps its job for a later pass, and so does an
+# org a move fenced since (`_UNFENCED`), whose fence would refuse the whole delete. Fenced
+# by the workers election's term, as the sweeps are.
 _DELETE_QUIET = f"""
 WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
     SELECT ctid FROM loom.jobs j WHERE j.kind = $1
       AND (j.org, j.id) IN (SELECT o, i FROM unnest($4::text[], $5::uuid[]) AS k(o, i))
-      AND j.created_at < now() - make_interval(secs => $3) AND {QUIET}
+      AND j.created_at < now() - make_interval(secs => $3) AND {QUIET} AND {_UNFENCED}
       AND {election_fence.fence(6, 7)}
     FOR UPDATE SKIP LOCKED)
     RETURNING org, id, created_at, coalesce((payload->>'received')::bigint, 0) AS received,
@@ -1683,8 +1684,8 @@ async def enqueued_candidates(
 
 
 async def delete_quiet(kind: str, keep_s: float, keys: Sequence[Candidate]) -> list[Swept]:
-    """Delete the candidates still of `kind`, enqueued more than `keep_s` ago and quiet, in
-    one statement; returns those it deleted."""
+    """Delete the candidates still of `kind`, enqueued more than `keep_s` ago and quiet, of
+    an org no move has fenced since the read, in one statement; returns those it deleted."""
     if not keys:
         return []
     args = (kind, pg.insert_bound_s(), float(keep_s), [k.org for k in keys], [k.id for k in keys])

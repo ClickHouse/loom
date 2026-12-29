@@ -316,8 +316,8 @@ def test_the_statistics_read_sums_each_term_and_returns_its_crossings_alone() ->
     assert stats[1, c] == TermStats(0, ())
     assert (2, 0) not in stats
     assert stats[2, a] == TermStats(6, ((2, 0, 6),))
-    terms = {t: postings.merged([s for (_, u), s in stats.items() if u == t]) for t in (a, b)}
-    summed = postings.summed(ScopeStats(9, 1850, {t: s for t, s in terms.items() if s}), [a, b])
+    terms = {t: {ns: s for (ns, u), s in stats.items() if u == t} for t in (a, b)}
+    summed = postings.summed(ScopeStats(9, 1850, terms, (1, 2)), [a, b])
     assert (summed.n, summed.avgdl) == (9, 1850 / 9)
     assert summed.idfs == {a: bm25.idf(held.chunks + 6, 9), b: bm25.idf(2, 9)}
 
@@ -364,12 +364,6 @@ def test_the_shards_posting_key_of_a_document_key_is_the_builders() -> None:
         {"keys": [k.hex() for k in _DOC_KEYS]},
     )
     assert [int(v) for v in row["found"]] == [postings.doc_key8(k) for k in _DOC_KEYS]
-
-
-def test_one_row_a_chunk_version() -> None:
-    hit = postings.Hit(1, postings.doc_key8(KEY), 3, 0, 4, 0, 0, 2.5)
-    other = hit._replace(chunk=1)
-    assert postings.one_per_chunk([hit, hit._replace(group_index=5), other]) == [hit, other]
 
 
 def test_the_recount_runs_on_its_interval_within_its_own_deadline(

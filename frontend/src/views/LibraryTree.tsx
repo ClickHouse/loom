@@ -18,7 +18,13 @@ import {
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { type CollectionCreated, createCollection, type CollectionEntry, type DocumentRulesOut } from "../api";
+import {
+  type CollectionCreated,
+  createCollection,
+  isAuthDisabled,
+  type CollectionEntry,
+  type DocumentRulesOut,
+} from "../api";
 import { holdsDrafts, holdsPrefixes } from "../api/documentRules";
 import { toastError } from "../components/Toast";
 import { fieldError } from "../components/ui/fieldError";
@@ -372,6 +378,7 @@ export const LibraryTree = memo(function LibraryTree({
       className="library-tree"
       style={{ maxHeight: viewHeight }}
     >
+      <p className="section-label px-2">Library</p>
       <ul>
         {/* Every place's documents in one list, above the places. */}
         <li>
@@ -439,12 +446,15 @@ export const LibraryTree = memo(function LibraryTree({
         </p>
       )}
       <div className="library-tree-foot">
+        {makes && !making && (
+          <p className="px-2 text-xs text-text-muted">Group documents in a collection to manage who can read them.</p>
+        )}
         {!makes ? null : making ? (
           <NewCollectionForm
             org={org}
             parent={into?.namespace ?? ""}
             label={into ? `New collection in ${distinctTitle(into, repeated)}` : "New collection at the top level"}
-            hint={newCollectionReaders(!!into, current === null ? (namespace ?? "") : "")}
+            hint={newCollectionReaders(!!into, current === null ? (namespace ?? "") : "", isAuthDisabled())}
             claimCreateVersion={claimCreateVersion}
             onClose={stopMaking}
             onCreated={onCreated}

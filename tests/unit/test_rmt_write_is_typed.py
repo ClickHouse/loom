@@ -252,6 +252,10 @@ _EMBEDDING_ALLOW: dict[tuple[str, str], str] = {
         "apply_rollback builds each stub with build_embedding_row (_stub); _write's nested "
         "follow-up inserts them under the commit's lease"
     ),
+    ("server/memory/app/decision_moves.py", "_copy_search"): (
+        "inserts the key's search documents as `decision_moves.embedding_rows` read them, "
+        "every column, with only the namespace replaced"
+    ),
     ("server/memory/workers/embedding.py", "_insert"): (
         "run_pass hands it the pass's rows, each built with build_embedding_row (its retry "
         "stubs, _replacement_rows, _stubs_still_served); _insert only sends them, a "

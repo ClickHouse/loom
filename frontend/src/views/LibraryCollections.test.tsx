@@ -1062,7 +1062,7 @@ describe("the Library on a collection", () => {
     history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     expect(await screen.findByText("This collection is empty")).toBeInTheDocument();
-    expect(screen.getByText(/file, or a folder of them: the server extracts each/)).toBeInTheDocument();
+    expect(screen.getByText(/file or a folder. You and your agents can search the text/)).toBeInTheDocument();
   });
 
   it("says folders wait for the list when the Library's collections failed to load", async () => {

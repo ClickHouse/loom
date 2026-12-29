@@ -862,6 +862,14 @@ lookup routes, recognized file mentions, filtered searches other than `path_pref
 fan-out, fan-in sorting or filtering, abstentions and results a reranker already
 ordered.
 
+For an explicit question such as `How does parse_request reach write_record?`,
+the walk can put the steps of a unique shortest call path after the two exact
+matches. When only the middle step of a four-call path has support from both
+endpoints, it comes first, followed by the other two steps in call order.
+Each step needs a verified definition in the search results or in a batch the
+walk already needs. If all steps have graph support, two shortest paths tie
+or the graph is sampled, the selected method keeps its ordinary ranking.
+
 A Python function hit can start at a decorator above the definition. The
 walk accepts that earlier line only when a live chunk for the same symbol
 at the file's indexed revision spans the definition and starts on that

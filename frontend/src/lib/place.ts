@@ -251,6 +251,7 @@ function focusHeading(h1: HTMLElement): void {
  *  out. Where the focus is held, the element is only scrolled into view. */
 export function arriveAt(note?: string | null, focusKey?: string | null): void {
   cancelPending?.();
+  const initialFocus = document.activeElement;
   const toHeading = (h1: HTMLElement) => {
     if (!focusHeldByDialog()) focusHeading(h1);
     announce(note || h1.textContent || "");
@@ -262,8 +263,13 @@ export function arriveAt(note?: string | null, focusKey?: string | null): void {
       if (focusKey) {
         const target = keyedTarget(focusKey);
         if (target) {
-          target.scrollIntoView({ block: "nearest" });
-          if (!focusHeldByDialog()) target.focus({ preventScroll: true });
+          // A toggle can already have focus. Let a user who tabbed into its panel stay there.
+          const current = document.activeElement;
+          const movedOn = initialFocus === target && current !== target && current !== document.body;
+          if (!movedOn) {
+            target.scrollIntoView({ block: "nearest" });
+            if (!focusHeldByDialog()) target.focus({ preventScroll: true });
+          }
           announce(note || h1.textContent || "");
           return true;
         }

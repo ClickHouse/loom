@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   uploadKnowledgeFile: vi.fn(),
+  isAuthDisabled: vi.fn(() => false),
   ingestKnowledge: vi.fn(),
   knowledgeIngestStatus: vi.fn(),
   listKnowledge: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock("../components/Toast", async (importOriginal) => ({
 import {
   createCollection,
   ingestKnowledge,
+  isAuthDisabled,
   type KnowledgeFormats,
   knowledgeIngestStatus,
   listKnowledge,
@@ -618,7 +620,8 @@ describe("BatchUpload", () => {
     const folderEntries = (paths: string[]) =>
       paths.map((p) => ({ file: new File(["x"], p.split("/").pop() ?? p), path: p }));
 
-    it("shows what the folder upload makes before anything is sent", async () => {
+    it.each([false, true])("explains nested folder access before uploading with sign-in off=%s", async (off) => {
+      vi.mocked(isAuthDisabled).mockReturnValue(off);
       const rows = [team, { ...team, namespace: "col-q3", parent: "col-team", title: "Q3" }];
       render(
         <BatchUpload
@@ -634,6 +637,13 @@ describe("BatchUpload", () => {
       );
       const made = await screen.findByRole("list", { name: "Collections the folders go to" });
       expect(screen.getByText("Creates 1 collection in Team:")).toBeInTheDocument();
+      if (off) {
+        expect(made).toHaveAccessibleDescription(/Everyone who can reach this server/);
+      } else {
+        expect(made).toHaveAccessibleDescription(
+          /inherit all grants except public access.*Existing collections may have additional readers/,
+        );
+      }
       // The path's steps split by a chevron, heard as a slash.
       expect(
         within(made)
@@ -709,6 +719,24 @@ describe("BatchUpload", () => {
       expect(screen.getByRole("button", { name: "Upload 2 files into Q3" })).toBeInTheDocument();
     });
 
+    it("explains access when matching one folder and creating another", async () => {
+      const docs = { namespace: "col-docs", parent: "", personal: false, role: "admin", title: "Docs" } as const;
+      render(
+        <BatchUpload
+          identity={{ org: "o", namespace: "col-me-1" }}
+          place="My files"
+          entries={folderEntries(["Docs/a.md", "New/b.md"])}
+          formats={FORMATS}
+          formatsRead
+          onAdded={() => {}}
+          onClose={() => {}}
+          tree={{ rows: [mine, docs], shown: mine }}
+        />,
+      );
+      const choice = await screen.findByRole("radio", { name: /Use one top-level collection per folder/ });
+      expect(choice).toHaveAccessibleDescription(/Existing collections keep their readers/);
+    });
+
     it("says only the new collections inside a top-level one already there, on My files", async () => {
       const docs = { namespace: "col-docs", parent: "", personal: false, role: "admin", title: "Docs" } as const;
       render(
@@ -724,6 +752,8 @@ describe("BatchUpload", () => {
         />,
       );
       expect(await screen.findByText("Creates 2 collections:")).toBeInTheDocument();
+      const choice = screen.getByRole("radio", { name: /Add the files to Docs/ });
+      expect(choice).toHaveAccessibleDescription(/Existing collections keep their readers/);
     });
 
     it("names the collection that folders differing only in case become on the Upload button", async () => {
@@ -1674,7 +1704,7 @@ describe("BatchUpload", () => {
       );
       const nest = await screen.findByRole("radio", { name: "Make Q3 a top-level collection" });
       expect(nest).toHaveAccessibleDescription(
-        "A top-level collection belongs to the org: only the members you add read it.",
+        "A new top-level collection starts with one admin grant for you. Existing collections keep their readers.",
       );
       expect(screen.getByRole("button", { name: "Upload 3 files into Q3 and My files" })).toBeInTheDocument();
     });
