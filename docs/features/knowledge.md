@@ -9765,6 +9765,12 @@ applies to the ordinary results only. A linked passage need not repeat the query
 but it must still match `contains` if set. The search reuses the query vector to choose
 passages. A further link from one of those passages adds no result.
 
+When the linked addresses exceed `search_top_k_max`, the search reports
+`link_graph_cut` in `degraded`. It gives typed links priority and fills the remaining
+places with Markdown addresses in result order. With only Markdown links, it keeps
+the nearest passages. Above `knowledge_links_traverse_max_nodes`, it skips the extra
+search and reports the same warning.
+
 At most a quarter of `top_k` slots, rounded down with a minimum of one, can go to linked
 passages. The first result, the results that led to a chosen passage, glossary passages
 and matches on words, literal text or exact keys keep their places. If no slot is

@@ -84,6 +84,15 @@ def _resolve(links: list[Addresses], visible: set[Document]) -> set[Document]:
     return found
 
 
+def _add_replacement(hit: _SearchHit, neighbors: dict[Document, str]) -> None:
+    # A document declares what it replaces. Follow that edge in reverse only.
+    repl = hit.replaced_by
+    if repl and repl.readable:
+        dest = (repl.namespace, repl.source_uri)
+        if dest != stored_at(hit):
+            neighbors[dest] = "supersedes"
+
+
 async def _edges(input: KnowledgeSearchInput, seeds: list[_SearchHit]) -> Edges:
     # Read strong links with the fetch's visibility and field masking. Keep the
     # caller's expand.links request independent of the links used for ranking.
@@ -118,18 +127,17 @@ async def _edges(input: KnowledgeSearchInput, seeds: list[_SearchHit]) -> Edges:
                     found.get(dest, ""), 0
                 ):
                     found[dest] = relation
-        # A document declares what it replaces. Follow that edge in reverse only.
-        repl = hit.replaced_by
-        if repl and repl.readable:
-            dest = (repl.namespace, repl.source_uri)
-            if dest != key:
-                found[dest] = "supersedes"
+        _add_replacement(hit, found)
         edges[key] = found
     return edges
 
 
 async def _search_neighbors(
-    input: KnowledgeSearchInput, output: KnowledgeSearchOutput, targets: set[Document]
+    input: KnowledgeSearchInput,
+    output: KnowledgeSearchOutput,
+    targets: set[Document],
+    edges: Edges,
+    links: dict[Document, list[Addresses]],
 ) -> knowledge_search.CheckedSearch | None:
     """Read passages by their stored addresses under the ordinary search's filters,
     source plan and audience. Reuse the original vector even on a lexical seed search.
@@ -171,6 +179,21 @@ async def _search_neighbors(
     if len(targets) > settings.knowledge_links_traverse_max_nodes:
         degradations.partial("knowledge", "link_graph_cut", "too many candidate documents")
         return None
+    if len(targets) > resolved.input.top_k:
+        degradations.partial("knowledge", "link_graph_cut", "candidate page full")
+        # Give readable typed links a place before semantic distance cuts the page.
+        # The final ranking also accounts for the links the candidates carry.
+        ranked = link_ranking.rank(list(edges), edges, {t: set() for t in targets})
+        if ranked:
+            page = {n.document for n in ranked[: resolved.input.top_k]}
+            # Follow seed order and try a relative address before its root fallback.
+            addresses = (t for group in links.values() for pair in group for t in pair)
+            for address in addresses:
+                if len(page) == resolved.input.top_k:
+                    break
+                if address in targets:
+                    page.add(address)
+            targets = page
     if len(targets) == 1:
         resolved.input.top_k = 1
     resolved.input._links = dataclasses.replace(terms, linked=tuple(sorted(targets)))
@@ -308,11 +331,14 @@ def _alerts(results: list[_SearchHit], edges: Edges) -> None:
     """Only name hits still on the page after folding replacements."""
     refs = {stored_at(h): h.ref for h in reversed(results)}
     for i, hit in enumerate(results):
+        # Returned hits can name a replacement even beyond the traversal seed limit.
+        neighbors = edges.get(stored_at(hit), {}).copy()
+        _add_replacement(hit, neighbors)
         alerts = [
             LinkAlert(
                 relation="supersedes" if kind == "supersedes" else "contradicts", ref=refs[other]
             )
-            for other, kind in sorted(edges.get(stored_at(hit), {}).items())
+            for other, kind in sorted(neighbors.items())
             if refs.get(other) and kind in ("contradicts", "supersedes")
         ]
         if alerts:
@@ -335,7 +361,9 @@ async def _expand(
     targets = {t for neighbors in edges.values() for t in neighbors}
     targets.update(t for group in links.values() for options in group for t in options)
     targets.difference_update(direct)
-    checked = await _search_neighbors(input, output, targets) if room and targets else None
+    checked = (
+        await _search_neighbors(input, output, targets, edges, links) if room and targets else None
+    )
     try:
         candidates = _eligible(output, checked, targets, input.dedupe) if checked else {}
         visible = direct.keys() | candidates.keys()

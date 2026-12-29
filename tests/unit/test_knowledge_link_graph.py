@@ -153,6 +153,24 @@ def test_hubs_rank_lower_and_only_visible_documents_count() -> None:
     ].score == pytest.approx(1.1 / 2**0.5)
 
 
+@pytest.mark.parametrize(("count", "readable"), [(50, True), (51, True), (51, False)])
+async def test_replacement_alert_across_seed_limit(
+    monkeypatch: pytest.MonkeyPatch, count: int, readable: bool
+) -> None:
+    monkeypatch.setattr(link_graph.settings, "knowledge_links_traverse_max_seeds", 50)
+    monkeypatch.setattr(links_expand, "fleet_at_cached", AsyncMock(return_value=False))
+    hits = [_hit(Q), *(_hit(f"docs/{i}.md") for i in range(count - 2)), _hit(P)]
+    for i, hit in enumerate(hits):
+        hit.ref = f"ref-{i}"
+        hit.lexical_score = 1
+    hits[-1].replaced_by = ReplacedByOut(readable=readable, namespace="pub", source_uri=Q)
+    page = KnowledgeSearchOutput(results=hits, embedding_model="test")
+    answer = await link_graph._expand(_input(link_graph=True, top_k=count, dedupe=False), page)
+    assert [a.model_dump() for a in answer.results[-1].link_alerts] == (
+        [{"relation": "supersedes", "ref": "ref-0"}] if readable else []
+    )
+
+
 @pytest.mark.parametrize("readable", [True, False])
 async def test_replacement_must_be_readable_and_served(
     monkeypatch: pytest.MonkeyPatch, readable: bool
@@ -433,3 +451,51 @@ async def test_replacement_folds_before_displacing_another_hit(
     assert answer.results[0].ranked_by == "link_graph"
     assert answer.results[0].link_score == 1.5
     assert not old.alternates
+
+
+@pytest.mark.parametrize("count", [99, 100])
+@pytest.mark.parametrize("relation", ["supersedes", "contradicts"])
+async def test_linked_alert_beyond_semantic_page(
+    monkeypatch: pytest.MonkeyPatch, count: int, relation: str
+) -> None:
+    from server.knowledge.app.source_access import ReadPlan
+    from tests.unit.test_knowledge_search_evidence import _chunk, _row, _search
+
+    # The typed link points to the least similar passage.
+    nearby = [f"docs/{i}.md" for i in range(count)]
+    rows = [_row(uri, {}) for uri in [P, *nearby, Q]]
+    ordinary = await _search(monkeypatch, rows, [_chunk(P)], dedupe=False)
+    monkeypatch.setattr(link_graph.settings, "search_top_k_max", 100)
+    monkeypatch.setattr(source_access, "prepare", AsyncMock(return_value=ReadPlan("acme")))
+    monkeypatch.setattr(knowledge_search, "readable_namespaces", AsyncMock(return_value=["team"]))
+    monkeypatch.setattr(field_masking, "masking_for", AsyncMock(return_value=Masking()))
+    seed, target = ("team", P), ("team", Q)
+    monkeypatch.setattr(link_graph, "_edges", AsyncMock(return_value={seed: {target: relation}}))
+    links = {seed: [("", uri, "") for uri in nearby]}
+    monkeypatch.setattr(document_parses, "link_targets", AsyncMock(return_value=links))
+
+    async def ranked(asked: KnowledgeSearchInput, *args: Any, **kwargs: Any) -> Any:
+        assert asked._links and asked._links.linked
+        assert asked.top_k == 100
+        chunks = [
+            _chunk(uri, score=0.01 if uri == Q else 0.8, matched=("meaning",))
+            for _, uri in asked._links.linked
+        ]
+        return [("team", chunks)]
+
+    monkeypatch.setattr(knowledge_search, "_search_private_first", ranked)
+    params = KnowledgeSearchInput(
+        org="acme",
+        namespace="team",
+        namespace_scope="this",
+        query="lamp",
+        top_k=2,
+        link_graph=True,
+        dedupe=False,
+    )
+    degradations.begin()
+    answer = await link_graph._expand(params, ordinary)
+    assert [h.source_uri for h in answer.results] == [P, Q], degradations.current()
+    assert answer.results[0].link_alerts[0].relation == relation
+    assert answer.results[0].link_alerts[0].ref == answer.results[1].ref
+    assert any("link_graph_cut" in n for n in degradations.current()) == (count == 100)
