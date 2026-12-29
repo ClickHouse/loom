@@ -328,8 +328,9 @@ A preview containing only tests can suggest lines but cannot establish a call.
 
 For a Go report that contrasts two outcomes, `inspect_preview` can
 connect a struct to the default check for a callback field. The preview
-must show the struct as its only implementation hit. The local source
-must show a method returning the check's result when the field is nil.
+must have one implementation hit that shows the struct declaration or
+the start of its Go doc comment naming the type. The local source must
+show a method returning the check's result when the field is nil.
 The callback type, the indexed call and an error message in the check
 must support the same explanation. The suggestion uses `indexed_call`.
 Inspect the method and the check to see which branch applies.

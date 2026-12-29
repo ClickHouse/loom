@@ -206,6 +206,18 @@ func weigh(order *Parcel, weight int) error {
         ("inspect(g, days)", "inspect(g, days...)"),
         ("days int) error\n", "days string) error\n"),
         ("if g.Pass == nil", "if g.Pass != nil"),
+        (
+            "if g.Pass == nil",
+            "g.Pass = func(g *Gate, d int) error {return nil}\n    if g.Pass == nil",
+        ),
+        (
+            "if g.Pass == nil",
+            "g = &Gate{Pass: func(g *Gate, d int) error {return nil}}\n    if g.Pass == nil",
+        ),
+        (
+            "if g.Pass == nil",
+            "*g = Gate{func(g *Gate, d int) error {return nil}, false}\n    if g.Pass == nil",
+        ),
         ("if g.Pass == nil", "if g.Other == nil"),
         ("if g.Pass == nil", "inspect := alternate\n    if g.Pass == nil"),
         ("return inspect(g, days)", "return inspect(other, days)"),
@@ -317,3 +329,51 @@ async def test_no_platform_specific_target_or_missing_parser(
     src = _catalog(_FILES)
     monkeypatch.setattr("loom.file_options._parser", lambda: None)
     assert not choice.inspect_preview(_QUERY, sources=src, texts=_FILES, expected_commit=_HEAD)[0]
+
+
+@pytest.mark.parametrize(
+    ("doc", "expected"),
+    [
+        ("// Gate controls admission.", _PAIR),
+        ("// Gateway controls admission.", None),
+        ("// About the other thing.", None),
+    ],
+)
+async def test_comment_must_identify_the_verified_struct(
+    doc: str, expected: LinkedPair | None
+) -> None:
+    files = _FILES | {"entry.go": _CALLER.replace("// Gate controls admission.", doc)}
+    choice = await _selection(_QUERY, body=f"3\t{doc}\n")
+    assert (
+        choice.inspect_preview(_QUERY, sources=_catalog(files), texts=files, expected_commit=_HEAD)[
+            0
+        ]
+        == expected
+    )
+
+
+async def test_stale_caller_cannot_remove_a_matching_alternative() -> None:
+    extra = (
+        _CALLER[_CALLER.index("func ") :].replace("Admit", "Verify").replace("inspect", "validate")
+    )
+    alternate = _TARGET[_TARGET.index("func inspect") :].replace("inspect", "validate")
+    files = {"entry.go": _CALLER + extra, "rules.go": _TARGET + alternate}
+    choice = await _selection(_QUERY)
+    assert not choice.inspect_preview(
+        _QUERY, sources=_catalog(files, stale="Verify"), texts=files, expected_commit=_HEAD
+    )[0]
+
+
+@pytest.mark.parametrize("subject", ["Car", "Cars"])
+async def test_short_name_is_not_a_prefix_of_an_arbitrary_subject(subject: str) -> None:
+    query = _QUERY.replace("pass", "card")
+    files = {
+        "entry.go": _CALLER.replace("Pass", subject),
+        "rules.go": _TARGET.replace("PassRule", subject + "Rule").replace(
+            "expired pass", "expired gate"
+        ),
+    }
+    choice = await _selection(query)
+    assert not choice.inspect_preview(
+        query, sources=_catalog(files), texts=files, expected_commit=_HEAD
+    )[0]

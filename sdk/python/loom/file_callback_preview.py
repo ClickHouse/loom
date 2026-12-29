@@ -17,6 +17,7 @@ from loom.file_options import (
     _nodes,
     _rebound,
     _receiver,
+    _receiver_type,
     _text,
     go_loader,
     go_variants,
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     from tree_sitter import Node
 
     from loom.file_catalog import _Declaration
+    from loom.file_options import _Decl
 
 
 _ROLES = "check validator validation callback rule guard policy"
@@ -118,9 +120,17 @@ def _guarded(branch: Node) -> list[Node]:
 
 def _fallback(fn: Node, owner: str, field: str) -> str:
     steps = _body(fn)
-    if len(steps) < 2 or any(
-        s.type not in {"var_declaration", "short_var_declaration", "assignment_statement"}
-        for s in steps[:-2]
+    if (
+        len(steps) < 2
+        or any(
+            s.type not in {"var_declaration", "short_var_declaration", "assignment_statement"}
+            # A preceding assignment or a whole struct value can install the callback.
+            or any(
+                n.type == "composite_literal" or _text(n) == field
+                for n in _nodes(s, "composite_literal", "field_identifier")
+            )
+            for s in steps[:-2]
+        )
     ):
         return ""
     branch, tail = steps[-2:]
@@ -208,6 +218,72 @@ def _diagnostic(fn: Node, signature: Node, owner: str, words: set[str], observed
     )
 
 
+def _verified_field(struct: _Decl, rule: _Declaration, row: Mapping[str, Any], text: str) -> str:
+    owner = struct.row
+    fields = [f for f in _nodes(struct.node, "field_declaration") if _child(f, "type") == rule.name]
+    if len(fields) != 1:
+        return ""
+    field = _child(fields[0], "name")
+    if _fields(struct).get(field) != rule.name:
+        return ""
+    start, end = row["start_line"], row["end_line"]
+    if not start <= owner.start <= fields[0].end_point.row + 1 <= end or any(
+        not s.strip().startswith("//") for s in text.split("\n")[start - 1 : owner.start - 1]
+    ):
+        return ""
+    # A short preview may contain only the opening of an attached Go doc comment.
+    shown = row["body"].split("\n")
+    if not any(line.startswith(f"{owner.start}\t") for line in shown) and not (
+        start < owner.start
+        and re.match(rf"{start}\t\s*//[ \t]+{re.escape(owner.name)}\b", shown[0])
+    ):
+        return ""
+    return field
+
+
+def _matching_call(
+    methods: list[Node],
+    decls: dict[str, _Decl],
+    owner: _Declaration,
+    field: str,
+    rule: _Declaration,
+    intent: tuple[set[str], set[str]],
+) -> tuple[_Declaration, _Declaration] | None:
+    words, observed = intent
+    scope = owner.qualified.rpartition("::")[0]
+    root = next((d.node.parent for d in decls.values() if d.row.path == rule.path), None)
+    if not root or not (signature := _callback(root, rule)):
+        return None
+    # Check all qualifying methods before consulting the graph. A missing
+    # edge must not break a tie between two checks with the same failure.
+    found = []
+    checked_names: set[str] = set()
+    for method in methods:
+        name = _fallback(method, owner.name, field)
+        if not name:
+            continue
+        caller = decls.get(owner.name + "::" + _child(method, "name"))
+        if not caller or caller.node != method:
+            return None
+        a = caller.row
+        if a.path != owner.path or a.qualified != owner.qualified + "::" + a.name:
+            return None
+        target = decls.get(name)
+        if (
+            name in checked_names
+            or not target
+            or target.row.path != rule.path
+            or target.row.qualified != scope + "::" + name
+        ):
+            return None
+        checked_names.add(name)
+        if _diagnostic(target.node, signature, owner.name, words, observed):
+            found.append((a, target.row))
+    if len(found) != 1:
+        return None
+    return found[0]
+
+
 def suggest(
     request: Assessment, texts: Mapping[str, str], openings: dict[str, dict[str, Any]]
 ) -> LinkedPair | None:
@@ -223,7 +299,7 @@ def suggest(
         or any(p != path and not _TEST_PATH.search(p) for p in openings)
     ):
         return None
-    words, observed = intent
+    words, _ = intent
     owners = [
         d
         for n, ds in catalog._owners.items()
@@ -237,10 +313,14 @@ def suggest(
 
     inputs = words - set(_parts(owner.name)) - set(_parts(_ROLES + " default fallback use apply"))
 
-    # A short plural field can abbreviate the noun used for the check.
     def inputs_for(name: str) -> set[str]:
-        short = tuple(stem for stem in _spelling(name) if len(stem) == 3)
-        return inputs.intersection(_parts(name)) | {w for w in inputs if w.startswith(short)}
+        # Require a known abbreviation on both the field and its callback type.
+        parts = set(_parts(name))
+        stems = _spelling(name)
+        for short, full in (("arg", "argument"), ("opt", "option"), ("param", "parameter")):
+            if short in stems:
+                parts.add(full)
+        return inputs & parts
 
     types = [
         d
@@ -262,58 +342,32 @@ def suggest(
         or not (checked := verified_pair(paths, sources._passage_docs, texts, openings))
     ):
         return None
+    methods: list[Node] = []
+
+    def consider(node: Node) -> None:
+        if node.type == "method_declaration" and _receiver_type(node) == owner.name:
+            methods.append(node)
+
     try:
         decls = go_loader(
-            catalog, checked, variants=go_variants(checked), builtins=("nil", "len", "error")
+            catalog,
+            checked,
+            variants=go_variants(checked),
+            builtins=("nil", "len", "error"),
+            visit_declaration=consider,
         )()
     except (ValueError, OverflowError):
         return None
     struct = decls.get(owner.name)
     if not struct or struct.row is not owner:
         return None
-    fields = [f for f in _nodes(struct.node, "field_declaration") if _child(f, "type") == rule.name]
-    if len(fields) != 1:
+    field = _verified_field(struct, rule, row, checked[path])
+    if not field or not inputs_for(field).intersection(inputs_for(rule.name)):
         return None
-    field = _child(fields[0], "name")
-    if (
-        not inputs_for(field).intersection(inputs_for(rule.name))
-        or _fields(struct).get(field) != rule.name
-    ):
+    pair = _matching_call(methods, decls, owner, field, rule, intent)
+    if not pair:
         return None
-    start, end = row["start_line"], row["end_line"]
-    if not start <= owner.start <= fields[0].end_point.row + 1 <= end or any(
-        not s.strip().startswith("//")
-        for s in checked[path].split("\n")[start - 1 : owner.start - 1]
-    ):
-        return None
-    root = next((d.node.parent for d in decls.values() if d.row.path == rule.path), None)
-    if not root or not (signature := _callback(root, rule)):
-        return None
-    # Check all qualifying methods before consulting the graph. A missing
-    # edge must not break a tie between two checks with the same failure.
-    found = []
-    checked_names: set[str] = set()
-    for caller in decls.values():
-        a = caller.row
-        if a.path != path or a.qualified != owner.qualified + "::" + a.name:
-            continue
-        name = _fallback(caller.node, owner.name, field)
-        if not name:
-            continue
-        target = decls.get(name)
-        if (
-            name in checked_names
-            or not target
-            or target.row.path != rule.path
-            or target.row.qualified != scope + "::" + name
-        ):
-            return None
-        checked_names.add(name)
-        if _diagnostic(target.node, signature, owner.name, words, observed):
-            found.append((a, target.row))
-    if len(found) != 1:
-        return None
-    caller_row, target_row = found[0]
+    caller_row, target_row = pair
     links = [e for e in catalog._links if e.target is target_row and e.kind == "calls"]
     if len(links) != 1 or links[0].caller is not caller_row:
         return None
