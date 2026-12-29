@@ -590,12 +590,12 @@ path, under the reviewer's token, and writes no shared row and no procedure row 
 that refuses records the item `refused` with its code and writes nothing. The item's row
 is then written as any item's, with `agent: "-"`, type `definition` and no expiry. The
 promotion follows: the `memory.promote` a reviewed definition draft makes, naming the
-`content_sha256` of the row just written as the hash it approves, with the trace as its
-`rationale`. The item is `applied`, with `promoted: true` and `promotion_event`, only
-once the promotion answered: until then no reader of the namespace is served the text.
-A promotion refused after the row was written (a name taken or the ceiling reached in
-between) records the item `refused` with the promotion's code. The row stays, carrying
-the trace, and the next accept promotes it.
+`content_sha256` a read of the row just written serves as the hash it approves, with the
+trace as its `rationale`. The item is `applied`, with `promoted: true` and
+`promotion_event`, only once the promotion answered: until then no reader of the
+namespace is served the text. A promotion refused after the row was written (a name
+taken or the ceiling reached in between) records the item `refused` with the promotion's
+code. The row stays, carrying the trace, and the next accept promotes it.
 
 **A procedure item.** The procedure is revised as `procedure.revise` revises it, never
 with `force`, with the trace as the revision's `reason`. The revision compares the

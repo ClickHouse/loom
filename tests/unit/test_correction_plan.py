@@ -975,6 +975,60 @@ def test_the_resume_read_finds_the_row_published_for_an_object_the_column_render
     assert len(asked) == 2
 
 
+@pytest.mark.parametrize("own", [True, False])
+def test_a_definitions_promotion_names_the_hash_a_read_of_the_written_row_serves(
+    monkeypatch: pytest.MonkeyPatch, own: bool
+) -> None:
+    """A ClickHouse read serves `{"term": "ARR", "aliases": null}` without the null
+    member, under another hash than `memory.set` answered. Fails when the accept's
+    promotion names the written hash, which the promotion's own read does not serve, so
+    the item is refused with its row written; or when it names the hash of a head
+    another writer left at the key, which the promotion's own check is there to refuse."""
+    from server.core.hashing import served_content_sha256
+    from server.knowledge.app import corrections_apply
+    from server.memory.app import definition_review, promote
+    from server.memory.app.handlers import ReadableRow
+    from server.observability import audit
+
+    value, rendered = {"term": "ARR", "aliases": None}, {"term": "ARR"}
+    governed = _add("term", "definition/arr", memory_type="definition")
+    stored = _stored({**governed, "value": value})
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
+    took, served = served_content_sha256(value), served_content_sha256(rendered)
+    trace = "correction:c1:term" if own else "session:42"
+    approved: list[str] = []
+
+    async def passes(*_: Any, **__: Any) -> None:
+        return None
+
+    async def write(*_: Any) -> SimpleNamespace:
+        return SimpleNamespace(memory_id=MEMORY_ID, version=8, content_sha256=took)
+
+    async def exact(*_: Any, **__: Any) -> SimpleNamespace:
+        return _served(value=rendered, content_sha256=served, source_trace=trace)
+
+    async def readable(key: Any, *, exact: bool = False) -> Any:
+        return ReadableRow(8, served, "-", "-", "-", "active", False, trace, took)
+
+    async def promoted(input: Any, **_: Any) -> SimpleNamespace:
+        approved.append(input.approved_sha256)
+        return SimpleNamespace(promotion_event="p1")
+
+    monkeypatch.setattr(definition_review, "preflight", passes)
+    monkeypatch.setattr(corrections_apply, "_write", write)
+    monkeypatch.setattr(plans, "exact_row", exact)
+    monkeypatch.setattr("server.memory.app.handlers.readable_version", readable)
+    monkeypatch.setattr(promote, "handle_memory_promote", promoted)
+    monkeypatch.setattr(audit, "emit", passes)
+    outcome = asyncio.run(corrections_apply._publish(row, stored, None))
+    assert approved == [served if own else took]
+    assert (outcome["memory_id"], outcome["version"], outcome["content_sha256"]) == (
+        MEMORY_ID,
+        8,
+        approved[0],
+    )
+
+
 def test_a_row_read_without_its_text_is_the_plans_own_write_by_its_served_hash_alone() -> None:
     """Fails when a row whose read carries no stored text matches a value by an empty
     hash, or no longer matches the value it serves."""
