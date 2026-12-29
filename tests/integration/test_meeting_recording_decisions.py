@@ -187,8 +187,9 @@ async def test_an_attendee_s_agent_finds_the_meeting_s_decision_and_a_non_attend
     assert (hit.get("namespace", ENG), hit["access"]) == (ENG, "per_item"), hit
     assert (hit["owner"], hit["owner_basis"]) == ("Ana Ruiz", "stated"), hit
     quote = hit["quote"]
-    said = (quote["speaker"], quote["offset_start_ms"], quote["offset_text"])
-    assert said == ("Ben", 754000, "12:34 into the recording"), quote
+    # MCP leaves out the milliseconds of a place its words name.
+    said = (quote["speaker"], quote["offset_text"])
+    assert said == ("Ben", "12:34 into the recording"), quote
     assert mirror not in json.dumps(hit)
     # Replaying the quote's `next` as given reads the transcript whole.
     replay = quote["next"]

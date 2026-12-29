@@ -45,6 +45,7 @@ from tests.integration._item_decisions import (  # noqa: F401 — fixture reuse
     served,
     store_parts,
     unmined,
+    warmed,
 )
 from tests.integration._per_item_entry import per_item_entry
 from tests.integration.per_item_world import ENG
@@ -96,7 +97,8 @@ async def test_a_listed_reader_reads_its_per_item_decision_and_its_history_by_ke
         unknown = {**asked, "memory_key": key[:-4] + "ffff"}
         for op in ("memory.get", "memory.history"):
             for call in (items.send, items.rpc):
-                got, nobody = await call(who, op, refused), await call(who, op, unknown)
+                got = await warmed(call, who, op, refused)
+                nobody = await warmed(call, who, op, unknown)
                 shown = (who, op, call.__name__)
                 assert masked(got, key) == masked(nobody, unknown["memory_key"]), shown
                 assert store_parts(got) == store_parts(nobody), shown
@@ -143,8 +145,8 @@ async def test_a_list_folds_in_each_reader_s_own_decision_and_counts_none_for_ot
     assert _per_item_keys(after) == [], after
     assert _per_item_keys(await items.call("r", "memory.list", folding)) == []
     for call in (items.send, items.rpc):
-        matched = await call("r", "memory.list", {**folding, "prefix": "decision:"})
-        unmatched = await call("r", "memory.list", {**folding, "prefix": "nothing/"})
+        matched = await warmed(call, "r", "memory.list", {**folding, "prefix": "decision:"})
+        unmatched = await warmed(call, "r", "memory.list", {**folding, "prefix": "nothing/"})
         assert masked(matched) == masked(unmatched), call.__name__
         assert store_parts(matched) == store_parts(unmatched), call.__name__
     counted = {
@@ -176,8 +178,8 @@ async def test_a_full_read_of_refused_decisions_leaves_a_list_as_without_them(
         "limit": 1,
     }
     for call in (items.send, items.rpc):
-        matched = await call("r", "memory.list", {**folding, "prefix": "decision:"})
-        unmatched = await call("r", "memory.list", {**folding, "prefix": "nothing/"})
+        matched = await warmed(call, "r", "memory.list", {**folding, "prefix": "decision:"})
+        unmatched = await warmed(call, "r", "memory.list", {**folding, "prefix": "nothing/"})
         assert masked(matched) == masked(unmatched), call.__name__
         assert store_parts(matched) == store_parts(unmatched), call.__name__
     seen: list[str] = []

@@ -70,7 +70,8 @@ def _box(local: str) -> str:
 
 def _home(base: str, mint: Any, ch_client: Any, worker_source_org: Any, label: str) -> Any:
     """A fresh org whose agent home holds the worker subject's grant: the org, the host's
-    admin token (a person's, who declares the upstream's rights), the worker's token and a writer's token."""
+    admin token (a person's, who declares the upstream's rights), the worker's token
+    and a writer's token."""
     org = worker_source_org(unique_org(label))
     seed_namespaces(
         ch_client,
@@ -604,6 +605,7 @@ def test_an_attestation_only_a_person_gives_over_http(
     _assigned(base, host, org, shared)
     before = _card_mail(ch_client, org)
     attest = {"address": shared, "purpose": "Support queue", "owner": "Support team"}
+    bot = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject="sa:attester")
     acts: list[dict[str, Any]] = [
         {"mailbox_attestations": [attest]},
         {"mailbox_attestations": [{"address": shared, "withdraw": True}]},
@@ -615,7 +617,7 @@ def test_an_attestation_only_a_person_gives_over_http(
             ("knowledge.source.worker_assign", _assignment(org, shared, **act)),
             ("knowledge.source.update", {**at, **act}),
         ):
-            answer = _post(base, host, op, body)
+            answer = _post(base, bot, op, body)
             assert answer.status_code == 403, (op, act, answer.text[:400])
             detail = answer.json()["detail"]
             assert (detail["reason"], detail["refused_action"]) == (
@@ -632,7 +634,7 @@ def test_an_attestation_only_a_person_gives_over_http(
         assert "--attest-mailbox" in str(result), (act, result)
     assert _card_mail(ch_client, org) == before
 
-    # The preview takes an attestation from any admin and writes nothing.
+    # The preview takes the registrant's attestation and writes nothing.
     preview = _post(
         base,
         host,

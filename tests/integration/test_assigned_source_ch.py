@@ -797,6 +797,13 @@ def _statements(ch_client: Any, op: str, request_id: str) -> list[tuple[str, lis
     return [(str(kind), [str(t) for t in tables]) for kind, tables in rows]
 
 
+def _signed_in(url: str, host: str, org: str) -> None:
+    """A first call of `host`: it creates the person's account and personal collection
+    under leases, which a preview sent first would take."""
+    listed = _send(url, host, "knowledge.source.list", {"org": org, "namespace": HOME})
+    assert listed.status_code == 200, listed.text[:300]
+
+
 def _inserts(statements: list[tuple[str, list[str]]], table: str) -> int:
     """How many of the statements insert into `table`."""
     return sum(1 for kind, tables in statements if kind == "Insert" and table in tables)
@@ -816,6 +823,7 @@ def test_a_preview_writes_no_row_no_state_and_no_audit_entry(
     )
     run = uuid.uuid4().hex[:8]
     body = _assignment(org)
+    _signed_in(control_plane_url, host, org)
 
     empty = _written(ch_client, org)
     assert empty == {"registry": [], "state": [], "audit": [], "replay": []}
@@ -900,7 +908,11 @@ def test_a_preview_answers_the_rule_the_stored_source_then_shows(
     shown = _send(control_plane_url, host, "knowledge.source.inspect", named).json()
 
     rule = shown["access_rule"]
-    assert preview["access_rule"] == rule
+    # Who declared the upstream's rights, and when, is the stored source's alone.
+    declared = {"upstream_rights_at", "upstream_rights_by"}
+    assert {k: v for k, v in preview["access_rule"].items() if k not in declared} == {
+        k: v for k, v in rule.items() if k not in declared
+    }
     assert rule["reader_policy"] == "collection_wide"
     assert preview["stores_copy"] is rule["stores_copy"] is True
     assert preview["includes_later_matches"] is rule["later_matches"] is (selection == "listed")
@@ -967,9 +979,13 @@ def test_the_assignment_answer_is_unchanged(
             "switch",
             "contract",
             "applied",
+            "mining_origin",
         }
         assert (answer["name"], answer["created"], answer["changed"]) == ("notes", created, created)
-        assert (answer["switch"], answer["contract"], answer["applied"]) == ("", None, [])
+        assert (answer["switch"], answer["contract"]) == ("", None)
+        # The one setting applied is the default that keeps mining off, set at creation.
+        applied = [(a["field"], a["served"]) for a in answer["applied"]]
+        assert applied == ([("mine_decisions", False)] if created else [])
 
 
 @dataclasses.dataclass
@@ -1177,6 +1193,7 @@ async def test_previews_beside_assignments_write_only_the_assignments(
     host = mint_test_token(
         org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
     )
+    _signed_in(control_plane_url, host, org)
     run = uuid.uuid4().hex[:8]
     # Ten lists that differ, so each assignment writes a row; and one no assignment sends.
     lists = [[{"id": f"page-{n}"} for n in range(size)] for size in range(1, 11)]

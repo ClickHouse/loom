@@ -249,7 +249,11 @@ async def reconciled_live(restored: str, point: datetime, *, apply: bool, ch: An
     failures are the steps the flag leaves out under the Postgres authority. Its error
     lines still reach the caller's capture."""
     from server.cli import restore as cli_restore
+    from server.core import audit_keys
 
+    # A running deployment's workers keep an audit key, which signs the restore's record;
+    # the server under test runs none.
+    await audit_keys.ensure(keep=None)
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
         rc = await cli_restore.reconcile(restored, point, apply=apply, live=True, ch=ch, steps=[])

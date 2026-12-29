@@ -175,10 +175,17 @@ def _access_revoked(url: str, mint: Any, worker: str, org: str) -> None:
     assert ended.status_code == 200, ended.text[:300]
 
 
-async def _rolling_source(org: str, ns: str, *, attested: bool = False) -> KnowledgeSource:
-    """A Drive source of `ns` read through OWNER's connected account, as stored: its card
-    computes `rolling(28)`; `attested`, it holds a terms attestation with no window, and
-    is not rolling."""
+async def _rolling_source(
+    org: str, ns: str, *, attested: bool = False, shared: bool = False
+) -> KnowledgeSource:
+    """A Drive source of `ns` read through OWNER's connected account, or under a shared
+    credential (`shared`), as stored: its card computes `rolling(28)`; `attested`, it
+    holds a terms attestation with no window, and is not rolling."""
+    read_by: dict[str, Any] = {
+        "credential_mode": "connected",
+        "owner_subject": OWNER,
+        "connection_id": connected_accounts._next_connection(),
+    }
     await source_store.insert_source(
         KnowledgeSource(
             org=org,
@@ -186,11 +193,9 @@ async def _rolling_source(org: str, ns: str, *, attested: bool = False) -> Knowl
             name=NAME,
             kind="gdrive",
             source_id=str(uuid.uuid4()),
-            credential_mode="connected",
-            owner_subject=OWNER,
-            connection_id=connected_accounts._next_connection(),
             created_by=OWNER,
             kind_options=_ATTESTED if attested else {},
+            **({} if shared else read_by),
         )
     )
     src = await source_store.latest_source(org, ns, NAME)
@@ -418,7 +423,7 @@ async def test_a_hold_defers_the_purge_of_its_copy_until_its_release(
     or a placement naming the source does not warn, or when the release leaves the copy."""
     org, ns = _scope("revhold")
     api = _Api(control_plane_url, mint_test_token, org, ns)
-    src = await _rolling_source(org, ns)
+    src = await _rolling_source(org, ns, shared=True)
     held, free = await _copies(org, ns, 2)
     draft = api.ok(
         "knowledge.legal_hold.place",
@@ -551,6 +556,19 @@ async def test_a_source_read_again_cancels_its_purge(
         },
     )
     assert moved.status_code == 200 and moved.json()["changed"], moved.text[:300]
+    # The report queued the retirement of the copies, which starts no turn until the
+    # retirement worker clears it, once no upload of the ended turn can still land.
+    queued = source_retirements.Retirement(
+        org,
+        HOME,
+        "notes",
+        src.source_id,
+        src.kind,
+        HOME,
+        queued_at=datetime.now(UTC).isoformat(),
+    )
+    assert await source_retirements.pending(queued)
+    await source_retirements.write(queued, pending=False)
     # A turn's stamp is to the second: the turn that reads again ends in a later one.
     await asyncio.sleep(max(0.0, (entry.learned_at - datetime.now(UTC)).total_seconds() + 1.0))
     turn = _claimed(base, worker, org)
