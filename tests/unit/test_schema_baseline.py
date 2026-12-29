@@ -46,6 +46,7 @@ from server.live.domain.cards import CATALOG_LINES_MIGRATION
 from server.memory.app.private_notes import PRIVATE_NOTES_MIGRATION
 from server.memory.domain.change_requests import CHANGE_REQUESTS_MIGRATION
 from server.memory.domain.decision_rederive import DECISION_REDERIVE_MIGRATION
+from server.memory.domain.decision_scope import DECISION_SCOPE_MIGRATION
 from server.memory.domain.entity_kinds import (
     ENTITY_PAIRS_MIGRATION,
     ENTITY_PERSON_MIGRATION,
@@ -648,6 +649,7 @@ def test_the_journal_files() -> None:
         "516_memory_shadow_clusters_gate.sql",
         "517_audience_admission_gate.sql",
         "518_memory_chunk_class.sql",
+        "519_decision_scope_gate.sql",
     ]
 
 
@@ -695,6 +697,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{PERSON_LISTING_MIGRATION}_person_listing_gate.sql").is_file()
     assert (MIGRATIONS / f"{CAPTURE_TURNS_MIGRATION}_capture_turns_apart_gate.sql").is_file()
     assert (MIGRATIONS / f"{AUDIENCE_ADMISSION_MIGRATION}_audience_admission_gate.sql").is_file()
+    assert (MIGRATIONS / f"{DECISION_SCOPE_MIGRATION}_decision_scope_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

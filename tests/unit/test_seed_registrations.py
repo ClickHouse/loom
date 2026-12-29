@@ -192,7 +192,7 @@ LINKS = {
             "    def publish(self, item):\n        for reader in self.readers:\n"
             "            reader(item)\n"
         },
-        ("read", "feed::Feed::publish", 12, "same_list", "Feed.readers"),
+        ("read", "/feed.py::Feed::publish", 12, "same_list", "Feed.readers"),
     ),
 }
 

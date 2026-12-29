@@ -1258,18 +1258,25 @@ export const ROLLING_DAYS_PROBLEM = `Rolling window: ${ROLLING_DAYS_MIN} to ${RO
 export const ROLLING_REDERIVE_LABEL = "Re-derive copies within the window";
 export const ROLLING_REDERIVE_HELP =
   "On: each copy is fetched and derived again before its window ends. Off: no copy is derived again; one changes only when its file does.";
-/** Why a source kept in the namespace's mirror has no mining switch. */
-export const MIRRORED_NOT_MINED = "Off: sources kept for their members or attendees are not mined";
-/** Why a source whose Who reads pick is other than collection-wide has no mining switch:
- *  the server's refusal (`mining.NOT_SHOWN_TO_ALL`). */
-export const NOT_SHOWN_TO_ALL_NOT_MINED =
-  "Off: decisions are mined only from a source shown to every reader of its namespace";
+/** Why a rolling source whose copies each have their own readers has no mining switch. */
+export const ROLLING_NOT_MINED = "Off: rolling sources whose items each have their own readers are not mined";
 /** The shortest window a rolling source is mined with: the server refuses mining below it. */
 export const ROLLING_MINING_MIN_DAYS = 4;
 /** What the mining switch of a rolling source does, under it. */
 export const ROLLING_MINING_HELP = `On: decisions and what is derived from them are purged with the window, even when confirmed. Needs a window of at least ${ROLLING_MINING_MIN_DAYS} days.`;
 /** A rolling source's mining, in its details. */
 export const ROLLING_MINED_LINE = "On: decisions purged with the window, even when confirmed";
+/** Who reads the decisions mined from a source whose copies each have their own readers. */
+export const PER_ITEM_MINING_LINE =
+  "Decisions mined from this source are read only by the people each item's list admits.";
+/** The access of a source whose copies are each read through their own list. */
+const PER_ITEM_ACCESS: ReadonlySet<string> = new Set(["mirrored", "observed"]);
+
+/** Whether the decisions mined from `s` are read only by the people each item's list
+ *  admits: a mirrored or observed source, which no connected account is among the mined. */
+export function minesPerItem(s: { access: string; credential_mode: string }): boolean {
+  return PER_ITEM_ACCESS.has(s.access) && s.credential_mode !== "connected";
+}
 /** A connected or crawl Drive source's window: the defaults, which it cannot change. */
 export const ROLLING_DEFAULT_LINE = `Copies re-derived before they are ${ROLLING_DEFAULT_DAYS} days old: the default for this source type`;
 
@@ -4502,13 +4509,20 @@ export function linearTeams(f: SourceForm): boolean {
 }
 
 /** Why the new shared source the form adds is never mined, shown in place of its mining
- *  control, whose choice the add then leaves out, rolling or not: a Who reads pick other
- *  than collection-wide, or one kept in the namespace's mirror (private channels or teams
- *  for their members, meetings for their attendees); "" when it may be mined. */
+ *  control, whose choice the add then leaves out: a rolling source whose copies each have
+ *  their own readers (`addedPerItem`), whose decisions would outlive its copies in the
+ *  namespace's mirror; "" when it may be mined, any other rolling one by its own switch. */
 export function addedNotMined(f: SourceForm): string {
-  if (f.access !== "" && f.access !== "namespace") return NOT_SHOWN_TO_ALL_NOT_MINED;
+  return isRolling({ kind: f.kind }) && addedPerItem(f) ? ROLLING_NOT_MINED : "";
+}
+
+/** Whether the decisions mined from the new shared source are read only by the people each
+ *  item's list admits (`minesPerItem` of the source the add stores): its Who reads pick is
+ *  mirrored or observed, or it is kept for its channels' or teams' members or its
+ *  meetings' attendees. */
+export function addedPerItem(f: SourceForm): boolean {
   const members = f.kind === "slack" ? f.privateChannels === "members" : linearTeams(f) && f.privateTeams === "members";
-  return members || attendeesOnly(f) ? MIRRORED_NOT_MINED : "";
+  return PER_ITEM_ACCESS.has(f.access) || members || attendeesOnly(f);
 }
 
 /** The `mine_decisions` an add sends: the switch for On and Off, none for the default for
@@ -5981,8 +5995,8 @@ export function sourceFormFingerprint(f: SourceForm): string {
   // check. A slack source's private access is: the check reads other scopes and channels
   // for it, and its notice names who finds the copies. So is a tracker source's: who reads
   // the copies, which the check answers, follows from it. The Who reads pick is made from
-  // the check's own offers: a pick keeps the check, with the mining switch a pick other
-  // than collection-wide leaves out of the add (`addedNotMined`).
+  // the check's own offers: a pick keeps the check, with the mining switch a per-item pick
+  // of a rolling source leaves out of the add (`addedNotMined`).
   const {
     members_notified: _,
     recording_links: __,

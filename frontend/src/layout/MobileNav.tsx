@@ -36,7 +36,7 @@ export function MobileNav() {
           const badge = p.id === "runs" ? runsNeedYou : null;
           return (
             <a
-              key={p.key ?? p.id}
+              key={p.id}
               href={railHref(p)}
               onClick={(e) => {
                 if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;

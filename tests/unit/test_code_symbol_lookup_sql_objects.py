@@ -3,11 +3,12 @@ name and by the dotted name a reader writes."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from server.code.store.index import CodeRepo
+from server.core.repo_base import _CHClient
 
 
 class _CH:
@@ -60,6 +61,21 @@ async def test_qualified_cpp_lookup_is_unchanged() -> None:
     )
     assert params["sql_suffix"] == "::IColumn::insert"  # harmless: equals the :: suffix
     assert "dot_suffix" not in sql and "OR qualified_name = {bare:String}" not in sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("written", ["receipt.save", "receipt::save"])
+async def test_root_python_and_native_keys_share_the_bounded_name_probe(written: str) -> None:
+    ch = _CH()
+    await CodeRepo(cast(_CHClient, ch)).symbols_by_name("o", "n", written, path_prefix="receipt")
+    ((sql, params),) = ch.calls
+    assert params["full"] == "receipt::save"
+    assert params["python_root"] == "/receipt.py::save"
+    assert "save" in params["names"]
+    probe = sql.split("LIMIT")[0]
+    assert "FROM loom.code_symbol_names" in probe and "name IN {names:Array(String)}" in probe
+    assert "qualified_name = {python_root:String}" in probe
+    assert "qualified_name = {full:String}" in probe
 
 
 @pytest.mark.asyncio

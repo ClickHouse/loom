@@ -9,12 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   createCollection: vi.fn(),
+  isAuthDisabled: vi.fn(() => false),
 }));
 vi.mock("../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/Toast")>()),
   toast: vi.fn(),
 }));
-import { createCollection, type CollectionEntry } from "../api";
+import { createCollection, isAuthDisabled, type CollectionEntry } from "../api";
 import { toast } from "../components/Toast";
 import { placeholderName, plainName, titleKey } from "../lib/collections";
 import { ApiError } from "../lib/errors";
@@ -52,15 +53,25 @@ function type(label: string, value: string) {
 describe("CreateCollectionDialog", () => {
   beforeEach(() => {
     create.mockReset();
+    vi.mocked(isAuthDisabled).mockReturnValue(false);
     vi.mocked(toast).mockReset();
   });
   afterEach(cleanup);
+
+  it.each(["", "col-team"])("warns about open access with sign-in off under %s", (parentId) => {
+    vi.mocked(isAuthDisabled).mockReturnValue(true);
+    mount(vi.fn(), [parent("col-team", "Team")], parentId);
+    expect(screen.getByText(/Everyone who can reach this server/)).toBeVisible();
+    expect(screen.queryByText(/starts with one admin grant|inherit all grants/)).toBeNull();
+  });
 
   it("creates from a title, saying the address it derives", async () => {
     create.mockResolvedValue({ namespace: "col-q3-plans", parent: "col-team", created: true, title: "Q3 Plans" });
     const onCreated = mount(vi.fn(), [parent("col-team", "Team")], "col-team");
     type("Title", "Q3 Plans");
-    expect(screen.getByText(/Its address is col-q3-plans, with a short suffix if that is taken/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Title")).toHaveAccessibleDescription(
+      /A new collection uses the namespace col-q3-plans/,
+    );
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     // The create answer rides along: a caller that selects the collection builds it from that.
     await waitFor(() =>
@@ -93,35 +104,31 @@ describe("CreateCollectionDialog", () => {
       />,
     );
     const hint = document.getElementById("create-collection-parent-hint");
-    expect(hint?.textContent).toContain("A top-level collection belongs to the org, not to research");
+    expect(hint?.textContent).toContain("Access to research stays separate");
     cleanup();
     // No namespace in the header: the org alone.
     mount(vi.fn(), [parent("col-team", "Team")]);
     expect(document.getElementById("create-collection-parent-hint")?.textContent).toContain(
-      "A top-level collection belongs to the org: only the members you add read it.",
+      "A new top-level collection starts with one admin grant for you. Existing collections keep their readers.",
     );
     cleanup();
     mount(vi.fn(), [parent("col-team", "Team")], "col-team");
     expect(document.getElementById("create-collection-parent-hint")?.textContent).toContain(
-      "A collection inside another inherits its grants.",
+      "Nested collections inherit all grants except public access. Existing collections may have additional readers.",
     );
   });
 
-  it("opens the collection a title already names there", async () => {
-    create.mockResolvedValue({ namespace: "col-docs", parent: "", created: false, title: "Docs" });
-    const onCreated = mount();
-    type("Title", "docs");
-    fireEvent.click(screen.getByRole("button", { name: "Create" }));
-    // The answer says found, not made.
-    await waitFor(() =>
-      expect(onCreated).toHaveBeenCalledWith("col-docs", 1, {
-        namespace: "col-docs",
-        parent: "",
-        created: false,
-        title: "Docs",
-      }),
+  it("opens a matching child with its existing namespace and access", async () => {
+    const existing = { namespace: "col-finance", parent: "col-team", created: false, title: "Plans" };
+    create.mockResolvedValue(existing);
+    const onCreated = mount(vi.fn(), [parent("col-team", "Team")], "col-team");
+    type("Title", "Plans");
+    expect(screen.getByLabelText("Title")).toHaveAccessibleDescription(
+      /A new collection uses the namespace col-plans.*A matching title can open an existing collection with its own namespace and access/,
     );
-    expect(toast).toHaveBeenCalledWith("Docs already exists here", "info");
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("col-finance", 1, existing));
+    expect(toast).toHaveBeenCalledWith("Plans already exists here", "info");
   });
 
   it("says why an address is refused and offers a free one", async () => {
@@ -135,13 +142,13 @@ describe("CreateCollectionDialog", () => {
     );
     mount();
     type("Title", "X");
-    fireEvent.click(screen.getByLabelText("Choose the address myself"));
-    type("Address", "col-x");
+    fireEvent.click(screen.getByLabelText("Choose a custom namespace"));
+    type("Namespace", "col-x");
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/Name taken: .*deleted collection.*never used again/);
     fireEvent.click(screen.getByRole("button", { name: "Use col-x-ab12" }));
-    expect(screen.getByLabelText("Address")).toHaveValue("col-x-ab12");
+    expect(screen.getByLabelText("Namespace")).toHaveValue("col-x-ab12");
     expect(create).toHaveBeenCalledWith("acme", "col-x", { parent: "", description: "", title: "X" });
   });
 
@@ -149,6 +156,15 @@ describe("CreateCollectionDialog", () => {
     mount();
     type("Title", "e\u0301".repeat(150)); // 300 code points, 150 characters
     expect(screen.queryByText("At most 200 characters.")).toBeNull();
+  });
+
+  it("keeps the derived namespace and title error attached until a custom namespace is chosen", () => {
+    mount();
+    const title = screen.getByLabelText("Title");
+    type("Title", "a".repeat(201));
+    expect(title).toHaveAccessibleDescription(/A new collection uses the namespace .*At most 200 characters/);
+    fireEvent.click(screen.getByLabelText("Choose a custom namespace"));
+    expect(title).toHaveAccessibleDescription("At most 200 characters.");
   });
 
   it("needs a title unless the address is chosen", () => {
