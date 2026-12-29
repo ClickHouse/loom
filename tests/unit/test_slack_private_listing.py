@@ -592,8 +592,8 @@ def test_loom_op_answers_each_viewer_what_list_and_inspect_answer_it(
     monkeypatch.setattr(grant_cache, "grant_map", grant_map)
     monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
     monkeypatch.setattr(mcp_call, "_caller_defaults", defaults)
-    # An inspect that shows an admin the audience bindings marks its call, whose event is
-    # then written before the answer.
+    # With sign-in on, inspect marks its call on a source that takes an enrolment, whoever
+    # asks, and a marked call's event is written before the answer.
     monkeypatch.setattr(events, "write_marked_request_event", AsyncMock())
     _added(world, MEMBERS)
     token = mint_token(
