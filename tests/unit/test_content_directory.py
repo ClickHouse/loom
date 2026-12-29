@@ -841,6 +841,8 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_search.py", "hedged"): "search",
     ("server/knowledge/app/content_search.py", "_read_plans"): "search",
     ("server/knowledge/app/content_search.py", "admitted"): "search",
+    ("server/knowledge/app/shard_reads.py", "_mirror_kept"): "search",
+    ("server/knowledge/store/shard_heads.py", "statement"): "search",
     ("server/knowledge/store/shard_segments.py", "_rows"): "search",
 }
 _RESOLVERS = {

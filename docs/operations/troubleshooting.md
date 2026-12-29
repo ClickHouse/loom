@@ -96,7 +96,9 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   ClickHouse removed the part while Keeper still named it. `loom migrate` prevents this by
   setting `remove_empty_parts = 0` on the replicated tables that take sequential quorum
   inserts (`TABLES` in `server/core/schema/quorum_parts.py`). It leaves out one partitioned
-  by org, which can still meet the error, and it repairs no table already in that state.
+  by org: `loom.namespaces` of a deployment that changed from the ClickHouse authority to
+  Postgres, where each deletion of an org with rows written since the change causes the
+  error. It repairs no table already in that state.
 - **Check:** the partition's id is the part's name up to the first `_` (`all` for a table with
   no partition key). Count the rows it still holds on each replica, without
   `select_sequential_consistency`:
@@ -128,7 +130,9 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   ```
 
   Then run `loom migrate`, or the next delete can bring the error back: a boot with no pending
-  migration file does not set `remove_empty_parts`.
+  migration file does not set `remove_empty_parts`. A boot that stopped at
+  `setting:remove_empty_parts` has none pending when it starts again, so it needs `loom
+  migrate` too.
 
 ### Writes take seconds after a ClickHouse Cloud replica restart
 

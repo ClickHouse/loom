@@ -754,6 +754,38 @@ def _go_definition_modules(data: bytes, scip_pb2, skips: _Skips) -> set[str]:
     return out
 
 
+def _python_root_definitions(data: bytes, scip_pb2: Any, skips: _Skips) -> dict[str, bool]:
+    """Every symbol defined by a top-level Python module, and whether it is unique.
+
+    The same module descriptor can name helper.py, src/helper.py or a package.
+    Only a definition in helper.py proves the parser's top-level scope. An index
+    window can include its document even when the delta emits only its callers.
+    """
+    roots: set[str] = set()
+    others: set[str] = set()
+    for doc in _stream_documents(data, scip_pb2, skips=skips):
+        for occ in doc.occurrences:
+            if not occ.symbol_roles & 0x1 or occ.symbol_roles & (0x2 | 0x40):
+                continue
+            symbol = occ.symbol
+            if not symbol.startswith("scip-python python ") or not symbol.endswith(("#", ").")):
+                continue  # Only classes and functions become Python symbol rows.
+            parts = symbol.split(" ", 4)
+            if len(parts) != 5:
+                continue
+            module = _TS_DESC_RE.match(parts[4])
+            if not module or module["term"] != "/" or parts[4].count("/") != 1:
+                continue
+            stem = module["quoted"] or module["plain"]
+            if any(ch in stem for ch in ".:\\"):
+                continue
+            if doc.relative_path == f"{stem}.py" and doc.relative_path not in skips.paths:
+                roots.add(symbol)
+            else:
+                others.add(symbol)
+    return {symbol: symbol not in others for symbol in roots}
+
+
 def _parse_python_symbol(descriptor: str) -> tuple[str, str, str] | None:
     matches = list(_TS_DESC_RE.finditer(descriptor))
     if not matches or "".join(match[0] for match in matches) != descriptor:
@@ -798,7 +830,9 @@ def _parse_jvm_symbol(symbol: str) -> tuple[str, str, str] | None:
     return entry[0], entry[1], parts[4]
 
 
-def _parse_symbol(symbol: str) -> tuple[str, str, str] | None:
+def _parse_symbol(
+    symbol: str, python_roots: dict[str, bool] | None = None, definition_path: str = ""
+) -> tuple[str, str, str] | None:
     """(qualified_name, kind, signature_hint) or None for skip-worthy
     symbols (namespaces, file pseudo-symbols, locals)."""
     if symbol.startswith("local "):
@@ -809,7 +843,17 @@ def _parse_symbol(symbol: str) -> tuple[str, str, str] | None:
     if len(parts) < 5:
         return None
     if parts[0] == "scip-python":
-        return _parse_python_symbol(parts[4])
+        parsed = _parse_python_symbol(parts[4])
+        if parsed is None or not python_roots or symbol not in python_roots:
+            return parsed
+        name, kind, signature = parsed
+        module, _, member = name.partition("::")
+        if definition_path:
+            if definition_path != f"{module}.py":
+                return parsed
+        elif not python_roots[symbol]:
+            return None  # A second document defines this symbol. A reference cannot pick one.
+        return f"/{module}.py::{member}", kind, signature
     if parts[0] in JVM_SCHEMES and parts[1] == JVM_MANAGER:
         return _parse_jvm_symbol(symbol)
     names: list[str] = []
@@ -927,6 +971,8 @@ def _relationship_edges(
     ancestors: dict[str, set[str]] | None = None,
     *,
     ancestors_complete: bool = True,
+    python_roots: dict[str, bool] | None = None,
+    path: str = "",
 ) -> list[dict]:
     """`overrides` / `inherits` edges from SCIP relationships.
 
@@ -942,7 +988,7 @@ def _relationship_edges(
         rels = getattr(si, "relationships", None) or []
         if not rels:
             continue
-        src = _parse_symbol(si.symbol)
+        src = _parse_symbol(si.symbol, python_roots, path if si.symbol in def_lines else "")
         if src is None:
             continue
         sq, skind, ssig = src
@@ -955,7 +1001,7 @@ def _relationship_edges(
         for rel in rels:
             if not getattr(rel, "is_implementation", False) or rel.symbol not in targets:
                 continue
-            dst = _parse_symbol(rel.symbol)
+            dst = _parse_symbol(rel.symbol, python_roots)
             if dst is None:
                 continue
             tq, tkind, tsig = dst
@@ -1573,6 +1619,7 @@ class _Run:
         *,
         source_disabled: bool = False,
         is_python: bool = False,
+        python_roots: dict[str, bool] | None = None,
         clang_symbols: bool = False,
         ctors_complete: bool = True,
         ancestors_complete: bool = True,
@@ -1585,6 +1632,7 @@ class _Run:
         # Only the cxx scheme makes a claim about factory constructions.
         self.clang_symbols = is_cxx or clang_symbols
         self.is_python = is_python
+        self.python_roots = python_roots
         self.is_jvm = is_jvm
         self.ctors = ctors
         self.ctors_complete = ctors_complete
@@ -1665,6 +1713,11 @@ def _prepare(
         exclude_generated,
         source_disabled=source_root == "",
         is_python=scheme == "scip-python",
+        python_roots=(
+            _python_root_definitions(data, scip_pb2, skips)
+            if scheme == "scip-python" and not path_prefix.strip("/")
+            else None
+        ),
         clang_symbols=(scheme, manager) == ("scip-clang", "cxx"),
         ctors_complete=ctors_complete,
         ancestors_complete=ancestors_complete,
@@ -1889,7 +1942,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
                 # definition. Imports and values leave its caller usable.
                 references.append((occ, None, occ.symbol.endswith("#"), False))
             continue
-        parsed = _parse_symbol(occ.symbol)
+        parsed = _parse_symbol(occ.symbol, run.python_roots, rel if occ.symbol_roles & 0x1 else "")
         if parsed is None:
             continue
         qname, kind, sig = parsed
@@ -1999,7 +2052,12 @@ def _convert_document(doc, run: _Run) -> dict | None:
             def_lines[occ.symbol] = _line_of(occ.range)
     edges.extend(
         _relationship_edges(
-            doc.symbols, def_lines, run.ancestors, ancestors_complete=run.ancestors_complete
+            doc.symbols,
+            def_lines,
+            run.ancestors,
+            ancestors_complete=run.ancestors_complete,
+            python_roots=run.python_roots,
+            path=rel,
         )
     )
     entry = {"path": rel, "deleted": False, "symbols": symbols, "edges": _group_edges(edges)}

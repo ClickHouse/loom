@@ -376,8 +376,12 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # The chunks table's merge exclusion of its two text indexes (`loom.chunks`).
     "server/core/schema/chunks_text_index_merges.py": {("statement", "ALTER TABLE", "{TABLE}"): 1},
-    # The empty-part setting of a fixed list of tables (`quorum_parts.TABLES`).
-    "server/core/schema/quorum_parts.py": {("statement", "ALTER TABLE", "loom.{table}"): 1},
+    # The empty-part setting of a fixed list of tables (`quorum_parts.TABLES`), and in a
+    # restore the setting such a table carried in the backup.
+    "server/core/schema/quorum_parts.py": {
+        ("statement", "ALTER TABLE", "loom.{table}"): 1,
+        ("take_from", "ALTER TABLE", "{table}"): 1,
+    },
     "server/core/vectors/index/state.py": {
         ("sql", "INSERT INTO", "{t}"): 7,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,

@@ -1,6 +1,7 @@
 """Per-request state of one memory.ask that crosses call boundaries without a
 parameter: the overrides `ask` sets and the synthesizer reads, the telemetry
-the synthesizer writes and the result reads."""
+the synthesizer writes and the result reads, and whether a synthesis prompt held
+text no memory key names, which the answer's judge reads."""
 
 from __future__ import annotations
 
@@ -29,6 +30,13 @@ _SYNTH_CALLS: contextvars.ContextVar[int] = contextvars.ContextVar(
     "memory_ask_synth_calls", default=0
 )
 
+# Whether a synthesis call of the current ask sent a prompt that held text no memory key
+# names (`synthesis._holds_unkeyed_text` lists the kinds). ask() clears it, `_synthesize`
+# sets it, the judge of the ask's answer reads it.
+_UNKEYED_PROMPT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "memory_ask_unkeyed_prompt", default=False
+)
+
 
 def _set_request_overrides(recount: bool | None, personalize: bool | None) -> None:
     """The per-call switches the synthesizer reads without a parameter."""
@@ -40,10 +48,12 @@ def _set_request_overrides(recount: bool | None, personalize: bool | None) -> No
 
 
 def _reset_synth_telemetry() -> None:
-    """A new ask: no synthesis-family call yet, no prompt block accounted."""
+    """A new ask: no synthesis-family call yet, no prompt block accounted, no prompt
+    sent that held text no memory key names."""
     from server.memory.domain import prompt_blocks as _pb
 
     _SYNTH_CALLS.set(0)
+    _UNKEYED_PROMPT.set(False)
     _pb.reset()
 
 

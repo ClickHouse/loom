@@ -26546,12 +26546,125 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       removal timestamp, and the mixed-version gate checks that the stored entities are
       at N's version while both builds answer `insights.query`.
 
-1058. **The replicated tables that take sequential quorum inserts keep their empty parts**
+1058. **`profile.render` takes `format` as `xml` or `markdown`** (no migration; a wire
+      field narrowed to its two words, and nothing stored changes form): N's input model
+      declares the two words, so N refuses a call that names another format before its
+      handler runs, with 422 `VALIDATION_FAILED` naming `format`, and the request ledger
+      row of that call holds no `format` entry. N-1 refuses the same call, once its
+      gates admit it, in its handler with 422 `INVALID_FORMAT`, a code N does not
+      answer, and fills the row's `args` by its own rule. A client that reads the code
+      of this refusal reads either while both builds serve; a call that names `xml`,
+      `markdown` or no format is answered alike by both. Neither build rewrites a row. A
+      rollback needs no step.
+      `tests/unit/test_profile_ops.py`, `tests/unit/test_event_args.py` and
+      `tests/unit/test_unchecked_namespace_admission.py` check N; the mixed-version gate
+      does not check this rule.
+
+1059. **A per-item source's documents are mined into its namespace's mirror**
+      (`519_decision_scope_gate.sql`, no statement;
+      `decision_scope.DECISION_SCOPE_MIGRATION`). N mines a mirrored or observed source
+      that is no person's connected account, and reads its switch from the source's
+      controls (`mining_json`), never from its registration row, whose option every
+      mirrored source added before holds on. Each decision lives in the mirror, keyed by
+      its document's list origin (`~` and 16 hex after the namespace key), and is read
+      only through the current list of the item it governs from. N-1 refuses mining on
+      such a source, reads its switch from the row, mines no document of a mirror, serves
+      no decision of a mirror, which opens to no token, and reads a key that carries a
+      list origin's or a scope's digest as no decision key (`is_decision_key`). So N
+      mines a per-item document, gives a new decision a disambiguated key (`~s` and 8 hex)
+      and folds per-item decisions into `decision.precedents` and `search.query` only once
+      every live process runs migration 519, as one read of the heartbeats kept 30
+      seconds says (`instances.fleet_at_cached`); until then a per-item document waits as
+      `waiting/rollout`, and an add of a per-item source or a
+      `knowledge.source.worker_assign` that makes a mirrored assignment, either sending
+      no switch, takes no default. An add that turns a per-item source's mining on or
+      sends its mining options, an update of its switch or options, and a worker
+      assignment that sends a mirrored assignment's switch read the fleet live
+      (`machines.require_fleet`) and answer 503 `rollout_incomplete` before. The record
+      keys `scope` and `origin_item` are known to N-1, which carries them forward on a
+      version. A rollback to N-1 leaves the per-item decisions in the mirror, which N-1
+      serves to nobody and erases with the namespace, and the switches in the controls,
+      which N-1 does not read, so mining stops.
+      `tests/unit/test_schema_baseline.py` checks that the constant names the migration,
+      `tests/unit/test_decision_scope.py` that no key is disambiguated before the mark,
+      `tests/unit/test_source_mining_switch.py` that turning a mirrored source on waits
+      for it, and `tests/unit/test_mining_defaults.py` that a mirrored assignment's switch
+      and default wait for it; the mixed-version gate does not check this rule.
+
+1060. **Top-level Python definitions keep their filenames** (no migration).
+      N writes `/receipt.py::save` for `save` in `receipt.py`. N-1 writes
+      `receipt::save`, which can also name a native function with the same
+      signature and symbol id. Neither a package named `receipt` nor a second
+      Python file at the root proves ownership. The Python compiler converter
+      checks the defining document even for a delta that contains only a caller.
+      Both builds read the same tables. During overlap either writer can replace
+      the names for a changed file. Old callers can miss the target or still
+      reach the shared key. N-1 cannot resolve N's root spelling from an import.
+      Avoid pinning ids across the repair.
+
+      The parser change moves the Python symbol stamp. The shared resolver
+      also moves the edge, chunk and guard stamps for all languages. Budget for
+      a paced repair across the index, which can take hours. After the last
+      N-1 writer stops, let the repair finish and refresh affected Python
+      compiler indexes with `loom code scip-full`.
+      If a native definition shared the key, moving a Python
+      row can leave that native definition absent until a backfill reads its file.
+      Restore those definitions and refresh callers as described in the
+      [code index](../features/code-index/overview.md). Update pinned qualified
+      names and ids after the repair. The content fingerprints stay the same.
+      A stored link checked against unchanged source follows the local name
+      and reads `moved`. An edit to the body still reads `changed`.
+      On rollback, repeat the repair on N-1
+      and recheck those pins. Its shared-key ambiguity returns.
+
+1061. **A model call of `memory.ask` whose prompt holds a raw session turn, a source
+      passage, the request's recent turns or a run's notes skips the response cache** (no
+      migration; no wire field added or removed; a cache row keeps its shape). N sends
+      such a call to the provider without reading `loom.llm_response_cache` and stores no
+      row for it: a synthesis whose window holds a turn that joined the pool as a hit (a
+      turn of a batch still waiting for extraction, or one that states the value a count
+      question names) or a fact shown as its source passage (`bodies: "source"`), that
+      reads turns beside the window (the turns of an ordering question's time window, the
+      dated turns of the second reading, the source turns of the deep pass), or whose
+      prompt holds the request's recent turns (`recent_messages`) or the notes of the run
+      the ask names; the deep pass's selector when a candidate is such a turn or such a
+      fact; and the consistency judge once a synthesis of the ask sent such a prompt. A
+      user erasure and `memory.redact` delete a cache row by the memory keys it lists
+      (`window_keys`), and a memory key names a memory row, never the evidence row a turn
+      or a passage is the text of, a recent turn or a run's note. N-1 caches these calls,
+      each row under the memory keys of its window. While both builds serve, such a call
+      is cached on an N-1 replica, which can serve it a row N-1 stored, and goes to the
+      provider on N, which reads no row for it, one N-1 stored included. The answer's
+      `llm_cache_hits` and `llm_cache_misses` count the calls that went through the cache,
+      so they count such a call on N-1 and not on N; `llm_cache` answers the same on both.
+      N's premise check leaves out a trusted row the window shows as its source passage
+      and a raw turn that joined the window as a hit, where N-1 reads either by the key of
+      the hit, prints its text and caches the call, so an ask that shows passages can name
+      a premise conflict on an N-1 replica that N does not check for. N neither serves nor
+      stores an answer for an ask that sends recent turns (`loom.memory_ask_precedents`,
+      where stored answers are on); N-1 stores one under a key that hashes the turns and
+      serves it to an ask that sends the same ones, so the same ask can be answered from
+      the store on an N-1 replica and by a model call on N, and N serves none of the rows
+      N-1 stored for such asks: each stays until a merge once 30 days have passed since it
+      was written, or until a user erasure or `memory.redact` of one of the memory keys it
+      lists, or an erasure of its namespace. Every other model call of an ask is cached by
+      both builds under one key. Once every replica runs N, a call N keeps out of the
+      cache reads none of the rows N-1 stored for these calls: each row expires by the
+      table's TTL, at a merge once 7 days have passed since it was written, and an erasure
+      of the asking request's namespace deletes it before that on either build. No
+      operator step is needed. After a rollback N-1 caches these calls and serves the rows
+      it stored that have not expired; a rollback needs no step.
+      `tests/unit/test_ask_raw_turn_cache.py` and
+      `tests/unit/test_memory_ask_precedents.py` check N's side, and the mixed-version
+      gate does not check this rule.
+
+1062. **The replicated tables that take sequential quorum inserts keep their empty parts**
       (no migration, no stored form): N's `loom migrate`, and a boot of N that applies
       migration files, sets `remove_empty_parts = 0` on them after the files
       (`server/core/schema/quorum_parts.py`). N-1 runs no such step and reads and writes the
       tables as before. A rollback leaves the setting, which N-1 serves with and which needs
-      no step. `tests/unit/test_quorum_parts.py` and
+      no step. N restores a backup taken with or without the setting. `RESTORE` under N-1
+      refuses one taken with it, which N restores. `tests/unit/test_quorum_parts.py` and
       `tests/integration/test_quorum_parts_replicas.py` check N's side; the mixed-version
       gate does not check this rule.
 

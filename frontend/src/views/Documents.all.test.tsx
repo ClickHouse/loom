@@ -7,6 +7,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../tes
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../lib/state";
+import { phoneLayout } from "../test/phone";
 import { ApiError } from "../lib/errors";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
@@ -112,10 +113,36 @@ describe("All documents", () => {
   });
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     vi.clearAllMocks();
     useStore.setState({ identity: null, whoami: null, myNamespaces: null });
     at("/");
   });
+
+  it.each(["col-eng", "col-legal"])(
+    "keeps focus on Add document and explains it on a phone for %s",
+    async (namespace) => {
+      const resize = phoneLayout(false);
+      at(`/documents?collection=${namespace}`);
+      render(<Documents />);
+      await screen.findByText(namespace === "col-eng" ? "Drain a lane" : "Services agreement");
+      const add = screen.getByRole("button", { name: "Add document" });
+      act(() => add.focus());
+      resize(true);
+      expect(add).toHaveTextContent(/^Add$/);
+      expect(add).toHaveFocus();
+      act(() => add.blur());
+      act(() => add.focus());
+      const tip = await screen.findByRole("tooltip");
+      expect(tip).toHaveTextContent("Add document");
+      if (namespace === "col-legal") {
+        expect(add).toHaveAttribute("aria-disabled", "true");
+        expect(tip).toHaveTextContent("Legal");
+      } else {
+        expect(add).not.toHaveAttribute("aria-disabled");
+      }
+    },
+  );
 
   it("reads every place in one call and says on each row where it lives, linked to that place", async () => {
     const { container } = render(<Documents />);

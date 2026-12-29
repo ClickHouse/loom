@@ -941,8 +941,11 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
             print(
                 "would exchange each table a migration sets the block-number columns on for "
                 "its copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give "
-                "each other table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL "
-                "<ttl>), then send DROP TABLE IF EXISTS <copy> SYNC for each copy"
+                "each other table whose TTL the retention settings set the TTL its copy "
+                "carries (ALTER TABLE <table> MODIFY TTL <ttl>), give each table of "
+                "sequential quorum inserts its copy's remove_empty_parts (ALTER TABLE "
+                "<table> MODIFY SETTING or RESET SETTING), "
+                "then send DROP TABLE IF EXISTS <copy> SYNC for each copy"
             )
         restore_id = f"loom-restore-{group}-<id>"
         print(f"would send: {restore_statement(tables, dest, restore_id=restore_id)}, {codecs}")
@@ -1256,8 +1259,10 @@ async def _take_backup_definitions(
     none did. Their definitions alone are restored into copies. A table the source kept
     without the block-number columns, which the restore's migrate created with them, is
     exchanged for its copy, and the restored deployment rewrites its parts on a restamp as
-    the source did (`retention_state.restamp_patches`). Every other table takes its
-    copy's TTL. The copies are dropped."""
+    the source did (`retention_state.restamp_patches`). Every other table of `ttls` takes its
+    copy's TTL, and one of `quorum` what its copy says of empty parts
+    (`quorum_parts.take_from`). The copies are dropped."""
+    from server.core.schema import quorum_parts
     from server.core.schema.block_columns import LACKING_SQL
     from server.storage import retention_overrides
 
@@ -1277,11 +1282,15 @@ async def _take_backup_definitions(
         for table, copy in copies.items():
             if copy in lacking:
                 await ch.execute(f"EXCHANGE TABLES {table} AND {copy}")
-            elif ttl := await retention_overrides.current_ttl(ch, copy):
+            elif table in reshaped.ttls and (
+                ttl := await retention_overrides.current_ttl(ch, copy)
+            ):
                 alter = f"ALTER TABLE {table} MODIFY TTL {ttl}"
                 await ch.execute(
                     retention_overrides.alter_statement(alter), settings={"alter_sync": 2}
                 )
+        if emptied := {t: copies[t] for t in reshaped.quorum if copies[t] not in lacking}:
+            await quorum_parts.take_from(ch, emptied)
         return ""
     finally:
         for copy in copies.values():
@@ -1292,11 +1301,14 @@ class _Reshaped(NamedTuple):
     """The tables of a group whose definition a running deployment may change apart from
     the migrations (`tables`): those a migration sets the block-number columns on
     (`layouts`), which a table that held rows keeps its layout without
-    (`server/core/schema/block_columns.py`), and those whose TTL the retention settings
-    set."""
+    (`server/core/schema/block_columns.py`), those whose TTL the retention settings set
+    (`ttls`), and those `loom migrate` keeps the empty parts of (`quorum`), a step no
+    migration number records."""
 
     tables: list[str]
     layouts: list[str]
+    ttls: list[str]
+    quorum: list[str]
 
 
 @functools.cache
@@ -1309,13 +1321,17 @@ def _layout_tables() -> frozenset[str]:
 
 
 def _reshaped(tables: list[str]) -> _Reshaped:
+    from server.core.schema.quorum_parts import TABLES
     from server.storage.retention_overrides import TARGETS
 
     layouts = _layout_tables()
     ttls = {t.table for t in TARGETS}
+    quorum = {f"loom.{t}" for t in TABLES}
     return _Reshaped(
-        tables=[t for t in tables if t in layouts or t in ttls],
+        tables=[t for t in tables if t in layouts or t in ttls or t in quorum],
         layouts=[t for t in tables if t in layouts],
+        ttls=[t for t in tables if t in ttls],
+        quorum=[t for t in tables if t in quorum],
     )
 
 

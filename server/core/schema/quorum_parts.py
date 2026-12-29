@@ -12,19 +12,26 @@ the setting off the empty part stays until a merge takes it in, and the reads go
 A table partitioned by org keeps ClickHouse's default: its empty part would hold a deleted
 org's name in the partition's value, with no other part to merge with. `loom.namespaces` is
 one where the ClickHouse authority's migrations made it, and no such insert reaches it under
-that authority.
+that authority. Under the Postgres authority over such a table one does, and the deletion of an
+org whose rows it wrote leaves the table unreadable until an operator repairs it
+(docs/operations/troubleshooting.md).
 
 `apply` runs after the files on every run of `loom migrate`, over `TABLES`. It asks nothing
 of a table that is not ReplicatedMergeTree: SharedMergeTree and a single server keep no such
-name. A run that is not dry sends one `MODIFY SETTING` for each table without the setting
-and nothing on a rerun; a dry run prints the statements.
+name. A run that is not dry sends one `ALTER` for each table that lacks the setting or has
+another setting after it, and nothing on a rerun; a dry run prints the statements. A native
+backup's restore gives each table what it had in the backup first (`take_from`), and the
+`loom migrate` it ends with turns the setting off again. `RESTORE` compares the settings of
+a table in their order too, so the setting is kept the last one: a file that sets another on
+one of these tables would otherwise leave an upgraded source and a new restore target with
+the two in different orders.
 """
 
 from __future__ import annotations
 
 import logging
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from server.core.ch_names import database
@@ -46,23 +53,56 @@ TABLES = (
     "storage_authority",
 )
 _SETTING = "remove_empty_parts"
+_RESET = f"RESET SETTING {_SETTING}"
+_MODIFY = f"MODIFY SETTING {_SETTING} = {{}}"
 
-ENGINES_SQL = (
+# The replicated tables among the named ones that are to keep their empty parts.
+KEEPING_SQL = (
     "SELECT name, engine_full FROM system.tables WHERE database = {db:String} "
     "AND name IN {tables:Array(String)} AND startsWith(engine, 'Replicated') "
     "AND NOT match(partition_key, '\\\\borg\\\\b') ORDER BY name"
 )
 
 
-def statement(table: str) -> str:
-    """The `ALTER` that keeps the empty parts of `table`, a name of `TABLES`."""
-    return f"ALTER TABLE loom.{table} MODIFY SETTING {_SETTING} = 0"
+# The named tables, whatever their engine: a restore's, and the copies of their definitions.
+DEFINITIONS_SQL = (
+    "SELECT name, engine_full FROM system.tables WHERE database = {db:String} "
+    "AND name IN {tables:Array(String)}"
+)
+
+
+async def take_from(ch: Any, copies: Mapping[str, str]) -> None:
+    """Give each table of `copies` (`loom.<name>` -> the copy of its definition in a backup)
+    the setting its copy has, or none: a backup taken before `apply` ran holds these tables
+    without it, one taken after with it, and `RESTORE` refuses a table that differs."""
+    names = {t: t.removeprefix("loom.") for t in (*copies, *copies.values())}
+    rows = await ch.query_all(
+        DEFINITIONS_SQL, params={"db": database(), "tables": sorted(names.values())}
+    )
+    own = {f"loom.{r['name']}": own_setting(str(r["engine_full"]), _SETTING) for r in rows}
+    for table, copy in copies.items():
+        if own.get(table) != (kept := own.get(copy)):
+            change = _RESET if kept is None else _MODIFY.format(kept)
+            await ch.execute(f"ALTER TABLE {table} {change}", settings={"alter_sync": 2})
+
+
+def statement(table: str, *, reset: bool = False) -> str:
+    """The `ALTER` that keeps the empty parts of `table`, a name of `TABLES`. ClickHouse
+    changes a setting in its place and adds a new one last, so `reset` moves one already
+    there to the end."""
+    modify = _MODIFY.format(0)
+    return f"ALTER TABLE loom.{table} " + (f"({_RESET}), ({modify})" if reset else modify)
 
 
 def pending(ch: Any) -> list[str]:
-    """The `ALTER` of each replicated table of `TABLES` that still removes empty parts."""
-    rows = ch.query(ENGINES_SQL, parameters={"db": database(), "tables": list(TABLES)}).result_rows
-    return [statement(str(name)) for name, full in rows if own_setting(str(full), _SETTING) != "0"]
+    """The `ALTER` of each replicated table of `TABLES` that still removes empty parts, or
+    has another setting after this one."""
+    rows = ch.query(KEEPING_SQL, parameters={"db": database(), "tables": list(TABLES)}).result_rows
+    return [
+        statement(str(name), reset=own_setting(str(full), _SETTING) is not None)
+        for name, full in rows
+        if not str(full).endswith(f"{_SETTING} = 0")
+    ]
 
 
 def apply(ch: Any, alter_settings: Callable[[str], dict[str, int]], *, dry: bool = False) -> int:

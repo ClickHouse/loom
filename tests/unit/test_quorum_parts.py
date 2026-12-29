@@ -1,7 +1,7 @@
 """The migration runner's step that turns `remove_empty_parts` off on the replicated tables
 that take sequential quorum inserts (`server.core.schema.quorum_parts`): which tables it
-names, the statements it sends, and the runs that reach it. What the setting changes on two
-replicas is tests/integration/test_quorum_parts_replicas.py."""
+names, the statements it sends, the runs that reach it, and that a backup taken with or
+without the setting restores. What the setting changes on two replicas is tests/integration/test_quorum_parts_replicas.py."""
 
 from __future__ import annotations
 
@@ -11,16 +11,16 @@ from typing import Any
 
 import pytest
 
-from server.core import pg_mirrors
 from server.core.hashing import sha256_text
 from server.core.schema import migrate as _migrate
 from server.core.schema import quorum_parts as step
 from server.core.schema.partition_layout import TENANT_PARTITIONED
-from tests.unit.clickhouse_local import CLICKHOUSE, run
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 SERVER = Path(step.__file__).parents[2]
 _KEPT = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 0, index_granularity = 8192"
 _BARE = "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192"
+_LAST = "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192, remove_empty_parts = 0"
 _ON = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 1"
 # Each module that sends such an insert, and the tables it sends it to, kept by hand.
 WRITERS = {
@@ -72,11 +72,13 @@ def test_every_module_that_sends_a_sequential_quorum_insert_has_its_tables_named
 
 
 def test_every_mirrored_table_is_named() -> None:
+    """A module that registers another mirror fails here."""
     from server.core import pg_code_repos, pg_registry
 
+    registers = {p.name for p in SERVER.rglob("*.py") if "pg_mirrors.register(" in p.read_text()}
+    assert registers == {"pg_code_repos.py", "pg_registry.py"}
     for mirror in (pg_code_repos.MIRROR, pg_registry.MIRROR):
         assert mirror.table.removeprefix("loom.") in step.TABLES
-    assert {t.removeprefix("loom.") for t in pg_mirrors.tables()} <= set(step.TABLES)
 
 
 class _CH:
@@ -86,7 +88,7 @@ class _CH:
         self.fail: Exception | None = None
 
     def query(self, sql: str, parameters: Any = None, **_: Any) -> Any:
-        assert sql == step.ENGINES_SQL
+        assert sql == step.KEEPING_SQL
         assert parameters == {"db": "loom", "tables": list(step.TABLES)}
         return type("Result", (), {"result_rows": list(self.engines.items())})()
 
@@ -97,12 +99,28 @@ class _CH:
 
 
 def test_only_a_table_that_removes_empty_parts_gets_the_statement() -> None:
-    ch = _CH({"code_repos": _KEPT, "namespaces": _BARE, "run_reads": _ON})
+    """And one with another setting after it, which a restore target would have before it."""
+    ch = _CH({"code_repos": _LAST, "label_sets": _KEPT, "namespaces": _BARE, "run_reads": _ON})
     assert step.apply(ch, lambda stmt: {"alter_sync": 3}) == 0
+    moved = "(RESET SETTING remove_empty_parts), (MODIFY SETTING remove_empty_parts = 0)"
     assert ch.commands == [
+        (f"ALTER TABLE loom.label_sets {moved}", {"alter_sync": 3}),
         ("ALTER TABLE loom.namespaces MODIFY SETTING remove_empty_parts = 0", {"alter_sync": 3}),
-        ("ALTER TABLE loom.run_reads MODIFY SETTING remove_empty_parts = 0", {"alter_sync": 3}),
+        (f"ALTER TABLE loom.run_reads {moved}", {"alter_sync": 3}),
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_statement_leaves_the_setting_last_and_a_rerun_sends_nothing() -> None:
+    """On a table a later file gave another setting: `RESTORE` compares their order."""
+    later = "ALTER TABLE loom.audit_keys MODIFY SETTING min_bytes_for_wide_part = 0"
+    before = [ddl("audit_keys"), step.statement("audit_keys"), later]
+    read = "SELECT engine_full FROM system.tables WHERE name = 'audit_keys'"
+    (row,) = run(before, read)
+    (sent,) = step.pending(_CH({"audit_keys": row["engine_full"]}))
+    (row,) = run([*before, sent], read)
+    assert row["engine_full"].endswith("min_bytes_for_wide_part = 0, remove_empty_parts = 0")
+    assert step.pending(_CH({"audit_keys": row["engine_full"]})) == []
 
 
 def test_a_server_with_no_replicated_table_gets_no_statement() -> None:
@@ -113,16 +131,17 @@ def test_a_server_with_no_replicated_table_gets_no_statement() -> None:
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_only_a_replicated_table_not_partitioned_by_org_is_asked_about() -> None:
-    """The step's read over rows of `system.tables`, with `name`, `engine` and
-    `partition_key` as ClickHouse has them."""
+    """The step's read over rows of `system.tables`, each partition key as ClickHouse prints
+    it. `label_sets` and `label_removals` have made-up ones, for the two edges of the match."""
     rows = {
         "audit_keys": ("ReplicatedReplacingMergeTree", ""),
         "authority_copy": ("SharedMergeTree", ""),
         "code_repos": ("ReplacingMergeTree", ""),
         "label_sets": ("ReplicatedReplacingMergeTree", "(org, toYYYYMM(at))"),
+        "label_removals": ("ReplicatedReplacingMergeTree", "cityHash64(org_id)"),
         "namespaces": ("ReplicatedReplacingMergeTree", "org"),
-        "run_reads": ("ReplicatedMergeTree", "toYYYYMM(read_at)"),
-        "security_canaries": ("ReplicatedMergeTree", "cityHash64(org_id)"),
+        "run_reads": ("ReplicatedMergeTree", "toYYYYMM(first_read_at)"),
+        "security_canaries": ("ReplicatedMergeTree", "toYYYYMM(started_at)"),
         "documents": ("ReplicatedReplacingMergeTree", ""),
     }
     values = ", ".join(f"('loom', '{t}', '{e}', '{p}', '{e}')" for t, (e, p) in rows.items())
@@ -133,10 +152,57 @@ def test_only_a_replicated_table_not_partitioned_by_org_is_asked_about() -> None
     ]
     found = run(
         setup,
-        step.ENGINES_SQL.replace("system.tables", "loom.tables"),
+        step.KEEPING_SQL.replace("system.tables", "loom.tables"),
         {"db": "loom", "tables": list(step.TABLES)},
     )
-    assert [r["name"] for r in found] == ["audit_keys", "run_reads", "security_canaries"]
+    assert [r["name"] for r in found] == [
+        "audit_keys",
+        "label_removals",
+        "run_reads",
+        "security_canaries",
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("backed_up", [None, "0"], ids=["taken before the step", "taken after"])
+@pytest.mark.parametrize("migrated", [None, "0"], ids=["migrated without", "migrated with"])
+async def test_a_backup_restores_over_a_table_that_took_its_setting(
+    tmp_path: Path, backed_up: str | None, migrated: str | None
+) -> None:
+    """ClickHouse's own `RESTORE` of `loom.audit_keys` into a table a migrate made, after
+    the restore's step. Without the step it refuses the two that differ."""
+    config, backup = tmp_path / "config.xml", f"File('{tmp_path}/backups/1')"
+    config.write_text(
+        f"<clickhouse><backups><allowed_path>{tmp_path}/backups</allowed_path></backups>"
+        "</clickhouse>"
+    )
+    copy = "_restore_0123456789ab_audit_keys"
+
+    def sent(setup: list[str], sql: str, params: Any = None) -> list[dict[str, Any]]:
+        return run(["USE loom", *setup], sql, params, path=tmp_path / "data", config=config)
+
+    def table(name: str, kept: str | None) -> list[str]:
+        alter = f"ALTER TABLE loom.{name} MODIFY SETTING remove_empty_parts = {kept}"
+        return [ddl(name), *([alter] if kept else [])]
+
+    class _Local:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return sent([], sql, params)
+
+        async def execute(self, sql: str, settings: Any = None) -> None:
+            sent([sql], "SELECT 1")
+
+    sent(table("audit_keys", backed_up), f"BACKUP TABLE loom.audit_keys TO {backup}")
+    sent(
+        ["DROP TABLE loom.audit_keys SYNC", *table("audit_keys", migrated)],
+        f"RESTORE TABLE loom.audit_keys AS loom.{copy} FROM {backup} SETTINGS structure_only = 1",
+    )
+    restore = f"RESTORE TABLE loom.audit_keys FROM {backup}"
+    if backed_up != migrated:
+        with pytest.raises(AssertionError, match="different definition"):
+            sent([], restore)
+    await step.take_from(_Local(), {"loom.audit_keys": f"loom.{copy}"})
+    assert [r["status"] for r in sent([], restore)] == ["RESTORED"]
 
 
 def test_the_only_table_that_can_be_partitioned_by_org_is_the_registrys_mirror() -> None:

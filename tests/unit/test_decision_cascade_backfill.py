@@ -1001,3 +1001,41 @@ async def test_a_page_is_cut_only_when_the_read_found_more_than_its_bound(
     monkeypatch.setattr(dc.audit, "emit_many", emit_many)
     res = await dc.cascade_namespace("o", "ns", ["docs"], Counter())
     assert res.cut is cut and decided == ["k0", "k1"]
+
+
+async def test_a_mirror_batch_is_audited_before_its_governing_items_are_handed_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed handoff of a mirror's governing items skips the audit of the
+    acts its batch already landed, or the handoff judges items other than by the heads the
+    batch read."""
+    mirror = "acl-0123456789abcdef01234567"
+    rows = [decision_sources.Candidate("k0", "", (), False)]
+    audited: list[Any] = []
+    facts: dict[Any, Any] = {(mirror, "item"): None}
+
+    async def candidates(org: str, ns: str, doc_nss: Any, limit: int, **kw: Any) -> Any:
+        return rows
+
+    async def read_batch(org: str, ns: str, part: Any, pass_id: str, counts: Any) -> Any:
+        batch = SimpleNamespace(subjects=["k0"], edges={}, heads={}, live=lambda a: False)
+        return SimpleNamespace(batch=batch, records={}, authors={}, others=set(), facts=facts)
+
+    async def decide(batch: Any, part: Any, *args: Any) -> None:
+        return None
+
+    async def emit_many(*args: Any, **kw: Any) -> None:
+        audited.append(kw["subjects"])
+
+    async def reassign(*args: Any, pass_id: str) -> int:
+        assert args[-1] is facts and pass_id
+        raise RuntimeError("records read failed")
+
+    monkeypatch.setattr(decision_sources, "candidates", candidates)
+    monkeypatch.setattr(dc, "_read_batch", read_batch)
+    monkeypatch.setattr(dc, "_decide_batch", decide)
+    monkeypatch.setattr(dc.audit, "emit_many", emit_many)
+    monkeypatch.setattr(dc.decision_governing, "reassign", reassign)
+    with pytest.raises(RuntimeError):
+        await dc.cascade_namespace("o", mirror, ["docs"], Counter())
+    assert audited == [["k0"]]

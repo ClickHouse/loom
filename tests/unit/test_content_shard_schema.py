@@ -227,6 +227,10 @@ def test_segments_postings_and_vectors() -> None:
     assert _key("segments") == ("content_version", "org_id", "ns_id", "doc_key", "chunk")
     assert _setting("segments", "index_granularity") == "256"
     assert TABLES["segments"].indexes == {}
+    # A segment's span and its version's chunk count are plain, so a read sizes and picks
+    # segments without opening them.
+    for column in ("window_start", "window_end", "text_end", "chunk_count"):
+        assert TABLES["segments"].columns[column] == "UInt32"
     postings = TABLES["postings"]
     # A term's postings by 10-bit impact level, 0 the heaviest, then by the first 8 bytes of
     # the document key.

@@ -71,7 +71,6 @@ SITES = {
     "server/cli/backup.py::restore_refusal": "a message",
     # Removal at a cell, under the move's org in `loom cell move remove` and behind the
     # cell's barrier in `loom cell restore`, which runs with the cell stopped.
-    "server/cli/cell_move_remove.py::_ch_count": "removal's count of the org's rows",
     "server/cli/cell_move_remove.py::_insert_row": "the `org.move_out` row of audit_log, no mirror",
     "server/cli/cell_move_remove.py::_move_records": "a Postgres statement",
     "server/cli/cell_move_remove.py::_pg_holds": "a Postgres statement",
@@ -148,6 +147,10 @@ SITES = {
     "server/core/schema/prechecks.py::_refuse_while_held": "the migration runner's client",
     "server/core/schema/preflight.py::_readable": "the migration runner's client",
     "server/core/schema/preflight.py::replicas_sql": "a system table on every replica",
+    "server/core/schema/quorum_parts.py::statement": "the migration runner's client",
+    "server/core/schema/quorum_parts.py::take_from": (
+        "a restore, which publishes the mirrors it writes; the ALTER writes no row"
+    ),
     "server/core/schema/staging_tables.py::staging_engine_ddl": (
         "a restore's, a deployment move's, an absorb's or a cell move's client"
     ),

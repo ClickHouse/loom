@@ -249,6 +249,13 @@ names no scope reads depends on the reader:
 | `loom_search` (`search.query`) | `all_mine`; pass `this` to read the addressed namespace alone                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `context.pack`                 | It takes no `namespace_scope`. With a `query`, its `memories` section is a search that follows the deployment's default, so on a stock server it reads the addressed namespace alone. With none, a `startup` pack lists the addressed namespace's pinned and newest rows whatever the default, and a pack in another mode has no `memories` section. Its `knowledge` and `conversations` sections read `all_mine`, and its `other_namespaces` section the guide and pinned rows of up to three other namespaces the caller has taken up ([what a session is given from other namespaces](../features/namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces)) |
 
+For example, grant `everyone` the viewer role on a handbook collection. A member
+searching from their own namespace with `loom_search` can find its documents and
+those of its children before opening the collection, subject to the token's scope
+and any per-item checks. Set `namespace_scope` to `this` to stay in the addressed
+namespace. A grant alone leaves `in_sessions` false. The startup pack's
+`other_namespaces` section uses the namespaces the member took up.
+
 `memory.for_file` takes no `namespace_scope` either: it reads the addressed namespace and
 the ones the call names. Where
 the deployment's default is `all_mine` (`LOOM_MEMORY_SEARCH_DEFAULT_NAMESPACE_SCOPE`) and

@@ -1,8 +1,10 @@
 import { type CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
-import { deleteCollection, type CollectionEntry } from "../api";
+import { deleteCollection, isAuthDisabled, type CollectionEntry } from "../api";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
+import { RoleChip } from "../components/RoleChip";
+import { CopyButton } from "../components/CopyButton";
 import { IconButton } from "../components/IconButton";
 import { Popover } from "@clickhouse/click-ui/Popover";
 import { PopoverTrigger } from "../components/ui/Menu";
@@ -13,6 +15,7 @@ import { MoveCollectionDialog } from "../flows/MoveCollectionDialog";
 import { CollectionBack, CollectionChips, CollectionPath, cycleStart } from "./LibraryHierarchy";
 import {
   COLLECTIONS_LISTED,
+  OPEN_SERVER_READERS,
   canHold,
   collectionOrder,
   collectionsBelow,
@@ -370,13 +373,16 @@ export function LibraryCollections({
   };
   // What the place shown is, behind the info button on the place line (and the role, which
   // a phone has no room to print).
+  const address = all || opening ? null : (current?.namespace ?? namespace);
   const about = all
-    ? "The documents of every place you read, each saying where it lives."
-    : current
-      ? current.personal
-        ? "Your own files: no one else's grants reach them."
-        : `${roleLabel(current.role)} of a collection: only its members read it${current.parent ? `, with everyone who reaches ${parentShown(current.parent)}` : ""}. Agents search it at its address ${current.namespace}.`
-      : `${namespace === null ? "" : "The namespace picked at the top. "}A collection is a shelf of documents that only its members read; agents search the ones they can read.`;
+    ? "Browse the selected namespace and your readable collections together. Open one to manage its sources or sharing."
+    : isAuthDisabled()
+      ? OPEN_SERVER_READERS
+      : current
+        ? current.personal
+          ? "My files is your private collection. To share a document, move it to a shared collection."
+          : `Your role is ${roleLabel(current.role)}. Members can read this collection.${current.parent ? ` All grants on ${parentShown(current.parent)} carry over here except public access.` : ""}`
+        : "A collection groups documents for people who need the same access. Create one to share a set of documents separately.";
   const shownRef = useRef<string | null>(null);
   shownRef.current = current?.namespace ?? null;
   // My files and the namespace have no path; beside the tree no select names them either, so
@@ -389,6 +395,7 @@ export function LibraryCollections({
     return namespaceLabel(namespace);
   };
   const lineName = placeName();
+  const namespaceRole = !current && !all && !opening && namespace ? <RoleChip namespace={namespace} /> : null;
   // Whether rows are still drawn (the tree keeps the last answer through a reload too; the
   // select's rows go with it): a failure then is a failed refresh.
   const rowsDrawn = !!(besideTree ? collections.kept : rows);
@@ -467,7 +474,7 @@ export function LibraryCollections({
   }
 
   return (
-    <div className="mb-2 space-y-2 sm:mb-4">
+    <div className="mb-2 space-y-2">
       {/* One row at the widths the list budget measures, so the documents start where the list
           rules want them: the path leads it (on a phone, one back button). Narrower, it wraps. */}
       <div className="flex flex-wrap items-center gap-2">
@@ -481,7 +488,7 @@ export function LibraryCollections({
             named={besideTree}
           />
         )}
-        {lineName && <span className="text-sm">{lineName}</span>}
+        {lineName && <span className="min-w-0 truncate font-semibold text-sm">{lineName}</span>}
         {phone && collection && (
           <CollectionBack current={collection} byName={byName} truncated={collections.truncated} onPick={onPick} />
         )}
@@ -514,6 +521,7 @@ export function LibraryCollections({
             ))}
           </Select>
         )}
+        {!phone && namespaceRole}
         {current && (
           <span className="hidden shrink-0 text-sm text-text-muted sm:inline">{roleLabel(current.role)}</span>
         )}
@@ -523,7 +531,15 @@ export function LibraryCollections({
             <IconButton icon="info-in-circle" size="xs" label="About this place" />
           </PopoverTrigger>
           <Popover.Content align="end" className="w-[min(320px,90vw)] text-sm">
-            {about}
+            {phone && namespaceRole}
+            <p className="wrap-anywhere">{about}</p>
+            {address && (
+              <div className="mt-3 space-y-2">
+                <p className="text-xs text-text-muted">Use this namespace in the CLI, API or SDK.</p>
+                <code className="block wrap-anywhere">{address}</code>
+                <CopyButton key={address} label="Copy namespace" text={address} />
+              </div>
+            )}
           </Popover.Content>
         </Popover>
         {collection && items.length > 0 && <RowMenu name={collectionTitle(collection)} items={items} />}

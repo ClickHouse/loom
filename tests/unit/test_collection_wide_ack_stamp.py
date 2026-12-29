@@ -336,8 +336,8 @@ def test_a_failed_page_read_stops_the_stamps_where_they_got_to_and_still_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a page read that fails loses the place the stamps reached, is not
-    reported cut, or skips the count, so a read that fails every pass silences the
-    alert."""
+    reported cut and counted failed, or skips the count, so a read that fails every pass
+    silences the alert."""
     registry = _Registry(
         monkeypatch,
         [
@@ -354,13 +354,15 @@ def test_a_failed_page_read_stops_the_stamps_where_they_got_to_and_still_counts(
 
     monkeypatch.setattr(cwa.store, "collection_wide_page", failing)
     result = _pass()
-    assert result == cwa.StampPass(stamped=2, cut=True, withheld=1, after=("acme", "docs", "b"))
+    assert result == cwa.StampPass(
+        stamped=2, failed=1, cut=True, withheld=1, after=("acme", "docs", "b")
+    )
     assert [r.name for r in registry.written] == ["a", "b"]
 
 
 def test_a_failed_count_keeps_the_stamps(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a count that fails drops what the stamps did or raises out of the
-    pass."""
+    """Fails when a count that fails drops what the stamps did, raises out of the pass, or
+    is not counted failed, so a count failing on every pass would be silent."""
     registry = _Registry(monkeypatch, [_native("wiki")])
     page = registry._page
 
@@ -370,7 +372,7 @@ def test_a_failed_count_keeps_the_stamps(monkeypatch: pytest.MonkeyPatch) -> Non
         return await page(**kw)
 
     monkeypatch.setattr(cwa.store, "collection_wide_page", failing)
-    assert _pass() == cwa.StampPass(stamped=1)
+    assert _pass() == cwa.StampPass(stamped=1, failed=1)
     assert [r.name for r in registry.written] == ["wiki"]
 
 
