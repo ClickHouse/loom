@@ -218,9 +218,8 @@ def competing_caller(edge: Link, others: Iterable[str], links: Links) -> bool:
 
 
 def _choose(
-    lead: _File, partners: list[_Partner], close: bool, weak: bool, observed: bool, links: Links
+    lead: _File, ranked: list[_Partner], close: bool, weak: bool, observed: bool, links: Links
 ) -> tuple[str, ...]:
-    ranked = sorted(partners, key=lambda p: -p.rank)
     if ranked:
         best = ranked[0]
         linked = best.symbol is not None
@@ -257,6 +256,56 @@ def _choose(
     return ()
 
 
+def _sibling(call: Link, other: Link) -> bool:
+    """Both typed calls must originate in the same passage."""
+    caller = call.a if call.from_left else call.b
+    if other.kind != "typed" or (other.a if other.from_left else other.b) != caller:
+        return False
+    a, b = (call.left if call.from_left else call.right)[0]
+    c, d = (other.left if other.from_left else other.right)[0]
+    return max(a, c) < min(b, d)
+
+
+def _recipient(
+    chosen: tuple[str, ...],
+    ranked: list[_Partner],
+    links: Links,
+    delivery: tuple[Link, int] | tuple[()],
+) -> str:
+    """Two unnamed callees can mention the same input. Only one passes it on."""
+    call = ranked[0].edge
+    if not call or call.kind != "typed" or ranked[0].specific:
+        return chosen[1]
+    caller = call.a if call.from_left else call.b
+    if not any(
+        _sibling(call, edge)
+        for rival in ranked[1:]
+        for path in (rival.file.whole.path,)
+        for edge in links.get((min(caller, path), max(caller, path)), ())
+    ):
+        return chosen[1]
+    if not delivery:
+        return ""
+    state, section = delivery
+    writer, target = (state.a, state.b) if state.from_left else (state.b, state.a)
+    if target in chosen:
+        return chosen[1]
+    other = ranked[1].edge
+    write = (state.left if state.from_left else state.right)[0][1] - 1
+    if (
+        chosen != (caller, writer)
+        or not any(lo <= write < hi for lo, hi in (call.right if call.from_left else call.left))
+        or ranked[1].file.whole.path != target
+        or not other
+        or not _sibling(call, other)
+        or not any(
+            lo <= section < hi for lo, hi in (other.right if other.from_left else other.left)
+        )
+    ):
+        return ""
+    return target
+
+
 def select(
     whole: list[Match],
     left: list[Match],
@@ -264,6 +313,8 @@ def select(
     context: list[Match],
     terms: tuple[Set[bytes], Set[bytes]],
     links: Links,
+    *,
+    delivery: tuple[Link, int] | tuple[()] | None = None,
 ) -> tuple[str, ...]:
     """Return an empty tuple when either action lacks evidence or the files are ambiguous."""
     if len(whole) < 2 or whole[0].score < 2.5 or not left or not right:
@@ -295,14 +346,20 @@ def select(
             if row is not lead:
                 lo, hi = sorted((lead.whole.path, path))
                 partners.append(_partner(lead, row, words, links.get((lo, hi), ())))
-        chosen = _choose(
-            lead,
-            partners,
-            whole[1].score >= 0.9 * whole[0].score,
-            min(left[0].score, right[0].score) < 0.5,
-            bool(context and context[0].score > 0),
-            links,
-        )
+        ranked = sorted(partners, key=lambda p: -p.rank)
+        close = whole[1].score >= 0.9 * whole[0].score
+        weak = min(left[0].score, right[0].score) < 0.5
+        observed = bool(context and context[0].score > 0)
+        chosen = _choose(lead, ranked, close, weak, observed, links)
+        if len(chosen) == 2 and delivery is not None:
+            target = _recipient(chosen, ranked, links, delivery)
+            if not target:
+                return ()
+            if target != chosen[1]:
+                # The receiving callee must clear the same confidence gates.
+                chosen = _choose(lead, ranked[1:], close, weak, observed, links)
+                if lead.first != 1 or target not in chosen:
+                    return ()
     if not chosen:
         return ()
     selected = [files[p].whole for p in chosen]

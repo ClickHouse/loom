@@ -483,6 +483,10 @@ separately against the same checkout. For example, “An expired coupon
 still earns a credit. Where does checkout validate the coupon expiration,
 and where does the wallet apply the credit to the balance?” A nearby call
 or a write and read of the same field can support a second location.
+A single file must have support in code beyond repeated words from the
+observation. If two functions called from the same passage share a field,
+a direct call that passes that field to a named recipient can distinguish
+the code that delivers the value from the code that stores it.
 This is a reading suggestion. Use a graph lookup to verify a call.
 The comparison requires at least two implementation files and supports
 Python, Java, Go, Rust, JavaScript and TypeScript. It skips incomplete

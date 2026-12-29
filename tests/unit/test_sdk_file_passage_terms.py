@@ -233,6 +233,115 @@ def test_a_shared_word_cannot_support_an_unrelated_action(questions: str, extra:
     assert view and not view.shortlist(query, expected_commit=_COMMIT)
 
 
+@pytest.mark.parametrize("extra", ["", "    # checked current\n", '    log("checked current")\n'])
+def test_repeating_the_report_cannot_locate_two_operations(extra: str) -> None:
+    query = (
+        "My encrypted backups have a rotating key for the same server. "
+        "Where is the backup checked and how is the current key chosen?"
+    )
+    text = {
+        "src/store.py": (
+            "def save(encrypted_backups, rotating_key, server):\n"
+            + extra
+            + "    if server:\n        return encrypted_backups[rotating_key]\n"
+        ),
+        "src/worker.py": "def run():\n    return task()\n",
+        "src/reader.py": "def load():\n    return stream()\n",
+    }
+    source = _catalog(text).with_sources(text, expected_commit=_COMMIT)
+    assert source and not source.shortlist(query, expected_commit=_COMMIT)
+    text["src/store.py"] = text["src/store.py"].replace(
+        "    if server:",
+        "    check(encrypted_backups)\n    rotating_key = current_key()\n    if server:",
+    )
+    source = _catalog(text).with_sources(text, expected_commit=_COMMIT)
+    assert source and source.shortlist(query, expected_commit=_COMMIT) == ("src/store.py",)
+
+
+_DELIVERY = (
+    "I finish an audio session with an output monitor attached. "
+    "Where does finishing reject a muted session, and when does the monitor receive the recorded samples?"
+)
+_CALL = "session.audio_monitor(session.recorded_samples)"
+
+
+def _audio(statement: str, query: str = _DELIVERY) -> tuple[str, ...]:
+    text = {
+        "src/main.py": (
+            "def finish_session(session, monitor):\n"
+            "    if session.muted:\n        raise ValueError()\n"
+            "    prepare(session, monitor)\n    return publish(session)\n"
+        ),
+        "src/setup.py": (
+            "def prepare(session, monitor):\n"
+            "    if monitor:\n        session.audio_monitor = monitor\n"
+            "        session.recorded_samples = []\n    return session\n"
+        ),
+        "src/result.py": (
+            "def publish(session):\n    if session.ready:\n        "
+            + statement
+            + "\n    return session\n"
+        ),
+        "src/other.py": "def clean():\n    return None\n",
+    }
+    catalog = _catalog(text, links=[[0, 1, 0, "calls"], [0, 2, 0, "calls"]])
+    source = catalog.with_sources(text, expected_commit=_COMMIT)
+    assert source
+    return source.shortlist(query, expected_commit=_COMMIT)
+
+
+def test_invoking_a_recipient_distinguishes_it_from_the_setup_call() -> None:
+    assert _audio(_CALL) == ("src/main.py", "src/result.py")
+    setting = _DELIVERY.replace("when does the monitor receive", "where does the monitor store")
+    assert _audio(_CALL, setting) == ("src/main.py", "src/setup.py")
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "log(session.audio_monitor, session.recorded_samples)",
+        "session.audio_monitor(other.recorded_samples)",
+        "session.audio_monitor(session.unrelated)",
+        "session.new_monitor(session.recorded_samples)",
+        _CALL + "\n        session.old_monitor(session.recorded_samples)",
+        '"""\n' + _CALL + '\n"""',
+        "# " + _CALL + "\n        pass",
+    ],
+)
+def test_a_field_mention_cannot_prove_delivery(statement: str) -> None:
+    assert not _audio(statement)
+
+
+@pytest.mark.parametrize("recipient", ["progressHandler", "exceptionHandler"])
+def test_a_shared_suffix_does_not_identify_the_recipient(recipient: str) -> None:
+    query = (
+        "I seal an archive with an attached progress handler. "
+        "Where does sealing reject a corrupt archive, and how does the handler accept the summary bytes?"
+    )
+    text = {
+        "src/studio.ts": (
+            "function sealArchive(archive, handler) {\n"
+            "    if (archive.corrupt) throw RejectCorruptArchive();\n"
+            "    prepare(archive, handler);\n    return emit(archive);\n}\n"
+        ),
+        "src/setup.ts": (
+            "function prepare(archive, handler) {\n    if (handler) {\n"
+            "        archive.progressHandler = handler;\n        archive.summaryBytes = [];\n"
+            "    }\n    return archive;\n}\n"
+        ),
+        "src/result.ts": (
+            "function emit(archive) {\n    if (archive.ready) {\n"
+            f"        archive.{recipient}!(archive.header, archive.summaryBytes!);\n"
+            "    }\n    return archive;\n}\n"
+        ),
+        "src/other.ts": "function clean() {\n    return false;\n}\n",
+    }
+    catalog = _catalog(text, links=[[0, 1, 0, "calls"], [0, 2, 0, "calls"]])
+    source = catalog.defer_sources(lambda *_: text, expected_commit=_COMMIT)
+    expected = ("src/studio.ts", "src/result.ts") if recipient == "progressHandler" else ()
+    assert source and source.shortlist(query, expected_commit=_COMMIT) == expected
+
+
 def test_wrapping_an_argument_cannot_create_a_second_location() -> None:
     text = {
         **_TEXT,

@@ -102,6 +102,24 @@ def terms(name: str, digest: _Digest) -> set[bytes]:
     return {digest(t) for t in _parts(name)}
 
 
+_RECEIVE = re.compile(
+    rf"(?:when|where|how) {passages.SUBJECT.pattern} (?:receive|get|take|accept) (.+)", re.I
+)
+_FIELD_CALL = re.compile(
+    r"\s*([A-Za-z_]\w{0,62})\.([A-Za-z_]\w{0,62})!?\("
+    r"(\1\.\w{1,63}!?(?:, *\1\.\w{1,63}!?){0,3})\);?\s*"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _Delivery:
+    link: connections.Link
+    section: int
+    member: bytes
+    recipient: frozenset[bytes]
+    argument: frozenset[bytes]
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class Document:
     path: str
@@ -109,6 +127,38 @@ class Document:
     positions: Mapping[bytes, tuple[int, ...]]
     content_digest: bytes
     active: bytes  # per section, 0 for none, 1 for control, 2 for return or yield
+    deliveries: tuple[_Delivery, ...]
+
+
+def delivery(
+    docs: tuple[Document, ...],
+    question: str,
+    observed: set[bytes],
+    first: set[bytes],
+    digest: _Digest,
+) -> tuple[connections.Link, int] | tuple[()] | None:
+    """Require a distinct input to the recipient already named in the observation."""
+    if not (match := _RECEIVE.fullmatch(question)):
+        return None
+    actor = terms(match[1], digest)
+    inputs = terms(match[2], digest) - observed - first - actor
+    if not actor or not actor <= observed or not inputs:
+        return None
+    matches = [
+        use
+        for doc in docs
+        for use in doc.deliveries
+        if actor <= use.recipient <= observed and inputs & use.argument
+    ]
+    if len(matches) != 1:
+        return ()
+    use = matches[0]
+    path = use.link.a if use.link.from_left else use.link.b
+    writer = next(doc for doc in docs if doc.path == path)
+    # A suffix shared by two different callbacks cannot distinguish them.
+    if not any(writer.layout.code[i] == 1 for i in writer.positions.get(use.member, ())):
+        return ()
+    return use.link, use.section
 
 
 def build(
@@ -120,7 +170,7 @@ def build(
     )
     if len(masks) < 2 or any(passages._eligible(path) and path not in masks for path in verified):
         return (), MappingProxyType({})
-    docs = _build(verified, masks, digest)
+    docs = _build(verified, masks, digest, links)
     return docs, links if docs else MappingProxyType({})
 
 
@@ -148,13 +198,49 @@ def _control(line: str, match: re.Match[str], reserved: frozenset[str]) -> bool:
     return word in {"try", "else"} and after.startswith("{")
 
 
+def _record_call(
+    call: re.Match[str],
+    section: int,
+    states: Mapping[bytes, connections.Link],
+    deliveries: dict[bytes, _Delivery | None],
+    digest: _Digest,
+) -> None:
+    for arg in call[3].split(","):
+        name = arg.partition(".")[2].rstrip("!")
+        # At most one invocation per indexed field. Reuse is ambiguous.
+        key = digest(name)
+        if key in deliveries:
+            deliveries[key] = None
+        elif state := states.get(key):
+            deliveries[key] = _Delivery(
+                state,
+                section,
+                digest("@" + call[2].lower()),
+                frozenset(terms(call[2], digest)),
+                frozenset(terms(name, digest)),
+            )
+
+
+def _readers(links: connections.Links) -> dict[str, dict[bytes, connections.Link]]:
+    readers: dict[str, dict[bytes, connections.Link]] = defaultdict(dict)
+    for group in links.values():
+        for edge in group:
+            if edge.kind == "state" and edge.weight == 1 and len(edge.left) == len(edge.right) == 1:
+                readers[edge.b if edge.from_left else edge.a][edge.symbol] = edge
+    return readers
+
+
 def _build(
-    verified: Mapping[str, str], masks: dict[str, bytearray], digest: _Digest
+    verified: Mapping[str, str],
+    masks: dict[str, bytearray],
+    digest: _Digest,
+    links: connections.Links,
 ) -> tuple[Document, ...]:
     """Discard the temporary lexicon when source indexing finishes."""
     remaining = _MAX_TOKENS
     memo: dict[str, tuple[str, ...]] = {}
     lexicon: dict[str, bytes] = {}
+    readers = _readers(links)
     docs = []
     for path, text in verified.items():
         if path not in masks:
@@ -166,10 +252,23 @@ def _build(
         reserved = _ACTIVE.get(path[path.rfind(".") :], _BRACES)
         active = bytearray()
         mask = masks[path]
+        states = readers.get(path)
+        deliveries: dict[bytes, _Delivery | None] = {}
         start = 0
         for n, line in enumerate(text.split("\n"), 1):
             if (n - 1) % passages.SECTION_LINES == 0:
                 active.append(0)
+            # Only a direct call on the same object as its argument counts.
+            if (
+                states
+                and len(line) <= _MAX_LINE
+                and "(" in line
+                and "." in line
+                and (call := _FIELD_CALL.fullmatch(line))
+                and ("!" not in line or path.endswith((".ts", ".mts", ".cts")))
+                and mask.count(1, start, start + len(line)) == len(line)
+            ):
+                _record_call(call, len(active) - 1, states, deliveries, digest)
             if active[-1] < _TRANSFER or control < 3:
                 first = True
                 for match in _CONTROL.finditer(line, 0, _MAX_LINE):
@@ -203,7 +302,16 @@ def _build(
             tuple(ends), bytes(code), frozenset(terms(title, digest)), 90, 0.35 + 0.65 * control / 3
         )
         postings = MappingProxyType({k: tuple(v) for k, v in positions.items()})
-        docs.append(Document(path, layout, postings, sha256(text.encode()).digest(), bytes(active)))
+        docs.append(
+            Document(
+                path,
+                layout,
+                postings,
+                sha256(text.encode()).digest(),
+                bytes(active),
+                tuple(item for item in deliveries.values() if item is not None),
+            )
+        )
     return tuple(docs)
 
 

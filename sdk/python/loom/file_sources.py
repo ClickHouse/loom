@@ -2640,6 +2640,7 @@ class SourceCatalog:
 
         first = file_passage_terms.terms(left, _digest)
         second = file_passage_terms.terms(right, _digest)
+        observed = file_passage_terms.terms(context, _digest)
         selected = file_passage_pairs.select(
             ranked(*actions),
             ranked(left),
@@ -2647,9 +2648,20 @@ class SourceCatalog:
             ranked(context) if context else [],
             (first, second),
             self._passage_links,
+            delivery=file_passage_terms.delivery(
+                self._passage_docs, right, observed, first, _digest
+            ),
         )
-        # A repeated subject may be the only reason both questions score.
         docs = [d for d in self._passage_docs if d.path in selected]
+        # Without a link the observation cannot also supply both answers.
+        if len(selected) == 1 and not any(
+            d.layout.code[i] == 1
+            for d in docs
+            for word in (first ^ second) - observed
+            for i in d.positions.get(word, ())
+        ):
+            return ()
+        # A repeated subject may be the only reason both questions score.
         for distinct in (first - second, second - first):
             if not any(
                 d.layout.code[i]
