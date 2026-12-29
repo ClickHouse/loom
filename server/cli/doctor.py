@@ -870,8 +870,9 @@ def _doctor_empty_parts_check(settings: Any) -> tuple[str, str, str]:
     return (
         "remove_empty_parts",
         WARN,
-        f"{', '.join(lacking)}: a delete that empties the last part of a quorum insert makes "
-        "every sequentially consistent read fail with code 289. Run `loom migrate`.",
+        f"{', '.join(lacking)}: `loom migrate` has still to set `remove_empty_parts = 0`, last "
+        "of the settings. On a table without it, a delete that empties the last part of a "
+        "quorum insert makes every sequentially consistent read fail with code 289.",
     )
 
 
