@@ -9,7 +9,7 @@ from typing import Annotated, Final
 from pydantic import BaseModel, Field, StringConstraints
 
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_HIDDEN, MCP_HIDDEN
 
 # The label fields, in the order the server stores and the refusals name them.
 LABEL_FIELDS: Final = (
@@ -37,6 +37,7 @@ BotName = Annotated[str, StringConstraints(min_length=1, max_length=BOT_NAME_MAX
 
 DefaultLabelField = Annotated[
     list[LabelNamespaceName] | None,
+    LEDGER_HIDDEN,
     Field(
         default=None,
         max_length=LABEL_NAMES_MAX,
@@ -134,7 +135,10 @@ class LabelPreview(BaseModel):
     )
     rows_withheld: int = Field(
         default=0,
-        description="Rows a namespace taken out of the default label now withholds, estimated.",
+        description=(
+            "Estimated rows the change withholds: those written from a namespace the default "
+            "label drops, or from one everyone reads once the public reaches the namespace."
+        ),
     )
     admins_losing: list[str] = Field(
         default_factory=list,
@@ -152,6 +156,34 @@ class LabelPreview(BaseModel):
             "namespaces the caller reads, so false means the caller's reach changed during "
             "the call."
         ),
+    )
+    working_for_rows: int | None = Field(
+        default=None,
+        description=(
+            "Live rows of the namespace and its shadow under the caller's label scope, "
+            "counted whatever read scope serves them, which the bots in `working_for` read "
+            "in their runs for people; null unless `working_for` changes to a non-empty list."
+        ),
+    )
+    working_for_rows_not_by_named_bots: int | None = Field(
+        default=None,
+        description=(
+            "Of them, those the named bots did not write themselves; every typed record "
+            "counts, since a record keeps no writer. Null unless `working_for` changes to a "
+            "non-empty list."
+        ),
+    )
+    working_for_delegators_without_grant: int | None = Field(
+        default=None,
+        description=(
+            "People whose live consent lets a named bot read as them and who hold no grant "
+            "on the namespace under the name they consented with; null unless `working_for` "
+            "changes to a non-empty list."
+        ),
+    )
+    working_for_delegators_capped: bool = Field(
+        default=False,
+        description="True when more people consented than one dry run reads: a lower bound.",
     )
     preview_sha256: str = Field(
         default="",

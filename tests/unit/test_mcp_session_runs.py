@@ -303,6 +303,40 @@ def test_a_procedure_match_files_its_search_under_the_sessions_run(
     assert (exposure["run_id"], exposure["returned_keys"]) == (rid("s"), ["procedure_rollback"])
 
 
+def test_a_citation_check_files_its_credits_under_the_sessions_run(
+    ledger: _Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`knowledge.citations.check` credits each citation it finds, and a credit, like a
+    receipt, is filed under the label of its request. The check's input has no `run_id`,
+    so the session's run labels it by name and is never stamped into it: its credits name
+    the run the session's reads file their receipts under, not `req:<request id>`."""
+    from server.core import instances
+    from server.knowledge.app import citation_credits
+    from server.knowledge.domain.citation_credits import CreditItem
+    from tests.unit.principals import acting_as, principal
+
+    check = OPERATIONS_BY_NAME["knowledge.citations.check"]
+    assert "run_id" not in check.input_model.model_fields
+    assert mcp_runs.takes_run(check) and not mcp_runs.stamps_run(check)
+    queued: list[list[dict[str, Any]]] = []
+    monkeypatch.setattr(citation_credits.CREDITS, "enqueue", queued.append)
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda _migration: True)
+    label = session_run_id("clickhouse", "sa:t", "s")
+    cited = CreditItem("document", "ns-a", "doc://runbooks/backup", 3)
+
+    async def _run() -> None:
+        arguments: dict[str, Any] = {"citations": []}
+        _, stamped = await _call(check, arguments)
+        assert not stamped and "run_id" not in arguments
+        assert citation_credits.record("citation_check", [cited], org="clickhouse") == 1
+
+    token = principal("viewer", org="clickhouse", namespaces=("ns-a",), subject="sa:t")
+    with acting_as(token):
+        asyncio.run(_run())
+    assert [b.run_id for b in ledger.begins] == [label]
+    assert [row["run_id"] for batch in queued for row in batch] == [label]
+
+
 def test_a_run_begin_carries_the_sessions_label_and_begins_no_run(ledger: _Ledger) -> None:
     """`run.begin` takes no session run, so its call begins none. It still carries the
     id the session's reads are labelled with, which the run it opens records: the id a
@@ -577,7 +611,9 @@ def test_call_tool_stamps_writes_only_and_binds_the_ledger_run() -> None:
     assert stamp_at < validate_at < authorized_at < slot_at < admitted_at < begin_at < handler_at
     src = inspect.getsource(mcp_call._stamp_session_run)
     assert src.count('arguments["run_id"] =') == 1
-    assert "set_ledger_run(session_run_id)" in inspect.getsource(mcp_call._bind_session_run)
+    # A stateless request has no session run: its ledger run is the run it declared.
+    bound = "set_ledger_run(session_run_id or _STATELESS_RUN.get())"
+    assert bound in inspect.getsource(mcp_call._bind_session_run)
     # Reads are never stamped, and a run the caller names is kept: the only assignment
     # follows both checks.
     named_at = src.index('if not run_id or named(str(arguments.get("run_id") or "")):')
@@ -827,10 +863,21 @@ def test_a_refused_call_begins_no_run(ledger: _Ledger, monkeypatch) -> None:
 def test_delete_route_is_wired() -> None:
     import inspect
 
-    import server.transport.mcp as mcp
+    from fastapi import FastAPI
+    from fastapi.routing import APIRoute
 
-    src = inspect.getsource(mcp.attach)
-    assert '@router.delete("/mcp"' in src
+    import server.transport.mcp as mcp
+    from tests.unit.served_routes import flattened
+
+    app = FastAPI()
+    mcp.attach(app)
+    wired = {
+        (route.path, frozenset(route.methods), route.endpoint)
+        for route in flattened(app.routes)
+        if isinstance(route, APIRoute)
+    }
+    assert ("/mcp", frozenset({"DELETE"}), mcp._session_end) in wired
+    src = inspect.getsource(mcp._session_end)
     assert "_mcp_runs.close_session(" in src and "_mcp_runs.subject_of(auth)" in src
     assert "pinned_user(auth)" in src
     assert src.index("set_current_auth(auth)") < src.index("_mcp_runs.close_session(")

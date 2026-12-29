@@ -50,7 +50,7 @@ async def main():
             COLUMNS+(ATTEMPT if windowed else 'subject={subject:String}'),params)
         written = 0
         if params['memory_namespace']:
-            from server.memory.domain.trust import actor_for
+            from server.core.principals import actor_for
             memory_params = dict(params, actor=actor_for(params['subject'],is_service_account=True))
             found = await client.query_all(
                 'SELECT uniqExact(tuple(memory_id,version)) AS written FROM loom.memory '

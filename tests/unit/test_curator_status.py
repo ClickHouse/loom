@@ -31,8 +31,10 @@ import pytest
 from pydantic import ValidationError
 
 from server.auth.directory import ClassificationUnavailable
+from server.core import tenant_pool
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import served_content_sha256
+from server.core.tenant_pool import TenantPool
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.api.models_citations import CitationAnswer
@@ -263,16 +265,17 @@ def _gates(
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", gaps)
     monkeypatch.setattr(gates.capture_consent, "level_uncached", answering(capture))
     monkeypatch.setattr(gates.document_reads, "has_shared_document", answering(shared))
-    monkeypatch.setattr(gates.source_access, "has_active_mirrored_sources", answering(mirrored))
+    monkeypatch.setattr(gates.source_access, "has_active_per_item_sources", answering(mirrored))
 
-    async def open_curator_drafts(org: str, ns: str, *, limit: int) -> int:
+    async def waiting_drafts(org: str, ns: str, kind: str, *, limit: int) -> int:
         # One more than the cap: the read stops where the answer is known.
+        assert kind == CURATOR_DRAFT_KIND
         assert limit == codes.DRAFT_OPEN_MAX + 1 == 21
         if isinstance(open_drafts, Exception):
             raise open_drafts
         return min(open_drafts, limit)
 
-    monkeypatch.setattr(gates.learnings, "open_curator_drafts", open_curator_drafts)
+    monkeypatch.setattr(gates.learnings, "open_drafts", waiting_drafts)
     monkeypatch.setattr(curator_status, "budget_snapshot", budget_snapshot)
     switch_off()
     return asked
@@ -405,8 +408,9 @@ def _draft_reads(
         )
         return named[:limit]
 
-    async def open_curator_drafts(org: str, ns: str, *, limit: int) -> int:
+    async def open_drafts(org: str, ns: str, kind: str, *, limit: int) -> int:
         # The prerequisite reads one past the cap, the section up to it.
+        assert kind == CURATOR_DRAFT_KIND
         assert limit in (codes.DRAFT_OPEN_MAX, codes.DRAFT_OPEN_MAX + 1)
         return min(waiting or 0, limit)
 
@@ -428,7 +432,7 @@ def _draft_reads(
 
     monkeypatch.setattr(learnings, "pending_curator_drafts", pending_curator_drafts)
     if waiting is not None:
-        monkeypatch.setattr(learnings, "open_curator_drafts", open_curator_drafts)
+        monkeypatch.setattr(learnings, "open_drafts", open_drafts)
     monkeypatch.setattr(curator_draft_status.gap_drafts, "kept_questions", kept_questions)
     monkeypatch.setattr(curator_draft_status.citation_passage, "passages", passages)
     return checked
@@ -1181,9 +1185,7 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
         "shared_documents": lambda: monkeypatch.setattr(
             gates.document_reads, "has_shared_document", failing
         ),
-        "under_draft_cap": lambda: monkeypatch.setattr(
-            gates.learnings, "open_curator_drafts", failing
-        ),
+        "under_draft_cap": lambda: monkeypatch.setattr(gates.learnings, "open_drafts", failing),
     }
     noted: dict[str, list[str]] = {}
     for code, fail in unread.items():
@@ -1642,7 +1644,7 @@ async def test_the_calls_of_a_process_hold_the_statements_of_two_at_once(
     _store(monkeypatch, pinned=[(1, 40)], rows=[_row(1, "team/sla")])
     _stewardship_reads(monkeypatch, attention=WAITS, inbox="desk")
     monkeypatch.setattr(
-        curator_status, "_computing", asyncio.Semaphore(curator_status.CALLS_AT_ONCE)
+        curator_status, "_computing", TenantPool(lambda: curator_status.CALLS_AT_ONCE)
     )
     held = _InFlight(monkeypatch)
     await _status()
@@ -1665,7 +1667,7 @@ async def test_a_call_that_fails_or_is_cancelled_gives_its_turn_back(
     waited its turn, keeps a turn: the calls after it would wait for ever."""
     _store(monkeypatch)
     monkeypatch.setattr(
-        curator_status, "_computing", asyncio.Semaphore(curator_status.CALLS_AT_ONCE)
+        curator_status, "_computing", TenantPool(lambda: curator_status.CALLS_AT_ONCE)
     )
     reading: list[str] = []
     every_turn_taken, leave = asyncio.Event(), asyncio.Event()
@@ -1683,7 +1685,7 @@ async def test_a_call_that_fails_or_is_cancelled_gives_its_turn_back(
     monkeypatch.setattr(run, "pass_rows", pass_rows)
     computing = [asyncio.create_task(_status()) for _ in range(curator_status.CALLS_AT_ONCE)]
     await asyncio.wait_for(every_turn_taken.wait(), timeout=5)
-    assert curator_status._computing.locked()
+    assert not curator_status._computing.has_room()
     waiting = asyncio.create_task(_status())
     for _ in range(3):  # the call reaches the wait for its turn
         await asyncio.sleep(0)
@@ -1699,6 +1701,47 @@ async def test_a_call_that_fails_or_is_cancelled_gives_its_turn_back(
     monkeypatch.setattr(run, "pass_rows", answered)
     answers = await asyncio.wait_for(asyncio.gather(*(_status() for _ in range(4))), timeout=5)
     assert all(out.proposals is not None for out in answers)
+
+
+async def test_one_org_computes_one_curator_status_at_a_time_and_another_org_the_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Any tenant reserve keeps one of the two turns for an org that holds none. Fails
+    when two calls of one org compute at once, when another org's call waits behind
+    them, when a call is refused for its turn or its wait for a turn has a bound, or
+    when a call that waited its turn is not answered."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: True)
+    monkeypatch.setattr(settings, "tenant_pool_reserve", 0.25)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 10)
+    computing: list[str] = []
+    leave = asyncio.Event()
+
+    async def computed(input: CuratorStatusInput) -> str:
+        computing.append(input.org)
+        await leave.wait()
+        return input.org
+
+    async def call(org: str) -> Any:
+        tenant_pool.set_key(org)  # in the call's own task, as a request's tenant slot sets it
+        return await curator_status.handle_curator_status(CuratorStatusInput(org=org, namespace=NS))
+
+    async def settled() -> None:
+        for _ in range(5):  # every call reaches its computation or the wait for its turn
+            await asyncio.sleep(0)
+
+    monkeypatch.setattr(curator_status, "_status", computed)
+    calls = [asyncio.create_task(call("org-a")) for _ in range(2)]
+    await settled()
+    assert computing == ["org-a"]
+    calls.append(asyncio.create_task(call("org-b")))
+    await settled()
+    assert computing == ["org-a", "org-b"] and not any(task.done() for task in calls)
+    await asyncio.sleep(0.2)  # real time, twenty times `ch_pool_wait_ms`
+    assert computing == ["org-a", "org-b"] and not any(task.done() for task in calls)
+    leave.set()
+    answers = await asyncio.wait_for(asyncio.gather(*calls), timeout=5)
+    assert answers == ["org-a", "org-a", "org-b"] and computing == ["org-a", "org-b", "org-a"]
+    assert curator_status._computing.in_use == 0 and curator_status._computing.held == {}
 
 
 # ---------------------------------------------------------------- whether the pass runs
@@ -4236,7 +4279,7 @@ async def test_drafts_are_told_by_the_kind() -> None:
         "source_resource_id": "gap-1",
         "evidence": "{}",
     }
-    assert await learnings.open_curator_drafts(ORG, NS, limit=20, ch=ch) == 2
+    assert await learnings.open_drafts(ORG, NS, CURATOR_DRAFT_KIND, limit=20, ch=ch) == 2
     assert len(await learnings.pending_curator_drafts(ORG, NS, limit=1, ch=ch)) == 1
 
     async def named(*ids: int) -> list[str]:
@@ -4768,7 +4811,9 @@ def _opined(
             "memory_id": _id(n),
             "hash_prefix": curator_opinions.hash_prefix(_sha(content[0] if content else n)),
             "verdict": verdict,
-            "reason": "unclear" if verdict == "unclear" else "in_scope",
+            "reason": {"fits": "in_scope", "does_not_fit": "outside_scope", "unclear": "unclear"}[
+                verdict
+            ],
             "guide_revision": 3,
         }
         for n, verdict, *content in said
@@ -4831,6 +4876,21 @@ async def test_an_accept_of_does_not_fit_and_a_reject_of_fits_are_overridden(
     asked = _opined(3 * DAY, (1, "does_not_fit"), request=True)
     queue = await _queue(monkeypatch, requests=[asked], decisions=[_decided("accept", DAY, 1)])
     assert _against(queue) == (1, _iso(NOW - 3 * DAY), "")
+
+
+async def test_a_conflicting_opinion_does_not_count_against_the_reviewer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    said = _opined(3 * DAY, (1, "fits"), (2, "fits"))
+    metadata = json.loads(said["metadata"])
+    metadata["opinions"][0]["reason"] = "sensitive"
+    said["metadata"] = json.dumps(metadata)
+    queue = await _queue(
+        monkeypatch,
+        passes=[said],
+        decisions=[_decided("reject", DAY, 1), _decided("reject", DAY, 2)],
+    )
+    assert queue.overridden_30d == 1
 
 
 async def test_a_rejection_of_fits_that_was_undone_is_not_overridden(

@@ -49,8 +49,13 @@ export function collectionOrder(a: CollectionEntry, b: CollectionEntry): number 
 
 /** A collection's title, "My files" for the user's own, else its name. */
 export function collectionTitle(c: Pick<CollectionEntry, "namespace" | "personal" | "title">): string {
-  if (c.personal) return "My files";
-  return c.title?.trim() || c.namespace;
+  return c.personal ? "My files" : rowTitle(c);
+}
+
+/** How a row (`collection.list`'s or `namespace.list_mine`'s) names its namespace on
+ *  screen: its title, else its name. */
+export function rowTitle(row: { namespace: string; title?: string }): string {
+  return row.title?.trim() || row.namespace;
 }
 
 /** How the Library names the header's namespace among its places. */
@@ -148,13 +153,16 @@ export function titleTooLong(title: string): boolean {
   return Array.from(title.normalize("NFC")).length > MAX_TITLE;
 }
 
+export const OPEN_SERVER_READERS = "Everyone who can reach this server can read the documents because sign-in is off.";
+
 /** Who reads a collection once made, in the words of every form that makes one: one inside
  *  another inherits its grants; one at the top level is the org's and no part of `shown`,
  *  the namespace on screen ("" for none). */
-export function newCollectionReaders(inside: boolean, shown = ""): string {
+export function newCollectionReaders(inside: boolean, shown: string, signInOff: boolean): string {
+  if (signInOff) return OPEN_SERVER_READERS;
   return inside
-    ? "A collection inside another inherits its grants."
-    : `A top-level collection belongs to the org${shown ? `, not to ${shown}` : ""}: only the members you add read it.`;
+    ? "Nested collections inherit all grants except public access. Existing collections may have additional readers."
+    : `A new top-level collection starts with one admin grant for you. Existing collections keep their readers.${shown ? ` Access to ${shown} stays separate.` : ""}`;
 }
 
 /** Whether a new collection can go inside `c`: one the person writes, not their own files. */

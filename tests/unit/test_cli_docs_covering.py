@@ -300,6 +300,16 @@ def test_in_is_the_ops_namespaces(wired: Wire, capsys: pytest.CaptureFixture[str
     assert stopped.value.code == 2
 
 
+def test_a_namespace_list_acts_in_its_first_name_and_reads_the_others_with_those_of_in(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = covering(wired, answer())
+    listed = ("--namespace", "team,docs", "--in", "zeta")
+    assert docs(capsys, "covering", FILE, "--repo", "widgets", *listed)[0] == 0
+    sent = server.sent(OP)[0]
+    assert (sent["namespace"], sent["namespaces"]) == ("team", ["docs", "zeta"])
+
+
 def test_older_server_exits_2(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
     covering(wired)  # no reply: the 404 of a route the server does not have
     assert docs(capsys, "covering", FILE, "--repo", "widgets") == (

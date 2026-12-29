@@ -172,7 +172,7 @@ export function isPreviewStale(e: unknown): boolean {
  *  for a value it refused, and for a Slack source's missing read scope, which names the
  *  scope; the usual sentence for anything else. */
 export function rulesErrorLine(e: unknown, kind = ""): string {
-  if (isOpAbsent(e) && !(e instanceof ApiError && e.code === "RESOURCE_NOT_FOUND")) return RULE_WORDS.notSupported;
+  if (isOpAbsent(e)) return RULE_WORDS.notSupported;
   if (e instanceof ApiError) {
     const reason = e.detail.reason;
     if (e.code === "AUTH_INSUFFICIENT") return RULE_WORDS.adminOnly;

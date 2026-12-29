@@ -94,7 +94,8 @@ pairs of runs per question. Both setups had the same local tools. The Loom setup
 also had the plugin and indexed code tools. The correct file appeared among the
 first three named files in 96.4% of Loom runs and 91.4% of baseline runs.
 
-Mean session model cost fell from $0.096 to $0.076 per question. The
+Mean session model cost was $0.096 without Loom and $0.076 with it. Only sessions
+without Loom requested other agents. The logs cannot show how those requests were billed. The
 [benchmark results](../benchmarks/results.md#with-and-without-loom) also say a question
 takes longer on the clock with Loom, because the plugin's per-prompt search and the MCP
 round trips add latency. The cost covers the agent's model bill. Include

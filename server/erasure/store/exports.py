@@ -115,19 +115,23 @@ class Key:
 
 
 def page_cut(rows: Sequence[Any], limit: int, key: Key) -> tuple[list[Any], tuple[Any, ...] | None]:
-    """A page of a read that asked `limit + 1` rows `WITH TIES` in `key`'s order: its rows
-    and the key of the last one when another page follows (None on the last page). The
-    rows that tie with the one past the page are left to the next page, unless every row
-    ties with it, a group longer than a page, which the read returned whole."""
+    """A page of rows in `key`'s order that hold whole tie groups, as a read that asked
+    `limit + 1` rows `WITH TIES` returns them: its rows and the key of the last one when
+    another page follows (None on the last page). The rows that tie with the one past the
+    page are left to the next page, unless the page's rows all tie with it, a group longer
+    than a page, which is served whole."""
     if len(rows) <= limit:
         return list(rows), None
     edge = key.of(rows[limit])
     n = limit
     while n > 0 and key.of(rows[n - 1]) == edge:
         n -= 1
-    if n == 0:
-        return list(rows), edge
-    return list(rows[:n]), key.of(rows[n - 1])
+    if n > 0:
+        return list(rows[:n]), key.of(rows[n - 1])
+    end = limit + 1
+    while end < len(rows) and key.of(rows[end]) == edge:
+        end += 1
+    return list(rows[:end]), edge
 
 
 MEMORY_KEY = Key(
@@ -376,9 +380,9 @@ def _from_states(column: str) -> str:
     if column == "user_id":
         return f"{turn_saves.user_column()} AS user_id"
     if column == "is_saved":
-        return f"states.{turn_saves.SAVED} AS is_saved"
+        return f"{turn_saves.saved_column()} AS is_saved"
     if column == "saved_at":
-        return f"states.{turn_saves.SAVED_AT} AS saved_at"
+        return f"{turn_saves.saved_at_column()} AS saved_at"
     return column
 
 
@@ -724,23 +728,20 @@ async def export_audit_by_subject_substring(
     shown: Shown = _EVERY,
     after: Sequence[Any] | None = None,
     as_of: datetime | None = None,
-    earlier: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> list[AuditExportRow]:
-    """audit_log has no native user_id column; subject is a JSON blob.
-    Substring-scan for user_id scope — coarse but adequate against the
-    audit-log shape (the row is rewritten + re-hashed during erasure
-    anyway, so a slightly-imprecise scan is fine). An erasure's rows under `-` are shown as
-    `erasure_rows_shown` decides. A row that also names one of `earlier`, the needles an
-    export read before this one, was served under it and is left out. In `AUDIT_KEY`
-    order past `after`, none stamped after `as_of`."""
+    """The audit rows whose stored `subject`, a JSON text, holds `needle`: the table has
+    no user_id column, so a user's export reads its candidates by substring. The stored
+    subject can hold a name its reader is not answered, so a row read here is a candidate:
+    the export serves it when a part of its subject that the caller is answered as stored
+    holds the needle (`server.erasure.app.handlers._user_audit_page`, which reads what an
+    answer keeps by `failure_reason.kept_as_stored`). An erasure's rows under `-` are
+    shown as `erasure_rows_shown` decides. In `AUDIT_KEY` order past `after`, none stamped
+    after `as_of`."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     erasures, erasure_params = erasure_rows_shown(org, shown.hidden, shown.collections)
     bound_sql, bound_params = _event_bounds(AUDIT_KEY, after, as_of)
-    if earlier:
-        bound_sql += " AND NOT multiSearchAny(subject, {earlier:Array(String)})"
-        bound_params["earlier"] = list(earlier)
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject, request_id

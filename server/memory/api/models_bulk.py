@@ -19,7 +19,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.domain.ontology_notes import Note
 from server.memory.api.models_common import (
     AS_OF_HELP,
@@ -30,17 +30,32 @@ from server.memory.api.models_common import (
     MemoryType,
     _Identity,
 )
-from server.memory.api.models_crud import MemoryGetOutput, OntologyNote, ontology_notes_field
-from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
+from server.memory.api.models_crud import (
+    EntityTypes,
+    MemoryGetOutput,
+    OntologyNote,
+    entity_types_field,
+    ontology_notes_field,
+)
+from server.memory.api.models_labels import (
+    DerivedFrom,
+    LabelFields,
+    LabelReply,
+    PerItemApplied,
+    PerItemOutcomeField,
+    PerItemRow,
+)
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.fact_scope import OnlyFor
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
 from server.memory.domain.grounding import CITED
 from server.memory.domain.labels import LabelSet
+from server.memory.domain.memory_import import ALONE_OVER_LIMIT, LABEL_REFUSALS
 from server.memory.domain.memory_stage import MemoryStage
 from server.memory.domain.protection import REASON
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.sensitivity import Sensitivity
+from server.memory.domain.set_chunk_session import SetChunks
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
@@ -67,7 +82,7 @@ class _AppendBatchEntry(BaseModel):
         return caller_trace(v)
 
 
-class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput):
+class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput, PerItemOutcomeField):
     """Append distinct episodic occurrences atomically on the Postgres authority.
 
     Every key must be fresh. Equal values remain separate occurrences. A refused
@@ -105,6 +120,8 @@ class _BulkSetEntry(LabelFields):
     # Typed (subject, relation, object) triples → loom.entity_triples; boost
     # memories whose stored triples match query-extracted triples.
     relations: list[tuple[str, str, str]] = Field(default_factory=list, fail_fast=True)
+    # The types of the entities the entry names, as MemorySetInput.entity_types.
+    entity_types: EntityTypes | None = entity_types_field()
     # Per-occurrence operands (count/sum/date-diff) for multi-hop derived answers
     # → loom.derived_facts. Each: {predicate, object, category, numeric_value, unit, occurred_at}.
     derived: list[dict[str, Any]] = Field(default_factory=list, fail_fast=True)
@@ -153,6 +170,10 @@ class _BulkSetEntry(LabelFields):
     _notes: tuple[Note, ...] | None = PrivateAttr(default=None)
     # Not on the wire: as MemorySetInput's.
     _branch_unknown: str = PrivateAttr(default="")
+    # Not on the wire: the types the entry's row is given, by canonical entity: those of
+    # `entity_types` that name an accepted type (`bulk_set._entry_notes`), or those an
+    # extraction gave its fact (`memory.set_from_messages`); None for no type row.
+    _types: dict[str, str] | None = PrivateAttr(default=None)
     # Not on the wire: the label a labelled bulk write computed for the entry, which the
     # call's audit row records; None for an in-process caller that computes none.
     _label: LabelSet | None = PrivateAttr(default=None)
@@ -174,7 +195,7 @@ class _BulkSetEntry(LabelFields):
         return v
 
 
-class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput):
+class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput, PerItemOutcomeField):
     """Insert many memory entries in one batched CH insert.
 
     All entries share the caller's (org, namespace, agent, user_id,
@@ -247,7 +268,7 @@ class _ChangedFile(BaseModel):
     )
 
 
-class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
+class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput, PerItemOutcomeField):
     """Run LLM extraction on `messages` and write the extracted facts.
 
     The right path when the caller can't or shouldn't decide what to save
@@ -297,6 +318,12 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
     )
     # Ceiling on the extraction call; default gives headroom for ~40+ facts.
     max_tokens: int = Field(default=4096, ge=128, le=8192, json_schema_extra=MCP_HIDDEN)
+    # Select "quality" for more detail or "compact" for shorter facts, or omit to use
+    # memory_extract_profile (default "balanced"), except with record_schema, which
+    # rejects any explicit profile.
+    extract_profile: Literal["balanced", "quality", "compact"] | None = Field(
+        default=None, json_schema_extra=MCP_HIDDEN
+    )
     # Optional second-pass extractor judge (adds an LLM call); off by default.
     judge_extraction: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Typed extraction. When set, the extractor produces ONE record matching the
@@ -337,7 +364,9 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
     agent_learnings: bool | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # Store each extracted fact as waiting for review: served only once its writer keeps
     # it. Needs session_id; applies only in a namespace that is the caller's own
-    # (namespace.get own), elsewhere it is named in ignored_args. Default false.
+    # (namespace.get own), elsewhere it is named in ignored_args. A call that per-item
+    # reads attribute is refused 403 `review_required`: its facts would be stored apart,
+    # where nothing is held for review. Default false.
     proposed: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Before writing, reject the caller's waiting session memories in this namespace last
     # written before this instant and older than memory_capture_proposal_ttl_days
@@ -371,6 +400,8 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
         if self.proposed and self.session_id == SENTINEL:
             raise ValueError("proposed holds one session's memories: send session_id")
         reviewed = self.proposed or self.expire_offered_before is not None
+        if self.record_schema is not None and self.extract_profile is not None:
+            raise ValueError("extract_profile does not apply to record_schema")
         if reviewed and self.record_schema is not None:
             raise ValueError("proposed and expire_offered_before do not apply to record_schema")
         return self
@@ -384,7 +415,10 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
     # through this same path. The memories are identical, only later — until
     # then memory.search / memory.ask report `pending_extraction` for the
     # scope. Use on the agent hot path; keep False when the caller needs the
-    # written keys back (record_schema flows, tests, backfills that poll).
+    # written keys back (record_schema flows, tests, backfills that poll). A call that
+    # per-item reads attribute is extracted inline whatever `defer` and the deployment's
+    # extraction_defer_agents say: the queue's replay could neither attribute its write
+    # nor answer its outcome.
     defer: bool = False
 
 
@@ -400,11 +434,13 @@ class _RefusedFact(BaseModel):
     # (the namespace requires independent review and the key holds an accepted fact,
     # which a writer who is not a person does not change; or, for a capture held for its
     # writer's review (proposed), the key holds an accepted fact) | rejected_before (its
-    # writer dropped this text in review before; it is not proposed again).
+    # writer dropped this text in review before; it is not proposed again) | the reason its
+    # label refused it, as on memory.bulk_set's result (`per_item_label_over_limit`,
+    # `person_entry_user`, ...).
     verdict: str
 
 
-class MemorySetFromMessagesOutput(AudienceEcho):
+class MemorySetFromMessagesOutput(AudienceEcho, PerItemApplied):
     """One entry per extracted fact that was written. `tokens_in` /
     `tokens_out` are reported back so the caller can attribute LLM cost
     to a save batch."""
@@ -505,6 +541,7 @@ class MemorySetFromMessagesOutput(AudienceEcho):
     degraded: list[str] = Field(default_factory=list)
     # defer=true: nothing extracted yet; `written` is empty and `queue_id` is
     # the handle memory.extraction_status_mine (and memory.extraction_status) report on.
+    # False for a call that per-item reads attribute, which is extracted inline.
     deferred: bool = False
     # The queued batch's id for `memory.extraction_status_mine` and
     # `memory.extraction_status`; '' when inline.
@@ -547,7 +584,8 @@ PINNED = "pinned"
 PROTECTED = REASON
 # The verdict of an entry skipped on a read_only key (memory.set answers 423 LOCKED).
 LOCKED = "locked"
-# The verdict of an entry close to a pinned peer (memory.set answers 409 PINNED_CONFLICT).
+# The verdict of an entry close to a pinned peer (memory.set answers 409 PINNED_CONFLICT, or
+# flags a row it answered `pending` conflicted with the peer).
 REJECTED = "rejected"
 # The verdict of an extracted fact whose value, or text in it, its writer deleted: the
 # extraction skips it before the write (memory.set and memory.bulk_set answer 422
@@ -588,7 +626,7 @@ REFUSED = frozenset(
 )
 
 
-class _BulkSetResult(LabelReply):
+class _BulkSetResult(LabelReply, PerItemRow):
     memory_key: str
     version: int
     # The id of the row this entry wrote; empty when nothing was inserted.
@@ -609,13 +647,13 @@ class _BulkSetResult(LabelReply):
     # writer's review whose text that writer dropped in review before, version 0), or
     # the reason a write of the entry alone would be refused for its label
     # (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
-    # `label_too_wide`, `label_shadow`, `label_person`, `label_alias`,
-    # `declares_derivation_required`, `person_entry_user`; version 0, `next` says why), or
-    # `labelled_entries_over_limit` (an entry to be written alone for its label past the
-    # first 200 of the call, and every later entry of its key; version 0, written when sent
-    # again in another call), or `write_refused` (an entry written alone for its label
-    # whose write refused it with another code; version 0, `next` names the code and why).
-    # Empty when the entry was not checked (non-searchable, past the cap).
+    # `per_item_label_over_limit`, `label_too_wide`, `label_shadow`, `label_person`,
+    # `label_alias`, `declares_derivation_required`, `person_entry_user`; version 0, `next`
+    # says why), or `labelled_entries_over_limit` (an entry to be written alone for its
+    # label past the first 200 of the call, and every later entry of its key; version 0,
+    # written when sent again in another call), or `write_refused` (an entry written alone
+    # for its label whose write refused it with another code; version 0, `next` names the
+    # code and why). Empty when the entry was not checked (non-searchable, past the cap).
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)
     # The op to reach for, as memory.set's `next`. For an entry a later one of this call
@@ -631,12 +669,28 @@ class _BulkSetResult(LabelReply):
     # Notes on terms this entry used that the namespace's vocabulary does not hold as
     # written. A note never means the write failed; nothing needs retrying. Empty, and
     # left out of the answer, for an entry whose row states no fact: refused, locked,
-    # pinned, unchanged, merged, 'high', or a dry run. Content: in
-    # `memory.set_from_messages` extraction chose the terms.
+    # pinned, unchanged (but for one that sent `entity_types`, which types the row it
+    # restates and answers the notes on its types), merged, 'high', or a dry run.
+    # Content: in `memory.set_from_messages` extraction chose the terms.
     ontology_notes: Annotated[list[OntologyNote], CONTENT] = ontology_notes_field()
-    # Not on the wire: the entry wrote a row the graph projections state its facts for
-    # (`bulk_set._projected`); its `ontology_notes` are answered only then.
+    # Not on the wire: the entry's row states its facts (`bulk_set._mark_stated_facts`);
+    # its `ontology_notes` are answered only then.
     _states_facts: bool = PrivateAttr(default=False)
+    # Not on the wire: what the chunk step did, or on a dry run would do, with the value
+    # of the row the entry stores (`set_chunks.planned`, `SetChunks.stored`), for an entry
+    # written alone or of a call that asks for long values' chunks (`handle_memory_bulk_set`).
+    _set_chunks: SetChunks = PrivateAttr(default=SetChunks())
+
+
+# The verdicts of an entry refused for its label (version 0): the reason a write of it
+# alone would be refused, or the call's bound on entries written alone.
+LABEL_VERDICTS = frozenset({*LABEL_REFUSALS, ALONE_OVER_LIMIT})
+
+
+def is_refused(result: _BulkSetResult) -> bool:
+    """Whether a refusal wrote no row for `result`'s entry: one of `REFUSED`, or one its
+    label refused."""
+    return result.conflict_verdict in REFUSED or result.conflict_verdict in LABEL_VERDICTS
 
 
 def refused_facts(results: list[_BulkSetResult]) -> list[_RefusedFact]:
@@ -644,11 +698,11 @@ def refused_facts(results: list[_BulkSetResult]) -> list[_RefusedFact]:
     return [
         _RefusedFact(memory_key=r.memory_key, verdict=r.conflict_verdict)
         for r in results
-        if r.conflict_verdict in REFUSED
+        if is_refused(r)
     ]
 
 
-class MemoryBulkSetOutput(AudienceEcho):
+class MemoryBulkSetOutput(AudienceEcho, PerItemApplied):
     # One result per entry, in order: key, version (0 when not inserted) and verdict. A
     # replay of a commit whose answer was lost (`idempotent_replay: committed`) names only
     # the rows the batch committed, in their commit order.
@@ -714,6 +768,12 @@ class MemoryBulkSetOutput(AudienceEcho):
     # them; 0 on memory.append_batch, whose entries take none. A server that does not take
     # per-entry labels answers none.
     labels_applied: int = 0
+    # Pairs of the entries' entity_types that resolved to an accepted type on a row that
+    # states its facts: the pairs the write stores as type rows, counted before it stores
+    # them, so a failed store (`entity_types_dropped` in the degradations) leaves the
+    # count. A pair of such a row that did not resolve has a note on its entry. 0 on a dry
+    # run, which resolves, stores and notes none. Left out when no entry sent entity_types.
+    types_resolved: int | None = Field(default=None, exclude_if=lambda n: n is None)
     # Wall time per phase of the write (existing_lookup, prepare, embed,
     # verdicts, insert, value_updates, projections, total) —
     # Diagnostic; readers tolerate unknown keys.
@@ -732,7 +792,8 @@ class MemoryBulkGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     memory_keys: list[str] = Field(..., min_length=1, max_length=1000)
     # Whitelist of output field names applied to every entry in `results`, each of which
     # also keeps what a memory.get answer keeps under `fields`. Empty = every field. See
-    # MemoryGetInput.fields.
+    # MemoryGetInput.fields, except that a decision's people fields (`owner`,
+    # `decision_maker` and the rest) are a 422: only a read of one row serves them.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # Record time and world time, as on memory.get: every key is answered from its
     # version history, each entry with its verdict, under one coverage block.
@@ -760,6 +821,11 @@ class MemoryBulkGetOutput(AudienceEcho):
     missing: list[str] = Field(default_factory=list)
     # What the answers for another time cover; only with a time field.
     coverage: Coverage | None = None
+    # The `include_per_item` entry of a read whose label scopes left out rows carrying
+    # per-item entries: a key whose row they left out is in `missing`, and `left_out`
+    # counts the documents of those rows the caller's per-item check admits. Left out when
+    # the read counted nothing.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
 
 
 # memory.import_curated — turn a curated doc (e.g. AGENTS.md / CLAUDE.md) into

@@ -103,7 +103,7 @@ async def test_old_public_observation_cannot_replace_acknowledged_private_revisi
         OWNER,
         TARGET,
         "items",
-        domain.Scan(0, {}, [], None),
+        domain.Scan(0, {}, [], None, True),
         app._Observation(7, False, NOW, ""),
     )
     assert published is False

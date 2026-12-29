@@ -132,11 +132,7 @@ def test_calls_absence_refuted_only_when_compiler_indexed_and_unmentioned(
     async def _body_without_f(repo, org, ns, sym):
         return "void h() { return 42; }"
 
-    async def _complete(repo, org, ns, seeds):
-        return True
-
     monkeypatch.setattr(cs, "symbol_body", _body_without_f)
-    monkeypatch.setattr(cs, "_body_complete", _complete)
     out = _run("calls", "DB::C::h", "DB::A::f")  # against the arrow, `f` never mentioned
     assert out.verdict == "refuted" and out.reason == "no_edge_no_mention"
     assert "does not appear" in out.explanation
@@ -159,11 +155,7 @@ def test_calls_absence_with_treesitter_only_subject_is_floored(
     async def _body_without_f(repo, org, ns, sym):
         return "void h() { return 42; }"
 
-    async def _complete(repo, org, ns, seeds):
-        return True
-
     monkeypatch.setattr(cs, "symbol_body", _body_without_f)
-    monkeypatch.setattr(cs, "_body_complete", _complete)
     import asyncio
 
     from server.code.api.models_verify import CodeVerifyInput
@@ -183,14 +175,14 @@ def test_calls_absence_with_treesitter_only_subject_is_floored(
     assert out.verdict == "not_established" and out.reason == "no_edge_subject_not_compiler_indexed"
     assert "not compiler-indexed" in out.explanation
 
-    # a parser row of an overload walks its file's compiler ids: an edge from one confirms,
-    # and with none the absence is evidence
+    # An edge can confirm a claim about the named overload set. A borrowed
+    # compiler id alone leaves the parser definition unverified.
     repo.symbols["DB::C::h"]["overload_ids"] = ["sC2"]
     repo.callees["sC2"] = [_edge("sC2", "sA", "DB::C::h", "DB::A::f")]
     assert asyncio.run(go()).verdict == "confirmed"
     del repo.callees["sC2"]
     out = asyncio.run(go())
-    assert out.verdict == "refuted" and out.reason == "no_edge_no_mention"
+    assert out.verdict == "not_established" and out.reason == "no_edge_subject_not_compiler_indexed"
 
 
 def test_unused_refuted_by_recorded_caller() -> None:

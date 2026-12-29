@@ -10,23 +10,24 @@ import posixpath
 import re
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.code.app.index.cpu_gate import off_loop
 from server.code.app.index.ingest_headers import HEADER_EXTS, forget_header, header_context
 from server.code.app.index.ingest_parse import (
     _LANE_INCLUDE_LANGS,
-    CODE_ISLAND_LANGS,
     TS_LANGS,
     _code_sql_units,
-    _py_islands_on,
     _statement_records_on,
+    runs_sql_islands,
 )
 from server.code.app.index.ingest_resolve import (
     _barrel_targets_of,
+    _cached_sibling,
     _git_blob_paths,
     _git_text,
     _go_module_index,
+    _java_methods,
     _live_paths,
     _package_json_text,
     _py_roots_for,
@@ -38,6 +39,7 @@ from server.code.domain.extract.edges_treesitter import (
     Edge,
     HeaderDecls,
     collect_call_names,
+    dedupe_edges,
     extract_edges_and_misses,
 )
 from server.code.domain.extract.lane_units import LANE_UNIT_LANGS, lane_module
@@ -48,6 +50,9 @@ from server.code.domain.extract.name_scope import drop_test_local_shell_defs, ga
 from server.code.domain.extract.treesitter import ParsedFile
 from server.code.store.index import CodeRepo
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.code.domain.extract.lang_sql_jinja import JinjaUnits
 
 logger = logging.getLogger("loom.code_index.ingest")
 
@@ -110,14 +115,15 @@ async def _py_lane_context(
     # (`sqlalchemy.sql .expression`), so every resolved Python include's text, not only
     # the packages'
     inits = [p for p in pf.includes if p.endswith(".py")][:_MAX_PY_INIT_TEXTS]
-    texts = {p: t for p in inits if (t := await _package_json_text(repo, org, ns, p))}
+    modules = {p: await _cached_sibling(repo, org, ns, p) for p in inits}
     roots = await _py_roots_for(repo, org, ns, pf, live)
     bases = await _py_class_bases(repo, org, ns, pf, name_table or {})
     return {
         **(lane_context or {}),
         "present": live,
         "py_present": live,
-        "py_init_texts": texts,
+        "py_init_texts": {p: m.text for p, m in modules.items() if m.text},
+        "py_inexact": {p for p, m in modules.items() if not m.exact},
         "py_roots": roots,
         "py_class_bases": bases,
     }
@@ -126,6 +132,32 @@ async def _py_lane_context(
 # not a setting: the backfill's second resolution walks as many levels down as a file's
 # hierarchy read climbs (base, grandparent, great-grandparent), so the two must not drift
 PY_BASES_DEPTH = 3
+# not a setting: the rows one level of a file's hierarchy read keeps and the class ids it
+# binds, which decide the bases a file resolves
+PY_BASES_ROWS = 2000
+PY_BASES_IDS = 400
+
+
+def py_base_names(pf: ParsedFile) -> list[str]:
+    """The bare names of the bases `pf`'s heritage clauses name."""
+    return [base.rsplit(".", 1)[-1].split("::")[-1] for _derived, base in pf.inherits]
+
+
+def py_base_ids(pf: ParsedFile, name_table: dict[str, list[tuple[str, str, str]]]) -> list[str]:
+    """The ids of the classes `pf`'s heritage clauses name: the first level of its hierarchy
+    read."""
+    return [c[0] for bare in py_base_names(pf) for c in name_table.get(bare, []) if c[2] == "class"]
+
+
+def py_bases_level(ids: list[str], seen: set[str]) -> list[str]:
+    """The ids one level of a file's hierarchy read binds: those of `ids` no earlier level
+    read, the first `PY_BASES_IDS` of them."""
+    return [i for i in dict.fromkeys(ids) if i not in seen][:PY_BASES_IDS]
+
+
+def py_bases_next(rows: list[dict[str, Any]]) -> list[str]:
+    """The ids the next level reads: the bases one level's rows name."""
+    return [str(r["to_symbol_id"]) for r in rows if r.get("to_symbol_id")]
 
 
 async def _py_class_bases(
@@ -139,17 +171,15 @@ async def _py_class_bases(
     heritage clauses name and their bases, from the `inherits` rows — so
     `self.process()` in a compiler subclass reaches `Compiled.process` two files up, and
     `super().__init__()` a mixin's. One keyed edge read per level, `PY_BASES_DEPTH`
-    levels, only for files with clauses."""
+    levels, only for files with clauses; a round answers them from its own reads
+    (`RoundReads.prefetch`)."""
     if not pf.inherits:
         return {}
-    ids: list[str] = []
-    for _derived, base in pf.inherits:
-        bare = base.rsplit(".", 1)[-1].split("::")[-1]
-        ids.extend(c[0] for c in name_table.get(bare, []) if c[2] == "class")
+    ids = py_base_ids(pf, name_table)
     out: dict[str, list[str]] = {}
     seen: set[str] = set()
     for _ in range(PY_BASES_DEPTH):
-        wanted = [i for i in dict.fromkeys(ids) if i not in seen][:400]
+        wanted = py_bases_level(ids, seen)
         if not wanted:
             break
         seen.update(wanted)
@@ -160,18 +190,16 @@ async def _py_class_bases(
                 wanted,
                 direction="callees",
                 edge_kinds=["inherits"],
-                limit=2000,
+                limit=PY_BASES_ROWS,
             )
         except Exception as e:  # noqa: BLE001 — a missing hierarchy costs recall, not the file
             logger.debug("code ingest: inherits read failed for %s: %s", pf.path, e)
             break
-        ids = []
         for r in rows:
             frm, to = str(r.get("from_qualified_name") or ""), str(r.get("to_qualified_name") or "")
             if frm and to and to not in out.setdefault(frm, []):
                 out[frm].append(to)
-            if r.get("to_symbol_id"):
-                ids.append(str(r["to_symbol_id"]))
+        ids = py_bases_next(rows)
     return out
 
 
@@ -302,6 +330,13 @@ async def _derive_edges(
             lane_context,
             chains,
         )
+        if pf.lang in TS_LANGS:
+            from server.code.domain.extract.ts_call_sites import script_calls
+
+            edges, misses = await off_loop(script_calls, pf, edges, misses)
+        parser_count = len(edges)
+        if pf.lang == "go" and lane_context:
+            edges.extend(lane_context.get("go_range_reads", ()))
         if names.member_sites:
             edges.extend(await _python_read_edges(repo, org, ns, pf, names, lane_context))
         if pf.lang == "shell":
@@ -310,26 +345,10 @@ async def _derive_edges(
             from server.code.domain.extract.lang_typescript_imports import drop_external_misses
 
             misses = drop_external_misses(pf, misses, set(pf.includes))
-        if pf.lang == SQL_LANG and _statement_records_on():
-            edges.extend(await _sql_object_edges(repo, org, ns, pf))
-        elif pf.lang == "python" and _py_islands_on():
-            edges.extend(await _py_island_edges(repo, org, ns, pf))
-        elif pf.lang in CODE_ISLAND_LANGS:
-            edges.extend(await _py_island_edges(repo, org, ns, pf))  # same path as Python's islands
-        if pf.lang in TS_LANGS:
-            edges.extend(await _ts_island_edges(repo, org, ns, pf))
-            edges.extend(await _ts_reference_edges(repo, org, ns, pf, chains))
-            edges.extend(await _ts_barrel_edges(repo, org, ns, pf))
-        if pf.lang == "prisma":
-            from server.code.domain.extract.lang_prisma import prisma_edges
-
-            edges.extend(prisma_edges(pf))  # The relation graph
-        if pf.lang in LANE_UNIT_LANGS:
-            edges.extend(await _lane_site_edges(repo, org, ns, pf))
-        if pf.lang == "java":
-            edges.extend(await _java_heritage_edges(repo, org, ns, pf))
-        if pf.lang in _LANE_INCLUDE_LANGS and pf.symbols:
-            edges.extend(await _simple_lane_edges(repo, org, ns, pf))
+        edges = await _language_pass_edges(repo, org, ns, pf, edges, names)
+        # A reference such as <Label/> can share a key with Label() on this line.
+        if len(edges) > parser_count:
+            edges = await off_loop(dedupe_edges, edges)
         return edges, misses
 
     try:
@@ -338,6 +357,38 @@ async def _derive_edges(
         logger.warning("code ingest: edge extraction failed for %s: %s", path, edge_exc)
         stats.error = "; ".join(x for x in (stats.error, error_text("edges", edge_exc)) if x)
         return [], []
+
+
+async def _language_pass_edges(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pf: ParsedFile,
+    edges: list[Edge],
+    names: _EdgeNames,
+) -> list[Edge]:
+    """Apply the file's language passes to the parser edges."""
+    if (lane := await _sql_lane_for(repo, pf)) is not None:
+        edges.extend(await _sql_lane_edges(repo, org, ns, lane))
+    if pf.lang in TS_LANGS:
+        edges.extend(await _ts_island_edges(repo, org, ns, pf))
+        edges.extend(await _ts_reference_edges(repo, org, ns, pf, names.chains))
+        edges.extend(await _ts_barrel_edges(repo, org, ns, pf))
+    if pf.lang == "prisma":
+        from server.code.domain.extract.lang_prisma import prisma_edges
+
+        edges.extend(prisma_edges(pf))  # The relation graph
+    if pf.lang in LANE_UNIT_LANGS:
+        edges.extend(await _lane_site_edges(repo, org, ns, pf))
+    if pf.lang == "java":
+        edges = await _java_edges(repo, org, ns, pf, edges, names.calls)
+    if pf.lang == "go" and edges:
+        from server.code.domain.extract.lang_go import go_type_uses
+
+        edges = await off_loop(go_type_uses, pf, edges)
+    if pf.lang in _LANE_INCLUDE_LANGS and pf.symbols:
+        edges.extend(await _simple_lane_edges(repo, org, ns, pf))
+    return edges
 
 
 def _angular_relevant(pf: ParsedFile) -> bool:
@@ -599,6 +650,136 @@ async def _go_service_context(
 _EMBED_PATHS_CAP = 4000
 
 
+def _go_receiver_rows(
+    pf: ParsedFile,
+    name_table: dict[str, list[tuple[str, str, str]]],
+    rows: list[dict[str, Any]],
+    own: str,
+    packages: dict[str, str],
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Keep signatures by ID and only unambiguous receiver declarations by name."""
+    from server.code.domain.extract.go_implementors import (
+        agreed_receiver_rows,
+        declaration_signature,
+        receiver_dependencies,
+        receiver_owners,
+        type_element,
+    )
+    from server.code.domain.extract.go_receivers import UNRESOLVED_RECEIVER
+
+    # The compiler keeps its own ID, but the parser signature names types
+    # relative to its dotted package, even on a joined compiler row.
+    rows = [
+        {**r, "qualified_name": r["parser_name"]}
+        if r.get("parser_name")
+        and r.get("signature_tier") == "treesitter"
+        and len(r.get("tier_ids") or ()) == 2
+        else r
+        for r in rows
+    ]
+    tagged = any(" [go:build " in s.signature for s in pf.symbols) or any(
+        r["kind"] != "function" and " [go:build " in str(r.get("signature") or "") for r in rows
+    )
+    needed, reached = receiver_dependencies(pf, rows) if tagged else ({}, set())
+    # An untagged dependency can supply the embeds for a tagged alias.
+    scoped = {qn.rpartition("::")[2] for qn in reached}
+    for name in {r["name"] for r in rows if r["kind"] in ("type", "struct")}:
+        if any(kind == "interface" for _, _, kind in name_table.get(name, ())):
+            scoped.add(name)
+    keep = receiver_owners(pf, name_table, packages, own, scoped) if scoped else set()
+    by_id = {}
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        kind, qn = row["kind"], row["qualified_name"]
+        symbol_id = str(row["symbol_id"])
+        signature = str(row.get("signature") or "")
+        declaration = declaration_signature(signature)
+        by_id[symbol_id] = declaration
+        # Only the promotion walk needs a single owner across packages.
+        # Element and field maps retain the actual package qualifier.
+        if kind in ("struct", "type") and row["name"] in scoped and not type_element(signature):
+            required = needed.get(row["name"])
+            if qn not in keep or (required and required != {qn}):
+                continue
+        if kind in ("struct", "type", "const", "var", "field"):
+            # Preserve unrelated rows. A qualifier in a newly enabled chain
+            # belongs to its declaring file, which may import another package.
+            if qn in reached and "." in declaration:
+                row = {**row, "unresolved": True}
+            # The qualified field map checks the owner's package. The
+            # lookup by ID alone cannot prove a promoted field is local.
+            if (
+                kind == "field"
+                and qn in reached
+                and (row.get("unresolved") or qn.partition("::")[0] != own)
+            ):
+                by_id[symbol_id] = UNRESOLVED_RECEIVER
+            groups.setdefault(qn, []).append(row)
+    return by_id, agreed_receiver_rows(pf, name_table, groups)
+
+
+async def _go_rows(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pf: ParsedFile,
+    table: dict[str, list[tuple[str, str, str]]],
+    wanted: list[tuple[str, str]],
+) -> tuple[list[dict[str, Any]], dict[tuple[int, str], str], list[Edge]]:
+    """Check additional Go method paths in one bounded batch, preserving earlier reads."""
+    from server.code.domain.extract.go_range_fields import (
+        range_candidates,
+        range_elements,
+        range_owner,
+    )
+    from server.code.domain.extract.go_receivers import factory_receivers, verified_method_keys
+
+    factories = await off_loop(factory_receivers, pf, table) if b")." in pf.source else {}
+    extra: list[tuple[str, str]] = []
+    if factories and len(wanted) < 500:
+        known = set(wanted) | verified_method_keys(pf, [])
+        extra = list(dict.fromkeys(k for _, k in factories.values() if k not in known))[
+            : 500 - len(wanted)
+        ]
+    lookup = None
+    if wanted and len(wanted) + len(extra) < 500 and b"range" in pf.source:
+        try:
+            candidate = await off_loop(range_candidates, pf, table, wanted)
+            if candidate:
+                combined = list(dict.fromkeys(extra + candidate.extra))
+                if len(wanted) + len(combined) <= 500:
+                    lookup = candidate
+                    extra = combined
+        except Exception as exc:  # noqa: BLE001 — optional range analysis cannot drop ordinary edges
+            logger.warning("code ingest: Go range analysis failed for %s: %s", pf.path, exc)
+    keys = wanted[:500] + extra
+    if extra:
+        rows = await repo.symbols_by_keys(org, ns, keys, independent=extra)
+    else:
+        rows = await repo.symbols_by_keys(org, ns, keys) if keys else []
+    verified = verified_method_keys(pf, rows) if factories or lookup else set()
+    sites = {site: t for site, (t, k) in factories.items() if k in verified}
+    reads: list[Edge] = []
+    if lookup:
+        try:
+            request = await off_loop(range_owner, pf, lookup, rows, verified)
+            if request:
+                row, targets = request
+                cap = min(64 * 1024, settings.code_ingest_max_file_bytes or 64 * 1024)
+                text = await _git_text(org, ns, row["path"], cap)
+                if text:
+                    found, reads = await off_loop(
+                        range_elements, row, lookup.sites, text, table, targets, pf
+                    )
+                    sites.update(found)
+        except Exception as exc:  # noqa: BLE001 — sibling failure must preserve the caller's edges
+            logger.warning("code ingest: Go range declarations failed for %s: %s", pf.path, exc)
+    if extra:
+        original = set(wanted[:500])
+        rows = [r for r in rows if (r["qualified_name"], r["symbol_id"]) in original]
+    return rows, sites, reads
+
+
 async def _go_lane_context(
     repo: CodeRepo,
     org: str,
@@ -607,19 +788,17 @@ async def _go_lane_context(
     name_table: dict[str, list[tuple[str, str, str]]],
 ) -> dict[str, Any] | None:
     """Which repository directory each import alias of a Go file names (through the module index),
-    and one keyed read of the rows the file's derivation may consult: the concrete methods an
-    interface declared here could be satisfied by, and the struct fields its receiver chains walk.
+    and one keyed read of the rows the file's derivation may consult (`candidate_method_keys`).
     None for any other language."""
     if pf.lang != "go":
         return None
     from server.code.domain.extract.go_implementors import (
-        candidate_method_ids,
+        candidate_method_keys,
         go_clauses_of,
         implementor_type_names,
+        receiver_bindings,
         struct_embeds,
         type_alias_target,
-        type_element,
-        value_type,
     )
     from server.code.domain.extract.lang_go import go_package_context
 
@@ -639,40 +818,41 @@ async def _go_lane_context(
             await repo.name_candidates(org, ns, type_names[:400]),
             "go",
         )
-    wanted_ids = candidate_method_ids(pf, name_table)
-    if wanted_ids:
-        rows = await repo.symbols_by_ids(org, ns, wanted_ids[:2000])
-        lane_context["go_method_sigs"] = {
-            str(r["symbol_id"]): str(r.get("signature") or "") for r in rows
-        }
+    wanted = candidate_method_keys(pf, name_table)
+    rows, sites, reads = await _go_rows(repo, org, ns, pf, name_table, wanted)
+    if reads:
+        lane_context["go_range_reads"] = reads
+    if wanted:
+        own = next((s.qualified_name.partition("::")[0] for s in pf.symbols), "")
+        packages = lane_context["go_clauses"] | lane_context["go_packages"]
+        lane_context["go_method_sigs"], rows = await off_loop(
+            _go_receiver_rows,
+            pf,
+            name_table,
+            rows,
+            own,
+            packages,
+        )
         # The types each bound struct embeds, from its row
         embeds = {
             str(r["qualified_name"]): struct_embeds(str(r.get("signature") or ""))
             for r in rows
-            if r.get("kind") == "struct"
+            if r.get("kind") == "struct" and not r.get("unresolved")
         }
         lane_context["go_struct_embeds"] = {qn: e for qn, e in embeds.items() if e}
-        # This package's consts / vars by declared type, and the element type of every
-        # named container the file's types name
-        own = next((s.qualified_name.partition("::")[0] for s in pf.symbols), "")
-        lane_context["go_value_types"] = {
-            str(r["name"]): value_type(str(r.get("signature") or ""))
-            for r in rows
-            if r.get("kind") in ("const", "var")
-            and str(r["qualified_name"]).partition("::")[0] == own
-            and value_type(str(r.get("signature") or ""))
-        }
-        lane_context["go_type_elems"] = {
-            str(r["name"]): type_element(str(r.get("signature") or ""))
-            for r in rows
-            if r.get("kind") == "type" and type_element(str(r.get("signature") or ""))
-        }
+        lane_context["go_value_types"], lane_context["go_type_elems"] = receiver_bindings(
+            rows, own, packages
+        )
         # `type Dynamic = Variant` — the typed rung follows it
         lane_context["go_type_aliases"] = {
             str(r["qualified_name"]): type_alias_target(str(r.get("signature") or ""))
             for r in rows
-            if r.get("kind") == "type" and type_alias_target(str(r.get("signature") or ""))
+            if r.get("kind") == "type"
+            and not r.get("unresolved")
+            and type_alias_target(str(r.get("signature") or ""))
         }
+    if sites:
+        lane_context.setdefault("go_type_elems", {}).update(sites)
     return lane_context
 
 
@@ -924,6 +1104,29 @@ async def _lane_site_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) ->
     return bind_lane_sites(pf, lane, sites, table, present)
 
 
+async def _java_edges(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pf: ParsedFile,
+    edges: list[Edge],
+    table: dict[str, list[tuple[str, str, str]]],
+) -> list[Edge]:
+    """Check at most three imported classes (192 KiB total) per caller."""
+    from server.code.domain.extract.lang_java import bind_static_calls, static_sites
+
+    try:
+        if pf.includes and table:
+            sites = await off_loop(static_sites, pf, edges)
+            if sites:
+                methods = {owner: await _java_methods(org, ns, owner) for owner in list(sites)[:3]}
+                edges = await off_loop(bind_static_calls, edges, sites, methods, table)
+    except Exception as exc:  # noqa: BLE001 — a sibling parse must not drop the caller's edges
+        logger.warning("code ingest: Java static calls failed for %s: %s", pf.path, exc)
+    edges.extend(await _java_heritage_edges(repo, org, ns, pf))
+    return edges
+
+
 async def _java_heritage_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:
     """A Java type's `extends` / `implements` names as `inherits` edges: same file 1.0,
     0.6 for the one candidate declared in a file the name can come from (F1), nothing for a
@@ -1012,27 +1215,76 @@ async def _symbol_dialects_for(
     return out
 
 
-async def _sql_object_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:
-    """Statement → table / view / function edges for a SQL file — its own definitions
-    first, then repository-unique ones from the name table gated to SQL's object kinds.
-    No misses: a query file against a live database references tables nobody creates in
-    the tree."""
+@dataclass(frozen=True)
+class SqlLane:
+    """A file's SQL edge lane up to its name read, which a round's prefetch builds under the
+    settings its parse saw (`RoundReads.sql_lanes`) and the edge pass binds."""
+
+    pf: ParsedFile
+    statements: list[Any]
+    scope: str
+    col: _ColumnAsk
+    names: frozenset[str]
+    jinja: JinjaUnits | None  # a SQL file's; None for the SQL a code file runs
+
+
+def has_sql_lane(pf: ParsedFile) -> bool:
+    """Whether the file has a SQL lane: a SQL file with statement records on, or a Python
+    (islands on), Go, Java or Ruby file whose parse joined the statements it runs to its
+    symbols. Checked on the loop, so a file without one waits for no CPU slot."""
+    if pf.lang == SQL_LANG:
+        return _statement_records_on()
+    return runs_sql_islands(pf)
+
+
+def sql_lane(pf: ParsedFile) -> SqlLane:
+    """The SQL lane of a file that has one: call it after `has_sql_lane`. CPU only: run it
+    off the loop."""
     from server.code.domain.extract.lang_python import module_scope
     from server.code.domain.extract.lang_sql import split_file
-    from server.code.domain.extract.lang_sql_jinja import jinja_edges
-    from server.code.domain.extract.lang_sql_objects import reference_names, sql_edges
+    from server.code.domain.extract.lang_sql_objects import reference_names
 
-    statements, ju = split_file(pf.path, pf.source.decode("utf-8", "replace"))
-    names = reference_names(statements) | set(ju.refs) | set(ju.macro_calls)
+    jinja = None
+    if pf.lang == SQL_LANG:
+        statements, jinja = split_file(pf.path, pf.source.decode("utf-8", "replace"))
+        scope = module_scope(pf.path)
+    elif pf.lang == "python":
+        statements, scope = py_sql_units(pf).statements, module_scope(pf.path)
+    else:
+        units = _code_sql_units(pf)
+        statements, scope = units.statements, units.scope  # the scope the parse named them by
     col = _ColumnAsk.for_statements(statements)
-    names |= col.names
-    table = await repo.name_candidates(org, ns, sorted(names)) if names else {}
+    names = reference_names(statements) | col.names
+    if jinja is not None:
+        names |= set(jinja.refs) | set(jinja.macro_calls)
+    return SqlLane(pf, statements, scope, col, frozenset(names), jinja)
+
+
+async def _sql_lane_for(repo: CodeRepo, pf: ParsedFile) -> SqlLane | None:
+    """The lane a round's prefetch built from this parse, else one built here."""
+    held: SqlLane | None = getattr(repo, "sql_lanes", {}).get(pf.path)
+    if held is not None and held.pf is pf:
+        return held
+    if not has_sql_lane(pf):
+        return None
+    return await off_loop(sql_lane, pf)
+
+
+async def _sql_lane_edges(repo: CodeRepo, org: str, ns: str, lane: SqlLane) -> list[Any]:
+    """Statement → table / view / function / column edges for a file's SQL lane — its own
+    definitions first, then repository-unique ones from the name table gated to SQL's object
+    kinds. No misses: a query file against a live database references tables nobody creates
+    in the tree."""
+    from server.code.domain.extract.lang_sql_jinja import jinja_edges
+    from server.code.domain.extract.lang_sql_objects import sql_edges
+
+    pf = lane.pf
+    table = await repo.name_candidates(org, ns, sorted(lane.names)) if lane.names else {}
     gated = await off_loop(gate_name_table, table, SQL_LANG)
-    mod = module_scope(pf.path)
-    edges = sql_edges(pf.path, mod, statements, pf.symbols, gated, rw_kinds=True)
-    if ju.dbt:
-        edges.extend(jinja_edges(pf.path, ju, gated, rw_kinds=True))
-    edges.extend(col.edges(pf, mod, statements, gated))
+    edges = sql_edges(pf.path, lane.scope, lane.statements, pf.symbols, gated, rw_kinds=True)
+    if lane.jinja is not None and lane.jinja.dbt:
+        edges.extend(jinja_edges(pf.path, lane.jinja, gated, rw_kinds=True))
+    edges.extend(lane.col.edges(pf, lane.scope, lane.statements, gated))
     return edges
 
 
@@ -1081,26 +1333,3 @@ class _ColumnAsk:
             gated,
             rw_kinds=True,
         )
-
-
-async def _py_island_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:
-    """Statement → table / view edges for the SQL a Python file runs, resolved like a
-    SQL file's (own definitions first, then repository-unique objects gated to SQL's
-    kinds)."""
-    from server.code.domain.extract.lang_python import module_scope
-    from server.code.domain.extract.lang_sql_objects import reference_names, sql_edges
-
-    if pf.lang == "python":
-        statements, mod = py_sql_units(pf).statements, module_scope(pf.path)
-    else:
-        units = _code_sql_units(pf)
-        statements, mod = units.statements, units.scope  # the scope the parse named them by
-    if not statements:
-        return []
-    col = _ColumnAsk.for_statements(statements)
-    names = reference_names(statements) | col.names
-    table = await repo.name_candidates(org, ns, sorted(names)) if names else {}
-    gated = await off_loop(gate_name_table, table, SQL_LANG)
-    edges = sql_edges(pf.path, mod, statements, pf.symbols, gated, rw_kinds=True)
-    edges.extend(col.edges(pf, mod, statements, gated))
-    return edges

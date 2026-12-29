@@ -3,10 +3,12 @@
 A mapping pins each tool by the digest of its advertised definition, builds every call
 from an argument template, and says how a result is read. Version 2 adds HTTP calls,
 follow-up calls, listing levels, pagination styles, JSON paths, dates and authors, error
-states, a link pattern, live operations, pacing, the `conformance` block and a field
-profile (`fields`): the keys `V2_DEFAULTS` names. A version 1 mapping is a version 2
-mapping without them. `load` checks the complexity budget (`mapping_budget`) before the
-model, and admits nothing the format does not name.
+states, a link pattern, live operations, pacing, the `conformance` block, a field
+profile (`fields`), the upstream API version the mapping was reviewed against
+(`api_version`) and an issue or email thread's paths (`fetch.thread`): the keys `V2_DEFAULTS`
+names. A version 1 mapping is a version 2 mapping without them. `load` checks the
+complexity budget (`mapping_budget`) before the model, and admits nothing the format
+does not name.
 """
 
 from __future__ import annotations
@@ -31,14 +33,16 @@ from pydantic import (
 from . import jsonpath, link_pattern, mapping_budget
 from ._syntax import canonical, https_origin
 from .conformance.spec import Conformance
+from .email_thread import Shape as MailShape
 from .field_profile import ELEMENT, FieldsSpec, Step
+from .issue_thread import DEFAULT_EVENT_FIELDS, EVENT_FIELDS_MAX, EventField, Shape
 from .sync_types import ToolDefinition
 
 PLACEHOLDER = "$value"
 # A live operation's parameter, `{"$param": name}`.
 PARAM = "$param"
 Placeholder = Literal[
-    "document_id", "cursor", "since", "scope", "parent", "offset", "page", "page_size"
+    "document_id", "cursor", "since", "scope", "parent", "offset", "page", "page_size", "mailbox"
 ]
 DateFormat = Literal["iso8601", "epoch_s", "epoch_ms"]
 MediaType = Literal["text/plain", "text/markdown", "text/html"]
@@ -68,11 +72,18 @@ _LinkPattern = Annotated[
 ]
 # A version 2 path: `$` and its segments (`jsonpath`).
 _JsonPath = Annotated[str, StringConstraints(min_length=1, max_length=256), AfterValidator(_parsed)]
+# A mailbox's address.
+_Address = Annotated[
+    str, StringConstraints(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+$")
+]
 # A path into a result: a list of object keys, or a JSON path.
 PathSpec = _Path | _JsonPath
 # The list of items in a result: empty, or `$`, when the result is itself the list.
 _ItemsPath = Annotated[tuple[_Name, ...], Field(max_length=8)] | _JsonPath
-_CREDENTIAL_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie"})
+# The credential headers, lowercased, which the worker alone sets.
+CREDENTIAL_HEADERS: Final = frozenset({"authorization", "proxy-authorization", "cookie"})
+# An HTTP header's name.
+HeaderName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{1,64}$")]
 
 
 class _Model(BaseModel):
@@ -135,11 +146,13 @@ class HttpCall(_Model):
     # other POST, and a GraphQL document that is not a query.
     read_post: bool = False
     graphql: bool = False
+    # How the answer is read: as JSON, or as text in the character set it declares. Left
+    # out, a `text` call's request reads text (`_read_as_call`) and another's JSON.
     result: Literal["json", "text"] = "json"
 
     @model_validator(mode="after")
     def _coherent(self) -> HttpCall:
-        if any(name.lower() in _CREDENTIAL_HEADERS for name in self.headers):
+        if any(name.lower() in CREDENTIAL_HEADERS for name in self.headers):
             raise ValueError("a call names no credential header: the worker adds it")
         if self.body is not None and self.method != "POST":
             raise ValueError("only a POST carries a body")
@@ -150,7 +163,7 @@ class HttpCall(_Model):
                 raise ValueError("a placeholder is exactly one named value")
         if any(isinstance(part, str) and (not part or "/" in part) for part in self.path):
             raise ValueError("a fixed path part is one non-empty segment")
-        _named(self)  # refuses a placeholder the format does not name
+        named(self)  # refuses a placeholder the format does not name
         return self
 
 
@@ -160,7 +173,36 @@ class ToolCall(_Model):
     arguments: dict[str, Any] = Field(default_factory=dict)
 
 
-def _named(call: ToolCall | HttpCall) -> set[str]:
+Call = ToolCall | HttpCall
+
+
+# How an HTTP request reads the answer of a call with each result: a `text` one's body as
+# text in the character set it declares, a `structured` one's as JSON. A `json_text`
+# call reads its one text either way. A request that names another is refused.
+_HTTP_RESULTS: Final[abc.Mapping[str, str]] = MappingProxyType(
+    {"structured": "json", "text": "text"}
+)
+
+
+def _read_as_call[M: BaseModel](owner: M, key: str, result: str) -> M:
+    """`owner`, a call whose result is `result`, with its HTTP request at `key` reading the
+    answer as text when that result is `text` and the request names no `result` of its
+    own. A request whose `result` contradicts the call's (`_HTTP_RESULTS`) is refused by
+    each owner, so a live operation loaded alone refuses it as a mapping's does."""
+    request = getattr(owner, key)
+    if not isinstance(request, HttpCall):
+        return owner
+    if result == "text" and "result" not in request.model_fields_set:
+        request = request.model_copy(update={"result": "text"})
+        owner = owner.model_copy(update={key: request})
+    if _HTTP_RESULTS.get(result, request.result) != request.result:
+        raise ValueError(
+            "an HTTP request's result is text for a text call, json for a structured one"
+        )
+    return owner
+
+
+def named(call: Call) -> set[str]:
     """The placeholders a call names."""
     if isinstance(call, ToolCall):
         return _placeholders(call.arguments)
@@ -176,6 +218,15 @@ class _Bound(_Model):
     arguments: dict[str, Any] = Field(default_factory=dict)
     http: HttpCall | None = None
 
+    def call(self) -> Call:
+        """The call as a level, a follow-up and a live operation write it."""
+        if self.http is not None:
+            return self.http
+        assert self.tool is not None and self.definition_sha256 is not None  # checked by load
+        return ToolCall(
+            tool=self.tool, definition_sha256=self.definition_sha256, arguments=self.arguments
+        )
+
     def _call_placeholders(self) -> set[str]:
         """The placeholders the call names; refuses a call that is not one tool or one
         HTTP request."""
@@ -184,7 +235,7 @@ class _Bound(_Model):
         if self.http is not None:
             if self.definition_sha256 is not None or self.arguments:
                 raise ValueError("an HTTP call has no tool definition or arguments")
-            return _named(self.http)
+            return named(self.http)
         if self.definition_sha256 is None:
             raise ValueError("a tool is pinned by its definition_sha256")
         if PLACEHOLDER in self.arguments:
@@ -213,9 +264,14 @@ def _paged(
     items_path: tuple[str, ...] | str,
     next_cursor_path: PathSpec | None,
     pagination: Pagination | None,
+    *,
+    tool: bool,
 ) -> None:
-    """Refuse a listing call whose paging does not hold together."""
+    """Refuse a listing call whose paging does not hold together. A `tool` call's answer
+    has no header and names no page a request could ask, so it pages by itself."""
     style = pagination.style if pagination is not None else None
+    if tool and style in ("link_header", "next_url"):
+        raise ValueError("a listing that calls a tool pages by cursor, offset or page number")
     if ("cursor" in named) != (next_cursor_path is not None):
         raise ValueError("a paged listing has a cursor placeholder and a cursor path")
     if next_cursor_path is not None and items_path in ((), "$"):
@@ -247,11 +303,17 @@ class Level(_Model):
 
     @model_validator(mode="after")
     def _coherent(self) -> Level:
-        named = _named(self.call)
-        if "parent" not in named or named - {"parent", "scope", *_PAGING}:
+        names = named(self.call)
+        if "parent" not in names or names - {"parent", "scope", *_PAGING}:
             raise ValueError("a level names its parent, and no document or time")
-        _paged(named, self.items_path, self.next_cursor_path, self.pagination)
-        return self
+        _paged(
+            names,
+            self.items_path,
+            self.next_cursor_path,
+            self.pagination,
+            tool=isinstance(self.call, ToolCall),
+        )
+        return _read_as_call(self, "call", self.result)
 
 
 class FollowUp(_Model):
@@ -265,9 +327,9 @@ class FollowUp(_Model):
 
     @model_validator(mode="after")
     def _coherent(self) -> FollowUp:
-        if _named(self.call) - {"document_id", "scope"}:
+        if named(self.call) - {"document_id", "scope"}:
             raise ValueError("a follow-up names the document and the scope only")
-        return self
+        return _read_as_call(self, "call", self.result)
 
 
 class Tombstone(_Model):
@@ -292,6 +354,38 @@ class ErrorState(_Model):
         return self
 
 
+class ApiVersion(_Model):
+    """The upstream API version the mapping was reviewed against, in its digest, and
+    where the upstream reports the version it serves: an answer header of every HTTP
+    request (`header`), a JSON path of the first success of the listing or the fetch in a
+    turn (`path` and `binding`), or a protocol server's `serverInfo.version` when its
+    session opens (`server_info`). A report of another version ends the turn
+    `api_version_changed`. With `request_header`, every HTTP request asks for the
+    version in that header."""
+
+    # The alphabet a qualification report writes an API version in, so the version
+    # a report names is the mapping's own.
+    value: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{1,64}$")]
+    request_header: HeaderName | None = None
+    header: HeaderName | None = None
+    path: _JsonPath | None = None
+    binding: Literal["list", "fetch"] | None = None
+    server_info: bool = False
+
+    @model_validator(mode="after")
+    def _one_report(self) -> ApiVersion:
+        if (self.path is None) != (self.binding is None):
+            raise ValueError("api_version: a path is read in its binding's answer, and only it")
+        if (self.header is not None) + (self.path is not None) + self.server_info != 1:
+            raise ValueError("api_version: one of header, path and server_info reports it")
+        named = self.request_header
+        if named is not None and named.lower() in CREDENTIAL_HEADERS:
+            raise ValueError("api_version: a request header names no credential")
+        if self.server_info and named is not None:
+            raise ValueError("api_version: a protocol server's session sends no version header")
+        return self
+
+
 class Pacing(_Model):
     """The upstream's own rate, which the turn never exceeds, nor its budget's share."""
 
@@ -299,10 +393,63 @@ class Pacing(_Model):
     concurrency: int = Field(1, ge=1, le=8)
 
 
+_ColumnName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+ColumnType = Literal["string", "integer", "number", "boolean", "datetime", "json"]
+CredentialMode = Literal["service", "connected", "obo", "none"]
+
+
+class LiveColumn(_Model):
+    """One column of a live operation's rows: the value at `path` of one result
+    element, kept when its JSON type is the column's."""
+
+    name: _ColumnName
+    path: PathSpec
+    type: ColumnType = "string"
+
+    @model_validator(mode="after")
+    def _one_value(self) -> LiveColumn:
+        if isinstance(self.path, str) and jsonpath.Star in jsonpath.parse(self.path):
+            raise ValueError("a column reads one value")
+        return self
+
+
+class LiveItemRoles(_Model):
+    """The columns that make a row an item: its id and title, and the columns that hold
+    its link, status, update time and placement, each named once in the operation's
+    `columns`."""
+
+    id: _ColumnName
+    title: _ColumnName
+    url: _ColumnName | None = None
+    status: _ColumnName | None = None
+    updated_at: _ColumnName | None = None
+    placement: _ColumnName | None = None
+
+    def named(self) -> set[str]:
+        return {name for name in self.model_dump().values() if name is not None}
+
+
+def _required_string(parameters: dict[str, Any], name: str) -> bool:
+    """Whether the parameter schema requires `name` as a string."""
+    prop, required = parameters["properties"].get(name), parameters.get("required")
+    return (
+        isinstance(prop, dict)
+        and prop.get("type") == "string"
+        and isinstance(required, list)
+        and name in required
+    )
+
+
 class LiveOp(_Model):
     """A named read a live query runs against the upstream. Its call names its
     parameters as `{"$param": name}` alone; `parameters` is their schema (the budget's
-    subset), and `golden` the parameters of a run that must answer."""
+    subset), and `golden` the parameters of a run that must answer.
+
+    `kind` says what the call answers: rows (`query`), the one row of an exact `id`
+    (`get`), the state of a system (`status`) or items that match a `query` (`search`).
+    `credential_mode` is whose credential the call is sent with, and `columns` how
+    each result element becomes a row: none is one `value` column holding the
+    element's JSON. `max_rows` and `max_result_bytes` bound what one call answers."""
 
     name: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
     description: Annotated[str, StringConstraints(min_length=1, max_length=300)]
@@ -314,17 +461,42 @@ class LiveOp(_Model):
     golden: dict[str, Any]
     cache_ttl_s: int = Field(0, ge=0, le=3600)
     deadline_s: int = Field(10, ge=1, le=30)
+    kind: Literal["query", "get", "status", "search"] = "query"
+    credential_mode: CredentialMode = "service"
+    columns: tuple[LiveColumn, ...] = Field((), max_length=64)
+    item: LiveItemRoles | None = None
+    max_rows: int = Field(100, ge=1, le=1000)
+    max_result_bytes: int = Field(1_048_576, ge=1024, le=4_000_000)
 
     @model_validator(mode="after")
     def _coherent(self) -> LiveOp:
         properties = self.parameters.get("properties")
-        if _named(self.call) or not isinstance(properties, dict):
+        if named(self.call) or not isinstance(properties, dict):
             raise ValueError("a live operation names the parameters its schema declares")
-        params = {str(marked[PARAM]) for marked in _marked(self.call.model_dump(), PARAM)}
+        # The JSON form, whose lists hold an HTTP call's path parts.
+        dumped = self.call.model_dump(mode="json")
+        params = {str(marked[PARAM]) for marked in _marked(dumped, PARAM)}
         if not params <= properties.keys():
             raise ValueError("a live operation names the parameters its schema declares")
+        if (
+            isinstance(self.call, HttpCall)
+            and self.call.method == "POST"
+            and not self.call.read_post
+        ):
+            raise ValueError("a live operation's POST is marked a read")
         if self.result == "text" and self.result_path is not None:
             raise ValueError("a text result has no paths")
+        columns = {column.name for column in self.columns}
+        if len(columns) != len(self.columns):
+            raise ValueError("a column is named once")
+        if self.item is not None and not self.item.named() <= columns:
+            raise ValueError("an item's roles name the operation's columns")
+        if self.kind == "get" and not _required_string(self.parameters, "id"):
+            raise ValueError("a get operation takes a required string id")
+        if self.kind == "search" and (
+            not _required_string(self.parameters, "query") or self.item is None
+        ):
+            raise ValueError("a search operation takes a required string query and maps items")
         try:
             Draft202012Validator.check_schema(self.parameters)
             valid = Draft202012Validator(self.parameters).is_valid(self.golden)
@@ -332,6 +504,138 @@ class LiveOp(_Model):
             valid = False
         if not valid:
             raise ValueError("the golden parameters do not meet the parameter schema")
+        return _read_as_call(self, "call", self.result)
+
+
+class ThreadPerson(_Model):
+    """Who wrote an issue thread's issue, comment or change: the paths of a display name,
+    an email and whether no person writes as them (a boolean), each read where its owner
+    is read."""
+
+    name_path: _JsonPath | None = None
+    email_path: _JsonPath | None = None
+    non_human_path: _JsonPath | None = None
+
+
+class ThreadComments(_Model):
+    """An issue thread's comments: the list `items_path` reaches through its `[*]` in the
+    fetched record, a follow-up's result included (`$.follow_ups.<name>`), and the paths
+    each comment is read through, from the comment."""
+
+    items_path: _JsonPath
+    author: ThreadPerson = Field(default_factory=ThreadPerson)
+    created_path: _JsonPath
+    body_path: _JsonPath
+    url_path: _JsonPath | None = None
+    hidden_path: _JsonPath | None = None
+
+
+class ThreadEvents(_Model):
+    """An issue thread's field changes, as `ThreadComments` reads its comments: each
+    change's field, its value before and after, who changed it, when, its link and its
+    upstream id."""
+
+    items_path: _JsonPath
+    field_path: _JsonPath
+    from_path: _JsonPath | None = None
+    to_path: _JsonPath | None = None
+    actor: ThreadPerson = Field(default_factory=ThreadPerson)
+    at_path: _JsonPath
+    url_path: _JsonPath | None = None
+    id_path: _JsonPath | None = None
+
+
+class Thread(_Model):
+    """A fetch's `thread` block: the document is an issue thread (`shape: issue_thread`),
+    sent as one record the server composes (`issue_thread`), whose paths in the fetched
+    record are these, each a version 2 JSON path. Only `labels_path` and a list's
+    `items_path` read through `[*]`. `event_fields` names the fields whose changes the
+    record carries; the others never leave the worker."""
+
+    shape: Shape
+    title_path: _JsonPath
+    body_path: _JsonPath
+    number_path: _JsonPath | None = None
+    state_path: _JsonPath | None = None
+    labels_path: _JsonPath | None = None
+    container_path: _JsonPath | None = None
+    author: ThreadPerson = Field(default_factory=ThreadPerson)
+    # When the issue was opened; the document's creation time, else its modified time,
+    # without one.
+    opened_path: _JsonPath | None = None
+    url_path: _JsonPath | None = None
+    comments: ThreadComments | None = None
+    events: ThreadEvents | None = None
+    event_fields: tuple[EventField, ...] = Field(DEFAULT_EVENT_FIELDS, max_length=EVENT_FIELDS_MAX)
+
+
+class MailPerson(_Model):
+    """A sender's or a recipient's paths: a display name and an address, each read where
+    its owner is read."""
+
+    name_path: _JsonPath | None = None
+    email_path: _JsonPath | None = None
+
+
+class MailRecipients(MailPerson):
+    """A message's visible recipients of one header: the list `items_path` reaches
+    through its `[*]` from the message, and each one's name and address read from it."""
+
+    items_path: _JsonPath
+
+
+class MailAttachments(_Model):
+    """A message's attachments: the list `items_path` reaches from the message, and
+    each one's name and size in bytes (a whole number) read from it. No content is."""
+
+    items_path: _JsonPath
+    name_path: _JsonPath | None = None
+    bytes_path: _JsonPath | None = None
+
+
+class MailMessages(_Model):
+    """An email thread's messages: the list `items_path` reaches through its `[*]` in
+    the fetched record, a follow-up's result included (`$.follow_ups.<name>`), and the
+    paths each message is read through, from the message. `references_path` reads a
+    list of message ids, and `headers_path` an object of header names to values, of
+    which the server keeps only those that mark automated mail."""
+
+    items_path: _JsonPath
+    message_id_path: _JsonPath
+    in_reply_to_path: _JsonPath | None = None
+    references_path: _JsonPath | None = None
+    subject_path: _JsonPath | None = None
+    sender: MailPerson = Field(default_factory=MailPerson)
+    to: MailRecipients | None = None
+    cc: MailRecipients | None = None
+    sent_path: _JsonPath
+    url_path: _JsonPath | None = None
+    body_path: _JsonPath | None = None
+    headers_path: _JsonPath | None = None
+    content_type_path: _JsonPath | None = None
+    encrypted_path: _JsonPath | None = None
+    attachments: MailAttachments | None = None
+
+
+class EmailThread(_Model):
+    """A fetch's `thread` block for an email thread (`shape: email_thread`), sent as one
+    record the server composes (`email_thread`): the mailbox it is read from, named
+    (`mailbox`) or read from the record (`mailbox_path`), the upstream's conversation id
+    and the messages. Only `references_path` and a list's `items_path` read through
+    `[*]`."""
+
+    shape: MailShape
+    mailbox: _Address | None = None
+    mailbox_path: _JsonPath | None = None
+    conversation_id_path: _JsonPath | None = None
+    messages: MailMessages
+
+    @model_validator(mode="after")
+    def _named(self) -> EmailThread:
+        if (self.mailbox is None) == (self.mailbox_path is None):
+            raise ValueError("an email thread names its mailbox or its mailbox path, not both")
+        if self.mailbox is not None and self.mailbox != self.mailbox.lower():
+            raise ValueError("an email thread's mailbox is written lower-cased")
         return self
 
 
@@ -363,9 +667,14 @@ class Fetch(_Bound):
     media_type: MediaType = "text/plain"
     follow_ups: tuple[FollowUp, ...] = Field((), max_length=mapping_budget.MAX_FOLLOW_UPS)
     tombstone: Tombstone | None = None
+    # The document is an issue or an email thread, by its `shape`, read through its
+    # paths and sent as one record.
+    thread: Annotated[Thread | EmailThread, Field(discriminator="shape")] | None = None
 
     @model_validator(mode="after")
     def _coherent(self) -> Fetch:
+        if self.thread is not None and self.text_path is not None:
+            raise ValueError("a fetch of a thread reads its text through its thread block")
         if self._call_placeholders() - {"scope"} != {"document_id"}:
             raise ValueError("a fetch names its document, and may name the scope")
         paths = (
@@ -381,7 +690,11 @@ class Fetch(_Bound):
             self.author_path,
         )
         if self.result == "text":
-            if any(path is not None for path in paths) or self.tombstone is not None:
+            if (
+                any(path is not None for path in paths)
+                or self.tombstone is not None
+                or self.thread is not None
+            ):
                 raise ValueError("a text result has no paths")
         elif self.id_path is None or self.text_frame or self.title_regex:
             raise ValueError("a JSON result names its id path, and no text frame")
@@ -396,7 +709,7 @@ class Fetch(_Bound):
             raise ValueError("the link template names the id once")
         if len({follow_up.name for follow_up in self.follow_ups}) != len(self.follow_ups):
             raise ValueError("a follow-up is named once")
-        return self
+        return _read_as_call(self, "http", self.result)
 
     def access_paths(self) -> tuple[PathSpec | None, ...]:
         """The paths of the access list's emails, groups, domains and `anyone`."""
@@ -456,14 +769,20 @@ class Listing(_Bound):
     @model_validator(mode="after")
     def _coherent(self) -> Listing:
         named = self._call_placeholders()
-        if named & {"document_id", "parent"}:
-            raise ValueError("a listing names no document")
-        _paged(named, self.items_path, self.next_cursor_path, self.pagination)
+        if named & {"document_id", "parent", "mailbox"}:
+            raise ValueError("a listing names no document and no mailbox")
+        _paged(
+            named,
+            self.items_path,
+            self.next_cursor_path,
+            self.pagination,
+            tool=self.tool is not None,
+        )
         if ("since" in named) != self.changed_since:
             raise ValueError("a listing by time has a since placeholder and declares it")
         if self.changed_since and self.modified_path is None:
             raise ValueError("a listing by time reads each item's modified time")
-        return self
+        return _read_as_call(self, "http", self.result)
 
 
 class Removed(_Model):
@@ -477,6 +796,57 @@ class Removed(_Model):
     def _coherent(self) -> Removed:
         if (self.mode == "fetch_not_found") != (self.not_found is not None):
             raise ValueError("only a not-found check has a not-found matcher")
+        return self
+
+
+MailboxType = Literal["shared", "group", "list", "resource", "user"]
+CredentialScope = Literal["mailboxes", "wider", "unscoped"]
+
+
+class Mailboxes(_Model):
+    """A mail source's mailboxes and how the worker reads each one's evidence: one call a
+    mailbox, its `mailbox` placeholder the address, its result read as `result` says. The
+    type, whether it was converted from a user mailbox and what the credential reaches are
+    read through their paths and named through their tables. A type or scope no table
+    names, or whose path the mapping leaves out, reads as unreported: the server then reads
+    the mailbox only with a person admin's attestation (type) or acknowledgement (scope).
+    Without `converted_path`, or at a value `converted_from_user` does not name, the
+    mailbox reads as not converted. `members_path` names where the same result lists the
+    mailbox's delegates (a shared mailbox) or members (a group or a list), and
+    `member_address_path` where each entry holds its address, the entry itself when left
+    out: each thread of a mirrored source is read by that list, and a listing with an
+    entry that is no address, or no `members_path`, is incomplete, so none of the
+    mailbox's threads is written."""
+
+    addresses: tuple[_Address, ...] = Field(..., min_length=1, max_length=500)
+    call: ToolCall
+    result: Literal["structured", "json_text"] = "structured"
+    type_path: PathSpec | None = None
+    types: dict[_Word, MailboxType] = Field(default_factory=dict, max_length=64)
+    converted_path: PathSpec | None = None
+    # The values at `converted_path` that say the mailbox was a user mailbox.
+    converted_from_user: tuple[_Word, ...] = Field((), max_length=16)
+    scope_path: PathSpec | None = None
+    scopes: dict[_Word, CredentialScope] = Field(default_factory=dict, max_length=16)
+    members_path: PathSpec | None = None
+    member_address_path: PathSpec | None = None
+
+    @model_validator(mode="after")
+    def _coherent(self) -> Mailboxes:
+        if any(a != a.lower() for a in self.addresses) or len(set(self.addresses)) != len(
+            self.addresses
+        ):
+            raise ValueError("mailboxes: each address is written lower-cased, once")
+        names = named(self.call)
+        if "mailbox" not in names or not names <= {"mailbox", "scope"}:
+            raise ValueError("mailboxes: the call names the mailbox placeholder, and scope at most")
+        for path, table in (("type_path", self.types), ("scope_path", self.scopes)):
+            if (getattr(self, path) is None) != (not table):
+                raise ValueError(f"mailboxes: {path} goes with its table of values")
+        if (self.converted_path is None) != (not self.converted_from_user):
+            raise ValueError("mailboxes: converted_path goes with converted_from_user")
+        if self.member_address_path is not None and self.members_path is None:
+            raise ValueError("mailboxes: member_address_path goes with members_path")
         return self
 
 
@@ -498,6 +868,9 @@ class Mapping(_Model):
     # What of a fetched record may leave the worker: the keep and redact paths it is
     # read through before any path of the fetch is.
     fields: FieldsSpec | None = None
+    api_version: ApiVersion | None = None
+    # A mail source's mailboxes, whose evidence each turn reads and reports.
+    mailboxes: Mailboxes | None = None
 
     @model_validator(mode="after")
     def _coherent(self) -> Mapping:
@@ -520,12 +893,67 @@ class Mapping(_Model):
         ):
             # A version 1 call names its `arguments`; version 2 defaults them to none.
             raise ValueError("a version 1 call names its arguments")
-        if self.fields is None:
+        if self.fetch.thread is not None:
+            if self.fields is not None:
+                # The record is the server's to compose, read whole through its paths.
+                raise ValueError("fields: a fetch of a thread reads no field profile")
+        elif self.fields is None:
             if self.fetch.result != "text" and self.fetch.text_path is None:
                 raise ValueError("a JSON result without a field profile names its text path")
         else:
             _profiled(self.fetch, self.fields)
+        if self.api_version is not None:
+            self._version_reported()
         return self
+
+    def _version_reported(self) -> None:
+        """Refuse an API version the mapping's transport does not report: a header or a
+        JSON path of an HTTP answer, a protocol server's `serverInfo`, a listing's answer
+        only in a mapping that lists, and a path only in an answer read as JSON."""
+        version = self.api_version
+        assert version is not None
+        http = {isinstance(call, HttpCall) for call in self.calls()}
+        if (True in http and version.server_info) or (False in http and not version.server_info):
+            raise ValueError(
+                "api_version: an HTTP request reports it in a header or a JSON path, a "
+                "protocol server in its serverInfo"
+            )
+        if version.binding is None:
+            return
+        bound = self.version_call
+        if bound is None:
+            raise ValueError("api_version: a mapping with no listing reads it in the fetch")
+        if isinstance(bound, HttpCall) and bound.result != "json":
+            raise ValueError("api_version: a path is read in its binding's JSON answer")
+
+    @property
+    def version_call(self) -> Call | None:
+        """The call whose answer reports the API version at its path: the fetch or the
+        listing its binding names. None for a version reported elsewhere or for none, and
+        for a binding to a listing the mapping lacks, which its validation refuses."""
+        version = self.api_version
+        if version is None or version.binding is None:
+            return None
+        if version.binding == "fetch":
+            return self.fetch.call()
+        return self.listing.call() if self.listing is not None else None
+
+    @property
+    def approved_api_version(self) -> str:
+        """The API version the mapping was reviewed against; '' for none named."""
+        return self.api_version.value if self.api_version is not None else ""
+
+    def calls(self) -> Iterator[Call]:
+        """Every call the mapping makes: the fetch and its follow-ups, the listing and
+        its levels, the live operations, and the mailboxes' evidence call."""
+        yield self.fetch.call()
+        yield from (follow_up.call for follow_up in self.fetch.follow_ups)
+        if self.listing is not None:
+            yield self.listing.call()
+            yield from (level.call for level in self.listing.levels)
+        yield from (op.call for op in self.live_ops)
+        if self.mailboxes is not None:
+            yield self.mailboxes.call
 
 
 def _steps(path: PathSpec) -> tuple[Step, ...]:
@@ -586,6 +1014,7 @@ V2_DEFAULTS: Final[abc.Mapping[str, Any]] = MappingProxyType(
         "fetch.media_type": "text/plain",
         "fetch.follow_ups": [],
         "fetch.tombstone": None,
+        "fetch.thread": None,
         "list.http": None,
         "list.created_path": None,
         "list.author_path": None,
@@ -598,9 +1027,17 @@ V2_DEFAULTS: Final[abc.Mapping[str, Any]] = MappingProxyType(
         "error_states": [],
         "link_pattern": None,
         "live_ops": [],
+        "live_ops[].kind": "query",
+        "live_ops[].credential_mode": "service",
+        "live_ops[].columns": [],
+        "live_ops[].item": None,
+        "live_ops[].max_rows": 100,
+        "live_ops[].max_result_bytes": 1_048_576,
         "pacing": None,
         "conformance": None,
         "fields": None,
+        "api_version": None,
+        "mailboxes": None,
     }
 )
 # The version 1 fetch keys a mapping is hashed without when it does not name them, so a
@@ -668,19 +1105,38 @@ def definition_digest(tool: ToolDefinition) -> str:
 _NO_VALUE = object()
 
 
-def fill(template: Any, values: abc.Mapping[str, Any], marker: str = PLACEHOLDER) -> Any:
+def fill(
+    template: Any,
+    values: abc.Mapping[str, Any],
+    marker: str = PLACEHOLDER,
+    *,
+    keep_empty: bool = False,
+) -> Any:
     """The template with each placeholder, `{marker: name}`, replaced by its value. A
-    placeholder whose value is absent or empty drops its key, or its place in a list."""
+    placeholder whose value is absent or None drops its key, or its place in a list, and
+    so does one whose value is "" unless `keep_empty`."""
     if isinstance(template, dict):
         if marker in template:
             value = values.get(template[marker])
-            return _NO_VALUE if value is None or value == "" else value
-        filled = {key: fill(value, values, marker) for key, value in template.items()}
+            dropped = value is None or (value == "" and not keep_empty)
+            return _NO_VALUE if dropped else value
+        filled = {
+            key: fill(value, values, marker, keep_empty=keep_empty)
+            for key, value in template.items()
+        }
         return {key: value for key, value in filled.items() if value is not _NO_VALUE}
     if isinstance(template, list):
         return [
             value
-            for value in (fill(item, values, marker) for item in template)
+            for value in (fill(item, values, marker, keep_empty=keep_empty) for item in template)
             if value is not _NO_VALUE
         ]
     return template
+
+
+def fill_typed(template: Any, values: abc.Mapping[str, Any]) -> Any:
+    """A live operation's template with each `{"$param": name}` replaced by its typed
+    value. A parameter that is absent or None drops its key, or its place in a list;
+    any other value, 0, false and "" included, goes in as it is, so the upstream never
+    applies its own default in place of one the caller sent."""
+    return fill(template, values, PARAM, keep_empty=True)

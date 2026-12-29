@@ -106,8 +106,9 @@ places it names:
   model endpoint that carries tenant content, as the inference gateway check reads them:
   `openai_base_url` and `anthropic_base_url` while their provider's key is set or a
   workload token stands in for keys (a job's model may name either provider, and one with
-  neither runs on the fake client), `embedding_base_url`, the local LLM root while the LLM
-  or the assistant uses it (named `Models & keys` when it was set there) and each
+  neither runs on the fake client), `embedding_base_url` while `embedding_provider` is
+  `compatible`, the one embedder that sends there, the local LLM root while the LLM or the
+  assistant uses it (named `Models & keys` when it was set there) and each
   `rerank_endpoints_json` entry; `bedrock_region` while Bedrock serves the LLM, the
   assistant or the embedder or the region is set, `vertex_location` while it is set,
   Gemini's API host while Gemini embeds (named by `embedding_provider`, or by
@@ -160,7 +161,10 @@ renaming it once the stream ended whole. `--check` prints the plan only.
 `--to 2026-01-31` covers that whole day (the window ends at 2026-02-01T00:00:00Z); a
 time is taken as given, UTC when it names no zone. `--org` defaults to the token's org,
 `--out` to `evidence-<org>-<since>-<until>.zip`, and `--json` prints the plan with the
-`path` and `bytes` written.
+`path` and `bytes` written. A plan whose `ignored_args` names `--sections` or
+`--read-rows` (`sections`, `read_rows`), from a server that does not know the field, is
+not the pack asked for: the command prints `not applied by this server: <field>; try
+again after the upgrade` on standard error, streams nothing and exits 1.
 
 The plan and the stream refuse the same way:
 

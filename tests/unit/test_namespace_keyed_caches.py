@@ -33,8 +33,9 @@ class _CH:
         self.reads: list[str] = []
 
     def _note(self, params: dict[str, Any]) -> None:
-        key = params.get("ns", params.get("consumer"))
-        self.reads.append(key[0] if isinstance(key, list) else key)
+        # A read under a label scope binds its one namespace as `ls_t0`
+        # (`label_scope.namespaces_sql`), not as `ns`.
+        self.reads.append(params.get("ns") or params.get("ls_t0") or params["consumer"])
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         self._note(params)
@@ -103,8 +104,11 @@ async def test_past_its_cap_the_least_recently_read_fit_is_read_again(
     assert reads == ["a", "b", "c", "b"]
 
 
-def _ask_as(monkeypatch: pytest.MonkeyPatch, subject: str) -> None:
-    monkeypatch.setattr("server.auth.context.current_caller", lambda: (subject, "o"))
+def _ask_as(monkeypatch: pytest.MonkeyPatch, subject: str, org: str = "o") -> None:
+    """Ask as `subject` of `org`; a subject of another org asks as an operator of the
+    deployment, with platform_admin."""
+    auth = SimpleNamespace(subject=subject, org=org, wields_platform_admin=org != "o")
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
 
 
 def test_recent_answers_are_kept_per_scope_and_the_cap_counts_scopes(
@@ -132,6 +136,19 @@ def test_recent_answers_are_kept_per_scope_and_the_cap_counts_scopes(
     assert dupcheck.recent_answer("o", "code-a", draft, "") == "alice's answer"
     _ask_as(monkeypatch, "bob")  # the least recently read scope
     assert dupcheck.recent_answer("o", "code-a", "draft25 about slow merges", "") is None
+
+
+def test_an_operator_in_another_org_keeps_recent_answers_apart_from_its_namesake(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    draft = "has over JSON dynamic subcolumns got slower"
+    _ask_as(monkeypatch, "alice")
+    dupcheck.remember_answer("o", "code-a", draft, "alice's answer")
+    _ask_as(monkeypatch, "alice", org="ops")
+    assert dupcheck.recent_answer("o", "code-a", draft, "") is None
+    dupcheck.remember_answer("o", "code-a", draft, "the operator's answer")
+    _ask_as(monkeypatch, "alice")
+    assert dupcheck.recent_answer("o", "code-a", draft, "") == "alice's answer"
 
 
 async def test_namespaces_ingested_side_by_side_keep_their_live_path_sets() -> None:

@@ -256,7 +256,7 @@ async def test_a_token_of_another_namespace_or_org_reads_no_measure_of_team_a(
         org=org, namespace="team-a", agent="writer", base_url=control_plane_url, api_key=writer
     ) as a:
         for i in range(3):
-            await a.memory.set(f"note-{i}", f"The cache warms in {i + 2} minutes.")
+            await a.memory.set(f"note-{i}", f"The cache warms in {i + 2} minutes.", labels=[])
     # The scoped token's subject reads team-a on a flat token: its map names team-b alone.
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as c:
         r = await c.post(

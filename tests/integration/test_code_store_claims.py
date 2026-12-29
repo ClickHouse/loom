@@ -84,7 +84,12 @@ async def scene(
     monkeypatch.setattr(reg, "refresh_db_repos", AsyncMock(return_value=[]))
 
     async def live_row(cfg: Any, _ch: Any = None) -> dict[str, Any]:
-        return {"org": org, "namespace": cfg.namespace, "content_store": cfg.content_store}
+        return {
+            "org": org,
+            "namespace": cfg.namespace,
+            "repo": cfg.repo,
+            "content_store": cfg.content_store,
+        }
 
     monkeypatch.setattr(reg, "live_row", live_row)
     await repo.set_state(org, "shared", "git_head", "a" * 40)
@@ -696,7 +701,7 @@ async def _a_pin_refused_changes_nothing(s: Any) -> None:
         reg,
         "live_row",
         AsyncMock(
-            return_value={"org": s.org, "namespace": "shared", "content_store": "", "pinned": 1}
+            return_value={"org": s.org, "repo": "team/app", "content_store": "", "pinned": 1}
         ),
     )
     with pytest.raises(ValidationError, match="pinned already"):
@@ -709,7 +714,9 @@ async def _a_pin_refused_changes_nothing(s: Any) -> None:
 async def _a_copy_refused_changes_nothing(s: Any) -> None:
     await s.repo.insert_rows("code_chunks", [_own(s.org, "a.py", "f", "alpha")])
     _registry_of(s.mp, s.org, {"pinned": True})
-    s.mp.setattr(reg, "live_row", AsyncMock(return_value={"org": s.org, "pinned": 1}))
+    s.mp.setattr(
+        reg, "live_row", AsyncMock(return_value={"org": s.org, "repo": "team/app", "pinned": 1})
+    )
     await store_fill.fill_when_owed(s.own, s.repo, pass_budget())
     assert await _store_rows(s.repo, s.org, s.store) == {}
     assert await _members(s.repo, s.org, "own") == set()

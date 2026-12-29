@@ -9,7 +9,7 @@ import pytest
 
 from server.core import ch
 from server.core.label_scope import entry_namespace, entry_parts, removal_parts
-from server.memory.domain.labels import Evidence, LabelSet, TargetFacts, compute
+from server.memory.domain.labels import Evidence, LabelSet, Refusal, TargetFacts, compute
 from tests.unit.label_cases import CASES, Case
 
 
@@ -70,3 +70,38 @@ def test_a_label_names_its_entries_and_their_set() -> None:
     assert entry_parts("team#12") == ("team", 12)
     assert entry_parts("user:ana@example.com") == ("user:ana@example.com", 0)
     assert removal_parts("code-a#0:org_readable") == ("code-a", 0, "org_readable")
+
+
+MIRROR = "acl-" + "ab" * 12
+
+
+@pytest.mark.parametrize(
+    ("recorded", "declared", "expect"),
+    [
+        pytest.param(True, (), None, id="carried"),
+        pytest.param(False, (), "items_unrecorded", id="unrecorded"),
+        pytest.param(False, (f"{MIRROR}#0",), "derived_from_mirror", id="declared"),
+    ],
+)
+def test_a_mirror_read_is_carried_by_its_items_once_they_are_recorded(
+    recorded: bool, declared: tuple[str, ...], expect: str | None
+) -> None:
+    """Fails when a write that carries items keeps a mirror its run read out of its label
+    before every live replica records item entries, since no item would then carry it:
+    it is refused `items_unrecorded`, which waits for the rollout, while a whole mirror its
+    `labels` declare is refused `derived_from_mirror` either way."""
+    got = compute(
+        Evidence(run=(f"{MIRROR}#0", "r1#0"), run_recorded=True, declared=declared),
+        TargetFacts("c", mirrors=frozenset({MIRROR})),
+        "bot",
+        "registered_bot",
+        max_namespaces=16,
+        family="sa:x",
+        item_mirrors=frozenset(),
+        items_recorded=recorded,
+    )
+    if expect is None:
+        assert isinstance(got, LabelSet) and got.entries == ("r1#0",)
+    else:
+        assert isinstance(got, Refusal) and got.reason == expect
+        assert got.namespaces == (MIRROR,)

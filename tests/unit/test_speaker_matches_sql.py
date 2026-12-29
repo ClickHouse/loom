@@ -62,12 +62,12 @@ def _doc(
     tags: list[str] = (),
     title: str = "",
 ) -> str:
-    gone = "now64(3)" if deleted else "NULL"
+    gone = "now()" if deleted else "NULL"
     return (
         "INSERT INTO loom.documents (org, namespace, source_uri, doc_id, title, content, "
         "metadata, tags, version, superseded_at, ingested_at, revision) VALUES ('acme', "
         f"'{ns}', '{uri}', '{_DOC_ID}', {title!r}, 'text', '{_META}', {list(tags)!r}, "
-        f"{revision}, {gone}, now64(3), {revision})"
+        f"{revision}, {gone}, now(), {revision})"
     )
 
 
@@ -185,7 +185,7 @@ def test_s1_counts_every_head_past_its_cap() -> None:
         "'turn', ['email:ana@acme.com'], 1 FROM numbers(1005)",
         "INSERT INTO loom.documents (org, namespace, source_uri, doc_id, content, metadata, "
         "version, ingested_at, revision) SELECT 'acme', 'eng', concat('zoom://', "
-        f"toString(number)), '{_DOC_ID}', 'text', '{_META}', 1, now64(3), 1 FROM numbers(1005)",
+        f"toString(number)), '{_DOC_ID}', 'text', '{_META}', 1, now(), 1 FROM numbers(1005)",
     ]
     params = {"org": "acme", "ns": "eng", "keys": ["email:ana@acme.com"]}
     assert len(_rows(setup, sm.CANDIDATE_URIS, params | {"limit": 1001})) == 1001
@@ -201,7 +201,7 @@ def test_s5_counts_only_titles_that_name_the_person_against_its_limit() -> None:
         "metadata, version, ingested_at, revision) SELECT 'acme', 'eng', "
         "concat('zoom://a', leftPad(toString(number), 3, '0')), "
         f"'{_DOC_ID}', concat(['Management sync ', 'Analytics ', 'Canada call '][number % 3 + 1], "
-        f"toString(number)), 'text', '{_META}', 1, now64(3), 1 FROM numbers(200)",
+        f"toString(number)), 'text', '{_META}', 1, now(), 1 FROM numbers(200)",
         _doc("eng", "zoom://y", 1, title="ANA-RUIZ-onboarding"),
         _doc("eng", "zoom://z", 1, title="Interview: Ana Ruiz"),
     ]
@@ -609,7 +609,7 @@ def _revision(uri: str, revision: int, content: str) -> str:
     return (
         "INSERT INTO loom.documents (org, namespace, source_uri, doc_id, content, metadata, "
         f"version, ingested_at, revision) VALUES ('acme', 'eng', '{uri}', '{_DOC_ID}', "
-        f"{content!r}, '{_META}', {revision}, now64(3), {revision})"
+        f"{content!r}, '{_META}', {revision}, now(), {revision})"
     )
 
 

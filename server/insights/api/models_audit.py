@@ -109,11 +109,14 @@ class AuditListRow(ProjectedRow):
     # the rule's source namespace are withheld from a caller who does not read that
     # source, and the subject then carries `source_counts: "withheld"`. The labels of the
     # labelled rows a subject names (`row_labels`) are never returned, and a row whose
-    # labels the caller's label scope does not admit is not listed. `row_hash` covers the
-    # stored row, not the returned one: the stored subject, and for a `mirror` row the
-    # mirror's own name, which no answer carries.
+    # labels the caller's label scope does not admit is not listed, nor the read of a
+    # per-item decision by a caller the item's current list does not admit. `row_hash`
+    # covers the stored row, not the returned one: the stored subject, and for a `mirror`
+    # row the mirror's own name, which no answer carries.
     subject: str
     request_id: str
+    # '' beside a subject that leaves a name, a count or an error's text out; a row
+    # answered without its labels alone keeps the stored hash.
     row_hash: str
     # True for a row `mirror_purges` added: a purge in one of the namespace's mirrors,
     # answered under `namespace`, the namespace that mirror holds documents of.

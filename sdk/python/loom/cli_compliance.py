@@ -1,22 +1,30 @@
-"""`loom compliance export | verify`: an org's evidence pack, exported and checked offline.
+"""`loom compliance export | verify | declassify`: an org's evidence pack, exported and
+checked offline, and a person's governance decisions over labelled rows.
 
   loom compliance export --from 2026-01-01 --to 2026-01-31
   loom compliance export --from 2026-01-01 --to 2026-01-31 --check
   loom compliance verify evidence-acme-20260101-20260201.zip
+  loom compliance declassify --namespace eng --run run-1 --drop legal --dry-run
 
 `export` asks `compliance.export` for the plan (the window as the pack covers it and each
 file's size estimate), prints it, then streams the pack from POST /v1/compliance/pack into
 the file through `<file>.partial`, renamed once the stream ended. A date --from starts at
 that day's 00:00 UTC and a date --to covers its whole day; a time is taken as given, UTC
 when it names no zone. --check stops after the plan. Org admin of the org, or platform
-admin for any org (--org). Exit 0 when written, 1 on a refusal, a server out of reach or
-a file that could not be written, 2 when the stream was cut short (the partial file is
-deleted).
+admin for any org (--org). A plan the server made without a --sections or --read-rows
+it was sent prints only `not applied by this server: <field>; try again after the
+upgrade` on standard error, and no pack is written. Exit 0 when written, 1 on a refusal,
+a server out of reach, a plan made without a field sent or a file that could not be
+written, 2 when the stream was cut short (the partial file is deleted).
 
 `verify` needs no login, no configuration and no network: it checks the manifest's
 signature under the pack's key history (or the keys --trusted-key pins), the manifest's
 digest and every file's digest and size. Exit 0 verified, 1 altered or signed by another
 key, 2 incomplete or unreadable.
+
+`declassify` (`loom.cli_declassify`) removes namespaces from the labels of a target's
+labelled rows, or marks a run's Declared complete writes reviewed, after a dry run (`loom
+compliance declassify --help`).
 
 The operator's `loom compliance verify-chain` is a server command: it checks the audit
 checkpoint chain with database access, and is not part of this family.
@@ -31,6 +39,7 @@ import sys
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 
+from loom import cli_declassify
 from loom.compliance_verify import verify_pack
 
 SECTIONS: Final = (
@@ -113,7 +122,7 @@ def add_parser(sub: Any) -> None:
 
     p = sub.add_parser(
         "compliance",
-        help="export an org's evidence pack and verify a pack offline",
+        help="export an org's evidence pack, verify a pack offline, and declassify labelled rows",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -122,7 +131,12 @@ def add_parser(sub: Any) -> None:
         "export",
         help="write the org's evidence pack for a window to a file",
         description="Ask compliance.export for the pack's plan, print the window and each "
-        "file's size estimate, then stream the pack from /v1/compliance/pack into the file.",
+        "file's size estimate, then stream the pack from /v1/compliance/pack into the file. "
+        "A plan the server made without a --sections or --read-rows it was sent prints only "
+        "`not applied by this server: <field>; try again after the upgrade` on standard "
+        "error, and no pack is written. Exit 0 when written, 1 on a refusal, a server out "
+        "of reach, a plan made without a field sent or a file that could not be written, "
+        "2 when the stream was cut short.",
     )
     export.add_argument(
         "--from",
@@ -173,10 +187,13 @@ def add_parser(sub: Any) -> None:
         help="a verifier key the signature must be by (repeatable; default: the pack's "
         "key history)",
     )
+    cli_declassify.add_declassify_parser(cmds)
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom compliance`; its exit code."""
+    if args.action == "declassify":
+        return cli_declassify.run_declassify(args, base_url)
     if args.action == "verify":
         result = verify_pack(args.pack, trusted_keys=tuple(args.trusted_key))
         print(result.message, file=sys.stdout if result.code == 0 else sys.stderr)
@@ -211,6 +228,11 @@ async def _export(args: argparse.Namespace, base_url: str | None) -> int:
                 sections=args.sections,
                 read_rows=args.read_rows,
             )
+            # The op has no row of `APPLIED_FIELDS`, so the transport passes a plan made
+            # without a field sent; its pack would be another than the one asked for.
+            sent = [name for name in ("sections", "read_rows") if getattr(args, name)]
+            if (code := cli_output.refuse_unapplied(plan, sent)) is not None:
+                return code
             if not args.json:
                 _print_plan(plan)
             if args.check:

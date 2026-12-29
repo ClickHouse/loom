@@ -20,7 +20,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage, PerItemEcho
 from server.knowledge.api.models_links import GraphEdge
 from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL, MCP_HIDDEN
@@ -384,7 +384,8 @@ class TrackerSimilarInput(_TrackerIdentity, ReplyResume, PerItemInput, AudienceI
     # the legs to run — lexical, fields, frames, mentions, vector; the default
     # is all (the bench arms one at a time; `fields` are the equality boosts on
     # the lexical leg and run only with it; `mentions` are the items the text
-    # names by number)
+    # names by number). A binding on Loom's store reads none of them: its one
+    # leg, `search`, runs whatever this names
     legs: list[str] = Field(default_factory=list, max_length=5)
     # "text, issue_number or frames is required" is the handler's check,
     # raised after the namespace gate
@@ -532,7 +533,7 @@ class TrackerLegStatus(BaseModel):
     namespace: str = ""
 
 
-class TrackerDuplicateCheckOutput(AudienceEcho):
+class TrackerDuplicateCheckOutput(AudienceEcho, PerItemEcho):
     # duplicate_of | related | none — `none` carries no items (file it)
     verdict: str = "none"
     # [{kind, number, repo, url, title, state, state_reason, component, created_at,
@@ -926,7 +927,7 @@ class TrackerSourceSetMappingInput(BaseModel):
     mapping: dict[str, Any] | None = Field(
         None,
         description="As tracker.source.add's `mapping`; on a switch to store external, omitted "
-        "keeps the stored one.",
+        "keeps the stored one; refused, `null` included, with store loom or a `store_spec`.",
     )
     dry_run: bool = Field(False, description="Check and write nothing.")
     store: TrackerStore | None = Field(

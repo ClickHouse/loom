@@ -65,6 +65,8 @@ pytestmark = pytest.mark.asyncio
 
 ORG = "registry-reads"
 OTHER = "registry-reads-other"
+# A grant with no expiry and no reason.
+_UNENDED = {"expires_at": None, "reason": ""}
 
 ROWS: list[dict[str, Any]] = [
     {
@@ -247,11 +249,12 @@ async def test_the_spellings_a_revocation_reaches_are_read_from_the_head(dsn: st
     typed = "Alice@Example.COM"
     assert await aliases.spellings(ORG, typed) == [typed, "alice@example.com", "Alice"]
     assert await aliases.spellings(ORG, "bob") == ["bob", "bob@example.com"]
-    # A stored address in another case is tied by its lower-case spelling.
+    # A stored address in another case is tied by its lower-case spelling: the subject,
+    # then the tied spellings sorted.
     assert await aliases.spellings(ORG, "dän@example.com") == [
         "dän@example.com",
-        "dan",
         "Dän@example.com",
+        "dan",
     ]
     # An inactive row ties nothing, by its handle or by its address.
     assert await aliases.spellings(ORG, "frank") == ["frank"]
@@ -300,7 +303,7 @@ def clickhouse_beside(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ch.CHClient, "query_one", query_one)
     monkeypatch.setattr(ch.get_client(), "_client", object())  # connected
     monkeypatch.setattr(me_callers, "caller_identity", caller)
-    monkeypatch.setattr(me_callers, "lowered_aliases", spellings)
+    monkeypatch.setattr(me_callers, "lowered_grant_aliases", spellings)
     monkeypatch.setattr(served_reads, "served_7d_by_namespace", none_served)
     monkeypatch.setattr(agents, "account_change", held)
 
@@ -310,7 +313,10 @@ async def test_the_reads_beside_other_stores_answer_from_the_head(
 ) -> None:
     # The caller's grants are Postgres heads under the authority, as the registry is.
     await pg_grants.write(
-        [{"org": ORG, "namespace": n, "subject": "ann", "role": "viewer"} for n in ("alice", "bob")]
+        [
+            {"org": ORG, "namespace": n, "subject": "ann", "role": "viewer", **_UNENDED}
+            for n in ("alice", "bob")
+        ]
     )
     summary = await me_routes.me_sharing_summary(cast(Request, None))
     shown = cast(list[dict[str, Any]], summary["namespaces"])
@@ -380,6 +386,9 @@ async def test_the_namespace_list_pages_filters_and_hides_what_its_caller_cannot
     async def none_readable(auth: Any, org: str) -> list[str]:
         return []
 
+    async def none_labelled(auth: Any, org: str) -> list[str]:
+        return []
+
     hidden: list[str] = []
 
     async def refused(org: str) -> list[str]:
@@ -389,6 +398,7 @@ async def test_the_namespace_list_pages_filters_and_hides_what_its_caller_cannot
     monkeypatch.setattr("server.auth.context.current_auth", lambda: caller)
     monkeypatch.setattr("server.auth.sharing.readable", none_readable)
     monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", refused)
+    monkeypatch.setattr("server.auth.namespace_labels.hidden_names", none_labelled)
     first = await namespace.handle_namespace_list(NamespaceListInput(org=ORG, limit=2))
     assert [r.namespace for r in first.rows] == ["alice", "bob"]
     rest = await namespace.handle_namespace_list(

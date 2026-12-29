@@ -14,11 +14,14 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple, TypeGuard
 
 from server.core.errors import AuthInsufficientError, OverloadedError
-from server.memory.domain import trust
+from server.core.naming import is_shadow
+from server.core.principals import HUMAN_PREFIX
 from server.memory.domain.proposal_review import (
+    other_name,
     permitted,
     row_field,
     row_identity,
+    rule_scope,
     served_sha256,
 )
 from server.memory.domain.temporal_sql import SERVED_STATUSES
@@ -73,6 +76,19 @@ HELD_APART = (
     "it cannot be held as a proposal for them: send it without proposed, into a namespace "
     "whose review rule does not hold it."
 )
+# The refusal of a capture held for its writer's review (`proposed`) that per-item reads
+# attribute: each of its facts would be stored apart, which nothing held for review is.
+CAPTURE_HELD_APART = (
+    "This capture draws on restricted items read for it, so none of its facts can be held "
+    "for review: send it without proposed, and each fact is stored as per_item_outcome asks."
+)
+# The refusal of a capture into the namespace-wide scope that per-item reads attribute,
+# where the namespace's review rule would hold each fact it stores apart.
+CAPTURE_UNDER_RULE = (
+    "This capture draws on restricted items read for it, so none of its facts can be held "
+    "for this namespace's review: send it under a user or a session, or into a namespace "
+    "whose review rule does not hold it."
+)
 # The refusal of a guide save by a writer who is not a person.
 GUIDE_ADMIN_REQUIRED = "Only an admin signed in directly can edit or restore this guide."
 GUIDE_REVIEW_REQUIRED = "This namespace requires independent review: a person saves the guide."
@@ -115,10 +131,11 @@ def rule_on(raw: Any) -> bool:
 def is_person(actor: str) -> bool:
     """Whether a writer (`server.memory.app.provenance.writer_actor`) is a person. A
     service account, a pipeline, a command and a write with no identity are not."""
-    return actor.startswith(trust.HUMAN_PREFIX)
+    return actor.startswith(HUMAN_PREFIX)
 
 
-def _served(row: Any) -> bool:
+def is_served(row: Any) -> bool:
+    """Whether keyed reads serve the row: undeleted, `active` or `conflicted`."""
     return (
         row is not None
         and row_field(row, "status") in SERVED_STATUSES
@@ -136,7 +153,7 @@ def shared_scope(row: Any) -> bool:
 
 def candidate(row: Any) -> bool:
     """Whether the rule judges the row: one the whole namespace is served."""
-    return shared_scope(row) and _served(row)
+    return shared_scope(row) and is_served(row)
 
 
 def applies(user_id: str, session_id: str) -> bool:
@@ -221,7 +238,7 @@ def decides(user_id: str, session_id: str, *, dry_run: bool) -> bool:
 def holds_fact(row: Any) -> bool:
     """A live row its key holds as an accepted fact (`reads.keys_holding_facts`): one it
     serves, or one marked a duplicate of another row, which serves nothing."""
-    return _served(row) or (
+    return is_served(row) or (
         row is not None
         and row_field(row, "status") == "duplicate"
         and row_field(row, "tombstoned_at") is None
@@ -244,13 +261,24 @@ def proposes(rule: Any, existing: Any, restated: bool) -> bool:
     return rule_on(rule) and not (restated and holds_fact(existing))
 
 
+def compared(row: Any, rules: Rules) -> bool:
+    """Whether `enforce_policy` compares `row` with its target's head too: a covered row
+    stored in a derived shadow, whose text the target may serve already."""
+    return (
+        is_shadow(str(row_field(row, "namespace")))
+        and candidate(row)
+        and rule_on(rules.get(rule_scope(row)))
+    )
+
+
 def enforce_policy(
     rows: Sequence[Mapping[str, Any]], current: Mapping[Any, Any], *, writer: str, rules: Rules
 ) -> None:
     """Refuse new served content from a writer subject to either review rule. `current`
-    holds the heads read for the rows' identity keys. A rewrite that keeps what its key
-    serves passes (a pin, a
-    usage counter, an expiry, a lock, a `conflicted` mark), as does a row that serves
+    holds the heads read for the rows' identity keys and for the target's keys of
+    `compared` ones. A rewrite that keeps what its key serves passes (a pin, a
+    usage counter, an expiry, a lock, a `conflicted` mark), and so does a row of a derived
+    shadow that says what the target serves, as does a row that serves
     nothing (a supersession, a deletion, a proposal) and a write the review handler
     granted its exact permit. A candidate whose namespace `rules` does not name
     refuses with 503: an unread rule stores nothing."""
@@ -260,7 +288,7 @@ def enforce_policy(
     for row in rows:
         if not candidate(row):
             continue
-        scope = (str(row_field(row, "org")), str(row_field(row, "namespace")))
+        scope = rule_scope(row)
         if scope not in rules:
             raise OverloadedError(RULE_UNREAD, retry_after_s=1)
         if is_person(writer) and rules[scope] != WRITER_PROPOSALS:
@@ -268,7 +296,8 @@ def enforce_policy(
         if not rule_on(rules[scope]):
             continue
         head = heads.get(row_identity(row))
-        if _served(head) and served_sha256(head) == served_sha256(row):
+        target = heads.get(other_name(row_identity(row))) if compared(row, rules) else None
+        if any(is_served(h) and served_sha256(h) == served_sha256(row) for h in (head, target)):
             continue
         if permitted(head, row):
             continue
@@ -413,6 +442,7 @@ ROUTES: tuple[Route, ...] = (
             "memory.clear",
             "memory.dedup_collapse",
             "memory.delete",
+            "memory.delete_unreadable",
             "memory.demote",
             "memory.link",
             "memory.lock",
@@ -496,10 +526,13 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
         READS,
         (
             "admin.users",
+            "assistant.feedback.list",
             "compliance.export",
+            "content.screen_terms.list",
             "credentials.list",
             "curator.status",
             "delegation.admin_consent.list",
+            "deployment.status",
             "entity.suggestions",
             "erasure.speaker_preview",
             "erasure.suppressions_list",
@@ -517,6 +550,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.legal_hold.list",
             "knowledge.query_history.list",
             "knowledge.source.list_org",
+            "knowledge.source.locate",
             "knowledge.source.push_status",
             "knowledge.source.worker_assign_preview",
             "knowledge.source.worker_preview",
@@ -525,6 +559,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.suites.get",
             "knowledge.suites.list",
             "knowledge.suites.results",
+            "knowledge.vector_search_report",
             "memory.dedup_list",
             "memory.definitions.list",
             "memory.exposure_summary",
@@ -533,11 +568,16 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "ops.projection_failures.list",
             "org.domain.add",
             "org.domain.list",
+            "org.export_ontology",
             "org.get",
             "org.identity_source",
             "org.issuers.get",
             "org.list",
+            "org.list_ontology",
             "org.model_calls",
+            "org.owner.get",
+            "org.plan_ontology",
+            "org.platform_grants",
             "org.retention",
             "org.sso.get",
             "usage.month",
@@ -548,6 +588,9 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
     (
         OWN_REVIEW,
         (
+            # A person's own decision, confirmed by the hash of its dry run: it keeps each
+            # row's text, pin and attestation and narrows its label.
+            "governance.declassify",
             "memory_schema.approve",
             "memory_schema.propose",
             "memory_schema.register",
@@ -577,6 +620,8 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
         OTHER_RECORD,
         (
             "assistant.ask",
+            "assistant.feedback.close",
+            "assistant.feedback.submit",
             "blacklist.remove",
             "code.calibrate",
             "code.coverage.unwatch",
@@ -595,6 +640,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "code.repo.set_documents",
             "code.repo.set_pr_decisions",
             "code.repo.set_source",
+            "code.repo.update",
             "code.repo_group.delete",
             "code.repo_group.set",
             "code.scip_ingest",
@@ -606,6 +652,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "collection.settings_set",
             "conflicts.allowlist_remove",
             "connection.disconnect",
+            "content.screen_terms.set",
             "context.offload",
             "conversation.append",
             "conversation.compact",
@@ -640,6 +687,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "grants.unshare_agent",
             "inbox.policy_set",
             "inbox.register",
+            "instance.absorb",
             "instance.bundle.get_part",
             "instance.bundle.put_part",
             "instance.export",
@@ -675,9 +723,11 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.schema_checks.set",
             "knowledge.source.add",
             "knowledge.source.check",
+            "knowledge.source.consolidate",
             "knowledge.source.exclude",
             "knowledge.source.held",
             "knowledge.source.import_archive",
+            "knowledge.source.presenter_set",
             "knowledge.source.push_configure",
             "knowledge.source.push_confirm",
             "knowledge.source.remove",
@@ -689,6 +739,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.source.worker.claim",
             "knowledge.source.worker.commit",
             "knowledge.source.worker.put",
+            "knowledge.source.worker.put_batch",
             "knowledge.source.worker.put_identities",
             "knowledge.source.worker.renew",
             "knowledge.source.worker.stored",
@@ -699,12 +750,15 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.source.worker_link",
             "knowledge.source.worker_register",
             "knowledge.source.worker_unlink",
+            "knowledge.suites.decision_label",
+            "knowledge.suites.decision_sample",
             "knowledge.suites.publish",
             "knowledge.suites.submit_results",
             "knowledge.synthesize",
             "knowledge.update_metadata",
             "knowledge.upsert",
             "knowledge.vector_search_set",
+            "live.catalogue.confirm",
             "live.source.add",
             "live.source.approve",
             "live.source.check",
@@ -715,10 +769,13 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "memory.copy_rule.delete",
             "memory.copy_rule.set",
             "memory.import_evidence",
+            "memory.publish_decline",
+            "memory.publish_request",
             "memory.record.write",
             "memory.user_corrections.decline",
             "memory.user_corrections.dismiss",
             "memory.user_corrections.undecline",
+            "namespace.apply_ontology",
             "namespace.cancel_request",
             "namespace.confirm_ontology",
             "namespace.delete",
@@ -735,15 +792,19 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "ops.projection_failures.retry",
             "org.admin.add",
             "org.admin.remove",
+            "org.apply_ontology",
             "org.create",
             "org.delete",
             "org.domain.remove",
             "org.domain.verify",
             "org.issuers.delete",
             "org.issuers.set",
+            "org.owner.set",
+            "org.register_ontology",
             "org.scim.issue",
             "org.scim.revoke",
             "org.set_identity_source",
+            "org.set_inherited_ontology",
             "org.set_model_calls",
             "org.set_retention",
             "org.sso.delete",
@@ -791,6 +852,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "webhook.register",
             "webhook.remove",
             "working_memory.append",
+            "working_memory.compact",
             "working_memory.delete",
             "working_memory.replace",
             "working_memory.set",

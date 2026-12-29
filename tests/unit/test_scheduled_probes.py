@@ -18,7 +18,7 @@ from server.clients import _vendor, upstream_draw
 from server.core import gcra, leases, org_registry, upstream_budget
 from server.core.ch import current_query_tag
 from server.core.upstream_budget import BudgetKey
-from server.knowledge.app import scheduled_probes, source_probes
+from server.knowledge.app import scheduled_probes, source_probes, source_state_notices
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_probe_state import record_of
 from server.knowledge.store import sources as store
@@ -431,6 +431,26 @@ def test_a_passing_probe_releases_a_disabled_source_in_one_write(
     assert _detail(world)["status"] == "ok"
 
 
+def test_a_passing_probe_s_release_sends_the_source_s_recovery(
+    world: _World, probes: _Probes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the turn that meets the API turned off, or the passing probe that
+    releases the source, sends no state notice or more than one."""
+    notices: list[tuple[str, str]] = []
+
+    async def announce(changes: Any, **_: Any) -> bool:
+        notices.extend((c["previous_state"], c["source_state"]) for _, c in changes)
+        return True
+
+    monkeypatch.setattr(source_state_notices.webhooks, "announce", announce)
+    world.sources.append(_source())
+    _turned_off(world)
+    assert notices == [("ok", "upstream_disabled")]
+    assert _run().probed == 1
+    assert notices == [("ok", "upstream_disabled"), ("upstream_disabled", "ok")]
+    assert _detail(world)["notified"]["state"] == "ok"
+
+
 def test_a_passing_probe_keeps_the_request_already_waiting(world: _World, probes: _Probes) -> None:
     """Fails when a release narrows or restamps a waiting full request with its retry
     classes, rather than clearing only an empty turn's hold."""
@@ -455,7 +475,9 @@ def test_a_passing_probe_keeps_the_request_already_waiting(world: _World, probes
 def test_a_passing_probe_of_a_failed_source_records_itself_alone(
     world: _World, probes: _Probes
 ) -> None:
-    before = _failed(probe=_record(400, failures=4))
+    # Its failure's notice was sent, so the probe's write has no notice to record either.
+    sent = {"state": "failed", "at": STAMP, "sent": {}}
+    before = _failed(probe=_record(400, failures=4), notified=sent)
     _add(world, "failing", before)
     _run()
     ok = {"status": "ok", "at": STAMP, "failures": 0, "reason": ""}
@@ -493,6 +515,8 @@ def test_a_probe_that_meets_the_api_still_off_says_so(
     ("error", "status", "reason"),
     [
         (source_probes.CredentialRefused("refused"), "failed", "credential_refused"),
+        # A read the source's options need, lost since: refused for that source.
+        (source_probes.PermissionMissing("lacks a read"), "failed", "credential_refused"),
         (source_probes.SourceUnreachable("down"), "failed", "unreachable"),
     ],
 )

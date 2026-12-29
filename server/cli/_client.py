@@ -35,10 +35,14 @@ from pathlib import Path
 from types import ModuleType
 from typing import IO, Any, Final, NoReturn, TextIO
 
+from server import __version__
 from server.core.http_redirects import REDIRECTS
 from server.core.listed_names import LINE_PLACE_CHARS, line_place
 
 DEFAULT_BASE_URL = "http://localhost:7777"
+# Names the command's build, which carries the server's version, so the server serves its
+# reads the per-item defaults of the release it was built for (`server.core.client_build`).
+BUILD_HEADER: Final[Mapping[str, str]] = {"X-Loom-SDK": f"loom-cli/{__version__}"}
 # Where the local token lives, as help text prints it.
 TOKEN_FILE = "~/.loom/token"
 # The source label for values read from the config file of the home (`config_source`).
@@ -134,7 +138,7 @@ def agent_mode(env: Mapping[str, str] | None = None) -> bool:
 
 
 # What a call that declared no session protection says after an answer of `denied` or
-# `unavailable`.
+# `unavailable`, or a refusal with `SESSION_PROTECTION_REQUIRED`.
 UNDECLARED_HINT = (
     "This call declared no session protection (its output is not a terminal, it runs as a "
     "workload agent, or LOOM_SESSION_PROTECTION holds another value). A host that enforces "
@@ -573,6 +577,26 @@ def error_line(status: int, reason: str, raw: bytes) -> str:
     return detail_line(status, reason, detail)
 
 
+def refusal_detail(raw: bytes) -> dict[str, Any]:
+    """The `detail` object of Loom's error envelope; {} for any other body."""
+    try:
+        detail = json.loads(raw or b"{}").get("detail")
+    except (ValueError, AttributeError):
+        return {}
+    return detail if isinstance(detail, dict) else {}
+
+
+def refusal_code(raw: bytes) -> str:
+    """The `code` of Loom's error envelope; '' for any other body."""
+    return str(refusal_detail(raw).get("code") or "")
+
+
+def undeclared_hint(code: str) -> str:
+    """`UNDECLARED_HINT` for a refusal with `code` of a call that declared no session
+    protection and needed it; '' for any other code, and for a call that declared."""
+    return UNDECLARED_HINT if code == "SESSION_PROTECTION_REQUIRED" and not declares() else ""
+
+
 def shed_wait_s(status: int, raw: bytes) -> float | None:
     """The seconds to wait before sending once more a call the server's request pool
     refused before it ran: a 429 `SERVER_BUSY` that names the call's `criticality`, which
@@ -581,13 +605,8 @@ def shed_wait_s(status: int, raw: bytes) -> float | None:
     [1, 30], else 2; None for any other answer."""
     if status != 429:
         return None
-    try:
-        detail = json.loads(raw or b"{}").get("detail")
-    except (ValueError, AttributeError):
-        return None
-    if not isinstance(detail, dict) or detail.get("code") != "SERVER_BUSY":
-        return None
-    if not isinstance(detail.get("criticality"), str):
+    detail = refusal_detail(raw)
+    if detail.get("code") != "SERVER_BUSY" or not isinstance(detail.get("criticality"), str):
         return None
     s = detail.get("retry_after_s")
     if isinstance(s, bool) or not isinstance(s, int | float) or s <= 0:
@@ -656,19 +675,20 @@ def _shown(text: object) -> str:
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(text))
 
 
-def notes(answer: object) -> list[str]:
+def notes(answer: object, reported: Sequence[str] = ()) -> list[str]:
     """What a command that words an answer prints on standard error after its output:
     `not applied by the server: <name>, <name>` when the answer's `ignored_args` names a
-    field, each name with the field the server guessed for it, then `degraded: <entry>`
-    for each entry of its `degraded`, in the answer's order. No line for an answer that
-    is not an object or holds neither list."""
+    field other than those of `reported`, which the command reports itself
+    (`refuse_unapplied`), each name with the field the server guessed for it, then
+    `degraded: <entry>` for each entry of its `degraded`, in the answer's order. No line
+    for an answer that is not an object or holds neither list."""
     held = answer if isinstance(answer, Mapping) else {}
     ignored, degraded, guesses = (held.get(k) for k in ("ignored_args", "degraded", "did_you_mean"))
     guesses = guesses if isinstance(guesses, Mapping) else {}
     lines = []
-    if isinstance(ignored, list) and ignored:
+    if isinstance(ignored, list) and (others := [name for name in ignored if name not in reported]):
         shown = []
-        for name in ignored:
+        for name in others:
             guess = guesses.get(name) if isinstance(name, str) else None
             shown.append(_shown(name) + (f" (did you mean {_shown(guess)}?)" if guess else ""))
         lines.append(f"not applied by the server: {', '.join(shown)}")
@@ -677,14 +697,14 @@ def notes(answer: object) -> list[str]:
     return lines
 
 
-def print_notes(*answers: object) -> None:
-    """After a command's output, on standard error: the lines of `notes` for each of
-    `answers`, in order, each line once. A command calls it for the answers whose content
-    it printed in words, and not when standard output is the answer itself as JSON, which
-    holds both keys."""
+def print_notes(*answers: object, reported: Sequence[str] = ()) -> None:
+    """After a command's output, on standard error: the lines `notes` makes of each of
+    `answers` with `reported`, in order, each line once. A command calls it for the
+    answers whose content it printed in words, and not when standard output is the
+    answer itself as JSON, which holds both keys."""
     # A script reads standard output alone, and reads it whole before these lines.
     sys.stdout.flush()
-    for note in dict.fromkeys(line for answer in answers for line in notes(answer)):
+    for note in dict.fromkeys(line for answer in answers for line in notes(answer, reported)):
         print(note, file=sys.stderr)
 
 
@@ -1114,11 +1134,15 @@ def count_notes(answer: object) -> None:
 # never read as a successful op.
 
 
-def _headers(token: str) -> dict[str, str]:
-    h = {"Content-Type": "application/json"}
+def json_headers(token: str, *, may_declare: bool = True) -> dict[str, str]:
+    """The headers of a client command's JSON request: the build's (`BUILD_HEADER`), the
+    token's, and the session protection when the call declares it. A command with an HTTP
+    client of its own starts from these; one that sends no declaration, as
+    docs/architecture/document-sources.md lists, passes `may_declare=False`."""
+    h = {"Content-Type": "application/json", **BUILD_HEADER}
     if token:
         h["Authorization"] = f"Bearer {token}"
-    if declares():
+    if may_declare and declares():
         h["X-Loom-Session-Protection"] = "v1"
     return h
 
@@ -1251,21 +1275,21 @@ def _ask(
 
 def get_json(url: str, token: str, timeout: float = 5.0) -> tuple[int, dict[str, Any]]:
     """GET `url`. An error status still carries its JSON body."""
-    return _ask(url, _headers(token), None, timeout)
+    return _ask(url, json_headers(token), None, timeout)
 
 
 def post_json(
     url: str, body: dict[str, Any], token: str, timeout: float = 90.0
 ) -> tuple[int, dict[str, Any]]:
     """POST `body` as JSON to `url`."""
-    return _ask(url, _headers(token), json.dumps(body).encode("utf-8"), timeout)
+    return _ask(url, json_headers(token), json.dumps(body).encode("utf-8"), timeout)
 
 
 def post_bytes(
     url: str, data: bytes, token: str, timeout: float = 90.0
 ) -> tuple[int, dict[str, Any]]:
     """POST `data` as the raw body (`knowledge.upload`, which takes a file's bytes)."""
-    headers = {**_headers(token), "Content-Type": "application/octet-stream"}
+    headers = {**json_headers(token), "Content-Type": "application/octet-stream"}
     return _ask(url, headers, data, timeout)
 
 

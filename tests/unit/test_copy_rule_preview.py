@@ -336,13 +336,12 @@ def _labelled(key: str, namespace: str, columns: str, values: str) -> str:
 async def test_the_candidates_are_read_in_the_callers_label_scope(
     preview: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A row of the source that carries another namespace's removal the caller holds is
-    named and refused `labelled`: a copy in the destination would be served to every
-    reader there. One whose removal lapsed for the caller is no candidate, as for a
-    missing row. No row of the source's derived shadow is one, served to the caller or
-    not, since a rule never copies it, and neither is one of the destination's shadow.
-    Fails when the read leaves out the label condition, reads a shadow, or a labelled row
-    is judged new."""
+    """A row of the source that carries another namespace's removal the caller holds is a
+    candidate as any other: its copy carries the removal. One whose removal lapsed for the
+    caller is no candidate, as for a missing row. No row of the source's derived shadow is
+    one, served to the caller or not, since a rule never copies it, and neither is one of
+    the destination's shadow. Fails when the read leaves out the label condition or reads
+    a shadow."""
     shadow = naming.shadow_of(SOURCE)
     preview.ch = LocalCH(
         *_setup(_source("a/new")),
@@ -355,7 +354,7 @@ async def test_the_candidates_are_read_in_the_callers_label_scope(
     monkeypatch.setattr(label_scope, "_loader", _serves_set_7)
     assert _rows(await run()) == {
         ("a/new", "writer", "-"): ("would_apply", ""),
-        ("c/removal", "writer", "-"): ("refused", "labelled"),
+        ("c/removal", "writer", "-"): ("would_apply", ""),
     }
 
 

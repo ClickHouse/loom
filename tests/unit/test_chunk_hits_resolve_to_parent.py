@@ -15,8 +15,9 @@ from typing import Any
 
 import pytest
 
-from server.memory.app.handlers import chunk_parent_key, split_chunk_key
+from server.memory.app.handlers import chunk_parent_key
 from server.memory.app.retrieval.pool import effective_chunk_floor
+from server.memory.domain.search_types import split_chunk_key
 from server.memory.store.rows import MemoryRow
 from tests.unit.memory_store import one_holder
 
@@ -106,7 +107,9 @@ class _CH:
             # the read of the chunks' parent classes (`with_parent_classes`)
             keys = (params or {})["keys"]
             return [
-                {"memory_key": k, "parent_classes": c} for k, c in self.classes.items() if k in keys
+                {"memory_key": k, "parent_classes": c, "parent_unattested_external": 0}
+                for k, c in self.classes.items()
+                if k in keys
             ]
         return self.rows
 

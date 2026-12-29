@@ -28,8 +28,8 @@ from server.settings import settings
 from server.workers.registry import _WORKERS
 from tests.unit.ch_fake import server_error
 
-# The content key the deliveries below are sealed under.
-KEY = bytes(32)
+# The content key the deliveries below are sealed under, and the one a rotation made.
+KEY, ROTATED = bytes(32), bytes([2]) * 32
 
 
 # When the `purged` records of the cases below entered the state, a whole second, and
@@ -63,10 +63,11 @@ def _delivery(
 
 
 def _record(
-    doc_id: str, *, org: str = "org-a", ns: str = "a", uri: str = ONE
-) -> tuple[str, str, str, str, datetime]:
-    """A `purged` record as `document_removals.purged_at` answers it."""
-    return org, ns, address_sha256(uri), doc_id, PURGED_AT
+    doc_id: str, *, org: str = "org-a", ns: str = "a", uri: str = ONE, below: int = 0
+) -> tuple[str, str, str, str, int, datetime]:
+    """A `purged` record as `document_removals.purges` answers it; `below`: the version
+    of the head its removal read, 0 for a record that holds none."""
+    return org, ns, address_sha256(uri), doc_id, below, PURGED_AT
 
 
 async def _no_records(addresses: Any, **_: object) -> list[Any]:
@@ -83,7 +84,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     # addresses, and the text each counted or parked delivery was given.
     seen |= {"records": [], "records_error": [], "records_read": [], "failed_text": []}
 
-    async def _purged_at(addresses: Any, **_: object) -> list[Any]:
+    async def _purges(addresses: Any, **_: object) -> list[Any]:
         seen["records_read"].append(list(addresses))
         if seen["records_error"]:
             raise seen["records_error"][0]
@@ -123,13 +124,23 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     async def _probe() -> bool:
         return False
 
+    # The addresses whose key a case rotated to `ROTATED`, and each address whose
+    # delivery read its key again (`pg_documents.content_key`), which reads the one its
+    # claim read unless the case rotated it.
+    seen |= {"rotated": [], "keys_read": []}
+
+    async def _content_key(d: pg_documents.Delivery) -> bytes | None:
+        seen["keys_read"].append(d.source_uri)
+        return ROTATED if d.source_uri in seen["rotated"] else d.content_key
+
     monkeypatch.setattr(pg_documents, "claim_due", _claim)
-    monkeypatch.setattr(document_removals, "purged_at", _purged_at)
+    monkeypatch.setattr(document_removals, "purges", _purges)
     monkeypatch.setattr(pg_documents, "release", _release)
     monkeypatch.setattr(ch_errors, "clickhouse_answers", _probe)
     monkeypatch.setattr(pg_documents, "complete", _complete)
     monkeypatch.setattr(pg_documents, "failed", _failed)
     monkeypatch.setattr(documents_repo, "publish", _publish)
+    monkeypatch.setattr(pg_documents, "content_key", _content_key)
     return seen
 
 
@@ -175,7 +186,7 @@ def test_two_deletes_of_a_namespace_keep_their_own_retirement_stamps(
         return None
 
     monkeypatch.setattr(pg_documents, "claim_due", claim)
-    monkeypatch.setattr(document_removals, "purged_at", _no_records)
+    monkeypatch.setattr(document_removals, "purges", _no_records)
     monkeypatch.setattr(pg_documents, "complete", noop)
     monkeypatch.setattr(pg_documents, "release", noop)
     monkeypatch.setattr(pg_documents, "failed", noop)
@@ -215,6 +226,27 @@ def test_a_sealed_delivery_is_opened_in_its_own_publish(store: Any) -> None:
     assert store["failed"] == [("keyless", False), ("other", False)]
     assert store["published"] == [("a", set())] and store["completed"] == [("a", 7, 2)]
     assert store["due"][2].document()["content"] == "text of a"
+
+
+def test_a_claim_that_read_the_key_before_a_rotation_opens_its_row_under_the_key_read_again(
+    store: Any,
+) -> None:
+    """A claim whose statement began before a purge rotated the source's key, and that
+    locked the row once the rotation committed, holds the row sealed under the new key
+    beside the old one (`pg_documents.rotate_keys`): the key read again opens it, and no
+    attempt is counted. A row the key read again does not open either fails alone."""
+
+    def rotated(uri: str) -> pg_documents.Delivery:
+        row = {"org": "o", "namespace": "n", "source_uri": uri, "version": 7}
+        stored = seal_document({**row, "content": f"text of {uri}"}, ROTATED)
+        return _delivery(uri)._replace(row=stored)
+
+    store["due"] += [rotated("a"), rotated("b")]
+    store["rotated"].append("a")
+    assert asyncio.run(pg_delivery.publish_due(10)) == (2, 1, 1)
+    assert store["keys_read"] == ["a", "b"]
+    assert store["published"] == [("a", set())] and store["completed"] == [("a", 7, 2)]
+    assert store["failed"] == [("b", False)] and store["released"] == []
 
 
 def test_clickhouse_unavailable_counts_no_attempt_and_releases_the_rest(store: Any) -> None:
@@ -326,7 +358,7 @@ def test_a_head_the_store_refuses_counts_an_attempt_with_its_code_and_parks_at_t
         return None
 
     monkeypatch.setattr(pg_documents, "claim_due", claim)
-    monkeypatch.setattr(document_removals, "purged_at", _no_records)
+    monkeypatch.setattr(document_removals, "purges", _no_records)
     monkeypatch.setattr(pg_documents, "complete", noop)
     monkeypatch.setattr(pg_documents, "failed", failed)
     monkeypatch.setattr(pg_documents, "release", release)
@@ -756,6 +788,30 @@ def test_a_purged_record_withholds_only_the_deliveries_of_its_document_at_its_ow
         (TWO, PURGED_NS - 1, 2),
     ]
     assert focused == [("org-a", [("a", ONE), ("b", ONE), ("a", TWO)]), ("org-b", [("a", ONE)])]
+
+
+def test_a_delivery_above_the_version_a_purged_record_holds_is_sent(store: Any) -> None:
+    """One page at the address of a `purged` record that holds the version of the head
+    its removal read: a delivery of another document above that version, written before
+    the record entered the state, is published and completed; one at the version is
+    parked unsent. With a record that holds no version both are parked. Fails when a
+    document written above the version the removal read is withheld by the record's
+    time, or when a delivery at or below the version is sent."""
+    below = PURGED_NS - 10
+    due = [
+        _delivery(ONE, org="org-a", ns="a", version=below + 1, doc_id=DOC_2),
+        _delivery(ONE, org="org-a", ns="a", version=below, doc_id=DOC_2),
+    ]
+    store["due"] += due
+    store["records"].append(_record(DOC_1, below=below))
+    assert asyncio.run(pg_delivery.publish_due(10)) == (2, 1, 1)
+    assert store["published"] == [(ONE, set())]
+    assert store["completed"] == [(ONE, below + 1, 2)]
+    assert store["failed"] == [(ONE, True)]
+    assert store["failed_text"] == [pg_documents.PURGED_NOT_PUBLISHED]
+    store["records"][:] = [_record(DOC_1)]
+    assert asyncio.run(pg_delivery.publish_due(10)) == (2, 0, 2)
+    assert store["published"] == [(ONE, set())] and len(store["failed"]) == 3
 
 
 def test_a_pass_with_nothing_to_send_reads_no_record(

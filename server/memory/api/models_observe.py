@@ -1,7 +1,8 @@
 """Ambient-capture wire ops over `memory_type='episodic'`.
 
-`observe.record` is the per-tool-call hook endpoint: heuristic typing + a
-single episodic insert, no LLM or synchronous embedding (hot path).
+`observe.record` is the per-tool-call hook endpoint: heuristic typing and one
+durable write (a capture inbox entry under the ClickHouse authority, landed after
+the answer), no LLM or synchronous embedding (hot path).
 `observe.crystallize` is the session-end flush that enqueues observations
 for the `observe_extract` worker's deferred distillation. The crystallize
 lifecycle is tag-driven (`observation` → `crystallize:ready` →
@@ -62,14 +63,26 @@ class ObserveRecordInput(PerItemInput, AudienceInput):
     # The moment the tool ran, so a capture posted later is dated when it
     # happened. Read only when `observation_date` is absent.
     observed_at: str = Field(default="", max_length=64)
+    demote_after_capture: bool = Field(
+        default=False,
+        description=(
+            "Lower the observation's confidence once after the run expiry interval from receipt, "
+            "even without a run. This leaves the deletion schedule unchanged."
+        ),
+    )
 
 
 class ObserveRecordOutput(AudienceEcho):
     # Key of the episodic row, `obs:<session_id>:<hash prefix>`; a re-fired hook for the
     # same call gets the same key.
     memory_key: str
-    # Always empty: the row's id is assigned by the table and not read back.
     memory_id: str = ""
+    capture_demote_days: int | None = Field(
+        default=None,
+        description=(
+            "Days from receipt to a single confidence reduction. Null when none is scheduled."
+        ),
+    )
     # file_edit / command_run / error / web_fetch / file_read / tool_use.
     kind: str = ""
     # The tags stored on the row (at most 32).
@@ -91,6 +104,10 @@ class ObserveRecordOutput(AudienceEcho):
     # loom itself or a harness meta tool), "blacklisted" (the content matched
     # a blacklist pattern); "" otherwise.
     skipped_reason: str = ""
+    # True when the row waits in the capture inbox and reads find it only once it lands,
+    # usually within a second, unless a refusal or a blacklist pattern added since drops it;
+    # false when it was written before the answer.
+    queued: bool = False
 
 
 class ObserveCrystallizeInput(BaseModel):

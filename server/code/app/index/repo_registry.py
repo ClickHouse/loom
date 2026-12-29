@@ -183,6 +183,9 @@ def _indexing(r: dict[str, Any]) -> dict[str, Any]:
         "scip_ts_projects": _strings(r.get("scip_ts_projects")),
         "include_contrib": bool(r.get("include_contrib")),
         "include_contrib_paths": _strings(r.get("include_contrib_paths")),
+        "git_extra_branches": str(r.get("git_extra_branches") or ""),
+        # A row without the column carries the PR heads, as every entry did before it.
+        "git_fetch_pr_heads": r.get("git_fetch_pr_heads") is None or bool(r["git_fetch_pr_heads"]),
     }
     if r.get("ignore_file") is not None:
         out["ignore_file"] = str(r["ignore_file"])
@@ -201,6 +204,8 @@ def indexing_columns(cfg: RepoConfig) -> dict[str, Any]:
         "include_contrib": int(cfg.include_contrib),
         "include_contrib_paths": list(cfg.include_contrib_paths),
         "ignore_file": cfg.ignore_file,
+        "git_extra_branches": cfg.git_extra_branches,
+        "git_fetch_pr_heads": int(cfg.git_fetch_pr_heads),
     }
 
 
@@ -231,7 +236,8 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         github_token=token,
         github_token_unopened=unopened,
         git_proxy_identity=str(r.get("git_proxy_identity") or ""),
-        org_readable=False,
+        # A restricted entry is never org-readable, whatever its row says.
+        org_readable=bool(r.get("org_readable")) and not restricted,
         scip_checkout_dir=checkout_dir_for(org, namespace),
         exclude=_strings(r.get("exclude")),
         classification=classification,
@@ -247,6 +253,7 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         pinned=bool(r.get("pinned")),
         indexer=_indexer_of(r),
         name_stem=str(r.get("name_stem") or ""),
+        trunk=bool(r.get("trunk")),
         inherits_trunk_access=inheritance.field_of(
             int(r.get("inherits_trunk_access", inheritance.UNDECIDED))
         ),
@@ -654,8 +661,9 @@ async def insert_entry(
     ch: Any | None = None,
 ) -> None:
     """Write a new version of the entry's row. `columns` are the row's other columns
-    (`indexing_columns`), written over the defaults. `inherits_trunk_access`: whether a
-    branch takes its trunk's readers; undecided leaves it to the refresher's rule."""
+    (`indexing_columns`), written over the defaults; a row written restricted is never
+    org-readable, whatever `columns` says. `inherits_trunk_access`: whether a branch takes
+    its trunk's readers; undecided leaves it to the refresher's rule."""
     from datetime import UTC, datetime
 
     from server.code.store.index import CodeRepo
@@ -682,6 +690,9 @@ async def insert_entry(
             "indexer": indexer,
             "name_stem": name_stem,
             "inherits_trunk_access": inherits_trunk_access,
+            "org_readable": int(
+                bool((columns or {}).get("org_readable")) and classification != "restricted"
+            ),
             "created_by": created_by,
             "active": True,
             "created_at": now,
@@ -764,12 +775,19 @@ def names_another(cfg: Any, row: Mapping[str, Any]) -> bool:
     """Whether `row`, the active row of `cfg`'s namespace, names another repository, remote or
     branch than `cfg`: the namespace was removed and added again since `cfg` was read, and what
     was asked of the one is not done to the other. An empty field reads as `row_to_config`
-    reads it. An access row names nothing: its operator entry's configuration does."""
+    reads it: the remote the repository's name gives, and `master`. An access row names nothing:
+    its operator entry's configuration does."""
     if not row or row.get("row_kind") == "access":
         return False
-    repo = str(row.get("repo") or "")
-    now = (repo, _row_remote(row, repo), str(row.get("git_branch") or "master"))
-    return now != (cfg.repo, cfg.git_remote or remote_for(cfg.repo), cfg.git_branch or "master")
+    repo, remote = str(row.get("repo") or ""), str(row.get("git_remote") or "")
+    if (repo, row.get("git_branch") or "master") != (cfg.repo, cfg.git_branch or "master"):
+        return True
+    if remote == cfg.git_remote:
+        return False
+    try:
+        return (remote or remote_for(repo)) != (cfg.git_remote or remote_for(repo))
+    except ValueError:  # the name of a clone on the server gives no remote
+        return True
 
 
 def replaced(cfg: RepoConfig) -> bool:
@@ -855,9 +873,10 @@ async def upsert_access(
 ) -> None:
     """A maintainer's access row for `cfg`'s namespace: a new version of the registry
     row carrying the chosen classification and join policy, and `inherits_trunk_access`
-    where given (None keeps the row's). `current` is the row `live_row` read under the
+    where given (None keeps the row's). A restriction turns `org_readable` off, so a later
+    way back to standard does not bring it back. `current` is the row `live_row` read under the
     caller's account claim. It is copied whole (every column, including ones added by
-    later migrations) with only those fields, `created_by` and the stamps changed, so a
+    later migrations) with only these fields, `created_by` and the stamps changed, so a
     member's add stays one. An operator entry with no active row gets an access row built
     from the repository as configured, which `_with_registry` lets win over the entry.
     Under the Postgres authority a current row is changed in place, so a column written
@@ -874,6 +893,8 @@ async def upsert_access(
     }
     if inherits_trunk_access is not None:
         access["inherits_trunk_access"] = inherits_trunk_access
+    # The Postgres statement of `change_access` turns it off itself.
+    reach = {"org_readable": 0} if classification == "restricted" else {}
     if current and pg.enabled():
         # Before governed_write records a narrowing that never commits.
         pg_code_repos.refuse_access(
@@ -887,7 +908,7 @@ async def upsert_access(
             "loom.code_repos",
             [current],
             lambda: pg_code_repos.change_access(cfg.org, cfg.namespace, **access),
-            sets=access,
+            sets=access | reach,
         )
         if changed:
             return
@@ -909,7 +930,7 @@ async def upsert_access(
             "created_at": now,
             "row_kind": "access",
         }
-    row.update({**access, "active": True, "updated_at": now, "version": time.time_ns()})
+    row.update({**access, **reach, "active": True, "updated_at": now, "version": time.time_ns()})
     await repo.insert_code_repo_row(row)
 
 

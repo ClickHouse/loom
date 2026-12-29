@@ -21,6 +21,7 @@ from server.erasure.store import org_scope, steps_pg
 from server.memory.store import pg_memory, rows
 from server.settings import settings
 from tests.integration._pg_database import own_database
+from tests.integration._review_rule import rules_off
 
 pytestmark = pytest.mark.asyncio
 
@@ -487,7 +488,7 @@ async def test_memory_redact_scrubs_the_memory_from_a_job_in_its_transaction(dsn
         now=now,
     )
     await pg_memory.commit_versions(
-        [row], [{}], writer="human:test", rules={}, protection=frozenset()
+        [row], [{}], writer="human:test", rules=rules_off([row]), protection=frozenset()
     )
     mid = row["memory_id"]
     payload = {"memories": {"ns": {"u1": {mid: value}}}}

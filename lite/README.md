@@ -49,7 +49,7 @@ one's URL; a port where another Loom answers is refused.
 Connect Claude Code:
 
 ```bash
-claude mcp add --transport http loom http://127.0.0.1:7777/mcp -s user
+claude mcp add --transport http loom "http://127.0.0.1:7777/mcp?toolset=coding&schema_profile=compact" -s user
 ```
 
 ## A throwaway instance for tests
@@ -94,7 +94,9 @@ def loom_url():
 def test_a_memory_is_found(loom_url):
     async def found():
         async with Agent(namespace="test", base_url=loom_url) as agent:
-            await agent.memory.set("deploy_window", "Deploys run on Tuesday and Thursday.")
+            await agent.memory.set(  # waits until a search finds it
+                "deploy_window", "Deploys run on Tuesday and Thursday.", wait_for_verdict=True
+            )
             return await agent.memory.search("which days do deploys run")
 
     assert asyncio.run(found())

@@ -5,17 +5,26 @@ After the user's saga steps for the documents' chunks, their vector copies, thei
 rows and the documents themselves, the census counts no row of the user; the `ivf`
 namespace holds one generation, with the ids it had, each centroid the mean of the rows
 its cluster holds now and the clusters only the erased user filled emptied; and a search
-of each namespace ranks the other user's documents as before.
+of each namespace ranks the other user's documents as before. A user erased while an
+`hnsw` build waits for its graphs in the staging table, or right before or after the
+build swaps its staging partition into the index table, leaves no row of the user in
+either table, and the build begun again is ready with the other user's chunks alone. In
+memory namespaces whose scopes take `ivf`, the user's step deletes both memory copies
+and the memory centroids of every namespace a copy holds a row of the user in, and
+resets it, and leaves a namespace of the other user alone as it was.
 
 A defect these fail on: a statement ClickHouse refuses (the namespaces and clusters that
 hold the user's copy rows, the means of the rows left, the generations held, the
-deletes, the drops); a copy or index row of the user left in a namespace of any method;
-a centroid that still counts an erased vector, or one moved off the mean of the rows its
-cluster holds; an older generation left stored; and a row of the other user deleted.
+deletes, the drops); a copy, staging or index row of the user left in a namespace of any
+method; a swap that moves the user's staged rows into the index table after the drop; a
+centroid that still counts an erased vector, or one moved off the mean of the rows its
+cluster holds; an older generation left stored; a row of the other user deleted; and a
+memory copy row or memory centroid left in a namespace the user's rows reached, or one
+deleted in a namespace they did not.
 
-The documents are written in the test's process with their copy, under a model name of
-the test's own: no pass of a server beside the test walks, assigns or splits the copies
-of another model.
+The documents and the memory copy rows are written in the test's process, under a model
+name of the test's own: no pass of a server beside the test walks, assigns or splits the
+copies of another model.
 """
 
 from __future__ import annotations
@@ -23,21 +32,27 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from typing import Any
 
 import numpy as np
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core.ch import get_client
+from server.core.datetimes import naive_utc_now_seconds
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import ivf, methods
+from server.core.vectors.index import ivf, methods, staging, vector_centroids
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CHUNKS_SCOPE
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
 from server.erasure.store import census
 from server.erasure.store import steps_memory as memory_steps
 from server.knowledge.app import ivf_routers, search, vector_index_read, vector_ivf_maintenance
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import vector_centroids
+from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.store import copy_writes
+from server.memory.store import vector_copy as memory_copy
 from tests.integration import _in_process, _mirrored_copy, _vector_index
 from tests.integration._resources import unique_org
 
@@ -48,6 +63,8 @@ EXACT, CODES_FIRST = "exact", "codes_first"
 METHODS = (EXACT, CODES_FIRST, vi.HNSW, vi.IVF)
 # What ranks each namespace's search while its method serves.
 RANKED_BY = {EXACT: vi.BRUTE_FORCE, CODES_FIRST: vi.BRUTE_FORCE, vi.HNSW: vi.HNSW, vi.IVF: vi.IVF}
+# The user step that deletes the memory copies of `ivf` scopes.
+MEMORY_COPIES_STEP = "memory_copies.delete"
 # The erased user writes of every subject, the other user of the first two: a cluster
 # that takes the third holds only rows the erasure deletes.
 SUBJECTS = ("herons", "granite", "barley")
@@ -56,6 +73,7 @@ ERASED, KEPT = "alice", "bob"
 # Each user's subjects, and documents a subject.
 WRITTEN = {ERASED: (len(SUBJECTS), 4), KEPT: (len(SUBJECTS) - 1, 6)}
 DOCUMENTS = sum(subjects * each for subjects, each in WRITTEN.values())
+KEPT_DOCUMENTS = WRITTEN[KEPT][0] * WRITTEN[KEPT][1]
 STEPS = (
     "chunks.supersede",
     "chunk_terms.erase",
@@ -155,7 +173,7 @@ async def _cluster(org: str, namespace: str, written: Written) -> None:
     )
     cents = await ivf_routers.load_generation(org, namespace, model, "2:a1")
     assert cents is not None
-    await _vector_index.copy_until_ready(org, namespace, model=model, cents=cents)
+    await _vector_index.copy_counted(org, namespace, model=model)
     built = json.dumps({"method": vi.IVF})
     await index_state.write_build(
         DOCUMENT_INDEX, org, namespace, vi.READY, detail=built, actor=ACTOR
@@ -172,7 +190,7 @@ async def _scope(org: str) -> None:
         if method == vi.IVF:
             await _cluster(org, method, written)
             continue
-        await _vector_index.copy_until_ready(org, method, model=model)
+        await _vector_index.copy_counted(org, method, model=model)
         if method == vi.HNSW:
             state = await _vector_index.build_until_ready(org, method, model=model)
             assert state.detail["rows"] == DOCUMENTS, state.detail
@@ -230,6 +248,16 @@ async def _residue(org: str) -> dict[str, int]:
     return {table: n for table, n in found.items() if n}
 
 
+async def _erase(org: str) -> None:
+    """The saga's steps for these tables, in its order."""
+    assert [name for name, _step in saga_steps.USER_STEPS if name in STEPS] == list(STEPS)
+    await memory_steps.delete_chunks_by_user(org, ERASED)
+    await saga_steps._step_erase_chunk_terms_by_user(org, ERASED, sleep=_no_wait)
+    await saga_steps._step_delete_chunk_ivf_by_user(org, ERASED, sleep=_no_wait)
+    await saga_steps._step_drop_chunk_vectors_by_user(org, ERASED, sleep=_no_wait)
+    await saga_steps._step_delete_documents_by_user(org, ERASED)
+
+
 async def test_a_user_erasure_leaves_no_row_and_no_centroid_of_the_user_in_any_method(
     model: str,
 ) -> None:
@@ -246,13 +274,7 @@ async def test_a_user_erasure_leaves_no_row_and_no_centroid_of_the_user_in_any_m
     }
     assert alone, "no cluster holds the erased user's rows alone"
 
-    # the saga's steps for these tables, in its order
-    assert [name for name, _step in saga_steps.USER_STEPS if name in STEPS] == list(STEPS)
-    await memory_steps.delete_chunks_by_user(org, ERASED)
-    await saga_steps._step_erase_chunk_terms_by_user(org, ERASED, sleep=_no_wait)
-    await saga_steps._step_delete_chunk_ivf_by_user(org, ERASED, sleep=_no_wait)
-    await saga_steps._step_drop_chunk_vectors_by_user(org, ERASED, sleep=_no_wait)
-    await saga_steps._step_delete_documents_by_user(org, ERASED, sleep=_no_wait)
+    await _erase(org)
 
     assert await _residue(org) == {}
     assert await _kept_rows(org) == kept
@@ -283,3 +305,162 @@ async def test_a_user_erasure_leaves_no_row_and_no_centroid_of_the_user_in_any_m
             assert cid in alone and not generation.matrix[at].any(), cid
         else:
             assert float(generation.matrix[at] @ _unit_mean(left)) > 1 - 1e-3, cid
+
+
+async def _graph_namespace(org: str) -> None:
+    """One namespace whose method is `hnsw`, holding both users' documents."""
+    await index_state.write_method(DOCUMENT_INDEX, org, vi.HNSW, vi.HNSW, actor=ACTOR)
+    await _write(org, vi.HNSW)
+
+
+async def _rebuilt_without_the_user(org: str, model: str) -> None:
+    """The build the erasure began again reaches `ready` with the other user's chunks
+    alone, and the census still counts no row of the erased user."""
+    ready = await _vector_index.build_until_ready(org, vi.HNSW, model=model)
+    assert ready.detail["rows"] == KEPT_DOCUMENTS, ready.detail
+    assert await _residue(org) == {}
+
+
+async def test_a_user_erased_while_the_graphs_build_leaves_no_row_of_the_user(
+    model: str,
+) -> None:
+    """The user is erased while the namespace's build waits for the mutation that builds
+    its graphs in the staging table: the step finds the namespace by its staging rows and
+    drops them before the index rows, so no row of the user is left in either table."""
+    org = unique_org("erase-staged")
+    await _graph_namespace(org)
+    await _vector_index.build_until(
+        org, vi.HNSW, model=model, done=lambda s: s.detail.get("phase") == vi.PHASE_MATERIALIZE
+    )
+    assert "loom.chunk_vectors_staging" in await _residue(org)
+
+    await _erase(org)
+
+    assert await _residue(org) == {}
+    await _rebuilt_without_the_user(org, model)
+
+
+@pytest.mark.parametrize("swap", ["after the drop", "before the drop"])
+async def test_a_swap_racing_a_user_erasure_leaves_no_row_of_the_user(
+    model: str, monkeypatch: pytest.MonkeyPatch, swap: str
+) -> None:
+    """The erasure lands after the build last read that the state still asks for it,
+    with the build's staging rows filled before the user's chunks were removed: right
+    before the build swaps its staging partition into the index table, or right after.
+    The step drops the staging partition first, so a swap after the drop moves no row,
+    and one before it moves rows the index table's drop then removes."""
+    org = unique_org("erase-swap")
+    await _graph_namespace(org)
+    replace = staging.replace
+    erased: list[str] = []
+
+    async def racing(spec: vi.IndexSpec, pid: str, **kw: Any) -> None:
+        if erased:
+            await replace(spec, pid, **kw)
+            return
+        erased.append(pid)
+        if swap == "before the drop":
+            await replace(spec, pid, **kw)
+        await _erase(org)
+        if swap == "after the drop":
+            await replace(spec, pid, **kw)
+
+    monkeypatch.setattr(staging, "replace", racing)
+    try:
+        await _vector_index.build_until(org, vi.HNSW, model=model, done=lambda _s: bool(erased))
+    except DatabaseError:
+        # A ClickHouse that refuses to swap in a partition the drop emptied stops the
+        # turn there, as it stops a pass.
+        assert erased and swap == "after the drop"
+
+    assert await _residue(org) == {}
+    await _rebuilt_without_the_user(org, model)
+
+
+# The memory namespaces whose copies a user erasure deletes: one holding both users'
+# rows, one holding only a chunk row of the erased user; and one of the other user's
+# alone, which keeps its copies.
+SHARED, CHUNKED, UNTOUCHED = "memory-both", "memory-chunk", "memory-kept"
+MEMORY_COPY_TABLES = (memory_copy.COPY_TABLE, memory_copy.CHUNK_COPY_TABLE)
+
+
+async def _memory_copies(org: str, namespace: str, users: tuple[str, ...], *, facts: bool) -> None:
+    """A chunk copy row of each of `users` in the namespace, a memory copy row of each
+    when `facts`, and a generation of centroids for each copy, as an `ivf` build of the
+    namespace leaves them."""
+    embedder = get_embedder()
+    model = embedder.model_name
+    vector = [float(x) for x in await embedder.embed(f"the notes kept in {namespace}")]
+    written = naive_utc_now_seconds()
+    of = {"org": org, "namespace": namespace, "embedding_model": model, "agent": "writer"}
+    if facts:
+        rows = [
+            {**of, "scope": "private", "user_id": user, "session_id": "-"}
+            | {"memory_key": f"k-{user}", "version": 1, "leg": "value", "embedding": vector}
+            | {"created_at": written}
+            for user in users
+        ]
+        await copy_writes.insert_copy_rows(memory_copy.COPY_TABLE, rows)
+    chunks = [
+        {**of, "user_id": user, "session_id": f"s-{user}", "chunk_index": 0}
+        | {"content_sha256": "a" * 64, "embedding": vector, "created_at": written}
+        for user in users
+    ]
+    await copy_writes.insert_copy_rows(memory_copy.CHUNK_COPY_TABLE, chunks)
+    for scope in ("", CHUNKS_SCOPE):
+        await vector_centroids.write_generation(
+            org,
+            namespace,
+            "memory",
+            scope,
+            model=model,
+            generation=1,
+            ids=[1],
+            matrix=np.asarray([vector], dtype=np.float32),
+            rows=[len(users)],
+            seed=1,
+        )
+
+
+async def _copied(org: str) -> dict[tuple[str, str], int]:
+    """The rows of each memory copy in each namespace of the org."""
+    out: dict[tuple[str, str], int] = {}
+    for table in MEMORY_COPY_TABLES:
+        rows = await get_client().query_all(
+            f"SELECT namespace, count() AS n FROM {table} WHERE org = {{org:String}} "
+            "GROUP BY namespace",
+            {"org": org},
+        )
+        out |= {(table, str(r["namespace"])): int(r["n"]) for r in rows}
+    return out
+
+
+async def test_a_user_erasure_deletes_the_memory_copies_and_centroids_it_reaches(
+    model: str,
+) -> None:
+    """Memory namespaces whose scopes take `ivf`: the user's step deletes both copies and
+    the memory centroids of every namespace where a copy holds a row of the user, the
+    other user's rows there too, which the build copies again from the rows the erasure
+    leaves, and resets each so its build begins again; a namespace of the other user
+    alone keeps its copies and centroids."""
+    org = unique_org("erase-memory-copies")
+    for namespace in (SHARED, CHUNKED, UNTOUCHED):
+        await index_state.write_method(MEMORY_INDEX, org, namespace, vi.IVF, actor=ACTOR)
+    await _memory_copies(org, SHARED, (ERASED, KEPT), facts=True)
+    await _memory_copies(org, CHUNKED, (ERASED,), facts=False)
+    await _memory_copies(org, UNTOUCHED, (KEPT,), facts=True)
+    assert set(MEMORY_COPY_TABLES) <= (await _residue(org)).keys()
+    assert MEMORY_COPIES_STEP in [name for name, _step in saga_steps.USER_STEPS]
+
+    await saga_steps._step_delete_memory_copies_by_user(org, ERASED, sleep=_no_wait)
+
+    assert await _residue(org) == {}
+    assert await _copied(org) == {(table, UNTOUCHED): 1 for table in MEMORY_COPY_TABLES}
+    for namespace in (SHARED, CHUNKED, UNTOUCHED):
+        kept = 1 if namespace == UNTOUCHED else 0
+        for scope in ("", CHUNKS_SCOPE):
+            held = await vector_centroids.latest_generation(org, namespace, "memory", scope)
+            assert held == kept, (namespace, scope)
+        # The namespace's `ivf` build reads the namespace-wide reset the step wrote.
+        state = await index_state.copy_state(MEMORY_INDEX, org, namespace)
+        assert (state.reset > 0, state.reset_pending) == (not kept, False), namespace

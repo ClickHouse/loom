@@ -118,6 +118,8 @@ class Suite:
                 "granted_at": naive_utc_now().replace(microsecond=0),
                 "granted_by": "inheritance-suite",
                 "revoked_at": None,
+                "expires_at": None,
+                "reason": "",
                 "version": 1,
                 "status": "active",
             }
@@ -193,8 +195,6 @@ def _fields(records: list[tuple[str, dict[str, Any]]], effect: str) -> set[str]:
 async def suite(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Suite]:
     """A fresh org served in this process with sign-in required and the journal store on:
     the real operations, gates and grant cache."""
-    from fastapi import FastAPI
-
     from server.auth.context import set_current_auth
     from server.code.domain.index.repos import set_registry_repos
     from server.identity.app import namespace_classification
@@ -202,6 +202,7 @@ async def suite(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Suite]:
     from server.observability import audit
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     client = get_client()
     await client.connect()
@@ -217,7 +218,7 @@ async def suite(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Suite]:
             audits.append(subject)
 
     monkeypatch.setattr(audit, "emit_unawaited", emitted)
-    app = FastAPI()
+    app = HTTPApplication()
     app.include_router(http_transport.build_router())
     try:
         async with httpx.AsyncClient(

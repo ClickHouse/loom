@@ -29,6 +29,7 @@ from server.router import directory
 from server.settings import settings
 from tests.integration import test_cell_place as placement
 from tests.integration._resources import unique_org
+from tests.integration._review_rule import rules_off
 from tests.integration.test_restore_reconcile import _PG_TABLES
 
 TABLES = ("tenancy", *_PG_TABLES)
@@ -194,7 +195,7 @@ async def write_and_erase(org, ns):
         [row],
         [audit_row_for(row, request_id="", writer="restore-fixture")],
         writer="restore-fixture",
-        rules={},
+        rules=rules_off([row]),
         protection=frozenset(),
     )
     output = await handlers.handle_erasure_request(

@@ -263,6 +263,18 @@ def request_read_narrowed(auth: Any) -> bool:
         return True
 
 
+def token_read_narrowed(auth: Any) -> bool:
+    """Whether the token alone reads below the whole namespace, whatever scope the request
+    bound: a narrowed audience binds one of its own (`gates.read_scope`). A scope that
+    does not resolve counts as narrowed (fail closed)."""
+    try:
+        return resolve_read_filters(
+            requested=None, user_id=None, session_id=None, auth=auth
+        ).narrowed
+    except (AuthInsufficientError, IdentityIncompleteError):
+        return True
+
+
 def pin_read_filters[M: BaseModel](input: M, auth: Any) -> tuple[M, bool]:
     """`input` with `resolve_read_filters`' predicates pinned on its
     `user_id` / `session_id` / `read_scope`, and whether pinning changed
@@ -446,6 +458,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.repo.set_documents": _CODE_INDEX,
     "code.repo.set_pr_decisions": _CODE_INDEX,
     "code.repo.set_source": _CODE_INDEX,
+    "code.repo.update": _CODE_INDEX,
     "code.repo_group.delete": _CODE_INDEX,
     "code.repo_group.list": _CODE_INDEX,
     "code.repo_group.set": _CODE_INDEX,
@@ -464,6 +477,11 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.trace": _CODE_INDEX,
     "code.verify": _CODE_INDEX,
     "code.verify_citations": _CODE_INDEX,
+    # Apart from `knowledge.`: a draft's memory citations read memory rows.
+    "knowledge.citations.check": (
+        "namespace documents, and a draft's memory citations read through memory.get under "
+        "the caller's read scope, so a narrowed token reads only its own user's rows"
+    ),
     # The groups below are planes with no path to memory rows.
     "tracker.": "tracker records: issues and their sources, no user's memory",
     "knowledge.": "namespace documents: access is the namespace's; the user column is authorship",
@@ -549,6 +567,10 @@ NARROW_SAFE_OPS: dict[str, str] = {
         "scope; it links no category, since a link has no user axis and "
         "memory.assign_category is refused to such a token"
     ),
+    "memory.import_evidence": (
+        "a write: chunks and digests land as the pinned user, and digest source proof "
+        "reads only that user's rows"
+    ),
     "memory.set_from_messages": (
         "a write: the facts it extracted from the caller's messages; a bot rule it "
         "files is a learnings candidate, never a memory: for the token's signed agent "
@@ -577,6 +599,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "working_memory.set": "a write",
     "working_memory.append": "a write",
     "working_memory.replace": "a write",
+    "working_memory.compact": "a write",
     "working_memory.delete": "a write",
     "profile.set": "a write",
     "profile.append": "a write",
@@ -663,6 +686,10 @@ NARROW_REFUSED_OPS = frozenset(
         # A finding belongs to the record's user; a token bounded to one user confirms no
         # other's.
         "knowledge.links.confirm",
+        # A present or a stop is a person's own act, taken only from their primary sign-in
+        # session (`sessions.is_primary_session`); no sign-in session is minted with a read
+        # scope or a user pin.
+        "knowledge.source.presenter_set",
     }
 )
 
@@ -674,3 +701,36 @@ def honours_read_scope(op_name: str) -> bool:
     if op_name in SCOPED_OPS or op_name in NARROW_SAFE_OPS:
         return True
     return any(k.endswith(".") and op_name.startswith(k) for k in NARROW_SAFE_OPS)
+
+
+_RECORDS_FOR_AUDIENCE = (
+    "records written for no one user, under the label scope of what both the caller and "
+    "the audience read; what that cut is counted (server.memory.app.records)"
+)
+# Ops a read for an audience may call though a token pinned to one user may not
+# (`honours_read_scope`: their rows carry no user to narrow by, or, as records, are keyed
+# without one), with the reason.
+AUDIENCE_SCOPED_OPS: dict[str, str] = {
+    "live.query": "each call reads only what the audience reads (server.live.app.reach)",
+    "memory.record.history": _RECORDS_FOR_AUDIENCE,
+    "memory.record.query": _RECORDS_FOR_AUDIENCE,
+}
+
+
+def keeps_audience(op_name: str) -> bool:
+    """Whether `op_name` may be served under an audience that narrows the read."""
+    return honours_read_scope(op_name) or op_name in AUDIENCE_SCOPED_OPS
+
+
+def nested_call_served(op_name: str, auth: Any, *, audience: bool) -> bool:
+    """Whether the transports' read-scope step (`gates.read_scope`) would serve a call of
+    `op_name` that a handler makes in this request on its caller's behalf, naming no user,
+    session or scope of its own (a composite read's part). Under an audience that narrows
+    the read (`audience`): an op that keeps its answer to the audience, for a token that
+    reads the whole namespace, since the step refuses every call under one to a token
+    pinned to a user or whose scope does not resolve. Without one: under a read scope
+    below the namespace (one that does not resolve counts), an op that keeps its answer
+    inside it."""
+    if audience:
+        return keeps_audience(op_name) and not token_read_narrowed(auth)
+    return not request_read_narrowed(auth) or honours_read_scope(op_name)

@@ -46,7 +46,7 @@ from server.auth import delegation, grant_claims, local_orgs, tenancy
 from server.auth.jwt import AuthInfo
 from server.code.app import coverage_watch, repo_admin, search_fanout
 from server.code.app.index import maintainers
-from server.core import instances, org_names, scan_slots, tenant_slots
+from server.core import absorbs_here, instances, org_names, scan_slots, tenant_slots
 from server.core.errors import (
     AuthInsufficientError,
     GrantBusyError,
@@ -609,7 +609,9 @@ def test_the_session_delete_refusal_names_the_session_and_the_namespace_through_
     name = _NAMES[name_id]
 
     async def _two_writers(_org: str, pairs: list[tuple[str, str]], **_k: Any) -> Any:
-        return {pair: {"alice", "ben"} for pair in pairs}
+        return conversations.session_lexical.SessionWriters(
+            {pair: {"alice", "ben"} for pair in pairs}, {}
+        )
 
     async def _mine(*_a: Any, **_k: Any) -> tuple[str, ...]:
         return ("alice",)
@@ -1012,6 +1014,7 @@ def _reads(message: str, expected: str, org: str) -> None:
 # lease.
 _ROW = {
     "version": 1,
+    "origin": "admin",
     "state": "active",
     "owner_claim_version": 1,
     "request_hash": "00",
@@ -1037,6 +1040,18 @@ _DIRECTORY: dict[str, tuple[dict[str, Any] | None, Callable[[str], Any], str]] =
         _ROW,
         lambda org: _created(org, "admin"),
         "org {org} exists: another request created it",
+    ),
+    "configured": (
+        {**_ROW, "origin": "config", "request_hash": ""},
+        lambda org: _created(org, "admin"),
+        "org {org} exists: the configuration names it; org.update reissue_owner_claim gives "
+        "it an owner claim",
+    ),
+    "backfilled": (
+        {**_ROW, "origin": "backfill", "request_hash": ""},
+        lambda org: _created(org, "admin"),
+        "org {org} exists: it was in use before it had a row; org.update "
+        "reissue_owner_claim gives it an owner claim",
     ),
     "in-use": (
         None,
@@ -1080,7 +1095,7 @@ _DIRECTORY: dict[str, tuple[dict[str, Any] | None, Callable[[str], Any], str]] =
     "claim-spent": (
         None,
         lambda org: local_orgs.claimed(org, 1, b""),
-        "org {org}'s owner claim is spent, expired or reissued",
+        "the owner claim of org {org} is spent, expired or reissued",
     ),
 }
 
@@ -1099,11 +1114,16 @@ def test_the_org_directory_names_the_org_through_the_rule(
     async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
         yield row
 
-    async def _in_use(org: str) -> bool:
+    async def _used(org: str) -> bool:
         return True
 
+    async def _unlanded(ch: Any, orgs: list[str]) -> dict[str, tuple[str, str]]:
+        return {}
+
     monkeypatch.setattr(local_orgs, "_changing", _changing)
-    monkeypatch.setattr(local_orgs, "in_use", _in_use)
+    monkeypatch.setattr(local_orgs, "_used", _used)
+    # no absorb begun here brings the org: a create reads the claims before the use
+    monkeypatch.setattr(absorbs_here, "unlanded", _unlanded)
     monkeypatch.setattr(instances, "every_live_replica_at", lambda migration: True)
     monkeypatch.setattr(org_names, "chosen_refusal", lambda *args, **kwargs: "")
     org = _NAMES[org_id]
@@ -1229,7 +1249,7 @@ _ROUTER: dict[str, tuple[_RouterRows, Callable[[str], Any], str]] = {
         lambda org: router_orgs.claimed(
             _CELL, "credential", name=org, claim_version=1, claim_hash=b""
         ),
-        "org {org}'s owner claim is spent, expired or reissued",
+        "the owner claim of org {org} is spent, expired or reissued",
     ),
     "not-placed": (
         _NO_ROWS,

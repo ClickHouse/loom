@@ -32,11 +32,15 @@ The wrapper hands its command the lease's holder (`HOLDER_ENV`); an upload that 
 (`code.scip_ingest`'s `entry_lease_holder`) is refused once another holder has the
 entry, so a batch completes only while its pass held the lease.
 
-In Postgres mode the other code passes hold an entry's lease the same way,
-without the host's file (`pass_lease`, `fenced`): the Python, TypeScript and Go tiers
-take `code_tier:<tier>:<org>/<namespace>`, the PR history pass
-`code_pr_history:<org>/<namespace>`, and the ingest pass the lease `code.refresh` takes,
-`code_refresh:<org>/<namespace>`.
+The ingest pass holds an entry's lease the same way in both modes, without the host's
+file (`fenced`): the lease `code.refresh` takes, `code_refresh:<org>/<namespace>`. In
+Postgres mode the other code passes do too (`pass_lease`): the Python, TypeScript and Go
+tiers take `code_tier:<tier>:<org>/<namespace>`, and the PR history pass
+`code_pr_history:<org>/<namespace>`.
+
+The memory link worker's queue lease, `code_links/queue`, takes this TTL and this fence for
+its cursors (`server.memory.app.code_links.queue_lease`); an erasure waits for it, so the
+TTL also bounds how long a killed worker holds an erasure up.
 
 `python -m server.cli code scip-lock-path --org ORG --namespace NS` prints the
 file's path.
@@ -96,27 +100,27 @@ class EntryLockUnavailable(Exception):
 
 
 class EntryLockLost(Exception):
-    """The entry's lease was lost while the pass held it: another host may
-    run this entry now, so this pass writes nothing further."""
+    """The lease a pass writes under, an entry's or the memory link worker's, was lost while
+    the pass held it: another host may do its work now, so this pass writes nothing
+    further."""
+
+
+def _held_by_blocks() -> tuple[leases.Lease, ...]:
+    """Every lease of the enclosing fenced blocks, the innermost last."""
+    innermost = _current.get()
+    return (*_all.get(), *(() if innermost is None else (innermost,)))
 
 
 def lease_lost() -> bool:
     """A lease of the enclosing fenced blocks was lost (False outside one): every lease the
     operation holds counts, not only the innermost."""
-    innermost = _current.get()
-    return any(
-        not lease.held for lease in (*_all.get(), *(() if innermost is None else (innermost,)))
-    )
+    return any(not lease.held for lease in _held_by_blocks())
 
 
 def holds(name: str) -> bool:
     """Whether a lease of the enclosing fenced blocks is `name` and still held (False outside
     one): what an operation that must run under a lease the caller took checks."""
-    innermost = _current.get()
-    return any(
-        lease.name == name and lease.held
-        for lease in (*_all.get(), *(() if innermost is None else (innermost,)))
-    )
+    return any(lease.name == name and lease.held for lease in _held_by_blocks())
 
 
 def current_holder() -> str:
@@ -128,8 +132,9 @@ def current_holder() -> str:
 def check_held() -> None:
     """Raise `EntryLockLost` when a lease of the enclosing fenced blocks (`entry_lock`,
     `pass_lease`, `fenced`, a grant) was lost. No store call; outside a block, nothing."""
-    if lease_lost():
-        raise EntryLockLost("entry lease lost")
+    for lease in _held_by_blocks():
+        if not lease.held:
+            raise EntryLockLost(lease.name)
 
 
 def _part(name: str) -> str:
@@ -293,7 +298,7 @@ async def holding(lease: leases.Lease) -> AsyncIterator[None]:
             with fenced(lease):
                 yield
     except leases.LeaseLost as e:
-        raise EntryLockLost(f"entry lease {lease.name} lost") from e
+        raise EntryLockLost(lease.name) from e
 
 
 def pass_lease_name(kind: str, org: str, namespace: str) -> str:

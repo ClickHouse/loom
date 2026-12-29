@@ -16,7 +16,7 @@ import json
 import logging
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -29,13 +29,15 @@ from server.auth import context as auth_context
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.grant_claims import account_change
 from server.code.domain.index.repo_documents import rid_of
-from server.core import ch, label_scope, leases
-from server.core.ch import sequential_reads
+from server.core import ch, label_scope, leases, pg
+from server.core.ch import decision_reads, sequential_reads
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.datetimes import naive_utc_now_ms
+from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
+    ErasureRunningError,
     GrantBusyError,
     HoldsUnreadableError,
     LegalHoldError,
@@ -44,6 +46,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.field_classes import MASKED
 from server.core.label_scope import LabelScope
 from server.core.listed_names import quoted_name
 from server.core.naming import is_mirror_name
@@ -71,6 +74,7 @@ from server.knowledge.api.models_legal_holds import (
     WouldRunErasure,
 )
 from server.knowledge.api.models_legal_holds import Hold as HoldOut
+from server.knowledge.app import field_masking
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.legal_holds import (
     HOLD_TARGETS_MIGRATION,
@@ -105,6 +109,7 @@ from server.knowledge.domain.sources import (
     source_tags,
 )
 from server.knowledge.store import legal_holds as store
+from server.knowledge.store import pg_legal_holds
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import decision_lineage
@@ -191,8 +196,8 @@ def _holds_of(rows: Sequence[Mapping[str, Any]]) -> list[Hold]:
 
 
 async def held_set(org: str, namespace: str) -> HeldSet:
-    """What the namespace's active holds cover, or in a mirror what its namespace's
-    holds cover there. HoldsUnreadable as `_active_holds`."""
+    """What the namespace's active holds cover, or in a mirror or a derived shadow what
+    its namespace's holds cover there. HoldsUnreadable as `_active_holds`."""
     return held_set_in(namespace, await _active_holds(org, namespace))
 
 
@@ -698,7 +703,27 @@ async def page_coverage(org: str, holds: Sequence[Hold]) -> dict[tuple[str, int]
     return out
 
 
-def _target_out(t: Target, cov: Coverage) -> HoldTargetOut:
+async def _titles_hidden(
+    org: str, namespaces: Collection[str], *, written: bool = False
+) -> frozenset[str]:
+    """The namespaces of `namespaces` whose documents an answer names by address alone,
+    each title reading MASKED: those where a field class is hidden from the request. A
+    title can spell a classed value, and a hold's answer reads no item's values to mask
+    it by. `written` for the answer of a hold this call stored, which a refusal would
+    say failed: classes that cannot be read hide every title, and `degraded` says so."""
+    try:
+        masking = await field_masking.masking_for(org, namespaces)
+    except field_masking.FieldClassesUnavailable as e:
+        if not written:
+            raise
+        degradations.partial("knowledge", "field_classes_unread", error_summary(e.__cause__ or e))
+        return frozenset(namespaces)
+    return frozenset(ns for ns in namespaces if masking.names(ns))
+
+
+def _target_out(t: Target, cov: Coverage, hidden: bool) -> HoldTargetOut:
+    """One target on the wire; `hidden` when its namespace's document titles are withheld
+    (`_titles_hidden`): '' (untitled) and None (no row at the address) stay as they are."""
     if t.kind == "source":
         return HoldTargetOut(
             kind="source",
@@ -708,7 +733,10 @@ def _target_out(t: Target, cov: Coverage) -> HoldTargetOut:
         )
     if t.kind == "repository":
         return HoldTargetOut(kind="repository", value=t.value, title="")
-    return HoldTargetOut(kind="document", value=t.value, title=cov.document_titles.get(t.value))
+    title = cov.document_titles.get(t.value)
+    return HoldTargetOut(
+        kind="document", value=t.value, title=MASKED if hidden and title else title
+    )
 
 
 def _hold_out(
@@ -716,14 +744,19 @@ def _hold_out(
     cov: Coverage,
     deferred: Mapping[tuple[str, int], dict[str, int]] | None = None,
     waiting: Mapping[tuple[str, int], list[WaitingErasure]] | None = None,
+    *,
+    titles_hidden: AbstractSet[str],
 ) -> HoldOut:
+    """`hold` on the wire; `titles_hidden` the namespaces whose document titles the
+    answer withholds (`_titles_hidden`), asked of every caller."""
     mirrored = {f"source:{n}" for n in cov.mirrored}
+    hidden = hold.namespace in titles_hidden
     return HoldOut(
         hold_id=hold.label if hold.hold_no else "",
         namespace=hold.namespace,
         state="released" if hold.state == "released" else "active",
         reason=hold.reason,
-        targets=[_target_out(t, cov) for t in hold.targets],
+        targets=[_target_out(t, cov, hidden) for t in hold.targets],
         placed_by=hold.placed_by,
         placed_at=hold.placed_at if hold.hold_no else None,
         updated_by=hold.updated_by,
@@ -884,6 +917,17 @@ async def _refuse_table_ttl(org: str, namespace: str) -> None:
     if ttl:
         extra = {"retention_days": days} if ttl == "namespace" else {}
         raise BadConfigError(message, reason="table_ttl", ttl=ttl, **extra)
+
+
+async def _refuse_key_step(org: str, namespace: str) -> None:
+    """Under the Postgres authority, refuse a placement while an erasure of a content
+    namespace the hold would keep is between its hold read and its key deletion
+    (`content_directory.begin_key_step`): it reads the holds under this directory row."""
+    if pg.enabled() and await pg_legal_holds.in_key_step(org, namespace):
+        raise ErasureRunningError(
+            "an erasure of this namespace is running: place the hold once it finishes "
+            "(erasure.status)"
+        )
 
 
 @asynccontextmanager
@@ -1102,7 +1146,9 @@ async def handle_knowledge_legal_hold_place(
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
         draft = _draft(org, ns, 0, input.reason, targets)
         return KnowledgeLegalHoldPlaceOutput(
-            hold=await _answered(draft), placed=False, warnings=await rolling_warnings(draft)
+            hold=await _answered(draft, written=False),
+            placed=False,
+            warnings=await rolling_warnings(draft),
         )
     async with _holds_lease(org, ns):
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
@@ -1110,22 +1156,26 @@ async def handle_knowledge_legal_hold_place(
         hold = _draft(org, ns, await store.last_number(org, ns) + 1, input.reason, targets)
         async with _directory_row(org, ns):
             await _refuse_table_ttl(org, ns)  # a namespace retention set since the first check
+            await _refuse_key_step(org, ns)
             await store.write(hold_row(hold))
     return KnowledgeLegalHoldPlaceOutput(
-        hold=await _answered(hold), placed=True, warnings=await rolling_warnings(hold)
+        hold=await _answered(hold, written=True), placed=True, warnings=await rolling_warnings(hold)
     )
 
 
-async def _answered(hold: Hold) -> HoldOut:
+async def _answered(hold: Hold, *, written: bool) -> HoldOut:
     """`hold` as this call built it (a draft, or the version it just wrote) on the wire
     with what it covers: its targets are passed to the reads, since a replica may not
-    have the version yet."""
+    have the version yet. `written` when the call stored it, so field classes that
+    cannot be read withhold its titles and never refuse the answer (`_titles_hidden`)."""
+    hidden = await _titles_hidden(hold.org, [hold.namespace], written=written)
     cov = (await coverage(hold.org, hold.namespace, [hold]))[hold.hold_no]
     out = _hold_out(
         hold,
         cov,
         await deferred_by_hold(hold.org, [hold]),
         await waiting_by_hold(hold.org, [hold]),
+        titles_hidden=hidden,
     )
     await _fill_conflicts(hold.org, [(hold, out)])
     return out
@@ -1134,12 +1184,14 @@ async def _answered(hold: Hold) -> HoldOut:
 async def _answered_stored(hold: Hold) -> HoldOut:
     """`hold` as read from the table on the wire with what it covers, read as a list
     page reads it: its targets read inside the statements."""
+    hidden = await _titles_hidden(hold.org, [hold.namespace])
     cov = (await page_coverage(hold.org, [hold]))[(hold.namespace, hold.hold_no)]
     out = _hold_out(
         hold,
         cov,
         await deferred_by_hold(hold.org, [hold]),
         await waiting_by_hold(hold.org, [hold]),
+        titles_hidden=hidden,
     )
     await _fill_conflicts(hold.org, [(hold, out)])
     return out
@@ -1173,9 +1225,10 @@ async def _fill_conflicts(org: str, pairs: Sequence[tuple[Hold, HoldOut]]) -> No
 
 
 async def rolling_warnings(hold: Hold) -> list[str]:
-    """One sentence per active source the hold names whose card computes `rolling`: its
-    copies stay past their window, and a revocation's purge waits for the release. The
-    named sources' modes are read together (`revocation_purge.rolling_ids`); a failed
+    """One sentence per active source the hold names whose copies are rolling, as the
+    revocation purge decides it (`revocation_purge.rolling_ids`: under a window, or by its
+    card): its copies stay past their window, and a revocation's purge waits for the
+    release. The named sources' modes are read together; a failed
     read of the sources or their modes answers none and is noted in `degraded`, since the
     hold is written by then."""
     # in-body: revocation_purge imports this module (held_set)
@@ -1278,7 +1331,8 @@ async def would_run(
     in the (source, cause) groups the release leg has an evaluator for: counted exactly,
     with each group's XOR of record hashes, whatever their number. The decision counts
     and `still_held` read the first MAX_PREVIEW_ADDRESSES addresses (`truncated` past
-    them). About ten statements however many records wait."""
+    them). The groups, their sources' rows and the erasures are read by decision
+    statements. About ten statements however many records wait."""
     keys = [target_key(t) for t in removed]
     if not keys:
         return WouldRun(), ""
@@ -1348,7 +1402,8 @@ async def _runnable(
 ) -> list[tuple[str, str, str, int, int]]:
     """The groups whose cause the release leg can judge for their source: one with no
     evaluator on this build stays deferred, so the change does not let it run. One
-    source read per name."""
+    source read per name, sent as a decision statement: the groups left say whether the
+    change needs its confirm."""
     # Imported here: the leg deletes through the write path, which imports the document
     # reads, which import this module.
     from server.knowledge.app import hold_release
@@ -1358,9 +1413,10 @@ async def _runnable(
     for g in groups:
         name, cause = g[0], g[1]
         if name not in sources:
-            sources[name] = (
-                await sources_store.latest_source(org, namespace, name) if name else None
-            )
+            with decision_reads():
+                sources[name] = (
+                    await sources_store.latest_source(org, namespace, name) if name else None
+                )
         if hold_release.evaluator_for(sources[name], cause) is not None:
             out.append(g)
     return out
@@ -1433,7 +1489,7 @@ async def handle_knowledge_legal_hold_update(
     if input.dry_run:
         draft = replace(hold, targets=change.targets, reason=change.reason)
         return KnowledgeLegalHoldUpdateOutput(
-            hold=await _answered(draft),
+            hold=await _answered(draft, written=False),
             would_run=wr.model_copy(update={"preview_sha256": digest}),
             changed=False,
             warnings=await rolling_warnings(draft),
@@ -1469,7 +1525,7 @@ async def handle_knowledge_legal_hold_update(
         # records it at once; the repeat of a removal is refused, the removal being stored.
         await record([hold_row(hold)])
     return KnowledgeLegalHoldUpdateOutput(
-        hold=await _answered(hold),
+        hold=await _answered(hold, written=True),
         would_run=wr,
         changed=changed,
         warnings=await rolling_warnings(hold),
@@ -1527,10 +1583,15 @@ async def handle_knowledge_legal_hold_release(
         _require_confirm(hold, wr, digest, **confirm)  # this check binds
         done = _released(hold)
         await store.write(hold_row(done))
-    return KnowledgeLegalHoldReleaseOutput(released=True, would_run=wr, hold=await _answered(done))
+    return KnowledgeLegalHoldReleaseOutput(
+        released=True, would_run=wr, hold=await _answered(done, written=True)
+    )
 
 
 async def _not_released(hold: Hold, *, dry_run: bool) -> KnowledgeLegalHoldReleaseOutput:
+    """The answer for a hold already released. No hold change is stored, so it answers as
+    a read does (`_answered_stored`): its titles by the field classes, and 503
+    `field_classes_unavailable` where they cannot be read."""
     if not dry_run:
         await record([hold_row(hold)])
     return KnowledgeLegalHoldReleaseOutput(
@@ -1691,7 +1752,12 @@ async def handle_knowledge_legal_hold_list(
     deferred = await deferred_by_hold(org, kept)
     waiting = await waiting_by_hold(org, kept)
     last = kept[-1] if kept else None
-    answers = [_hold_out(h, covered[(h.namespace, h.hold_no)], deferred, waiting) for h in kept]
+    # Each hold by its own namespace.
+    hidden = await _titles_hidden(org, sorted({h.namespace for h in kept}))
+    answers = [
+        _hold_out(h, covered[(h.namespace, h.hold_no)], deferred, waiting, titles_hidden=hidden)
+        for h in kept
+    ]
     await _fill_conflicts(org, list(zip(kept, answers, strict=True)))
     return KnowledgeLegalHoldListOutput(
         holds=answers,
@@ -1756,6 +1822,7 @@ async def handle_knowledge_legal_hold_get(
     out = KnowledgeLegalHoldGetOutput(hold=await _answered_stored(hold))
     if not (input.documents or input.waiting_only or gone is not None):
         return out
+    hidden = bool(await _titles_hidden(org, [ns]))
     scope = _get_scope(org, ns, no, input.waiting_only, gone)
     after = decode_bound_key(input.cursor, scope) if input.cursor else ""
     rows = await store.documents_page(
@@ -1780,7 +1847,7 @@ async def handle_knowledge_legal_hold_get(
     out.documents = [
         HeldDocument(
             source_uri=uri,
-            title=str(r["title"] or ""),
+            title=MASKED if hidden and r["title"] else str(r["title"] or ""),
             item_time=r["item_time"],
             target=_target_of(keys, r["tags"], uri),
             deferred_cause=causes.get(uri),

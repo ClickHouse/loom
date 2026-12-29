@@ -16,7 +16,7 @@ from server.core.error_summary import error_summary
 from server.core.errors import OverloadedError
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import review_policy
-from server.memory.domain.proposal_review import row_field
+from server.memory.domain.proposal_review import rule_scope
 from server.memory.domain.protection import Protection, rule_on
 from server.memory.domain.review_policy import NamespaceRules, Rules
 from server.memory.store import protection_gate
@@ -116,15 +116,33 @@ async def rule_of(ch: _CHClient, org: str, namespace: str) -> dict[tuple[str, st
     return rules
 
 
+async def writer_rule(
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    user_id: str,
+    session_id: str,
+    *,
+    dry_run: bool = False,
+) -> str:
+    """The review rule `namespace` holds the request's writer to for a write under
+    `user_id` and `session_id`: '' where the rule decides nothing of that write
+    (`review_policy.decides`), else as `rule_for` reads it for `writer()`. A failed read
+    refuses with 503 (`rule_of`)."""
+    if not review_policy.decides(user_id, session_id, dry_run=dry_run):
+        return ""
+    scope = org, namespace
+    rules = await rule_of(ch, *scope)
+    return await rule_for(*scope, writer(), rules[scope])
+
+
 def _asked(rows: Sequence[Mapping[str, Any]]) -> set[tuple[str, str]]:
-    """Every shared write needs the current rules, including a person's own call."""
+    """Every shared write needs the current rules, including a person's own call. A row of a
+    derived shadow needs its target's: what `memory.set` refuses before its commit is
+    refused there for every other write that carries a label."""
     if review_policy.restoring_now():
         return set()
-    return {
-        (str(row_field(row, "org")), str(row_field(row, "namespace")))
-        for row in rows
-        if review_policy.candidate(row)
-    }
+    return {rule_scope(row) for row in rows if review_policy.candidate(row)}
 
 
 def orgs_asked(rows: Sequence[Mapping[str, Any]]) -> list[str]:

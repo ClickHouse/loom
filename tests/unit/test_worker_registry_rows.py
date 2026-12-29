@@ -40,6 +40,7 @@ _POSTGRES_ROWS = {
     "org_usage_recount",
     "usage_reconcile",
     "worker_account_link_sweep",
+    "record_relabel",
 }
 _CELL_ROWS = {"org_directory_sync", "org_backfill"}
 
@@ -73,8 +74,11 @@ def test_a_rows_cadences_use_numbers_or_numeric_settings(row: registry._Worker) 
 _CADENCE_SETTINGS = {
     "usage_fold": "usage_fold_interval_seconds",
     "keeper_sweep": "keeper_sweep_interval_seconds",
+    "capture_sweep": "capture_sweep_interval_seconds",
     "instance_transfers": "instance_transfer_interval_seconds",
     "conflict_resolver": "memory_conflict_resolver_interval_seconds",
+    "content_recount": "knowledge_content_recount_interval_seconds",
+    "content_term_stats": "knowledge_content_term_stats_interval_seconds",
     "oauth_signin_state_sweep": "oauth_signin_state_sweep_interval_seconds",
     "mcp_session_run_sweep": "mcp_session_run_sweep_interval_seconds",
     "pg_delivery": "pg_delivery_interval_seconds",
@@ -149,6 +153,8 @@ def test_the_memory_expiry_sweep_row() -> None:
 
 
 _DEADLINE_SETTINGS = {
+    "content_recount": "knowledge_content_recount_pass_seconds",
+    "content_term_stats": "knowledge_content_term_stats_pass_seconds",
     "entity_extractor": "entity_extract_max_pass_seconds",
     "extraction_queue": "extraction_queue_max_pass_seconds",
     "instance_transfers": "instance_transfer_max_pass_seconds",

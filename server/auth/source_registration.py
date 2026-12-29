@@ -12,6 +12,7 @@ from pydantic import TypeAdapter, ValidationError
 from server.auth import aliases, authz, org_host, revocation, scim, tenancy
 from server.auth.bot_flags import NO_FLAGS
 from server.auth.context import current_auth
+from server.auth.fail_closed import marks_unverified
 from server.auth.jwt import (
     AuthInfo,
     AuthorizationClaims,
@@ -24,6 +25,7 @@ from server.auth.reader_identity import resolve_reader
 from server.core import cell, grant_cache
 from server.core.ch import own_write_reads
 from server.core.errors import ORG_REFUSED
+from server.core.principals import subject_in
 from server.core.secrets_at_rest import seal, unseal
 from server.operations.base import Role
 from server.settings import settings
@@ -31,14 +33,14 @@ from server.settings import settings
 PURPOSE = "knowledge_crawl.approval"
 _now = time.time
 _CLAIMS = TypeAdapter(AuthorizationClaims)
-# The claims a sealed approval holds: every claim but a bot's flags and `ceiling_bound`
-# (a strict bot's call for a person), which no flagged caller seals (`capture`). The frame
-# is the one a build without flags seals and reads, so either build loads the other's
-# approvals.
+# The claims a sealed approval holds: every claim but a bot's flags, the org_admin role a
+# `read_only` one holds at viewer, and `ceiling_bound` (a strict bot's call for a person),
+# which no flagged caller seals (`capture`). The frame is the one a build without flags
+# seals and reads, so either build loads the other's approvals.
 _CLAIM_FIELDS = frozenset(
     field.name
     for field in dataclasses.fields(AuthorizationClaims)
-    if field.name not in ("bot_flags", "ceiling_bound")
+    if field.name not in ("bot_flags", "org_admin_at_viewer", "ceiling_bound")
 )
 _SIGNING_FIELDS = frozenset(field.name for field in dataclasses.fields(SigningAuthority))
 
@@ -82,6 +84,10 @@ class AdminPermit:
         await self._approval._validate(fresh)
         if current_auth() is not self._auth:
             raise Refused()
+        # Decided here and not by the gate, which notes what it admits: a stored answer
+        # of the call records this check too.
+        scope = self._approval.scope
+        authz.note_admitted(self._auth, scope.org, scope.namespace, Role.ADMIN)
 
 
 async def current_permit(scope: Scope, *, fresh: bool = True) -> AdminPermit:
@@ -91,7 +97,7 @@ async def current_permit(scope: Scope, *, fresh: bool = True) -> AdminPermit:
     auth = current_auth()
     if not isinstance(auth, AuthInfo) or not authz.org_admin_of(auth, scope.org):
         raise Refused()
-    registrant = await aliases.canonical_subject(scope.org, auth.subject)
+    registrant = await aliases.canonical_subject(scope.org, subject_in(auth, scope.org))
     metadata = _CLAIMS.validate_json(json.dumps(dataclasses.asdict(auth)), strict=True)
     permit = AdminPermit(auth, Approval(scope, registrant, metadata))
     await permit.validate(scope.org, fresh=fresh)
@@ -112,7 +118,7 @@ async def capture(auth: AuthInfo, scope: Scope) -> tuple[str, str]:
     await authz.check_authorized(auth, Role.ADMIN, scope.org, scope.namespace)
     if not authz.org_admin_of(auth, scope.org) or current_auth() is not auth:
         raise Refused()
-    registrant = await aliases.canonical_subject(scope.org, auth.subject)
+    registrant = await aliases.canonical_subject(scope.org, subject_in(auth, scope.org))
     frame = {
         "format": 1,
         "scope": dataclasses.asdict(scope),
@@ -240,7 +246,12 @@ class Approval:
         finally:
             org_host.unbind(unbound)
 
+    @marks_unverified
     async def _validate(self, fresh: bool) -> None:
+        """A refusal made after a read it needed failed (a grant, an account, a namespace
+        classification) is marked `unverified`, so a caller can tell a failed read from a
+        refusal (`crawl_sources._refusals` answers it 503). A tenancy row this cell cannot
+        read raises the cell check's 503 rather than refusing."""
         scope, claims = self.scope, self.claims
         scope.check()
         if (
@@ -253,7 +264,7 @@ class Approval:
             or not authz.org_admin_of(claims, scope.org)
             or claims.expires_at is not None
             and _now() > claims.expires_at + settings.jwt_leeway_seconds
-            or not await tenancy.is_held(scope.org)
+            or not await tenancy.is_held(scope.org, unread_raises=True)
         ):
             raise Refused()
         try:
@@ -261,7 +272,7 @@ class Approval:
         except ORG_REFUSED:
             raise Refused() from None
         await self._revocations()
-        identity = await resolve_reader(scope.org, claims.subject)
+        identity = await resolve_reader(scope.org, subject_in(claims, scope.org))
         if identity is None or identity.subject != self.registrant:
             raise Refused()
         if await scim.any_deactivated(list(identity.emails), org=scope.org):
@@ -269,7 +280,7 @@ class Approval:
         # Same metadata and role law as a real request, with fresh target grants and lineage:
         # the registrant's own, never the audience of the request that reads the source.
         if fresh:
-            spellings = await aliases.verified_spellings(scope.org, claims.subject)
+            spellings = await aliases.verified_spellings(scope.org, subject_in(claims, scope.org))
             grant_cache.invalidate(scope.org, [*spellings, claims.creator, *claims.parent_subjects])
             grant_cache.invalidate(scope.org, kind=grant_cache.GROUPS)
             grant_cache.invalidate(scope.org, kind=grant_cache.COLLECTIONS)

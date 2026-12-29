@@ -51,8 +51,8 @@ class BlacklistAddOutput(BaseModel):
     # True when more rows matched than one sweep takes; call `blacklist.sweep`.
     swept_truncated: bool = False
     # "" when the sweep finished, else why not (the pattern is stored either way):
-    # `<code>: <message>` (rerun with blacklist.sweep), RE2's reason when a regex cannot
-    # run (no query ran), or the kind of error the match query failed with.
+    # `<code>: <message>` (rerun with blacklist.sweep), the reason the write path refuses the
+    # regex (no query ran), or the kind of error the match query failed with.
     sweep_error: str = ""
     # Matched rows the sweep left: a person pinned or verified them, and the namespace's
     # `memory_protection` lets only a person's own call delete one.
@@ -78,8 +78,8 @@ class BlacklistSweepOutput(BaseModel):
     # True when more rows matched than one call takes; call again.
     truncated: bool
     # "" when the sweep finished, else `<code>: <message>` once rows may have landed (call
-    # again), RE2's reason when a regex cannot run (no query ran), or the kind of error
-    # the match query failed with; a failure before that is the call's.
+    # again), the reason the write path refuses the regex (no query ran), or the kind of
+    # error the match query failed with; a failure before that is the call's.
     error: str = ""
     # Matched rows this call left: a person pinned or verified them, and the namespace's
     # `memory_protection` lets only a person's own call delete one.

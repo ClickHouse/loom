@@ -138,11 +138,13 @@ async def test_extract_auth_trusted_caller_without_obo_header_is_noop() -> None:
     assert out.impersonated_by == ""
 
 
-@pytest.mark.parametrize("header", ["-", " - ", "user:u-1", "unmapped:U1"])
+@pytest.mark.parametrize(
+    "header", ["-", " - ", "user:u-1", "unmapped:U1", "everyone", "public", " Public "]
+)
 async def test_extract_auth_refuses_a_header_that_names_no_loom_subject(header: str) -> None:
-    """Fails when a trusted caller that names `-`, a grant principal or an unmapped person
-    is acted for, or served as itself: the request answers 403 AUTH_INSUFFICIENT with the
-    subject rule's reason."""
+    """Fails when a trusted caller that names `-`, a grant principal, the public principal
+    or an unmapped person is acted for, or served as itself: the request answers 403
+    AUTH_INSUFFICIENT with the subject rule's reason."""
     from fastapi import HTTPException
 
     from server.core import principals
@@ -577,6 +579,42 @@ def test_a_refreshed_snapshot_folds_a_revocation_written_in_another_case(
     asyncio.run(revocation.refresh())
     assert revocation.revoked_outright_any_case("bob", "")
     assert not revocation.revoked_outright_any_case("carol", "")
+
+
+@pytest.mark.parametrize("header", ["Σ-team", "σ-team"])
+def test_scims_revocation_of_a_capital_sigma_refuses_acting_for_it_until_released(
+    monkeypatch: pytest.MonkeyPatch, header: str
+) -> None:
+    """SCIM's revocation of `Σ-team`, read by a refresh, refuses a trusted caller acting for
+    either spelling; once SCIM narrows its row to a cutoff, either is acted for again."""
+    from datetime import UTC, datetime
+
+    from server.auth import authz, revocation
+    from server.core import grant_cache
+
+    async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={}, held=(subject.lower(),))
+
+    rows: list[dict[str, object]] = [
+        {"jti": revocation.SCIM_PREFIX + "Σ-team", "issued_before": None, "version": 1}
+    ]
+
+    class _CH:
+        async def query_all(self, sql: str, **k: object) -> list[dict[str, object]]:
+            return rows
+
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
+    snapshot = ("_revoked_jtis", "_revoked_folded", "_revoked_before", "_cut_off", "_in_orgs")
+    for name in (*snapshot, "_loaded", "_loaded_at"):  # the refresh's, put back after
+        monkeypatch.setattr(revocation, name, getattr(revocation, name))
+    monkeypatch.setattr(revocation, "_recent", [])
+    asyncio.run(revocation.refresh())
+    with pytest.raises(authz.ActedForRefused, match="acts for is revoked"):
+        asyncio.run(authz.check_acted_for(_acting(header), "acme"))
+    rows[0] = {**rows[0], "issued_before": datetime.now(UTC), "version": 2}
+    asyncio.run(revocation.refresh())
+    asyncio.run(authz.check_acted_for(_acting(header), "acme"))  # admitted
 
 
 def _bots(active: Callable[[str], Awaitable[bool]]) -> Callable[..., Awaitable[Any]]:

@@ -10,12 +10,14 @@ deferred for its identities: what cannot be read is counted and left out, and th
 item's next write stamps it again.
 
 `identify_principal` gives an account the keys of its verified spellings and verified
-aliases: the one place an alias applies, since no participant stores a key from it.
+aliases: the one place an alias applies, since no participant stores a key from it;
+`identify_tie` keys a tie its caller already read.
 
 `addresses` serves each identity one person address, chosen at read among the person
 records the caller can read, so an address never names a record outside the caller's
 reach; `keys_of_address` turns an address back into the keys whose identities count it
-among their candidates, the keys a filter by it matches. A call that looks up the
+among their candidates, the keys a filter by it matches. `identity_of` dispatches a value
+a caller sent to the one of the two its form names. A call that looks up the
 participants of several documents, each alone, shares a `HoldersMemo` between them.
 """
 
@@ -29,12 +31,12 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Final
 
-from server.auth import aliases, machines
-from server.core import keyed_hash
+from server.auth import aliases
+from server.core import instances, keyed_hash
 from server.core.error_summary import error_summary
 from server.identity.app.namespace_ontology import load_entity_kinds, person_kinds
 from server.memory.app import entity_key, entity_read
-from server.memory.domain.entity_kinds import parse_address, verified_join
+from server.memory.domain.entity_kinds import names_entity_address, parse_address, verified_join
 from server.memory.domain.person_identity import (
     HOLDERS_MAX,
     IDENTITIES_MAX,
@@ -62,8 +64,8 @@ HOP_KEYS_MAX: Final = 2 * PERSON_KEYS_MAX
 async def identities_open() -> bool:
     """True once every live replica runs PERSON_IDENTITY_MIGRATION, and so finds the
     participants that hold a person's keys in a speaker preview; read at most once per
-    `machines.FLEET_CACHE_S` per process, False on any read error."""
-    return await machines.fleet_at_cached(PERSON_IDENTITY_MIGRATION)
+    `instances.FLEET_CACHE_S` per process, False on any read error."""
+    return await instances.fleet_at_cached(PERSON_IDENTITY_MIGRATION)
 
 
 async def identify(
@@ -118,8 +120,8 @@ async def identify(
         if counts[name]:
             record_person_identified(basis=name, n=counts[name])
     # The metric counts the bases; a call logs its counts only when it cut keys, which only
-    # this line shows, or could not read, so a sync of many items logs no line per item.
-    if counts["keys_cut"] or counts["unavailable"]:
+    # this line shows: a read that failed logged its own warning.
+    if counts["keys_cut"]:
         figures = ", ".join(f"{k}={n}" for k, n in sorted(counts.items()) if n)
         log.info("person identities of %d participants in %s: %s", len(refs), org, figures)
     return out
@@ -148,18 +150,8 @@ async def _link(
     wanted = sorted(store_ids - linked.keys())
     if not wanted:
         return set()
-    found: Mapping[str, tuple[str, ...]] = {}
     try:
-        kinds = await load_entity_kinds(org, scope.namespace)
-        if people := sorted(name for name, spec in kinds.items() if spec.person):
-            found = await entity_records.store_id_records(
-                org,
-                scope.namespace,
-                people,
-                wanted,
-                origin=scope.origin,
-                history_days=settings.knowledge_entity_catalog_history_days,
-            )
+        found = await linked_keys(org, scope, wanted)
     except Exception as e:  # noqa: BLE001 — a record read must not fail a turn-map write
         log.warning(
             "person identities: the records of %s/%s unread: %s",
@@ -170,6 +162,27 @@ async def _link(
         return set(wanted)
     linked.update((i, found.get(i, ())) for i in wanted)
     return set()
+
+
+async def linked_keys(
+    org: str, scope: IdentityScope, store_ids: Sequence[str]
+) -> Mapping[str, tuple[str, ...]]:
+    """Store id -> the keys of the person record each of `store_ids` names in the scope's
+    identity stream, the read `identify` links a participant by; an id no record links is
+    absent, and a namespace with no person kind reads no record. Raises on a failed read,
+    which `identify` takes for no link."""
+    kinds = await load_entity_kinds(org, scope.namespace)
+    people = sorted(name for name, spec in kinds.items() if spec.person)
+    if not people:
+        return {}
+    return await entity_records.store_id_records(
+        org,
+        scope.namespace,
+        people,
+        store_ids,
+        origin=scope.origin,
+        history_days=settings.knowledge_entity_catalog_history_days,
+    )
 
 
 async def identify_principal(
@@ -183,10 +196,37 @@ async def identify_principal(
     directory cannot be read or the entity key cannot load: a caller that admits by the
     keys refuses."""
     spellings, known = await aliases.verified_tie(org, subject, include_inactive=include_inactive)
+    return await identify_tie(org, spellings, known=known)
+
+
+async def identify_tie(org: str, spellings: Sequence[str], *, known: bool) -> PersonIdentity:
+    """The person keys of a tie `aliases.verified_tie` read: those of its email-shaped
+    spellings, with no basis. `()` when no account holds its subject verified (`known`
+    False). Raises when the entity key cannot load."""
     if not known:
         return PersonIdentity()
     await entity_key.ensure()
     return PersonIdentity(email_keys(org, [s for s in spellings if keyed_hash.contains_contact(s)]))
+
+
+async def identify_principals(
+    org: str, subjects: Collection[str], *, include_inactive: bool = False
+) -> dict[str, PersonIdentity]:
+    """`identify_principal` of each of `subjects` at once: the keys of the subject itself,
+    which `identify_principal` keys too, and of the handle and verified emails of the one
+    account it names by its handle, a verified email or a verified alias
+    (`aliases.verified_ties`). `PersonIdentity()` for a subject no account, or two, hold
+    verified. One directory statement for the whole list, one more when it finds an alias
+    and one for the handles found that were not asked. `include_inactive` keys a
+    deactivated account too. Raises as `identify_principal` does."""
+    ties = await aliases.verified_ties(org, subjects, include_inactive=include_inactive)
+    if ties:
+        await entity_key.ensure()
+    found = dict.fromkeys(subjects, PersonIdentity())
+    for subject, spellings in ties.items():
+        contacts = [s for s in (subject, *spellings) if keyed_hash.contains_contact(s)]
+        found[subject] = PersonIdentity(email_keys(org, contacts))
+    return found
 
 
 async def addresses(
@@ -276,6 +316,20 @@ async def keys_of_address(org: str, address: str) -> PersonIdentity | None:
             if any(h.address == here for h in (index.candidates((k,)) or {}).values())
         )
     )
+
+
+async def identity_of(
+    org: str, value: str, *, include_inactive: bool = False
+) -> PersonIdentity | None:
+    """The person `value`, a caller's text, names verifiably: an email an account holds
+    verified (`identify_principal`, `include_inactive` keying a deactivated account too),
+    or a person address whose record the caller reads (`keys_of_address`); None for any
+    other value. Raises when the lookup fails: each caller keeps its own answer to that."""
+    if keyed_hash.CONTACT_RE.fullmatch(value):
+        return await identify_principal(org, value, include_inactive=include_inactive)
+    if names_entity_address(value):
+        return await keys_of_address(org, value)
+    return None
 
 
 async def _person_pairs(org: str) -> list[tuple[str, str]]:
@@ -511,6 +565,10 @@ __all__ = [
     "addresses",
     "identify",
     "identify_principal",
+    "identify_principals",
+    "identify_tie",
     "identities_open",
+    "identity_of",
     "keys_of_address",
+    "linked_keys",
 ]

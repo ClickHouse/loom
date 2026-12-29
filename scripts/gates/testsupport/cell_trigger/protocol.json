@@ -17,6 +17,7 @@
     "tombstoned_at",
     "created_at",
     "expires_at",
+    "capture_demote_days",
     "pinned",
     "pinned_by",
     "run_id",
@@ -147,6 +148,7 @@
     "version": "positive_int63_not_bool",
     "pinned": "uint8_0_or_1_not_bool",
     "char_limit": "nullable_uint32_not_bool",
+    "capture_demote_days": "nullable_uint32_not_bool",
     "content_sha256": "hex64_fixedstring",
     "requires_review": "uint8_0_or_1_not_bool",
     "evidence_class": "string"
@@ -180,6 +182,7 @@
     "source_trace": "",
     "tombstoned_at": null,
     "expires_at": null,
+    "capture_demote_days": null,
     "pinned": 0,
     "pinned_by": "",
     "run_id": "-",

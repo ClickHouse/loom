@@ -151,7 +151,7 @@ async def create_snapshot(
     replicated: bool = False,
 ) -> UUID:
     """Create a full-row source copy with a stable, one-based paging ordinal; an empty one
-    for a table whose twin is published empty (`EMPTY_TWIN_TABLES`).
+    for a table whose twin carries no live row (`EMPTY_TWIN_TABLES`).
 
     The coordinator journals the returned UUID only after this returns. If the
     query fails, the owned partial copy must be explicitly discarded and rebuilt.
@@ -177,7 +177,7 @@ async def create_snapshot(
     selected = _source_selection(names, schema)
     projection = f"SELECT row_number() OVER () AS {_ORDINAL}, {columns} FROM ({selected})"
     # Replicated databases require separate creation and population of replicated tables.
-    # A table whose twin is published empty copies no row.
+    # A table whose twin carries no live row copies none.
     filled = names.table not in EMPTY_TWIN_TABLES
     populate = "AS" if filled and not replicated else "EMPTY AS"
     await client.execute(
@@ -364,11 +364,11 @@ async def session_chunks(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The live memory chunks of one session with `first <= chunk_index <= last`, by
-    primary key: each one's `chunk_index`, `content` and `embedding_dim`, every live text
+    primary key: each one's `user_id`, `chunk_index`, `content` and `embedding_dim`, every live text
     at an index."""
     client = ch or _default_client()
     return await client.query_all(
-        "SELECT chunk_index, content, embedding_dim FROM loom.memory_chunks FINAL "
+        "SELECT user_id, chunk_index, content, embedding_dim FROM loom.memory_chunks FINAL "
         "WHERE org = {org:String} AND namespace = {namespace:String} "
         "AND session_id = {session_id:String} "
         "AND chunk_index BETWEEN {first:UInt32} AND {last:UInt32} AND tombstoned_at IS NULL",

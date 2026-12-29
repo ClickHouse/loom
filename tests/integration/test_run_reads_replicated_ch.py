@@ -15,6 +15,7 @@ import asyncio
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,6 +25,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core import ch, ch_errors, request_work
 from server.core.ch import describe_cache_clear
+from server.core.datetimes import naive_utc_now
 from server.core.errors import DerivationPendingError, RunLabelUnavailableError
 from server.memory.app import labels, run_reads
 from server.memory.store import run_reads as store
@@ -281,8 +283,9 @@ async def test_with_one_of_two_replicas_down_a_person_is_served_and_the_run_mark
     _restart()
     got = await run_reads.reads_of(org, "run:p-run")
     assert got.incomplete and not got.recorded
-    assert await store.read_level(org, ["run:p-run"], 10) == []
-    assert await store.incomplete_of(org, ["run:p-run"], 10) == {"run:p-run"}
+    since = naive_utc_now() - timedelta(days=1)
+    assert await store.read_level(org, ["run:p-run"], 10, since) == []
+    assert await store.incomplete_of(org, ["run:p-run"], 10, since) == {("run:p-run", "incomplete")}
 
 
 async def test_with_one_of_two_replicas_down_a_persons_write_from_the_marked_run_is_pending(

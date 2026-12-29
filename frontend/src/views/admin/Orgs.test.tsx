@@ -30,7 +30,7 @@ vi.mock("../../lib/navigation", async (orig) => ({
 
 import { confirmAction } from "../../components/ConfirmDialog";
 import { replacePage } from "../../lib/navigation";
-import { toast, toastErrorLine } from "../../components/Toast";
+import { toast, toastError, toastErrorLine } from "../../components/Toast";
 import { ApiError } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
 import { Orgs } from "./Orgs";
@@ -64,6 +64,7 @@ const claimed = (row: Org): OrgClaimed => ({
   ...row,
   owner_claim: CLAIM,
   claim_url: "https://loom.example.com/org/claim",
+  emailed: false,
 });
 
 // Click UI's Select items carry no option role; they are addressed by value.
@@ -77,8 +78,9 @@ const menuOf = async (name: string) => {
   return (await screen.findAllByRole("menuitem")).map((i) => i.textContent);
 };
 
-// A server that does not serve the limits read (an older build) shows no limits.
-const NOT_SERVED = new ApiError({ status: 404, code: "NOT_FOUND", message: "Not Found" });
+// A server that does not serve the limits read (an older build) answers its router's 404,
+// which carries no code, and the page shows no limits.
+const NOT_SERVED = new ApiError({ status: 404, message: "Not Found" });
 
 beforeEach(() => {
   api.listOrgs.mockResolvedValue({ orgs: ROWS, next_cursor: "" });
@@ -396,7 +398,7 @@ describe("Orgs", () => {
     expect(api.createOrg).not.toHaveBeenCalled();
     fireEvent.change(name, { target: { value: "new-org" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
-    await waitFor(() => expect(api.createOrg).toHaveBeenCalledWith("new-org", ""));
+    await waitFor(() => expect(api.createOrg).toHaveBeenCalledWith("new-org", "", ""));
 
     const shown = await screen.findByRole("dialog", { name: "Owner claim for new-org" });
     expect(within(shown).getByText(CLAIM)).toBeInTheDocument();
@@ -407,6 +409,43 @@ describe("Orgs", () => {
     expect(stored.join("\n")).not.toContain(CLAIM);
     await userEvent.click(within(shown).getByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.queryByText(CLAIM)).toBeNull());
+  });
+
+  it("creates an org whose owner claim is mailed to the owner's email and shows no claim", async () => {
+    api.createOrg.mockImplementation(async (name: string) => ({
+      ...claimed(org({ name, version: 1, claimed_at: null })),
+      owner_claim: "",
+      emailed: true,
+    }));
+    render(<Orgs />);
+    await userEvent.click(await screen.findByRole("button", { name: "Create org" }));
+    const dialog = await screen.findByRole("dialog", { name: "Create org" });
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: "new-org" } });
+    fireEvent.change(within(dialog).getByLabelText(/Owner's email/), { target: { value: " ann@x.com " } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(api.createOrg).toHaveBeenCalledWith("new-org", "", "ann@x.com"));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("new-org's owner claim was mailed to ann@x.com", "ok"));
+    expect(screen.queryByRole("dialog", { name: "Owner claim for new-org" })).toBeNull();
+  });
+
+  it("says a resent create mailed nothing once its claim is spent", async () => {
+    api.createOrg.mockImplementation(async (name: string) => ({
+      ...claimed(org({ name, version: 2 })),
+      owner_claim: "",
+    }));
+    render(<Orgs />);
+    await userEvent.click(await screen.findByRole("button", { name: "Create org" }));
+    const dialog = await screen.findByRole("dialog", { name: "Create org" });
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: "new-org" } });
+    fireEvent.change(within(dialog).getByLabelText(/Owner's email/), { target: { value: "ann@x.com" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "new-org was created before; issue a new owner claim from its row if its owner needs one",
+        "ok",
+      ),
+    );
+    expect(toast).not.toHaveBeenCalledWith(expect.stringMatching(/mailed/), "ok");
   });
 
   it("reissues an owner claim at the row's version and keeps it out of the row", async () => {
@@ -633,5 +672,19 @@ describe("Orgs limits", () => {
     await waitFor(() => expect(api.listQuotas).toHaveBeenCalled());
     expect(within(table).queryByRole("columnheader", { name: "Limits" })).toBeNull();
     expect(await menuOf("acme")).not.toContain("Set limit…");
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  // Fails if a 404 that carries a code, which a server that serves the read answers, hides
+  // the limits without a word.
+  it("says a limits read answered with a 404 that carries a code failed", async () => {
+    const refusal = new ApiError({ status: 404, code: "ORG_NOT_FOUND", message: "no row for org 'acme'" });
+    api.listQuotas.mockRejectedValue(refusal);
+    render(<Orgs />);
+    const table = await screen.findByRole("table", { name: "Orgs" });
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Reading the org limits failed", refusal, { read: true }),
+    );
+    expect(within(table).queryByRole("columnheader", { name: "Limits" })).toBeNull();
   });
 });

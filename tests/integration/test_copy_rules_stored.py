@@ -249,7 +249,12 @@ def test_a_rule_needs_a_person_who_reads_its_source(
     robot = mint_test_token(org=org, namespaces=[team, source], roles=["writer"], subject="sa:bot")
     owner = mint_test_token(org=org, namespaces=[private], roles=["writer"], subject="sa:owner")
     fact = {"agent": "w", "memory_key": "k", "value": "the private namespace holds a row"}
-    ok(control_plane_url, owner, "memory.set", {"org": org, "namespace": private, **fact})
+    ok(
+        control_plane_url,
+        owner,
+        "memory.set",
+        {"labels": [], "org": org, "namespace": private, **fact},
+    )
 
     def code(r: httpx.Response) -> tuple[int, str]:
         return r.status_code, r.json()["detail"]["code"]
@@ -752,9 +757,7 @@ def _restricted_is_refused(base: str, ch_client: Any, restricted: str) -> None:
     stored = rule.stored()
     r = rule.save(schedule_hours=24, schedule_revision=1)
     message = rule.refused(r, 422, "VALIDATION_FAILED")
-    assert message == (
-        "a scheduled run never reads a restricted namespace or one with a default label"
-    )
+    assert message == "a scheduled run never reads a restricted namespace"
     assert r.json()["detail"]["reason"] == "restricted"
     assert rule.stored() == stored and rule.listed()["schedule"] is None
 

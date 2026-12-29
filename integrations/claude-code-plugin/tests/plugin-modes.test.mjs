@@ -332,7 +332,7 @@ test("in a checkout no index holds, a session at the default sends the code requ
     const { consumer, repos, ...rest } = JSON.parse(raw);
     assert.match(consumer, /^claude-code-/);
     assert.deepEqual(repos, ["github.com/example/app"]);
-    assert.deepEqual(rest, {});
+    assert.deepEqual(rest, { include_per_item: "own" });
   }
   for (const s of [auto, off, on]) assert.equal(s.promptContext, "");
   // Zero requests to the code index carry the prompt's text, at any setting.

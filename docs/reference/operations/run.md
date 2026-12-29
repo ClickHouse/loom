@@ -142,6 +142,7 @@ Close the run when the task ends; a later call keeps that close's status and add
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `user_id` | `str` | `'-'` | The run's user and conversation, as run.begin took them: a token narrowed to one session resolves its scope from these, and completes only its own run. |
@@ -169,6 +170,9 @@ Close the run when the task ends; a later call keeps that close's status and add
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `status` | `Literal['active', 'completed', 'failed', 'cancelled']` | The status the run was closed with. |
 | `duration_ms` | `int` | Run length in milliseconds: `duration_ms` from the call, else now minus `started_at`. |
@@ -271,6 +275,7 @@ Record what a run is changing (files, symbols, a diff) and hear of the other act
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -290,6 +295,9 @@ Record what a run is changing (files, symbols, a diff) and hear of the other act
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `recorded` | `int` | The intent rows written: one per file, symbol and caller. |
 | `run_id` | `str` | The run the intents were recorded under. |
@@ -342,6 +350,7 @@ Record what the run reports: its live state, the checks it ran, the commits it m
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `user_id` | `str` | `'-'` | The run's user and conversation, as run.begin took them (empty reads as `-`): a token narrowed to one session resolves its scope from these, and reports only on its own run. |
@@ -363,6 +372,9 @@ Record what the run reports: its live state, the checks it ran, the commits it m
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `run_id` | `str` | The run the report named. |
 | `state_recorded` | `bool` | Whether the run's live state was written. |
 | `checks_recorded` | `int` | The checks stored, one for each distinct check id the call sent. |
@@ -386,7 +398,7 @@ What run `run_id`, or the one request `request_id`, was served, at which revisio
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `run_id` | `str` | `''` | The run whose reads and report are listed; "" or "-" names none. |
-| `request_id` | `str` | `''` | List what this one request served instead of a run: the id its answer carried. |
+| `request_id` | `str` | `''` | List what this one request served instead of a run, by the id its answer carried: your own receipts, and every reader's where you administer the namespace. |
 | `namespaces` | `list[str]` | *(computed)* | Also list what the run was served from these namespaces (`@me` is the end user's personal collection). |
 | `include_content` | `bool` | `False` | True adds, to each revision, the text the run was served where the history still holds it (`match`, `served`) and, to each item, what it says now (`now`); at most 200 items. |
 | `keys` | `list[str]` | *(computed)* | Only the items with these keys (memory keys, document URIs, skill names), at most 200; empty lists every item. |
@@ -395,7 +407,7 @@ What run `run_id`, or the one request `request_id`, was served, at which revisio
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `found` | `bool` | False when the namespace holds no run with this id, or no receipt of the request id; `items` is then empty. |
+| `found` | `bool` | False when the namespace holds no run with this id, or no receipt of the request id that is the caller's to list; `items` is then empty. |
 | `items` | `list[RunRelianceItem]` | One entry per item: `returned` (served, not reported), `reported` (the client's claim, for an item the record holds), `reported_and_served` (the claim names a version the record holds for the item), `not_recorded` (reported, no record: not… |
 | `truncated` | `bool` | True when the answer is cut: it keeps every reported item, then the items served most recently, 500 recorded items in all (200 with `include_content`), and 32 recorded (content hash, version) pairs of each: those of the version its report… |
 | `coverage` | `Coverage \| None` | What the answer covers and every reason it may be incomplete: a run with no receipt is never `complete`, so an empty list is not read as "nothing was served". |

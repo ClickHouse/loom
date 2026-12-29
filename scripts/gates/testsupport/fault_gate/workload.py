@@ -197,6 +197,14 @@ def _short(body: Any) -> bool:
     )
 
 
+def _stored_scope(op: schedule.Op) -> tuple[str, str]:
+    """The user and session `op`'s write is stored under. A document's body names neither,
+    so it is stored under '-' for both."""
+    if op.op == "knowledge.upsert":
+        return "-", "-"
+    return op.user_id, op.session_id
+
+
 class Workload:
     """The writers, readers, erasures and admin changes, over servers A, B and C.
 
@@ -291,19 +299,18 @@ class Workload:
     async def write(self, op: schedule.Op, server: str | None = None) -> None:
         if self.blocked(op):
             return
+        user_id, session_id = _stored_scope(op)
         if op.op == "memory.bulk_set":
             await self.bulk_set(
                 op.org,
                 op.namespace,
                 [op.key, f"{op.key}-b", f"{op.key}-c"],
-                op.user_id,
-                op.session_id,
+                user_id,
+                session_id,
                 server,
             )
             return
-        w = self._write(
-            op.op, op.org, op.namespace, op.key, user_id=op.user_id, session_id=op.session_id
-        )
+        w = self._write(op.op, op.org, op.namespace, op.key, user_id=user_id, session_id=session_id)
         ident = w.ident()
         body: dict[str, Any] = {"org": op.org}
         value = text(self.rng, w.sentinel)
@@ -317,9 +324,7 @@ class Workload:
             body |= self._ident(op) | {"memory_key": op.key}
             w.sentinel = ""
         elif op.op == "knowledge.upsert":
-            # A document is stored under no user or session, as the body names none.
             w.key = f"https://docs.example.com/{op.org}/{op.namespace}/{op.key}"
-            w.user_id = w.session_id = "-"
             body |= {
                 "namespace": op.namespace,
                 "source_uri": w.key,
@@ -552,6 +557,7 @@ class Workload:
         from t_stop to t_done)."""
         if op.org in self.stopped_orgs:
             return True
+        user_id, session_id = _stored_scope(op)
         probe = Write(
             0,
             op.op,
@@ -559,8 +565,8 @@ class Workload:
             op.namespace,
             op.key,
             agent=AGENT,
-            user_id=op.user_id,
-            session_id=op.session_id,
+            user_id=user_id,
+            session_id=session_id,
         )
         for e in self.ledger.erasures:
             if not e.holds(probe):
@@ -992,7 +998,10 @@ class Workload:
 
     async def visibility(self, faults: Iterable[float], deleted: set[str]) -> list[str]:
         """Search visibility, sampled: 1,000 seeded keys and up to 1,000 writes acknowledged
-        within 60 s of a fault's start or heal, each found by a keyed search within 60 s."""
+        within 60 s of a fault's start or heal, each found by a keyed search within 60 s. A
+        write answered `pending` has longer, by the time the embedding worker takes to reach
+        it (its orphan scan, or the fill of a revision's stub once its hold ends), since a
+        fault can lose the step that stores its search document."""
         by_ident: dict[Ident, list[Write]] = defaultdict(list)
         for w in self.ledger.writes:
             if w.op in oracle.MEMORY_WRITES:
@@ -1025,15 +1034,18 @@ class Workload:
 
         async def find(w: Write) -> None:
             body = {"org": w.org, "namespace": w.namespace, "query": w.sentinel, "top_k": 10}
-            end = time.monotonic() + 60
-            async with gate:
-                while time.monotonic() < end:
+            bound = 60
+            if w.verdict == "pending":
+                bound += schedule.ORPHAN_GRACE_S + schedule.ORPHAN_SCAN_S
+            end = time.monotonic() + bound
+            while time.monotonic() < end:
+                async with gate:  # for the call alone: a row not found yet holds no turn
                     a = await self.client.call(self.url("A"), "memory.search", body, org=w.org)
-                    if any(w.sentinel in _sentinels(r) for r in _results(a.body)):
-                        return
-                    await asyncio.sleep(5.0)
+                if any(w.sentinel in _sentinels(r) for r in _results(a.body)):
+                    return
+                await asyncio.sleep(5.0)
             missed.append(
-                f"request {w.id} ({w.org}/{w.namespace}/{w.key}) not found by search in 60 s"
+                f"request {w.id} ({w.org}/{w.namespace}/{w.key}) not found by search in {bound} s"
             )
 
         await asyncio.gather(*(find(w) for w in sample + near))

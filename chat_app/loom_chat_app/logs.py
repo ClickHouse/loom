@@ -19,12 +19,19 @@ FIELDS = frozenset(
         "outcome",
         "run_id",
         "request_id",
+        # A caller's read shared with another caller: the request it went out with.
+        "read_request_id",
         "error",
         "turns",
         "feedback",
         "prompts",
         "verifiers",
         "latency_ms",
+        # Stop and the platform signals a turn clears: who asked, what came of it, and
+        # the signal.
+        "source",
+        "result",
+        "mark",
         # Readiness: whether the replica answers, and the names of its failing checks
         # and warnings; a day count.
         "ready",
@@ -32,6 +39,21 @@ FIELDS = frozenset(
         "warnings",
         "checks",
         "days",
+        # Audiences and owner alerts: an alert's or a background job's kind, a warning's
+        # detail.
+        "kind",
+        "detail",
+        # History: the messages a question sent, how many the app cut and whether the
+        # thread read stopped before the question, and the counts Loom read and left out.
+        "items",
+        "cut",
+        "truncated",
+        "read",
+        "left_out",
+        # Feedback and delete: the label recorded and where the answer was, never who
+        # voted or clicked, or a note.
+        "value",
+        "conversation_type",
     }
 )
 

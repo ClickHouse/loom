@@ -936,6 +936,8 @@ async def test_the_request_kept_beside_an_open_viewer_join_waits_for_the_admins(
         "pending_role": "writer",
         "pending_since": datetime(2026, 1, 2, 3, 4, 5),
         "field_classes": [],
+        "expires_at": None,
+        "reason": "",
     }
     assert granted_at >= before and version > 1
     (row,), _ = await grants_repo.pending_to_decide(
@@ -1172,13 +1174,13 @@ async def test_a_restricted_namespace_grants_nothing_by_itself(
         ("memory", {"role": "viewer", "status": "pending"}),  # a request replaced
     ],
 )
-async def test_a_restricted_namespace_with_no_admin_refuses_a_request_no_one_could_decide(
+async def test_a_restricted_namespace_with_no_admin_files_a_request_for_the_orgs_admins(
     monkeypatch: pytest.MonkeyPatch, kind: str, held: dict[str, Any] | None
 ) -> None:
-    """No org authority reaches a restricted namespace, so with no admin of its own, a
-    request there could only wait unseen: it is refused, and nothing is written."""
+    """An org admin of the org decides a request on a restricted namespace with no admin of
+    its own (`grants.pending_for_me` lists it, `grants.approve` admits it), so the request
+    is filed there as on any namespace with no admin."""
     import server.identity.app.namespace_membership as ns
-    from server.core.errors import PreconditionFailedError
     from server.identity.store import grants as grants_repo
 
     ch = wire_join(
@@ -1189,10 +1191,11 @@ async def test_a_restricted_namespace_with_no_admin_refuses_a_request_no_one_cou
         return None if held is None else GrantState.from_row({**held, "granted_by": "ann"})
 
     monkeypatch.setattr(grants_repo, "find_any_grant", _held)
-    with pytest.raises(PreconditionFailedError) as refused:
-        await ns.handle_namespace_join(_join("admin" if kind == "code" else "writer"))
-    assert refused.value.extra["reason"] == "no_admin"
-    assert ch.inserted == []
+    role = "admin" if kind == "code" else "writer"
+    out = await ns.handle_namespace_join(_join(role))
+    assert (out.status, out.requested_role, out.pending_admins) == ("pending", role, [])
+    (row,) = ch.inserted
+    assert role in (row["role"], row["pending_role"])
 
 
 @pytest.mark.asyncio
@@ -1206,8 +1209,8 @@ async def test_a_restricted_namespace_with_no_admin_refuses_a_request_no_one_cou
 async def test_asking_again_on_a_restricted_namespace_with_no_admin_answers_it_still_waits(
     monkeypatch: pytest.MonkeyPatch, filed: dict[str, Any]
 ) -> None:
-    """The refusal is for a new request: asking again for the role a filed request waits on
-    answers that it waits, as anywhere, and writes nothing."""
+    """Asking again for the role a filed request waits on answers that it waits, as
+    anywhere, and writes nothing."""
     import server.identity.app.namespace_membership as ns
     from server.identity.store import grants as grants_repo
 
@@ -1227,32 +1230,6 @@ async def test_asking_again_on_a_restricted_namespace_with_no_admin_answers_it_s
         "writer",
         [],
     )
-    assert ch.inserted == []
-
-
-@pytest.mark.asyncio
-async def test_a_repository_its_config_restricts_refuses_a_request_with_no_admin(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The join reads the gate's two inputs: a repository whose config says restricted
-    while its directory row still says standard is refused as a restricted one, since no
-    org authority could decide the request either."""
-    import server.identity.app.namespace_membership as ns
-    from server.core.errors import PreconditionFailedError
-    from server.identity.store import grants as grants_repo
-
-    ch = wire_join(
-        monkeypatch, directory_row(kind="code", join_policy="approval", classification="standard")
-    )
-
-    async def _none(*_: Any, **__: Any) -> None:
-        return None
-
-    monkeypatch.setattr(grants_repo, "find_any_grant", _none)
-    monkeypatch.setattr(ns, "config_classification", lambda *_: "restricted")
-    with pytest.raises(PreconditionFailedError) as refused:
-        await ns.handle_namespace_join(_join("admin"))
-    assert refused.value.extra["reason"] == "no_admin"
     assert ch.inserted == []
 
 

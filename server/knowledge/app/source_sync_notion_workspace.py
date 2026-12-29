@@ -24,12 +24,13 @@ done and a full reading is due, or when a full sync is asked for (once a request
 request to retry given-up pages gives them one more try in the current generation.
 
 A page an exclusion keeps out, or one under a page or data source one keeps out, is not
-written and not read further; one whose place cannot be told (a refused or failed
-lookup on the way up, or more than `_MAX_ANCESTRY_HOPS` lookups) is kept as it is and
-not written until the generation reaches it again from a parent it read. Once the queue
-is empty, the generation looks up each stored page it did not list: one the store no
-longer has, has in the trash, or an exclusion now keeps out is retired, by its own lookup
-alone; any other is kept and read in the next generation. A generation that met an
+written and not read further, and one whose creator an `exclude_creator` item names is
+noted for the listing's unread record (`source_unread`); one whose place cannot be told
+(a refused or failed lookup on the way up, or more than `_MAX_ANCESTRY_HOPS` lookups) is
+kept as it is and not written until the generation reaches it again from a parent it
+read. Once the queue is empty, the generation looks up each stored page it did not list:
+one the store no longer has, has in the trash, or an exclusion now keeps out is retired,
+by its own lookup alone; any other is kept and read in the next generation. A generation that met an
 incomplete window at its narrowest, or a window that failed its every try, retires
 nothing and records no full reading.
 """
@@ -39,7 +40,7 @@ from __future__ import annotations
 import functools
 import logging
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -51,6 +52,7 @@ from server.core.datetimes import iso_utc_ms, parse_iso_aware
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_notion as pages
 from server.knowledge.app import source_sync_notion_unshare as unshare
+from server.knowledge.app import source_unread
 from server.knowledge.domain import convert, failures
 from server.knowledge.domain.kinds import notion as kind
 from server.knowledge.domain.kinds.notion import (
@@ -177,7 +179,7 @@ async def walk(
     await pages.stored_pages(src, result)
     copies = result.copies
     assert copies is not None  # a turn that names no listed addresses reads every copy
-    queue = _stored_map(detail.get(QUEUE))
+    queue = kind.stored_map(detail.get(QUEUE))
     t = _WorkspaceTurn(
         src,
         token,
@@ -187,8 +189,8 @@ async def walk(
         Traversal.of(detail.get(TRAVERSAL)),
         Exclusions.of(src.items),
         copies=copies,
-        children=_stored_map(detail.get(CHILD_PAGES)),
-        data_sources=_stored_map(detail.get(DATA_SOURCES)),
+        children=kind.stored_map(detail.get(CHILD_PAGES)),
+        data_sources=kind.stored_map(detail.get(DATA_SOURCES)),
         queue=queue,
         changes=Changes.of(detail.get(CHANGES)),
         bound=int(settings.knowledge_source_max_documents),
@@ -238,15 +240,17 @@ def _newest_copies(copies: Iterable[dict[str, str]]) -> dict[str, dict[str, str]
     """Each page's copy of the newest revision, the latest read among those, by page id. A
     page that moved keeps its old copy while a hold defers that copy's retirement, at an
     address in any order to the new, so the order the store reads copies in tells none."""
-    ordered = sorted(copies, key=lambda d: (d["source_revision"], d.get("read_at", "")))
-    return {d["file_id"]: d for d in ordered}
+    newest: dict[str, dict[str, str]] = {}
+    for d in copies:
+        kept = newest.get(d["file_id"])
+        if kept is None or _recency(d) >= _recency(kept):
+            newest[d["file_id"]] = d
+    return newest
 
 
-def _stored_map(raw: Any) -> dict[str, str]:
-    """A stored map of ids, its entries of any other form left out."""
-    if not isinstance(raw, dict):
-        return {}
-    return {str(k): v for k, v in raw.items() if isinstance(v, str)}
+def _recency(copy: Mapping[str, str]) -> tuple[str, str]:
+    """What orders a page's copies, the newest last: its revision, then its read time."""
+    return copy["source_revision"], copy.get("read_at", "")
 
 
 def _goes_on(t: _WorkspaceTurn) -> bool:
@@ -371,29 +375,10 @@ async def _read(
     return found
 
 
-def _gone(obj: dict[str, Any] | None) -> bool:
-    """Whether the store no longer has an object read (None) or has it in the trash."""
-    return obj is None or bool(obj.get("in_trash") or obj.get("archived"))
-
-
-def _parent(parent: Any) -> tuple[str, str]:
-    """What a `parent` names: (workspace, ''), (page | data_source | database | block,
-    id), or ('', '') for a form not read here."""
-    if not isinstance(parent, dict):
-        return "", ""
-    found = str(parent.get("type") or "")
-    if found == "workspace":
-        return "workspace", ""
-    for name in ("page", "data_source", "database", "block"):
-        if found == f"{name}_id":
-            return name, str(parent.get(found) or "")
-    return "", ""
-
-
 def _holder(obj: dict[str, Any], given: str) -> str:
     """The page or data source a page sits in, '' for one at the workspace's top; for a
     page under a block or a database, the page the caller found it in (`given`)."""
-    where, parent_id = _parent(obj.get("parent"))
+    where, parent_id = kind.parent_of(obj.get("parent"))
     if where in ("page", "data_source"):
         return parent_id
     return "" if where == "workspace" else given
@@ -411,7 +396,7 @@ async def _ancestry(t: _WorkspaceTurn, obj: dict[str, Any]) -> _Verdict:
     parent = obj.get("parent")
     verdict = _Verdict.UNKNOWN
     while True:
-        where, parent_id = _parent(parent)
+        where, parent_id = kind.parent_of(parent)
         if where == "workspace":
             verdict = _Verdict.CLEAR
             break
@@ -577,7 +562,7 @@ async def _handle(
             t.seen.add(page_id)
             t.result.note = t.result.note or f"page {page_id}: {sync.client_error(e)}"
             return True
-    if obj is None or _gone(obj):
+    if obj is None or kind.is_gone(obj):
         _mark(t, page_id, holder, GONE)
         return True
     holder = _holder(obj, holder)
@@ -585,6 +570,7 @@ async def _handle(
     if verdict is _Verdict.EXCLUDED:
         if before != EXCLUDED:
             t.trav.excluded += 1
+        _note_creator_excluded(t, obj)
         _mark(t, page_id, holder, EXCLUDED)
         return True
     if verdict is _Verdict.UNKNOWN:
@@ -593,7 +579,7 @@ async def _handle(
         _mark(t, page_id, holder, KEPT)  # fail closed: not written, its copy kept
         return True
     f = pages.page_item(obj)
-    uri = sync.bound_source_uri(t.src, sync.source_uri_of(f))
+    uri = _bound_uri(t, f)
     prior = t.stored.get(page_id)
     read = _Read()
     fetch_and_write = functools.partial(_fetch_and_write, t, f, uri, read)
@@ -607,7 +593,22 @@ async def _handle(
     _mark(t, page_id, holder, RETRY if read.waited else HANDLED)
     t.seen.add(page_id)
     t.result.documents_seen += 1
+    if before not in (HANDLED, RETRY):  # its generation's first: a listing's next page
+        t.result.documents_walked += 1
     return True
+
+
+def _note_creator_excluded(t: _WorkspaceTurn, obj: dict[str, Any]) -> None:
+    """A kept-out page whose creator an `exclude_creator` item names, noted for the
+    listing's unread record at the address its copy would have, under the item's index and
+    never the creator (`kinds.notion.creator_rule`)."""
+    if rule := kind.creator_rule(obj, t.src.items):
+        source_unread.note("creator_excluded", _bound_uri(t, pages.page_item(obj)), rule_id=rule)
+
+
+def _bound_uri(t: _WorkspaceTurn, f: dict[str, Any]) -> str:
+    """The address a page's copy has in the turn's source, from its item `f`."""
+    return sync.bound_source_uri(t.src, sync.source_uri_of(f))
 
 
 async def _fetch_and_write(t: _WorkspaceTurn, f: dict[str, Any], uri: str, read: _Read) -> str:
@@ -760,7 +761,7 @@ async def _search_step(t: _WorkspaceTurn) -> bool:
     for obj in found.results:
         found_id = str(obj.get("id") or "")
         if object_type == "data_source":
-            where, parent_id = _parent(obj.get("database_parent"))
+            where, parent_id = kind.parent_of(obj.get("database_parent"))
             if not kind.excluded(obj, t.ex):
                 _enqueue_data_source(t, found_id, parent_id if where == "page" else "")
         elif kind.in_excluded_data_source(obj, t.ex):
@@ -801,7 +802,7 @@ async def _open_database(t: _WorkspaceTurn, database_id: str, holder: str) -> No
     except notion.VendorError as e:
         _ends(e)
         return
-    if db is not None and not _gone(db):
+    if db is not None and not kind.is_gone(db):
         for data_source_id in notion.data_source_ids(db):
             _enqueue_data_source(t, data_source_id, holder)
 
@@ -819,7 +820,7 @@ async def _open_data_source(t: _WorkspaceTurn, data_source_id: str, holder: str)
         if e.refused:
             t.data_sources.pop(data_source_id, None)
         return
-    if _gone(found) or kind.excluded(found or {}, t.ex):
+    if kind.is_gone(found) or kind.excluded(found or {}, t.ex):
         t.data_sources.pop(data_source_id, None)
         return
     stored = kind.holder_of(t.data_sources.get(data_source_id))
@@ -940,7 +941,7 @@ async def _page_gone(t: _WorkspaceTurn, page_id: str) -> bool | None:
     holder = kind.holder_of(known)
     try:
         obj = await _read(t, page_id, notion.page)
-        if obj is None or _gone(obj):
+        if obj is None or kind.is_gone(obj):
             return True
         if kind.excluded(obj, t.ex) or await _ancestry(t, obj) is _Verdict.EXCLUDED:
             t.excluded_now.add(page_id)

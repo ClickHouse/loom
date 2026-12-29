@@ -9,6 +9,7 @@ import pytest
 
 from server.code.app.index import repo_registry
 from server.core import pg_code_repos
+from tests.unit.code_fixtures import repo_config
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -203,6 +204,7 @@ async def test_a_pin_and_a_copy_of_an_entry_that_was_replaced_are_refused(
     monkeypatch.setattr(repo_registry, "refresh_db_repos", AsyncMock(return_value=[]))
     monkeypatch.setattr(repos, "shares_store", lambda _org, _repo: True)
     monkeypatch.setattr(store_fill.erasing, "being_erased", AsyncMock(return_value=False))
+    monkeypatch.setattr(store_pin, "_require_built", AsyncMock())
     repo = SimpleNamespace(_ch=None, get_state=AsyncMock(return_value="0"))
 
     assert await store_pin._live_store(cfg, None) == ""
@@ -225,3 +227,7 @@ def test_an_entry_added_again_with_an_empty_field_is_another_one() -> None:
     plain = {**row, "git_remote": "", "git_branch": ""}
     assert not repo_registry.names_another(repo_registry.row_to_config(plain), plain)
     assert not repo_registry.names_another(cfg, {**row, "repo": "other/r", "row_kind": "access"})
+    on_disk = repo_config(repo="handbook", git_remote="", git_branch="main")  # a clone's name
+    listed = {"repo": "handbook", "git_remote": "", "git_branch": "main"}
+    assert not repo_registry.names_another(on_disk, listed)
+    assert repo_registry.names_another(on_disk, {**listed, "git_remote": "https://x.example/h.git"})

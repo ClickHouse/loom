@@ -332,7 +332,7 @@ async def test_a_revision_purge_deletes_the_copies_of_the_revisions_it_names(con
     assert [r["revision"] for r in await conn.fetch(revisions)] == [1, 2]
     assert await pg_documents.revision_copies_left("o", "n", [("kb://a", 1)]) == 1
 
-    await pg_documents.delete_revision_copies("o", "n", [("kb://a", 1), ("kb://b", 1)])
+    await pg_documents.delete_revisions("o", "n", [("kb://a", 1), ("kb://b", 1)])
     assert [r["revision"] for r in await conn.fetch(revisions)] == [2]
     assert await pg_documents.revision_copies_left("o", "n", [("kb://a", 1)]) == 0
     assert await pg_documents.revision_copies_left("o", "n", [("kb://a", 2)]) == 1
@@ -541,8 +541,8 @@ async def test_after_a_postgres_restore_an_owed_head_follows_clickhouses_newer_r
     ch = _ClickHouse(newer)
     after = datetime(2025, 1, 1, tzinfo=UTC)
 
-    assert await restore_reconcile.documents_ahead(after, ch, apply=False) == 1
-    assert await restore_reconcile.documents_ahead(after, ch, apply=True) == 1
+    assert await restore_reconcile.documents_ahead(after, ch, apply=False) == (1, 0)
+    assert await restore_reconcile.documents_ahead(after, ch, apply=True) == (1, 0)
     [head] = (await pg_documents.heads("o", "n", ["kb://a"])).values()
     assert (head.row["version"], head.row["user_id"], head.owed) == (V2, "u2", False)
     assert await _copy_versions(conn, "kb://a") == [V2]
@@ -552,4 +552,4 @@ async def test_after_a_postgres_restore_an_owed_head_follows_clickhouses_newer_r
     assert claimed.version == V1
     await pg_documents.complete("o", "n", "kb://a", V1, token=claimed.token)
     assert await _copy_versions(conn, "kb://a") == [V2]
-    assert await restore_reconcile.documents_ahead(after, ch, apply=False) == 0
+    assert await restore_reconcile.documents_ahead(after, ch, apply=False) == (0, 0)

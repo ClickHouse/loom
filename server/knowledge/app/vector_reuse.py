@@ -5,10 +5,12 @@ only the others reach the embedder, in one call.
 The key is the sha256 of the embedding input (`chunking.embed_input_digest`), the chunk
 row's `embed_input_sha256`, read under the write's own org, namespace, model and width: no
 namespace, org or model reuses another's vector, and a retired, erased or held chunk's
-vector is never read. The lookup reads first the write's own addresses that hold a
-document, which answers a re-send, a revision, an edit and a re-chunk, then the namespace
-for the few inputs still missing (a text moved to another address), where that read stays
-under `chunks.PROBE_ROWS_READ`. In a mirror, the first read also takes the copies the
+vector is never read. The vectors are read from the namespace's coded copy, and from the
+chunks of a readable shadow, whose copy may lack one (`vector_copy.complete`).
+The lookup reads first the write's own addresses that hold a document, which answers a
+re-send, a revision, an edit and a re-chunk, then the namespace for the few inputs still
+missing (a text moved to another address), where that read stays under
+`vector_copy.PROBE_ROWS_READ`. In a mirror, the first read also takes the copies the
 namespace's other mirrored sources keep of the write's items, whatever the number of inputs
 missing, so a later source's copy of an item reuses an earlier copy's vectors. A lookup
 that fails embeds what it did not find, as a write with nothing stored does.
@@ -26,11 +28,12 @@ from typing import TYPE_CHECKING, Literal
 from server.core.error_summary import error_summary
 from server.core.naming import is_mirror_name
 from server.knowledge.app import dependency_holds
+from server.knowledge.domain import vector_copy
 from server.knowledge.domain.chunking import embed_input_digest
 from server.knowledge.domain.sources import same_address_copies
-from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import source_access as access_repo
+from server.knowledge.store import vector_copy as copy_repo
 from server.observability import metrics
 
 if TYPE_CHECKING:
@@ -39,7 +42,16 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 # The write path, a metric label.
-ReusePath = Literal["upsert", "bulk_add", "worker_put", "sync", "discussion", "ingest", "rechunk"]
+ReusePath = Literal[
+    "upsert",
+    "bulk_add",
+    "worker_put",
+    "worker_put_batch",
+    "sync",
+    "discussion",
+    "ingest",
+    "rechunk",
+]
 
 # Past this many digests the bloom filter on `embed_input_sha256` skips few granules, so a
 # namespace-wide probe would read the namespace's whole range for the model.
@@ -89,7 +101,7 @@ async def embed_reusing(
     source_uris: Sequence[str],
     copies_of: Sequence[str],
     path: ReusePath,
-    reuse: bool = True,
+    reuse: bool | Sequence[bool] = True,
 ) -> Embedded:
     """A vector per text by `embedder`, each input the namespace's live chunks hold under
     `embedder.model_name` reused. `source_uris`: the addresses the write stores these
@@ -98,15 +110,20 @@ async def embed_reusing(
     namespace's other mirrored sources keep of those items are read with `source_uris`,
     and outside one nothing more is. Then at most `PROBE_MAX` digests still missing are
     read namespace-wide, in a namespace small enough for that read, and more are embedded
-    without it. `reuse=False` embeds every input (a writer that must re-derive). Identical
-    inputs are embedded once. The embedder's errors propagate; its answer ends a hold of
-    it (`dependency_holds.answered`)."""
+    without it. `reuse` says whether a stored vector may stand for an input, of every
+    input at once (False for a writer that must re-derive) or of each in turn: an input it
+    is False for is embedded, with every input of the same text. Identical inputs are
+    embedded once. The embedder's errors propagate; its answer ends a hold of it
+    (`dependency_holds.answered`)."""
     if not texts:
         return Embedded([], 0, 0)
     digests = [embed_input_digest(t) for t in texts]
+    each = [reuse] * len(digests) if isinstance(reuse, bool) else reuse
+    anew = {d for d, r in zip(digests, each, strict=True) if not r}
+    reusable = [d for d in digests if d not in anew]
     stored = (
-        await _lookup(org, namespace, embedder, digests, source_uris, copies_of, path)
-        if reuse
+        await _lookup(org, namespace, embedder, reusable, source_uris, copies_of, path)
+        if reusable
         else {}
     )
     missing = list(dict.fromkeys(d for d in digests if d not in stored))
@@ -141,18 +158,23 @@ async def _lookup(
     found: dict[str, list[float]] = {}
     failed = False
     try:
+        # A readable shadow keeps its chunks' vectors; every other namespace's are its copy's.
+        from_copy = vector_copy.complete(namespace)
         listed = set(source_uris)
         if copies_of and is_mirror_name(namespace):
-            # The other sources' copies sort beside the write's own address: the granules
-            # of one key range, read in the one statement.
+            # The other sources' copies are read in the statement of the write's own
+            # address: in the chunks they sort beside it, in the copy its address bloom
+            # filter finds them.
             listed.update(same_address_copies(copies_of, await _registrations(org, namespace)))
         if listed:
-            found = await chunks_repo.vectors_by_input(
-                org, namespace, model, dim, wanted, source_uris=sorted(listed)
+            found = await copy_repo.vectors_by_input(
+                org, namespace, model, dim, wanted, from_copy=from_copy, source_uris=sorted(listed)
             )
         missing = [d for d in wanted if d not in found]
         if 0 < len(missing) <= PROBE_MAX:
-            found |= await chunks_repo.vectors_by_input(org, namespace, model, dim, missing)
+            found |= await copy_repo.vectors_by_input(
+                org, namespace, model, dim, missing, from_copy=from_copy
+            )
     except Exception as e:  # noqa: BLE001 — a lookup that cannot answer embeds what it did not find
         failed = True
         log.warning(

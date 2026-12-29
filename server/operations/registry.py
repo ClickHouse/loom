@@ -26,6 +26,7 @@ from server.identity.api import ops_aliases as person_aliases
 from server.identity.api import ops_collections as collections
 from server.identity.api import ops_credentials as credentials
 from server.identity.api import ops_delegation as delegation
+from server.identity.api import ops_deployment as deployment
 from server.identity.api import ops_grants as grants
 from server.identity.api import ops_instance as instance
 from server.identity.api import ops_members_in as members_in
@@ -37,9 +38,12 @@ from server.identity.api import ops_org_admins as org_admins
 from server.identity.api import ops_org_domains as org_domains
 from server.identity.api import ops_org_identity as org_identity
 from server.identity.api import ops_org_issuers as org_issuers
+from server.identity.api import ops_org_ontology as org_ontology
+from server.identity.api import ops_org_owner as org_owner
 from server.identity.api import ops_org_retention as org_retention
 from server.identity.api import ops_org_scim as org_scim
 from server.identity.api import ops_org_sso as org_sso
+from server.identity.api import ops_platform_grants as platform_grants
 from server.identity.api import ops_policy as policy
 from server.identity.api import ops_skills as skills
 from server.insights.api import ops_agents as agents
@@ -59,9 +63,11 @@ from server.knowledge.api import ops_catalog as knowledge_catalog
 from server.knowledge.api import ops_citations as knowledge_citations
 from server.knowledge.api import ops_composite as knowledge_composite
 from server.knowledge.api import ops_connections as connections
+from server.knowledge.api import ops_content_screen as content_screen
 from server.knowledge.api import ops_conversations as conversations
 from server.knowledge.api import ops_corrections as knowledge_corrections
 from server.knowledge.api import ops_covering as knowledge_covering
+from server.knowledge.api import ops_decision_strata as knowledge_decision_strata
 from server.knowledge.api import ops_drafts as knowledge_drafts
 from server.knowledge.api import ops_findings as knowledge_findings
 from server.knowledge.api import ops_gaps as knowledge_gaps
@@ -82,6 +88,7 @@ from server.knowledge.api import ops_suites as knowledge_suites
 from server.knowledge.api import ops_vector_search as knowledge_vector_search
 from server.knowledge.api import ops_worker_setup as knowledge_worker_setup
 from server.live.api import ops as live
+from server.live.api import ops_catalogues as live_catalogues
 from server.live.api import ops_sources as live_sources
 from server.memory.api import ops_blacklist as blacklist
 from server.memory.api import ops_brief as memory_brief
@@ -92,6 +99,7 @@ from server.memory.api import ops_context_offload as context_offload
 from server.memory.api import ops_copy_rules as copy_rules
 from server.memory.api import ops_curator as curator
 from server.memory.api import ops_decision as decision
+from server.memory.api import ops_declassify as declassify
 from server.memory.api import ops_demonstrate as demonstrate
 from server.memory.api import ops_entity as entity
 from server.memory.api import ops_extraction_policy as extraction_policy
@@ -103,13 +111,15 @@ from server.memory.api import ops_memory as memory
 from server.memory.api import ops_observe as observe
 from server.memory.api import ops_procedure as procedure
 from server.memory.api import ops_profile as profile
+from server.memory.api import ops_publish as publish
 from server.memory.api import ops_records as memory_records
 from server.memory.api import ops_session_brief as session_brief
 from server.memory.api import ops_stewardship as stewardship
+from server.memory.api import ops_unreadable as unreadable
 from server.memory.api import ops_user_corrections as user_corrections
 from server.memory.api import ops_webhook as webhook
 from server.memory.api import ops_working_memory as working_memory
-from server.operations.base import Operation
+from server.operations.base import Operation, no_dry_run
 from server.tasks.api import ops_question as question
 from server.tasks.api import ops_revision as run_revision
 from server.tasks.api import ops_run as run
@@ -119,6 +129,9 @@ from server.tracker.api import ops as tracker
 # One entry per wire-op group. Order is not semantic.
 _OPERATION_MODULES = (
     memory,
+    declassify,
+    publish,
+    unreadable,
     memory_brief,
     memory_records,
     knowledge,
@@ -144,6 +157,7 @@ _OPERATION_MODULES = (
     query_history,
     schema_checks,
     live_sources,
+    live_catalogues,
     live,
     help_docs,
     conversations,
@@ -176,14 +190,18 @@ _OPERATION_MODULES = (
     agents,
     admin_users,
     instance,
+    deployment,
     org_admin,
     org_admins,
     model_calls,
+    org_ontology,
     org_retention,
     org_identity,
+    platform_grants,
     org_scim,
     org_sso,
     org_issuers,
+    org_owner,
     org_domains,
     credentials,
     person_aliases,
@@ -215,10 +233,12 @@ _OPERATION_MODULES = (
     skills,
     stewardship,
     knowledge_suites,
+    knowledge_decision_strata,
     knowledge_vector_search,
     knowledge_grep,
     knowledge_covering,
     knowledge_drafts,
+    content_screen,
     user_corrections,
     entity,
 )
@@ -229,8 +249,8 @@ def index_by_name(ops: list[Operation]) -> dict[str, Operation]:
     name or an MCP tool name (`a.b_c` and `a_b.c` both derive `loom_a_b_c`):
     a dict built over duplicates keeps the last one silently, so one op
     would shadow the other on HTTP, MCP and the SDK tables alike. Raises it too
-    for `dry_run_replays=False` on an op whose input takes no boolean `dry_run`,
-    the field the gate reads the switch by."""
+    for `keeps_answer=no_dry_run` on an op whose input takes no boolean `dry_run`,
+    the field the rule reads."""
     by_name: dict[str, Operation] = {}
     by_tool: dict[str, str] = {}
     for op in ops:
@@ -242,9 +262,9 @@ def index_by_name(ops: list[Operation]) -> dict[str, Operation]:
                 f"share the MCP tool name {op.mcp_tool_name!r}"
             )
         field = op.input_model.model_fields.get("dry_run")
-        if not op.dry_run_replays and (field is None or field.annotation is not bool):
+        if op.keeps_answer is no_dry_run and (field is None or field.annotation is not bool):
             raise ValueError(
-                f"operation {op.name!r} declares dry_run_replays=False and its input "
+                f"operation {op.name!r} declares keeps_answer=no_dry_run and its input "
                 "takes no boolean dry_run"
             )
         by_name[op.name] = op

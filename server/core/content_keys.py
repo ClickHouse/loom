@@ -13,7 +13,10 @@ erasure deleted.
 A writer holds the content key lock of each org it inserts keys of, shared, so a
 retirement's claim, which takes it alone, waits out every insert under the wrap it retires
 (`server/erasure/store/key_retirement.py`). A transaction that deletes keys marks their org
-owed a retirement, last (`mark_deleted`).
+owed a retirement, last (`mark_deleted`). The other tables of keys Postgres wraps under an
+org's wrap key, the content shards' source keys and the org's speaker key
+(`make_speaker_key`), are made under the same lock (`lock_for_keys`) and re-wrapped by the
+same retirement (`RETIRED_KEY_TABLES`).
 
 A boot that finds no mark in `loom.content_seal` seals the rows an earlier build,
 `loom authority migrate`, migration 137's journal copies or the boot's copy of the shared
@@ -28,10 +31,12 @@ import logging
 import math
 import time
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
-from server.core import pg
+from server.core import hourly_partitions, pg
 from server.core.ch import query_tag
+from server.core.listed_names import quoted_names
 from server.core.seal import SEALED, WRAP_MODE, KeyRef, SealedTable, wrap_key_sql
 
 log = logging.getLogger(__name__)
@@ -68,6 +73,23 @@ INSERT INTO loom.content_key_wraps (org, generation, key)
 SELECT org, 1, gen_random_bytes(32) FROM new
 """
 
+
+def newest_wrap_sql(org_sql: str) -> str:
+    """The generation and key of the newest wrap of org `org_sql`, a sub-select to join
+    laterally: a new key is wrapped under it."""
+    return (
+        "(SELECT n.generation, n.key FROM loom.content_key_wraps n "
+        f"WHERE n.org = {org_sql} ORDER BY n.generation DESC LIMIT 1)"
+    )
+
+
+async def lock_for_keys(conn: Any, orgs: Sequence[str]) -> None:
+    """Before a transaction makes keys of `orgs` (sorted): their content key locks, shared,
+    then the retirement row and first wrap of each org with none."""
+    await conn.execute(_LOCK_ORGS, list(orgs))
+    await conn.execute(_FIRST_WRAPS, list(orgs))
+
+
 # A key for each ref that has none in the statement's snapshot, wrapped under its org's
 # newest generation. The NOT EXISTS keeps a ref with a key from the conflict check, which
 # would wait for a retirement's page holding that row. A delete of the key is never in
@@ -78,10 +100,7 @@ INSERT INTO loom.content_keys (org, namespace, key_id, wrap, key)
 SELECT m.org, m.namespace, m.key_id, w.generation,
        encrypt(gen_random_bytes(32), w.key, '{WRAP_MODE}')
 FROM unnest($1::text[], $2::text[], $3::uuid[]) AS m(org, namespace, key_id)
-CROSS JOIN LATERAL (
-    SELECT n.generation, n.key FROM loom.content_key_wraps n WHERE n.org = m.org
-    ORDER BY n.generation DESC LIMIT 1
-) AS w
+CROSS JOIN LATERAL {newest_wrap_sql("m.org")} AS w
 WHERE NOT EXISTS (
     SELECT 1 FROM loom.content_keys k
     WHERE k.org = m.org AND k.namespace = m.namespace AND k.key_id = m.key_id
@@ -93,7 +112,8 @@ ON CONFLICT DO NOTHING
 # Each key unwrapped under its wrap, read apart by the wraps' primary key (`wrap_key_sql`):
 # NULL when the wrap is gone.
 _READ_KEYS = f"""
-SELECT k.org, k.namespace, k.key_id, decrypt(k.key, {wrap_key_sql("k")}, '{WRAP_MODE}') AS key
+SELECT k.org, k.namespace, k.key_id,
+       decrypt(k.key, {wrap_key_sql("k", "wrap")}, '{WRAP_MODE}') AS key
 FROM unnest($1::text[], $2::text[], $3::uuid[]) AS m(org, namespace, key_id)
 JOIN loom.content_keys k
   ON k.org = m.org AND k.namespace = m.namespace AND k.key_id = m.key_id
@@ -111,15 +131,14 @@ async def keys_for(conn: Any, refs: Iterable[KeyRef]) -> dict[KeyRef, bytes]:
     wanted = sorted(set(refs))
     if not wanted:
         return {}
-    orgs = sorted({r[0] for r in wanted})
-    await conn.execute(_LOCK_ORGS, orgs)
-    await conn.execute(_FIRST_WRAPS, orgs)
+    await lock_for_keys(conn, sorted({r[0] for r in wanted}))
     await conn.execute(_INSERT_KEYS, *_columns(wanted))
     keys = await stored_keys(conn, wanted)
     if len(keys) != len(wanted):
         # Only a missing wrap leaves a key unread here: no write of Loom's removes the last.
         unwrapped = sorted({r[0] for r in wanted if r not in keys})
-        raise RuntimeError(f"the orgs {unwrapped} have no wrap in loom.content_key_wraps")
+        named = quoted_names(unwrapped) or f"{len(unwrapped)} of the call's orgs"
+        raise RuntimeError(f"no wrap in loom.content_key_wraps for {named}")
     return keys
 
 
@@ -134,6 +153,45 @@ async def stored_keys(conn: Any, refs: Iterable[KeyRef]) -> dict[KeyRef, bytes]:
         for r in await conn.fetch(_READ_KEYS, *_columns(wanted))
         if r["key"] is not None
     }
+
+
+@dataclass(frozen=True)
+class RetiredKeyTable:
+    """A table of keys, beside `loom.content_keys`, that Postgres wraps under the org's wrap
+    key: the retirement of the org's wrap re-wraps its rows before it deletes the wrap. Each
+    row holds its key in `wrapped`, under the wrap its `generation` names, both NULL in a
+    row that holds none."""
+
+    # The table, schema-qualified, with an `org` column.
+    table: str
+    # The primary key's columns after `org`.
+    ids: tuple[str, ...]
+
+
+# Every table of keys under an org's wrap key but `loom.content_keys`, which the retirement
+# walks apart: a table left out stops opening once a retirement deletes the wrap its keys
+# are under (tests/unit/test_content_source_keys.py checks the statements that make keys
+# against it).
+RETIRED_KEY_TABLES: tuple[RetiredKeyTable, ...] = (
+    RetiredKeyTable("loom.content_source_keys", ("namespace", "source_id", "key_no")),
+    RetiredKeyTable("loom.content_speaker_keys", ()),
+)
+
+# The org's speaker key, wrapped under its newest wrap.
+_INSERT_SPEAKER_KEY = f"""
+INSERT INTO loom.content_speaker_keys (org, generation, wrapped)
+SELECT $1, w.generation, encrypt(gen_random_bytes(32), w.key, '{WRAP_MODE}')
+FROM {newest_wrap_sql("$1")} AS w
+ON CONFLICT (org) DO NOTHING
+"""
+
+
+async def make_speaker_key(conn: Any, org: str) -> None:
+    """Make `org`'s speaker key, which keys the HMACs of the speaker keys on its content
+    shards, in the transaction `conn` holds that makes the org's content directory row:
+    Postgres draws it and wraps it under the org's newest wrap, as it makes a content key."""
+    await lock_for_keys(conn, [org])
+    await conn.execute(_INSERT_SPEAKER_KEY, org)
 
 
 # The mark of org $1 after a transaction deleted its keys: owed a retirement where it is not
@@ -169,9 +227,10 @@ async def mark_deleted(conn: Any, org: str, *sagas: str) -> None:
 _LOCK_KEY = 0x6C6F6F6D_7365616C  # "loomseal"
 # not a setting: the rows a seal transaction reads at most
 _PAGE_ROWS = 1000
-# not a setting: the stored bytes a seal transaction reads past its first row, since a
-# document's text can be megabytes
-_PAGE_BYTES = 32 << 20
+# not a setting: the stored bytes a seal transaction, or a statement of a key rotation's
+# (`pg_documents.rotate_keys`), reads past its first row, since a document's text can be
+# megabytes
+PAGE_BYTES = 32 << 20
 
 
 def _names(sealed: SealedTable) -> list[str]:
@@ -194,7 +253,7 @@ def _page(sealed: SealedTable, after: tuple[Any, ...] | None) -> str:
     )
 
 
-def _within(rows: list[Any], max_bytes: int) -> list[Any]:
+def within(rows: list[Any], max_bytes: int) -> list[Any]:
     """The first of `rows`, and each next one while the rows before it store under
     `max_bytes`."""
     taken: list[Any] = []
@@ -207,35 +266,53 @@ def _within(rows: list[Any], max_bytes: int) -> list[Any]:
     return taken
 
 
+def _arrays(key: tuple[tuple[str, str], ...]) -> str:
+    """An array parameter for each column of the primary key `key`, from $1 on."""
+    return ", ".join(f"${i + 1}::{t}[]" for i, (_, t) in enumerate(key))
+
+
+def locked_rows(
+    table: str, key: tuple[tuple[str, str], ...], selected: str, where: str = ""
+) -> str:
+    """The rows of `loom.<table>` with the keys given, an array for each column of its
+    primary key `key`, and with `where` those it admits: each row's key and `selected`,
+    locked in key order, as a writer locks them."""
+    names = ", ".join(c for c, _ in key)
+    admitted = f"WHERE {where} " if where else ""
+    return (
+        f"SELECT {names}, {selected} FROM loom.{table} t "
+        f"JOIN unnest({_arrays(key)}) AS p({names}) USING ({names}) "
+        f"{admitted}ORDER BY {names} FOR UPDATE OF t"
+    )
+
+
 def _plain_rows(sealed: SealedTable) -> str:
     """The rows of `sealed` with the keys given that are stored plain, locked in key order,
     as a writer locks them. The one reader of a plain row: a sealed one is a JSON object
     holding `enc`, and any other value of the column is plain, unless the table says what a
     plain value is (`SealedTable.plain`)."""
-    names = ", ".join(_names(sealed))
-    arrays = ", ".join(f"${i + 1}::{t}[]" for i, (_, t) in enumerate(sealed.key))
-    selected = ", ".join([names, *(f"t.{c}" for c in sealed.extra), f"{sealed.column} AS stored"])
+    selected = ", ".join([*(f"t.{c}" for c in sealed.extra), f"{sealed.column} AS stored"])
     column = f"t.{sealed.column}"
     plain = sealed.plain or f"NOT (jsonb_typeof({column}) = 'object' AND {column} ? '{SEALED}')"
+    return locked_rows(sealed.table, sealed.key, selected, plain)
+
+
+def update_rows(table: str, key: tuple[tuple[str, str], ...], write: str) -> str:
+    """The statement that stores a value `s.sealed`, its last parameter, in each row of
+    `loom.<table>` with the keys given before it, an array for each column of its primary
+    key `key`, as `write` says: it changes no head's liveness
+    (`tests/unit/test_org_quota_census.py`)."""
+    names, n = [c for c, _ in key], len(key) + 1
     return (
-        f"SELECT {selected} FROM loom.{sealed.table} t "
-        f"JOIN unnest({arrays}) AS p({names}) USING ({names}) "
-        f"WHERE {plain} ORDER BY {names} FOR UPDATE OF t"
+        f"UPDATE loom.{table} t SET {write} "
+        f"FROM unnest({_arrays(key)}, ${n}::jsonb[]) AS s({', '.join(names)}, sealed) "
+        f"WHERE ({', '.join(f't.{c}' for c in names)}) = ({', '.join(f's.{c}' for c in names)})"
     )
 
 
 def _update(sealed: SealedTable) -> str:
-    """The statement that stores the sealed values of rows of `sealed` in place: it changes
-    no head's liveness (`tests/unit/test_org_quota_census.py`)."""
-    table, names = sealed.table, _names(sealed)
-    arrays = ", ".join(f"${i + 1}::{t}[]" for i, (_, t) in enumerate(sealed.key))
-    n = len(sealed.key) + 1
-    write = sealed.write or f"{sealed.column} = s.sealed"
-    return (
-        f"UPDATE loom.{table} t SET {write} "
-        f"FROM unnest({arrays}, ${n}::jsonb[]) AS s({', '.join(names)}, sealed) "
-        f"WHERE ({', '.join(f't.{c}' for c in names)}) = ({', '.join(f's.{c}' for c in names)})"
-    )
+    """The statement that stores the sealed values of rows of `sealed` in place."""
+    return update_rows(sealed.table, sealed.key, sealed.write or f"{sealed.column} = s.sealed")
 
 
 async def seal_plain(
@@ -246,7 +323,7 @@ async def seal_plain(
     `max_bytes`. Returns how many, and the key of the page's last row (None: no row was
     left)."""
     names = _names(sealed)
-    page = _within(await conn.fetch(_page(sealed, after), *(after or ()), limit), max_bytes)
+    page = within(await conn.fetch(_page(sealed, after), *(after or ()), limit), max_bytes)
     if not page:
         return 0, None
     rows = await conn.fetch(_plain_rows(sealed), *[[r[c] for r in page] for c in names])
@@ -265,7 +342,7 @@ async def seal_tables(conn: Any, tables: Sequence[SealedTable]) -> int:
         after = None
         while True:
             async with conn.transaction():
-                n, after = await seal_plain(conn, table, after, _PAGE_ROWS, _PAGE_BYTES)
+                n, after = await seal_plain(conn, table, after, _PAGE_ROWS, PAGE_BYTES)
             sealed += n
             if after is None:
                 break
@@ -323,8 +400,8 @@ async def wait_for_older_snapshots(
         await asyncio.sleep(1)
 
 
-# Whether the boot already sealed.
-_SEALED_MARK = "SELECT EXISTS (SELECT 1 FROM loom.content_seal)"
+# Whether a boot sealed this Postgres's plain rows; an absorb reads it on its source.
+SEALED_MARK = "SELECT EXISTS (SELECT 1 FROM loom.content_seal)"
 # Whether the tables $1 and their TOAST tables hold no page, as in a new deployment: no
 # row, plain or dead, is left to seal or to rewrite. A partitioned table's pages are those
 # of its leaf partitions.
@@ -340,14 +417,28 @@ WHERE c.relkind = 'r'
 """
 
 
+async def _with_left_out(conn: Any, tables: Sequence[SealedTable]) -> list[SealedTable]:
+    """`tables`, each hourly one followed by its partitions left out of it, detached or
+    with their detach pending (`SealedTable.hourly`)."""
+    out: list[SealedTable] = []
+    for t in tables:
+        out.append(t)
+        if t.hourly:
+            found = await hourly_partitions.existing(t.table, conn)
+            left_out = sorted(found.tables - found.attached)
+            out += [replace(t, table=n, hourly=False) for n in left_out]
+    return out
+
+
 async def seal_at_boot(tables: Sequence[SealedTable]) -> int:
     """Under the Postgres authority, seal the rows of `tables` stored plain unless an
-    earlier boot did; the rows sealed."""
+    earlier boot did, and those of the partitions left out of an hourly one; the rows
+    sealed."""
     if not pg.enabled():
         return 0
     with query_tag("boot.content_seal"):
         async with pg.migration_session() as conn:
-            if await conn.fetchval(_SEALED_MARK):
+            if await conn.fetchval(SEALED_MARK):
                 return 0
             # Tried, never waited for: a statement waiting for it holds a snapshot older
             # than the seal, which `wait_for_older_snapshots` would wait for in turn. Held
@@ -356,8 +447,9 @@ async def seal_at_boot(tables: Sequence[SealedTable]) -> int:
                 if await conn.fetchval("SELECT pg_try_advisory_lock($1)", _LOCK_KEY):
                     break
                 await asyncio.sleep(1)
-            if await conn.fetchval(_SEALED_MARK):
+            if await conn.fetchval(SEALED_MARK):
                 return 0
+            tables = await _with_left_out(conn, tables)
             names = [f"loom.{t.table}" for t in tables]
             sealed = 0
             if not await conn.fetchval(_NO_PAGES, names):

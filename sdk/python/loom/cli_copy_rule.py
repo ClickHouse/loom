@@ -129,10 +129,6 @@ _STATUS_WORDS = {
     "failed": "failed, the next run tries again",
 }
 _REASON_WORDS = {
-    "labelled": "written from reads of other namespaces or carries a removal",
-    "labelled_copy_refused": (
-        "written from reads of other namespaces or carries a removal, found when written"
-    ),
     "pending": "already proposed and undecided",
     "deferred": "waits for room among the 25 undecided proposals",
     "diverged": "the copy here and the source differ, the copy is kept",
@@ -151,6 +147,8 @@ _REASON_WORDS = {
     "changed": "changed while the rule ran, the next run looks again",
     "blacklisted": "blocked by a guardrail of this namespace",
     "held": "the key here is locked",
+    "label_too_wide": "its copy's label would name too many namespaces",
+    "derived_from_mirror": "its copy's label would name an access mirror",
 }
 # `--every`: a whole number of hours or days.
 _EVERY = re.compile(r"([1-9][0-9]*)([hd])")

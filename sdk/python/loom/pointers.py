@@ -230,6 +230,67 @@ _LOCAL = _js(
     re.I,
 )
 _CHAT = _js(r"^(?:thanks(?:,? that(?:'s| is) all)?|thank you|hello|hi|good morning)[.!\s]*$", re.I)
+_CONTINUATION = _js(
+    r"^(?:(?:yes|ok(?:ay)?),? )?(?:please )?(?:continue|proceed|resume|go ahead|keep going)"
+    r"(?: (?:where you left off|(?:with )?the (?:same|current) task))?"
+    r"(?:,? (?:please|and let me know when done))?[.!]?$",
+    re.I,
+)
+# Match whole instructions. A second clause can name the bug or the change.
+_WORKFLOW_START = _js(
+    r"^(?:(?:ok(?:ay)?|yes|yeah|yep|thanks|thank you|sounds good|all right)[.,?!]?"
+    r" )?(?:(?:could|would|can|will) you |let's )?(?:please )?(?:just )?",
+)
+_WORKFLOW_END = _js(
+    r"(?: (?:now|again|once more|when you're done))?(?:,? (?:please|thanks|for me))?[.?!]?$"
+)
+_WORKFLOW_ONLY = tuple(
+    _js(pattern)
+    for pattern in (
+        r"^(?:what(?:'s| is) (?:the (?:current )?(?:status|progress)|(?:still )?(?:left(?: to do)?"
+        r"|pending))|what remains)$",
+        r"^(?:is (?:it|this|everything)|are we) (?:now )?(?:done|complete|finished)(?: yet)?$",
+        r"^(?:which|how many) (?:prs|pull requests) (?:are )?(?:still )?(?:open|left|pending|merged"
+        r"|closed|done)$",
+        r"^(?:any (?:updates?|progress)(?: on (?:this|that|it))?(?: yet)?|have you finished(?:"
+        r" yet)?|are you (?:done|still working on it))$",
+        r"^(?:how (?:did (?:the )?(?:tests|checks|test run) go|far along are we)|how's it going)$",
+        r"^show (?:me )?the (?:pr|pull request) (?:link|url)$",
+        r"^check (?:the )?ci status(?: of (?:this|the) (?:pr|pull request))?$",
+        r"^(?:is ci|are (?:all |the )?(?:checks|tests)) (?:passing|green)$",
+        r"^(?:did (?:the )?(?:tests|checks) pass|have (?:the )?(?:tests|checks) passed)$",
+        r"^check (?:whether|if) (?:the )?(?:tests|checks)(?: on (?:this|the current) (?:pr|pull"
+        r" request))? (?:passed|have passed)$",
+        r"^(?:check|show(?: me)?) (?:the )?git status$",
+        r"^(?:commit|push|commit and push) (?:the|my|these|all) changes$",
+        r"^commit(?: (?:the|my|these|all) changes)? and push$",
+        r"^push (?:this|the current) branch$",
+        r"^(?:(?:commit and )?push(?: and|,? then) )?"
+        r"(?:open|create) a (?:draft )?(?:pr|pull request)$",
+        r"^(?:squash and )?merge (?:(?:this|the) (?:pr|pull request)|(?:pr|pull request) #\d+)$",
+        r"^(?:run|rerun|re-run) (?:all )?(?:the )?(?:(?:full|whole|relevant) )?(?:tests|checks|test"
+        r" suite|suite)$",
+        r"^(?:continue|resume|proceed|carry on|keep going|go ahead|pick up)(?: (?:from )?where"
+        r" (?:we|you) (?:stopped|left off)| as planned| (?:with )?(?:it|that|the (?:rest|next step"
+        r"|remaining (?:work|tasks|items|steps))))?$",
+        r"^(?:go ahead and )?(?:finish|complete|do) (?:(?:it|this|that)(?: up| off)?|everything|the"
+        r" rest|the (?:current |remaining )?(?:task|work)|(?:all )?(?:the )?remaining (?:tasks"
+        r"|items|steps))$",
+        r"^(?:fix|resolve|investigate|diagnose|look into|test|retest|reproduce) (?:it|this|that"
+        r"|(?:this|that|the) (?:bug|issue|problem)|what went wrong)(?: there)?$",
+        r"^(?:find|identify|diagnose|investigate|analyze|analyse|look into) (?:(?:this|that|the)"
+        r" (?:bug|problem|issue|root cause)|what went wrong)(?: and fix (?:it|this|that|the (?:bug"
+        r"|problem|issue)))?$",
+        r"^(?:investigate|analyze|analyse|evaluate|figure out|find out)(?: deeply)? why(?: (?:it"
+        r"|this|that) (?:failed|happened|broke))? and fix(?: it| this| that)?$",
+        r"^(?:(?:any idea |explain |tell me )?what went wrong|why did(?:n't)? (?:it|this|that)"
+        r" (?:work|fail|happen))$",
+        r"^(?:that|it|this) (?:didn't work|is still broken|still fails|still doesn't work)$",
+        r"^(?:have you (?:tested|finished)|did you (?:test|finish)) (?:it|this|that)(?: yet)?$",
+        r"^(?:what do we have left|how far did you get|is (?:it|this) ready for review|still"
+        r" working on (?:it|this|that))$",
+    )
+)
 # "Which change made X …", "when did X start …": answered from history, not from code.
 _HISTORY = _js(
     r"\b(which|what)\s+(change|commit|pr|pull request|release|version)\b|\bwhen did\b"
@@ -276,13 +337,25 @@ _MEMORY = (
 )
 
 
+def _workflow_only(text: str) -> bool:
+    if len(text) > 128 or _units(text) > 128:
+        return False
+    line = _WORKFLOW_START.sub("", text.lower().replace("’", "'"), count=1)
+    line = _WORKFLOW_END.sub("", line, count=1)
+    return any(pattern.search(line) for pattern in _WORKFLOW_ONLY)
+
+
 def _is_searched(prompt: str) -> bool:
     """Whether the hook answers `prompt` with a pointer search. Not a short prompt, a
-    slash command, a host's notice that a background task ended, thanks, a task over
-    supplied text only, a literal search, a task about uncommitted work, a question
-    about history or saved memory, or a question about one named definition."""
+    slash command, a host's notice, thanks, a bare continuation, a workflow instruction,
+    a task over supplied text only, a literal search, a task about uncommitted work,
+    or a question about history, saved memory or one named definition."""
     trimmed = prompt.strip(_WS_CHARS)
     if _units(trimmed) < MIN_PROMPT_CHARS or trimmed.startswith(("/", _HOST_NOTICE)):
+        return False
+    # search_query can strip a second sentence that names the next task.
+    whole = _SPACES.sub(" ", trimmed)
+    if _CONTINUATION.search(whole) or _workflow_only(whole):
         return False
     asked = search_query(trimmed)
     if any(p.search(asked) for p in (_SELF_CONTAINED, _LITERAL, _LOCAL, _CHAT, _HISTORY)):
@@ -468,11 +541,12 @@ _LANE_SOURCE = _js(r"\.(?:cs|php|kt|kts|swift|scala|sc)$", re.I)
 _TEST_PATH = _js(
     r"(?:^|/)(?:tests?|__tests__|specs?|test[-_]?data)/"
     r"|(?:^|/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$"
+    r"|[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$"
 )
-# A document: the index's document suffixes, a change log, release notes or a README by
-# its name, and a text file of a documentation directory that is not a build file.
+# HTML outside a published documentation tree can be a template or an application page.
 _DOCUMENTS = (
     _js(r"\.(?:md|mdx|markdown|rst|adoc)$", re.I),
+    _js(r"(?:^|/)(?:_site|_build/(?:dir)?html)/.+\.html?$", re.I),
     _js(r"(?:^|/)(?:CHANGES|HISTORY|NEWS)(?:\.txt)?$"),
     _js(r"(?:^|/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$", re.I),
     _js(
@@ -585,6 +659,15 @@ def _names_file(text: str, path: str) -> bool:
     base = segments[-1]
     lone = f"{_WORD}./-"
     return has(lone, r"\./" + re.escape(base)) or ("." in base and has(lone, re.escape(base)))
+
+
+def implementation_path(path: str) -> bool:
+    """Source candidates for a question that names no test or document."""
+    if path.lower().endswith((".pyi", ".d.ts", ".d.mts", ".d.cts")):
+        return False
+    return not _TEST_PATH.search(path) and not any(
+        pattern.search(path) for pattern in (*_DOCUMENTS, *_NOT_SOURCE)
+    )
 
 
 def _is_place(unit: Mapping[str, Any], *, tests: bool, docs: bool, text: str) -> bool:

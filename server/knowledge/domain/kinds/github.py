@@ -8,7 +8,10 @@ An issue lives at `github://<owner>/<repo>/issues/<number>` and a pull request a
 `github://<owner>/<repo>/pull/<number>`, either's item id `<owner>/<repo>#<number>` (the
 two share one sequence of numbers), the repository's name lower-cased in each. Its
 revision is its `updated_at`, joined by the digest of its repository item's ignore lists
-once one is set, so a change of the lists composes every item again. Each document stores
+once one is set, and an issue's also by that of the source's history fields once they are
+not the default, so a change of the lists composes every item again and one of the fields
+every issue. An issue's History turns are its timeline's status, resolution and assignee
+changes, or the fields `issue_event_fields` names (`field_changes`). Each document stores
 GitHub's node id of its item (`source_fields.DOCUMENT_ID_KEY`), which a transfer to
 another repository keeps. A source reads through a GitHub App installation that holds read
 access to issues and metadata, and to pull requests for `pulls`, and nothing more; a
@@ -29,10 +32,12 @@ import functools
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from types import MappingProxyType
 from typing import Any, Final, Literal
+from urllib.parse import urlsplit
 
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import ValidationError
@@ -59,15 +64,21 @@ from server.knowledge.domain.kinds.base import (
     capabilities,
 )
 from server.knowledge.domain.kinds.issues import (
+    NO_HISTORY,
     ComposedIssue,
     IgnoreLists,
     IssueComment,
+    IssueEvent,
+    IssueHistory,
     IssueRecord,
+    default_event_fields,
+    event_fields_option,
 )
 from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
 from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY
 from server.knowledge.domain.source_profile import BackportRule, SourceProfile
 from server.knowledge.domain.sources import (
+    GITHUB_BOARDS_MIGRATION,
     GITHUB_SOURCE_MIGRATION,
     IGNORE_LISTS,
     ITEM_FIELDS,
@@ -86,6 +97,9 @@ PULL_SEGMENT = "pull"  # a pull request's address segment, where an issue's is `
 ITEM_TYPE = "issue_thread"
 # The installation permission whose read a repository item's `pulls` needs.
 PULLS_PERMISSION = "pull_requests"
+# The installation permission whose read a repository item's `boards` and the kind's
+# `board_rules` need: the owners' boards (`kinds.github_boards`).
+BOARDS_PERMISSION = "organization_projects"
 MAX_DOCUMENT_ID_CHARS = 128  # not a setting: a node id is far shorter
 REPOSITORY_TAG, STATE_TAG, LABEL_TAG = "repository:", "state:", "label:"
 MAX_LABELS = 100  # not a setting: the API's own ceiling on an issue's labels
@@ -94,12 +108,19 @@ MAX_KEY_CHARS = 16 * 1024  # not a setting: a PEM private key, with room to spar
 # takes (a login holds no `:`), so the upstream id `github:id:<n>` is never a login's
 # `github:<login>`, as the code plane's change history keys the same kind.
 USER_ID_PREFIX = "id:"
+# What the REST API ends a bot account's login with (`dependabot[bot]`) and GraphQL
+# leaves off (`dependabot`); a person's login never holds `[`.
+BOT_SUFFIX: Final = "[bot]"
 # The user's number after it, written plainly as the API answers it.
 _USER_NUMBER_RE = re.compile(r"[1-9][0-9]*")
 # Both forms the App's settings page shows, its numeric id and its client id, sign its
 # assertion.
 _APP_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _ADDRESS_RE = re.compile(r"github://([^/#]+)/([^/#]+)/(issues|pull)/([1-9][0-9]*)")
+# The hosts an issue's or a pull request's web link lives on, and its path there, any
+# page of the item included (`/pull/<n>/files`).
+LINK_HOSTS: Final = frozenset({"github.com", "www.github.com"})
+_LINK_PATH_RE = re.compile(r"/([^/]+)/([^/]+)/(issues|pull)/([1-9][0-9]*)(?:/.*)?")
 COMMIT_SEGMENT = "commit"  # a commit's address segment
 SHA_RE: Final = re.compile(r"[0-9a-f]{40}")  # a full commit hash, as an alias stores it
 # The metadata keys of the facts the kind's default link rules read, each a list of
@@ -168,6 +189,27 @@ def pull_address(full_name: str, number: int) -> str:
     return f"{ADDRESS_ROOT}{full_name}/{PULL_SEGMENT}/{number}"
 
 
+def link_addresses(link: str) -> tuple[str, ...]:
+    """The addresses an issue's or a pull request's web link may name the item by: the
+    form its segment names, then the other, since an issue and a pull request share one
+    sequence of numbers and the host serves either at both links. The repository is
+    lower-cased, as the sync stores it. () for any other link."""
+    try:
+        url = urlsplit(link.strip())
+    except ValueError:
+        return ()
+    found = _LINK_PATH_RE.fullmatch(url.path)
+    if url.scheme not in ("https", "http") or url.hostname not in LINK_HOSTS or not found:
+        return ()
+    try:
+        full_name = repository(f"{found[1]}/{found[2]}").lower()
+    except FeedInputError:
+        return ()
+    number = int(found[4])
+    forms = (address(full_name, number), pull_address(full_name, number))
+    return forms[::-1] if found[3] == PULL_SEGMENT else forms
+
+
 def commit_address(full_name: str, sha: str) -> str:
     """`github://<owner>/<repo>/commit/<sha>`, the hash lower-cased."""
     return f"{ADDRESS_ROOT}{full_name}/{COMMIT_SEGMENT}/{sha.lower()}"
@@ -194,6 +236,11 @@ def takes_pulls(item: Mapping[str, Any]) -> bool:
 def pulls_readable(permissions: Mapping[str, str]) -> bool:
     """Whether an installation's permissions read pull requests."""
     return permissions.get(PULLS_PERMISSION) == "read"
+
+
+def boards_readable(permissions: Mapping[str, str]) -> bool:
+    """Whether an installation's permissions read the owners' boards."""
+    return permissions.get(BOARDS_PERMISSION) == "read"
 
 
 def node_metadata(node_id: Any) -> dict[str, str]:
@@ -255,17 +302,29 @@ def repo_id_in(detail: Mapping[str, Any], key: str) -> int | None:
     return repo_id_of(entry) if isinstance(entry, Mapping) else None
 
 
-def ignore_digest(item: Mapping[str, Any]) -> str:
+def revision_digest(item: Mapping[str, Any], fields: Sequence[str]) -> str:
     """The first 8 hex of the SHA-256 of the repository item's three ignore lists, each
-    sorted; '' while every one is empty."""
-    lists = [sorted(item.get(k) or ()) for k in IGNORE_LISTS]
-    if not any(lists):
+    sorted, and of the source's history `fields` when they are not the kind's default;
+    '' while every list is empty and the fields are the default."""
+    lists: list[list[str]] = [sorted(item.get(k) or ()) for k in IGNORE_LISTS]
+    if tuple(fields) != default_event_fields("github"):
+        lists.append(list(fields))
+    elif not any(lists):
         return ""
     return hashlib.sha256(json.dumps(lists).encode()).hexdigest()[:8]
 
 
+def pull_digest(item: Mapping[str, Any]) -> str:
+    """The digest a pull request's revision carries: that of the repository item's ignore
+    lists alone (`revision_digest` under the default fields), since a pull request's
+    document holds no History, so a change of the source's history fields writes none of
+    them again."""
+    return revision_digest(item, default_event_fields("github"))
+
+
 def revision(updated_at: str, digest: str) -> str:
-    """An issue's revision: its `updated_at`, then `#<digest>` once an ignore list is set."""
+    """An issue's or pull request's revision: its `updated_at`, then `#<digest>` once its
+    digest is set (`revision_digest`, `pull_digest`)."""
     return f"{updated_at}#{digest}" if digest else updated_at
 
 
@@ -274,7 +333,7 @@ def non_human(user: Mapping[str, Any] | None) -> bool:
     if not isinstance(user, Mapping):
         return False
     kind = str(user.get("type") or user.get("__typename") or "")
-    return kind == "Bot" or str(user.get("login") or "").endswith("[bot]")
+    return kind == "Bot" or str(user.get("login") or "").endswith(BOT_SUFFIX)
 
 
 def login_of(user: Any) -> str:
@@ -282,18 +341,37 @@ def login_of(user: Any) -> str:
     return str(user.get("login") or "") if isinstance(user, Mapping) else ""
 
 
+def listed_login(ignore: Collection[str], login: str, bot: bool) -> bool:
+    """Whether an ignore list (lower-cased) names the account `login` in any case: a bot
+    by its login with or without BOT_SUFFIX, since REST and GraphQL spell it apart, and
+    a person by its login alone, so `name[bot]` never names the person `name`."""
+    name = login.lower()
+    if not bot:
+        return name in ignore
+    name = name.removesuffix(BOT_SUFFIX)
+    return name in ignore or name + BOT_SUFFIX in ignore
+
+
 def _labels(entry: Mapping[str, Any]) -> tuple[str, ...]:
     names = (str(lb.get("name") or "") for lb in entry.get("labels") or () if isinstance(lb, dict))
     return tuple(n for n in names if n)[:MAX_LABELS]
 
 
+def ignored_label(entry: Mapping[str, Any], item: Mapping[str, Any]) -> str:
+    """The first of a listed issue's labels the repository item's ignore list names, as the
+    list holds it (lower-cased); '' when it names none."""
+    ignore = set(item.get("ignore_labels") or ())
+    return next((n for n in (lb.lower() for lb in _labels(entry)) if n in ignore), "")
+
+
 def ignored(entry: Mapping[str, Any], item: Mapping[str, Any]) -> Ignored:
     """Why the repository item's ignore lists keep a listed issue out: `label` for one of
-    its labels, `issue_author` for its author; '' when neither does."""
-    labels = {n.lower() for n in _labels(entry)}
-    if not labels.isdisjoint(item.get("ignore_labels") or ()):
+    its labels, `issue_author` for its author (`listed_login`); '' when neither does."""
+    if ignored_label(entry, item):
         return "label"
-    if login_of(entry.get("user")).lower() in set(item.get("ignore_issue_authors") or ()):
+    user = entry.get("user")
+    authors = set(item.get("ignore_issue_authors") or ())
+    if listed_login(authors, login_of(user), non_human(user)):
         return "issue_author"
     return ""
 
@@ -313,11 +391,14 @@ def _at(text: Any) -> datetime:
 
 
 def record_of(
-    entry: Mapping[str, Any], comments: Sequence[Mapping[str, Any]], full_name: str
+    entry: Mapping[str, Any],
+    comments: Sequence[Mapping[str, Any]],
+    full_name: str,
+    history: IssueHistory = NO_HISTORY,
 ) -> IssueRecord:
-    """The issue as the composer reads it: each author named by login and keyed by the
-    numeric user id (the issue's REST `user.id`, a comment author's `databaseId`) as
-    `id:<n>`."""
+    """The issue as the composer reads it, with its field changes (`history_of`): each
+    author named by login and keyed by the numeric user id (the issue's REST `user.id`, a
+    comment author's or an actor's `databaseId`) as `id:<n>`."""
     user = entry.get("user")
     state = str(entry.get("state") or "")
     reason = str(entry.get("state_reason") or "")
@@ -335,6 +416,9 @@ def record_of(
         opened_at=_at(entry.get("created_at")),
         body=str(entry.get("body") or ""),
         comments=tuple(comment_of(c) for c in comments),
+        events=history.events,
+        events_total=history.total,
+        events_more=history.more,
     )
 
 
@@ -352,22 +436,142 @@ def comment_of(node: Mapping[str, Any]) -> IssueComment:
     )
 
 
+# The timeline item types of each field of `issue_event_fields`: a turn asks the
+# timeline for the union over the source's fields only, so each item it counts is one
+# event (`field_changes`).
+TIMELINE_TYPES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
+    {
+        "status": ("CLOSED_EVENT", "REOPENED_EVENT"),
+        "resolution": ("CLOSED_EVENT",),
+        "assignee": ("ASSIGNED_EVENT", "UNASSIGNED_EVENT"),
+        "labels": ("LABELED_EVENT", "UNLABELED_EVENT"),
+        "title": ("RENAMED_TITLE_EVENT",),
+        "milestone": ("MILESTONED_EVENT", "DEMILESTONED_EVENT"),
+    }
+)
+
+
+def timeline_types(fields: Sequence[str]) -> tuple[str, ...]:
+    """The timeline item types the history of `fields` reads, sorted."""
+    return tuple(sorted({t for f in fields for t in TIMELINE_TYPES.get(f, ())}))
+
+
+def _reason(item: Mapping[str, Any]) -> str:
+    """A closed event's `stateReason` as an issue's state shows it: `not planned`."""
+    return str(item.get("stateReason") or "").lower().replace("_", " ")
+
+
+# The timeline items that set or unset a field's value: (field, whether the item unsets it).
+_PAIRED: Final[Mapping[str, tuple[str, bool]]] = MappingProxyType(
+    {
+        "AssignedEvent": ("assignee", False),
+        "UnassignedEvent": ("assignee", True),
+        "LabeledEvent": ("labels", False),
+        "UnlabeledEvent": ("labels", True),
+        "MilestonedEvent": ("milestone", False),
+        "DemilestonedEvent": ("milestone", True),
+    }
+)
+
+
+def _value_of(item: Mapping[str, Any], field_name: str) -> str:
+    """The value a paired timeline item sets or unsets: a login, a label or a milestone."""
+    if field_name == "assignee":
+        return login_of(item.get("assignee"))
+    if field_name == "labels":
+        label = item.get("label")
+        return str(label.get("name") or "") if isinstance(label, Mapping) else ""
+    return str(item.get("milestoneTitle") or "")
+
+
+def _change(item: Mapping[str, Any], fields: Collection[str]) -> tuple[str, str, str] | None:
+    """(field, from, to) of one timeline item, of a field among `fields`; None for an item
+    of another type or field. A closed event is one `status` change, its reason shown
+    when `resolution` is among the fields too, or else one `resolution` change, to
+    `closed` for a closing that names no reason."""
+    kind = str(item.get("__typename") or "")
+    if kind == "ClosedEvent":
+        reason = _reason(item)
+        if "status" in fields:
+            return (
+                "status",
+                "open",
+                f"closed ({reason})" if reason and "resolution" in fields else "closed",
+            )
+        return ("resolution", "", reason or "closed") if "resolution" in fields else None
+    if kind == "ReopenedEvent":
+        return ("status", "closed", "open") if "status" in fields else None
+    if kind == "RenamedTitleEvent":
+        if "title" not in fields:
+            return None
+        return "title", str(item.get("previousTitle") or ""), str(item.get("currentTitle") or "")
+    paired = _PAIRED.get(kind)
+    if paired is None or paired[0] not in fields:
+        return None
+    field_name, unsets = paired
+    value = _value_of(item, field_name)
+    return (field_name, value, "") if unsets else (field_name, "", value)
+
+
+def field_changes(
+    nodes: Sequence[Mapping[str, Any]], fields: Collection[str], *, issue_url: str
+) -> tuple[IssueEvent, ...]:
+    """The issue's timeline items as field changes, one event an item, of `fields` alone:
+    each by its actor's login keyed `id:<databaseId>`, linked to the item where it has a
+    link (a closed event) and to the issue otherwise."""
+    events: list[IssueEvent] = []
+    for item in nodes:
+        change = _change(item, fields)
+        if change is None:
+            continue
+        actor = item.get("actor")
+        events.append(
+            IssueEvent(
+                field=change[0],
+                from_value=change[1],
+                to_value=change[2],
+                actor=login_of(actor),
+                actor_id=user_id_of(actor, "databaseId"),
+                actor_non_human=non_human(actor),
+                at=_at(item.get("createdAt")),
+                url=str(item.get("url") or "") or issue_url,
+                event_id=str(item.get("id") or ""),
+            )
+        )
+    return tuple(events)
+
+
+def history_of(
+    nodes: Sequence[Mapping[str, Any]], total: int, fields: Collection[str], *, issue_url: str
+) -> IssueHistory:
+    """The issue's history as its timeline read answered it: the first item and the
+    latest, and `total`, the count of every item of the fields' types."""
+    events = field_changes(nodes, fields, issue_url=issue_url)
+    return IssueHistory(events, max(total, len(events)))
+
+
 def ignore_lists(record: IssueRecord, item: Mapping[str, Any]) -> IgnoreLists:
     """The composer's ignore lists for a record: the item's ignored labels, issue authors
     and commenters, each in the record's own spellings (the item holds them lower-cased,
-    and the composer matches whole and in case). A listed issue's labels and author were
-    checked before its comments were read (`ignored`); a pull request read again by
-    itself is checked here, where the composer drops it."""
+    and the composer matches whole and in case), a login matched as `listed_login` does.
+    A commenter is held with whether it is a bot, since GraphQL gives the bot `name[bot]`
+    the login `name`, the person `name`'s own: a list naming the bot keeps the person's
+    comments. A listed issue's labels and author were checked before its comments were
+    read (`ignored`); a pull request read again by itself is checked here, where the
+    composer drops it."""
     labels, authors = (
         set(item.get("ignore_labels") or ()),
         set(item.get("ignore_issue_authors") or ()),
     )
     commenters = set(item.get("ignore_comment_authors") or ())
+    author_listed = listed_login(authors, record.author, record.author_non_human)
     return IgnoreLists(
         labels=frozenset(lb for lb in record.labels if lb.lower() in labels),
-        issue_authors=frozenset({record.author} if record.author.lower() in authors else ()),
+        issue_authors=frozenset({record.author} if author_listed else ()),
         comment_authors=frozenset(
-            c.author for c in record.comments if c.author.lower() in commenters
+            (c.author, c.non_human)
+            for c in record.comments
+            if listed_login(commenters, c.author, c.non_human)
         ),
     )
 
@@ -535,18 +739,23 @@ def attested_ids(kind_options: Mapping[str, Any]) -> frozenset[int]:
     return frozenset(i for i in ids if type(i) is int) if isinstance(ids, list) else frozenset()
 
 
+# The reason a turn leaves a private repository no person attested `no_access` for, which a
+# fresh read takes as not public whatever the entry's `private` says (`readable_id`).
+PRIVATE_UNATTESTED: Final = "private_unattested"
+
+
 def readable_id(detail: Mapping[str, Any], key: str, kind_options: Mapping[str, Any]) -> int | None:
     """GitHub's id of the repository `key` (`repo_id_in`) when its issues are read as a turn
     reads them: its last turn found it public, or the stored attestation covers its id
     (`attested_ids`). None otherwise, for an entry that records no privacy too: a
     repository made private, or made again as private, after a person's statement is
-    never read. An entry left `private_unattested` is not public whatever its `private`
+    never read. An entry left PRIVATE_UNATTESTED is not public whatever its `private`
     says, since a turn that records no privacy keeps the one an earlier turn wrote."""
     repo_id = repo_id_in(detail, key)
     if repo_id is None:
         return None
     entry = detail["github_repositories"][key]
-    public = entry.get("private") is False and entry.get("status_reason") != "private_unattested"
+    public = entry.get("private") is False and entry.get("status_reason") != PRIVATE_UNATTESTED
     return repo_id if public or repo_id in attested_ids(kind_options) else None
 
 
@@ -563,6 +772,49 @@ PRIVATE_REPOSITORIES_ATTESTED = OptionSpec(
 )
 
 
+BOARD_RULES_MAX: Final = 20  # not a setting: the add and update ops' wire contract
+BOARD_RULE_CHARS: Final = 100  # not a setting: as BOARD_RULES_MAX
+BOARD_RULES_FORM: Final = (
+    f"a list of at most {BOARD_RULES_MAX} name patterns of 1 to {BOARD_RULE_CHARS} characters"
+)
+
+
+def parse_board_rules(raw: Any) -> tuple[str, ...]:
+    """The option `board_rules` as stored: at most BOARD_RULES_MAX patterns of 1 to
+    BOARD_RULE_CHARS printable characters, each once, in the order sent; [] clears them.
+    ValueError for any other value."""
+    if not isinstance(raw, list) or len(raw) > BOARD_RULES_MAX:
+        raise ValueError(BOARD_RULES_FORM)
+    for rule in raw:
+        if not isinstance(rule, str) or not 0 < len(rule) <= BOARD_RULE_CHARS:
+            raise ValueError(BOARD_RULES_FORM)
+        if not rule.isprintable():
+            raise ValueError(BOARD_RULES_FORM)
+    return tuple(dict.fromkeys(raw))
+
+
+def answer_board_rules(stored: Any) -> list[str] | None:
+    """The stored rules as a source's entry answers them; None while none is set."""
+    return list(stored) if stored else None
+
+
+# Name patterns over the titles of the repositories' owners' open boards: a board whose
+# title one matches is proposed for approval, and read only once an admin adds its number
+# to a repository item's `boards` (`github_boards.matching_rule`).
+BOARD_RULES = OptionSpec(
+    key="board_rules",
+    default=(),
+    parse=parse_board_rules,
+    expects=BOARD_RULES_FORM,
+    gate=GITHUB_BOARDS_MIGRATION,
+    answer=answer_board_rules,
+)
+
+
+# The fields of each issue's history its document shows as History turns.
+ISSUE_EVENT_FIELDS = event_fields_option("github")
+
+
 def _backport_refused(i: int, part: str, text: str) -> ValidationError:
     where = f"profile.backports[{i}].{part}"
     return ValidationError(f"{where}: {text}", reason="backport_rule_invalid", field=where)
@@ -570,9 +822,14 @@ def _backport_refused(i: int, part: str, text: str) -> ValidationError:
 
 @functools.lru_cache(maxsize=256)
 def _backport_regex(pattern: str) -> Any:
-    """A backport rule's pattern compiled under RE2, once a process: ValidationError for
-    one RE2 refuses or that compiles past its bounds (`reference_rules.compile_pattern`)."""
-    return reference_rules.compile_pattern(pattern, where="pattern")
+    """A backport rule's pattern compiled under RE2, once a process, or the text of the
+    refusal of one RE2 refuses or that compiles past its bounds
+    (`reference_rules.compile_pattern`): the cache keeps a refusal too, so a stored rule
+    this build cannot compile is not compiled again at every derive wave."""
+    try:
+        return reference_rules.compile_pattern(pattern, where="pattern")
+    except ValidationError as e:
+        return e.message.removeprefix("pattern: ")
 
 
 def check_backports(rules: Sequence[BackportRule]) -> None:
@@ -594,10 +851,9 @@ def check_backports(rules: Sequence[BackportRule]) -> None:
         for part, pattern in patterns.items():
             if pattern is None:
                 continue
-            try:
-                regex = _backport_regex(pattern)
-            except ValidationError as e:
-                raise _backport_refused(i, part, e.message.removeprefix("pattern: ")) from None
+            regex = _backport_regex(pattern)
+            if isinstance(regex, str):
+                raise _backport_refused(i, part, regex)
             if part == rule.reference and "n" not in regex.groupindex:
                 raise _backport_refused(i, part, "holds no group named n for the original's number")
 
@@ -616,11 +872,9 @@ def compiled_backports(rules: Sequence[BackportRule]) -> tuple[CompiledBackport,
     out = []
     for rule in rules:
         parts = {"head_branch": rule.head_branch, "title": rule.title}
-        try:
-            patterns = {part: _backport_regex(p) for part, p in parts.items() if p is not None}
-        except ValidationError:
-            patterns = None
-        out.append(CompiledBackport(rule, patterns))
+        patterns = {part: _backport_regex(p) for part, p in parts.items() if p is not None}
+        loaded = not any(isinstance(r, str) for r in patterns.values())
+        out.append(CompiledBackport(rule, patterns if loaded else None))
     return tuple(out)
 
 
@@ -661,6 +915,8 @@ def backport_links(
     whose labels it carries and that this build cannot compile decides nothing: it is
     counted `backport_rule_unloadable`, no later rule is tried, and BACKPORT_ASSERTER is
     held, so the stored link stays until a build that runs the rule derives it."""
+    if not rules:
+        return Contribution()
     head = str(inp.metadata.get(HEAD_REF_KEY) or "")
     title = _TITLE_NUMBER.sub("", inp.title, count=1)
     held = frozenset(t.casefold() for t in inp.tags)
@@ -729,10 +985,10 @@ def derive_pull(
     aliases (`commit_aliases`, at most `commits_max`) and, while `link_edges` is on, its
     backport link (`backport_links` under `backports`). Nothing for an issue, or for an
     item no sync wrote: no other writer may claim a commit."""
-    found = document_id(inp.owner_address, inp.metadata)
-    if not inp.writer_is_sync or found is None or not is_pull(inp.owner_address):
+    found = _ADDRESS_RE.fullmatch(inp.owner_address)
+    if not inp.writer_is_sync or found is None or found[3] != PULL_SEGMENT:
         return Contribution()
-    owner, repo, number = found["owner"], found["repo"], int(found["number"])
+    owner, repo, number = found[1], found[2], int(found[4])
     aliases, omitted = commit_aliases(inp, f"{owner}/{repo}", commits_max)
     made = (
         backport_links(inp, backports, owner, repo, number)
@@ -814,7 +1070,7 @@ SPEC = KindSpec(
     kind="github",
     item_types=tuple(ITEM_FIELDS["github"]),
     document_item_types=frozenset({ITEM_TYPE}),
-    options=(AUTHOR_TAGS, PRIVATE_REPOSITORIES_ATTESTED),
+    options=(AUTHOR_TAGS, PRIVATE_REPOSITORIES_ATTESTED, BOARD_RULES, ISSUE_EVENT_FIELDS),
     author_tags_default=frozenset({ITEM_TYPE}),
     ceiling=Terms("allowed"),
     capabilities=capabilities(
@@ -852,6 +1108,12 @@ __all__ = [
     "ADDRESS_ROOT",
     "BACKPORTS_RULE",
     "BACKPORT_ASSERTER",
+    "BOARDS_PERMISSION",
+    "BOARD_RULES",
+    "BOARD_RULES_FORM",
+    "BOARD_RULES_MAX",
+    "BOARD_RULE_CHARS",
+    "BOT_SUFFIX",
     "CHANGE_STATE_KEY",
     "CLOSED_BY_KEY",
     "CLOSED_UNMERGED",
@@ -863,22 +1125,28 @@ __all__ = [
     "DUPLICATE_OF_KEY",
     "GITHUB_LINKS_MIGRATION",
     "HEAD_REF_KEY",
+    "ISSUE_EVENT_FIELDS",
     "ITEM_TYPE",
+    "LINK_HOSTS",
     "MAX_DOCUMENT_ID_CHARS",
     "PRIVATE_REPOSITORIES_ATTESTED",
+    "PRIVATE_UNATTESTED",
     "PULLS_PERMISSION",
     "PULL_SEGMENT",
     "SHA_RE",
     "SPEC",
+    "TIMELINE_TYPES",
     "USER_ID_PREFIX",
     "AppCredential",
     "CompiledBackport",
     "address",
+    "answer_board_rules",
     "attestation",
     "attested",
     "attested_ids",
     "attested_sha256",
     "backport_links",
+    "boards_readable",
     "check_backports",
     "comment_of",
     "commit_address",
@@ -889,19 +1157,25 @@ __all__ = [
     "document",
     "document_id",
     "duplicate_targets",
+    "field_changes",
     "file_id",
-    "ignore_digest",
+    "history_of",
     "ignore_lists",
     "ignored",
+    "ignored_label",
     "is_pull",
     "issue_facts",
+    "link_addresses",
+    "listed_login",
     "login_of",
     "node_metadata",
     "nodes_of",
     "non_human",
     "parse_attested",
+    "parse_board_rules",
     "parse_credential",
     "pull_address",
+    "pull_digest",
     "pulls_readable",
     "readable_id",
     "record_of",
@@ -911,8 +1185,10 @@ __all__ = [
     "repo_id_of",
     "repositories_of",
     "revision",
+    "revision_digest",
     "synced_at",
     "tags",
     "takes_pulls",
+    "timeline_types",
     "user_id_of",
 ]

@@ -4,11 +4,17 @@ an answer, and its row's `refusal_exit` on a refusal or a server out of reach.
 
 `tests/unit/dedicated_commands.json` holds one row per command: `cli` (`sdk`, the SDK's
 `loom`; `server`, the server package's), its `words`, the `ops` it calls (an op name, or a
-`/v1/...` route), `json`, `refusal_exit` (1, or 2 for the `docs` family, whose commands
-exit 2 when they could not run), an `example` run and the `answers` the fake server gives
-it: one per op or route the example calls, each op's validated against the op's output
-model, or the path of a JSON file holding them. In an example, `{tmp}` is the test's
-temporary directory and a path under `tests/` resolves from the repository root.
+`/v1/...` route), `json` (true: the command takes `--json`), `refusal_exit` (1, or 2 for
+the `docs` family, whose commands exit 2 when they could not run), an `example` run,
+`more_examples` for a command whose flags change what it calls or reads (optional: between
+them, the examples call every op of `ops`), and the `answers` the fake server gives them:
+one per op or route an example calls, each op's validated against the op's output model,
+or the path of a JSON file holding them. In an example, `{tmp}` is the test's temporary
+directory and a path under `tests/` resolves from the repository root. A command that
+reads the stores in place of calling its op (`loom doctor`) names the function that reads
+them as `checks`: the fake server answers it as the op, its checks pass on an answer and
+fail on a refusal or a server out of reach, and the functions it names as `other_checks`
+find nothing.
 
 `CENSUS_COMMANDS` names each command with the flag that brings it into the census; a
 command needs a row once that flag (or, with none, the command) is in its parser.
@@ -61,6 +67,7 @@ CENSUS_COMMANDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("sdk", ("live", "source", "list"), None),
     ("sdk", ("live", "source", "rotate"), None),
     ("sdk", ("live", "source", "remove"), None),
+    ("sdk", ("live", "catalogue", "confirm"), None),
     ("sdk", ("live", "query"), None),
     ("sdk", ("compliance", "export"), None),
     ("sdk", ("compliance", "declassify"), None),
@@ -68,15 +75,23 @@ CENSUS_COMMANDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("sdk", ("erasure", "speaker", "export"), None),
     ("sdk", ("erasure", "export"), "--json"),
     ("sdk", ("parity", "run"), None),
+    ("sdk", ("review", "purge-orphaned"), None),
     ("sdk", ("memory", "import"), None),
     ("sdk", ("namespace", "set"), None),
+    ("sdk", ("suites", "decisions", "sample"), None),
+    ("sdk", ("suites", "decisions", "label"), None),
+    ("sdk", ("suites", "decisions", "report"), None),
     # `loom token create` calls `/v1/me/*` routes, not an op, and always prints JSON;
     # tests/unit/test_sdk_cli.py holds its exits.
     ("sdk", ("docs", "search"), "--whole"),
     ("sdk", ("docs", "cat"), "--chars"),
     ("sdk", ("whoami",), "--json"),
     ("sdk", ("worklist",), "--json"),
+    ("sdk", ("guardrails", "screen-terms", "list"), None),
     ("sdk", ("guardrails", "screen-terms", "set"), None),
+    ("sdk", ("guardrails", "screen-terms", "add"), None),
+    ("sdk", ("guardrails", "screen-terms", "remove"), None),
+    ("sdk", ("guardrails", "screen-terms", "detectors"), None),
 )
 # A refusal every command meets the same way.
 REFUSED = (403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "refused"}})
@@ -116,12 +131,37 @@ def _id(row: dict[str, Any]) -> str:
     return f"{row['cli']}: {' '.join(row['words'])}"
 
 
+def _examples(row: dict[str, Any]) -> list[list[str]]:
+    return [row["example"], *row.get("more_examples", ())]
+
+
 def answers(row: dict[str, Any]) -> dict[str, Any]:
     """The row's answers, read from the file it names when it names one."""
     given = row["answers"]
     if isinstance(given, str):
         return dict(json.loads((ROOT / given).read_text(encoding="utf-8")))
     return dict(given)
+
+
+def _checking(
+    row: dict[str, Any], answer: Answer, monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[str, dict]]:
+    """Answer the row's `checks` as its op: no finding on an answer, one failed check
+    otherwise. Its `other_checks` find nothing. The calls seen, in order."""
+    from server.cli.doctor import FAIL
+
+    seen: list[tuple[str, dict]] = []
+    (op,) = row["ops"]
+
+    def checks(*_: Any, **__: Any) -> list[tuple[str, str, str]]:
+        seen.append((op, {}))
+        status, _answer = answer(op, {})
+        return [] if status == 200 else [(op, FAIL, f"answered {status}")]
+
+    monkeypatch.setattr(row["checks"], checks)
+    for other in row["other_checks"]:
+        monkeypatch.setattr(other, lambda *_, **__: [])
+    return seen
 
 
 def run(
@@ -139,9 +179,11 @@ def run(
         monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp / "token")
         seen = sdk_answers(monkeypatch, answer)
         return sdk_cli.main(argv), seen
+    checked = _checking(row, answer, monkeypatch) if "checks" in row else []
     seen = server_answers(monkeypatch, answer)
     args = PARSERS["server"].parse_args([*argv, "--server-url", SERVER, "--token", "t"])
-    return dispatch._dispatch(args), seen
+    status = dispatch._dispatch(args)
+    return status, checked + seen
 
 
 def _answering(row: dict[str, Any]) -> Answer:
@@ -162,7 +204,8 @@ def test_each_row_has_the_census_fields() -> None:
     for row in ROWS:
         assert row["cli"] in PARSERS and row["words"] and row["ops"], row
         assert row["json"] is True and row["refusal_exit"] in (1, 2), row
-        assert row["example"][: len(row["words"])] == row["words"], row
+        for example in _examples(row):
+            assert example[: len(row["words"])] == row["words"], row
         assert isinstance(row["answers"], dict | str), row
     keys = [_key(row) for row in ROWS]
     assert keys == sorted(keys) and len(set(keys)) == len(keys), "one row a command, sorted"
@@ -223,9 +266,14 @@ def test_a_bad_flag_exits_2(row: dict[str, Any], monkeypatch, tmp_path: Path) ->
 
 @pytest.mark.parametrize("row", ROWS, ids=_id)
 def test_success_exits_0(row: dict[str, Any], monkeypatch, tmp_path: Path) -> None:
-    """The example calls exactly the ops its row names."""
-    status, seen = run(row, _answering(row), monkeypatch, tmp_path)
-    assert status == 0 and {called for called, _ in seen} == set(row["ops"])
+    """The examples call exactly the ops their row names, between them."""
+    called: set[str] = set()
+    for example in _examples(row):
+        with monkeypatch.context() as patched:
+            status, seen = run({**row, "example": example}, _answering(row), patched, tmp_path)
+        assert status == 0, example
+        called |= {op for op, _ in seen}
+    assert called == set(row["ops"])
 
 
 @pytest.mark.parametrize("row", ROWS, ids=_id)
@@ -248,8 +296,8 @@ def test_refusal_exit_is_1_outside_docs(row: dict[str, Any]) -> None:
 
 
 def test_a_server_command_runs_against_its_fake(monkeypatch, tmp_path: Path) -> None:
-    """The server package's leg of `run`, on a command no row names yet: an answer exits
-    0, a refusal and a server out of reach exit 1."""
+    """The server package's leg of `run`: an answer exits 0 with the body the command
+    sent, a refusal and a server out of reach exit 1."""
     row = {
         "cli": "server",
         "example": ["knowledge", "source", "list", "--org", "acme", "--namespace", "team"],

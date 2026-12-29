@@ -9,12 +9,14 @@ binding's health counts under one scope over all its namespaces."""
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
 
+from server.core.field_classes import MASKED, Declaration
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationDef
 from server.tracker.api.models import TrackerSimilarInput
@@ -26,6 +28,7 @@ from server.tracker.domain.sources import DbSource
 from server.tracker.store.source import TrackerSource
 from tests.fixtures.links.link_world import LinkWorld
 from tests.unit import _tracker_loom as tl
+from tests.unit._field_class_world import classed_world
 
 REPO = tl.REPO
 SPEC = store_loom.filled(
@@ -1066,6 +1069,95 @@ async def test_a_search_that_did_not_finish_is_no_empty_answer(
     assert out.items == [] and loom.mentions == []
 
 
+# --- a field class hidden from the request -------------------------------------------------
+
+# A read namespace the caller views declares a classed field, and the caller holds no class.
+CLASSED = Declaration("team", "customer", "customer_id", "facet:gh/r1")
+_READS: dict[str, Callable[[TrackerSource], Awaitable[Any]]] = {
+    "edges_for": lambda src: loom_reads.edges_for(src, [ref(5)], None),
+    "item_documents": lambda src: loom_reads.item_documents(src, {5: [("issue", ref(5))]}),
+    "fetch": lambda src: loom_reads.fetch(src, {5: ("team", issue(5))}),
+    "graph_edges": lambda src: loom_reads.graph_edges(src, ("team", issue(5))),
+    "similar": lambda src: loom_reads.similar(src, _similar(text="crash on start")),
+}
+
+
+@pytest.mark.parametrize("read", sorted(_READS))
+async def test_no_read_of_the_binding_serves_a_request_a_class_is_hidden_from(
+    monkeypatch: pytest.MonkeyPatch, world, fetched, checked, searched, read: str
+) -> None:
+    """Each read asks the binding's scope first, which is refused: no statement, link
+    read, in-process document read or search runs for the request."""
+    from server.tracker.domain.errors import TrackerUnavailable
+
+    classed_world(monkeypatch, [CLASSED])
+    gate = tl.install(monkeypatch, Gate(respond=items))
+    with pytest.raises(TrackerUnavailable, match="'customer_id'"):
+        await _READS[read](_source())
+    assert gate.statements == [] and (world.pages, world.head_reads) == ([], [])
+    assert (fetched, checked.names, searched.sent) == ([], [], [])
+
+
+async def test_a_subjects_edges_mask_a_link_under_a_field_class_hidden_where_its_asserting_item_is_stored(
+    monkeypatch: pytest.MonkeyPatch, checked
+) -> None:
+    """The item's document is stored in `team`, a read namespace that classes nothing, and
+    a document in `pub`, which hides `customer` from the request, asserts a link to it
+    with a note that spells a value it holds: the edge the binding serves reads `masked`
+    in the place of the value, with one values read that names the asserting item. `pub`
+    is outside the binding's read namespaces: a class hidden in one of those refuses the
+    read at the binding's scope. Fails when the graph alone of several items is served
+    without its masking."""
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
+    from server.knowledge.app import fetch_items, read_receipts
+
+    async def read_one(request: KnowledgeGetInput) -> KnowledgeGetOutput:
+        raise AssertionError("a read of the graph alone read a document")
+
+    async def get(request: KnowledgeGetInput) -> KnowledgeGetOutput:
+        return await fetch_items.handle_items(request, read_one, None)
+
+    links = LinkWorld(reach={"pub", "team"})
+    links.doc(issue(5), ns="team")
+    links.doc("docs/p.md")
+    links.link("docs/p.md", "docs/p.md", issue(5), attributes={"note": "about ACME-8"})
+    links.install(monkeypatch)
+    classed = classed_world(
+        monkeypatch, [Declaration("pub", "customer", "customer_id", "facet:plans/customer")]
+    )
+    classed.value("docs/p.md", "ACME-8", ns="pub")
+    monkeypatch.setattr(read_receipts, "receipted_knowledge_get", get)
+
+    edges = await loom_reads.graph_edges(LoomSource(_scope("team")), ("team", issue(5)))
+
+    assert [e.attributes for e in edges or []] == [{"note": f"about {MASKED}"}]
+    assert [sorted(items) for items, _, _ in classed.reads] == [[("pub", "docs/p.md")]]
+    assert checked.names == ["team"]
+
+
+# --- a restricted tracker namespace that declares no audience ------------------------------
+
+
+@pytest.mark.parametrize("read", sorted(_READS))
+async def test_no_read_of_the_binding_serves_a_restricted_namespace_with_no_audience(
+    monkeypatch: pytest.MonkeyPatch, world, fetched, checked, searched, read: str
+) -> None:
+    """Each read is refused at its admission with `AudienceRequired` naming the audience:
+    no read scope is built, and no statement, link read, in-process document read or
+    search runs for the request."""
+    from server.tracker.domain.errors import AudienceRequired
+
+    tl.bind(monkeypatch, tl.loom_row(spec=SPEC, restricted=True))
+    gate = tl.install(monkeypatch, Gate(respond=items))
+    gate.restricted.add(tl.NAMESPACE)
+    with pytest.raises(AudienceRequired) as refused:
+        await _READS[read](_source())
+    assert refused.value.lacking == ["audience"]
+    assert (gate.scopes, gate.statements) == ([], [])
+    assert (world.pages, world.head_reads) == ([], [])
+    assert (fetched, checked.names, searched.sent) == ([], [], [])
+
+
 # --- a binding's health ------------------------------------------------------------------
 
 
@@ -1098,9 +1190,9 @@ def counted(monkeypatch: pytest.MonkeyPatch) -> Counted:
     seen = Counted()
     read_scope = loom_gate.read_scope
 
-    async def scoped(cfg: TrackerNamespace) -> ReadScope:
+    async def scoped(cfg: TrackerNamespace, **kw: Any) -> ReadScope:
         seen.cfgs.append(cfg)
-        return await read_scope(cfg)
+        return await read_scope(cfg, **kw)
 
     async def query_rows(sql: str, params: Any, *, scope: ReadScope, tag: str, **kw: Any) -> Any:
         seen.statements.append((sql, scope, tag))
@@ -1212,6 +1304,37 @@ async def test_health_with_no_readable_namespace_counts_every_figure_zero(
         "unreadable_namespaces": 3,
     }
     assert counted.statements == []
+
+
+async def test_health_and_the_address_count_are_served_where_a_class_is_hidden(
+    monkeypatch: pytest.MonkeyPatch, counted
+) -> None:
+    """The health statements and the address count select a family, a field name, a
+    relation type and counts, and no value, so a request a field class is hidden from in a
+    read namespace it views reads them. A column added to one of them fails here."""
+    classed_world(monkeypatch, [CLASSED])
+    assert await loom_reads.ids_following_addresses(_two_namespaces(), SPEC) == 2
+    health = await loom_reads.health(_two_namespaces(), SPEC)
+    assert health.model_dump() == {
+        "items": {"change": 4, "issue": 6},
+        "ids_follow_addresses": 2,
+        "columns": {"base_branch": 0.0, "merged_at": 0.0, "state": 0.25},
+        "links": {"duplicate_of": 0, "fixes": 3, "references": 0},
+        "unreadable_namespaces": 1,
+    }
+    # the text before each statement's first FROM: what it selects
+    assert {(tag, sql.split(" FROM ", 1)[0]) for sql, _, tag in counted.statements} == {
+        (
+            "health_items",
+            "SELECT family, uniqExact(source_uri) AS n,"
+            " uniqExactIf(source_uri, host_document_id = '') AS unkeyed",
+        ),
+        (
+            "health_columns",
+            "SELECT d.family AS family, f.field AS field, uniqExact(d.source_uri) AS n",
+        ),
+        ("health_links", "SELECT rel_type, count() AS n"),
+    }
 
 
 @pytest.mark.parametrize("read", ["health", "ids_following_addresses"])

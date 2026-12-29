@@ -180,8 +180,9 @@ def test_applied_names_a_leg_served_off_and_one_whose_statement_failed() -> None
 
 
 class _Chunks:
-    """A ClickHouse whose vector scan answers `rows`; records each statement and the
-    query tag it ran under."""
+    """A ClickHouse whose vector scan answers `rows`, from the copy's ranking and the read
+    of the ranked rows at their keys; records each statement and the query tag it ran
+    under."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows, self.asked, self.tags = rows, [], []
@@ -189,7 +190,7 @@ class _Chunks:
     async def query_all(self, sql: str, params: Any = None, settings: Any = None) -> Any:
         self.asked.append((sql, params or {}))
         self.tags.append(current_query_tag())
-        return self.rows if "ORDER BY distance ASC" in sql else []
+        return self.rows if "ORDER BY distance ASC" in sql or "{keys:" in sql else []
 
 
 def _row(uri: str, distance: float, query_distance: float) -> dict[str, Any]:

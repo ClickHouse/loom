@@ -1,14 +1,21 @@
-"""One org whose collections an audience reads apart, for the audience read and leakage
-cases (`test_audience_reads.py`, `test_audience_leakage.py`), against a live server
-that requires a bearer.
+"""One org whose collections an audience reads apart, for the audience cases, against a
+live server that requires a bearer.
 
 The person `ana` (a session, pinned to no user) made the collections K, S, P and J. She
-granted K to the group `g`, P to everyone and J to the group `h`, whose one member, the
-person `bob`, is `g`'s too, and S to no one. Each holds a document and a shared memory
-with a word of its own, and K holds a memory of one user too. Beside them ana writes to
-the memory namespaces M and N by grant: bob reads M by a grant of his own, and N no one
-but ana. M holds three memories and N one, written last. The same org without S is made
-apart (`with_s`).
+granted K to the group `g`, P to everyone and J to the group `h`, and S to no one. The
+one member of both groups is `user:bob`, so each is a group with a member, which an
+audience can name (`sharing.groups_with_members`). A group member is `user:` and an id,
+the subject an end user's token carries. The gate matches a member against the exact
+token subject (`sharing._held_by`), and a person's own token never carries a `user:`
+subject, so the person `bob` reads K and J by grants of his own. As an audience,
+`user:bob` names that person instead. Each collection holds a document and a shared
+memory with a word of its own, and K holds a memory of one user too. Beside them ana
+writes to the memory namespaces M and N by grant: bob reads M by a grant of his own, and
+N no one but ana. M holds three memories and N one, written last. The same org without S
+is made apart (`with_s`).
+
+`person_accounts` and `scim_group` give any test's org the persons and the groups an
+audience names.
 """
 
 from __future__ import annotations
@@ -26,7 +33,8 @@ from tests.integration._resources import past_rate_limit_sync, seed_namespaces, 
 READER = "ana"
 # The user of K's memory of one user.
 USER_ID = f"{READER}-user"
-# A member of both groups, who reads M by a grant and S and N not at all.
+# The person who reads K, J and M by grants of his own, and S and N not at all.
+# `user:bob`, an end user with the same id, is the one member of both groups.
 OTHER = "bob"
 # The words every document and memory holds beside its own.
 PHRASE = "quarterly renewal plan"
@@ -57,6 +65,8 @@ class World:
     user_word: str = ""
     # The shared memory of each collection, by collection.
     memory_ids: dict[str, str] = field(default_factory=dict)
+    # The id of ana's session, which every mint of `token` names.
+    session: str = ""
 
     def post(
         self,
@@ -92,45 +102,15 @@ class World:
 
     def scim_group(self, group: str, *members: str, idp: str | None = None) -> None:
         """The group `group` of the org `idp` administers, with `members`."""
-        r = httpx.post(
-            f"{self.base}/scim/v2/Groups",
-            json={"externalId": group, "members": [{"value": m} for m in members]},
-            headers={"Authorization": f"Bearer {idp or self.idp}"},
-            timeout=30,
-        )
-        assert r.status_code == 201, r.text[:400]
-        acl_change_adopted()
+        scim_group(self.base, idp or self.idp, group, *members)
 
 
 _WORLDS: dict[tuple[str, bool], World] = {}
 
 
-def person_token(
-    mint: Callable[..., str], org: str, subject: str = READER, *, aud_principal: str = ""
-) -> str:
-    """A signed-in session of the person `subject`: pinned to no user, so an audience
-    may narrow its reads; with `aud_principal`, bound to that audience."""
-    return mint(
-        org=org,
-        namespaces=["*"],
-        roles=["writer"],
-        subject=subject,
-        is_service_account=False,
-        session_id=uuid.uuid4().hex,
-        ttl_seconds=1800,
-        aud_principal=aud_principal,
-    )
-
-
-def audience_world(
-    base: str, mint: Callable[..., str], ch_client: Any, *, with_s: bool = True
-) -> World:
-    """The org of the audience cases, made once per server; without S when `with_s` is
-    false."""
-    if (base, with_s) in _WORLDS:
-        return _WORLDS[base, with_s]
-    org, tag = unique_org("audience"), uuid.uuid4().hex[:6]
-    # The accounts of ana and bob, so `user:ana` and `user:bob` name persons of the org.
+def person_accounts(ch_client: Any, org: str, *persons: str) -> None:
+    """The accounts of `persons` in `org`, so `user:<person>` names a person of the org.
+    Seeded before any request names the org, so no cache holds its directory."""
     seed_namespaces(
         ch_client,
         [
@@ -141,15 +121,71 @@ def audience_world(
                 "contact_email": f"{person}@example.com",
                 "password_hash": "",
             }
-            for person in (READER, OTHER)
+            for person in persons
         ],
     )
+
+
+def scim_group(base: str, idp: str, group: str, *members: str) -> None:
+    """The group `group`, with `members`, of the org whose identity provider token is
+    `idp`, once every replica adopted it."""
+    r = httpx.post(
+        f"{base}/scim/v2/Groups",
+        json={"externalId": group, "members": [{"value": m} for m in members]},
+        headers={"Authorization": f"Bearer {idp}"},
+        timeout=30,
+    )
+    assert r.status_code == 201, r.text[:400]
+    acl_change_adopted()
+
+
+def person_token(
+    mint: Callable[..., str],
+    org: str,
+    subject: str = READER,
+    *,
+    aud_principal: str = "",
+    session_id: str = "",
+) -> str:
+    """A signed-in session of the person `subject`: pinned to no user, so an audience
+    may narrow its reads; with `aud_principal`, bound to that audience. `session_id`
+    names the session, a new one when empty."""
+    return mint(
+        org=org,
+        namespaces=["*"],
+        roles=["writer"],
+        subject=subject,
+        is_service_account=False,
+        session_id=session_id or uuid.uuid4().hex,
+        ttl_seconds=1800,
+        aud_principal=aud_principal,
+    )
+
+
+def _tokens(mint: Callable[..., str], org: str, session: str) -> tuple[str, str]:
+    """ana's token for her session `session` and the identity provider's, minted now."""
+    idp = mint(org=org, namespaces=["*"], roles=["org_admin"], subject="audience-idp")
+    return person_token(mint, org, session_id=session), idp
+
+
+def audience_world(
+    base: str, mint: Callable[..., str], ch_client: Any, *, with_s: bool = True
+) -> World:
+    """The org of the audience cases, made once per server; without S when `with_s` is
+    false. Each call mints its tokens: a run outlives the ones the org was made with."""
+    if (base, with_s) in _WORLDS:
+        world = _WORLDS[base, with_s]
+        world.token, world.idp = _tokens(mint, world.org, world.session)
+        return world
+    org, tag, session = unique_org("audience"), uuid.uuid4().hex[:6], uuid.uuid4().hex
+    person_accounts(ch_client, org, READER, OTHER)
+    token, idp = _tokens(mint, org, session)
     world = World(
         base=base,
         org=org,
         tag=tag,
-        token=person_token(mint, org),
-        idp=mint(org=org, namespaces=["*"], roles=["org_admin"], subject="audience-idp"),
+        token=token,
+        idp=idp,
         k=f"col-k-{tag}",
         s=f"col-s-{tag}" if with_s else "",
         p=f"col-p-{tag}",
@@ -158,6 +194,7 @@ def audience_world(
         other_group=f"h{tag}",
         m=f"mem-m-{tag}",
         n=f"mem-n-{tag}",
+        session=session,
     )
     for namespace in world.collections():
         world.ok("collection.create", {"namespace": namespace})
@@ -167,6 +204,8 @@ def audience_world(
         (world.k, f"group:{world.group}"),
         (world.p, "everyone"),
         (world.j, f"group:{world.other_group}"),
+        (world.k, OTHER),
+        (world.j, OTHER),
     ):
         world.ok("grants.create", {"namespace": namespace, "subject": subject, "role": "viewer"})
     for namespace in world.collections():
@@ -217,7 +256,7 @@ def _memory_namespaces(world: World) -> None:
         (world.n, (world.n_key, PHRASE)),
     ]:
         body = {"namespace": namespace, "agent": "a", "memory_key": key, "value": value}
-        world.ok("memory.set", body)
+        world.ok("memory.set", body | {"wait_for_verdict": True})
 
 
 def without_request_id(answer: httpx.Response) -> Any:

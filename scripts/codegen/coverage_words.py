@@ -1,11 +1,12 @@
 """Generate the coverage words of `server/core/read_envelope.py` for their ports outside
-the server: the dashboard's module (`frontend/src/lib/coverageWords.ts`), which names a
-leg, its state and its reason as the summary sentence does, and the fixture
+the server: the dashboard's module (`frontend/src/lib/coverageWords.ts`) and the chat
+app's (`chat_app/loom_chat_app/coverage_words.py`), each of which names a leg, its state
+and its reason as the summary sentence does, and the fixture
 tests/fixtures/coverage_phrases.json, the server's `leg_phrase` over every leg, state and
 reason, that each port's phrase is tested against.
 
-    python scripts/codegen/coverage_words.py          # rewrite both files
-    python scripts/codegen/coverage_words.py --check  # exit 1 when one is stale
+    python scripts/codegen/coverage_words.py          # rewrite every target
+    python scripts/codegen/coverage_words.py --check  # exit 1 when any is stale
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ if str(ROOT) not in sys.path:  # run as a file
 
 import argparse  # noqa: E402
 
-from scripts.codegen.common import GeneratedFile  # noqa: E402
+from scripts.codegen.common import GeneratedFile, ruff_format  # noqa: E402
 from server.core.errors import BackendUnavailableError  # noqa: E402
 from server.core.read_envelope import (  # noqa: E402
     ABSENCE_SENTENCE,
@@ -115,6 +116,60 @@ def render_typescript() -> str:
     )
 
 
+_CHAT_APP_MODULE = Path("chat_app") / "loom_chat_app" / "coverage_words.py"
+# `leg_words` and `leg_phrase` of read_envelope.py line for line, which the chat app cannot
+# import; its test_coverage_words holds them to the fixture.
+_PY_FUNCTIONS = """\
+def leg_words(leg: str) -> str:
+    \"\"\"The leg named `leg` as the summary sentence names it.\"\"\"
+    if leg.startswith("live:"):
+        return f"{LIVE_LEG_WORDS} {leg.removeprefix('live:')}"
+    return LEG_WORDS.get(leg, leg)
+
+
+def leg_phrase(leg: str, state: str | None, reason: str | None) -> str:
+    \"\"\"`<leg words> (<state words>[: <reason words>])`. A state with no words
+    (`searched`, `partial` or None) and a reason with no words (an error code or None)
+    add nothing; with neither, the parenthesis is left out.\"\"\"
+    detail = ": ".join(
+        p for p in (STATE_WORDS.get(state or ""), REASON_WORDS.get(reason or "")) if p
+    )
+    return f"{leg_words(leg)} ({detail})" if detail else leg_words(leg)
+"""
+
+
+def _py_dict(name: str, words: Mapping[str, str]) -> str:
+    rows = "".join(
+        f"    {json.dumps(code)}: {json.dumps(text, ensure_ascii=False)},\n"
+        for code, text in words.items()
+    )
+    return f"{name}: Final[Mapping[str, str]] = {{\n{rows}}}\n"
+
+
+def render_python() -> str:
+    reasons = ", ".join(json.dumps(code) for code in sorted(NARROWING_REASONS))
+    text = "\n".join(
+        (
+            '"""The words a read\'s coverage names a leg, its state and its reason in, and the\n'
+            "phrase a leg reads as in the summary sentence (server/core/read_envelope.py).\n"
+            f'{_GENERATED}\n"""\n',
+            "from __future__ import annotations\n",
+            "from collections.abc import Mapping\nfrom typing import Final\n",
+            "# A leg with no entry reads as its own name.\n" + _py_dict("LEG_WORDS", LEG_WORDS),
+            "# Every leg state but searched and partial, which have none.\n"
+            + _py_dict("STATE_WORDS", STATE_WORDS),
+            "# Every leg reason; an error code a failed leg carries has none.\n"
+            + _py_dict("REASON_WORDS", REASON_WORDS),
+            "# A leg skipped for one of these reasons was narrowed away by the request.\n"
+            f"NARROWING_REASONS: Final = frozenset({{{reasons}}})\n",
+            "# A live:<name> leg reads these words and the name.\n"
+            f"LIVE_LEG_WORDS: Final = {json.dumps(LIVE_LEG_WORDS, ensure_ascii=False)}\n",
+            _PY_FUNCTIONS,
+        )
+    )
+    return ruff_format(text, _CHAT_APP_MODULE.as_posix())
+
+
 def _cases() -> list[dict[str, str | None]]:
     """The documents leg under every state and none crossed with every reason, an error
     code and none, then every leg, a live leg and an unlisted one as unavailable."""
@@ -143,6 +198,7 @@ TARGETS = (
         render_typescript,
     ),
     (GeneratedFile(ROOT / "tests" / "fixtures" / "coverage_phrases.json", COMMAND), render_fixture),
+    (GeneratedFile(ROOT / _CHAT_APP_MODULE, COMMAND), render_python),
 )
 
 

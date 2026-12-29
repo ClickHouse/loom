@@ -4,12 +4,15 @@ ALL code-plane SQL lives in this package — workers, handlers, and services sta
 SQL-free. The CH client is injected (default = server.core.ch.get_client())
 so unit tests can supply a mock (repository convention).
 
-NO PREWHERE in this plane, deliberately: a multi-condition PREWHERE (org AND
-namespace) over multi-part code_edges can return a fraction of the matching rows
-(granule pruning across parts with this deep key). Correctness beats the marginal
-PREWHERE win, so every read here filters in plain WHERE. A PREWHERE may return only
-behind a setting, with tests/integration/test_code_plane_prewhere_parity.py green on
-the deployed ClickHouse and a wall-clock win measured.
+Reads filter in plain WHERE, and the planner moves what pays into PREWHERE. Under
+FINAL that move depends on the release's default for `optimize_move_to_prewhere_if_final`,
+so a FINAL read can name its key filters in an explicit PREWHERE: sort-key columns only,
+which every version of a row passes or fails together, with tombstone and other
+row-state checks in WHERE, after FINAL (the incoming read of `edges_for_symbols`).
+tests/integration/test_code_plane_prewhere_parity.py compares PREWHERE with WHERE in
+those shapes over a multi-part table shaped like `code_edges`, on the oldest supported
+ClickHouse release and the latest; tests/integration/test_code_incoming_edges_final.py
+checks that the incoming read answers from each site's newest version.
 
 Layout: `rows` (column registries, row builders), `sql` (shared fragments and
 batched reads) and `symbol_rank` (pure row ranking) are leaves; `base` holds
@@ -56,10 +59,10 @@ from server.code.store.index.status import (
     counts_kept_s,
     parse_shared_counts,
     parse_shared_coverage,
-    state_fingerprint,
 )
 from server.code.store.index.symbol_rank import (
     SYMBOL_NOISE_PATH_RE,
+    ScipSite,
     collapse_outline_rows,
     demote_generated_paths,
     demote_member_rows,
@@ -68,6 +71,7 @@ from server.code.store.index.symbol_rank import (
     is_noise_path,
     prefer_scip_edges,
     return_type_from_signature,
+    scip_site,
 )
 
 __all__ = [
@@ -77,6 +81,7 @@ __all__ = [
     "CODE_SYMBOL_STATS_COLS",
     "CodeRepo",
     "SYMBOL_NOISE_PATH_RE",
+    "ScipSite",
     "VERSION_INVARIANT_COLS",
     "build_row",
     "closest_scores",
@@ -95,8 +100,8 @@ __all__ = [
     "parse_shared_coverage",
     "prefer_scip_edges",
     "return_type_from_signature",
+    "scip_site",
     "skip_tests_sql",
-    "state_fingerprint",
     "summary_stamp",
     "version_now",
 ]

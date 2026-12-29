@@ -16,6 +16,7 @@ import asyncio
 import base64
 import hashlib
 import io
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -255,6 +256,34 @@ async def test_an_export_is_a_job_two_runners_take_once_and_it_downloads_as_stor
     data = await _download(tid)
     assert (len(data), hashlib.sha256(data).hexdigest()) == (done.size, done.sha256)
     assert await _pass() == 0  # nothing left due
+
+
+async def test_the_open_absorbs_are_the_absorb_jobs_that_apply_queued_or_running(
+    clickhouse: _ClickHouse,
+) -> None:
+    """`open_absorbs`, which keeps a second absorb pass or abandon from being queued beside
+    one (`instance_transfers._refuse_beside`), reads the absorb jobs that apply and are
+    queued or running, oldest first: no plan, no transfer that ended and no other kind."""
+
+    def absorb(status: str, *, apply: bool, abandon: str = "") -> dict[str, Any]:
+        source = {"clickhouse": "", "postgres": "", "live": False, "abandon": abandon}
+        return store.new_row(
+            "absorb", status, "root", 24, orgs=["acme"], apply=apply, source=json.dumps(source)
+        )
+
+    rows = [
+        store.new_row("export", "queued", "root", 24, orgs=["acme"]),
+        absorb("queued", apply=True),
+        absorb("queued", apply=False),
+        absorb("running", apply=True, abandon="absorb:d:*"),
+        absorb("done", apply=True),
+        absorb("failed", apply=True),
+    ]
+    added = [await pg_transfers.add(row) for row in rows]
+    assert await pg_transfers.open_absorbs() == [
+        {"id": added[1]["id"], "source": added[1]["source"]},
+        {"id": added[3]["id"], "source": added[3]["source"]},
+    ]
 
 
 async def test_a_run_whose_token_was_taken_writes_no_part_and_no_outcome(

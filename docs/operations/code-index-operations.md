@@ -247,10 +247,11 @@ card for such a file. The globs apply to chunks written after they change:
 
 An entry whose `git_remote` is a local path or `file://` mirror is known by its `repo`,
 which a page add of the same repository must match: name a mirror of a repository on a
-host other than GitHub as `host/owner/name` in `repo`. Its repository id is the id of
-that name where the remote is a path on the machine: one that starts, after any
-remote-helper prefix, with `/`, `~/`, `./`, `../`, `file://`, or one letter followed by
-`:` and a `/` or a `\`
+host other than GitHub as `host/owner/name` in `repo`, with a host that is an IPv6
+address written in brackets, as the repository's remote spells it. Its repository id
+is the id of that name where the remote is a path on the machine: one that starts,
+after any remote-helper prefix, with `/`, `~/`, `./`, `../`, `file://`, or one letter
+followed by `:` and a `/` or a `\`
 ([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)).
 A relative path written with no leading `./`, such as `srv/git/acme/api.git`, is none
 of these: its text is read as `host/owner/name`, so the entry has the id of
@@ -759,7 +760,7 @@ cadence setting and default is in the [workers reference](../reference/workers.m
 
 | Worker                 | Flag                                     | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ---------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `code_ingest`          | `LOOM_CODE_INGEST_ENABLED` (on)          | every `LOOM_CODE_INGEST_INTERVAL_SECONDS`: fetch, then per first-parent commit re-chunk only changed content, refresh symbols and edges, tombstone deletions, build the merged PR's context pack, advance `git_head`. Hourly it also finds indexed files whose chunks predate their content at head and heals up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS` per pass. Every `LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` it purges the rows of a namespace's prefix twin that searches no longer serve, with a lightweight `DELETE` ([maintenance](maintenance.md#compaction-and-optimize)). Builds self-service first indexes.                                                                                                                     |
+| `code_ingest`          | `LOOM_CODE_INGEST_ENABLED` (on)          | every `LOOM_CODE_INGEST_INTERVAL_SECONDS`: fetch, then per first-parent commit re-chunk only changed content, refresh symbols and edges, tombstone deletions, build the merged PR's context pack, advance `git_head`. Hourly it also finds the files at head with no index row or with chunks older than their content, and ingests up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS` of them, the files with no row first. Every `LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` it purges the rows of a namespace's prefix twin that searches no longer serve, with a lightweight `DELETE` ([maintenance](maintenance.md#compaction-and-optimize)). Builds self-service first indexes.                                                                   |
 | `code_embed_recovery`  | `LOOM_CODE_EMBED_RECOVERY_ENABLED`       | embeds chunks left without a vector (provider outage, `--phase index`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `code_pr_history`      | `LOOM_CODE_PR_HISTORY_ENABLED`           | syncs newly merged PRs from GitHub, a Forgejo host or the git history of an entry with `forge: git`, and walks a GitHub entry's history window back (`LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR`); resolves the commits runs reported to merged PRs ([commits and pull requests](../features/runs.md#commits-and-pull-requests)), counted as `links_resolved` and `links_pending` in `/v1/admin/workers.status`, beside `trailer_markers` and `trailers_ambiguous` for the runs a merged PR's `Loom-Run:` trailer named, and `pr_reads_queued` and `prs_unchanged` for the merged PR descriptions it queued for read-back and those it held already ([decisions in pull requests](../features/tasks-and-decisions.md#decisions-in-pull-requests)) |
 | `code_pr_decisions`    | `LOOM_CODE_PR_HISTORY_ENABLED`           | reads the merged PR descriptions `code_pr_history` queued in a trunk whose read-back is on and writes the decisions they state as undecided decisions, within a daily number of PRs (`LOOM_CODE_PR_DECISIONS_MAX_PER_DAY`) and the namespace's daily cost cap ([decisions in pull requests](../features/tasks-and-decisions.md#decisions-in-pull-requests))                                                                                                                                                                                                                                                                                                                                                                                |
@@ -773,33 +774,39 @@ The per-language compiler-tier workers are in the next section.
 
 **Push-triggered refresh.** A CI job can call `POST /v1/code.refresh` (`WRITER`) right
 after a merge. It runs the same ingest pass immediately for that namespace on the replica
-that received it, under the namespace's lease (`code_refresh:<org>/<namespace>`). On a
-ClickHouse-only deployment, triggers landing on different replicas coalesce into one pass.
-In Postgres mode the `code_ingest` pass takes the same lease for each entry it runs, skips
-an entry another process holds and writes nothing more for one whose lease it lost. Once
-the entry's own work in the pass has ended, it records the entry's tier health and gives
-up its lease. Its fetch may predate the push, so a trigger waits for the lease, whoever
-holds it, and then runs its own pass: within `wait_timeout_seconds` with `wait=true`, or
-in the background for up to the `code_ingest` deadline. Only a trigger that finds a
-refresh already running or waiting on its replica answers `already_running`. When the
-lease store does not answer, a call with `wait=true` fails with 503 and can be sent again,
-and a background trigger runs no pass. It answers 404 for a namespace no entry configures,
-so the pusher never decides what gets indexed. It works with the poller disabled
-(`LOOM_CODE_INGEST_ENABLED=false`); a repository of such a deployment that no CI job has
-refreshed is the `code_repos_untriggered` health error
+that received it, under the namespace's lease (`code_refresh:<org>/<namespace>`). The
+`code_ingest` pass takes the same lease for each entry it runs, skips an entry another
+process holds and writes nothing more for one whose lease it lost. Once the entry's own work
+in the pass has ended, it records the entry's tier health and gives up its lease. Its fetch
+may predate the push, so a trigger waits for the lease, whoever holds it, and then runs its
+own pass: within `wait_timeout_seconds` with `wait=true`, or in the background for up to the
+`code_ingest` deadline. Only a trigger that finds a refresh already running or waiting on
+its replica answers `already_running`. When the lease store does not answer, a call with
+`wait=true` fails with 503 and can be sent again, and a background trigger runs no pass. It
+answers 404 for a namespace no entry configures, so the pusher never decides what gets
+indexed. It works with the poller disabled (`LOOM_CODE_INGEST_ENABLED=false`); a repository
+of such a deployment that no CI job has refreshed is the `code_repos_untriggered` health
+error
 ([trigger-only deployments](../features/code-index/freshness.md#trigger-only-deployments)).
 After the pass it rechecks the memories linked to the namespace's code under the link
 worker's per-repository lease, with no model call, so link state does not wait for the
-`memory_code_links` interval; a busy lease or a failed recheck is logged and left to
-that worker.
+`memory_code_links` interval; a busy lease or a failed recheck is logged and left to that
+worker.
 
 `loom code backfill`, except with `--phase embed`, and `loom code reconcile --heal` take the
 namespace's refresh lease (`code_refresh:<org>/<namespace>`) too, from before the run
-resolves the head to its end. Each waits for it up to the `code_ingest` deadline, so neither
-a refresh nor, in Postgres mode, the pass indexes the entry beside it, and `loom code ship`
-exits 75 while it writes. When the lease store does not answer, the run stops in Postgres
-mode and goes on without the lease under ClickHouse alone, as a refresh does. A run that
-loses the lease stops; run it again to resume.
+resolves the head to its end. Each waits for the lease up to the `code_ingest` deadline.
+While a run holds it, neither a refresh nor the pass indexes the entry. `loom code ship`
+waits for the lease up to the same deadline, then exits 75 naming its holder. A run whose
+wait ends with the lease still held stops before its first write and names the holder, such
+as `the code_ingest pass on <host>:<pid>:<id>`. When the lease store does not answer, the
+run stops too. A run that loses the lease before its last write stops with exit 1; run it
+again to resume. A backfill that loses it while its `--workers` processes retire, as they
+drain their last writes, waits for them: it keeps its exit and says so, unless one of them
+exits non-zero for a reason other than a Ctrl-C or SIGTERM: that fails the run. A
+`code.refresh` sent while one of these runs holds the lease waits for it, and runs no pass
+when the run outlasts that wait. With the poller off, send the trigger again once the run
+ends: a push that landed during it stays unindexed until the next trigger.
 
 Open pull requests are not indexed; the working tree stays the client's own.
 
@@ -903,9 +910,9 @@ repository whose `pyproject.toml` only serves its test tooling. Add tiers beside
 producer with `scip_extra_producers`. A tier the tree's build files identify, that the entry
 does not select and that has no watermark, is noted in `quality_warnings` with how to select
 it, and keeps that note when it is left out on purpose. A repository added from the
-dashboard keeps the producer it was added with and has no `scip_extra_producers`, so its
-note says that selecting the tiers means removing the repository, which purges its index,
-and adding it again with no producer. Each tier works in its own tree: the named producer
+dashboard keeps the tiers it was added with, so its note says that selecting the tiers
+means removing the repository, which purges its index, and adding it again with no
+producer, or with the tier in `scip_extra_producers`. Each tier works in its own tree: the named producer
 (C/C++ when the entry names none) in `scip_checkout_dir`, every other one in
 `<scip_checkout_dir>.<producer>`. On Loom Lite with `code_scip_apply` off, a tier that is
 switched off is noted with the variable that turns it on, with or without a watermark. While
@@ -962,7 +969,12 @@ DELETE FROM loom.code_index_state
 WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_py'
 ```
 
-Until that run applies, Python files are read against `scip_commit`, the C++ tier's
+A pass indexing the entry at that moment writes the watermark back, so check the worker's
+log and repeat. The first run logs `code_scip_py_delta: <namespace> full..<commit> applied`.
+A line for the entry after the DELETE with a base commit in place of `full`, or with
+`no Python changes in window`, is a pass that wrote the watermark back: delete it again.
+
+Until the first run applies, Python files are read against `scip_commit`, the C++ tier's
 watermark. On an entry with no C++ tier every Python file reads stale. On an entry with a
 C++ tier, a Python file changed since the Python tier last ran reads as current once the C++
 tier has run after the change, though its compiler rows are still the old ones.
@@ -2700,10 +2712,10 @@ and `code_embed_recovery`. Then run `loom code init` and `loom code backfill` fo
 namespace, as for the first index.
 
 A branch added from the Repositories page (`code.repo.add_branch`) needs none of this: its
-registry row records the namespace it was added from (`base_namespace`), which is its
-`embed_reuse_from`. The first index of the branch takes its vectors from the indexed
+registry row records the namespace it was added from, or the one the call names
+(`base_namespace`), which is its `embed_reuse_from`. The first index of the branch takes its vectors from the indexed
 sibling of the same repository whose files differ least from the branch's head (one on this
-worker, no stricter than the branch), and from the namespace it was added from when that
+worker, no stricter than the branch), and from that namespace when that
 cannot be told or two are as near. A vector is reused only for the same text under the same
 model, so the source changes the cost of the first index and never its rows. A branch whose
 row records no base namespace and has no such sibling embeds every chunk.
@@ -2712,25 +2724,28 @@ row records no base namespace and has no such sibling embeds every chunk.
 
 `loom code reconcile --namespace NS` lists indexed paths whose chunks predate their last
 change at the branch head; `--heal` re-ingests them without moving the watermark, then
-re-resolves the dependents of what it healed the way a commit does. It records each batch
-of `LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths in the `dependents_owed` row before it
-heals them, as a reconciliation does, so a run stopped between a heal and that step, or
-whose step fails, leaves them for the next `--heal` or reconciliation, which runs the step
-even with nothing stale. It exits 1 when that step fails. Paths past the step's cap wait
-in `dependents_pending` for the worker's next reconcile, which drains them
-(`LOOM_CODE_RECONCILE_ENABLED`).
+re-resolves the dependents of what it healed the way a commit does. It records each batch of
+`LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths in the `dependents_owed` row before it heals them,
+as a reconciliation does, so a run stopped between a heal and that step, or whose step
+fails, leaves them for the next `--heal` or reconciliation, which runs the step even with
+nothing stale. It exits 1 when that step fails. Paths past the step's cap wait in
+`dependents_pending` for the drain of the worker's next passes, up to
+`LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` paths a pass.
 
 **After an extractor change.** The code of the modules in `EXTRACTOR_MODULES`
-(`server/code/domain/extract/extractor_stamp.py`) and the grammar versions form the
-index's version stamp. The stamp hashes code tokens only; comment and docstring edits do
-not move it. When a deploy moves the stamp, `code_ingest` re-derives the live files of
-every namespace in the language families the change touches,
+(`server/code/domain/extract/extractor_stamp.py`) and the grammar versions form the index's
+version stamp. The stamp hashes code tokens only; comment and docstring edits do not move
+it. When a deploy moves the stamp, `code_ingest` re-derives the live files of every
+namespace in the language families the change touches,
 `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` files per pass, and runs only the stages (chunk,
-symbol, edge, guard) whose stamp moved. A move of the symbol stage takes a second walk
-over the same files for the edge and guard stages, which re-resolves their calls without
-writing chunks or embedding for a file unchanged since its last ingest, before the stamp
-completes. `code.index_status` shows progress
-in its `extractor_stamp*` state keys. On a large index this takes hours.
+symbol, edge, guard) whose stamp moved. A move of the symbol stage takes a second walk over
+the same files for the edge and guard stages, which re-resolves their calls without writing
+chunks or embedding for a file unchanged since its last ingest, before the stamp completes.
+`code.index_status` shows progress in its `extractor_stamp*` state keys. On a large index
+this takes hours. The walk waits while a dependents step is owed (`dependents_owed`), since
+the step's retries read their lookups from the rows it rewrites: `code.index_status` then
+warns that the re-chunk is paused behind the step, and a step that fails still fails the
+ingest tier with its own kind.
 
 **After a change outside the stamp** (a language lane, a facet, a new file type),
 existing rows are not healed automatically. Re-ingest the affected paths at the
@@ -2919,7 +2934,7 @@ copy.
 | Command                                      | Does                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom code compact [--table T] [--apply]`    | measures, and with `--apply` runs, `OPTIMIZE … FINAL` on a code vector table once its physical copies per key reach `LOOM_CODE_COMPACT_MIN_RATIO` (1.5), and waits for the merge; bulk passes do it themselves after `LOOM_CODE_COMPACT_AFTER_BULK_ROWS` rows ([maintenance](./maintenance.md#compaction-and-optimize)) |
-| `loom code warm <questions.txt>`             | asks each question once to populate shared `code.ask` answers (text lines or JSONL with `question`); a valid answer hit avoids fresh synthesis, but query embedding can still cost                                                                                                                                      |
+| `loom code warm <questions.txt>`             | asks each question once, as `code.ask` would, to populate shared `code.ask` answers and briefly kept abstentions (text lines or JSONL with `question`); a valid answer hit avoids fresh synthesis, but query embedding can still cost                                                                                   |
 | `loom code answers-purge`                    | retires stored `code.ask` answers; dry run until `--apply`. Normal reuse already checks the model and prompt, answer-key settings, maximum age and recorded source hashes                                                                                                                                               |
 | `loom code repack`                           | rebuilds context packs for recently merged PRs in the current shape                                                                                                                                                                                                                                                     |
 | `loom code crossref`                         | the SQL/shell test → implementing C++ reference pass (idempotent)                                                                                                                                                                                                                                                       |
@@ -3027,7 +3042,25 @@ that is held whole builds nothing and writes the hold's record the same way. A `
 record written beside a hold keeps the refusal's own line, so the next record's fix still
 names the cap.
 
-The record is read where each reader already looks:
+A dependents step whose lookups do not fit their record (`dependents_scans`) starts a lap
+instead: a cursor in `dependents_rederive` that re-derives the edges of every live file,
+while the step completes and the commit walk goes on. `code.index_status` warns while a lap
+runs and says how far it has read. Until it ends, caller and impact answers stay lower
+bounds, and `code.search` keeps its baseline order where it would rank by call-graph
+connectivity (`connectivity_gap: repair pending`), as it does while any repair is queued. A
+lap costs one re-extraction per live file, at most
+`LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` files a pass within the drain's share of the
+pass: a repository of 70,000 files at 700 files a pass takes about 100 passes, and raising
+the setting shortens that while passes have time left. During a rolling upgrade a worker of
+the previous version waits instead: its pass fails the ingest tier with kind
+`dependents_backlog`. The record clears at the first pass of this version that lands a
+commit of the entry, finds none left to land, or serves the entry in full. A drain whose own
+write would pass the record's limit fails, and the worker log names it:
+`dependents scan record write passes its size limit`. The drain then cannot write the
+record, no setting clears it and the entry stays stalled: report it as a defect with that
+log line.
+
+A tier's record is read where each reader already looks:
 
 - an agent's code answers carry it in `as_of.failing_tiers`
   ([freshness](../features/code-index/freshness.md#the-as_of-block));
@@ -3055,6 +3088,21 @@ The record is read where each reader already looks:
   kind the tenant owns. The gauges count only the tiers whose worker is enabled, since
   no other runner keeps a tier's entry count: a tier run from cron with its worker off,
   or fetch and ingest under `code.refresh` alone, is in the problem, not in the gauges.
+
+A tier that passes but falls behind is not failing, so none of these report it as a problem.
+Across many entries, the `loom.code.tiers_behind` gauge counts those more than
+`LOOM_CODE_STALE_AFTER_COMMITS` behind, with its own alert
+([telemetry](../features/observability/telemetry.md)). One entry far behind is the
+`code_tier_far_behind` warning of `/v1/health` and `loom doctor`: once an entry's tier with
+no failing record on its watermark trails the fetched tip by more than
+`LOOM_CODE_TIER_FAR_BEHIND_COMMITS` commits, by the lag the ingest pass last counted, it
+counts there, per tier and never by name; `code.repos` gives each entry's lag per tier. A
+tier whose record fails is not counted there, and until it has failed
+`LOOM_CODE_TIER_FAILING_WARN_PASSES` passes in a row or for
+`LOOM_CODE_TIER_FAILING_WARN_HOURS`, neither problem shows it. The warning's fix is a longer
+pass budget (`LOOM_CODE_INGEST_MAX_PASS_SECONDS`) or more lanes when the ingest passes keep
+stopping at their budget, and, for a compiler tier, more workers pods under the Postgres
+authority, or less work per run with ClickHouse alone.
 
 On Loom Lite a compiler tier whose record's worker is switched off is left out of all of
 these: no other process opens its data directory, so the tier runs nowhere and its last

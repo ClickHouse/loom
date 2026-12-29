@@ -38,7 +38,7 @@ from server.auth.org_view import OrgWideView
 from server.code.app import memory_links as code
 from server.code.domain.index.state import StateEntry
 from server.core.errors import register_exception_handler
-from server.core.principals import org_of_end_user_revocation
+from server.core.principals import actor_for, org_of_end_user_revocation
 from server.identity.app import admin_account_routes, bot_view
 from server.identity.store import bot_use
 from server.insights.app import admin_routes
@@ -443,7 +443,7 @@ async def test_the_statements_org_is_the_handlers_for_every_stored_key_form(
         )
     }
     assert in_statement == dict(named)
-    assert {key: revocation._key_org(key) for key, _ in _KEYS} == in_statement
+    assert {key: revocation.key_org(key) for key, _ in _KEYS} == in_statement
     by_handler = {
         (r["kind"], r["jti"]): r["org"]
         if r["kind"] == "org_admin"
@@ -494,7 +494,7 @@ async def test_the_statement_reads_back_the_org_of_a_revocation_in_one_org(
         )
     }
     assert in_statement == {key: revocation.in_org_of(key) for key in keys}
-    assert {key: revocation._key_org(key) for key in keys} == in_statement
+    assert {key: revocation.key_org(key) for key in keys} == in_statement
     for org in orgs:
         listed = await revocation.list_active("ida", orgs=[org])
         assert sorted((r["kind"], r["org"]) for r in listed) == [
@@ -656,7 +656,7 @@ def test_the_listing_reads_a_bot_from_a_subject_as_the_gate_does(
         **{prefix + subject: bot for subject, bot in _BOT_OF.items() for prefix in prefixes},
         _OA + "acme/sa:ci": "",
     }
-    assert {key: revocation._key_bot(key) for key in keys} == in_statement
+    assert {key: revocation.key_bot(key) for key in keys} == in_statement
 
 
 @needs_clickhouse
@@ -781,10 +781,8 @@ def test_the_listing_reads_a_revokers_bot_as_it_reads_a_subjects(
     """Fails when the statement's bot of a stored revoker differs from the bot of the
     subject it holds (`_BOT_OF`): bare, as a token that ends itself stores it, after
     `admin:`, as the platform-admin routes store their caller, and as an op's actor
-    (`trust.actor_for`); a revoker that holds no subject names no bot."""
+    (`principals.actor_for`); a revoker that holds no subject names no bot."""
     from types import SimpleNamespace
-
-    from server.memory.domain import trust
 
     forms: dict[str, str] = {"oauth": "", "scim": "", "cli:root": "", "triage": ""}
     forms[admin_account_routes._by(None)] = ""
@@ -792,7 +790,7 @@ def test_the_listing_reads_a_revokers_bot_as_it_reads_a_subjects(
         forms[subject] = bot
         forms[admin_account_routes._by(SimpleNamespace(subject=subject))] = bot  # type: ignore[arg-type]
         for machine in (True, False):
-            forms[trust.actor_for(subject, is_service_account=machine)] = bot
+            forms[actor_for(subject, is_service_account=machine)] = bot
     by = {f"jti-{n}": form for n, form in enumerate(forms)}
     kept = _stored(tmp_path, monkeypatch, [(key, "") for key in by], by=by)
     read = kept.query_all(

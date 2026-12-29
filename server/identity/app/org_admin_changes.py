@@ -33,16 +33,21 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 
-async def add(org: str, subject: str, actor: str) -> bool:
-    """Make `subject`, an account of `org`, an org admin of it, again if it was removed, and
-    record who did. Whether this call made it one: False for an account that already was,
-    which the record says too. A subject with no account is refused: a row on a name nobody
-    holds would keep the next sign-up from taking it."""
+async def require_account(org: str, subject: str) -> None:
+    """NotFoundError unless `subject` holds an account in `org`: an org admin row on a name
+    nobody holds would keep the next sign-up from taking it."""
     if not await namespaces_repo.holds_account(org, subject):
         raise NotFoundError(
             f"{subject!r} holds no account in org {org!r}: make an org admin of someone who "
             "has signed in"
         )
+
+
+async def add(org: str, subject: str, actor: str) -> bool:
+    """Make `subject`, an account of `org`, an org admin of it, again if it was removed, and
+    record who did. Whether this call made it one: False for an account that already was,
+    which the record says too. A subject with no account is refused (`require_account`)."""
+    await require_account(org, subject)
     changed = await org_admins.grant(org, subject)
     await audit.emit(
         "org_admin.granted",
@@ -110,8 +115,8 @@ async def _removal(org: str, subject: str, actor: str, *, keep_one: bool) -> boo
 
 async def end_tokens(org: str, subject: str, actor: str) -> None:
     """Write the cutoff that ends the tokens carrying org_admin in `org` that were issued to
-    `subject` so far. Sign-in writes org_admin into the token, and a password sign-in's token
-    lives a year and never refreshes. One subject name in another org is another account.
+    `subject` so far. Sign-in writes org_admin into the token, which keeps it until it
+    expires. One subject name in another org is another account.
 
     Taken from the clock once the revoke returned, when every later read sees it: a token
     whose role was read before that was issued before it (`login.roles_at_issue`). The
@@ -127,15 +132,16 @@ async def end_tokens(org: str, subject: str, actor: str) -> None:
     )
 
 
-async def org_here(org: str) -> dict[str, Any]:
+async def org_here(org: str, *, asked: str = "the change") -> dict[str, Any]:
     """Org `org`'s directory row, refused unless this cell holds the org's admins: its own
-    cell, or with no router the deployment."""
+    cell, or with no router the deployment. The refusal says where to send what was
+    `asked`."""
     row = await org_claims.directory_row(org)
     if row["cell"] != settings.cell:
         at = f" at {row['host']}" if row.get("host") else ""
         raise PreconditionFailedError(
             f"org {quoted_name(org)} is placed on cell {row['cell']!r}, which holds its org "
-            f"admins: send the change to that cell{at}",
+            f"admins: send {asked} to that cell{at}",
             reason="cell",
         )
     return row

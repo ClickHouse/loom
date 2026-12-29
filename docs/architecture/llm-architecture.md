@@ -240,8 +240,9 @@ side as its share of the CPUs, and every file in flight feeds them
 ([code index operations](../operations/code-index-operations.md#first-index)). A model
 with a token budget declines those streams and keeps one inference at a time, on the
 process's share of the CPUs, and a backfill that names no worker count starts no worker
-for it. A server process keeps one session whose inference holds every thread the
-process has.
+for it. A server process keeps one session with up to one thread per CPU in its share.
+On arm64 macOS, `local:bge-small` (also `local`) uses at most four threads per session.
+Larger thread pools can slow down both short queries and document batches.
 
 ### Protocol and paths
 
@@ -279,12 +280,14 @@ query lane where the pin sets one (`fit_search_query` in `server/embedding/bound
   served another's vector, nor shares an in-flight call with it: a fast answer would tell
   it that another org embedded the same text. A call outside a request (a worker, a CLI,
   the startup probe) has no org to scope by and skips the cache: a worker's identity
-  carries the org of the row it last worked on, which is no scope for the next text.
-  Batch entries use a separate key over the raw text, so the paths never serve each
-  other. A cache failure falls through to the provider. The local embedder reads it too:
-  an inference holds every ONNX thread the process has, so the sections of one
-  `context.pack` and the legs of one search that embed the same query at the same
-  moment run one. Its entries are keyed by the model's alias and pinned revision. With
+  carries the org of the row it last worked on, which is no scope for the next text. A
+  probe of the provider (`server.embedding.outage.send_probe`) skips it inside a request
+  too: a cached vector would answer for a provider that is down. Batch entries use a
+  separate key over the raw text, so the paths never serve each
+  other. A cache failure falls through to the provider. The local embedder reads the cache
+  too. The sections of one `context.pack` and the legs of one search that embed the same
+  query at the same moment share one inference. The cache keys include the model's alias
+  and pinned revision. With
   `LOOM_EMBEDDING_CACHE_SHARED` on, a first-seen query costs it one read of
   `loom.embedding_cache` before the inference and one insert after it.
 - **Batches.** An OpenAI request carries up to 2,000 inputs and 300,000 tokens, counted
@@ -721,9 +724,9 @@ tool-use path.
 (`POST <LOOM_OPENAI_BASE_URL>/responses`); the `local` client calls chat completions
 (`server/llm/chat_completions.py`), which every OpenAI-compatible model server speaks.
 Each owns its request and reply; the retries, the bearer and customer headers, the
-learned request shape, the generation span, provider health (`openai:responses`,
-`local:chat`), the cost report and the content capture are one call in
-`server/llm/openai.py`. A Responses request:
+learned request shape, the `llm.<stage>` span and its request spans, provider
+health (`openai:responses`, `local:chat`), the cost report and the content capture are
+one call in `server/llm/openai.py`. A Responses request:
 
 - sends the system prompt as a `developer` message before the user message, not as
   `instructions`: a `json_object` format needs the word "json" in an input message;
@@ -907,7 +910,17 @@ user's memories (tagged `consolidated` and `src:<key>`), since that summary quot
 under another identity's key. A `memory.ask` whose plan source access marks answers
 under [private work](live-broker.md#private-work) and `llm.cache.bypass()`, so its calls
 neither read nor write the cache (`server/memory/app/ask/source_context.py`), as [the
-mirror's rule](document-sources.md#the-mirror) asks of every cache shared across readers.
+mirror's rule](document-sources.md#the-mirror) asks of every cache shared across readers. A
+model call of `memory.ask` whose prompt holds a raw session turn (a turn read from the
+evidence rows or from a batch still waiting for extraction), a source passage, the
+request's recent turns or a run's notes runs outside the cache the same way
+(`server/memory/app/ask/synthesis.py`), and so does the consistency judge of an ask that
+sent such a prompt: a memory key names a memory row, never the evidence row a turn or a
+passage is the text of, a recent turn or a run's note, so `window_keys` cannot name what
+such a response was written from
+([`memory.ask`](../features/memory/search-and-ask.md#memoryask)). A session chunk or digest
+hit is no raw turn for this rule: a call that prints one stays cached, its row listing the
+hit's own key.
 
 | User         | Switch                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |
@@ -1257,6 +1270,7 @@ instead of reaching a provider. The gates read `Settings.llm_disabled()` when th
 | `code.ask`                                                                     | A cache hit serves the answer an earlier model wrote (`source: "cached"`, no note), since a cache read calls no model. Its key names the model in `LOOM_CODE_ASK_LLM_MODEL` (`LOOM_LLM_MODEL` is unset), so an entry is served only while that setting names the model that wrote it. On a miss that does not abstain, its units as citations with no answer (`source: "synthesized"`) and a `degraded` note; `no_cache=true` skips the read.                                                                                                                                                                                                                                                                                                                            |
 | `conversation.compact`                                                         | Compacts nothing: `reason: "llm-disabled"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `memory.consolidate`, `knowledge.gaps.draft`                                   | 409 `LLM_DISABLED` before any read or write. The dashboard offers neither **Preview merges** nor **Draft definition**, and says why.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| The outbound screen with `outbound_screen_classifier_model` set                | `content.screen` answers 409 `LLM_DISABLED` for a destination wider than the caller, before it reads the terms. An answer held for an audience wider than its asker is withheld with `screen_withheld: unavailable`, and Health shows `outbound_screen_unavailable` with the reason `llm_disabled`, unless the answer is mirrored: that screen runs as private work and leaves Health as it was. With the setting cleared, the detectors and the org's terms screen as with an LLM ([outbound screen](security.md#outbound-screen)).                                                                                                                                                                                                                                     |
 | Reads                                                                          | No HyDE, document search rewrite (`applied` names `llm_provider`), graph triples, retry judge, LLM count intent, verb synonyms, query expansion, `builtin:openai` or `builtin:pick` rerank, tracker rerank or judge, `code.bisect_candidates` rerank or retrieval-quality judge, as under [LLM-free reads](#llm-free-reads). Unlike there, the spelling-fix and set-expansion embeddings run, and so does a namespace's or a default reranker that is not an LLM.                                                                                                                                                                                                                                                                                                        |
 | `session.brief_save`, `code.draft_doc`, `memory.bulk_set` with `contextualize` | The deterministic brief and purpose; bulk entries are embedded as sent, with a `degraded` note where contexts would otherwise be written (`LOOM_MEMORY_BULK_CONTEXTUALIZE_ALLOWED` on and the batch within `LOOM_MEMORY_BULK_CONTEXTUALIZE_MAX_ENTRIES`); otherwise with no note, as with an LLM.                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | Decision reads from documents and pull requests, the curator                   | Wait for a model, as on a missing key.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -1267,9 +1281,9 @@ instead of reaching a provider. The gates read `Settings.llm_disabled()` when th
 
 The workers whose purpose needs an LLM carry `needs_llm` on their registry row:
 `conflict_resolver`, `link_suggestions`, `conversation_titler`, `query_history`,
-`profile_consolidation`, `structured_profile`, `reflection_distill`, `observe_extract`
-and `code_summary`. While the setting holds, the supervisor runs and records no pass of
-theirs:
+`profile_consolidation`, `structured_profile`, `reflection_distill`, `observe_extract`,
+`decision_mining` and `code_summary`. While the setting holds, the supervisor runs and
+records no pass of theirs:
 
 - It reads the setting before a pass and again once the pass is admitted, so a worker
   that waited at the model-work gate while a configuration that sets `none` was applied
@@ -1305,9 +1319,9 @@ was:
 | `conflict_resolver`     | The row stays owed.                                                                                                                                                                                                                                                                                                                                                                             |
 | `profile_consolidation` | No failure is recorded.                                                                                                                                                                                                                                                                                                                                                                         |
 | `query_history`         | No failure is recorded, and the definition draft keeps no claim.                                                                                                                                                                                                                                                                                                                                |
+| `decision_mining`       | The document whose model was refused, and every later one, waits as at the leg's start (`no_model`), with no try spent, and no later source is mined.                                                                                                                                                                                                                                           |
 | `entity_extractor`      | No further group starts, and the rows no call answered wait for a later pass, counted as deferred, not failed.                                                                                                                                                                                                                                                                                  |
 | `code_ingest`           | The pass goes on indexing, and a file whose descriptions had not started gets structural context in place of a description, as in a pass begun under `none`.                                                                                                                                                                                                                                    |
-| `knowledge_source_sync` | The document whose model was refused, and every later one, waits as at the leg's start (`no_model`), with no try spent, and no later source is mined.                                                                                                                                                                                                                                           |
 | `code_pr_decisions`     | The PR whose model was refused, and every later one, waits `no_model`, with no attempt counted.                                                                                                                                                                                                                                                                                                 |
 | `curator`               | The opinion, draft and correction steps end as `no_provider`, with no failure noted: the question in hand stays draftable, and no correction is opened for the fact in hand.                                                                                                                                                                                                                    |
 | `memory_code_links`     | A refused judgement leaves its link due with no backoff stamp, as a held call does, and the memory's later changed links stay due unread.                                                                                                                                                                                                                                                       |
@@ -1442,8 +1456,9 @@ counts that model's tokens alone; the primary's billed replies are in the ledger
 reply is reported as it is read, before the call sends again: an assistant answer's tool
 budget settles a charge on the latest send, so each reply settles the send that bought
 it. A call that fails after a billed reply, because its re-send was refused or ran out of
-retries, has already reported that reply. A generation span's cost is the sum of the
-ledger rows of the requests it covers, also on a call that failed. An unlisted model
+retries, has already reported that reply. Each request is a generation span of its own
+whose cost is its ledger row, also on a call that failed, so a call's generation spans
+add up to what the ledger books for it. An unlisted model
 contributes a zero cost estimate and logs one warning. Missing embedding usage also
 leaves the numeric ledger incomplete. These zeros do not establish zero provider spend.
 

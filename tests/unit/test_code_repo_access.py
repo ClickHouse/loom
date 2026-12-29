@@ -1295,6 +1295,7 @@ async def test_pin_takes_an_index_with_rows_of_its_own_and_refuses_a_pinned_one(
     monkeypatch.setattr(h, "_require_self_service", lambda: None)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
     monkeypatch.setattr(store_pin, "pin", pin)
+    monkeypatch.setattr(h.machines, "require_fleet", AsyncMock())
 
     out = await h.handle_code_repo_pin(CodeRepoPinInput(org=ORG, namespace="code-weave"))
     assert out.chunks == 0 and out.store == "" and pin.await_count == 1

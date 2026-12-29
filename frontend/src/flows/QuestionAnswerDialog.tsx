@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
+import type { Withheld } from "../api/labels";
 import {
   answerQuestion,
+  previewQuestionAnswer,
   QUESTION_NOTE_MAX,
   QUESTION_TEXT_MAX,
   type Caller,
@@ -11,9 +13,10 @@ import {
 } from "../api/tasks";
 import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
-import { isOpAbsentNotMissing } from "../lib/opAbsent";
+import { isOpAbsent } from "../lib/opAbsent";
 import { notReusedNote, reuseNote, type QuestionBrief } from "../lib/questions";
 import { Alert, ChoiceGroup, fieldError, Unavailable } from "../components/ui";
+import { KeptNotice } from "../components/KeptNotice";
 import { toast } from "../components/Toast";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 
@@ -30,8 +33,7 @@ function refusal(e: unknown): { text: string; stale: boolean } {
     return { text: "This question was dismissed.", stale: true };
   if (e instanceof ApiError && e.code === "RESOURCE_NOT_FOUND")
     return { text: "No question you can read has this id.", stale: false };
-  if (isOpAbsentNotMissing(e))
-    return { text: "Answering needs a newer server. Try again after the upgrade.", stale: false };
+  if (isOpAbsent(e)) return { text: "Answering needs a newer server. Try again after the upgrade.", stale: false };
   return { text: humanizeError(e), stale: false };
 }
 
@@ -40,6 +42,12 @@ function refusal(e: unknown): { text: string; stale: boolean } {
  * The body repeats what the panel behind shows, which a phone's dialog covers. The choice
  * starts on the recommendation, and the one submit button says what it sends. Mounted
  * only while open, behind `lazy()`.
+ *
+ * Once it first holds a valid choice (at open, or for a question with no option once Other
+ * has words) it asks the server once how the answer would be stored (`dry_run`), and shows
+ * `KeptNotice` before submit when the answer would be kept in the person's own scope. How
+ * an answer is stored does not depend on the choice, so a later pick, an edit and the
+ * submit ask nothing more.
  */
 export function QuestionAnswerDialog({
   open,
@@ -74,8 +82,34 @@ export function QuestionAnswerDialog({
   const [textError, setTextError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [kept, setKept] = useState<Withheld | null>(null);
+  const previewed = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const accepting = !!recommended && choice === recommended.id;
+  const ownWords = text.trim();
+  const valid = choice !== OTHER || ownWords !== "";
+  useEffect(() => {
+    if (previewed.current || reason || !valid) return;
+    previewed.current = true;
+    previewQuestionAnswer(identity, {
+      question_id: task.task_id,
+      choice: accepting ? "recommended" : choice,
+      ...(choice === OTHER ? { text: ownWords } : {}),
+    })
+      .then((out) => {
+        if (mounted.current && out?.withheld?.kept_in) setKept(out.withheld);
+      })
+      .catch(() => {
+        /* nothing to say before submit: the answer's own reply says how it was stored */
+      });
+  }, [valid, reason, identity, task.task_id, accepting, choice, ownWords]);
   const reuse = reuseNote(brief.addressedTo, subject);
   const chosenLabel = choice === OTHER ? "Other" : (brief.options.find((o) => o.id === choice)?.label ?? choice);
 
@@ -179,6 +213,7 @@ export function QuestionAnswerDialog({
         </p>
       </div>
       <Alert state="info" size="small" text={reuse ?? notReusedNote(brief.addressedTo)} />
+      <KeptNotice withheld={kept} />
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );

@@ -190,7 +190,7 @@ class Loom:
     def write_memories(self, namespace: str, fixture: Fixture) -> None:
         """The fixture's rows, the governed definition promoted, as an admin approves it."""
         for body in memory_bodies(self.org, namespace, fixture.memories):
-            self.post("memory.set", body)
+            self.post("memory.set", {**body, "wait_for_verdict": True})  # searchable at once
             if body.get("memory_type") != "definition":
                 continue
             row = self.post(

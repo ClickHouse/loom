@@ -20,12 +20,12 @@ flowchart TD
 
 Every HTTP response carries:
 
-| Header                            | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `X-Request-Id`                    | The request's id. Send your own (1 to 64 letters, digits, `.`, `_` or `-`) and Loom echoes it, so your log and Loom's rows share one key; any other value is replaced by a generated id.                                                                                                                                                                                                                                                   |
-| `X-Trace-Id`                      | The OpenTelemetry trace id of the request's span tree.                                                                                                                                                                                                                                                                                                                                                                                     |
-| `Server-Timing`                   | `app` (the request's time from the outermost ASGI layer), `handler` (the handler's part of it, with the restricted-access audit row written after the handler) and `provider` (its waits on model providers and live sources, which its budget leaves out of `app`) on success, with `ch` (ClickHouse time, statement count, bytes read) and `pg` (pooled Postgres time and statement count) for a request that reads the whole namespace. |
-| `X-Loom-Hint`, `X-Loom-Hint-Code` | The mentor's hint for this call, when it has one; the SDKs log it.                                                                                                                                                                                                                                                                                                                                                                         |
+| Header                            | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `X-Request-Id`                    | The request's id. Send your own (1 to 64 letters, digits, `.`, `_` or `-`) and Loom echoes it, so your log and Loom's rows share one key; any other value is replaced by a generated id.                                                                                                                                                                                                                                                                                                                       |
+| `X-Trace-Id`                      | The OpenTelemetry trace id of the request's span tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `Server-Timing`                   | `app` (the request's time from the outermost ASGI layer), `handler` (the handler's part of it, with the restricted-access audit row written after the handler) and `provider` (its waits on model providers and live sources, which its budget leaves out of `app`) on success, with `ch` (ClickHouse time, statement count, bytes read) and `pg` (pooled Postgres time and statement count) for a request that reads the whole namespace and is not [marked](../architecture/live-broker.md#marked-requests). |
+| `X-Loom-Hint`, `X-Loom-Hint-Code` | The mentor's hint for this call, when it has one; the SDKs log it.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 ```bash
 curl -si "$LOOM_BASE_URL/v1/memory.search" -H "Authorization: Bearer $LOOM_API_KEY" \
@@ -45,11 +45,11 @@ calls (embedding, rerank, LLM), which count in `app` but not against the budget.
 `handler` with a small `provider`, `ch` and `pg` points at the local embedder's inference,
 which runs in Loom's process, or at a Postgres connection outside the pool, such as a source
 write waiting for its source's lock. A call over MCP gets no header, and a request that
-reads below the whole namespace (a token pinned to a user, or an `own_user` or
-`own_session`
-[read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) gets
-no `ch` or `pg` part; every request's ledger row carries the same figures as
-`out_provider_wait_ms`, `out_ch_*`, `out_pg_statements` and `out_pg_elapsed_ms`.
+reads below the whole namespace (a token pinned to a user, or an `own_user` or `own_session`
+[read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) or is
+[marked](../architecture/live-broker.md#marked-requests) gets no `ch` or `pg` part; every
+request's ledger row carries the same figures as `out_provider_wait_ms`, `out_ch_*`,
+`out_pg_statements` and `out_pg_elapsed_ms`.
 
 ## 2. Join the request across systems
 
@@ -93,7 +93,8 @@ to each served hit: the ranking signals and, after a reranker, its move (`rerank
 (`rank_score_pre_rerank`). A row moved down because its linked code changed carries the
 places it moved (`code_changed_places`). A key's newest row served in the place of a
 better-ranked row of that key carries `newest_of_key` and, in `newest_of_key_lift`, how
-far the place's score is above its own.
+far the place's score is above its own. A replaced fact served directly behind the fact
+that replaced it carries `replaced_lift`, how far that place's score is above its own.
 
 ```python
 out = await agent.call("memory.search", {"query": "refund window", "explain": True})
@@ -121,7 +122,7 @@ alone (no fusion, assembly or reranker), returning, per hit, `similarity`, `dist
 | `calibration_explanation`                 | Which similarity gates were in force (calibrated from the embedder, or the scalar fallbacks).                                              |
 | `degraded`                                | What this read fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`; absent when nothing was noted. |
 | `pending_extraction`                      | Deferred `set_from_messages` batches not yet extracted; above 0, an empty answer is not proof of absence.                                  |
-| `namespaces_searched`, `candidates_total` | Whether the search reached the namespaces and rows you expected.                                                                           |
+| `namespaces_searched`, `candidates_total` | Whether the search's scope and its candidates held the namespaces and rows you expected.                                                   |
 
 `calibration.get` shows the thresholds calibration gives a namespace and which tier
 (namespace, cluster, scalar) produced them; a search's `min_similarity`, or the
@@ -132,7 +133,10 @@ namespace's default for it, outranks the noise floor shown.
 (default off). `memory.search_trace_log(since_hours=, agent=, run_id=)` returns one row
 per search: `returned_keys`, `returned_scores`, `abstain`, `retrieval_risk`,
 `latency_ms`, and the `query` when `LOOM_LANGFUSE_CAPTURE_IO_LEVEL` is not `off` (its
-default is `off`, so by default the rows carry keys and scores without the question).
+default is `off`, so by default the rows carry keys and scores without the question). A
+query Loom composed from stored records is logged only when none of them may be a
+rolling source's copy, so the search `memory.ask` runs to follow an entity always logs an
+empty `query` ([rolling sources](../architecture/source-governance.md#rolling-sources)).
 An empty answer names its reason in `empty_reason`: `log_off` when the deployment does
 not record searches, `own_rows_only` when the caller is not an admin of the namespace
 and so sees only its own searches.

@@ -42,6 +42,7 @@ from server.auth.jwt import AuthInfo
 from server.code.app import draft_doc, repo_scope
 from server.core import request_work
 from server.core.errors import ValidationError, register_exception_handler
+from server.core.principals import actor_for
 from server.identity.app import namespace as namespace_app
 from server.identity.app import policy_gate
 from server.identity.app.restricted_access import EVENT_TYPE
@@ -54,7 +55,6 @@ from server.memory.app import apply_everywhere, extraction_policy
 from server.memory.app import blacklist as blacklist_app
 from server.memory.app.blacklist_sweep import SweepResult
 from server.memory.app.id_namespace import namespace_for_id
-from server.memory.domain.trust import actor_for
 from server.memory.store import past_time as past_time_store
 from server.memory.store.rows import MemoryRow
 from server.operations import registry
@@ -442,7 +442,9 @@ def _a_rule_that_denies_in(
         decision="deny", determining_rules=["r"], errors=[], verdicts=[], enforcing_rules=["r"]
     )
 
-    async def _gate(op: Operation, identity: dict[str, Any], _raw: Any, *, request_id: str) -> None:
+    async def _gate(
+        op: Operation, identity: dict[str, Any], _raw: Any, *, request_id: str, **_: Any
+    ) -> None:
         asked.append((op.name, identity["namespace"]))
         if (identity["org"], identity["namespace"]) == (org, namespace):
             raise policy_gate.PolicyForbiddenError(f"{op.name} denied by policy r", denied)

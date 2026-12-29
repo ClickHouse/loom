@@ -5,6 +5,7 @@ the retirement every removal path queues."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -134,6 +135,47 @@ def test_the_sync_routes_a_copied_worker_source_to_its_mirror_turn(monkeypatch) 
     assert source_sync._turn_of(src) is source_sync_worker.turn
     monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", False)
     assert not source_sync._mirrored(src)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_keeps_its_mirrors_access_sets_after_its_copies(monkeypatch) -> None:
+    """Fails when a worker source's turn ends without the upkeep of its mirror's access
+    sets, which moves the copies its writes left in set 0, or runs it before the copies
+    are written."""
+    w = source_sync_worker
+    done: list[tuple[str, ...]] = []
+
+    async def current(src: Any) -> None:
+        return None
+
+    async def ensure_mirror(org: str, namespace: str, **_: Any) -> str:
+        return _MIRROR
+
+    async def mirror_state(src: Any, mirror: str) -> dict[str, str]:
+        return {}
+
+    async def sync_copies(src: Any, *_: Any, **__: Any) -> None:
+        done.append(("copies", src.mirror))
+
+    async def upkeep(org: str, mirror: str, source_id: str) -> None:
+        done.append(("upkeep", org, mirror, source_id))
+
+    @contextlib.asynccontextmanager
+    async def costs(*_: Any, **__: Any) -> Any:
+        yield
+
+    monkeypatch.setattr(w, "require_current", current)
+    monkeypatch.setattr(w.mirrors, "ensure_mirror", ensure_mirror)
+    monkeypatch.setattr(w.sync, "mirror_state", mirror_state)
+    monkeypatch.setattr(w.private_sync, "mirror_costs", costs)
+    monkeypatch.setattr(w, "set_worker_identity", lambda *_, **__: None)
+    monkeypatch.setattr(w, "_sync_copies", sync_copies)
+    monkeypatch.setattr(w.mirror_access_sets, "upkeep", upkeep)
+    started = time.monotonic()
+
+    await w.turn(_source(), {}, source_sync.Pass(PassBudget(started, started + 60), 40))
+
+    assert done == [("copies", _MIRROR), ("upkeep", "org", _MIRROR, str(_SOURCE))]
 
 
 class _Worker:
@@ -643,6 +685,31 @@ async def test_a_refresh_with_an_unchanged_digest_writes_nothing(world) -> None:
     assert world.worker.calls == [("copy", "doc:one"), ("copy", "doc:two")]
     assert [w["uri"] for w in world.written] == [_uri("doc:two")]
     assert result.changed == 1 and len(world.listings) == 1
+
+
+@pytest.mark.asyncio
+async def test_only_a_turn_that_reads_every_selected_resource_begins_a_listing(world) -> None:
+    """Fails when a turn that checks access alone, or reads the text of some resources,
+    is taken to list the registration from its start, which would put that turn's count
+    in place of its last complete listing; or when a first turn, or one a refresh request
+    makes read every resource, is not."""
+    first, _ = await world.turn()
+    assert first.walk_began
+    world.stored = {_uri(i) for i in _IDS}
+    old = datetime.now(UTC) - timedelta(seconds=2000)
+    checked, _ = await world.turn(_detail(old))
+    assert world.worker.calls[-2:] == [("check", "doc:one"), ("check", "doc:two")]
+    assert not checked.walk_began
+    world.src = _source(mode="selected_refresh", interval_seconds=600)
+    some = _detail(old)
+    some[WORKER_COPIES][resource_digest("doc:two")]["copied_at"] = datetime.now(UTC).isoformat()
+    refreshed, _ = await world.turn(some)
+    assert world.worker.calls[-2:] == [("copy", "doc:one"), ("check", "doc:two")]
+    assert not refreshed.walk_began
+    world.src = _source()
+    asked, _ = await world.turn(_detail(old), requested=_ASKED)
+    assert world.worker.calls[-2:] == [("copy", "doc:one"), ("copy", "doc:two")]
+    assert asked.walk_began
 
 
 @pytest.mark.asyncio
@@ -1399,14 +1466,13 @@ def test_sync_prints_the_held_count(monkeypatch, capsys) -> None:
     args = argparse.Namespace(org="org", namespace="team docs", source="", full=False)
     assert cli._cmd_sync(args) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "team docs: 2 of 2 source(s) synced, 3 written, 0 retired, 0 unconverted, "
-        "1 skipped, 0 mined for decisions"
+        "team docs: 2 of 2 source(s) synced, 3 written, 0 retired, 0 unconverted, 1 skipped"
     ]
     result.checks_held = 4
     assert cli._cmd_sync(args) == 0
     assert capsys.readouterr().out.splitlines() == [
         "team docs: 2 of 2 source(s) synced, 3 written, 0 retired, 0 unconverted, "
-        "1 skipped, 4 held by a required suite, 0 mined for decisions",
+        "1 skipped, 4 held by a required suite",
         "held files: loom knowledge source list --namespace 'team docs' --org org",
     ]
 

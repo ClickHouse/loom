@@ -35,7 +35,15 @@ def _fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, paused_refusal: st
         if args[0] == "retirement-gates":
             assert host
             events.append(("gates", args[1]))
-            return {"census": None, "blockers": ["7 (python): runs in the namespace"]}
+            gone = ("kill", "loom") in events
+            return {
+                "row": True,
+                "census": None,
+                "blockers": ["7 (python): runs in the namespace"],
+                "stopped": gone,
+                "settled": gone,
+                "running": 0,
+            }
         assert not host
         events.append(args[0])
         if args[0] == "orphans":
@@ -78,6 +86,7 @@ def test_a_paused_run_blocks_and_a_replaced_one_is_retired_from_the_host(
         ("kill", "loom"),
         ("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "300", "loom"),
         "orphans",
+        ("gates", "w1"),
         ("retire", "w1", "gone"),
         ("gates", "w1"),
         ("retire", "w1", "gone"),
@@ -194,7 +203,45 @@ def test_a_replaced_run_that_never_retires_fails_with_its_gates(
     )
     with pytest.raises(AssertionError, match="runs in the namespace"):
         drill.replaced_run_retires(COMPOSE, CONTAINER, [{"participant_id": "w1"}])
-    assert events.count(("gates", "w1")) == drill.RETRY_S // 30
+    # One read finds the row retirable, then one follows each refused command.
+    assert events.count(("gates", "w1")) == 1 + drill.RETRY_S // 30
+
+
+@pytest.mark.parametrize("refuses", [False, True])
+def test_only_a_later_row_may_go_with_an_earlier_command(
+    monkeypatch: pytest.MonkeyPatch, refuses: bool
+) -> None:
+    """The first command retires `w1` and, after its own work, `w2`; one that refuses `w1`
+    and retires it only in that later step fails the drill."""
+    retired: list[str] = []
+    checked: list[str] = []
+
+    def outside(_compose: list[str], *args: str, host: bool = False) -> object:
+        if args[0] == "orphans":
+            return [{"participant_id": "w1"}, {"participant_id": "w2"}]
+        if args[0] == "retirement-gates":
+            row = args[1] not in retired
+            return {"row": row, "stopped": True, "settled": True, "running": 0}
+        assert args[0] == "census-retired"
+        checked.extend(json.loads(args[1]))
+        return []
+
+    def retire(_compose: list[str], participant: str) -> tuple[int, str]:
+        if participant in retired:
+            return 1, f"no live participant {participant}"
+        retired.extend(["w1", "w2"])
+        return int(refuses), ""
+
+    monkeypatch.setattr(drill, "outside", outside)
+    monkeypatch.setattr(drill, "retire_from_host", retire)
+    monkeypatch.setattr(drill, "run", lambda *_a, **_k: None)
+    monkeypatch.setattr(time, "sleep", lambda _s: pytest.fail("waited for a retired row"))
+    if refuses:
+        with pytest.raises(AssertionError, match="without its own command"):
+            drill.replaced_run_retires(COMPOSE, CONTAINER, [{"participant_id": "w1"}])
+        return
+    drill.replaced_run_retires(COMPOSE, CONTAINER, [{"participant_id": "w1"}])
+    assert checked == ["w1", "w2"]
 
 
 def test_a_paused_run_refused_for_another_reason_than_the_census_fails(
@@ -205,7 +252,7 @@ def test_a_paused_run_refused_for_another_reason_than_the_census_fails(
 
     def outside(compose: list[str], *args: str, host: bool = False) -> object:
         if args[0] == "retirement-gates":
-            return {"census": 3, "blockers": [], "running": None}
+            return {"row": True, "census": 3, "blockers": [], "running": None}
         return original(compose, *args, host=host)
 
     monkeypatch.setattr(drill, "outside", outside)

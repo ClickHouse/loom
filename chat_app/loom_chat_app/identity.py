@@ -18,7 +18,7 @@ from typing import Final
 from loom_chat_app.adapters.base import Person
 from loom_chat_app.admission import Refused
 from loom_chat_app.config import IdentityConfig, in_domains
-from loom_chat_app.loom_client import LoomClient, LoomFailure, Retry, bounded
+from loom_chat_app.loom_client import Asker, LoomClient, LoomFailure, Retry, bounded
 from loom_chat_app.ttl_cache import TtlCache
 
 # How long a confirmed grant is taken as held. Under the bot's `acting_for: strict` an
@@ -85,6 +85,15 @@ def decide(person: Person, cfg: IdentityConfig) -> Decision:
     if cfg.unmapped == "refuse":
         return Refused("unmapped", "refused", "outside_domain" if usable and at else "no_email")
     return Unmapped(person.user_id)
+
+
+def asker(decision: Mapped | Automation | Unmapped) -> Asker:
+    """Whom Loom reads for under `decision`: the person, or the app itself."""
+    if isinstance(decision, Mapped):
+        return Asker("person", decision.subject)
+    if isinstance(decision, Automation):
+        return Asker("automation")
+    return Asker("unmapped", platform_user=decision.platform_user)
 
 
 class GrantCache(TtlCache[str, bool]):

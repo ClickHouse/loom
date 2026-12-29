@@ -25,8 +25,11 @@ import { sharedCodeRepos } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import {
   ATTENDEES_ONLY_TEXT,
+  PER_ITEM_MINING_LINE,
+  ROLLING_NOT_MINED,
   notRemovedForGoodMessage,
   PRIVACY_WORDS,
+  RECORDING_PER_ITEM_LINE,
   REMOVAL_WORDS,
   sourceAddBody,
   type AccessRule,
@@ -36,12 +39,14 @@ import {
   type SourceForm,
   type WorkerKind,
 } from "../lib/knowledgeSources";
+import { DUPLICATE_REASON_LABEL } from "../lib/sourceCovering";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
 import {
   AddSourceDialog,
   CheckSourceDialog,
   RetireSourceDialog,
+  ROLLING_RETIRE_DESCRIPTION,
   RotateSourceDialog,
   SyncNowDialog,
 } from "./KnowledgeSourceDialog";
@@ -148,6 +153,25 @@ const codeRepo = (name: string, over: Partial<CodeRepoSummary> = {}) =>
     ...over,
   }) as CodeRepoSummary;
 
+/** Every type a Drive source reads, as All file types writes them, and the keys they send. */
+const ALL_PATTERNS =
+  "*.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv, *.html, *.mp3, *.mp4";
+const ALL_KINDS = [
+  "docs",
+  "slides",
+  "pdf",
+  "pptx",
+  "docx",
+  "sheets",
+  "xlsx",
+  "md",
+  "txt",
+  "csv",
+  "html",
+  "audio",
+  "video",
+];
+
 /** A Drive source's projection past its quota: 30 hours a 28-day window, an hour a day. */
 const TRANSCRIPTION: KnowledgeSourceTranscription = {
   audio_hours_per_window: 30,
@@ -214,11 +238,61 @@ describe("AddSourceDialog", () => {
     expect(add).toBeEnabled();
     fireEvent.click(add);
     // The stored source's answer says everyone who can see the place reads the copies.
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, true));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, true, ""));
     expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[2]).toBe(false);
     expectKeyNowhere();
     expect(unlabeledControls(document.body)).toEqual([]);
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a check of an upstream another source already reads does not say so, when
+  // typing the reason for keeping both throws the check away, or when Add does not send it.
+  it("warns of an upstream already registered and sends the reason for keeping both", async () => {
+    const warning = {
+      code: "already_registered",
+      message: "this upstream is already registered as eng/wiki",
+      registrations: [{ namespace: "eng", name: "wiki" }],
+      hidden: 0,
+    };
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      warnings: [warning],
+    }));
+    renderAdd();
+    await fill();
+    expect(screen.queryByLabelText(DUPLICATE_REASON_LABEL)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText(warning.message)).toBeInTheDocument();
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeEnabled();
+    fireEvent.change(screen.getByLabelText(DUPLICATE_REASON_LABEL), { target: { value: " a second path " } });
+    expect(add).toBeEnabled();
+    fireEvent.click(add);
+    await waitFor(() => expect(vi.mocked(addKnowledgeSource)).toHaveBeenCalledTimes(2));
+    const sent = vi.mocked(addKnowledgeSource).mock.calls[1]?.[1];
+    expect(sent && sourceAddBody("acme", "x", sent, false)).toMatchObject({ duplicate_reason: "a second path" });
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when an older server's add that dropped the reason for keeping both reads as
+  // stored, or names the field in words other than the dialog's own.
+  it("says the source was added without the reason for keeping both", async () => {
+    const warning = { code: "already_registered", message: "this upstream is already registered", registrations: [] };
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      warnings: [warning],
+      ...(dryRun ? {} : { ignored_args: ["duplicate_reason"] }),
+    }));
+    const onAdded = renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    fireEvent.change(await screen.findByLabelText(DUPLICATE_REASON_LABEL), { target: { value: "a second path" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    const line = await screen.findByText("Added without the reason for keeping both.");
+    expect(line.closest('[role="status"]')).not.toBeNull();
+    expect(sentBody(1)).toMatchObject({ duplicate_reason: "a second path", dry_run: false });
+    expectAddedWithout(onAdded);
   });
 
   // Fails when the check of a source with audio or video hides what transcribing it would
@@ -412,6 +486,163 @@ describe("AddSourceDialog", () => {
     expect(document.activeElement).toBe(field);
   });
 
+  // Fails when All file types leaves out a type the server reads or sends one out of its
+  // order, stops reflecting the field, or hides what Check says about transcribing the
+  // audio and video it names: no transcriber on this deployment is a flag, not a refusal.
+  it("All file types names every type, sends them all, and Check flags a deployment with no transcriber", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, f, dryRun) => ({
+      ...addResult(dryRun),
+      transcription: dryRun && /\*\.mp3/.test(f.fileTypes) ? { ...TRANSCRIPTION, route: "none" as const } : null,
+    }));
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const all = screen.getByRole("checkbox", { name: "All file types" });
+    const chips = within(screen.getByRole("group", { name: "Add a file type" }));
+    expect(all).toHaveAccessibleDescription(
+      "Every type Loom reads from Drive, audio and video included. Any other file, such as an image or an archive, is skipped.",
+    );
+    // The four defaults are some of the types.
+    expect(all).toBePartiallyChecked();
+
+    fireEvent.click(all);
+    expect(field).toHaveValue(ALL_PATTERNS);
+    expect(all).toBeChecked();
+    for (const chip of chips.getAllByRole("button")) expect(chip).toBeDisabled();
+    // What transcribing them takes is the field's own line, said once, not the checkbox's.
+    expect(field).toHaveAccessibleDescription(
+      expect.stringContaining(
+        "Every audio and video file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for and a daily quota above 0 for this namespace; Check warns when it has none.",
+      ),
+    );
+    expect(document.body.textContent?.match(/transcribed/g)).toHaveLength(1);
+
+    // The check sends each type by name, in the server's order, and says that nothing would
+    // be transcribed here; Add stays on.
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    const sent = vi.mocked(addKnowledgeSource).mock.calls[0]?.[1] as SourceForm;
+    expect(sourceAddBody("o", "code-x", sent, true)).toMatchObject({
+      config: { folder_ids: [FOLDER], include: ALL_KINDS },
+    });
+    const warning = screen.getByText(/^No transcriber serves audio or video on this deployment/);
+    expect(warning.closest("[data-testid='click-alert']")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled();
+
+    // Unticked, the field holds what it held at the tick: here the defaults.
+    fireEvent.click(all);
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+    expect(field).not.toHaveAttribute("aria-invalid");
+    expect(all).toBePartiallyChecked();
+
+    // The checkbox follows what the field names, however it was typed.
+    fireEvent.change(field, { target: { value: "" } });
+    expect(all).not.toBeChecked();
+    expect(all).not.toBePartiallyChecked();
+    fireEvent.change(field, { target: { value: "WAV mov html csv txt md xlsx gsheet docx pptx pdf gslides gdoc" } });
+    expect(all).toBeChecked();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a server whose replicas do not all read the newer types yet refuses the add
+  // and the dialog drops the form or hides why.
+  it("an add of All file types refused until every server is upgraded says so and keeps the form", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => {
+      if (dryRun) return addResult(dryRun);
+      throw new ApiError({
+        status: 503,
+        code: "OVERLOADED",
+        message: "not every Loom server runs this version yet; try again in a minute",
+        detail: { reason: "rollout_incomplete", retry_after_s: 30 },
+      });
+    });
+    const onAdded = renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("checkbox", { name: "All file types" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    expect(
+      await screen.findByText("Loom is finishing an upgrade on its servers; try again in a minute."),
+    ).toBeVisible();
+    expect(onAdded).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveValue(ALL_PATTERNS);
+  });
+
+  // Fails when unticking drops the types the admin named before the tick, or puts back an
+  // earlier field after the field stopped naming every type.
+  it("unticked, All file types puts back the admin's own types while the tick holds", async () => {
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const all = screen.getByRole("checkbox", { name: "All file types" });
+    const chips = within(screen.getByRole("group", { name: "Add a file type" }));
+    fireEvent.change(field, { target: { value: "*.pdf, *.wav" } });
+    fireEvent.click(all);
+    expect(field).toHaveValue(ALL_PATTERNS);
+    fireEvent.click(all);
+    expect(field).toHaveValue("*.pdf, *.wav");
+
+    // Once the field stops naming every type, the earlier field is gone: a later untick
+    // gives the defaults.
+    fireEvent.click(all);
+    fireEvent.change(field, { target: { value: ALL_PATTERNS.replace(", *.html", "") } });
+    expect(all).toBePartiallyChecked();
+    fireEvent.click(chips.getByRole("button", { name: "Add *.html" }));
+    expect(all).toBeChecked();
+    fireEvent.click(all);
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+  });
+
+  // Fails when the text saved at the tick lives in a part of the form that a switch between
+  // Enter IDs and Paste links mounts again, so the untick gives the defaults.
+  it("unticked after a switch to Paste links, All file types still puts back the earlier types", async () => {
+    renderAdd();
+    await fill();
+    fireEvent.change(screen.getByRole("textbox", { name: "File types to pull" }), {
+      target: { value: "*.pdf, *.wav" },
+    });
+    fireEvent.click(screen.getByRole("checkbox", { name: "All file types" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Paste links" }));
+    expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveValue(ALL_PATTERNS);
+    fireEvent.click(screen.getByRole("checkbox", { name: "All file types" }));
+    expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveValue("*.pdf, *.wav");
+  });
+
+  // Fails when a pattern Loom can't read unticks the box, or when the defaults put back
+  // while it is ticked leave the earlier text for a later untick.
+  it("All file types stays ticked beside a refused pattern, and the defaults put back drop the earlier text", async () => {
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const all = screen.getByRole("checkbox", { name: "All file types" });
+    fireEvent.change(field, { target: { value: `${ALL_PATTERNS}, *.zip` } });
+    expect(all).toBeChecked();
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription(expect.stringContaining("Loom can't read .zip files from Drive."));
+    expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
+
+    fireEvent.change(field, { target: { value: "*.pdf" } });
+    fireEvent.click(all);
+    fireEvent.click(screen.getByRole("button", { name: "Use the default file types" }));
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+    expect(all).toBePartiallyChecked();
+    // Every type named again by hand is no tick: unticking gives the defaults, not *.pdf.
+    fireEvent.change(field, { target: { value: ALL_PATTERNS } });
+    expect(all).toBeChecked();
+    fireEvent.click(all);
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+  });
+
+  it("shows All file types beside pasted Drive links too", () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Paste links" }));
+    expect(screen.getByRole("textbox", { name: "Content links (one per line)" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "All file types" }));
+    expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveValue(ALL_PATTERNS);
+  });
+
   it("shows a refused check, keeps Add off, and the key appears nowhere", async () => {
     vi.mocked(addKnowledgeSource).mockRejectedValue(refused());
     renderAdd();
@@ -489,7 +720,7 @@ describe("AddSourceDialog", () => {
       await screen.findByText("Nobody can read the copies while sign-in is off on this deployment."),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, false, true));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, false, true, ""));
   });
 
   it.each<[string, { access_rule?: AccessRule | null }]>([
@@ -562,6 +793,60 @@ describe("AddSourceDialog", () => {
     expect(screen.queryByLabelText("Repository its documents describe")).toBeNull();
   });
 
+  // Fails when a tier of the source's own is not sent, the reason field shows before the
+  // deployment's tier is known, a tier refusal shows the server's words in place of the
+  // alert composed from its tiers, or the check sent again leaves the reason out.
+  it("asks for an override reason once a refused check names the deployment's tier", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, f, dryRun) => {
+      if (f.tier === "staging" && !f.tierReason.trim())
+        throw new ApiError({
+          status: 422,
+          code: "VALIDATION_FAILED",
+          message: "the server's own words",
+          detail: { reason: "tier_mismatch", tier: "staging", deployment_tier: "production" },
+        });
+      return addResult(dryRun);
+    });
+    renderAdd();
+    await fill();
+    const select = await screen.findByLabelText("Environment tier");
+    expect(select).toHaveTextContent("This deployment's tier");
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    expect(sentBody(0)).not.toHaveProperty("tier");
+    await pickTier("Staging");
+    expect(screen.queryByLabelText(/^Override reason/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(
+      await screen.findByText(
+        "This source's tier is staging and this deployment's tier is production. Choose tier production, or record why it belongs here.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/the server's own words/)).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+    fireEvent.change(screen.getByLabelText(/^Override reason/), { target: { value: "kept for a drill" } });
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(3));
+    expect(sentBody(2)).toMatchObject({ tier: "staging", tier_override_reason: "kept for a drill", dry_run: true });
+  });
+
+  // Fails when a check's answer, which names the deployment's tier, leaves the reason field
+  // hidden for a tier that differs from it, or shows it for the deployment's own tier.
+  it("shows the reason field for a tier other than the one a check named", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      tier_check: { state: "inherited", tier: "production", deployment_tier: "production" },
+    }));
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    await pickTier("Development");
+    expect(screen.getByLabelText(/^Override reason/)).toBeInTheDocument();
+    await pickTier("Production");
+    expect(screen.queryByLabelText(/^Override reason/)).toBeNull();
+  });
+
   it("says the source was added without the repository, as a warning with Close", async () => {
     vi.mocked(sharedCodeRepos).mockResolvedValue([codeRepo("api")]);
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
@@ -576,29 +861,68 @@ describe("AddSourceDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, false));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, false, ""));
     expect(sentBody(1)).toMatchObject({ repo: "github.com/acme/api", dry_run: false });
     expect(await screen.findByRole("status", { name: "" })).toHaveTextContent("Added without the repository.");
     expectAddedWithout(onAdded);
   });
 
+  async function chooseMining(label: string) {
+    await userEvent.click(await screen.findByLabelText("Mine decisions from these documents"));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    await userEvent.click(within(options).getByText(label));
+  }
+
   // Fails when a field the add sent outside a fixed list reads as stored, or its line
-  // offers a step no control takes or shows the switch's words as if mining were missing.
-  it("says the source was added without the mining switch it turned off", async () => {
+  // offers a step no control takes.
+  it("says the source was added without the mining switch it sent", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
       ...addResult(dryRun),
       ...(dryRun ? {} : { ignored_args: ["mine_decisions"] }),
     }));
     const onAdded = renderAdd();
     await fillPages();
-    fireEvent.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    await chooseMining("Off");
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
-    const line = await screen.findByText("Added without decision mining off.");
+    const line = await screen.findByText("Added without Mine decisions from these documents.");
     expect(line.closest('[role="status"]')).not.toBeNull();
     expect(sentBody(1)).toMatchObject({ mine_decisions: false, dry_run: false });
     expectAddedWithout(onAdded);
+  });
+
+  // Fails when the add's confirmation leaves out the switch the server chose by default,
+  // or names one the form sent.
+  it("passes the default the server took for the mining switch to the confirmation", async () => {
+    const applied = [
+      {
+        field: "mine_decisions",
+        requested: null,
+        served: false,
+        setting: "knowledge_mine_decisions_default_origins",
+        reason: "default",
+      },
+    ];
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      ...(dryRun ? {} : { applied, mining_origin: "document" }),
+    }));
+    const onAdded = renderAdd();
+    await fillPages();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() =>
+      expect(onAdded).toHaveBeenCalledWith(
+        "design-docs",
+        undefined,
+        true,
+        true,
+        "Decision mining: off by default for document sources until their decision quality check passes",
+      ),
+    );
+    expect(sentBody(1)).not.toHaveProperty("mine_decisions");
   });
 
   it("keeps the form-changed line for a form that changed, not for a missing rule", async () => {
@@ -612,80 +936,60 @@ describe("AddSourceDialog", () => {
     expect(screen.queryByText(NO_RULE)).toBeNull();
   });
 
-  // A switch the request dropped would leave mining on; one shown for a source that is
-  // never mined would offer a choice the server refuses.
-  it("the switch is sent on add and on edit and is absent for an assigned source", async () => {
+  // The form cannot know the origin's default: a choice it did not make is never sent, one
+  // it made is sent as made, and a source that is never mined offers none.
+  it("sends no mining switch by default, true or false once chosen, and none for a source never mined", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     renderAdd();
-    // A Drive source is rolling, which is never mined: its switch is off and fixed.
+    // A Drive source is rolling, mined only once turned on: its switch starts off, and
+    // says what turning it on purges and the shortest window it needs.
     await fill();
     const drive = screen.getByRole("switch", { name: MINING });
     expect(drive).not.toBeChecked();
-    expect(drive).toBeDisabled();
-    expect(screen.getByText("Off: rolling sources are not mined")).toBeInTheDocument();
+    expect(drive).toBeEnabled();
+    expect(
+      screen.getByText(
+        /^On: decisions and what is derived from them are purged with the window, even when confirmed\. Needs a window of at least 4 days\.$/,
+      ),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
     expect(sentBody(0)).not.toHaveProperty("mine_decisions");
+    await userEvent.click(drive);
+    expect(drive).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ mine_decisions: true, dry_run: true });
     cleanup();
     vi.mocked(addKnowledgeSource).mockClear();
 
     renderAdd();
     await fillPages();
-    const mining = screen.getByRole("switch", { name: MINING });
-    expect(mining).toBeChecked();
+    expect(screen.getByText("Default for this kind of source")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
-    // On is the server's default: the body names the switch only when it is off.
     expect(sentBody(0)).not.toHaveProperty("mine_decisions");
-    await userEvent.click(mining);
-    expect(mining).not.toBeChecked();
-    // The check answered for the form with mining on.
+    await chooseMining("On");
+    // The check answered for the form with the default.
     expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled());
+    expect(sentBody(1)).toMatchObject({ mine_decisions: true, dry_run: true });
+    await chooseMining("Off");
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
-    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(3));
-    expect(sentBody(2)).toMatchObject({ mine_decisions: false, dry_run: false });
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(4));
+    expect(sentBody(3)).toMatchObject({ mine_decisions: false, dry_run: false });
     expect(unlabeledControls(document.body)).toEqual([]);
     expect(await axeViolations(document.body)).toEqual([]);
-    // A connected account's copies are mirrored and never mined: no switch.
-    fireEvent.click(screen.getByRole("radio", { name: "My connected account" }));
-    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
     cleanup();
 
-    const shared = { ...EDITED, kind: "notion", credential_mode: "shared", access: "namespace", mine_decisions: true };
-    vi.mocked(updateKnowledgeSource).mockResolvedValue({
-      ...addResult(false),
-      items: [],
-      include: [],
-      added: [],
-      removed: [],
-    });
-    const edit = (source: KnowledgeSource) =>
-      render(<EditSourceItemsDialog {...NS} source={source} canManage onClose={() => {}} onUpdated={() => {}} />);
-    edit(shared);
-    await userEvent.click(screen.getByRole("switch", { name: MINING }));
-    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
-    expect(await screen.findByText(/decision mining turned off\./)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "decks", { mine_decisions: false });
-    cleanup();
-    // An assigned source, a mirrored one and an older server's answer have no switch.
-    edit({
-      ...shared,
-      kind: "mcp",
-      credential_mode: "worker",
-      worker_subject: "sa:w",
-      managed_by: "sa:h",
-      mine_decisions: false,
-    });
-    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
-    cleanup();
-    edit({ ...shared, access: "mirrored", mine_decisions: false });
-    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
-    cleanup();
-    edit({ ...shared, mine_decisions: undefined });
-    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+    // A connected account's copies are mirrored and never mined: no control.
+    renderAdd();
+    await fillPages();
+    fireEvent.click(screen.getByRole("radio", { name: "My connected account" }));
+    expect(screen.queryByLabelText(MINING)).toBeNull();
   });
 
   async function chooseAuthorTags(label: string) {
@@ -808,6 +1112,13 @@ const EDITED: KnowledgeSource = {
 };
 
 /** The request body the dialog's `n`th add call sends. */
+/** Picks `label` in the add form's environment tier select. */
+async function pickTier(label: string) {
+  await userEvent.click(screen.getByLabelText("Environment tier"));
+  const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+  await userEvent.click(within(options).getByText(label));
+}
+
 function sentBody(n: number) {
   const call = vi.mocked(addKnowledgeSource).mock.calls[n];
   if (!call) throw new Error(`no add call ${n}`);
@@ -920,9 +1231,77 @@ describe("AddSourceDialog's kinds", () => {
     await userEvent.click(within(options).getByText(option));
   }
 
-  // Fails when an account is checked before its audience is chosen, when only attendees
-  // keeps the recording links or the retention fields on or shows another sentence, or
-  // when Add goes on before the notice is ticked or without the statement in config.
+  /** The recording add's one Who reads control, which is its audience. */
+  const whoReads = () => screen.getByRole("radiogroup", { name: "Who reads" });
+  const GROUPS = /^Groups on every copy's list/;
+
+  // Fails when a recording add shows an audience select beside Who reads, names its paths
+  // otherwise than the Library column, gives Per item another line than a meeting's, starts
+  // a scope that reads people on a choice, or says anything of a sharing list.
+  it("offers one Who reads for a recording add, which sets its audience", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    const radios = within(whoReads()).getAllByRole("radio");
+    expect(radios.map((r) => r.getAttribute("aria-label"))).toEqual(["Collection-wide", "Per item"]);
+    expect(radios.map((r) => (r as HTMLInputElement).value)).toEqual(["namespace", "participants"]);
+    // Listed meetings start read by the namespace, with Per item offered.
+    expect(screen.getByRole("radio", { name: "Collection-wide" })).toBeChecked();
+    const perItem = screen.getByRole("radio", { name: "Per item" });
+    expect(document.getElementById(perItem.getAttribute("aria-describedby") ?? "")).toHaveTextContent(
+      RECORDING_PER_ITEM_LINE,
+    );
+    expect(screen.queryByRole("combobox", { name: "Who reads the copies" })).toBeNull();
+    expect(screen.queryByText("Press Check to see who can read this source.")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: GROUPS })).toBeNull();
+    await choose("Reads", "Whole account");
+    for (const radio of within(whoReads()).getAllByRole("radio")) expect(radio).not.toBeChecked();
+    expect(document.body.textContent).not.toMatch(/sharing list/i);
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a collection-wide recording add sends `access`, another audience, or asks
+  // for an acknowledgement, or when an older server's offers show a second Who reads.
+  it("adds a recording source read collection-wide with no access and no acknowledgement", async () => {
+    const offers = [
+      { access: "mirrored", needs_ack: false, word: "" },
+      { access: "namespace", needs_ack: true, word: "" },
+    ];
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      kind: "recording",
+      notice: "Meetings recorded in the meeting store are copied.",
+      ...(dryRun ? { paths: offers } : {}),
+    }));
+    const onAdded = renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "calls" } });
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    await choose("Reads", "Whole account");
+    fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
+    expect(screen.queryByText(ATTENDEES_ONLY_TEXT)).toBeNull();
+    expect(screen.queryByRole("textbox", { name: GROUPS })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    expect(screen.getAllByRole("radiogroup", { name: "Who reads" })).toHaveLength(1);
+    expect(screen.queryByRole("checkbox", { name: /I acknowledge/ })).toBeNull();
+    // The account's people are given the notice whoever reads the copies.
+    fireEvent.click(screen.getByRole("checkbox", { name: "I gave this notice to the people whose meetings it reads" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(sentBody(1)).toMatchObject({
+      config: { scope: "account", audience: "namespace", participants_notified: true },
+      dry_run: false,
+    });
+    expect(sentBody(0)).not.toHaveProperty("access");
+    expect(sentBody(1)).not.toHaveProperty("access");
+    expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[3]).toBeUndefined();
+  });
+
+  // Fails when an account is checked before its audience is chosen, when Per item keeps
+  // the recording links or the retention fields on, shows another sentence or no groups,
+  // or sends `access`, or when Add goes on before the notice is ticked or without the
+  // statement in config.
   it("adds a whole account for its attendees once the notice was given", async () => {
     renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
@@ -932,8 +1311,9 @@ describe("AddSourceDialog's kinds", () => {
     expect(screen.queryByRole("textbox", { name: /^Meetings/ })).toBeNull();
     expect(screen.getByText("Choose who reads the copies.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
-    await choose("Who reads the copies", "Only attendees");
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
     expect(screen.getByText(ATTENDEES_ONLY_TEXT)).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: GROUPS })).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Recording links" })).toBeDisabled();
     expect(screen.getByRole("switch", { name: PRIVACY_WORDS.deleteAutomatically })).toBeDisabled();
     const notice = "Meetings recorded or transcribed in the meeting store by everyone in the account are copied.";
@@ -957,14 +1337,40 @@ describe("AddSourceDialog's kinds", () => {
       dry_run: false,
     });
     expect(sentBody(1)).not.toHaveProperty("recording_links");
+    expect(sentBody(1)).not.toHaveProperty("access");
     expect(sentBody(0)).not.toHaveProperty(["config", "participants_notified"]);
     expect(unlabeledControls(document.body)).toEqual([]);
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
-  // Fails when choosing everyone in the namespace turns recording links back on or drops
-  // a retention the person set, or when only attendees leaves either on.
-  it("keeps the links and retention a person set until only attendees is chosen", async () => {
+  // Fails when changing who reads leaves the notice ticked for the check it was given for.
+  it("clears the notice's tick when who reads changes", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      kind: "recording",
+      notice: "Meetings recorded in the meeting store are copied.",
+    }));
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "calls" } });
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    await choose("Reads", "Whole account");
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
+    const notified = () =>
+      screen.getByRole("checkbox", { name: "I gave this notice to the people whose meetings it reads" });
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /I gave this notice/ }));
+    expect(notified()).toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("checkbox", { name: /I gave this notice/ })).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
+  });
+
+  // Fails when choosing the namespace's readers turns recording links back on or drops
+  // a retention the person set, or when Per item leaves either on.
+  it("keeps the links and retention a person set until Per item is chosen", async () => {
     renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
     await choose("Reads", "Whole account");
@@ -972,17 +1378,37 @@ describe("AddSourceDialog's kinds", () => {
     const retention = () => screen.getByRole("switch", { name: PRIVACY_WORDS.deleteAutomatically });
     fireEvent.click(links());
     fireEvent.click(retention());
-    await choose("Who reads the copies", "Everyone in the namespace");
+    fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
     expect(links()).not.toBeChecked();
     expect(retention()).toBeChecked();
-    await choose("Who reads the copies", "Only attendees");
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
     expect(links()).toBeDisabled();
     expect(retention()).toBeDisabled();
-    await choose("Who reads the copies", "Everyone in the namespace");
+    fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
     expect(links()).toBeEnabled();
     expect(links()).not.toBeChecked();
     expect(retention()).toBeEnabled();
     expect(retention()).not.toBeChecked();
+  });
+
+  // Fails when a source kept for each meeting's attendees hides the mining control, does
+  // not say who reads its decisions, or drops the choice made.
+  it("offers the mining control for a source kept for its attendees, saying who reads its decisions", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "calls" } });
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    await choose("Reads", "Whole account");
+    fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
+    expect(screen.queryByText(PER_ITEM_MINING_LINE, { exact: false })).toBeNull();
+    await choose(MINING, "On");
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
+    expect(screen.getByLabelText(MINING)).toBeInTheDocument();
+    expect(screen.getByText(PER_ITEM_MINING_LINE, { exact: false })).toBeInTheDocument();
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(1));
+    expect(sentBody(0)).toMatchObject({ config: { audience: "participants" }, mine_decisions: true });
   });
 
   it("sends a Zoom source's recording links, on unless turned off, and fails when they were not added", async () => {
@@ -1342,6 +1768,40 @@ describe("CheckSourceDialog", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
+  // Fails when a check at a daily quota of 0, under which nothing is transcribed,
+  // shows that line as plain text rather than as the warning the File types line promises.
+  it("shows a daily quota of 0 as a warning on a source's check", async () => {
+    vi.mocked(checkKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      reachable: true,
+      documents: 40,
+      more: false,
+      sample: ["Storage design"],
+      summary: "",
+      checked_at: "2026-11-01T00:00:00Z",
+      // A source that transcribes each file once fits any quota, so no other line warns.
+      transcription: {
+        ...TRANSCRIPTION,
+        audio_hours_per_window: null,
+        window_days: null,
+        daily_quota_hours: 0,
+        fits: true,
+        backfill_days_at_quota: null,
+      },
+    });
+    render(<CheckSourceDialog open onOpenChange={() => {}} {...NS} name="design-docs" />);
+    expect(await screen.findByText(/Reachable: it lists 40 documents/)).toBeInTheDocument();
+    const quota = screen.getByText(/^Each audio or video file is transcribed once/);
+    expect(quota.closest("[data-testid='click-alert']")).toBeNull();
+    const warning = screen.getByText(
+      "First sync: about 30.0 h of audio, and this namespace transcribes nothing until " +
+        "knowledge_stt_daily_audio_seconds is raised.",
+    );
+    expect(warning.closest("[data-testid='click-alert']")).not.toBeNull();
+    expect(screen.getAllByTestId("click-alert")).toHaveLength(1);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
   it("says when a source's transcription projection could not be read", async () => {
     vi.mocked(checkKnowledgeSource).mockResolvedValue({
       name: "design-docs",
@@ -1614,6 +2074,46 @@ describe("RetireSourceDialog", () => {
     expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(said);
   });
 
+  // Fails when retiring a rolling source offers to keep its copies, which its terms do not
+  // allow once it is removed, does not say they are deleted for good, or says its documents
+  // can be restored.
+  it("says a rolling source's copies are deleted for good and offers no choice", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValueOnce({
+      decisions: { unfrozen: 5, frozen: 1 },
+    } as Awaited<ReturnType<typeof inspectKnowledgeSource>>);
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "decks",
+      documents_pending: 0,
+      copies: "purging",
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="decks"
+        enabled
+        access="namespace"
+        removalPurges
+        onRetired={onRetired}
+      />,
+    );
+    expect(screen.getByText(ROLLING_RETIRE_DESCRIPTION)).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    await waitFor(() => expect(inspectKnowledgeSource).toHaveBeenCalledWith(NS, "decks", expect.anything()));
+    await act(async () => {}); // the inspect answer is read
+    expect(screen.queryByText(/can be restored/)).not.toBeInTheDocument();
+    expect(await axeViolations(document.body)).toEqual([]);
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "decks" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire and delete copies" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    // The server purges the copies of a rolling source whatever the request asks, so the
+    // dialog asks no removal for good, which needs a reason and a requester.
+    expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "decks", "decks", null);
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe("Retired decks. Its copies are being deleted for good.");
+  });
+
   it.each([true, false])("explains mandatory mirrored-copy retirement with sync enabled=%s", async (enabled) => {
     vi.mocked(removeKnowledgeSource).mockResolvedValue({ name: "design-docs", documents_pending: 0 });
     const onRetired = renderRetire(enabled, vi.fn(), "mirrored");
@@ -1819,5 +2319,202 @@ describe("RetireSourceDialog and legal holds", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
     expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(/ 1 document on legal hold stays\.$/);
+  });
+});
+
+// Fails when Who reads offers other paths than the check answered, names a path otherwise
+// than the Library column, lets a collection-wide pick through without its
+// acknowledgement, or a stored source missing a pick or an acknowledgement reads as added.
+describe("AddSourceDialog's Who reads", () => {
+  const HASH = "a".repeat(64);
+  const PER_ITEM_RULE = { ...SHARED_RULE, reader_policy: "source_permission_checked" };
+  const BOTH = [
+    { access: "mirrored", needs_ack: false, word: "" },
+    { access: "namespace", needs_ack: true, word: "" },
+  ];
+  const EXPOSURE = {
+    roots: [{ id: "r1", title: "Handbook", kind: "folder", items: 40 }],
+    more_roots: 0,
+    other: 0,
+    counted: 40,
+    complete: true,
+  };
+  const answer = (dryRun: boolean, over: Record<string, unknown> = {}) => ({
+    ...addResult(dryRun),
+    ...(dryRun ? { exposure: EXPOSURE, reader_count: 12, ack_hash: HASH } : {}),
+    ...over,
+  });
+  const ACK = "I acknowledge that every reader of this repository reads these copies";
+  const PER_ITEM_LINE = /provider's permissions, as Loom last listed them, also admit them/;
+  const WIDE_LINE = /Everyone who can see this repository can read the copies/;
+
+  async function check() {
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+  }
+
+  it("says what Check will show, then offers exactly the check's paths in the column's words", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => answer(dryRun, { paths: BOTH }));
+    renderAdd();
+    expect(screen.getByText("Press Check to see who can read this source.")).toBeInTheDocument();
+    await fill();
+    await check();
+    expect(screen.queryByText("Press Check to see who can read this source.")).toBeNull();
+    const group = screen.getByRole("radiogroup", { name: "Who reads" });
+    const radios = within(group).getAllByRole("radio");
+    expect(radios.map((r) => r.getAttribute("aria-label"))).toEqual(["Per item", "Collection-wide"]);
+    expect(radios.map((r) => (r as HTMLInputElement).value)).toEqual(["mirrored", "namespace"]);
+    expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
+  });
+
+  it("offers Observed only where the check's paths hold the observed offer, and adds it as observed", async () => {
+    const observed = [
+      { access: "namespace", needs_ack: true, word: "" },
+      { access: "observed", needs_ack: false, word: "person_listing" },
+    ];
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun
+        ? answer(true, { paths: observed })
+        : answer(false, { access_rule: { ...SHARED_RULE, reader_policy: "presenters_listed" } }),
+    );
+    const onAdded = renderAdd();
+    await fill();
+    await check();
+    const group = screen.getByRole("radiogroup", { name: "Who reads" });
+    expect(
+      within(group)
+        .getAllByRole("radio")
+        .map((r) => r.getAttribute("aria-label")),
+    ).toEqual(["Collection-wide", "Observed"]);
+    fireEvent.click(screen.getByRole("radio", { name: "Observed" }));
+    expect(screen.queryByRole("checkbox", { name: ACK })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(sentBody(1)).toMatchObject({ access: "observed", dry_run: false });
+  });
+
+  it("adds a per-item pick with no second check and no acknowledgement", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? answer(true, { paths: BOTH }) : answer(false, { access_rule: PER_ITEM_RULE }),
+    );
+    const onAdded = renderAdd();
+    await fill();
+    await check();
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
+    expect(screen.getByText(PER_ITEM_LINE)).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: ACK })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, false, true, ""));
+    expect(addKnowledgeSource).toHaveBeenCalledTimes(2);
+    expect(sentBody(1)).toMatchObject({ access: "mirrored", dry_run: false });
+    expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[3]).toBeUndefined();
+  });
+
+  it("keeps a collection-wide pick off until its acknowledgement, then sends the check's hash", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => answer(dryRun, { paths: BOTH }));
+    const onAdded = renderAdd();
+    await fill();
+    await check();
+    fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
+    expect(screen.getByText(WIDE_LINE)).toBeInTheDocument();
+    expect(screen.getByText(/12 readers now/)).toBeInTheDocument();
+    expect(screen.getByText(/Handbook · 40 items/)).toBeInTheDocument();
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: ACK }));
+    expect(add).toBeEnabled();
+    fireEvent.click(add);
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, true, ""));
+    expect(addKnowledgeSource).toHaveBeenCalledTimes(2);
+    expect(sentBody(1)).not.toHaveProperty("access");
+    expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[3]).toBe(HASH);
+  });
+
+  // Fails when a per-item pick of a rolling source keeps its mining switch, or sends the
+  // switch turned on before the pick: the server mines no per-item rolling source.
+  it("shows why a per-item rolling source is not mined and sends no switch", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? answer(true, { paths: BOTH }) : answer(false, { access_rule: PER_ITEM_RULE }),
+    );
+    const onAdded = renderAdd();
+    await fill();
+    await userEvent.click(screen.getByRole("switch", { name: MINING }));
+    await check();
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
+    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+    expect(screen.getByText(`${MINING}: ${ROLLING_NOT_MINED}`)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(sentBody(1)).toMatchObject({ access: "mirrored", dry_run: false });
+    expect(sentBody(1)).not.toHaveProperty("mine_decisions");
+  });
+
+  it("drops the check and its offers when another field changes after a pick", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => answer(dryRun, { paths: BOTH }));
+    renderAdd();
+    await fill();
+    await check();
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "design-notes" } });
+    expect(screen.queryByRole("radiogroup", { name: "Who reads" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
+  });
+
+  it("shows the acknowledgement alone for an answer with a hash and no offers", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => answer(dryRun));
+    renderAdd();
+    await fill();
+    await check();
+    expect(screen.queryByRole("radiogroup", { name: "Who reads" })).toBeNull();
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: ACK }));
+    expect(add).toBeEnabled();
+  });
+
+  it("picks a lone collection-wide offer that needs no acknowledgement and sends no access", async () => {
+    const lone = [{ access: "namespace", needs_ack: false, word: "" }];
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      answer(dryRun, { paths: lone, ack_hash: "", exposure: null }),
+    );
+    const onAdded = renderAdd();
+    await fill();
+    await check();
+    expect(screen.getByRole("radio", { name: "Collection-wide" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, true, ""));
+    expect(sentBody(1)).not.toHaveProperty("access");
+  });
+
+  it("fails a per-item add an older server stored collection-wide", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? answer(true, { paths: BOTH }) : answer(false, { ignored_args: ["access"] }),
+    );
+    const onAdded = renderAdd();
+    await fill();
+    await check();
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Added without the Who reads choice. It is read by the whole collection: remove it with its documents, then add it again once every replica runs this build.",
+    );
+    expectAddedWithout(onAdded);
+  });
+
+  it("warns of a collection-wide add an older server stored without its acknowledgement", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? answer(true, { paths: BOTH }) : answer(false, { ignored_args: ["collection_wide_ack"] }),
+    );
+    const onAdded = renderAdd();
+    await fill();
+    await check();
+    fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: ACK }));
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(await screen.findByRole("status", { name: "" })).toHaveTextContent(
+      "Added without the acknowledgement. Renew its acknowledgement on the source card once every replica runs this build.",
+    );
+    expectAddedWithout(onAdded);
   });
 });

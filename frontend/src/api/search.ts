@@ -119,6 +119,16 @@ export interface SearchHit {
   private?: boolean;
 }
 
+/** How an `entity_type` search checked its hits: the namespaces it checked on the ranked
+ *  hits alone (its reads did not narrow to the type's entities there), those it did not
+ *  search (the type is not one there), and whether some hits could not be checked and were
+ *  left out. */
+export interface TypeCheck {
+  ranked_only: string[];
+  skipped: string[];
+  partial?: boolean;
+}
+
 /** POST /v1/memory.search. `explain: true` adds each hit's ranking terms. */
 export async function searchMemory(
   id: Identity,
@@ -158,6 +168,10 @@ export async function searchMemory(
     // only when true; a server that does not know the field answers unfiltered hits and
     // names it in `ignored_args`.
     reviewed_only?: boolean;
+    // Only rows naming an entity of this accepted type or a subtype. Sent only when set; a
+    // server that does not know the field answers hits of every type and names it in
+    // `ignored_args`.
+    entity_type?: string;
     // Hears the answer's `X-Request-Id` ("" without the header), which a report of this
     // search names.
     onRequestId?: (id: string) => void;
@@ -196,6 +210,8 @@ export async function searchMemory(
   retrieval_risk?: string;
   /** What the term leg did. */
   term_leg?: string;
+  /** Present when `entity_type` was sent. */
+  type_check?: TypeCheck | null;
 }> {
   const body: Record<string, unknown> = {
     // Operator browse: span every agent's memories by default (an explicit
@@ -230,6 +246,7 @@ export async function searchMemory(
   if (opts.as_of) body["as_of"] = opts.as_of;
   if (opts.stated_dates_only) body["stated_dates_only"] = true;
   if (opts.reviewed_only) body["reviewed_only"] = true;
+  if (opts.entity_type) body["entity_type"] = opts.entity_type;
   return opts.onRequestId
     ? post("/v1/memory.search", body, opts.signal, { onRequestId: opts.onRequestId })
     : post("/v1/memory.search", body, opts.signal);
@@ -241,7 +258,8 @@ export interface SearchTraceLogRow {
   agent: string;
   /** The search wording. Empty when the namespace has not opted into text
    *  capture — the row is still written, so recall and latency stay visible
-   *  without keeping what anyone typed. */
+   *  without keeping what anyone typed — and for a query Loom composed from
+   *  stored records that may hold a rolling source's copy, which is never logged. */
   query: string;
   returned_keys: string[];
   returned_scores: number[];

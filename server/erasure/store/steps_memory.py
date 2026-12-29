@@ -18,7 +18,7 @@ from collections.abc import (
     Iterator,
     Sequence,
 )
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from itertools import groupby
 from typing import Any, Final, NamedTuple
@@ -27,13 +27,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import leases, object_store, pg
 from server.core.background import gather_or_cancel
-from server.core.ch import (
-    class_timeout_s,
-    decision_reads,
-    own_write_reads,
-    sequential_reads,
-    statement_timeout,
-)
+from server.core.ch import class_timeout_s, decision_reads, sequential_reads, statement_timeout
 from server.core.ch_errors import error_code
 from server.core.ch_params import (
     chunks,
@@ -45,19 +39,21 @@ from server.core.ch_params import (
 )
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
+from server.core.naming import shadow_of
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.state_keys import org_parts, scope_of
-from server.core.vectors.index import methods, pg_state
+from server.core.vectors.index import methods
+from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import COPY_FILL_LIMIT_SECONDS
-from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import (
     ERASED,
+    ERASURE_ACTOR,
     MEMORY_ACTS,
     MEMORY_PRINCIPALS,
     RESOLVER,
     WRITER,
-    session_columns,
 )
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
 from server.erasure.store import memory_names
@@ -72,15 +68,21 @@ from server.erasure.store.mutations import (
     doc_filter_sql,
     namespaces_of,
     ns_list_predicate,
+    recorded_at,
+    run_keeper_delete,
     run_lightweight_delete,
     tombstone_scoped,
 )
 from server.erasure.store.predicates import (
+    CENTROIDS_NS_EQ,
     CHANGE_REQUEST_DECIDED,
     CHANGE_REQUEST_PERSON,
     CHUNK_KEYS_IN,
     CONSOLIDATED_IN,
     EVENT_AUDIENCE_USER,
+    EVENT_CARRIED_BY_USER,
+    EVENT_SUBJECT_USER,
+    EVENT_USER_FORMS,
     JOB_PERSON,
     NS_EQ,
     NS_IN,
@@ -101,9 +103,8 @@ from server.erasure.store.predicates import (
     UID,
     USER_SUMMARY_IDS,
     memory_act,
-    names_user,
     resolver_pattern,
-    session_pred,
+    table_session_pred,
 )
 from server.erasure.store.scope_reads import (
     consolidated_slices,
@@ -122,6 +123,7 @@ from server.knowledge.domain.owed_originals import (
     OWED_SHAS,
 )
 from server.knowledge.domain.vector_copy import CopyRows
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain import spelling_rollup_sql
 from server.memory.domain.change_requests import TABLE as CHANGE_REQUESTS_TABLE
 from server.memory.domain.code_link_keys import (
@@ -136,8 +138,11 @@ from server.memory.domain.code_link_keys import (
 from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
 from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
-from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
+from server.memory.domain.refusals import CAPTURE_SKEW_S
+from server.memory.domain.trust import names_user
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.observability.event_args import (
+    _MAX_IDENT_CHARS,
     IDENTIFIER_KEYS,
     RESULT_PREFIX,
     TEXT_KEYS,
@@ -160,7 +165,8 @@ async def purge_code_index_by_namespace(
     """The repository index of a code namespace leaves with the namespace.
     Every `loom.code_*` table keyed by (org, namespace) — `code_tables` reads
     them from the live schema, so a newly added table is purged without a code
-    change — through the saga's count-then-mutate: a lightweight delete on the two
+    change, and also includes tables mapped via `LOOM_CODE_VECTOR_TABLES` —
+    through the saga's count-then-mutate: a lightweight delete on the two
     wide content tables, a plain mutation on the rest, each awaited by its tag. A
     memory namespace pays one keyed count() per table and issues nothing. When rows
     went, `refresh_views` rebuilds the tables a refreshable view derives from them.
@@ -252,8 +258,9 @@ async def delete_working_memory_by_user(
 # that `UNPLACED_ROW_KEYS` does not class as a measurement, a count, a flag, a mode or a
 # fixed word; a text key (a digest and a length); and the names of the last three of the
 # four sets below. Each stands under its own name and under the result prefix. The entry
-# under `source_id`, the first set, stays as written, whatever the call sent there: the
-# cost reports and a source's spend group by it. A key that leaves `IDENTIFIER_KEYS` or
+# under `source_id`, the first set, is the ledger's own, the source a request proved or a
+# worker pass ran for, never an argument of the call, and stays as written: the cost
+# reports and a source's spend group by it. A key that leaves `IDENTIFIER_KEYS` or
 # `TEXT_KEYS` leaves this list, and an entry derived from an answer or the request's work,
 # or one the ledger adds itself, is kept unless one of the sets names it.
 _ARGS_KEPT = frozenset({"source_id"})
@@ -287,20 +294,45 @@ _EVENT_REFS_SCRUB = (
     f"args = mapApply((k, v) -> (k, if(k IN ({_ARGS_SCRUB_IN}) AND v != '', "
     f"'{ERASED}', v)), args)"
 )
-# One UPDATE: the identity column and what the row pointed at.
-EVENTS_SCRUB_MUTATION = f"UPDATE user_id = '{ERASED}', {_EVENT_REFS_SCRUB}"
-# A user erasure's ledger rows: the user's own calls, by `user_id` or as the end user
-# (`subject` `user:<user_id>`), and the calls answered to them under any of their spellings.
-_USER_EVENTS = (
-    "org = {org:String} AND (user_id = {uid:String} OR subject = {p:String} "
-    f"OR {EVENT_AUDIENCE_USER})"
+# The entries that hold a user by value, on the request side and the result side.
+_ARGS_USER = frozenset({"subject", "read_user_id"})
+ARGS_USER_KEYS: tuple[str, ...] = tuple(
+    sorted(_ARGS_USER | {RESULT_PREFIX + name for name in _ARGS_USER})
 )
-# The user erasure's: a call answered to the user keeps its caller's `user_id` and
-# `subject`, so erasing one user never rewrites another's identity.
+_ARGS_USER_IN = ", ".join(f"'{k}'" for k in ARGS_USER_KEYS)
+# An entry holds an identifier longer than the ledger's bound cut: its first characters
+# and `…` (`event_args._clip`). Each form is matched whole, and cut as the ledger
+# stores a longer one.
+_FORMS_AS_STORED = (
+    f"arrayConcat({EVENT_USER_FORMS}, arrayMap(f -> if(lengthUTF8(f) > {_MAX_IDENT_CHARS}, "
+    f"concat(substringUTF8(f, 1, {_MAX_IDENT_CHARS - 1}), '…'), f), {EVENT_USER_FORMS}))"
+)
+# An entry `(k, v)` of a row's `args` that names the user: its value is a spelling that
+# names the user and nobody else (`naming`), alone or after `user:`, as stored.
+_ENTRY_NAMES_USER = f"k IN ({_ARGS_USER_IN}) AND has({_FORMS_AS_STORED}, lowerUTF8(v))"
+# The user's own call (by `user_id`, as the end user `user:<user_id>`, or by a subject
+# that names them), a call answered to them, or a call their token carried.
+_USER_BY_COLUMN = (
+    f"(user_id = {{uid:String}} OR subject = {{p:String}} OR {EVENT_AUDIENCE_USER} "
+    f"OR {EVENT_SUBJECT_USER} OR {EVENT_CARRIED_BY_USER})"
+)
+# A user erasure's ledger rows: those, and a call of another caller with an entry that
+# names the user.
+_USER_EVENTS = (
+    f"org = {{org:String}} AND ({_USER_BY_COLUMN} "
+    f"OR mapExists((k, v) -> {_ENTRY_NAMES_USER}, args))"
+)
+# The user erasure's. A row a column selects loses what it pointed at; a row selected by
+# an entry alone loses the entries that name the user and the digest of its arguments,
+# and keeps its caller's `user_id` and `subject`, its `memory_key` and every other entry.
 _USER_EVENTS_SCRUB = (
     f"UPDATE user_id = if(user_id = {{uid:String}} OR subject = {{p:String}}, "
-    f"'{ERASED}', user_id), {_EVENT_REFS_SCRUB}, "
-    f"subject = if(subject = {{p:String}}, '{ERASED}', subject), "
+    f"'{ERASED}', user_id), "
+    f"memory_key = if({_USER_BY_COLUMN} AND memory_key != '', '{ERASED}', memory_key), "
+    f"args = mapApply((k, v) -> (k, if((({_USER_BY_COLUMN} AND k IN ({_ARGS_SCRUB_IN})) "
+    f"OR ({_ENTRY_NAMES_USER}) OR k = '_sha256') AND v != '', '{ERASED}', v)), args), "
+    f"subject = if(subject = {{p:String}} OR {EVENT_SUBJECT_USER}, '{ERASED}', subject), "
+    f"impersonated_by = if({EVENT_CARRIED_BY_USER}, '{ERASED}', impersonated_by), "
     f"audience = if({EVENT_AUDIENCE_USER}, '{ERASED}', audience)"
 )
 
@@ -314,31 +346,54 @@ async def scrub_events_by_user(
     org: str,
     user_id: str,
     spellings: Sequence[str],
+    naming: Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> int:
     """Replace user_id with '<erased>' on both physical event streams, and the
     `memory_key` column and the entries of `args` under the keys of `ARGS_SCRUB_KEYS`; on
     an end user's own calls, the `subject` that names them (`user:<user_id>`) too. A call
-    another caller made and answered to them
-    loses the `audience` that names them under one of `spellings` (the user's, lower-cased)
-    and what it pointed at, since what it read was read for them, and keeps its caller's
-    `user_id` and `subject`. Preserves aggregate cost rollups; removes the identity and
-    what it pointed at. Then the user's rows of the hourly spend rollup (`_delete_spend`),
-    which hold the user_id in their sort key."""
+    made with a token whose `subject` is one of `naming`, or carried for them, loses the
+    `subject` that is one of `naming` in any letter case and what it pointed at, and
+    keeps a `user_id` that is not the user's id; a `subject` that starts with `user:` is
+    matched by the id alone. A call a token of the user's carried for another subject
+    loses the `impersonated_by` that is one of `naming` and what it pointed at, and keeps
+    that subject; a row whose `subject` is another end user's keeps its
+    `impersonated_by`, the issuer of its token. A call another caller made and answered
+    to them loses the `audience` that names them under one of `spellings` (the user's,
+    lower-cased) and what it pointed at, since what it read was read for them, and keeps
+    its caller's `user_id` and `subject`. Any other call of the org with an entry under a
+    key of `ARGS_USER_KEYS` whose value is one of `naming`, alone or after `user:`, whole
+    or cut as the ledger stores a long identifier, loses each such entry and the digest
+    of its arguments, and keeps its caller's `user_id` and `subject`, its `memory_key`
+    and every other entry. `naming` holds the spellings that name the user and nobody
+    else, lower-cased: a `subject` holds what a token carries and an entry what its
+    caller typed, and one under a spelling another account holds stays as written.
+    Preserves aggregate cost rollups; removes the identity and what it pointed at. Then
+    the user's rows of the hourly spend rollup (`_delete_spend`), which hold the user_id
+    in their sort key."""
     ch = ch or _default_client()
-    params = {"org": org, "uid": user_id, "p": "user:" + user_id, "spellings": list(spellings)}
+    params = {
+        "org": org,
+        "uid": user_id,
+        "p": "user:" + user_id,
+        "spellings": list(spellings),
+        "naming": list(naming),
+    }
     total = 0
-    for table in EVENT_TABLES:
-        total += await count_then_mutate(
-            table,
-            count_where=_USER_EVENTS,
-            mutation=_USER_EVENTS_SCRUB,
-            mutation_where=_USER_EVENTS,
-            params=params,
-            final=False,
-            ch=ch,
-        )
+    # Each count reads the `args` of every row of the org: the DDL class's deadline, as a
+    # delete's.
+    with statement_timeout(class_timeout_s("ddl")):
+        for table in EVENT_TABLES:
+            total += await count_then_mutate(
+                table,
+                count_where=_USER_EVENTS,
+                mutation=_USER_EVENTS_SCRUB,
+                mutation_where=_USER_EVENTS,
+                params=params,
+                final=False,
+                ch=ch,
+            )
     return total + await _delete_spend(ch, _USER_SPEND, {"org": org, "uid": user_id})
 
 
@@ -355,11 +410,12 @@ SPEAKER_SPEND = (
 )
 # Each identity column that names the person, and what the row pointed at. A column that
 # names someone else keeps its value: a matched row names no Loom user, but it may name a
-# bot or the trusted caller.
+# bot or the trusted caller. A `subject` names the person bare or as their end-user token's
+# `user:<s>`, as `SPEAKER_EVENT_SQL` matches it.
 _SPEAKER_EVENTS_SCRUB = (
     f"UPDATE user_id = if(lowerUTF8(user_id) IN {{sp:Array(String)}}, '{ERASED}', user_id), "
     f"{_EVENT_REFS_SCRUB}, "
-    f"subject = if(lowerUTF8(subject) IN {{sp:Array(String)}}, '{ERASED}', subject), "
+    f"subject = if(has({SPEAKER_NAMES}, lowerUTF8(subject)), '{ERASED}', subject), "
     f"audience = if(has({SPEAKER_NAMES}, lowerUTF8(audience)), '{ERASED}', audience)"
 )
 
@@ -436,22 +492,31 @@ async def _delete_spend(ch: _CHClient, where: str, params: dict[str, Any]) -> in
         )
 
 
+# The newest-call rows of the subjects that name a user: the end user's `user:<user_id>`,
+# and each spelling that names the user and nobody else (`naming`), in any letter case,
+# by the term the ledger step rewrites a `subject` by.
+_LAST_SEEN_USER = f"org = {{org:String}} AND (subject = {{p:String}} OR {EVENT_SUBJECT_USER})"
+
+
 async def delete_last_seen_by_user(
     org: str,
     user_id: str,
+    naming: Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """The newest-call row of an end user (`user:<user_id>`). Its
-    refresh reads only ledger rows newer than its mark, which the scrub has
-    already taken the subject off, so the row is not written back."""
-    where = "org = {org:String} AND subject = {p:String}"
+    """The newest-call rows of the subjects that name the user: `user:<user_id>`, and
+    each of `naming` (the spellings that name the user and nobody else, lower-cased) in
+    any letter case. A refresh that starts after the scrub reads only ledger rows newer
+    than its mark, whose `subject` the scrub has rewritten by the same terms, and writes
+    no row back; one that read the ledger before the scrub can, as the step's entry in
+    `saga_steps.USER_STEPS` says."""
     return await count_then_mutate(
         "loom.subject_last_seen",
-        count_where=where,
+        count_where=_LAST_SEEN_USER,
         mutation="DELETE",
-        mutation_where=where,
-        params={"org": org, "p": "user:" + user_id},
+        mutation_where=_LAST_SEEN_USER,
+        params={"org": org, "p": "user:" + user_id, "naming": list(naming)},
         final=False,
         ch=ch,
     )
@@ -1108,9 +1173,14 @@ async def delete_vector_centroids_by_namespace(
     ch: _CHClient | None = None,
 ) -> int:
     """Every centroid of the scope's clustered vector copies, of every class, scope and
-    generation."""
+    generation, and the clusters of each derived shadow it names, which the shadow's
+    target holds (`CENTROIDS_NS_EQ`)."""
     return await delete_scoped(
-        "loom.vector_centroids", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+        "loom.vector_centroids",
+        org=org,
+        scope_where=CENTROIDS_NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
     )
 
 
@@ -1118,9 +1188,9 @@ async def delete_document_centroids(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Every generation of the document centroids of `namespaces`, of every scope: the
-    clusters the copy back-fill trained that a user erasure reaches and no read serves
-    yet (`vector_copy_backfill.trained_namespaces`), means of a sample that may hold an
-    erased chunk's vector."""
+    clusters an earlier build's copy back-fill trained that a user erasure reaches and no
+    read serves (`vector_copy_state.trained_namespaces`), means of a sample that may hold
+    an erased chunk's vector."""
     return await delete_scoped(
         "loom.vector_centroids",
         org=org,
@@ -1130,56 +1200,38 @@ async def delete_document_centroids(
     )
 
 
-class FillWait(NamedTuple):
-    """A state slot whose rows record when each fill began, the limit a fill that began
-    is waited out for, and the statements of what is left of it in some namespaces of an
-    org and in every one."""
-
-    slot: str
-    limit_s: int
-    of_namespaces: str
-    of_org: str
+# The coded copies of memory's `ivf` scopes.
+MEMORY_COPY_TABLES: Final = ("loom.memory_ivf", "loom.memory_chunk_ivf")
 
 
-def _fill_wait(slot: str, limit_s: int) -> FillWait:
-    sql = fill_wait_sql("loom.chunk_vector_state", slot=slot, limit_s=limit_s)
-    return FillWait(
-        slot,
-        limit_s,
-        sql.replace("<of>", " AND namespace IN {ns:Array(String)}"),
-        sql.replace("<of>", ""),
+async def delete_memory_copies(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row of the scope's memory copies, and every generation of its memory
+    centroids: the copies hold vectors of `loom.memory_embeddings` and
+    `loom.memory_chunks`, which the `ivf` build copies again from the rows the erasure
+    leaves, and a centroid is a mean of a sample that may hold an erased vector."""
+    names = {"ns": namespace if isinstance(namespace, str) else list(namespace)}
+    deleted = 0
+    for table in MEMORY_COPY_TABLES:
+        deleted += await delete_scoped(table, org=org, scope_where=NS_EQ, params=names, ch=ch)
+    return deleted + await delete_scoped(
+        "loom.vector_centroids",
+        org=org,
+        scope_where=f"{NS_EQ} AND vector_class = {{cls:String}}",
+        params={**names, "cls": "memory"},
+        ch=ch,
     )
 
 
 # The postings worker records the start of each fill statement on the `terms` row before
 # it sends it; the copy back-fill records the start of each batch and of each training on
-# the `copy/documents` row before it reads chunk rows.
-TERMS_FILL = _fill_wait(TERMS, FENCE_SECONDS)
-COPY_FILL = _fill_wait(methods.COPY_SLOT, COPY_FILL_LIMIT_SECONDS)
-
-
-async def fill_wait_seconds(
-    wait: FillWait, org: str, namespaces: Sequence[str] | None, *, ch: _CHClient | None = None
-) -> float:
-    """How long until no fill of `wait`'s slot in these namespaces, or in any namespace
-    of the org for None, can still write: what is left of its limit since the newest
-    fill start their rows hold, by the clock of the store that holds them (Postgres's
-    under its authority). 0.0 with no such row or none that began inside the limit."""
-    if namespaces is not None and not namespaces:
-        return 0.0
-    if pg.enabled():
-        return await pg_state.fill_wait_seconds(
-            org, namespaces, slot=wait.slot, limit_s=wait.limit_s
-        )
-    client = ch or _default_client()
-    with own_write_reads():
-        if namespaces is None:
-            row = await client.query_one(wait.of_org, params={"org": org})
-        else:
-            row = await client.query_one(
-                wait.of_namespaces, params={"org": org, "ns": list(namespaces)}
-            )
-    return int((row or {}).get("wait_ms") or 0) / 1000
+# the `copy/documents` row before it reads chunk rows, and the fill of a derived shadow's
+# copy that of each statement on its target's row of it (`shadow_copy`), which stops
+# inside the fill limit. An erasure waits each out (`index_state.slot_fill_wait_seconds`).
+TERMS_FILL = index_state.slot_fill_wait(DOCUMENT_INDEX, TERMS, FENCE_SECONDS)
+COPY_FILL = index_state.slot_fill_wait(DOCUMENT_INDEX, methods.COPY_SLOT, COPY_FILL_LIMIT_SECONDS)
+SHADOW_COPY_FILL = index_state.slot_fill_wait(DOCUMENT_INDEX, methods.SHADOW_COPY_SLOT)
 
 
 async def _term_rows_left(where: str, params: dict[str, Any], *, ch: _CHClient) -> int:
@@ -1455,6 +1507,13 @@ TERM_AGGREGATE_TABLES: tuple[str, ...] = (
     "loom.session_term_freq",
     spelling_rollup_sql.TABLE,
 )
+# The term statistics of content namespaces on the cell: term hashes and counts of the
+# text on their content shards. Only the Postgres authority writes them. The step deletes
+# what the refresh has copied. The refresh can copy the counts again while the shards
+# still hold them, so the content drop step must delete them too once it drops the old
+# `ns_id`; no step runs it yet (`census.CONTENT_DROP`,
+# docs/architecture/content-shards.md#term-statistics).
+CONTENT_TERM_STATS_TABLE = "loom.content_term_stats"
 
 
 class SpellingClaimBusy(StepClaimBusy):
@@ -1509,6 +1568,16 @@ async def delete_term_aggregates_by_namespace(
     for table in TERM_AGGREGATE_TABLES:
         total += await count_then_mutate(
             table,
+            count_where="org = {org:String} AND namespace = {ns:String}",
+            mutation="DELETE",
+            mutation_where="org = {org:String} AND namespace = {ns:String}",
+            params={"org": org, "ns": namespace},
+            final=False,
+            ch=ch,
+        )
+    if pg.enabled():
+        total += await count_then_mutate(
+            CONTENT_TERM_STATS_TABLE,
             count_where="org = {org:String} AND namespace = {ns:String}",
             mutation="DELETE",
             mutation_where="org = {org:String} AND namespace = {ns:String}",
@@ -1657,10 +1726,11 @@ async def delete_raw_evidence_by_session(
     ch: _CHClient | None = None,
 ) -> int:
     """Hard-delete one session's raw transcript (evidence rows, queued extraction requests
-    and the user corrections read from them). Returns rows deleted."""
-    where = f"org = {{org:String}} AND {session_pred('session_id')}"
+    and the user corrections read from them), the evidence rows stored in the namespace's
+    derived shadow too. Returns rows deleted."""
     total = 0
     for table in _RAW_EVIDENCE_TABLES:
+        where = f"org = {{org:String}} AND {table_session_pred(table)}"
         total += await count_then_mutate(
             table,
             count_where=where,
@@ -1670,6 +1740,43 @@ async def delete_raw_evidence_by_session(
             ch=ch,
         )
     return total
+
+
+async def _delete_capture_inbox(
+    org: str, scope_where: str, params: dict[str, Any], ch: _CHClient | None
+) -> int:
+    """Delete the captures in scope whose landing the erasure refuses (KeeperMap key drops;
+    none under the Postgres authority, which writes no entry); returns the entries counted
+    before the delete."""
+    if pg.enabled():
+        return 0
+    if isinstance(params.get("ns"), (list, tuple)):
+        scope_where = ns_list_predicate(scope_where)
+        params = {**params, "ns": [str(x) for x in params["ns"]]}
+    where = f"org = {{org:String}} AND {scope_where} AND accepted_at < {{by:DateTime64(3)}}"
+    bound = {"org": org, **params, "by": recorded_at() + timedelta(seconds=CAPTURE_SKEW_S)}
+    ch = ch or _default_client()
+    row = await ch.query_one(f"SELECT count() AS n FROM loom.capture_inbox WHERE {where}", bound)
+    n = int(row["n"]) if row else 0
+    if n:
+        await run_keeper_delete("loom.capture_inbox", where=where, params=bound, ch=ch)
+    return n
+
+
+async def delete_capture_inbox_by_user(
+    org: str, user_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """Delete the user's capture inbox entries the erasure refuses, in every namespace:
+    those accepted before it was requested or within `CAPTURE_SKEW_S` after."""
+    return await _delete_capture_inbox(org, "user_id = {uid:String}", {"uid": user_id}, ch)
+
+
+async def delete_capture_inbox_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Delete a namespace's capture inbox entries the erasure refuses: those accepted
+    before it was requested or within `CAPTURE_SKEW_S` after."""
+    return await _delete_capture_inbox(org, "namespace = {ns:String}", {"ns": namespace}, ch)
 
 
 # Link and kind suggestions: jobs and rejections go by predicate, suggestions by fingerprint
@@ -1708,13 +1815,12 @@ async def delete_link_suggestions_by_session(
 ) -> int:
     """Hard-delete one session's suggestion jobs and rejections, and every version of each
     suggestion one of whose versions names the session. Returns rows deleted."""
-    match = session_pred("session_id")
     return await _delete_link_suggestions(
         org,
         {"ns": namespace, "sid": session_id},
-        jobs=match,
-        suggestions=match,
-        rejections=match,
+        jobs=table_session_pred(JOBS_TABLE),
+        suggestions=table_session_pred(SUGGESTIONS_TABLE),
+        rejections=table_session_pred(REJECTIONS_TABLE),
         ch=ch,
     )
 
@@ -1813,7 +1919,7 @@ async def delete_change_requests_by_session(
     return await delete_scoped(
         CHANGE_REQUESTS_TABLE,
         org=org,
-        scope_where=session_pred(*session_columns(CHANGE_REQUESTS_TABLE)),
+        scope_where=table_session_pred(CHANGE_REQUESTS_TABLE),
         params={"ns": namespace, "sid": session_id},
         ch=ch,
     )
@@ -1856,6 +1962,28 @@ async def delete_memory_chunks_by_user(
             ch=ch,
         )
     return total
+
+
+async def delete_memory_chunks_by_session(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """Delete the raw-turn chunks a capture stored in the namespace's derived shadow beside
+    its evidence rows (`table_session_pred`), which a person erasure binds them to: before
+    those rows, so none outlives them. Then the shadow's memory chunk index, which holds
+    copies of their vectors, is asked to be built again without them. Returns rows
+    deleted."""
+    deleted = await delete_scoped(
+        "loom.memory_chunks",
+        org=org,
+        scope_where=table_session_pred("loom.memory_chunks"),
+        params={"ns": namespace, "sid": session_id},
+        ch=ch,
+    )
+    if deleted:
+        await index_state.request_purge(
+            MEMORY_CHUNK_INDEX, org, shadow_of(namespace), actor=ERASURE_ACTOR, ch=ch
+        )
+    return deleted
 
 
 async def delete_memory_chunks_by_namespace(

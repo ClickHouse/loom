@@ -68,6 +68,7 @@ def _latch_statements(ch_client: Any, db: str, since_us: int) -> int:
     )
 
 
+@pytest.mark.undeclared
 @pytest.mark.asyncio
 async def test_the_server_under_test_proves_the_latch_in_postgres_alone(
     control_plane_url: str, mint_test_token: Any, ch_client: Any

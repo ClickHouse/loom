@@ -90,7 +90,8 @@ def main() -> None:
     status, said = answer("/v1/webhook.register", {**WEBHOOK, "url": f"https://{host}/hook"})
     assert status == 422 and f"{host} {REFUSED}" in said, (status, said)
     for key, value in FACTS.items():
-        request("/v1/memory.set", {"memory_key": key, "value": value})
+        # Waits for the vector the search below reads.
+        request("/v1/memory.set", {"memory_key": key, "value": value, "wait_for_verdict": True})
     hits = request("/v1/memory.search", {"query": QUESTION, "limit": 3})
     keys = [hit["memory_key"] for hit in hits["results"]]
     assert keys and keys[0] == "offline/refunds", keys

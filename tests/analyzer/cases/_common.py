@@ -8,6 +8,11 @@ from contextvars import ContextVar
 from typing import Any
 
 from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
+from server.knowledge.domain.date_range import DateRange
+from server.memory.domain.decision_filters import DecisionFilter, filter_of
+from server.memory.domain.decision_people import key_tags
+from server.memory.domain.decision_schema import OWNER_TAG
 
 ORG = "o"
 NS = "n"
@@ -20,10 +25,15 @@ SMALL_VEC = [0.1] * 8
 # How the request's label scope leaves rows out while a case drives (`cases.labels`): ""
 # leaves none out, the plain namespace filter every other case renders; "unheld" holds a
 # lapsed removal of each target the request does not hold; "unread" is a scope whose
-# removal summary could not be read.
+# removal summary could not be read; "own" reads a shadow set that carries items, of
+# which a read under `own` serves the rows `OWN_ACTOR` wrote.
 NARROWING: ContextVar[str] = ContextVar("analyzer_label_narrowing", default="")
 # The removal entry an "unheld" scope leaves out.
 LAPSED = "r#0:default_label"
+# The writer of an "own" scope's rows, and its shadow's sets: one of entries alone, and one
+# that carries items.
+OWN_ACTOR = "sa:bot"
+OWN_SETS = (11, 12)
 
 
 def label_for(targets: Iterable[str] | None) -> LabelScope:
@@ -34,7 +44,25 @@ def label_for(targets: Iterable[str] | None) -> LabelScope:
         return LabelScope(targets=key, summary_unread=True)
     if form == "unheld":
         return LabelScope(targets=key, unheld={t: (LAPSED,) for t in key or (NS,)})
+    if form == "own":
+        shadows = [shadow_of(t) for t in key or (NS,)]
+        return LabelScope(
+            targets=key,
+            org=ORG,
+            shadows=dict.fromkeys(shadows, OWN_SETS),
+            per_item=dict.fromkeys(shadows, frozenset(OWN_SETS[1:])),
+            own_actor=OWN_ACTOR,
+        )
     return LabelScope(targets=key)
+
+
+def decision_filter(kind: str, window: DateRange | None = None) -> DecisionFilter | None:
+    """A decision read's filter as a case binds it, None when it binds none: `kind` ''
+    (no origin), a mined origin, `recorded`, or "person" (a person's tag group of two keys,
+    with a mined origin); `window` the said-time window."""
+    person = kind == "person"
+    groups = (key_tags(["ka", "kb"], (OWNER_TAG,)),) if person else ()
+    return filter_of(groups, "chat" if person else kind, window)
 
 
 def rows_by_substring(table: dict[str, list[dict[str, Any]]]):

@@ -688,6 +688,7 @@ async def test_list_and_get_label_person_rows(monkeypatch: pytest.MonkeyPatch) -
             None,
             {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
             {"ref_states": None, "id_prefix": ""},
+            None,
         )
         return out.entries[0].model_dump()
 
@@ -876,7 +877,9 @@ async def test_applies_reaches_list_and_count(list_reads: dict[str, list[dict[st
     from server.memory.api.models_crud import MemoryListInput
     from server.memory.app.query import _handle_memory_list, _memory_id_filter
 
-    await _handle_memory_list(MemoryListInput(org="o", namespace="ns", agent="*", applies="branch"))
+    await _handle_memory_list(
+        MemoryListInput(org="o", namespace="ns", agent="*", applies="branch"), None
+    )
     assert [c["applies"] for c in list_reads["list"]] == ["branch"]
     assert [c["applies"] for c in list_reads["count"]] == ["branch", "branch"], "total and today"
 
@@ -901,7 +904,8 @@ async def test_applies_in_count_key(list_reads: dict[str, list[dict[str, Any]]])
 
     for applies in ("", "session", "session", "person"):
         await _handle_memory_list(
-            MemoryListInput(org="o", namespace="ns", agent="*", applies=applies)  # type: ignore[arg-type]
+            MemoryListInput(org="o", namespace="ns", agent="*", applies=applies),  # type: ignore[arg-type]
+            None,
         )
     # Total and today once per distinct filter: the repeat is remembered.
     assert [c["applies"] for c in list_reads["count"]] == [
@@ -933,12 +937,13 @@ async def test_applies_ended_counts_not_remembered(
 
     monkeypatch.setattr(scope_ended, "ended_filter", ended_filter)
     first = await _handle_memory_list(
-        MemoryListInput(org="o", namespace="ns", agent="*", applies="ended")
+        MemoryListInput(org="o", namespace="ns", agent="*", applies="ended"), None
     )
     known = first.namespace_version
     assert known == "4200"
     again = await _handle_memory_list(
-        MemoryListInput(org="o", namespace="ns", agent="*", applies="ended", known_version=known)
+        MemoryListInput(org="o", namespace="ns", agent="*", applies="ended", known_version=known),
+        None,
     )
     assert not again.unchanged
     assert len(list_reads["list"]) == 2
@@ -951,7 +956,8 @@ async def test_applies_ended_counts_not_remembered(
         )
     # Any other list that knows the version learns that nothing moved, and reads nothing.
     other = await _handle_memory_list(
-        MemoryListInput(org="o", namespace="ns", agent="*", applies="branch", known_version=known)
+        MemoryListInput(org="o", namespace="ns", agent="*", applies="branch", known_version=known),
+        None,
     )
     assert other.unchanged and len(list_reads["list"]) == 2
 

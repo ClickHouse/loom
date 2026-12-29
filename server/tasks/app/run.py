@@ -27,6 +27,8 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import Any, Final, Literal, get_args
 
+from server.auth.fail_closed import note_answered_unverified
+from server.code.app.coding_session_reach import session_reach
 from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
 from server.core import org_registry, turn_labels
 from server.core.ch import get_client, sequential_reads
@@ -44,12 +46,15 @@ from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.knowledge.app.readable import readable_namespaces
 from server.memory.app import (
+    decision_mirror,
+    key_holders,
     private_echo,
     private_notes,
     run_feedback,
     run_reads,
     run_retention,
 )
+from server.memory.app.labels import NO_LINE, Line, WriteContext, line_label, one_call
 from server.memory.domain import labels
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.domain.run_reads import PARENT_CHAIN_MAX
@@ -58,7 +63,7 @@ from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.observability.invocation import call_transport
 from server.observability.run_context import claim_stamped, current_session_run, set_ledger_run
-from server.operations.read_projection import project_rows
+from server.operations.read_projection import project_rows, resolve
 from server.settings import settings
 from server.tasks.api.models_run import (
     MEMORIES_USED_MAX,
@@ -83,7 +88,7 @@ from server.tasks.api.models_run import (
     RunRetractCreditOutput,
     RunRow,
 )
-from server.tasks.app import run_as_served, run_text
+from server.tasks.app import per_item, run_as_served, run_text
 from server.tasks.app.run_privacy import STORE_WRITES, hide_store_writes, stamp_store_writes
 from server.tasks.domain.budgets import budgets_exceeded
 from server.tasks.domain.reliance import Reliance, Reported, reliance, reported_entries
@@ -394,7 +399,15 @@ async def _begin_texts(input: RunBeginInput, prior: RunLedgerRow) -> RunLedgerRo
         requirements = requirements_json(
             {"id": r.id, "text": text} for r, text in zip(input.requirements, texts, strict=True)
         )
-    return {"summary": str(prior.get("summary") or ""), "requirements": requirements}
+    # The summary carries its line; a begin clears the final response it also covers.
+    summary = str(prior.get("summary") or "")
+    line = per_item.stored_line(prior) if summary else NO_LINE
+    return {
+        "summary": summary,
+        "requirements": requirements,
+        "item_set_id": line.item_set_id,
+        "kept_person": line.kept_person,
+    }
 
 
 async def _close_summary(input: RunCompleteInput, existing: RunLedgerRow) -> str:
@@ -490,6 +503,22 @@ async def _recalled_keys(ch: Any, org: str, ns: str, run_id: str) -> list[str] |
     if not settings.search_trace_log_enabled:
         return None
     return await runs_store.traced_recall_keys(ch, org, ns, run_id)
+
+
+async def _hide_item_keys(runs: list[RunRow], org: str, namespace: str) -> None:
+    """Drop from the recalled keys each of `runs` stores every per-item decision's key
+    (`decision_mirror.is_item_key`) at which the namespace holds no row the caller reads:
+    such a decision is in the namespace's mirror, served only to the people its item's list
+    admits. A begin and a close leave such a key out (`private_notes.split_keys`); a read
+    holds to the same rule whatever a row holds. No such key, no read."""
+    stored = [_key_list(run.metadata, RECALLED) for run in runs]
+    items = {k for keys in stored for k in keys if decision_mirror.is_item_key(k)}
+    if not items:
+        return
+    hidden = items - await key_holders.keys_held(org, namespace, list(items))
+    for run, keys in zip(runs, stored, strict=True):
+        if hidden.intersection(keys):
+            run.metadata[RECALLED] = [k for k in keys if k not in hidden]
 
 
 def _run_in_scope(run: RunLedgerRow) -> bool:
@@ -1297,7 +1326,8 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     from server.tasks.app import run_progress  # run_progress imports this module
 
     # The run's row, its reflection and its credit are the team's to read: they name the
-    # team's memories, and no key that may be a person's private note.
+    # team's memories, and no key that may be a person's private note or a per-item
+    # decision of the team's mirror.
     _drop_unlisted_recall(input)
     whose = await private_notes.split_keys(
         "run.complete", input.org, input.namespace, _named_keys(input)
@@ -1312,21 +1342,61 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
         for name, keys in _naming(input, set(whose.team)).items():
             setattr(input, name, keys)
     await _cut_close(input, existing)
+    report = _is_report(existing)
+    ctx = partial(_close_ctx, input)
+    # Before any write: a line that cannot be settled closes nothing. A report stores no
+    # text, so it keeps the row's line; its checks store theirs. One read of the write's
+    # reads settles both.
+    with one_call():
+        line = None if report else await _close_line(input, existing, ctx)
+        checks_line = await run_progress.checks_line(ctx, input.checks)
     # Before the close and its credit: a close the run's limit of checks refuses, or whose
     # checks or links fail to land, closes nothing, so a retry never counts the run's
     # usage twice.
-    recorded = await run_progress.record_close_checks(ch, existing, input.checks)
+    recorded = await run_progress.record_close_checks(ch, existing, input.checks, checks_line)
     linked = await run_progress.record_close_links(ch, existing, input.commits, input.pr_number)
-    if _is_report(existing):
+    if report:
         out = await _add_report(ch, input, existing)
     else:
         existing.pop("version", None)  # a close takes the clock's
-        out = await _complete(ch, input, existing)
+        out = await _complete(ch, input, existing, line=line)
+    out = out.model_copy(update=per_item.line_answer(line, checks_line))
     out.checks_recorded = recorded
     out.commits_recorded = linked
     if own is not None:
         await _credit_private(ch, own, existing, out)
     return out
+
+
+async def _close_line(
+    input: RunCompleteInput, existing: RunLedgerRow, ctx: Callable[[], WriteContext]
+) -> Line | None:
+    """The line a client's close stores `final_response` and `summary` with
+    (`per_item.text_line` over `ctx()`), None when it writes neither: the row keeps its
+    line. A first close replaces the final response, empty or not; a later one only with
+    one it sends. A summary is replaced when one is sent."""
+    written: dict[str, bool] = {}
+    if input.final_response or not _closed_by_client(existing):
+        written["final_response"] = bool(input.final_response)
+    if input.summary is not None:
+        written["summary"] = bool(input.summary.done or input.summary.dropped)
+    return await per_item.text_line(
+        ctx,
+        existing,
+        written,
+        left=any(existing.get(f) for f in per_item.RUN_TEXT if f not in written),
+    )
+
+
+def _close_ctx(input: RunCompleteInput) -> WriteContext:
+    """The context of the close's lines (`labels.line_label`)."""
+    return WriteContext.current(
+        input.org,
+        input.namespace,
+        "run.complete",
+        user_id=input.user_id,
+        requested=input.per_item_outcome,
+    )
 
 
 def _used_columns(existing: RunLedgerRow, credit: _UsageCredit) -> RunLedgerRow:
@@ -1479,6 +1549,7 @@ async def _complete(
     version: int | None = None,
     idle_since: datetime | None = None,
     closed_by: str = "",
+    line: Line | None = None,
 ) -> RunCompleteOutput:
     """Close the run from its stored row `existing`; the caller checked access.
     `closed_by` names a close the server makes (`CLOSED_BY`), "" a client's. A close after
@@ -1490,7 +1561,8 @@ async def _complete(
     `scope` bounds what it counts as written (default: the request's read scope);
     `version` replaces the server's as the closed row's version; `idle_since`, the idle
     close's, is the start of the idle window it judged the run in, and a live-state row
-    written since stays open (`write_close_state`)."""
+    written since stays open (`write_close_state`); `line`, a client's close's, the line
+    its texts are stored with (None keeps the row's, as a server close does)."""
     now = _now()
     started = existing.get("started_at")
     later = _closed_by_client(existing)
@@ -1536,6 +1608,8 @@ async def _complete(
     row.update(_used_columns(existing, credit))
     if version is not None:
         row["version"] = version
+    if line is not None:
+        row["item_set_id"], row["kept_person"] = line.item_set_id, line.kept_person
     from server.tasks.app import run_progress  # run_progress imports this module
 
     await asyncio.gather(
@@ -1741,9 +1815,11 @@ _REFLECTION_ITEM_LIMIT = 500
 
 async def _write_reflection(existing: RunLedgerRow, input: RunCompleteInput) -> str:
     """One `reflection` memory per run, through the normal memory.set path
-    (blacklist, embedding, provenance) under the run's own identity. Excluded
-    from unfiltered recall by memory_types.HIDDEN_FROM_UNFILTERED_SEARCH.
-    Best-effort: a failed write never fails the close."""
+    (blacklist, embedding, provenance, its label) under the run's own identity: a lesson
+    drawn from restricted items is kept or labelled as the close's `per_item_outcome`
+    asks, as a memory.set is. Excluded from unfiltered recall by
+    memory_types.HIDDEN_FROM_UNFILTERED_SEARCH. Best-effort: a failed write, or one its
+    label refuses, never fails the close."""
     assert input.reflection is not None
     r = input.reflection
 
@@ -1791,6 +1867,7 @@ async def _write_reflection(existing: RunLedgerRow, input: RunCompleteInput) -> 
             # Unvalidated lessons fade: memory.verify or a positive outcome renews; 0 means
             # no expiry.
             ttl_seconds=int(r.expires_in_days) * 86400 if r.expires_in_days > 0 else None,
+            per_item_outcome=input.per_item_outcome,
         )
     except Exception as e:  # noqa: BLE001 — the close must not fail on a lesson
         log.warning("run.complete: reflection write failed for %s: %s", input.run_id, e)
@@ -1917,7 +1994,10 @@ async def fill_summary_from_brief(
     `run.complete` sent is kept. Another user's run is left as a missing one is, and a
     run under an id the server reserves (an MCP session's or a curator's row) is not
     read. The row is written one version above the one read, never at the clock, so a
-    close that landed meanwhile stands with the summary it wrote or kept."""
+    close that landed meanwhile stands with the summary it wrote or kept. The filled
+    summary is stored with the save's line joined to the row's (`labels.line_label`), as
+    a close's is: a line that cannot be settled raises its refusal before anything is
+    written."""
     if not (any(done) or any(dropped)) or is_reserved_run_id(run_id):
         return False
     ch = get_client()
@@ -1931,8 +2011,20 @@ async def fill_summary_from_brief(
     summary = brief_summary(str(row.get("summary") or ""), texts[: len(done)], texts[len(done) :])
     if not summary:
         return False
+    # The fill leaves the final response and the items earlier saves filled in place.
+    line = await line_label(
+        WriteContext.current(org, namespace, "session.brief_save"),
+        stored=per_item.stored_line(row),
+    )
     filled = RunLedgerRow(**row)
-    filled.update({"summary": summary, "version": int(row["version"]) + 1})
+    filled.update(
+        {
+            "summary": summary,
+            "item_set_id": line.item_set_id,
+            "kept_person": line.kept_person,
+            "version": int(row["version"]) + 1,
+        }
+    )
     await runs_store.insert_runs(ch, [filled])
     return True
 
@@ -2007,8 +2099,9 @@ async def _caller_actors(org: str) -> list[str]:
     that fails refuses with a 503: read as the token's spelling alone, the retraction
     would leave the labels under the person's other spelling credited and answer 200."""
     from server.auth.aliases import verified_spellings
+    from server.core.principals import PROCESS_PREFIX, actor_for
     from server.memory.app.provenance import label_actor, writer_actor
-    from server.memory.domain.trust import PROCESS_PREFIX, actor_for, fold_principal, subject_of
+    from server.memory.domain.trust import fold_principal, subject_of
 
     actor = writer_actor()
     subject = subject_of(actor)
@@ -2160,8 +2253,11 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         return RunGetOutput(found=False)
     from server.tasks.app import run_progress  # run_progress imports this module
 
+    # Its closing texts as the caller reads their line.
+    (existing,) = await per_item.lines_as_read(input.org, [existing], per_item.RUN_TEXT)
     run = _row_to_model(existing)
     await hide_store_writes([run], input.org, input.namespace)
+    await _hide_item_keys([run], input.org, input.namespace)
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
     # so it always reads the whole namespace.
     written, observations, recalled, story, signals = await asyncio.gather(
@@ -2232,10 +2328,11 @@ def _run_window(row: RunLedgerRow) -> tuple[datetime, datetime]:
 async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     """What the run was served in the namespace and in the others the call names, under
     its own id and, while it was open, under the run of the session it was opened in,
-    beside what its last `run.complete` kept as relied on; or what one request served.
-    With `include_content`, the text of each revision where its history retains it and
-    what each item says now (`run_as_served`). A failed receipt read fails the op: a
-    partial answer would print a report as having no record. Nothing is written."""
+    beside what its last `run.complete` kept as relied on; or what one request served,
+    as far as its receipts are the caller's to list (`_request_label`). With
+    `include_content`, the text of each revision where its history retains it and what
+    each item says now (`run_as_served`). A failed receipt read fails the op: a partial
+    answer would print a report as having no record. Nothing is written."""
     started_s = int(time.time())
     # Each named namespace is checked as a read of its own before the run row is read,
     # so a refusal does not depend on whether the run exists.
@@ -2249,8 +2346,9 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     misled: set[str] = set()
     likely_used: set[str] = set()
     kept = True
+    unverified = False
     if input.request_id:
-        label = runs_store.request_label(input.request_id)
+        label, unverified = await _request_label(input.org, input.namespace, input.request_id)
     else:
         existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
         if existing is None:
@@ -2284,13 +2382,16 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         keys=input.keys,
     )
     if input.request_id and not served:
-        # A request id of another namespace, and one that never was, hold no receipt
-        # here. A request whose items the named keys leave out is still found.
+        # A request id of another namespace, one that never was, and one whose receipts
+        # are not the caller's to list hold no receipt here. A request whose items the
+        # named keys leave out is still found: the label holds who may list it.
         held = (
             input.keys
             and (await runs_store.receipted_items(ch, input.org, input.namespace, label, []))[0]
         )
         if not held:
+            if unverified:
+                note_answered_unverified()  # an outage of the grants is no missing request
             return _no_reliance(input.namespace)
     items = reliance(served, reported, input.namespace)
     content = None
@@ -2318,9 +2419,29 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     )
 
 
+async def _request_label(
+    org: str, namespace: str, request_id: str
+) -> tuple[runs_store.ReceiptLabel, bool]:
+    """The receipts of one request as the caller may list them, and whether a check of
+    the caller's grant could not be verified, which counts as a refusal. A request id is
+    its caller's to choose, so it finds receipts and opens none: a caller who administers
+    the namespace is listed every reader's, and any other caller its own, by the rule a
+    session's reads hold (`session_reach`, `session_principals`). With authentication
+    off the one caller administers every namespace."""
+    from server.insights.app.session_receipt import (  # session_receipt imports this module
+        session_principals,
+    )
+
+    reach = await session_reach(org, [namespace])
+    own = await session_principals(org)
+    label = runs_store.request_label(request_id, admin=reach.admin, own_subjects=own.subjects)
+    return label, reach.unverified
+
+
 def _no_reliance(namespace: str) -> RunRelianceOutput:
     """The answer for a run id or a request id the namespace does not hold: the same for
-    an id of another namespace and one that never existed, and never complete."""
+    an id of another namespace, one that never existed and a request whose receipts are
+    not the caller's to list, and never complete."""
     return RunRelianceOutput(
         found=False,
         coverage=run_as_served.reliance_coverage(
@@ -2354,9 +2475,12 @@ def _reliance_item(item: Reliance, content: run_as_served.Content | None) -> Run
     )
 
 
-async def handle_run_list(input: RunListInput) -> RunListOutput:
-    """A page of a namespace's agent runs and their match count (`total`), filtered and sorted."""
+# The field a `run.list` row carries whatever `fields` names.
+_RUN_LIST_ALWAYS: Final = frozenset({"run_id"})
 
+
+def _run_list_filters(input: RunListInput) -> tuple[list[str], dict[str, Any]]:
+    """The `WHERE` terms and parameters of `input`'s own filters, all but `served_key`."""
     # The row of a request for the curator's opinions is in no listing and no count.
     where: list[str] = [runs_store.NOT_A_REQUEST]
     params: dict[str, Any] = {}
@@ -2388,6 +2512,12 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     if q:
         where.append(runs_store.RUN_TEXT_MATCH)
         params["q"] = q
+    return where, params
+
+
+async def handle_run_list(input: RunListInput) -> RunListOutput:
+    """A page of a namespace's agent runs and their match count (`total`), filtered and sorted."""
+    where, params = _run_list_filters(input)
     ch = get_client()
     coverage = None
     if input.served_key:
@@ -2425,9 +2555,14 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
         elif len(rows) < limit:
             total = offset + len(rows)
 
-    runs = [_row_to_model(r) for r in rows]
+    # The fields the reply carries: a text `fields` leaves out notes no read of its line.
+    shown = resolve(RunRow, input.fields, always=_RUN_LIST_ALWAYS)
+    read = await per_item.lines_as_read(input.org, rows, per_item.RUN_TEXT, shown=shown)
+    runs = [_row_to_model(r) for r in read]
     await hide_store_writes(runs, input.org, input.namespace)
-    project_rows(runs, RunRow, input.fields, always=frozenset({"run_id"}))
+    if shown is None or "metadata" in shown:
+        await _hide_item_keys(runs, input.org, input.namespace)
+    project_rows(runs, RunRow, input.fields, always=_RUN_LIST_ALWAYS)
     out = RunListOutput(runs=runs, total=total, coverage=coverage)
     await _list_private_signals(input, out)
     return out

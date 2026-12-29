@@ -13,7 +13,7 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeChunkCluster,
     _KnowledgeDocCluster,
 )
-from server.knowledge.app import copy_freshness, document_rules, source_claims
+from server.knowledge.app import copy_freshness, document_rules, field_masking, source_claims
 from server.knowledge.domain.sources import require_live_card_writer
 from server.memory.app.provenance import writer_actor
 
@@ -21,9 +21,12 @@ from server.memory.app.provenance import writer_actor
 async def handle_knowledge_dedup_list(
     input: KnowledgeDedupListInput,
 ) -> KnowledgeDedupListOutput:
-    """List cross-URI doc + optional chunk duplicate clusters."""
+    """List cross-URI doc + optional chunk duplicate clusters. Refused where a field
+    class of the namespace is hidden from the request."""
     from server.knowledge.store import chunks as knowledge_repo
 
+    # Its clusters name documents' titles, none of them masked.
+    await field_masking.refuse_hidden(input.org, [input.namespace], "knowledge.dedup_list")
     # The copies of an assigned source nobody verified within the bound, and the
     # documents of a native source withheld past its deletion bound, are in no cluster
     # and in no count.

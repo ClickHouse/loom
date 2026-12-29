@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -370,6 +371,17 @@ def test_router_refusal_after_the_claim_names_the_rerun(monkeypatch, capsys):
     )
 
 
+def _no_moves(monkeypatch):
+    """No move names the cell and none settles a row (tests/unit/test_cell_move_remove.py)."""
+
+    async def moves(self):
+        self.settle = SimpleNamespace(
+            leftovers=AsyncMock(return_value=[]), held=set(), moved=set(), emptied_again=set()
+        )
+
+    monkeypatch.setattr(cell_restore.Restore, "moves", moves)
+
+
 @pytest.mark.parametrize(
     "restarted", [{**descriptor(), "bucket": "different"}, {**descriptor(), "placed": 2}]
 )
@@ -381,6 +393,7 @@ def test_a_configuration_change_on_restart_reports_partly_restored(monkeypatch, 
 
     rows = {"mode": "enforced", "own": None}
     monkeypatch.setattr(stores, "nonces", AsyncMock())
+    _no_moves(monkeypatch)
     monkeypatch.setattr(cell_restore.Restore, "copy", AsyncMock())
     monkeypatch.setattr(cell_restore.Restore, "compare", AsyncMock(return_value=0))
     monkeypatch.setattr(local, "state", AsyncMock(return_value=rows))
@@ -393,6 +406,69 @@ def test_a_configuration_change_on_restart_reports_partly_restored(monkeypatch, 
     assert _restore_through_control(monkeypatch, operator, pages=pages) == 1
     err = capsys.readouterr().err
     said(err, "directory configuration or identity changed during restore", PARTLY_RESTORED)
+
+
+def test_a_restart_on_placement_growth_names_each_settled_org_once(monkeypatch, capsys):
+    """A restart settles again every row a move left: the answer names each org once, and
+    still names one whose deletes ran only before the restart."""
+    from server.cli import cell_move, cell_restore_triggers
+    from server.cli import cell_restore_moves as restore_moves
+    from tests.unit.test_cell_move_remove import HOUR, FakeConn, FakeDirectory, T, _row
+
+    def operator(request, row):
+        return httpx.Response(200, json=row)
+
+    monkeypatch.setattr(settings, "cell", "first")
+    monkeypatch.setattr(settings, "cell_router_token", "")  # no org feed read after it
+    # `gone` came back mid-move, so its deletes run again; `removed` as removal left it.
+    rows = {"back": _row("held", "m" * 32), "gone": _row("sealed", "m" * 32), "removed": _row()}
+    opened = (T - 2 * HOUR).isoformat()
+    placed = {
+        "back": {"cell": "first", "host": "back.first", "left": False, "last_opened": opened},
+        "gone": {"cell": "c3", "host": "gone.c3", "left": True, "last_opened": opened},
+        "removed": {"cell": "c3", "host": "removed.c3", "left": True, "last_opened": opened},
+    }
+    directory = FakeDirectory({"/placed": {"orgs": placed}})
+    no_points = {"postgres_point": None, "clickhouse_point": None}
+    settle = restore_moves.Settle(FakeConn(rows=rows), None, directory, None, no_points)
+    deleted = []
+
+    async def moved(org, cell, host):
+        # The row as `_moved` leaves it, which the pass after the restart finds emptied.
+        deleted.append(org)
+        rows[org] = {**_row(at=T + 3 * HOUR), "peer_cell": cell, "peer_host": host}
+
+    async def moves(self):
+        self.settle = settle
+
+    async def compare(self, descriptor):
+        await self.settle.rows([])
+        return 0
+
+    monkeypatch.setattr(settle, "_moved", moved)
+    monkeypatch.setattr(settle, "leftovers", AsyncMock(return_value=[]))
+    monkeypatch.setattr(cell_move, "write_tenancy", AsyncMock(return_value="UPDATE 1"))
+    monkeypatch.setattr(cell_restore.Restore, "moves", moves)
+    monkeypatch.setattr(cell_restore.Restore, "copy", AsyncMock())
+    monkeypatch.setattr(cell_restore.Restore, "compare", compare)
+    monkeypatch.setattr(stores, "nonces", AsyncMock())
+    rows_state = {"mode": "enforced", "own": None}
+    monkeypatch.setattr(local, "state", AsyncMock(return_value=rows_state))
+    monkeypatch.setattr(local, "read_rows", AsyncMock(return_value=rows_state))
+    monkeypatch.setattr(cell_restore_triggers, "repair", AsyncMock())
+    pages = [
+        {"descriptor": descriptor()},
+        protocol.SnapshotChanged("directory placements changed during restore"),
+        {"descriptor": {**descriptor(), "placed": 4}},
+        {"descriptor": {**descriptor(), "placed": 4}},
+    ]
+    assert _restore_through_control(monkeypatch, operator, pages=pages) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert [path for path, _ in directory.calls] == ["/placed", "/placed"]
+    assert deleted == ["gone"]
+    assert answer["orgs_held_again"] == 1
+    assert answer["orgs_moved_away"] == ["gone", "removed"]
+    assert answer["orgs_emptied_again"] == ["gone"]
 
 
 def test_a_registration_change_after_the_claim_reports_partly_restored(monkeypatch, capsys):

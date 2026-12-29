@@ -13,7 +13,7 @@ import pytest
 
 from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.store import lexical, source_candidates
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -100,8 +100,10 @@ def chunks(tmp_path_factory: pytest.TempPathFactory) -> _Kept:
         "SET enable_quantized_codec = 1",
         ddl("chunks"),
         ddl("chunk_supersessions"),
+        ddl("chunk_ivf"),
     )
     asyncio.run(kept.execute(_insert()))
+    asyncio.run(kept.execute(COPIED_CHUNKS))
     return kept
 
 

@@ -18,7 +18,9 @@ source) is named in an answer only to a caller who reads that namespace as a
 viewer, whether it is restricted or not: `reads_named_namespace` asks for one
 name and `named_namespaces` for several. Both make the viewer check, which can
 read the caller's grants, and a restricted namespace that passes leaves the
-audit row a read of it leaves.
+audit row a read of it leaves. The admins a label settings change's audit row
+names are answered only to an admin of the row's namespace
+(`administered_namespaces`).
 """
 
 from __future__ import annotations
@@ -37,6 +39,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 EVENT_TYPE = "namespace.restricted_access"
+# One row in the org per namespace a platform grant admitted an operator on in a request.
+PLATFORM_EVENT_TYPE = "namespace.platform_access"
 # not a setting: the viewer checks `named_namespaces` runs side by side; the ClickHouse
 # pool bounds the total
 _CHECKS_AT_ONCE: Final = 8
@@ -115,9 +119,8 @@ async def note_restricted_access(
 
         if not is_restricted_cached(str(org), str(namespace)):
             return False
-        from server.auth.context import process_caller
         from server.core import request_work
-        from server.memory.domain.trust import actor_for
+        from server.core.principals import actor_in
         from server.observability import audit
 
         filed = request_work.filed_in()
@@ -127,7 +130,7 @@ async def note_restricted_access(
             EVENT_TYPE,
             org=row_org,
             namespace=row_namespace,
-            actor=actor_for(auth.subject or "-", is_service_account=process_caller(auth)),
+            actor=actor_in(auth, str(org)),
             subject={
                 "op": op,
                 "transport": transport,
@@ -154,6 +157,44 @@ async def note_restricted_access(
     except Exception as e:  # noqa: BLE001 — the ledger never fails the request
         log.debug("restricted access audit skipped: %s", e)
         return False
+
+
+async def note_platform_access(auth: AuthorizationClaims | None, *, op: str, transport: str) -> int:
+    """One `namespace.platform_access` audit row in the org for each namespace a platform
+    grant admitted the caller on since the last call (`request_work.take_platform_access`),
+    so the org sees each namespace its operator access was used on, by which op: the
+    actor is the operator's spelling there (`platform:<subject>`). Written as
+    `note_restricted_access` writes its row: waited for unless `restricted_audit_inline`
+    is off. Returns how many rows it wrote or scheduled. Never raises."""
+    from server.core import request_work
+
+    pairs = request_work.take_platform_access()
+    if auth is None or not pairs:
+        return 0
+    try:
+        from server.core.principals import actor_in
+        from server.observability import audit
+        from server.settings import settings
+
+        writes = [
+            audit.emit(
+                PLATFORM_EVENT_TYPE,
+                org=org,
+                namespace=namespace,
+                actor=actor_in(auth, org),
+                subject={"op": op, "transport": transport, "token_id": auth.token_id},
+            )
+            for org, namespace in pairs
+        ]
+        if settings.restricted_audit_inline:
+            await asyncio.gather(*writes)
+        else:
+            for write in writes:
+                _schedule(write)
+        return len(writes)
+    except Exception as e:  # noqa: BLE001 — the ledger never fails the request
+        log.debug("platform access audit skipped: %s", e)
+        return 0
 
 
 async def reads_named_namespace(org: str, namespace: str, *, op: str, transport: str) -> bool:
@@ -204,6 +245,35 @@ async def named_namespaces(
     return frozenset(ns for ns, ok in zip(asked, verdicts, strict=True) if ok)
 
 
+async def administered_namespaces(org: str, namespaces: Iterable[str]) -> frozenset[str]:
+    """The namespaces among `namespaces` the current principal administers
+    (`authz.row_in_scope` at the admin role), each distinct one asked once,
+    `_CHECKS_AT_ONCE` at a time: those whose label settings change an audit answer names
+    the admins of (`caller_audit_subject`). The answer's reader reads each of them
+    already, so a check notes no restricted access. One that fails or cannot be verified
+    leaves its namespace out and marks the request, so it withholds the names and never
+    fails the answer."""
+    from server.auth import authz
+    from server.auth.fail_closed import note_answered_unverified
+    from server.core.errors import LoomServerError
+
+    async def administers(namespace: str) -> bool:
+        try:
+            return await authz.row_in_scope(org, namespace, authz.Role.ADMIN)
+        except LoomServerError as e:
+            note_answered_unverified()
+            log.warning(
+                "the caller's admin role on a namespace an audit answer is of could not "
+                "be checked (%s); the admins its rows name are withheld",
+                type(e).__name__,
+            )
+            return False
+
+    asked = sorted({ns for ns in namespaces if ns})
+    verdicts = await bounded_gather(_CHECKS_AT_ONCE, (administers(ns) for ns in asked))
+    return frozenset(ns for ns, ok in zip(asked, verdicts, strict=True) if ok)
+
+
 async def note_restricted_grants(
     auth: AuthorizationClaims | None, *, op: str, org: str, namespaces: list[str], granted_to: str
 ) -> None:
@@ -237,9 +307,12 @@ async def note_worker_access(worker: str, *, org: str, namespace: str) -> None:
 
 __all__ = [
     "EVENT_TYPE",
+    "PLATFORM_EVENT_TYPE",
+    "administered_namespaces",
     "digest_text",
     "drain",
     "named_namespaces",
+    "note_platform_access",
     "note_restricted_access",
     "note_restricted_grants",
     "note_worker_access",

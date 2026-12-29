@@ -488,7 +488,7 @@ async def test_the_beat_rereads_the_surface_after_the_lease(
     async def refresh(ch: Any) -> None:
         ran.append("surface")
 
-    monkeypatch.setattr(boot, "require_session_protection", protect)
+    monkeypatch.setattr(boot, "reassert_session_protection", protect)
     monkeypatch.setattr(leader, "read_holder", holder)
     monkeypatch.setattr(app, "refresh", refresh)
     await boot.refresh_instance_state(object())
@@ -2294,3 +2294,4 @@ def test_loom_migrate_says_what_the_surface_reads(
     printed = capsys.readouterr()
     assert (out in printed.out) if out else "✓" not in printed.out
     assert (err in printed.err) if err else printed.err == ""
+    assert ("LOOM_SQL_SURFACE_PG_HOST" in printed.err) == bool(verdict.closed)

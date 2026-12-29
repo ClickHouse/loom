@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.core.principals import PROCESS_PREFIX, actor_for
 from server.llm import customer
 from server.memory.app import model_attribution
 from server.memory.domain import provenance, trust
@@ -32,6 +33,10 @@ _TEMPLATES = '{"X-Tenant": "{tenant}", "X-Agent": "{agent}", "X-Actor": "{email}
 AS_AGENT_7 = {"X-Tenant": "t1", "X-Agent": "agent-7"}
 AS_AGENT_8 = {"X-Tenant": "t1", "X-Agent": "agent-8"}
 AS_ALICE = {"X-Actor": "alice@example.com"}
+
+
+# A fact's namespace and label columns as its read selects them: a plain row.
+_PLAIN = {"namespace": "ns", "label_set_id": 0, "reach_removed": []}
 
 
 @pytest.fixture
@@ -55,6 +60,14 @@ def test_a_pipelines_own_actor_names_no_principal() -> None:
     assert trust.subject_of("sa:cell-t1:agent-8") == ""  # no kind: not an actor string
 
 
+def test_repointing_items_keeps_the_worker_distinct_from_a_service_account() -> None:
+    from server.memory.app.labels import REPOINT_ACTOR
+
+    actor = actor_for("items-repoint", is_service_account=True)
+    assert trust.subject_of(REPOINT_ACTOR) == ""
+    assert trust.subject_of(actor) == "items-repoint"
+
+
 def test_a_question_stamp_leaves_a_service_account_of_its_name_its_writer() -> None:
     """The question task's stamps are no token's actor, so a service account whose
     subject spells one's name is still its rows' writer, and no pipeline that
@@ -64,7 +77,7 @@ def test_a_question_stamp_leaves_a_service_account_of_its_name_its_writer() -> N
     for stamp in (QUESTION_INBOX_CREATOR, ANSWER_ACTOR):
         assert trust.subject_of(stamp) == ""
         name = stamp.partition(":")[2]
-        actor = trust.actor_for(name, is_service_account=True)
+        actor = actor_for(name, is_service_account=True)
         row = {"org": "acme", "namespace": NS_8, "actor": actor}
         assert model_attribution.attribution_for(row, {}).subject == name
 
@@ -75,7 +88,7 @@ def test_every_process_actor_the_server_writes_is_a_registered_pipeline() -> Non
     for path in root.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                if node.value.startswith("process:") and node.value != trust.PROCESS_PREFIX:
+                if node.value.startswith("process:") and node.value != PROCESS_PREFIX:
                     found.add(node.value)
     assert found, "the scan found no pipeline actor"
     assert {a for a in found if not provenance.is_pipeline_actor(a)} == set()
@@ -279,6 +292,7 @@ def test_the_profile_fold_calls_for_its_facts_newest_writer(
                     "memory_id": "fact-1",
                     "actor": f"process:{AGENT_8}",
                     "version": 20,
+                    **_PLAIN,
                 },
                 {
                     "value": "badge PIN is 4471",
@@ -286,6 +300,7 @@ def test_the_profile_fold_calls_for_its_facts_newest_writer(
                     "memory_id": "fact-2",
                     "actor": "process:sa:cell-t1:agent-7",
                     "version": 50,
+                    **_PLAIN,
                 },
             ]
 
@@ -468,6 +483,8 @@ def test_code_refresh_runs_the_ingest_pass_as_its_caller(monkeypatch) -> None:
     from server.auth.context import current_auth_var
     from server.auth.jwt import AuthInfo
     from server.code.app.index import ingest_pass as ip
+    from server.code.app.index.pass_budget import RepoPass
+    from tests.unit.claims_fake import held_leases
 
     seen: list[tuple[str, str]] = []
 
@@ -477,7 +494,7 @@ def test_code_refresh_runs_the_ingest_pass_as_its_caller(monkeypatch) -> None:
 
     async def run_repo(cfg: Any, result: Any, budget: Any) -> Any:
         record()
-        return SimpleNamespace(cfg=cfg, bootstrap=True, walk=False, documents=False)
+        return RepoPass(cfg, None, "", "", False, bootstrap=True)
 
     async def leg(plan: Any, result: Any, budget: Any) -> None:
         record()
@@ -504,6 +521,7 @@ def test_code_refresh_runs_the_ingest_pass_as_its_caller(monkeypatch) -> None:
     monkeypatch.setattr(ip, "_run_repo", run_repo)
     monkeypatch.setattr(ip, "_bootstrap_leg", leg)
     monkeypatch.setattr(ip, "_post_steps", nothing)
+    held_leases(monkeypatch)  # the poller holds the entry's refresh lease
     switch_off()
     asyncio.run(ip._run(ip.CodeIngestResult()))  # the poller: no caller
     caller = AuthInfo(
@@ -601,7 +619,7 @@ def _structured_build(monkeypatch: pytest.MonkeyPatch, facts: list[dict[str, Any
         return None
 
     async def user_facts(**kw: Any) -> list[dict[str, Any]]:
-        return [dict(f) for f in facts]
+        return [{**_PLAIN, **f} for f in facts]
 
     async def ask(*a: Any) -> dict[str, Any]:
         seen.append(await _sent())

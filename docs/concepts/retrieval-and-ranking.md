@@ -203,7 +203,8 @@ here](#why-did-this-rank-here) explains. No committed run compares the same sear
 and without a reranker ([results](../benchmarks/results.md#longmemeval-s)).
 
 After ranking, the served window is shaped: `duplicate` and `superseded` rows are hidden
-unless asked for, at most `LOOM_MEMORY_SEARCH_PER_KEY_CAP` rows per key are kept, and
+unless asked for, at most `LOOM_MEMORY_SEARCH_PER_KEY_CAP` rows per key are kept (a key's
+`superseded` rows are counted apart from those that hold), and
 `exclude_keys` removes rows the caller already holds. The rows kept of a key are its
 best-ranked ones, and with a cap above 1 the newest of the key's rows in the pool is one
 of them: when rank alone leaves it out, it takes the place and the `rank_score` of the
@@ -245,8 +246,9 @@ repository ([headers](../reference/http-api.md#headers)).
 
 With a small `top_k` the memory that should rise can stand just past the results. So when the
 results hold a memory of these kinds, the search ranks the next 3 settled rows of its pool
-with them, each at or above the similarity floor and the abstain threshold, and cuts the
-results back to their length. The rows it cuts come first on the next page.
+with them, each at or above the similarity floor and the abstain threshold and none
+`superseded`, and cuts the results back to their length. The rows it cuts come first on the
+next page.
 
 A search that asks for such memories ranks them as any other:
 
@@ -319,7 +321,9 @@ changed and that moved down carries how many places (`code_changed_places`; when
 moves is in [memories linked to code](memory.md#memories-linked-to-code)), and one that is
 undecided or applies elsewhere carries `not_here_places`. A key's newest
 row served in the place of a better-ranked row of that key carries `newest_of_key`, and
-`newest_of_key_lift` is how far the place's score is above its own.
+`newest_of_key_lift` is how far the place's score is above its own. A replaced fact served
+directly behind the fact that replaced it carries `replaced_lift`, how far that place's
+score is above its own.
 `memory.search_trace` takes the same request and scores the vector leg alone (no fusion, assembly or reranker):
 every candidate with its `similarity`, `entity_boost`, `rank_score`, `rank` and the
 plane it came from (`source`: `fact` or `chunk`). With

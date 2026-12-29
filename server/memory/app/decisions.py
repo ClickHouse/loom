@@ -18,7 +18,7 @@ import unicodedata
 from collections.abc import Sequence
 from typing import Any
 
-from server.memory.domain.decision_schema import SCHEMA_FIELDS, SCHEMA_NAME, Stage
+from server.memory.domain.decision_schema import SCHEMA_FIELDS, Stage
 from server.memory.domain.decision_statement import alternatives, collapse_ws
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.files import detect_value_files
@@ -31,14 +31,6 @@ CUT_MARK = "…"
 # What a cut drops before the mark: spaces, ASCII and full-width clause punctuation, the
 # ideographic space, and the dashes and slashes a cut may leave.
 _CUT_ENDINGS = " .,;:。，、；：\u3000—-/"
-
-
-def decision_key(category: str, scenario: str) -> str:
-    """The logical key: the same derivation the record plane uses for identity
-    fields, so record and memory row share one key."""
-    from server.memory.domain.record_identity import canonical_record_key
-
-    return canonical_record_key(SCHEMA_NAME, {"category": category, "scenario": scenario})
 
 
 def fields_without_key_text(category: str, scenario: str) -> list[str]:
@@ -137,8 +129,8 @@ def label_fields(payload: dict[str, Any]) -> list[str]:
 
 def blacklist_fields(payload: dict[str, Any]) -> list[str]:
     """Every caller-written field of the decision as the record stores it: what the
-    blacklist reads, the label fields plus `decision_maker` and `run_id`."""
-    extra = [str(payload.get(f) or "") for f in ("decision_maker", "run_id")]
+    blacklist reads, the label fields plus `decision_maker`, `owner` and `run_id`."""
+    extra = [str(payload.get(f) or "") for f in ("decision_maker", "owner", "run_id")]
     return label_fields(payload) + [t for t in extra if t.strip()]
 
 

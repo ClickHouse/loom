@@ -141,7 +141,11 @@ def test_only_a_worker_upload_takes_a_permission_list_and_no_operation_answers_o
     list anywhere but a worker's upload and the bulk write that refuses it."""
     from server.operations.registry import ALL_OPERATIONS
 
-    takes = {"knowledge.source.worker.put", "knowledge.bulk_add"}
+    takes = {
+        "knowledge.source.worker.put",
+        "knowledge.source.worker.put_batch",
+        "knowledge.bulk_add",
+    }
     for op in ALL_OPERATIONS:
         for model in (op.input_model, op.output_model):
             schema = json.dumps(model.model_json_schema())
@@ -286,3 +290,128 @@ def test_the_wire_list_takes_each_class_and_carries_it_to_the_stored_list() -> N
     assert AccessListIn(anyone=True, checked_at=at).to_domain(max_entries=10, now=at) == (
         access_list.AccessList(anyone=True, checked_at=CHECKED)
     )
+
+
+def test_an_origin_round_trips_and_a_list_without_one_is_stored_as_before() -> None:
+    """Fails when a list that names no origin changes bytes because the field exists, or
+    a named origin reads back as another."""
+    own = access_list.AccessList(emails=("a@example.com",))
+    assert "origin" not in access_list.to_json(own)
+    carried = access_list.AccessList(emails=("a@example.com",), origin="tracker://acme/team/t1")
+    assert access_list.from_json(access_list.to_json(carried)) == carried
+    assert access_list.access_keys(carried) == access_list.access_keys(own)
+
+
+@pytest.mark.parametrize("value", [7, None, ["team"], {"id": "t1"}])
+def test_an_origin_that_is_no_string_reads_unread(value: Any) -> None:
+    """Fails when a stored list with a malformed origin admits anyone."""
+    text = json.dumps({"unread": False, "emails": ["a@example.com"], "origin": value})
+    assert access_list.from_json(text) == access_list.UNREAD
+    with pytest.raises(ValueError, match="origin"):
+        access_list.AccessList(unread=True, origin="tracker://acme/team/t1")
+
+
+def test_the_common_list_keeps_an_origin_only_both_name() -> None:
+    """Fails when the common list names an origin one of its lists does not carry."""
+    team = access_list.AccessList(emails=("a@example.com",), origin="tracker://acme/team/t1")
+    other = access_list.AccessList(emails=("a@example.com",), origin="tracker://acme/team/t2")
+    assert access_list.common(team, team).origin == team.origin
+    assert access_list.common(team, other).origin == ""
+    assert access_list.common(team, access_list.AccessList(emails=("a@example.com",))) == (
+        access_list.AccessList(emails=("a@example.com",))
+    )
+
+
+def test_two_lists_have_the_same_readers_whenever_and_from_wherever_each_was_read() -> None:
+    """Fails when a check time, a class or an origin makes two lists' readers differ, or
+    an entry does not."""
+    plain = access_list.AccessList(emails=("a@example.com",), domains=("example.com",))
+    stamped = access_list.AccessList(
+        emails=("a@example.com",),
+        domains=("example.com",),
+        checked_at=CHECKED,
+        discoverability="org",
+        origin="tracker://acme/team/t1",
+    )
+    assert access_list.same_readers(plain, stamped)
+    assert not access_list.same_readers(plain, access_list.AccessList(emails=("a@example.com",)))
+    assert not access_list.same_readers(plain, access_list.UNREAD)
+    assert access_list.same_readers(access_list.UNREAD, access_list.UNREAD)
+
+
+def test_a_files_comments_are_read_by_every_role_but_a_viewer() -> None:
+    """Fails when a viewer, who sees a Drive file without its comments, is listed as a
+    reader of them, or a role that reads them is not."""
+    permissions = [
+        _perm("user", role="owner", emailAddress="owner@example.com"),
+        _perm("user", role="commenter", emailAddress="c@example.com"),
+        _perm("user", role="reader", emailAddress="v@example.com"),
+        _perm("group", role="reader", emailAddress="team@example.com"),
+        _perm("domain", role="reader", domain="example.com", allowFileDiscovery=True),
+    ]
+    file = access_list.from_drive_permissions(permissions)
+    comments = access_list.from_drive_permissions(permissions, comments=True)
+    assert file.emails == ("c@example.com", "owner@example.com", "v@example.com")
+    assert comments == access_list.AccessList(emails=("c@example.com", "owner@example.com"))
+    assert access_list.from_drive_permissions(None, comments=True) == access_list.UNREAD
+
+
+def test_the_origin_gate_names_its_migration() -> None:
+    """Fails when the gate's number differs from its migration file's, so a renumbered
+    file cannot open the gate early."""
+    from server.core.paths import MIGRATIONS_DIR
+
+    named = sorted(p.name for p in MIGRATIONS_DIR.glob("*_list_origin_gate.sql"))
+    assert named == [f"{access_list.LIST_ORIGIN_MIGRATION:03d}_list_origin_gate.sql"]
+
+
+SET_ID = "0123456789abcdef0123456789abcdef"
+
+
+def test_a_presenter_set_round_trips_and_a_list_without_one_is_stored_as_before() -> None:
+    """Fails when a list that names no presenter set changes bytes because the field
+    exists, a named set reads back as another, or a set admits anyone by itself."""
+    assert "presenters" not in access_list.to_json(access_list.AccessList())
+    listed = access_list.AccessList(presenters=SET_ID)
+    assert access_list.from_json(access_list.to_json(listed)) == listed
+    assert not access_list.allows(
+        listed, subject="a@example.com", emails=frozenset({"a@example.com"})
+    )
+    other = access_list.AccessList(presenters="f" * 32)
+    assert not access_list.same_readers(listed, other)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"presenters": "not-a-set"},
+        {"presenters": SET_ID.upper()},
+        {"presenters": SET_ID, "emails": ["a@example.com"]},
+        {"presenters": SET_ID, "anyone": True},
+        {"presenters": SET_ID, "origin": "tracker://acme/team/t1"},
+        {"presenters": 7},
+    ],
+)
+def test_a_presenter_set_that_is_no_set_id_or_beside_an_entry_reads_unread(
+    fields: dict[str, Any],
+) -> None:
+    """Fails when a stored list's malformed presenter set, or one beside an entry that
+    would admit by itself, is read as a list."""
+    text = json.dumps({"unread": False, **fields})
+    assert access_list.from_json(text) == access_list.UNREAD
+    with pytest.raises(ValueError, match="presenter set"):
+        access_list.AccessList(unread=True, presenters=SET_ID)
+
+
+def test_the_common_list_keeps_a_presenter_set_only_both_name() -> None:
+    """Fails when two different presenter sets, or a set and a list of entries, are taken
+    to have readers in common: neither set's members are known here, so the common list
+    admits nobody. One set in both stays."""
+    listed = access_list.AccessList(presenters=SET_ID)
+    other = access_list.AccessList(presenters="f" * 32)
+    assert access_list.common(listed, listed) == listed
+    assert access_list.common(listed, other) == access_list.AccessList()
+    named = access_list.AccessList(emails=("a@example.com",))
+    assert access_list.common(listed, named) == access_list.AccessList()
+    assert access_list.common(named, listed) == access_list.AccessList()
+    assert access_list.common(listed, access_list.UNREAD) == access_list.UNREAD

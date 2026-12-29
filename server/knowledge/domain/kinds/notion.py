@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence, Set
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timedelta
 from math import ceil
@@ -53,6 +53,7 @@ from server.core.datetimes import iso_utc_ms, parse_iso_aware
 from server.core.hashing import sha256_text
 from server.core.invisible_chars import strip_invisible
 from server.core.naming import slugify
+from server.knowledge.domain import native_proof
 from server.knowledge.domain.catalog_card import (
     RESERVED_PREFIX_START,
     TAG_PREFIX_MAX,
@@ -63,17 +64,29 @@ from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.knowledge.domain.kinds.base import (
     AUTHOR_TAGS,
     FACET_PREFIXES,
+    LISTING_CADENCE,
+    SINGLE_PRESENTER_OFFER,
     AuthorKind,
+    Exposure,
+    ExposureRoot,
     KindLag,
     KindSpec,
     NativeDocument,
     OptionSpec,
+    PathOffer,
     by_item_id,
     capabilities,
+    exposure_of,
     last_complete,
 )
 from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
-from server.knowledge.domain.sources import ITEM_FIELDS, NOTION_UNSHARE_MIGRATION, page_store_id
+from server.knowledge.domain.sources import (
+    ITEM_FIELDS,
+    NOTION_UNSHARE_MIGRATION,
+    KnowledgeSource,
+    item_ids,
+    page_store_id,
+)
 from server.knowledge.domain.speaker_text import paragraph_turn_map
 from server.settings import settings
 
@@ -108,12 +121,31 @@ UNSHARE_BOUND = OptionSpec(
     gate=NOTION_UNSHARE_MIGRATION,
 )
 
+
+def permission_paths(src: KnowledgeSource, *, mirrors_on: bool) -> tuple[PathOffer, ...]:
+    """The permission paths a `notion` source is offered. A person's own (connected) source
+    is read by its owner alone and takes none. A shared one is read collection-wide once a
+    person acknowledges what it exposes, since the store reports no page's sharing to the
+    integration, so per item is never offered; and observed, through the people who
+    present their own accounts, once the kind's committed live verdict proves person
+    listing (`native_proof.NATIVE_PERSON_LISTING`, never `NATIVE_PROVEN`) and per-item
+    paths are on (`mirrors_on`)."""
+    if src.credential_mode != "shared":
+        return ()
+    collection = PathOffer("namespace", needs_ack=True)
+    verdict = native_proof.NATIVE_PERSON_LISTING.get("notion")
+    if not (mirrors_on and verdict is not None and verdict.proven):
+        return (collection,)
+    # Observed access needs each person's own account to list what that person opens.
+    return collection, PathOffer("observed", needs_ack=False, word="person_listing")
+
+
 SPEC = KindSpec(
     kind="notion",
     item_types=tuple(ITEM_FIELDS["notion"]),
     # '' for a copy written before pages carried a turn map.
     document_item_types=frozenset({"", "other_document", "meeting_transcript"}),
-    options=(AUTHOR_TAGS, UNSHARE_BOUND),
+    options=(AUTHOR_TAGS, UNSHARE_BOUND, LISTING_CADENCE, SINGLE_PRESENTER_OFFER),
     author_tags_default=frozenset(),
     ceiling=Terms("allowed"),
     capabilities=capabilities(
@@ -141,6 +173,7 @@ SPEC = KindSpec(
     author_id_form="notion:<user id>",
     author_id_of=page_store_id,
     names_authors=False,
+    permission_paths=permission_paths,
 )
 
 # Page entries a workspace source's queue holds, at most.
@@ -211,14 +244,52 @@ def in_excluded_data_source(obj: Mapping[str, Any], ex: Exclusions) -> bool:
     )
 
 
+def _creator(obj: Mapping[str, Any]) -> str:
+    """The id of the person or integration that created an object; '' when it names none."""
+    creator = obj.get("created_by")
+    return str(creator.get("id") or "") if isinstance(creator, Mapping) else ""
+
+
 def excluded(obj: Mapping[str, Any], ex: Exclusions) -> bool:
     """Whether an exclusion keeps out a page, data source or database read whole: an
-    excluded data source and what it holds (`in_excluded_data_source`), or a page an
-    excluded person or integration created."""
-    if in_excluded_data_source(obj, ex):
-        return True
-    creator = obj.get("created_by")
-    return isinstance(creator, Mapping) and str(creator.get("id") or "") in ex.creators
+    excluded data source and what it holds (`in_excluded_data_source`), or a page, data
+    source or database an excluded person or integration created."""
+    return in_excluded_data_source(obj, ex) or _creator(obj) in ex.creators
+
+
+def creator_rule(obj: Mapping[str, Any], items: Sequence[Mapping[str, Any]]) -> str:
+    """The rule id under which the source's `items` keep out an object by its creator:
+    `creator:<index>`, the index of the first `exclude_creator` item that names it, never
+    the creator's id; '' when none does."""
+    creator = _creator(obj)
+    return next(
+        (
+            f"creator:{n}"
+            for n, item in enumerate(items)
+            if creator and item.get("type") == "exclude_creator" and item.get("id") == creator
+        ),
+        "",
+    )
+
+
+def is_gone(obj: Mapping[str, Any] | None) -> bool:
+    """Whether the store no longer has an object read (None), or has it in the trash or
+    archived."""
+    return obj is None or bool(obj.get("in_trash") or obj.get("archived"))
+
+
+def parent_of(parent: Any) -> tuple[str, str]:
+    """What a `parent` names: (workspace, ''), (page | data_source | database | block,
+    id), or ('', '') for a form not read here."""
+    if not isinstance(parent, Mapping):
+        return "", ""
+    found = str(parent.get("type") or "")
+    if found == "workspace":
+        return "workspace", ""
+    for name in ("page", "data_source", "database", "block"):
+        if found == f"{name}_id":
+            return name, str(parent.get(found) or "")
+    return "", ""
 
 
 def split_window(start: str, end: str) -> str | None:
@@ -240,6 +311,13 @@ def holder_of(value: Any) -> str:
     if not isinstance(value, str):
         return ""
     return value.rpartition("|")[0] if "|" in value else value
+
+
+def stored_map(raw: Any) -> dict[str, str]:
+    """A stored map of ids, its entries of any other form left out."""
+    if not isinstance(raw, Mapping):
+        return {}
+    return {str(k): v for k, v in raw.items() if isinstance(v, str)}
 
 
 def mark_of(state: str, generation: int) -> str:
@@ -365,6 +443,94 @@ def traversal_shown(state: Mapping[str, Any]) -> dict[str, Any] | None:
         "excluded": trav.excluded,
         "ancestry_unknown": trav.ancestry_unknown,
     }
+
+
+# The marks of a page that is not exposed: found gone, or one the store refused to read.
+_NOT_EXPOSED: Final = frozenset({GONE, UNREAD})
+
+
+def _tops(holders: Mapping[str, str], excluded: Set[str]) -> dict[str, str | None]:
+    """Each id of `holders` (id -> the id it sits in, '' at the workspace's top) with the
+    root its chain of holders reaches: itself for a root; '' when the chain leaves
+    `holders` or loops; None when it passes an id of `excluded`. Each id is walked once."""
+    top: dict[str, str | None] = dict.fromkeys(excluded)
+    for start in holders:
+        chain: list[str] = []
+        walked: set[str] = set()
+        node = start
+        while node not in top:
+            if node not in holders or node in walked:
+                found: str | None = ""
+                break
+            chain.append(node)
+            walked.add(node)
+            if not (holder := holders[node]):
+                found = node
+                break
+            node = holder
+        else:
+            found = top[node]
+        top.update(dict.fromkeys(chain, found))
+    return top
+
+
+def exposure_tree(
+    pages: Mapping[str, str],
+    data_sources: Mapping[str, str],
+    *,
+    complete: bool,
+    excluded: Set[str] = frozenset(),
+) -> Exposure:
+    """What a workspace source exposes, from where each page and data source sits (id ->
+    the page or data source holding it, '' at the workspace's top): the objects at the top
+    are its roots, and each page under one, at any depth, counts under it. A page whose
+    chain of holders leaves what was read, or loops, counts under none (`other`); one
+    under an id of `excluded`, which the source does not read, counts nowhere. Only a
+    `complete` reading knows every root. The roots are untitled (`Exposure.titled`)."""
+    top = _tops({**data_sources, **pages}, excluded)
+    under = Counter(top[p] for p, held_by in pages.items() if held_by and top[p] is not None)
+    roots = [
+        ExposureRoot(i, "", "page", under[i])
+        for i, held_by in pages.items()
+        if not held_by and top[i] == i
+    ]
+    roots += [
+        ExposureRoot(i, "", "data_source", under[i])
+        for i, held_by in data_sources.items()
+        if not held_by and top[i] == i
+    ]
+    counted = sum(1 for p in pages if top[p] is not None)
+    return exposure_of(
+        roots, other=under[""], counted=counted, complete=complete, every_root=complete
+    )
+
+
+def exposure_from_state(state: Mapping[str, Any]) -> Exposure:
+    """A workspace source's exposure as its sync state tells it (`exposure_tree`): the
+    pages its reading knows (`child_pages`) but those found gone or unread, the pages an
+    exclusion keeps out and what sits under them left out, and its data sources. Complete
+    while the latest reading of the whole workspace (`Traversal`) has ended with nothing
+    left out: once another starts, the exposure is incomplete until that one ends."""
+    pages: dict[str, str] = {}
+    excluded: set[str] = set()
+    for page_id, value in stored_map(state.get(CHILD_PAGES)).items():
+        mark = state_in(value, generation_in(value))
+        if mark == EXCLUDED:
+            excluded.add(page_id)
+        elif mark not in _NOT_EXPOSED:
+            pages[page_id] = holder_of(value)
+    data_sources = {k: holder_of(v) for k, v in stored_map(state.get(DATA_SOURCES)).items()}
+    trav = Traversal.of(state.get(TRAVERSAL))
+    whole = trav.generation > 0 and trav.phase == "done" and not trav.incomplete
+    return exposure_tree(pages, data_sources, complete=whole, excluded=excluded)
+
+
+def items_exposure(items: list[dict[str, Any]]) -> Exposure:
+    """What a source that names its pages and databases exposes: each of them, every root
+    it has, with what it holds uncounted."""
+    roots = [ExposureRoot(i, "", "page", None) for i in item_ids(items, "page")]
+    roots += [ExposureRoot(i, "", "database", None) for i in item_ids(items, "database")]
+    return exposure_of(roots, other=0, counted=0, complete=False, every_root=True)
 
 
 # What an id pass may spend: a share of the source's rate, the lookups it expects for the
@@ -811,6 +977,33 @@ def page_turn_map(
     return turn_map, {"transcript_unlabelled": unlabelled} if unlabelled else {}
 
 
+# What a page or database mention reads as once its title is left out
+# (`leave_out_mentions`): the same for every mention, so it names nothing.
+MENTION_LEFT_OUT: Final = "[a linked page]"
+# The mentions whose text is another page's title, which the store answers with that
+# title only to an account that opens the page.
+_TITLED_MENTIONS: Final = frozenset({"page", "database"})
+
+
+def leave_out_mentions(value: Any) -> int:
+    """Write every page and database mention in `value`, a page's blocks or properties
+    at any depth, as MENTION_LEFT_OUT with no link, in place; how many. The store
+    answers a mention's text with the mentioned page's title only to an account that
+    opens that page, so a page read through one person's account holds a title only they
+    may read."""
+    if isinstance(value, list):
+        return sum(leave_out_mentions(v) for v in value)
+    if not isinstance(value, dict):
+        return 0
+    mention = value.get("mention")
+    if value.get("type") == "mention" and isinstance(mention, dict):
+        if mention.get("type") not in _TITLED_MENTIONS:
+            return 0
+        value["plain_text"], value["href"] = MENTION_LEFT_OUT, None
+        return 1
+    return sum(leave_out_mentions(v) for v in value.values())
+
+
 def page_document(
     item: Mapping[str, Any],
     blocks: Sequence[Any],
@@ -874,6 +1067,7 @@ __all__ = [
     "MAX_LEAD_CHARS",
     "MAX_LEAD_LINES",
     "MAX_PROPERTY_TAGS",
+    "MENTION_LEFT_OUT",
     "NOTION_QUEUE_MAX",
     "PAGE_IDS_PER_REQUEST",
     "PROPERTY_TAG",
@@ -898,20 +1092,29 @@ __all__ = [
     "PageFacets",
     "Traversal",
     "UnsharePass",
+    "creator_rule",
     "document_id",
     "entry",
     "excluded",
+    "exposure_from_state",
+    "exposure_tree",
     "generation_in",
     "holder_of",
     "in_excluded_data_source",
+    "is_gone",
+    "items_exposure",
+    "leave_out_mentions",
     "lookup_cap",
     "mark_of",
     "page_document",
     "page_facets",
     "page_turn_map",
+    "parent_of",
+    "permission_paths",
     "reads_workspace",
     "split_window",
     "state_in",
+    "stored_map",
     "synced_at",
     "traversal_shown",
     "unshare_binds",

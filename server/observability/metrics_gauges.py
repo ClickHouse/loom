@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
+from server.core import capacity_class
+from server.core.diagnostics import public_only
 from server.observability.metrics import _short_label
 from server.settings import settings as _settings
 
@@ -37,13 +39,41 @@ _worker_partial_failures: dict[str, int] = {}
 # When each worker's repair walk over loom.memory began (Unix seconds), set at every step
 # (`server/memory/workers/repair_walk.py`); a stalled walk shows as a growing age.
 _repair_walk_started: dict[str, float] = {}
+# The steps `after_write.schedule` queued on this process (not detached), most after a
+# request's answer, that have not ended, each by its task with its step's name and when it
+# was queued (monotonic seconds); a step that falls behind shows as a growing age.
+_steps_running: dict[object, tuple[str, float]] = {}
+# The names of the steps this process has queued: one with none running reads 0, since a
+# pushed series that stops keeps its last age.
+_steps_seen: set[str] = set()
 # The age of the oldest privacy removal not yet purged and when it was read (Unix
 # seconds), set at each pass of `knowledge_document_purge`
 # (`server/knowledge/workers/document_purge.py`).
 _purge_lag: list[tuple[float, float]] = []
 # A process reports the lag for this long after its pass read it: one whose worker moved
 # to another process stops reporting a stale age.
-_PURGE_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
+_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
+# How far the conversation embedding repair's last walk trailed the end of its window, and
+# when it walked (Unix seconds), set at each pass of `conversation_embed_repair`
+# (`server/knowledge/workers/conversation_embed_repair.py`) and reported the way the purge
+# lag is.
+_conversation_embed_lag: list[tuple[float, float]] = []
+# The labelled outputs of every org that wait for review, the age of the oldest and when
+# they were read (Unix seconds), set at each pass of `label_upkeep`
+# (`server/memory/workers/label_upkeep.py`); reported for `LABELLED_BACKLOG_FRESH_S` after
+# it, which also bounds how long that worker keeps an unfinished sweep.
+_labelled_backlog: list[tuple[int, float, float]] = []
+LABELLED_BACKLOG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
+# The capture inbox's entries, the age of its oldest not held (None for none) and when the
+# capture sweep read them (Unix seconds), set at each pass of `capture_sweep`
+# (`server/memory/workers/capture_sweep.py`).
+_capture_inbox: list[tuple[int, float | None, float]] = []
+# Each derived table's deleted-row share, its tombstone rows and when the
+# knowledge_derived_share pass read them (Unix seconds), keyed by table
+# (`server/knowledge/workers/derived_share.py`): one key per table of its closed list.
+_derived_shares: dict[str, tuple[float, int, float]] = {}
+# A process reports a table's reading for this long after its pass read it.
+_DERIVED_SHARE_FRESH_S = 3 * 3600.0  # not a setting: two missed hourly passes and a deadline
 # By format (audio, video): the age of the oldest open job of the format waiting for its
 # transcript, whether a route declared the format, when they were read (Unix seconds) and
 # for how long after that the process reports them, set by the knowledge_transcribe pass
@@ -82,6 +112,14 @@ _quota_near: list[tuple[str, int, float]] = []
 _lineage_lags: dict[str, tuple[float, float]] = {}
 CASCADE_LAG = "loom.decision.cascade.lag_s"
 DECISION_PURGE_LAG = "loom.decision.purge.lag_s"
+# The open decisions whose owner left longer than memory_decision_owner_inactive_alert_days
+# ago, and when the decision cascade's pass counted them (Unix seconds), set and reported as
+# the pending tags.
+_decision_owners_inactive: list[tuple[int, float]] = []
+# The sources whose daily mining budget is spent, with a document queued for it longer than
+# knowledge_mining_queue_alert_days, and when the decision mining pass counted them (Unix
+# seconds), set and reported as the pending tags (`server/knowledge/app/decision_mining.py`).
+_decision_mining_queued_past: list[tuple[int, float]] = []
 # (compiler tier, scope) -> the summed last runs of the entries this process runs it on
 # (`compiler_tier.run_tier`): scope `all`, and `active` for the entries run in 7 days.
 _code_tier_sweeps: dict[tuple[str, str], float] = {}
@@ -134,6 +172,12 @@ class SourceFreshness:
 # running it; None exports no series. Replaced whole and never changed in place, so the
 # callbacks read it without a lock.
 _source_freshness: SourceFreshness | None = None
+
+# The observed sources' presenters, as the sync pass last published them
+# (`observed_listing.publish`): (kind, state) -> presenters, and kind -> the largest share
+# of a source's presenters whose last complete listing is stale. Replaced whole, so the
+# callbacks read it without a lock; None exports no series.
+_observed_presenters: tuple[Mapping[tuple[str, str], int], Mapping[str, float]] | None = None
 
 # When the next compaction pass is due, an interval after the start of the last one with
 # no failed mask (Unix seconds), from the pass's last look
@@ -339,6 +383,12 @@ _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
         "1",
     ),
     (
+        "loom.knowledge.entity_catalog_held_partitions",
+        "entity_catalog_held",
+        "Entity catalogue partitions held by the removal guard across the deployment; 0 when none",
+        "{partition}",
+    ),
+    (
         "loom.budget.rollup_missed_usd",
         "budget_rollup_missed_usd",
         "Paid ledger spend (USD) of the three hours before loom.agent_spend_hourly's "
@@ -494,7 +544,7 @@ def _register_index_cache_gauges(meter: Any, probe: Callable[[], CodeSeries] | N
         name="loom.vector_index.document_reads",
         callbacks=[_cached_series(cache, "document_index_reads")],
         description="Statements of the last 10 minutes that read the document vector index "
-        "(loom.chunk_vectors) for an op, not for its build, by ClickHouse replica",
+        "(any of its graph tables) for an op, not for its build, by ClickHouse replica",
         unit="{read}",
     )
     meter.create_observable_gauge(
@@ -581,6 +631,44 @@ def _register_search_leg_gauges(meter: Any, probe: Callable[[], CodeSeries] | No
     )
 
 
+def _register_vector_part_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The active parts of each vector graph table against its own part budget. No probe,
+    no gauges. Cached one minute: system.parts metadata, moving on inserts and merges."""
+    if probe is None:
+        return
+    cache = _TTLCache(60.0, probe)
+    meter.create_observable_gauge(
+        name="loom.vector_index.parts",
+        callbacks=[_cached_series(cache, "vector_parts")],
+        description="Active parts of a vector graph table, by table: the build places a new "
+        "documents graph in the documents table with the fewest active parts under its "
+        "part budget, and holds it while every table is at its budget",
+        unit="{part}",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector_index.part_budget",
+        callbacks=[_cached_series(cache, "vector_part_budget")],
+        description="The part budget of a vector graph table, by table: "
+        "vector_index_part_budget, or half the table's max_parts_in_total where that is "
+        "less; no new documents graph is placed in a table at it",
+        unit="{part}",
+    )
+
+
+def _register_decision_strata_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The decision strata below the quality gate, per origin. No probe, no gauge. Cached
+    five minutes: a report moves it, at an admin's request."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.decision.stratum.below_gate",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "decision_strata_below_gate")],
+        description="Namespaces whose open decision stratum task's latest report has a "
+        "figure below the decision quality gate for this `origin`; 0 for an origin none has",
+        unit="{namespace}",
+    )
+
+
 def _cached_series(cache: _TTLCache | None, key: str) -> Callable[[Any], Any]:
     """A gauge callback reading one attributed series out of a TTL cache."""
 
@@ -630,8 +718,27 @@ def _audit_verify_lag_reading(cache: _TTLCache) -> Callable[[Any], Any]:
     return _cb
 
 
-def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any], Any]]) -> None:
-    """Embedding backlog and vector table rows, from the state probe."""
+def _class_share_reading(cache: _TTLCache) -> Callable[[Any], Any]:
+    """The deployment's largest share of its admitted capacity class's bounds, judged
+    against `capacity_class` at each read; nothing with no class admitted or before the
+    first reading."""
+
+    def _cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        data = cache.get() or {}
+        if not all(k in data for k in capacity_class.READING_KEYS):
+            return []
+        j = capacity_class.judge(_settings.capacity_class, capacity_class.parse_reading(data))
+        return [] if j.share is None else [Observation(j.share)]
+
+    return _cb
+
+
+def _register_backlog_gauges(meter: Any, cache: _TTLCache) -> None:
+    """Embedding backlog, vector table rows and the capacity class share, from the state
+    probe."""
+    _reading = partial(_level_reading, cache)
     meter.create_observable_gauge(
         name="loom.embed.pending",
         callbacks=[_reading("embed_pending")],
@@ -646,6 +753,13 @@ def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any
         "versions and tombstoned rows included, as a brute-force scan reads them; "
         "from the parts' metadata",
         unit="{row}",
+    )
+    meter.create_observable_gauge(
+        name="loom.capacity.class_share",
+        callbacks=[_class_share_reading(cache)],
+        description="The deployment's largest share of its admitted capacity class's bounds "
+        "(vectors, documents, namespaces); absent with no class admitted",
+        unit="1",
     )
 
 
@@ -840,6 +954,35 @@ def _register_process_gauges(meter: Any) -> None:
     if _settings.pg_dsn:
         _register_pg_pool_gauges(meter)
         _register_scan_pool_gauges(meter)
+
+
+def _register_config_changed_gauge(meter: Any) -> None:
+    """When the deployment last changed its build or a live setting: LoomAnswerQualityShift
+    reads a rise in answers that are unsupported or failed a citation or name check only
+    within a day of it. Both inputs are in memory; no store is touched. A process with no
+    live read of the instance rows observes nothing, so its own start never reads as a
+    change."""
+
+    def _config_changed_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core import instances, runtime_overrides
+
+        build_s = instances.build_started_s()
+        if build_s is None:
+            return []
+        settings_s = runtime_overrides.newest_version_ns(runtime_overrides.SETTING) / 1e9
+        return [Observation(max(build_s, settings_s))]
+
+    meter.create_observable_gauge(
+        name="loom.config.changed_at_seconds",
+        callbacks=[_config_changed_cb],
+        description="Unix time of the last change of the build or of a live setting: the "
+        "first start of this build among the live processes, or the newest settings "
+        "override set or cleared, whichever is later; nothing from a process with no live "
+        "read of the instance rows",
+        unit="s",
+    )
 
 
 def _register_pg_pool_gauges(meter: Any) -> None:
@@ -1108,7 +1251,97 @@ def _register_store_gauges(meter: Any, _reading: Callable[[str], Callable[[Any],
         "reason (cumulative): recall_check_failed below the recall floor",
         unit="{build}",
     )
+
+    def _cold_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core.vectors.index.warm import cold_scopes
+
+        return [
+            Observation(n, attributes={"index": index, "replica": replica})
+            for index, by in cold_scopes().items()
+            for replica, n in by.items()
+        ]
+
+    def _timeouts_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core.vectors.index.warm import read_timeouts
+
+        return [Observation(n, attributes={"index": k}) for k, n in read_timeouts().items()]
+
+    meter.create_observable_gauge(
+        name="loom.vector_index.cold_scopes",
+        callbacks=[_cold_cb],
+        description="Vector indexes a search may read whose graphs a ClickHouse replica has "
+        "not loaded since it started or dropped from its cache, by index table and replica, "
+        "as this process's last build pass found them; until it loads them, a document "
+        "namespace's searches read its fallback and those of any other class scan. "
+        "Replica unread counts every one of a pass that could not read the replica list",
+        unit="{index}",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector_index.read_timeouts_total",
+        callbacks=[_timeouts_cb],
+        description="Searches whose read of a vector index graph passed "
+        "vector_index_read_timeout_ms and were answered by the scan, by index table "
+        "(cumulative)",
+        unit="{read}",
+    )
     _register_vector_budget_gauges(meter)
+    _register_vector_threshold_gauges(meter)
+
+
+def _register_vector_threshold_gauges(meter: Any) -> None:
+    """The vector method threshold watch's last pass in this process: the process that
+    holds its lease reports, every other none."""
+    from opentelemetry.metrics import Observation
+
+    from server.core.vectors.index.thresholds import levels
+
+    def _share_cb(_options: Any) -> Any:
+        found = levels()
+        if found is None:
+            return []
+        return [
+            Observation(v, attributes={"class": cls, "method": method})
+            for (cls, method), v in found.share.items()
+        ]
+
+    def _rows_cb(_options: Any) -> Any:
+        found = levels()
+        if found is None:
+            return []
+        return [
+            Observation(v, attributes={"class": cls, "method": method})
+            for (cls, method), v in found.rows.items()
+        ]
+
+    def _not_helping_cb(_options: Any) -> Any:
+        found = levels()
+        if found is None:
+            return []
+        return [Observation(n, attributes={"class": cls}) for cls, n in found.not_helping.items()]
+
+    meter.create_observable_gauge(
+        name="loom.vector.threshold_share",
+        callbacks=[_share_cb],
+        description="The largest share of its method's threshold a vector scope reached, by "
+        "class and serving method, as the threshold watch's last pass judged it",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector.scope_rows",
+        callbacks=[_rows_cb],
+        description="The vectors every scope of a class holds, by class and serving method",
+        unit="{vector}",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector.not_helping_scopes",
+        callbacks=[_not_helping_cb],
+        description="Vector scopes whose graph is not helping their searches, by class",
+        unit="{scope}",
+    )
 
 
 def _latest_level(name: str) -> Any:
@@ -1177,7 +1410,8 @@ def _register_vector_budget_gauges(meter: Any) -> None:
         name="loom.vector_index.builds_waiting",
         callbacks=[_waiting_cb],
         description="Vector index builds waiting after the last pass, by index table and "
-        "state: queued for a build slot, held for room in the memory budget",
+        "state: queued for a build slot, held for room in the memory budget or the part "
+        "budget",
         unit="{build}",
     )
     meter.create_observable_gauge(
@@ -1186,20 +1420,6 @@ def _register_vector_budget_gauges(meter: Any) -> None:
         description="Vector index cache growths a build measured outside the band of its "
         "block model, which kept the model (cumulative), by index table",
         unit="{build}",
-    )
-
-    def _copy_cb(_options: Any) -> Any:
-        from server.core.vectors.index.budget import copy_counts
-
-        return [Observation(n, attributes={"state": k}) for k, n in copy_counts().items()]
-
-    meter.create_observable_gauge(
-        name="loom.vector_index.copy_namespaces",
-        callbacks=[_copy_cb],
-        description="Document namespaces by the state of their coded copy's back-fill after "
-        "the last pass: waiting for the upgrade gate, queued for a build slot, backfilling, "
-        "or ready, when searches rescore from the copy",
-        unit="{namespace}",
     )
 
     def _fresh_cb(_options: Any) -> Any:
@@ -1360,8 +1580,8 @@ _CODE_LAG_GAUGES: tuple[tuple[str, str, str, str], ...] = (
     (
         "loom.code.entries_with_stale_files",
         "code_entries_with_stale_files",
-        "Entries whose last content reconciliation found more stale paths than one "
-        "reconcile pass heals (LOOM_CODE_RECONCILE_HEAL_PER_PASS): drift outpaces repair",
+        "Entries whose last content reconciliation left more stale paths than one "
+        "reconciliation ingests (LOOM_CODE_RECONCILE_HEAL_PER_PASS): drift outpaces repair",
         "{entry}",
     ),
 )
@@ -1397,7 +1617,8 @@ def _register_code_plane_gauges(meter: Any, series: Callable[[str], Callable[[An
 
 
 def _register_worker_gauges(meter: Any) -> None:
-    """Supervised worker failures and the Langfuse breaker; no store is touched."""
+    """Supervised worker failures and walks, the ages of after-write steps, what the
+    workers' passes last read, and the Langfuse breaker; no store is touched."""
 
     def _streaks(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
@@ -1432,68 +1653,6 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
-        name="loom.knowledge.purge.lag_s",
-        callbacks=[_purge_lag_age],
-        description="Seconds since the oldest document removed for privacy and not yet "
-        "purged left every read, as the knowledge_document_purge pass last read it, aged "
-        "since. 0 with none. Reported for an hour after that pass, by its process.",
-        unit="s",
-    )
-
-    meter.create_observable_gauge(
-        name="loom.knowledge.stt.queue_age_seconds",
-        callbacks=[_stt_queue_age_reading],
-        description="Seconds since the oldest job of an audio or video format still waiting "
-        "for its transcript was queued, as the knowledge_transcribe pass last read it, aged "
-        "since, by format (audio, video) and route: up when a route the format can go to "
-        "declared it at that reading, down when none did or none could be read. 0 with none; "
-        "mirrors, quota and spend waits in force and the jobs of an org the passes refuse "
-        "left out. Reported by its process until two of the pass's longest gaps between "
-        "readings have passed, ten minutes at least.",
-        unit="s",
-    )
-
-    _register_governance_gauges(meter)
-
-    meter.create_observable_gauge(
-        name="loom.extractors.below_floor",
-        callbacks=[_extractors_below_floor_versions],
-        description="Current source extractor versions whose audited precision's Wilson "
-        "lower bound is below knowledge_extractor_precision_floor, so their links serve as "
-        "leads, as the knowledge_source_governance pass last counted them. Reported for an "
-        "hour after that pass, by its process.",
-        unit="{version}",
-    )
-
-    meter.create_observable_gauge(
-        name="loom.quota.orgs_near",
-        callbacks=[_quota_near_orgs],
-        description="Orgs holding 80% or more of their memories or documents limit under the "
-        "Postgres authority, by unit, as the org_usage_recount pass last counted them. "
-        "Reported for an hour after that pass, by its process.",
-        unit="{org}",
-    )
-
-    meter.create_observable_gauge(
-        name=CASCADE_LAG,
-        callbacks=[_lineage_lag(CASCADE_LAG)],
-        description="Seconds the decision cascade is behind: the oldest document that left "
-        "every read while a decision mined from it is still served unjudged, a namespace "
-        "left with work since, or a namespace a pass did not reach since its last visit. "
-        "As the decision_cascade pass last read it, aged since; 0 with none.",
-        unit="s",
-    )
-
-    meter.create_observable_gauge(
-        name=DECISION_PURGE_LAG,
-        callbacks=[_lineage_lag(DECISION_PURGE_LAG)],
-        description="Seconds the oldest mined decision removed for privacy has waited for its "
-        "purge since it left every read, as the decision_cascade pass last read it, aged "
-        "since. 0 with none.",
-        unit="s",
-    )
-
-    meter.create_observable_gauge(
         name="loom.repair.walk_age_seconds",
         callbacks=[_repair_walk_ages],
         description="Seconds since the current walk of a repair scan over loom.memory "
@@ -1502,61 +1661,25 @@ def _register_worker_gauges(meter: Any) -> None:
         unit="s",
     )
 
-    # Set by the compaction pass in the lease holder; past two hours, a table's mask keeps
-    # failing or passes fail before the end of their tables, so masked rows, erased ones
-    # among them, may outlive the pass in the tables' parts.
     meter.create_observable_gauge(
-        name="loom.erasure.compaction_overdue_seconds",
-        callbacks=[_compaction_overdue],
-        description="Seconds past erasure_compaction_interval_hours since the start of the "
-        "last compaction pass in which no table's mask failed, or since the first look "
-        "before any pass went through its tables; 0 while on time",
+        name="loom.after_write.oldest_step_seconds",
+        callbacks=[_oldest_steps],
+        description="Age of this process's oldest unfinished step of each kind that "
+        "after_write.schedule queued (not detached), from its queueing; 0 for a step it "
+        "queued before with none running.",
         unit="s",
     )
 
-    # Set by the erasure_recovery pass in the lease holder: a saga recorded failed waits
-    # for an operator (or its next attempt), and one in progress past a day is overdue.
-    meter.create_observable_gauge(
-        name="loom.erasure.sagas",
-        callbacks=[_erasure_saga_counts],
-        description="Erasure sagas of the last 89 days recorded failed or in progress, by "
-        "scope type and state, as the erasure_recovery pass last read them. Reported for "
-        "an hour after that pass, by its process while it holds the workers' lease.",
-        unit="1",
-    )
-    meter.create_observable_gauge(
-        name="loom.erasure.saga_oldest_in_flight_seconds",
-        callbacks=[_erasure_oldest_in_flight],
-        description="Seconds since the request of the oldest erasure saga still in "
-        "progress, by scope type, as the erasure_recovery pass last read it, aged since; "
-        "0 with none. Reported for an hour after that pass, by its process while it "
-        "holds the workers' lease.",
-        unit="s",
-    )
-
-    # Set by the live_registration_check pass in the lease holder; an annotation unit, so
-    # the series keeps its name.
-    meter.create_observable_gauge(
-        name="loom.live.probe_failing_operations",
-        callbacks=[_live_probe_failing_reading],
-        description="Approved live operations of ready live sources whose last "
-        "golden-parameter probe failed, as the live_registration_check pass last counted "
-        "them. Reported for ten minutes after that pass, by the workers-lease holder.",
-        unit="{operation}",
-    )
-
-    # Set by the credential_upkeep pass in the lease holder, each hour.
-    from server.observability import credential_age
-
-    meter.create_observable_gauge(
-        name="loom.credentials.overdue",
-        callbacks=[credential_age.reading],
-        description="Stored credentials older than credential_max_age_days, by kind, as "
-        "the credential_upkeep pass last counted them; the age counts from the owning "
-        "scope's last rotation, which a reseal keeps. Reported for two hours after that "
-        "pass, by the workers-lease holder; 0 for every kind while the setting is 0",
-        unit="{credential}",
-    )
+    _register_governance_gauges(meter)
+    _register_document_purge_gauge(meter)
+    _register_transcription_gauge(meter)
+    _register_embed_repair_gauge(meter)
+    _register_quota_gauge(meter)
+    _register_source_governance_gauges(meter)
+    _register_decision_cascade_gauges(meter)
+    _register_decision_mining_gauge(meter)
+    _register_erasure_gauges(meter)
+    _register_live_and_credential_gauges(meter)
 
     # Breaker state needs no CH round-trip, so it gets its own callback.
     def _breaker(_options: Any) -> Any:
@@ -1581,6 +1704,111 @@ def _register_worker_gauges(meter: Any) -> None:
 
 
 def _register_governance_gauges(meter: Any) -> None:
+    """The labelled outputs waiting for review, as the `label_upkeep` pass last read them,
+    each reported for an hour after that pass by its process."""
+
+    meter.create_observable_gauge(
+        name="loom.governance.labelled_awaiting_review",
+        callbacks=[_labelled_backlog_items],
+        description="Labelled outputs waiting for review (labelled_output worklist items) "
+        "across every org, as the label_upkeep pass last read them. Reported for an hour "
+        "after that pass, by its process.",
+        unit="1",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.governance.labelled_awaiting_review_oldest_s",
+        callbacks=[_labelled_backlog_age],
+        description="Seconds the oldest labelled output has waited for review, as the "
+        "label_upkeep pass last read it, aged since. 0 with none. Reported for an hour "
+        "after that pass, by its process.",
+        unit="s",
+    )
+
+
+def _register_document_purge_gauge(meter: Any) -> None:
+    """The privacy purge's lag, as the `knowledge_document_purge` pass last read it."""
+
+    meter.create_observable_gauge(
+        name="loom.knowledge.purge.lag_s",
+        callbacks=[_aged_lag(_purge_lag)],
+        description="Seconds since the oldest document removed for privacy and not yet "
+        "purged left every read, as the knowledge_document_purge pass last read it, aged "
+        "since. 0 with none. Reported for an hour after that pass, by its process.",
+        unit="s",
+    )
+
+
+def _register_transcription_gauge(meter: Any) -> None:
+    """The age of the transcription queue, as the `knowledge_transcribe` pass last read
+    it."""
+
+    meter.create_observable_gauge(
+        name="loom.knowledge.stt.queue_age_seconds",
+        callbacks=[_stt_queue_age_reading],
+        description="Seconds since the oldest job of an audio or video format still waiting "
+        "for its transcript was queued, as the knowledge_transcribe pass last read it, aged "
+        "since, by format (audio, video) and route: up when a route the format can go to "
+        "declared it at that reading, down when none did or none could be read. 0 with none; "
+        "mirrors, quota, spend and source_busy waits in force and the jobs of an org the "
+        "passes refuse left out. Reported by its process until two of the pass's longest "
+        "gaps between readings have passed, ten minutes at least.",
+        unit="s",
+    )
+
+
+def _register_embed_repair_gauge(meter: Any) -> None:
+    """The conversation embedding repair's lag, as the `conversation_embed_repair` pass
+    last left it."""
+
+    meter.create_observable_gauge(
+        name="loom.conversation.embed_repair_lag_seconds",
+        callbacks=[_aged_lag(_conversation_embed_lag)],
+        description="Seconds the conversation embedding repair's last walk trailed the "
+        "newest turn it takes (five minutes old), aged since; 0 when it caught up. Reported "
+        "for an hour after that pass, by its process.",
+        unit="s",
+    )
+
+
+def _register_quota_gauge(meter: Any) -> None:
+    """The orgs near their limits, as the `org_usage_recount` pass last counted them."""
+
+    meter.create_observable_gauge(
+        name="loom.quota.orgs_near",
+        callbacks=[_quota_near_orgs],
+        description="Orgs holding 80% or more of their memories or documents limit under the "
+        "Postgres authority, by unit, as the org_usage_recount pass last counted them. "
+        "Reported for an hour after that pass, by its process.",
+        unit="{org}",
+    )
+
+
+def _register_capture_inbox_gauges(meter: Any) -> None:
+    """What the `capture_sweep` pass last read of the capture inbox."""
+
+    meter.create_observable_gauge(
+        name="loom.capture.inbox_age",
+        callbacks=[_capture_inbox_age],
+        description="Seconds since the oldest capture still in loom.capture_inbox was "
+        "accepted, as the capture_sweep pass last read it, counted on to now, leaving out "
+        "those of orgs whose work is refused or whose landing waits only for an unfinished "
+        "erasure (the pass's held). 0 with none left. Reported for an hour after that pass, "
+        "by its process while it holds the workers' lease.",
+        unit="s",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.capture.inbox_entries",
+        callbacks=[_capture_inbox_entries],
+        description="Captures in loom.capture_inbox not landed in loom.memory yet, as the "
+        "capture_sweep pass last counted them. Reported for an hour after that pass, by "
+        "its process while it holds the workers' lease.",
+        unit="{entry}",
+    )
+
+
+def _register_source_governance_gauges(meter: Any) -> None:
     """What the `knowledge_source_governance` pass last counted, each reported for an hour
     after that pass by its process."""
 
@@ -1621,6 +1849,133 @@ def _register_governance_gauges(meter: Any) -> None:
         "removed at its window less a day. Reported for an hour after that pass, by its "
         "process.",
         unit="{source}",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.extractors.below_floor",
+        callbacks=[_extractors_below_floor_versions],
+        description="Current source extractor versions whose audited precision's Wilson "
+        "lower bound is below knowledge_extractor_precision_floor, so their links serve as "
+        "leads, as the knowledge_source_governance pass last counted them. Reported for an "
+        "hour after that pass, by its process.",
+        unit="{version}",
+    )
+
+
+def _register_decision_mining_gauge(meter: Any) -> None:
+    """The `decision_mining` pass's count of sources queued past the alert days."""
+
+    meter.create_observable_gauge(
+        name="loom.decision.mining.sources_queued_past_alert",
+        callbacks=[_decision_mining_queued_past_sources],
+        description="Sources whose daily mining budget is spent with a document queued for "
+        "it longer than knowledge_mining_queue_alert_days, as the decision_mining pass of "
+        "the process that runs the sharded workers' deployment-wide part last counted them "
+        "over every org it mined; a source with budget left or paused at a budget of 0 is not "
+        "counted. Reported for an hour after that pass, by its process; 0 on every other.",
+        unit="{source}",
+    )
+
+
+def _register_decision_cascade_gauges(meter: Any) -> None:
+    """The `decision_cascade` pass's lags as it last read them, aged since, and the open
+    decisions with an owner who left as it last counted them."""
+
+    meter.create_observable_gauge(
+        name=CASCADE_LAG,
+        callbacks=[_lineage_lag(CASCADE_LAG)],
+        description="Seconds the decision cascade is behind: the oldest document that left "
+        "every read while a decision mined from it is still served unjudged, a namespace "
+        "left with work since, or a namespace a pass did not reach since its last visit. "
+        "As the decision_cascade pass last read it, aged since; 0 with none.",
+        unit="s",
+    )
+
+    meter.create_observable_gauge(
+        name=DECISION_PURGE_LAG,
+        callbacks=[_lineage_lag(DECISION_PURGE_LAG)],
+        description="Seconds the oldest mined decision removed for privacy has waited for its "
+        "purge since it left every read, as the decision_cascade pass last read it, aged "
+        "since. 0 with none.",
+        unit="s",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.decision.owners_inactive",
+        callbacks=[_decision_owners_inactive_count],
+        description="Open decisions whose owner's account was deactivated or removed longer "
+        "than memory_decision_owner_inactive_alert_days ago, as the decision_cascade pass last "
+        "counted them over every org of the namespace directory; a floor for an org whose "
+        "directory holds more people who left than one read takes (owners_capped_orgs on the "
+        "pass) and for a pass out of time before every org is read (owners_unread_orgs). "
+        "Reported for an hour after that pass, by its process.",
+        unit="{decision}",
+    )
+
+
+def _register_erasure_gauges(meter: Any) -> None:
+    """What the compaction and `erasure_recovery` passes in the workers-lease holder last
+    left."""
+
+    # Set by the compaction pass in the lease holder; past two hours, a table's mask keeps
+    # failing or passes fail before the end of their tables, so masked rows, erased ones
+    # among them, may outlive the pass in the tables' parts.
+    meter.create_observable_gauge(
+        name="loom.erasure.compaction_overdue_seconds",
+        callbacks=[_compaction_overdue],
+        description="Seconds past erasure_compaction_interval_hours since the start of the "
+        "last compaction pass in which no table's mask failed, or since the first look "
+        "before any pass went through its tables; 0 while on time",
+        unit="s",
+    )
+
+    # Set by the erasure_recovery pass in the lease holder: a saga recorded failed waits
+    # for an operator (or its next attempt), and one in progress past a day is overdue.
+    meter.create_observable_gauge(
+        name="loom.erasure.sagas",
+        callbacks=[_erasure_saga_counts],
+        description="Erasure sagas of the last 89 days recorded failed or in progress, by "
+        "scope type and state, as the erasure_recovery pass last read them. Reported for "
+        "an hour after that pass, by its process while it holds the workers' lease.",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.erasure.saga_oldest_in_flight_seconds",
+        callbacks=[_erasure_oldest_in_flight],
+        description="Seconds since the request of the oldest erasure saga still in "
+        "progress, by scope type, as the erasure_recovery pass last read it, aged since; "
+        "0 with none. Reported for an hour after that pass, by its process while it "
+        "holds the workers' lease.",
+        unit="s",
+    )
+
+
+def _register_live_and_credential_gauges(meter: Any) -> None:
+    """What the `live_registration_check` and `credential_upkeep` passes in the
+    workers-lease holder last counted."""
+
+    # Set by the live_registration_check pass in the lease holder; an annotation unit, so
+    # the series keeps its name.
+    meter.create_observable_gauge(
+        name="loom.live.probe_failing_operations",
+        callbacks=[_live_probe_failing_reading],
+        description="Approved live operations of ready live sources whose last "
+        "golden-parameter probe failed, as the live_registration_check pass last counted "
+        "them. Reported for ten minutes after that pass, by the workers-lease holder.",
+        unit="{operation}",
+    )
+
+    # Set by the credential_upkeep pass in the lease holder, each hour.
+    from server.observability import credential_age
+
+    meter.create_observable_gauge(
+        name="loom.credentials.overdue",
+        callbacks=[credential_age.reading],
+        description="Stored credentials older than credential_max_age_days, by kind, as "
+        "the credential_upkeep pass last counted them; the age counts from the owning "
+        "scope's last rotation, which a reseal keeps. Reported for two hours after that "
+        "pass, by the workers-lease holder; 0 for every kind while the setting is 0",
+        unit="{credential}",
     )
 
 
@@ -1665,6 +2020,22 @@ def _register_success_gauges(meter: Any) -> None:
         "sources of a kind, or since registration for one that never succeeded, as the "
         "sync pass last published them, aged since.",
         unit="s",
+    )
+    meter.create_observable_gauge(
+        name="loom.knowledge.observed_presenters",
+        callbacks=[_observed_presenter_counts],
+        description="People presenting their own account to the observed sources of a kind, "
+        "by state (presenting, waiting, stopped), as the sync pass last published them; "
+        "nothing outside the process that runs the observed sources' turns.",
+        unit="{person}",
+    )
+    meter.create_observable_gauge(
+        name="loom.knowledge.observed_stale",
+        callbacks=[_observed_stale_ratio],
+        description="The largest share, among the observed sources of a kind, of one "
+        "source's presenting people whose last complete listing is older than "
+        "knowledge_source_acl_stale_seconds or missing, as the sync pass last published it.",
+        unit="1",
     )
     meter.create_observable_gauge(
         name="loom.knowledge.source.behind",
@@ -2028,8 +2399,8 @@ def _register_health_gauges(meter: Any) -> None:
         ("restamp_pending_pairs", "Retention changes a table has not restamped yet", "1"),
         (
             "restamp_oldest_change_time_seconds",
-            "When the oldest retention change a table has not restamped was made "
-            "(Unix seconds; 0 with none pending)",
+            "When the oldest retention change a table has not restamped was made, once it is "
+            "older than two of its restamp intervals (Unix seconds; 0 until then or with none)",
             "s",
         ),
         ("restamp_orgs_waiting", "Orgs with a retention change a table has not restamped", "1"),
@@ -2135,6 +2506,8 @@ def register_state_gauges(
     restore_drill_probe: Callable[[], CodeSeries] | None = None,
     replicas_probe: Callable[[], CodeSeries] | None = None,
     search_leg_probe: Callable[[], CodeSeries] | None = None,
+    vector_parts_probe: Callable[[], CodeSeries] | None = None,
+    decision_strata_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -2165,6 +2538,12 @@ def register_state_gauges(
 
     `search_leg_probe` feeds the searches and the CPU per search of each search leg, from
     one `system.query_log` read over every replica on the lease holder.
+
+    `vector_parts_probe` feeds the active parts of each vector graph table and the part
+    budget, from `system.parts` on the lease holder.
+
+    `decision_strata_probe` feeds the decision strata below the quality gate, per origin,
+    from one `loom.decision_strata` read on the lease holder.
     """
     try:
         cache = _TTLCache(30.0, ch_probe)
@@ -2185,8 +2564,11 @@ def register_state_gauges(
         _register_restore_drill_gauge(meter, restore_drill_probe)
         _register_replica_gauges(meter, replicas_probe)
         _register_search_leg_gauges(meter, search_leg_probe)
-        _register_backlog_gauges(meter, reading)
+        _register_vector_part_gauges(meter, vector_parts_probe)
+        _register_decision_strata_gauge(meter, decision_strata_probe)
+        _register_backlog_gauges(meter, cache)
         _register_process_gauges(meter)
+        _register_config_changed_gauge(meter)
         _register_read_batch_gauges(meter)
         _register_rerank_gauges(meter)
         _register_store_gauges(meter, reading)
@@ -2200,7 +2582,9 @@ def register_state_gauges(
         _register_integrity_gauges(meter, reading)
         _register_code_plane_gauges(meter, _series)
         _register_worker_gauges(meter)
+        _register_capture_inbox_gauges(meter)
         _register_success_gauges(meter)
+        _register_derived_share_gauges(meter)
         _register_health_gauges(meter)
         _register_code_tier_gauges(meter)
         _register_security_canary_gauges(meter)
@@ -2223,11 +2607,9 @@ def _register_governance_journal_gauges(meter: Any) -> None:
             from server.workers import governance_journal_drainer as drainer
             from server.workers import leader
 
-            # A process whose workers lease went stale runs no more passes: the holder's
-            # reading counts, until the supervisor's stop drops this one's. `fresh`, not
-            # `held`: a workers child, where the drainer runs by default, never holds it.
-            lease = leader.current()
-            if lease is not None and not lease.fresh():
+            # A process that runs no more passes: the holder's reading counts, until the
+            # supervisor's stop drops this one's.
+            if leader.lost_workers_lease():
                 return []
             state = drainer.state()
             return [Observation(int(getattr(state, name)))] if state.measured else []
@@ -2375,8 +2757,38 @@ def set_source_freshness(
 
 def clear_source_freshness() -> None:
     """Stop exporting the sources' freshness: this process runs no more sync passes."""
-    global _source_freshness
+    global _source_freshness, _observed_presenters
     _source_freshness = None
+    _observed_presenters = None
+
+
+def set_observed_presenters(
+    states: Mapping[tuple[str, str], int], stale_ratio: Mapping[str, float]
+) -> None:
+    """Publish the observed sources' presenters by (kind, state), and by kind the largest
+    share of one source's presenters whose last complete listing is stale."""
+    global _observed_presenters
+    _observed_presenters = (dict(states), dict(stale_ratio))
+
+
+def _observed_presenter_counts(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    snapshot = _observed_presenters
+    if snapshot is None:
+        return []
+    return [
+        Observation(n, {"kind": kind, "state": state}) for (kind, state), n in snapshot[0].items()
+    ]
+
+
+def _observed_stale_ratio(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    snapshot = _observed_presenters
+    if snapshot is None:
+        return []
+    return [Observation(ratio, {"kind": kind}) for kind, ratio in snapshot[1].items()]
 
 
 def _source_success_age(_options: Any) -> Any:
@@ -2428,11 +2840,98 @@ def set_repair_walk_started(worker: str, started: float) -> None:
         pass
 
 
+@public_only
+def note_step_queued(task: object, step: str) -> None:
+    """Publish that `after_write.schedule` just queued the step `task`, unless private work
+    queued it. Never raises."""
+    try:
+        with _worker_failure_lock:
+            name = _short_label(step)
+            _steps_running[task] = (name, time.monotonic())
+            _steps_seen.add(name)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def note_step_ended(task: object) -> None:
+    """Publish that `task` ended. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _steps_running.pop(task, None)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_purge_lag(lag_s: float) -> None:
     """Publish the age of the oldest privacy removal still to purge. Never raises."""
     try:
         with _worker_failure_lock:
             _purge_lag[:] = [(float(lag_s), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def set_conversation_embed_lag(lag_s: float) -> None:
+    """Publish how far the conversation embedding repair walk trails the newest turn it
+    takes. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _conversation_embed_lag[:] = [(float(lag_s), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def set_labelled_backlog(items: int, oldest_s: float) -> None:
+    """Publish the labelled outputs waiting for review and the age of the oldest. Never
+    raises."""
+    try:
+        with _worker_failure_lock:
+            _labelled_backlog[:] = [(int(items), float(oldest_s), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def set_capture_inbox(entries: int, oldest_s: float | None) -> None:
+    """Publish the capture inbox's entries and the age of its oldest not held (None for
+    none). Never raises."""
+    try:
+        with _worker_failure_lock:
+            _capture_inbox[:] = [(int(entries), oldest_s, time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def _labelled_backlog_items(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        held = list(_labelled_backlog)
+    now = time.time()
+    return [Observation(n) for n, _, at in held if now - at <= LABELLED_BACKLOG_FRESH_S]
+
+
+def _labelled_backlog_age(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        held = list(_labelled_backlog)
+    now = time.time()
+    return [
+        Observation(age + max(0.0, now - at) if age > 0 else 0.0)
+        for _, age, at in held
+        if now - at <= LABELLED_BACKLOG_FRESH_S
+    ]
+
+
+def set_derived_share(table: str, share: float, deleted_rows: int) -> None:
+    """Publish one derived table's deleted-row share and tombstone rows. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _derived_shares[_short_label(table)] = (
+                min(1.0, max(0.0, float(share))),
+                max(0, int(deleted_rows)),
+                time.time(),
+            )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2472,6 +2971,26 @@ def set_cards_probe_failing(sources: int) -> None:
     try:
         with _worker_failure_lock:
             _cards_probe_failing[:] = [(int(sources), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def set_decision_owners_inactive(decisions: int) -> None:
+    """Publish how many open decisions with an owner who left the decision cascade's pass
+    counted. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _decision_owners_inactive[:] = [(int(decisions), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def set_decision_mining_queued_past(sources: int) -> None:
+    """Publish how many sources the decision mining pass counted with a document queued
+    for their spent budget past the alert days. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _decision_mining_queued_past[:] = [(int(sources), time.time())]
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2578,17 +3097,53 @@ def _register_security_canary_gauges(meter: Any) -> None:
     )
 
 
-def _purge_lag_age(_options: Any) -> Any:
+def _aged_lag(levels: list[tuple[float, float]]) -> Callable[[Any], Any]:
+    """A callback reporting the lag a pass last published in `levels`, aged since, for
+    `_LAG_FRESH_S` after it published; a lag of 0 stays 0."""
+
+    def cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        with _worker_failure_lock:
+            items = list(levels)
+        now = time.time()
+        return [
+            Observation(lag + max(0.0, now - at) if lag > 0 else 0.0)
+            for lag, at in items
+            if now - at <= _LAG_FRESH_S
+        ]
+
+    return cb
+
+
+def _capture_inbox_readings() -> list[tuple[int, float | None, float]]:
+    """The capture sweep's last reading, (entries, oldest age, when), while fresh; none once
+    this process lost the workers' lease: the holder's sweep reads the inbox now, and a
+    former holder's age, counting on, would hold the alert."""
+    from server.workers import leader
+
+    if leader.lost_workers_lease():
+        return []
+    with _worker_failure_lock:
+        items = list(_capture_inbox)
+    now = time.time()
+    return [item for item in items if now - item[2] <= _LAG_FRESH_S]
+
+
+def _capture_inbox_age(_options: Any) -> Any:
     from opentelemetry.metrics import Observation
 
-    with _worker_failure_lock:
-        items = list(_purge_lag)
     now = time.time()
     return [
-        Observation(lag + max(0.0, now - at) if lag > 0 else 0.0)
-        for lag, at in items
-        if now - at <= _PURGE_LAG_FRESH_S
+        Observation(0.0 if age is None else age + max(0.0, now - at))
+        for _entries, age, at in _capture_inbox_readings()
     ]
+
+
+def _capture_inbox_entries(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    return [Observation(entries) for entries, _age, _at in _capture_inbox_readings()]
 
 
 def _stt_queue_age_reading(_options: Any) -> Any:
@@ -2613,7 +3168,7 @@ def _tags_pending_owners(_options: Any) -> Any:
     with _worker_failure_lock:
         items = list(_tags_pending)
     now = time.time()
-    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
 
 
 def _revocation_overdue_entries(_options: Any) -> Any:
@@ -2622,7 +3177,7 @@ def _revocation_overdue_entries(_options: Any) -> Any:
     with _worker_failure_lock:
         items = list(_revocation_overdue)
     now = time.time()
-    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
 
 
 def _cards_probe_failing_sources(_options: Any) -> Any:
@@ -2631,7 +3186,25 @@ def _cards_probe_failing_sources(_options: Any) -> Any:
     with _worker_failure_lock:
         items = list(_cards_probe_failing)
     now = time.time()
-    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
+
+
+def _decision_owners_inactive_count(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_decision_owners_inactive)
+    now = time.time()
+    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
+
+
+def _decision_mining_queued_past_sources(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_decision_mining_queued_past)
+    now = time.time()
+    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
 
 
 def _rolling_overdue_sources(_options: Any) -> Any:
@@ -2640,7 +3213,7 @@ def _rolling_overdue_sources(_options: Any) -> Any:
     with _worker_failure_lock:
         items = list(_rolling_overdue)
     now = time.time()
-    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
 
 
 def _extractors_below_floor_versions(_options: Any) -> Any:
@@ -2649,7 +3222,7 @@ def _extractors_below_floor_versions(_options: Any) -> Any:
     with _worker_failure_lock:
         items = list(_extractors_below_floor)
     now = time.time()
-    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
 
 
 def _quota_near_orgs(_options: Any) -> Any:
@@ -2661,7 +3234,7 @@ def _quota_near_orgs(_options: Any) -> Any:
     return [
         Observation(n, attributes={"unit": unit})
         for unit, n, at in items
-        if now - at <= _PURGE_LAG_FRESH_S
+        if now - at <= _LAG_FRESH_S
     ]
 
 
@@ -2685,7 +3258,7 @@ def _lineage_lag(gauge: str) -> Any:
             return []
         lag, at = got
         now = time.time()
-        if now - at > _PURGE_LAG_FRESH_S:
+        if now - at > _LAG_FRESH_S:
             return []
         return [Observation(lag + max(0.0, now - at) if lag > 0 else 0.0)]
 
@@ -2715,13 +3288,12 @@ def _erasure_saga_readings() -> (
     last reading (a saga failed then, or one in flight aging on) would hold the alert."""
     from server.workers import leader
 
-    lease = leader.current()
-    if lease is not None and not lease.held:
+    if leader.lost_workers_lease():
         return None
     with _worker_failure_lock:
         readings, at = dict(_erasure_sagas), _erasure_sagas_at
     since = time.time() - at
-    if not at or since > _PURGE_LAG_FRESH_S:
+    if not at or since > _LAG_FRESH_S:
         return None
     scopes = list(dict.fromkeys([*ERASURE_SCOPE_TYPES, *(scope for scope, _ in readings)]))
     return readings, scopes, max(0.0, since)
@@ -2761,10 +3333,7 @@ def _compaction_overdue(_options: Any) -> Any:
 
     from server.workers import leader
 
-    # A process that lost the workers' lease no longer runs the pass, and the holder's
-    # reading is the one that counts.
-    lease = leader.current()
-    if lease is not None and not lease.held:
+    if leader.lost_workers_lease():
         return []
     with _worker_failure_lock:
         if time.monotonic() >= _compaction_due_until:
@@ -2778,15 +3347,86 @@ def _live_probe_failing_reading(_options: Any) -> Any:
 
     from server.workers import leader
 
-    # A process that lost the workers' lease no longer runs the pass.
-    lease = leader.current()
-    if lease is not None and not lease.held:
+    if leader.lost_workers_lease():
         return []
     with _worker_failure_lock:
         if time.monotonic() >= _live_probe_failing_until:
             return []
         failing = _live_probe_failing
     return [Observation(failing)]
+
+
+def _oldest_steps(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    now = time.monotonic()
+    with _worker_failure_lock:
+        running = list(_steps_running.values())
+        ages = dict.fromkeys(_steps_seen, 0.0)
+    for step, queued in running:
+        ages[step] = max(ages[step], now - queued)
+    return [Observation(age, attributes={"step": s}) for s, age in ages.items()]
+
+
+def _fresh_derived_shares() -> list[tuple[str, float, int]]:
+    """(table, share, tombstone rows) read within _DERIVED_SHARE_FRESH_S; nothing on a
+    process that no longer runs the passes (`leader.lost_workers_lease`)."""
+    from server.workers import leader
+
+    if leader.lost_workers_lease():
+        return []
+    now = time.time()
+    with _worker_failure_lock:
+        items = list(_derived_shares.items())
+    return [(t, s, d) for t, (s, d, at) in items if now - at <= _DERIVED_SHARE_FRESH_S]
+
+
+def _register_derived_share_gauges(meter: Any) -> None:
+    """The knowledge_derived_share pass's readings, and the share they alert above."""
+
+    def _shares(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        return [Observation(s, attributes={"table": t}) for t, s, _ in _fresh_derived_shares()]
+
+    def _deleted(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        return [Observation(d, attributes={"table": t}) for t, _, d in _fresh_derived_shares()]
+
+    def _alert(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        if not _fresh_derived_shares():
+            return []
+        return [Observation(float(_settings.knowledge_derived_deleted_share_alert))]
+
+    meter.create_observable_gauge(
+        name="loom.derived_table.deleted_share",
+        callbacks=[_shares],
+        description="Share of a link, alias, facet or entity table's rows that are tombstones "
+        "(a retracted link, a removed alias or facet, a retired entity record), over every row "
+        "in its active parts, by table, as the knowledge_derived_share pass last read it. "
+        "Reported for three hours after that pass by the process that ran it, while it "
+        "still runs the workers.",
+        # an annotation unit: an OTLP-to-Prometheus export names it loom_derived_table_deleted_share
+        unit="{share}",
+    )
+    meter.create_observable_gauge(
+        name="loom.derived_table.deleted_rows",
+        callbacks=[_deleted],
+        description="Tombstone rows in a link, alias, facet or entity table's active parts, by "
+        "table, from the same read as loom.derived_table.deleted_share.",
+        unit="{row}",
+    )
+    meter.create_observable_gauge(
+        name="loom.derived_table.deleted_share_alert",
+        callbacks=[_alert],
+        description="The deleted-row share LoomDerivedTableDeletedShare fires above "
+        "(knowledge_derived_deleted_share_alert), reported beside the shares.",
+        # an annotation unit: exported as loom_derived_table_deleted_share_alert
+        unit="{share}",
+    )
 
 
 def _repair_walk_ages(_options: Any) -> Any:

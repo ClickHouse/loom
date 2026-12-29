@@ -65,6 +65,12 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
         # Nor the date check, which dates a row by its head: the copies the leg reads would
         # trace rows memory.search drops, and leave out rows it serves.
         raise ValidationError("since and until are not served by memory.search_trace")
+    if input.entity_type is not None:
+        # Nor the type check, which alone makes a typed search's rows exact.
+        raise ValidationError(
+            "entity_type is not served by memory.search_trace: it scores the vector leg and "
+            "runs no type check"
+        )
     if len(input.entity_filter) > SEARCH_ENTITY_FILTER_MAX:
         raise VectorInputTooLargeError("entity_filter accepts at most 64 raw names")
     input, _ = pin_read_filters(input, current_auth())
@@ -161,20 +167,24 @@ async def _served(input: MemorySearchTraceInput, hits: list[Any]) -> list[Any]:
 
 
 async def reader_actors(org: str, me: str) -> list[str]:
-    """Every actor spelling of the caller's principal: `me`, plus the same kind over each
-    spelling the directory ties to the subject (login handle and verified email,
-    auth.aliases — the rule grants fold by), so one person reads one history."""
+    """Every actor spelling of the caller's principal in `org`: `me`, plus the same kind
+    over each spelling the directory ties to its subject there (`subject_in`: login handle
+    and verified email, auth.aliases — the rule grants fold by), so one person reads one
+    history. A platform admin in another org is `platform:<subject>` there alone, which no
+    member's spelling ties to."""
     if not me:
         return []
     from server.auth.aliases import subject_aliases
-    from server.auth.context import current_auth, process_caller
-    from server.memory.domain.trust import actor_for
+    from server.auth.context import current_auth
+    from server.core.principals import actor_for, is_platform, process_caller, subject_in
 
     auth = current_auth()
-    subject = str(getattr(auth, "subject", "") or "") if auth is not None else ""
-    if not subject:
+    if auth is None or not auth.subject:
         return [me]
-    sa = process_caller(auth) if auth is not None else False
+    subject = subject_in(auth, org)
+    if is_platform(subject):
+        return list(dict.fromkeys([me, subject]))
+    sa = process_caller(auth)
     spellings = await subject_aliases(org, subject)
     return list(dict.fromkeys([me, *(actor_for(s, is_service_account=sa) for s in spellings)]))
 

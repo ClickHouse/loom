@@ -46,6 +46,7 @@ memory_append_batch = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     audit=False,  # Each committed revision carries its hash-only audit row.
+    per_item_only=True,
 )
 
 
@@ -59,6 +60,7 @@ memory_bulk_set = Operation(
     required_role=Role.WRITER,
     audit=False,
     stores_content=True,
+    contract=2,
     criticality="batch",
 )
 
@@ -71,6 +73,7 @@ memory_set_from_messages = Operation(
     idempotent=False,  # each call re-runs the LLM and emits new versions
     required_role=Role.WRITER,
     audit=False,
+    per_item_only=True,
     criticality="background",
 )
 

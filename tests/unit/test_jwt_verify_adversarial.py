@@ -25,10 +25,17 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from server.auth import keyring, revocation
-from server.auth.jwt import RevocationUnavailable, TokenError, mint_token, verify_token
+from server.auth.jwt import (
+    _NOT_FOR_END_USERS,
+    RevocationUnavailable,
+    TokenError,
+    mint_token,
+    verify_token,
+)
 from server.core import principals
 from server.core.naming import MINT_NAMESPACES_MAX
 from server.settings import settings
+from tests import end_user_issuer
 
 _SECRET = "s" * 40
 
@@ -270,6 +277,64 @@ def test_a_role_map_is_absent_null_or_holds_an_entry() -> None:
     # An entry that names no grant role is still a map: it confers nothing.
     odd = verify_token(_hs(_claims(ns_roles={"shop": "org_admin"})))
     assert odd.has_ns_roles() and odd.best_ns_role() is None
+
+
+def test_a_working_claim_is_absent_null_or_an_object_of_role_names() -> None:
+    """`ns_working`, a delegation token's roles on its bot's working namespaces, is read
+    only as a map of namespace to role name: any other shape refuses the token."""
+    assert verify_token(_hs(_claims())).working_roles == ()
+    assert verify_token(_hs({**_claims(), "ns_working": None})).working_roles == ()
+    held = verify_token(_hs(_claims(ns_working={"desk": "writer"})))
+    assert held.working_roles == (("desk", "writer"),) and not held.has_ns_roles()
+    refused = "claim 'ns_working' must be an object of role names"
+    for value in ([["desk", "writer"]], "desk", {"desk": 2}):
+        assert _refused(_hs(_claims(ns_working=value))) == refused
+
+
+def test_only_an_answer_token_made_for_its_subject_names_the_bot_it_acts_through() -> None:
+    """`impersonated_by` on a token is an assistant answer's: the bot whose call for the
+    subject it serves. On any other token, or naming anything but a bot, it would make a
+    bot's reach read as acting for the subject, so the token is refused."""
+    answer = _claims(jti="assistant-answer-1", creator="alice")
+    assert verify_token(_hs(answer)).impersonated_by == ""
+    assert verify_token(_hs({**answer, "impersonated_by": "sa:desk"})).impersonated_by == "sa:desk"
+    refused = "claim 'impersonated_by' is carried only by an answer for a bot's call"
+    for claims in (
+        {**answer, "impersonated_by": "desk"},
+        {**answer, "impersonated_by": "sa:"},
+        {**answer, "impersonated_by": ["sa:desk"]},
+        {**_claims(jti="t-1", creator="alice"), "impersonated_by": "sa:desk"},
+        {**_claims(jti="assistant-answer-1"), "impersonated_by": "sa:desk"},
+    ):
+        assert _refused(_hs(claims)) == refused, claims
+    # A delegation token's answer keeps its bot in `act`: that bot reads as the person and
+    # never acts for them.
+    consent = "c" * 32
+    delegated = {
+        **answer,
+        "act": {"sub": "sa:desk"},
+        "delegation_id": consent,
+        "parents": [consent],
+        "parent_subjects": ["sa:desk"],
+        "parent_iats": [answer["iat"]],
+        "ceiling_bound": True,
+    }
+    assert verify_token(_hs(delegated)).act == "sa:desk"
+    assert _refused(_hs({**delegated, "impersonated_by": "sa:desk"})) == refused
+
+
+@pytest.mark.parametrize("claim", _NOT_FOR_END_USERS)
+def test_an_end_user_token_carries_no_claim_of_another_principal(
+    monkeypatch: pytest.MonkeyPatch, claim: str
+) -> None:
+    """An end-user issuer signs one user and nothing more: a token of it that carries a
+    claim of Loom's own tokens, a delegation's working roles (`ns_working`) among them, is
+    refused, whatever the claim holds."""
+    monkeypatch.setattr(
+        settings, "jwt_end_user_issuers_json", end_user_issuer.issuers_setting(_PUBLIC)
+    )
+    token = end_user_issuer.mint("acme", "u-1", private_pem=_PRIVATE, **{claim: {"desk": "x"}})
+    assert _refused(token) == f"an end-user token carries no {claim} claim"
 
 
 def test_a_subject_with_whitespace_inside_its_name_is_signed_and_verified() -> None:

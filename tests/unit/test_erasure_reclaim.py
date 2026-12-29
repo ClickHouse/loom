@@ -804,9 +804,9 @@ def test_a_process_off_the_workers_lease_reports_no_reading(
     from server.workers import leader
 
     metrics_gauges.set_compaction_due(0.0, fresh_for=60.0)
-    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(held=False))
+    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(fresh=lambda: False))
     assert metrics_gauges._compaction_overdue(None) == []
-    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(held=True))
+    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(fresh=lambda: True))
     assert len(metrics_gauges._compaction_overdue(None)) == 1
 
 

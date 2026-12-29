@@ -91,7 +91,8 @@ def _passage(hit: dict[str, Any]) -> tuple[str, int, int]:
 
 async def _memory(agent: Any, key: str, value: str, **fields: Any) -> str:
     """Store a memory and return its id once a read serves it."""
-    await _read(agent, "memory.set", memory_key=key, value=value, memory_type="semantic", **fields)
+    fact = {"memory_key": key, "value": value, "memory_type": "semantic"}
+    await _read(agent, "memory.set", **fact, wait_for_verdict=True, **fields)
 
     whose = {"user_id": fields["user_id"]} if "user_id" in fields else {}
 
@@ -100,6 +101,13 @@ async def _memory(agent: Any, key: str, value: str, **fields: Any) -> str:
         return str(got.get("memory_id") or "") if got["found"] else ""
 
     return await eventually(stored, description=f"{key} is readable")
+
+
+async def _namesake(agent: Any, uri: str) -> str:
+    """Store a memory under a document's address and return its id. It is labelled
+    `medium`, which keeps it out of a stack's recent section unless the query asks for a
+    contact detail: no answer here shows it, so a served day it holds is a passage's."""
+    return await _memory(agent, uri, UNRELATED, sensitivity="medium")
 
 
 def _served_days(ch: Any, namespace: str, memory_id: str) -> int:
@@ -124,6 +132,7 @@ async def _served_day_lands(ch: Any, agent: Any, namespace: str) -> None:
     async def served() -> int:
         out = await _read(agent, "memory.stack")
         assert key in [e["memory_key"] for e in out["entries"]]
+        assert UNRELATED not in str(out)  # nor does this read serve the case's namesake
         return _served_days(ch, namespace, sentinel)
 
     await eventually(served, description="the sentinel's served day lands")
@@ -231,7 +240,7 @@ async def test_a_pack_passage_writes_no_served_day(control_plane_url: str, ch_cl
     ns, uri, rid = _ns("pday"), _uri("leave"), _request_id("pday")
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         hit = await _document(a, LEAVE, uri)
-        namesake = await _memory(a, uri, UNRELATED)
+        namesake = await _namesake(a, uri)
         out = await _read(
             a,
             "context.pack",
@@ -254,11 +263,12 @@ async def test_a_stack_knowledge_entry_writes_no_served_day(
     ns, uri, rid = _ns("sday"), _uri("leave"), _request_id("sday")
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         hit = await _document(a, LEAVE, uri)
-        namesake = await _memory(a, uri, UNRELATED)
+        namesake = await _namesake(a, uri)
         out = await _read(
             a, "memory.stack", request_id=rid, include_knowledge=True, seed_query=QUESTION
         )
         assert ("knowledge", uri) in [(e["section"], e["memory_key"]) for e in out["entries"]]
+        assert UNRELATED not in str(out)
         assert _passages(await _answer_rows(ch_client, ns, rid)) == [_passage(hit)]
         await _served_day_lands(ch_client, a, ns)
     assert _served_days(ch_client, ns, namesake) == 0
@@ -579,7 +589,7 @@ async def test_two_hundred_concurrent_packs_write_one_receipt_for_each_passage_s
     }
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         await _document(a, LEAVE, uri)
-        namesake = await _memory(a, uri, UNRELATED)
+        namesake = await _namesake(a, uri)
         answers = await _post_all(control_plane_url, "context.pack", prefix, [body] * packs)
         # a pack whose document leg was dropped prints no passage and is owed no row
         expected = {
@@ -588,6 +598,7 @@ async def test_two_hundred_concurrent_packs_write_one_receipt_for_each_passage_s
             if LEAVE in answer["rendered"]
         }
         assert len(expected) > packs // 2
+        assert not any(UNRELATED in answer["rendered"] for answer in answers)
 
         async def every_pack() -> dict[str, list[tuple[str, str]]]:
             held = _by_request(ch_client, [ns], prefix)
@@ -655,7 +666,7 @@ async def test_a_hit_the_block_dropped_gets_none(
     control_plane_url: str, ch_client: Any, block_bound: httpx.AsyncClient
 ) -> None:
     """Two documents match. At the default bound the block holds both passages and both
-    are receipted; with the bound lowered to one line the block drops the lower ranked,
+    are receipted; with the bound lowered to one passage the block drops the lower ranked,
     which then has no row, while the search still found both (`knowledge_hits`)."""
     from loom import Agent
 
@@ -666,7 +677,8 @@ async def test_a_hit_the_block_dropped_gets_none(
         await _memory(a, "leave_policy", LEAVE)
         ask = {"query": QUESTION, "precedents": False, "llm_cache": False}
         both = await _read(a, "memory.ask", request_id=whole, **ask)
-        # one line of the block is its label and about 190 characters of passage
+        # a passage of the block is its head, its markers and about 190 characters of
+        # text, about 310 in all
         lowered = {"name": _BLOCK_BOUND, "value": 400}
         assert (await block_bound.post("/v1/admin/settings.set", json=lowered)).status_code == 200
         await overrides_adopted()
@@ -676,7 +688,7 @@ async def test_a_hit_the_block_dropped_gets_none(
 
     kept_whole = _passages(await _answer_rows(ch_client, ns, whole))
     assert sorted(kept_whole) == sorted(_passage(hit) for hit in hits.values())
-    # the cut block holds one line: one of the two passages has a row, the other none
+    # the cut block holds one passage: one of the two has a row, the other none
     [kept_cut] = _passages(await _answer_rows(ch_client, ns, cut))
     assert kept_cut in kept_whole
 

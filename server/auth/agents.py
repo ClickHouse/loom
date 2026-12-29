@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth import machines
 from server.auth.grant_claims import account_change, bot_change
-from server.core import pg, pg_grants, pg_registry
+from server.core import pg, pg_grants, pg_registry, principals
 from server.core.ch import decision_reads, get_client
 from server.core.errors import GrantBusyError
 from server.core.principals import SERVICE_ACCOUNT
@@ -79,8 +79,24 @@ def bot_of(auth: AuthInfo | None) -> str:
         return ""
     for principal in (auth.subject, auth.impersonated_by, auth.act):
         if principal.startswith(SERVICE_ACCOUNT):
-            return principal.removeprefix(SERVICE_ACCOUNT).partition(":")[0]
+            return principals.bot_of(principal)
     return ""
+
+
+def root_bot(auth: AuthInfo | None) -> str:
+    """The bot whose own token `auth` is, else '': no token a person or another bot minted
+    from it, no agent of a workload trust, no call acting for anyone."""
+    if (
+        auth is None
+        or not auth.is_service_account
+        or not auth.subject.startswith(SERVICE_ACCOUNT)
+        or auth.creator
+        or auth.parents
+        or auth.impersonated_by
+        or parse(auth.subject) is not None
+    ):
+        return ""
+    return auth.subject.removeprefix(SERVICE_ACCOUNT)
 
 
 def bot_is_bearer(auth: AuthInfo) -> bool:

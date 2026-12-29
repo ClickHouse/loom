@@ -24,7 +24,8 @@ import this package, builds one with `server.core.hosts.egress_client`, which
 request to a host the outbound host allowlist does not list is reported, or refused
 before any byte is sent (`EgressRefused`, never an httpx error that a retry would
 resend), as `outbound_hosts_mode` says. The one exception is `own_address_client`, which
-sends only to this deployment's own public address, an address the allowlist never lists.
+sends only to one address of this deployment's own, its public address or a pod's, which
+the allowlist never lists.
 
 The model client runs `_on_request` before every request it sends: while the
 gateway is required no model call leaves for a host
@@ -150,9 +151,10 @@ def new_client(**kwargs: Any) -> httpx.AsyncClient:
 
 
 def own_address_client(base_url: str, **kwargs: Any) -> httpx.AsyncClient:
-    """A client that sends only to the scheme, host and port of `base_url`, this
-    deployment's own public address (`public_base_url`), and follows no redirect: the
-    security canary's. The outbound host allowlist never lists that address, since a
+    """A client that sends only to the scheme, host and port of `base_url`, an address of
+    this deployment's own, and follows no redirect: its public address (`public_base_url`)
+    for the security canary, the pod a content writer's lease row names for a forward
+    (`writer_client`). The outbound host allowlist never lists such an address, since a
     webhook or a tracker could then reach the server itself, so this client admits its one
     origin in place of the allowlist and refuses every other before any byte is sent."""
     origin = httpx.URL(base_url)
@@ -161,7 +163,7 @@ def own_address_client(base_url: str, **kwargs: Any) -> httpx.AsyncClient:
     async def same_origin(request: httpx.Request) -> None:
         if _origin(request.url) != own:
             raise EgressRefused(
-                f"{request.url.host} is not this server's own address (public_base_url)"
+                f"{request.url.host} is not the address of this deployment the client is for"
             )
 
     return httpx.AsyncClient(

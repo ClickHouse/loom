@@ -5,7 +5,8 @@ and one customer erased on request and checked gone.
 
 Erasing a `user_id` takes an org admin, so LOOM_API_KEY must be a token that may
 erase (see the examples README). Registers a throwaway namespace (`py-example-*`)
-unless `LOOM_NAMESPACE` names one, as agent_memory.py does. Both customer ids are new
+unless `LOOM_NAMESPACE` names one, as agent_memory.py does, and declares what the
+customers said as content from outside Loom, as it does. Both customer ids are new
 on every run: an erasure by `user_id` reaches every namespace in the org, so the erased
 id must exist only here. Exits 1 when a check fails.
 """
@@ -78,12 +79,14 @@ def _mentions(excerpts: list[str], facts: dict[str, str]) -> bool:
 async def remember_revise_erase(bot: Agent, users: dict[str, str]) -> list[str]:
     failures: list[str] = []
 
-    # 1. Remember what each customer said.
+    # 1. Remember what each customer said: content from outside Loom (`labels=[]`), which
+    # a bot's write that read nothing must declare. `wait_for_verdict` answers once a
+    # search finds the memory.
     written: dict[str, dict[str, Any]] = {}
     for who, facts in FACTS.items():
         for key, text in facts.items():
             written[f"{who}/{key}"] = await bot.memory.set(
-                key, text, user_id=users[who], tags=["support"]
+                key, text, user_id=users[who], tags=["support"], labels=[], wait_for_verdict=True
             )
     print(f"wrote {len(written)} facts for {users['keep']} and {users['erase']}")
 

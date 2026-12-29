@@ -52,15 +52,49 @@ def insert_links(ch: Any, rows: Sequence[dict[str, Any]]) -> None:
     )
 
 
+def notes(uris: Iterable[str]) -> list[dict[str, str]]:
+    """A `knowledge.bulk_add` entry for a document at each of `uris`, titled by its
+    address."""
+    return [
+        {"source_uri": u, "title": f"Item {u}", "content": "A note of the release."} for u in uris
+    ]
+
+
+def state_links(
+    ch: Any,
+    org: str,
+    ns: str,
+    pairs: Iterable[tuple[str, str]],
+    *,
+    after_version: int = 0,
+    asserted_at: datetime | None = None,
+    removed_at: datetime | None = None,
+    authority: Authority = Authority.STRONG,
+) -> int:
+    """For each `(owner, target)` of `pairs`, the item at `owner` in `ns` of `org` states
+    that it references `target`, asserted a minute ago unless `asserted_at` says when,
+    retracted at `removed_at`: one insert, the links at the versions after
+    `after_version`, the last of which it answers."""
+    at = asserted_at or naive_utc_now_ms() - timedelta(minutes=1)
+    rows = []
+    for version, (owner, target) in enumerate(pairs, after_version + 1):
+        a = LinkAssertion(RELATION, owner, target, Basis.STATED, authority, STATED_ASSERTER)
+        item = ItemRef(org, ns, owner, 1)
+        rows.append(
+            link_row(item, a, _WRITER, asserted_at=at, version=version, removed_at=removed_at)
+        )
+    insert_links(ch, rows)
+    return after_version + len(rows)
+
+
 class LinkOrg:
-    """A fresh org with two namespaces, `pub` and `restricted`, and a writer of both."""
+    """A fresh org with two namespaces, `pub` and `restricted`, and a writer of each."""
 
     def __init__(self, url: str, mint: Callable[..., str], ch: Any, label: str) -> None:
         self.url, self.mint, self.ch = url, mint, ch
         self.org = unique_org(label)
         tag = uuid.uuid4().hex[:6]
         self.pub, self.restricted = f"pub-{tag}", f"restricted-{tag}"
-        self.writer = mint(org=self.org, namespaces=["*"], roles=["writer"], subject="ana")
         self.version = 0
 
     def post(self, token: str, op: str, **body: Any) -> httpx.Response:
@@ -75,13 +109,14 @@ class LinkOrg:
         )
 
     def docs(self, ns: str, uris: Sequence[str]) -> None:
-        """A document at each of `uris` in `ns`, titled by its address."""
+        """A document at each of `uris` in `ns`, titled by its address, as content from
+        outside Loom (`labels: []`). Each call writes under a token of its own: a write is a
+        read of its namespace, which would refuse that declaration in the other one."""
+        writer = self.mint(org=self.org, namespaces=[ns], roles=["writer"], subject="ana")
         for start in range(0, len(uris), _BULK):
-            entries = [
-                {"source_uri": u, "title": f"Item {u}", "content": "A note of the release."}
-                for u in uris[start : start + _BULK]
-            ]
-            r = self.post(self.writer, "knowledge.bulk_add", namespace=ns, entries=entries)
+            batch = notes(uris[start : start + _BULK])
+            entries = [{**entry, "labels": []} for entry in batch]
+            r = self.post(writer, "knowledge.bulk_add", namespace=ns, entries=entries)
             assert r.status_code == 200, r.text[:400]
 
     def links(
@@ -93,21 +128,18 @@ class LinkOrg:
         removed_at: datetime | None = None,
         authority: Authority = Authority.STRONG,
     ) -> None:
-        """For each `(owner, target)` of `pairs`, the item at `owner` in `ns` states that
-        it references `target`, asserted a minute ago unless `asserted_at` says when,
-        retracted at `removed_at`: one insert, a new version of each link."""
-        at = asserted_at or naive_utc_now_ms() - timedelta(minutes=1)
-        rows = []
-        for owner, target in pairs:
-            self.version += 1
-            a = LinkAssertion(RELATION, owner, target, Basis.STATED, authority, STATED_ASSERTER)
-            item = ItemRef(self.org, ns, owner, 1)
-            rows.append(
-                link_row(
-                    item, a, _WRITER, asserted_at=at, version=self.version, removed_at=removed_at
-                )
-            )
-        insert_links(self.ch, rows)
+        """`state_links` in `ns` of this org, each link at a version no earlier link of
+        the org took."""
+        self.version = state_links(
+            self.ch,
+            self.org,
+            ns,
+            pairs,
+            after_version=self.version,
+            asserted_at=asserted_at,
+            removed_at=removed_at,
+            authority=authority,
+        )
 
     def link(self, ns: str, owner: str, target: str, **kw: Any) -> None:
         self.links(ns, [(owner, target)], **kw)

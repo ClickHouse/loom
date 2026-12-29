@@ -1,7 +1,6 @@
 """`copy_rule_standing.standing` and `authz.claims_reach`: whether a copy rule's owner
-still reaches both namespaces with no token, decided from the directory, the label state,
-the revocation list and the owner's grants by the law a request takes. A source with a
-default label stands as a restricted one, since a copy carries no label.
+still reaches both namespaces with no token, decided from the directory, the revocation
+list and the owner's grants by the law a request takes.
 
 The directory, the alias read, the revocation cutoffs and the provisioning check are
 stand-ins; the grant decision is the real `authz.claims_reach` over a recording client
@@ -17,10 +16,9 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.auth import aliases, authz, fail_closed, login, namespace_labels, revocation, scim
+from server.auth import aliases, authz, fail_closed, login, revocation, scim
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthorizationClaims
-from server.core import grant_cache
 from server.core.errors import BackendUnavailableError, IdentityIncompleteError
 from server.memory.app import copy_rule_standing
 from server.memory.app.copy_rule_standing import standing
@@ -29,6 +27,8 @@ from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 
 ORG, OWNER, EMAIL, SOURCE, TEAM = "acme", "alice", "alice@example.com", "notes", "team"
+# The alias read the fixture replaces: one case runs it over the accounts it gives.
+_VERIFIED_SPELLINGS = aliases.verified_spellings
 # The consent, to the microsecond as a save stores it, and its unix second.
 CONSENT, ISSUED = datetime(2031, 5, 7, 12, 0, 0, 250_000), 1935921600
 
@@ -121,24 +121,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     aliases.invalidate_org(ORG)
 
 
-@pytest.fixture
-def labels(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """The org's label state: each namespace's default label (`default`), or a read that
-    fails (`down`)."""
-    state = SimpleNamespace(default={}, down=False)
-
-    async def load(org: str) -> namespace_labels._OrgState:
-        if state.down:
-            raise namespace_labels.LabelStateUnavailable()
-        rows = [{"namespace": n, "default_label": k} for n, k in state.default.items()]
-        return namespace_labels._state_of(rows)
-
-    grant_cache.clear()
-    monkeypatch.setattr(namespace_labels, "_load", load)
-    yield state
-    grant_cache.clear()
-
-
 async def answer(**over: Any) -> str:
     args = {"org": ORG, "owner": OWNER, "source": SOURCE, "destination": TEAM, **over}
     return await standing(consented_at=CONSENT, **args)
@@ -195,6 +177,7 @@ async def test_a_revocation_of_an_unverified_spelling_reaches_the_owner(
         verified: bool = True,
         conn: Any = None,
         with_aliases: bool = False,
+        whole: bool = False,
     ) -> list[Any]:
         return [] if verified else [{"owner_email": OWNER, "contact_email": "al@example.com"}]
 
@@ -217,31 +200,6 @@ async def test_restricted_is_decided_before_any_grant_is_read(world: Any, restri
     world.restricted = set()
     assert await answer() == "owner_lost_access"
     assert grant_reads(world) == [SOURCE]
-
-
-async def test_a_source_with_a_default_label_is_restricted_before_any_grant_is_read(
-    world: Any, labels: Any
-) -> None:
-    """A copy is a plain row of the destination: a run out of a labelled source would
-    serve its rows to the destination's readers who do not hold the label."""
-    labels.default = {SOURCE: ["hr"]}
-    assert await answer() == "restricted"
-    assert grant_reads(world) == [] and world.claims == []
-
-
-async def test_a_destination_with_a_default_label_stands_as_any_other(
-    world: Any, labels: Any
-) -> None:
-    """The destination's label applies to the copies at read."""
-    labels.default = {TEAM: ["hr"]}
-    assert await answer() == "ok"
-    assert grant_reads(world) == [SOURCE, TEAM]
-
-
-async def test_an_unreadable_label_state_is_unverified(world: Any, labels: Any) -> None:
-    labels.down = True
-    assert await answer() == "unverified"
-    assert grant_reads(world) == []
 
 
 async def test_an_unreadable_directory_is_unverified_not_restricted(world: Any) -> None:
@@ -317,6 +275,32 @@ async def test_a_failed_read_is_unverified_and_names_no_cause(
             assert await answer() == "unverified", name
             assert type(failure).__name__ in caplog.text and str(failure) not in caplog.text
     assert await answer() == "ok"
+
+
+@pytest.mark.parametrize(
+    ("others", "expected"),
+    [(aliases.TIE_ROWS - 2, "owner_revoked"), (aliases.TIE_ROWS, "unverified")],
+    ids=["every account read", "a read at its bound"],
+)
+async def test_a_read_that_may_leave_an_account_out_is_unverified(
+    world: Any, monkeypatch: pytest.MonkeyPatch, others: int, expected: str
+) -> None:
+    """Fails when the owner's standing is decided from a tie read that returned its
+    bound of accounts. The owner's email was cut off after the consent, and the
+    revocations are read under the spellings the read returns: the statement takes any
+    `TIE_ROWS` of the accounts that name the owner, here leaving out the owner's own,
+    which holds the email. A read of fewer accounts returns it and decides."""
+    own = {"owner_email": OWNER, "contact_email": EMAIL}
+    named = [{"owner_email": f"handle-{i}", "contact_email": OWNER} for i in range(others)]
+
+    async def stored(org: str, subject: str, ch: Any, **_kw: Any) -> list[dict[str, Any]]:
+        assert (org, subject) == (ORG, OWNER)
+        return [*named, own][: aliases.TIE_ROWS]
+
+    monkeypatch.setattr(aliases, "verified_spellings", _VERIFIED_SPELLINGS)
+    monkeypatch.setattr(aliases, "_rows_in_clickhouse", stored)
+    world.cutoffs = {EMAIL: ISSUED + 1}
+    assert await answer() == expected
 
 
 @pytest.mark.parametrize(

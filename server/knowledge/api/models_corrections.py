@@ -295,6 +295,13 @@ class CorrectionPlanExisting(BaseModel):
     version: int = 0
     version_text: str = ""
     content_sha256: str = ""
+    source_class: str = Field(
+        default="",
+        description="The class the row's text is read by: the class the row stores, or"
+        " `imported` for a row that stores none or a class Loom does not know. Over MCP the"
+        " value, graph and steps of a row copied from outside Loom (`imported` or"
+        " `external`) are fenced as data.",
+    )
     graph: Annotated[dict[str, Any] | None, CONTENT] = Field(
         default=None, description="procedure: the graph the procedure serves now."
     )
@@ -424,11 +431,20 @@ class CorrectionOutcome(BaseModel):
         " was refused with `code`; a repeat of the accept tries it again. stale: the"
         " item's target or a document it cites changed since the plan was written."
     )
-    memory_id: str = Field(default="", description="applied: the published row's id.")
+    memory_id: str = Field(
+        default="",
+        description="applied: the published row's id. Empty for a procedure item.",
+    )
     version: int = Field(default=0, description="applied: the published version.")
     # The same number as a decimal string (a memory version is above 2^53). Set from `version`.
     version_text: str = ""
-    content_sha256: str = Field(default="", description="applied: the published content's hash.")
+    content_sha256: str = Field(
+        default="",
+        description="applied, a revise or an add: the hash a read of the published row"
+        " serves, or the hash the write answered where the read after it does not find the"
+        " plan's row. An accept that finds the row an earlier accept wrote holds the hash"
+        " its read serves. Empty for a procedure item.",
+    )
     code: str = Field(default="", description="refused: the error code of the write.")
     reason: str = Field(
         default="",
@@ -480,8 +496,11 @@ class CorrectionReportLine(BaseModel):
         default="",
         description="open: item_refused (an item that lists the report is not applied),"
         " under_test (the procedure revision is not accepted yet), revision_replaced (the"
-        " procedure serves another graph), the report's own refusal code such as"
-        " target_gone, not_served_revision or awaits_promotion, or resolve_failed.",
+        " procedure serves another graph), not_served_revision (the target or an added"
+        " row was written again since the accept, so readers are served another revision"
+        " than the published one, or a procedure write refuses the procedure's row), the"
+        " report's own refusal code such as target_gone or awaits_promotion, or"
+        " resolve_failed.",
     )
     item: str = Field(default="", description="open, item_refused: the item not applied.")
 

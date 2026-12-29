@@ -43,15 +43,14 @@ from server.code.domain.index.overlay_merge import (
     norm,
     one_target,
 )
+from server.code.domain.python_names import root_qualified_name
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbol_rank import _prefer_scip, rank_named
-from server.code.store.index.symbols import FUNCTION_KINDS, NAME_ROWS
+from server.code.store.index.symbols import AFTER_DEFINITIONS, FUNCTION_KINDS, NAME_ROWS
 
 Row = dict[str, Any]
 Place = tuple[str, int, str]  # (path, first line, qualified name) of a sent definition
 
-# What a name finds after every definition of it, as `CodeRepo.symbols_by_name` sorts them
-_AFTER_DEFINITIONS = frozenset({"suite", "statement", "section"})
 # What the index row of a definition lends to its sent form
 _LENT = ("symbol_id", "tier_ids", "overload_ids", "resolved_by")
 
@@ -215,7 +214,14 @@ async def _uncut(
 
 def _is_named(row: Row, name: str) -> bool:
     """Whether `CodeRepo.symbols_by_name` finds the index row `row` by `name`."""
-    ends = f"::{name}", f"::{_scoped(name)}"
+    scoped = _scoped(name)
+    if row["qualified_name"] == scoped:
+        return True
+    if (root := root_qualified_name(scoped)) and row["qualified_name"] == root:
+        return True
+    if not po.scoped_key_matches(row["name"], row.get("kind", ""), scoped):
+        return False
+    ends = f"::{name}", f"::{scoped}"
     return row["name"] == name or f"::{row['qualified_name']}".endswith(ends)
 
 
@@ -242,9 +248,9 @@ def _served(
             rows.append(r)
     fresh = [r for place, r in sent.items() if place not in twins]
     rows = [
-        *(r for r in fresh if r["kind"] not in _AFTER_DEFINITIONS),
+        *(r for r in fresh if r["kind"] not in AFTER_DEFINITIONS),
         *rows,
-        *(r for r in fresh if r["kind"] in _AFTER_DEFINITIONS),
+        *(r for r in fresh if r["kind"] in AFTER_DEFINITIONS),
     ]
     return rank_named(rows, _scoped(name)) if name else rows
 

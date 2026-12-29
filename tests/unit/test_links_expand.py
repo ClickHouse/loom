@@ -22,6 +22,7 @@ from server.auth.fanout import Fanout, Split
 from server.core import diagnostics
 from server.core.ch import current_query_tag, query_tag
 from server.core.errors import PastTimeUnsupportedError, ValidationError
+from server.core.field_classes import EVERY, MASKED, Declaration
 from server.core.label_scope import LabelScope
 from server.core.read_envelope import (
     Coverage,
@@ -32,22 +33,30 @@ from server.core.read_envelope import (
 )
 from server.identity.domain import relations
 from server.knowledge.api.models_knowledge import (
+    KnowledgeGetInput,
+    KnowledgeGetOutput,
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
     _SearchHit,
 )
-from server.knowledge.api.models_links import ExpandRequest
-from server.knowledge.app import item_links_read, knowledge_search, links_expand
+from server.knowledge.api.models_links import ExpandRequest, Graph
+from server.knowledge.app import field_masking, item_links_read, knowledge_search, links_expand
 from server.knowledge.app.item_links_read import disjoint
+from server.knowledge.domain import addresses
 from server.knowledge.domain.derived_rules import DerivedRule, Step, to_json
+from server.knowledge.domain.findings import finding_address
+from server.knowledge.domain.item_links import LINEAGE_ASSERTER
+from server.knowledge.domain.kinds.github_boards import BoardId, board_address
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import handler
+from server.observability import degradations
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.reply_shape import ReplyShape
 from server.settings import settings
 from server.transport import reply_budget
 from server.transport.arg_check import ignored_block
 from tests.fixtures.links.link_world import AT, ORG, LinkWorld
+from tests.unit._field_class_world import ClassedWorld, classed_world
 
 P = "docs/p.md"
 Q = "docs/q.md"
@@ -120,6 +129,7 @@ async def _plan(
     *,
     parked: Any = None,
     served: Any = None,
+    named: Any = None,
     knowledge: KnowledgeReads = ("pub",),
 ) -> Any:
     """A search.query plan of `request` for what is held now, by relevance, with no named
@@ -129,7 +139,9 @@ async def _plan(
         scope = SimpleNamespace(namespaces=list(knowledge))
     return SimpleNamespace(
         input=request,
+        parked=parked,
         namespace=request.namespace,
+        namespaces=(request.namespace,),
         view="full",
         order="relevance",
         instants=None,
@@ -310,6 +322,68 @@ async def test_each_hit_reads_relations_as_its_namespace_registers_them(
     assert graph["edges"][0]["relation"] == "tracked_by"  # the addressed namespace reads tracks
     assert _others(every[0]) == ["docs/s.md"]
     assert "linked" not in tracked[0] and _others(tracked[1]) == [Q]
+
+
+async def test_a_hit_whose_namespace_lacks_a_relation_is_neither_placed_nor_scoped(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a hit that carries nothing is read anyway: its item placed by a head read
+    and its namespace added to the scope's source plan and extractor checks, inside the
+    op's remaining budget."""
+    a, z = "docs/a.md", "docs/z.md"
+    world.reach |= {"team", "zeta"}
+    world.registries["team"] = relations.index(
+        (relations.RelationDef("tracks", inverse="tracked_by"),)
+    )
+    world.doc(a, ns="team")
+    world.doc(Q, ns="team")
+    world.doc(z, ns="zeta")
+    world.link(Q, Q, a, ns="team", relation="tracks")
+    world.head_reads.clear()
+    scope_for, also = item_links_read.scope_for, []
+
+    async def scoped(org: str, namespace: str, **kw: Any) -> Any:
+        also.append(sorted(kw.get("also", ())))
+        return await scope_for(org, namespace, **kw)
+
+    monkeypatch.setattr(item_links_read, "scope_for", scoped)
+    expand = {"links": {"relations": ["tracked_by"]}}
+    hits = [_hit(a, ns="team"), _hit(z, ns="zeta")]
+    team, zeta = (await _knowledge(monkeypatch, hits, expand=expand))["results"]
+
+    assert _others(team) == [Q] and "linked" not in zeta
+    assert [ns for ns, _uris in world.head_reads if ns == "zeta"] == []
+    assert also == [["team"]]
+
+
+async def test_a_page_whose_namespaces_lack_the_relations_builds_no_scope(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an expansion none of whose hits' namespaces registers the relations sent
+    still builds the links scope (its fan-out, source plan, label scope and audit
+    downgrade) or reads links, or answers its leg otherwise than searched with no hit
+    expanded."""
+    z = "docs/z.md"
+    world.reach |= {"team", "zeta"}
+    world.registries["team"] = relations.index(
+        (relations.RelationDef("tracks", inverse="tracked_by"),)
+    )
+    world.doc(z, ns="zeta")
+    world.head_reads.clear()
+    built: list[str] = []
+
+    async def unbuilt(*_a: Any, **_k: Any) -> Any:
+        built.append("scope")
+        raise AssertionError("an expansion that follows no relation built a scope")
+
+    monkeypatch.setattr(item_links_read, "scope_for", unbuilt)
+    expand = {"links": {"relations": ["tracked_by"]}}
+    answer = await _knowledge(monkeypatch, [_hit(z, ns="zeta")], expand=expand)
+
+    [zeta] = answer["results"]
+    assert "linked" not in zeta and built == [] and world.head_reads == []
+    leg = _leg(answer)
+    assert leg is not None and (leg["state"], leg["hits"]) == ("searched", 0)
 
 
 async def test_expansion_and_fetch_read_the_same_authority_rows(
@@ -638,6 +712,50 @@ async def test_a_search_hit_expands_where_its_item_is_stored(
     assert (item["node"]["namespace"], item["node"]["title"]) == ("team", "Plan")
 
 
+async def test_a_hit_its_own_document_places_reads_no_copy_of_its_address(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source registered in `team` holds an admitted copy of `drive/notes`, and `team`
+    holds a readable document of that address of its own. Fails when placing the hit
+    reads the copy's head too, a read in every mirror of the namespace's sources that a
+    hit whose own document is readable discards."""
+    world.reach.add("team")
+    world.mirror_sources[("acl-1", SID)] = "team"
+    world.doc(COPY, ns="acl-1", tags=(f"source-id:{SID}",), title="Notes")
+    world.admitted.add(("acl-1", COPY))
+    world.doc("drive/notes", ns="team", title="Notes")
+    world.doc("drive/todo", ns="team", title="Todo")
+    world.link("drive/notes", "drive/notes", "drive/todo", ns="team")
+
+    answer = await _knowledge(monkeypatch, [_hit("drive/notes", ns="team")], expand=EXPAND)
+
+    [served] = answer["results"]
+    assert _others(served) == ["drive/todo"]
+    assert [uris for _, uris in world.head_reads if COPY in uris] == []
+
+
+@pytest.mark.parametrize("unlisted", [OTHER, COPY])
+async def test_a_search_hit_expands_only_through_copies_search_and_listing_show(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, unlisted: str
+) -> None:
+    """An expansion draws copies its caller did not name: a hit stored at a mirrored copy
+    lists a linked copy only where search and listing show the reader both the copy at
+    the link's other end and the hit's own copy, which is checked again before its links
+    are read. With either left out the hit carries no `linked`; with both shown, the
+    link."""
+    _mirrored(world, admitted=True)
+    world.unlisted.add(("acl-1", unlisted))
+    hit = _hit("drive/notes", ns="team")
+    hit._stored_at = ("acl-1", COPY)
+
+    [left_out] = (await _knowledge(monkeypatch, [hit], expand=EXPAND))["results"]
+
+    assert "linked" not in left_out
+    world.unlisted.clear()
+    [shown] = (await _knowledge(monkeypatch, [hit], expand=EXPAND))["results"]
+    assert [item["edge"]["to"] for item in shown["linked"]] == ["drive/plan"]
+
+
 # --- label shadows ------------------------------------------------------------------------
 
 SHADOW = "pub~derived"
@@ -689,6 +807,1517 @@ async def test_a_hit_expands_the_item_its_reader_may_read_at_its_address(
 
     assert _others(served) == (["docs/s.md"] if shadow else [])
     assert "linked_cut" not in served
+
+
+# --- a field class hidden from the request ------------------------------------------------
+
+CLASSED = [Declaration("pub", "customer", "customer_id", "facet:plans/customer")]
+DUMPED = {"namespace": "pub", "source_uri": P, "score": 0.6}
+
+
+async def _linked(
+    monkeypatch: pytest.MonkeyPatch, op: str, uri: str = P, ns: str = "pub"
+) -> list[dict[str, Any]]:
+    """The linked items `op` serves on its one hit, `uri` as `ns` shows it: a search model
+    for `knowledge.search`, a dump for `search.query`."""
+    if op == "knowledge.search":
+        hits = [_hit(uri, ns=ns)]
+        [served] = (await _knowledge(monkeypatch, hits, expand=EXPAND))["results"]
+    else:
+        dumped = [{**DUMPED, "namespace": ns, "source_uri": uri}]
+        [served] = (await _query(monkeypatch, dumped, expand=EXPAND))["knowledge"]["results"]
+    return list(served.get("linked", []))
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_a_linked_item_masks_the_values_its_own_item_holds_under_a_hidden_class(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A linked item masks the values of a class hidden from the request: the node's title
+    by the values its own item holds, the edge's attributes by those of the hit's item,
+    which asserts the link, each counted once under the surface `search`, in one values
+    read. A request that reads the class is served both whole with no values read."""
+    classed = classed_world(monkeypatch, CLASSED)
+    classed.value(Q, "ACME-7", ns="pub")
+    classed.value(P, "ACME-8", ns="pub")
+    world.doc(Q, title="Call with ACME-7")
+    world.link(P, P, Q, attributes={"note": "about ACME-8"})
+
+    [item] = await _linked(monkeypatch, op)
+
+    assert (item["node"]["address"], item["node"]["title"]) == (Q, f"Call with {MASKED}")
+    assert item["edge"]["attributes"] == {"note": f"about {MASKED}"}
+    assert classed.counted == [("customer_id", "search", 2)]
+    assert [sorted(items) for items, _, _ in classed.reads] == [[("pub", P), ("pub", Q)]]
+    classed.held["pub"] = EVERY
+    [whole] = await _linked(monkeypatch, op)
+    assert whole["node"]["title"] == "Call with ACME-7"
+    assert whole["edge"]["attributes"] == {"note": "about ACME-8"}
+    assert len(classed.reads) == len(classed.counted) == 1
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_a_linked_edge_is_masked_by_the_item_its_hit_was_placed_at(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A hit that does not say where its item is stored is placed at the readable shadow's
+    document, whose links it carries: an edge's attribute that spells a value the shadow's
+    item holds reads `masked`, under the class its target namespace declares."""
+    classed = classed_world(monkeypatch, CLASSED)
+    classed.value(P, "ACME-7", ns=SHADOW)
+    _shadowed(world, monkeypatch, shadow=True)
+    world.link(
+        P, P, "docs/s.md", ns=SHADOW, relation="mentions", attributes={"note": "about ACME-7"}
+    )
+
+    linked = await _linked(monkeypatch, op)
+
+    notes = {item["edge"]["relation"]: item["edge"]["attributes"] for item in linked}
+    assert notes == {"references": {}, "mentions": {"note": f"about {MASKED}"}}
+    assert classed.counted == [("customer_id", "search", 1)]
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_a_linked_edge_is_masked_by_the_item_that_asserts_its_link(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A link the linked document asserts toward the hit's document carries the attributes
+    that document stored: an attribute reads `masked` in the place of a value the
+    asserting item holds under the hidden class and of one the hit's item holds, counted
+    once as the one text it is, and the title of its node in the place of its item's
+    value, in one values read that names both items."""
+    classed = classed_world(monkeypatch, CLASSED)
+    classed.value(Q, "ACME-7", ns="pub")
+    classed.value(P, "ACME-8", ns="pub")
+    world.doc(Q, title="Call with ACME-7")
+    world.link(Q, Q, P, attributes={"note": "ACME-7 after ACME-8"})
+
+    [item] = await _linked(monkeypatch, op)
+
+    assert (item["edge"]["from"], item["edge"]["to"]) == (Q, P)
+    assert item["edge"]["attributes"] == {"note": f"{MASKED} after {MASKED}"}
+    assert (item["node"]["address"], item["node"]["title"]) == (Q, f"Call with {MASKED}")
+    assert classed.counted == [("customer_id", "search", 2)]
+    assert [sorted(items) for items, _, _ in classed.reads] == [[("pub", P), ("pub", Q)]]
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+@pytest.mark.parametrize("longer", [P, Q])
+async def test_a_linked_edge_masks_whole_a_value_that_holds_a_value_of_another_of_its_items(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str, longer: str
+) -> None:
+    """An edge is masked once, by the values of the hit's item and of the item that
+    asserts its link together: an attribute that spells a value of one of them, which
+    holds a value of the other, reads `masked` in the whole value's place, whichever of
+    the two holds the longer one, counted once."""
+    classed = classed_world(monkeypatch, CLASSED)
+    classed.value(longer, "ACME-7", ns="pub")
+    classed.value(Q if longer == P else P, "ACME", ns="pub")
+    world.doc(Q)
+    world.link(Q, Q, P, attributes={"note": "about ACME-7"})
+
+    [item] = await _linked(monkeypatch, op)
+
+    assert item["edge"]["attributes"] == {"note": f"about {MASKED}"}
+    assert classed.counted == [("customer_id", "search", 1)]
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_a_linked_edges_cell_under_a_hidden_field_is_counted_once(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """An attribute an edge carries under the name of a hidden field reads `masked`,
+    counted once, on a link that another item than the hit's asserts."""
+    classed = classed_world(monkeypatch, CLASSED)
+    world.doc(Q)
+    world.link(Q, Q, P, attributes={"customer": "ACME-7"})
+
+    [item] = await _linked(monkeypatch, op)
+
+    assert item["edge"]["attributes"] == {"customer": MASKED}
+    assert classed.counted == [("customer_id", "search", 1)]
+
+
+async def test_an_expansion_whose_classes_cannot_be_read_expands_no_hit(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Field classes that cannot be read fail the expansion as any failed read of it does:
+    the leg is `unavailable`, no hit carries a linked item, `degraded` names
+    `links_expand_dropped` with the reason `field_classes_unavailable` and no proof is
+    retained for items the answer does not serve. With the classes read, the same search
+    expands the hit and retains its proof."""
+    world.doc(Q, title="Call with ACME-7")
+    world.link(P, P, Q)
+    plain = await _knowledge(monkeypatch, [_hit(P)])
+    retained: list[Any] = []
+    monkeypatch.setattr(item_links_read.source_publication, "retain", retained.append)
+
+    async def unread(org: str) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    with monkeypatch.context() as down:
+        down.setattr(field_masking, "org_classes", unread)
+        degradations.begin()
+        answer = await _knowledge(monkeypatch, [_hit(P)], expand=EXPAND)
+        noted = degradations.current()
+
+    assert answer["results"] == plain["results"]
+    leg = _leg(answer)
+    assert leg is not None
+    assert (leg["state"], leg["reason"]) == ("unavailable", "BACKEND_UNAVAILABLE")
+    assert noted == ["search: links_expand_dropped (field_classes_unavailable)"]
+    assert retained == []
+    assert _others((await _knowledge(monkeypatch, [_hit(P)], expand=EXPAND))["results"][0]) == [Q]
+    assert len(retained) == 1
+
+
+# --- the items an edge is masked under, on every read that serves it ----------------------
+
+S = "docs/s.md"
+IN_TEAM = Declaration("team", "customer", "customer_id", "facet:plans/customer")
+MIRROR = "acl-0123456789abcdef01234567"
+GRAPH_READS = ("one document", "several items")
+
+
+async def _document_graph(
+    world: LinkWorld, uri: str = P, *, ns: str = "pub", **links: Any
+) -> Graph:
+    """The graph `knowledge.get` of the one document `uri` serves with `links`: read from
+    the row the fetch served, built and masked in its handler's order."""
+    row = world.seed_row(uri, ns=ns)
+    inp = KnowledgeGetInput(org=ORG, namespace=ns, source_uri=uri, links=links)
+    walk = await item_links_read.read_links(inp, row, call={})
+    out = KnowledgeGetOutput(found=True, source_uri=uri, namespace=ns)
+    out.graph = item_links_read.answer_graph(walk, None)
+    await field_masking.mask_document(ORG, out, (row.namespace, row.source_uri))
+    assert out.graph is not None
+    return out.graph
+
+
+async def _items_graph(world: LinkWorld, uri: str = P, *, ns: str = "pub", **links: Any) -> Graph:
+    """The graph `knowledge.get` of several items serves for the item `uri` with `links`:
+    read, built and masked in its handler's order."""
+    item = {"namespace": ns, "source_uri": uri}
+    inp = KnowledgeGetInput(org=ORG, namespace=ns, items=[item], links=links)
+    walk = await item_links_read.read_item_links(inp, [(ns, uri)], call={}, records={})
+    out = KnowledgeGetOutput(found=True, source_uri="")
+    out.graph = item_links_read.answer_graph(walk, None)
+    await field_masking.mask_graph(ORG, out)
+    assert out.graph is not None
+    return out.graph
+
+
+async def _graph_of(read: str, world: LinkWorld, uri: str = P, **kw: Any) -> Graph:
+    return await (_document_graph if read == "one document" else _items_graph)(world, uri, **kw)
+
+
+async def _served_of_p(
+    read: str, world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> tuple[list[dict[str, str]], dict[str, str]]:
+    """What `read` serves of `P`: the attributes of each edge, and the title of the node
+    at each other end by its address."""
+    if read == "expansion":
+        linked = await _linked(monkeypatch, "knowledge.search")
+        titles = {item["node"]["address"]: item["node"]["title"] for item in linked}
+        return [item["edge"]["attributes"] for item in linked], titles
+    graph = await _graph_of(read, world)
+    return [e.attributes for e in graph.edges], {n.address: n.title for n in graph.nodes[1:]}
+
+
+@dataclasses.dataclass(frozen=True)
+class _Asserted:
+    """A link between `P`, the item read, and `Q`, from `source`: the items whose rows
+    assert it, by namespace and address, the note each row stores, and that note as a
+    read serves it."""
+
+    source: str
+    by: tuple[tuple[str, str], ...]
+    note: str
+    masked: str
+
+
+# The value each item holds under `customer`, hidden in `pub` and in `team`.
+HELD = {("pub", P): "ACME-8", ("pub", Q): "ACME-7", ("pub", R): "ACME-9", ("team", S): "ACME-5"}
+ASSERTED = {
+    "to the item read, by its from end": _Asserted(
+        Q, (("pub", Q),), "ACME-7 after ACME-8", f"{MASKED} after {MASKED}"
+    ),
+    "from the item read, by its to end": _Asserted(
+        P, (("pub", Q),), "about ACME-7", f"about {MASKED}"
+    ),
+    "by a third item": _Asserted(Q, (("pub", R),), "about ACME-9", f"about {MASKED}"),
+    "by both ends": _Asserted(
+        Q, (("pub", P), ("pub", Q)), "ACME-7 after ACME-8", f"{MASKED} after {MASKED}"
+    ),
+    "by two items, one in another namespace": _Asserted(
+        Q, (("pub", R), ("team", S)), "ACME-9 with ACME-5", f"{MASKED} with {MASKED}"
+    ),
+    "by the item read, of its other end": _Asserted(
+        P, (("pub", P),), "about ACME-7", f"about {MASKED}"
+    ),
+}
+
+
+@pytest.mark.parametrize("read", [*GRAPH_READS, "expansion"])
+@pytest.mark.parametrize("link", sorted(ASSERTED))
+async def test_an_edge_is_masked_by_the_values_of_its_ends_and_of_every_item_that_asserts_its_link(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str, link: str
+) -> None:
+    """An edge's attribute reads `masked` in the place of each value its two ends and the
+    items that assert its link hold under the hidden class, on a fetch of one document,
+    of several items and on a search hit: whichever end the link is from, and whether an
+    end, both ends, a third item or two items (one stored in another readable namespace)
+    assert it. Two rows of one link store the same note, so no case rests on which row's
+    attributes the link keeps. The node at the other end is masked by its own item, the
+    one values read names exactly the items of the nodes and of the edge, and the edge's
+    text and the node's title are counted once each. Fails when a read masks the edge
+    under fewer items: the item read alone, the node it is from, or without its other
+    end."""
+    case = ASSERTED[link]
+    classed = classed_world(monkeypatch, [*CLASSED, IN_TEAM])
+    world.reach.add("team")
+    world.doc(Q, title="Call with ACME-7")
+    world.doc(R)
+    world.doc(S, ns="team")
+    for (ns, uri), value in HELD.items():
+        classed.value(uri, value, ns=ns)
+    for ns, owner in case.by:
+        target = Q if case.source == P else P
+        world.link(owner, case.source, target, ns=ns, attributes={"note": case.note})
+
+    notes, titles = await _served_of_p(read, world, monkeypatch)
+
+    assert notes == [{"note": case.masked}]
+    assert titles == {Q: f"Call with {MASKED}"}
+    items = sorted({("pub", P), ("pub", Q), *case.by})
+    assert [sorted(named) for named, _, _ in classed.reads] == [items]
+    surface = "search" if read == "expansion" else "fetch"
+    assert classed.counted == [("customer_id", surface, 2)]
+
+
+@pytest.mark.parametrize("read", GRAPH_READS)
+async def test_an_edge_past_the_first_hop_is_masked_by_its_own_items(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """At depth 2 the first edge, which `P` asserts toward `Q`, reads `masked` in the
+    place of `P`'s value. The second, which `Q` asserts toward `R`, is masked by the
+    values of `Q` and `R`, as a read of `Q` serves it: `Q`'s value reads `masked`, and a
+    value only `P` holds stays, since `P` is no end of that edge and does not assert it.
+    Fails when every edge of a graph is masked under the item read."""
+    classed = classed_world(monkeypatch, CLASSED)
+    classed.value(P, "ACME-8", ns="pub")
+    classed.value(Q, "ACME-7", ns="pub")
+    world.doc(Q)
+    world.doc(R)
+    world.link(P, P, Q, attributes={"note": "about ACME-8"})
+    world.link(Q, Q, R, attributes={"note": "ACME-7 before ACME-8"})
+
+    graph = await _graph_of(read, world, depth=2)
+
+    assert {(e.from_, e.to): e.attributes for e in graph.edges} == {
+        (P, Q): {"note": f"about {MASKED}"},
+        (Q, R): {"note": f"{MASKED} before ACME-8"},
+    }
+
+
+@pytest.mark.parametrize("read", GRAPH_READS)
+async def test_an_edges_cell_reads_masked_under_a_name_hidden_where_an_item_of_it_is_stored(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """The item read is stored in `team`, which classes nothing, and the item that
+    asserts the link to it in `pub`, which hides `customer`: the attribute the edge
+    carries under that name reads `masked`, counted once. Fails when the names hidden
+    where the asserting item is stored are not among those the edge is masked under."""
+    classed = classed_world(monkeypatch, CLASSED)
+    world.reach.add("team")
+    world.doc(S, ns="team")
+    world.doc(Q)
+    world.link(Q, Q, S, attributes={"customer": "ACME-7"})
+
+    graph = await _graph_of(read, world, S, ns="team")
+
+    assert [e.attributes for e in graph.edges] == [{"customer": MASKED}]
+    assert classed.counted == [("customer_id", "fetch", 1)]
+
+
+async def test_a_nodes_own_page_masks_an_edge_as_the_walk_does(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page a cut node's `next` serves builds each edge with the items the walk
+    records for it: the links of `P` read one a page, the second by the first page's
+    `next`, are the edges the whole walk serves, each note `masked` in the place of the
+    value of the item that asserts its link. Fails when a node's own page builds an edge
+    that records no item."""
+    classed = classed_world(monkeypatch, CLASSED)
+    classed.value(Q, "ACME-7", ns="pub")
+    classed.value(R, "ACME-9", ns="pub")
+    world.doc(Q)
+    world.doc(R)
+    world.link(Q, Q, P, attributes={"note": "about ACME-7"})
+    world.link(R, R, P, relation="mentions", attributes={"note": "about ACME-9"})
+
+    first = await _document_graph(world, limit=1)
+    cut = first.nodes[0].cut
+    assert cut is not None and cut.reason == "limit"
+    rest = await _document_graph(world, **cut.next.arguments["links"])
+    whole = await _document_graph(world)
+
+    paged = [*first.edges, *rest.edges]
+    assert [e.attributes for e in paged] == [{"note": f"about {MASKED}"}] * 2
+    assert [e.model_dump() for e in paged] == [e.model_dump() for e in whole.edges]
+
+
+async def test_the_graph_alone_of_a_mirrored_copy_masks_an_edge_by_the_copys_values(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read of the graph alone is masked under the namespace and address as sent,
+    which hold no value when a mirrored copy answers the address: the copy's values are
+    stored under its mirror's name and its own address. The copy's node and the edge of
+    the link the copy asserts both read `masked` in the place of the copy's value. The
+    copy alone asserts the link, with a note, so its page looks the address read up in
+    its mirror, which holds a second source's copy of that address that the plan does not
+    admit. The page's one head read names the copies of both sources at either end, and
+    the plan is asked to confirm the copy read, then, for the page, that copy and the
+    copy at the other end, each once. The edge records those two, and the one values
+    read names them beside the address as sent: the copy the plan does not admit is
+    neither recorded nor named. Fails when the edge is masked under the address as sent,
+    when the copies at the address read are read outside the page's one head read or one
+    of them is confirmed twice for the page, or when a copy the plan does not admit is
+    recorded."""
+    world.reach.add("team")
+    world.mirror_sources[(MIRROR, SID)] = "team"
+    for uri, title in ((COPY, "Notes for ACME-7"), (OTHER, "Plan")):
+        world.doc(uri, ns=MIRROR, tags=(f"source-id:{SID}",), title=title)
+        world.admitted.add((MIRROR, uri))
+    second = "6a1b2c3d-4e5f-4a6b-8c9d-0e1f2a3b4c5d"
+    world.mirror_sources[(MIRROR, second)] = "team"
+    world.doc(f"drive/notes#{second}", ns=MIRROR, tags=(f"source-id:{second}",))
+    world.link(COPY, "drive/notes", "drive/plan", ns=MIRROR, attributes={"note": "about ACME-7"})
+    classed = classed_world(monkeypatch, [IN_TEAM])
+    classed.owners[(ORG, MIRROR)] = "team"
+    classed.value(COPY, "ACME-7", ns=MIRROR)
+    inp = KnowledgeGetInput(org=ORG, namespace="team", source_uri="drive/notes", links={})
+
+    walk = await item_links_read.read_links(inp, call={})
+    out = KnowledgeGetOutput(found=True, source_uri="drive/notes", namespace="team")
+    out.graph = item_links_read.answer_graph(walk, None, graph_only=True)
+    await field_masking.mask_document(ORG, out, ("team", "drive/notes"))
+
+    assert out.graph is not None
+    assert [n.title for n in out.graph.nodes] == [f"Notes for {MASKED}", "Plan"]
+    assert [e.attributes for e in out.graph.edges] == [{"note": f"about {MASKED}"}]
+    recorded = ((MIRROR, COPY), (MIRROR, OTHER))
+    assert [e._masked_under for e in out.graph.edges] == [recorded]
+    assert [sorted(items) for items, _, _ in classed.reads] == [
+        [*recorded, ("team", "drive/notes")]
+    ]
+    copies = [COPY, f"drive/notes#{second}", OTHER, f"drive/plan#{second}"]
+    assert [reads for reads in world.head_reads if OTHER in reads[1]] == [(MIRROR, copies)]
+    assert world.confirmed == [(MIRROR, COPY), *recorded]
+
+
+@pytest.mark.parametrize("read", GRAPH_READS)
+async def test_a_fetch_refuses_when_the_values_of_an_item_that_asserts_a_served_link_cannot_be_read(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """`P` and `Q` are stored where nothing is classed, and the item that asserts their
+    link in `team`, which hides `customer`: its values are among those the read must
+    read, so a values read that fails refuses the graph. Fails when the values of an
+    asserting item that is no node of the graph are not read."""
+    classed_world(monkeypatch, [IN_TEAM])
+    world.reach.add("team")
+    world.doc(Q)
+    world.doc(S, ns="team")
+    world.link(S, Q, P, ns="team", attributes={"note": "about ACME-5"})
+
+    async def down(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(field_masking.store, "item_values", down)
+
+    with pytest.raises(field_masking.FieldClassesUnavailable):
+        await _graph_of(read, world)
+
+
+@pytest.mark.parametrize("read", GRAPH_READS)
+async def test_a_graph_served_to_a_request_that_reads_the_class_takes_no_values_read(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """A request that reads the class is served the edge and the node whole, and the
+    items an edge records add no values read and no count."""
+    classed = classed_world(monkeypatch, CLASSED)
+    classed.held["pub"] = EVERY
+    classed.value(Q, "ACME-7", ns="pub")
+    world.doc(Q, title="Call with ACME-7")
+    world.doc(R)
+    world.link(R, Q, P, attributes={"note": "about ACME-7"})
+
+    graph = await _graph_of(read, world)
+
+    assert [e.attributes for e in graph.edges] == [{"note": "about ACME-7"}]
+    assert graph.nodes[1].title == "Call with ACME-7"
+    assert classed.reads == [] and classed.counted == []
+
+
+T = "docs/t2.md"
+NOTE = {"note": "about ACME-7"}
+NOTE_MASKED = {"note": f"about {MASKED}"}
+
+
+def _held_twice(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, target: str = Q, *, hides: str = "pub"
+) -> ClassedWorld:
+    """`pub` and `team` each hold `P` and `target`, the latter titled by its namespace
+    and `ACME-7`, and `hides` hides `customer` from the request: its `P` holds `ACME-8`
+    and its `target` `ACME-7`. `pub`'s `P` asserts `P -references-> target` with a note
+    that spells `ACME-7`, and that link's end finds `pub`'s `target`."""
+    world.reach.add("team")
+    world.doc(P, ns="team")
+    world.doc(target, title="Pub's ACME-7")
+    world.doc(target, ns="team", title="Team's ACME-7")
+    classed = classed_world(monkeypatch, CLASSED if hides == "pub" else [IN_TEAM])
+    classed.value(P, "ACME-8", ns=hides)
+    classed.value(target, "ACME-7", ns=hides)
+    world.link(P, P, target, attributes=NOTE)
+    return classed
+
+
+async def _links_of_p(
+    read: str, world: LinkWorld, monkeypatch: pytest.MonkeyPatch, uri: str = P, ns: str = "pub"
+) -> tuple[list[tuple[str, dict[str, str]]], set[tuple[str, str, str]], list[Any]]:
+    """What `read` serves of `uri` (`P` unless given) as `ns` shows it, its edges in the
+    order of their relations: the relation and attributes of each, the namespace, address
+    and title of each node at an other end, and the items each edge of a graph records
+    (none for an expansion, whose edges are served dumped)."""
+    if read == "expansion":
+        linked = await _linked(monkeypatch, "knowledge.search", uri, ns)
+        dumped = sorted((item["edge"] for item in linked), key=lambda e: e["relation"])
+        ends = [item["node"] for item in linked]
+        shown = {(n["namespace"], n["address"], n["title"]) for n in ends}
+        return [(e["relation"], e["attributes"]) for e in dumped], shown, []
+    graph = await _graph_of(read, world, uri, ns=ns)
+    edges = sorted(graph.edges, key=lambda e: e.relation)
+    return (
+        [(e.relation, e.attributes) for e in edges],
+        {(n.namespace or "", n.address, n.title or "") for n in graph.nodes[1:]},
+        [e._masked_under for e in edges],
+    )
+
+
+@pytest.mark.parametrize("read", [*GRAPH_READS, "expansion"])
+async def test_an_edge_is_masked_by_the_item_its_link_found_where_another_item_is_shown_at_its_address(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """`pub` and `team` each hold `P` and `Q`. The `mentions` link `team`'s `P` asserts
+    finds `team`'s `Q` and sorts first, so the node at `Q` is `team`'s; the `references`
+    link `pub`'s `P` asserts found `pub`'s `Q`, which holds a value under the class `pub`
+    hides. That edge records `pub`'s `Q` beside the item shown and reads `masked` in the
+    place of its value, counted once, on a fetch of one document, of several items and
+    on a search hit, and the one values read names it. The node keeps `team`'s title
+    whole, and the `mentions` edge records the item it found and the one that asserts
+    it. Fails when an edge records, for its other end, the item shown at the address
+    alone."""
+    classed = _held_twice(world, monkeypatch)
+    world.link(P, P, Q, ns="team", relation="mentions")
+
+    notes, shown, recorded = await _links_of_p(read, world, monkeypatch)
+
+    assert notes == [("mentions", {}), ("references", NOTE_MASKED)]
+    assert shown == {("team", Q, "Team's ACME-7")}
+    assert [sorted(items) for items, _, _ in classed.reads] == [[("pub", P), ("pub", Q)]]
+    surface = "search" if read == "expansion" else "fetch"
+    assert classed.counted == [("customer_id", surface, 1)]
+    if read != "expansion":
+        assert recorded == [
+            (("pub", P), ("team", Q), ("team", P)),
+            (("pub", P), ("team", Q), ("pub", Q)),
+        ]
+
+
+@pytest.mark.parametrize("read", GRAPH_READS)
+async def test_an_edge_is_masked_by_a_namespaces_own_document_where_a_mirrored_copy_is_shown_at_its_address(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """`team` holds `S` and its own `drive/notes`, which holds a value under the class
+    `team` hides, and a source registered in `team` holds two admitted copies. The
+    `mentions` link the copy of `drive/plan` asserts finds the copy of `drive/notes` and
+    sorts first, so the node at `drive/notes` is the copy's; the `references` link `S`
+    asserts found `team`'s own document. That edge records the own document beside the
+    copy and reads `masked` in the place of its value, and the one values read names
+    both. The node keeps the copy's title whole. Fails when an edge records, for its
+    other end, the copy shown at the address alone."""
+    world.reach.add("team")
+    world.mirror_sources[(MIRROR, SID)] = "team"
+    world.doc(S, ns="team")
+    world.doc("drive/notes", ns="team", title="Notes")
+    for uri, title in ((COPY, "Notes copy for ACME-7"), (OTHER, "Plan copy")):
+        world.doc(uri, ns=MIRROR, tags=(f"source-id:{SID}",), title=title)
+        world.admitted.add((MIRROR, uri))
+    classed = classed_world(monkeypatch, [IN_TEAM])
+    classed.owners[(ORG, MIRROR)] = "team"
+    classed.value("drive/notes", "ACME-7", ns="team")
+    world.link(S, S, "drive/notes", ns="team", attributes=NOTE)
+    world.link(OTHER, S, "drive/notes", ns=MIRROR, relation="mentions")
+
+    graph = await _graph_of(read, world, S, ns="team")
+
+    [edge] = [e for e in graph.edges if e.relation == "references"]
+    assert edge.attributes == NOTE_MASKED
+    assert edge._masked_under == (("team", S), (MIRROR, COPY), ("team", "drive/notes"))
+    [node] = graph.nodes[1:]
+    assert (node.namespace, node._stored_at) == ("team", (MIRROR, COPY))
+    assert node.title == "Notes copy for ACME-7"
+    named = [(MIRROR, COPY), (MIRROR, OTHER), ("team", S), ("team", "drive/notes")]
+    assert [sorted(items) for items, _, _ in classed.reads] == [named]
+
+
+@pytest.mark.parametrize(
+    ("target", "hides", "read"),
+    [
+        *((Q, "pub", read) for read in (*GRAPH_READS, "expansion")),
+        *((T, "team", read) for read in GRAPH_READS),
+    ],
+)
+async def test_an_edge_joined_from_two_address_forms_is_masked_by_the_item_each_form_found(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, target: str, hides: str, read: str
+) -> None:
+    """`pub`'s `P` asserts `P -references-> target`, whose end finds `pub`'s `target`,
+    and `team`'s `P` asserts the same relation toward an address `team` moved to
+    `target`, whose end finds `team`'s. A read joins the two forms into one link, keyed
+    by the form first in key order, and the node at `target` is the item that form
+    found: toward `Q` the moved address is first and the node is `team`'s, toward `T`
+    the link's own address is and the node is `pub`'s. The one edge records the item
+    each form found, and its note reads `masked` in the place of the value the item
+    stored where the class is hidden holds, counted once, with one values read that
+    names it. Both rows store the same note, so the case rests on no rule of which row's
+    attributes a joined link keeps. Fails when an edge records only the item the form
+    its link is keyed by found."""
+    moved = target.replace(".md", "-old.md")
+    own_first = addresses.key(ORG, target) < addresses.key(ORG, moved)
+    assert own_first == (target == T)  # the order of the two forms, which the case rests on
+    classed = _held_twice(world, monkeypatch, target, hides=hides)
+    world.alias(moved, target, ns="team", reason="moved")
+    world.link(P, P, moved, ns="team", attributes=NOTE)
+
+    notes, shown, recorded = await _links_of_p(read, world, monkeypatch)
+
+    assert notes == [("references", NOTE_MASKED)]
+    first, other = ("pub", "team") if own_first else ("team", "pub")
+    assert shown == {(first, target, "Pub's ACME-7" if own_first else "Team's ACME-7")}
+    assert [sorted(items) for items, _, _ in classed.reads] == [[(hides, P), (hides, target)]]
+    surface = "search" if read == "expansion" else "fetch"
+    assert classed.counted == [("customer_id", surface, 1)]
+    if read != "expansion":
+        assert recorded == [(("pub", P), (first, target), (other, target), ("team", P))]
+
+
+async def test_a_nodes_own_page_masks_an_edge_under_the_item_its_link_found(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page a cut node's `next` serves records for an edge the items the walk records
+    for it: the two links of `P`, read one a page, are the edges the whole walk serves,
+    and the `references` edge, whose link found `pub`'s `Q` where `team`'s is shown,
+    reads `masked` in the place of that item's value on its own page. Fails when a
+    node's own page records fewer items for an edge than the walk does."""
+    _held_twice(world, monkeypatch)
+    world.link(P, P, Q, ns="team", relation="mentions")
+
+    first = await _document_graph(world, limit=1)
+    cut = first.nodes[0].cut
+    assert cut is not None and cut.reason == "limit"
+    rest = await _document_graph(world, **cut.next.arguments["links"])
+    whole = await _document_graph(world)
+
+    paged = [*first.edges, *rest.edges]
+    assert [(e.relation, e.attributes) for e in paged] == [
+        ("mentions", {}),
+        ("references", NOTE_MASKED),
+    ]
+    assert [e.model_dump() for e in paged] == [e.model_dump() for e in whole.edges]
+    assert [e._masked_under for e in paged] == [e._masked_under for e in whole.edges]
+
+
+@pytest.mark.parametrize("read", GRAPH_READS)
+async def test_an_edge_records_no_item_the_links_read_did_not_resolve(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """`pub`'s `Q` is withheld from the reader, so the `references` link whose end names
+    it finds no item and is not served: the one edge is the `mentions` link's, which both
+    `P`s assert and whose end finds `team`'s `Q`, and no edge and no values read names
+    the withheld item. Fails when an edge records a place read from a link's row, the
+    namespace of its asserting item with its other end's address, and not the item the
+    links read resolved."""
+    classed = _held_twice(world, monkeypatch)
+    world.link(P, P, Q, ns="team", relation="mentions")
+    world.link(P, P, Q, relation="mentions")
+    world.withheld.add(("pub", Q))
+
+    notes, shown, recorded = await _links_of_p(read, world, monkeypatch)
+
+    assert notes == [("mentions", {})] and shown == {("team", Q, "Team's ACME-7")}
+    assert recorded == [(("pub", P), ("team", Q), ("team", P))]
+    assert [sorted(items) for items, _, _ in classed.reads] == [[("pub", P)]]
+
+
+def test_a_link_a_read_keeps_records_the_item_a_form_past_its_bound_found() -> None:
+    """A read that stopped before its rows ended keeps the links up to its bound, and a
+    form keyed past the bound is joined into a link it keeps: what that link names
+    records where the item the later form found is stored. Fails when the places are
+    gathered from the kept links alone."""
+    kept, later = ("references", 1, 1), ("references", 1, 2)
+    found = {
+        kept: item_links_read.Resolved(Q, "team", "team", Q, "live"),
+        later: item_links_read.Resolved(Q, "pub", "pub", Q, "live"),
+    }
+
+    named = item_links_read._one_item_per_address(found, kept)
+
+    assert list(named) == [kept]
+    assert named[kept].also_found == (("pub", Q),)
+
+
+def _held_in_both(world: LinkWorld, monkeypatch: pytest.MonkeyPatch) -> ClassedWorld:
+    """`pub` and `team` each hold `P` and `Q`, and `team` hides `customer` from the
+    request: its `P` holds `ACME-8` and its `Q` `ACME-7`. A case adds its own links."""
+    world.reach.add("team")
+    world.doc(Q, title="Pub's Q")
+    world.doc(P, ns="team", title="Team's P")
+    world.doc(Q, ns="team", title="Team's ACME-7")
+    classed = classed_world(monkeypatch, [IN_TEAM])
+    classed.value(P, "ACME-8", ns="team")
+    classed.value(Q, "ACME-7", ns="team")
+    return classed
+
+
+def _own_beside_a_copy(world: LinkWorld, monkeypatch: pytest.MonkeyPatch) -> ClassedWorld:
+    """`team` holds its own `drive/notes`, and a source registered in `team` holds the
+    admitted copies of `drive/notes` and `drive/plan`, whose values are masked as `team`
+    declares: it hides `customer`. A case adds its own values and links."""
+    world.reach.add("team")
+    world.mirror_sources[(MIRROR, SID)] = "team"
+    world.doc("drive/notes", ns="team", title="Notes")
+    for uri, title in ((COPY, "Notes copy"), (OTHER, "Plan copy")):
+        world.doc(uri, ns=MIRROR, tags=(f"source-id:{SID}",), title=title)
+        world.admitted.add((MIRROR, uri))
+    classed = classed_world(monkeypatch, [IN_TEAM])
+    classed.owners[(ORG, MIRROR)] = "team"
+    return classed
+
+
+def _looked_up(world: LinkWorld, read: str) -> list[tuple[str, list[str]]]:
+    """The head reads of the links `read` read, each a namespace with its addresses, past
+    the head of the item read, which every read but a fetch handed its row reads first."""
+    reads = world.head_reads if read == "one document" else world.head_reads[1:]
+    return sorted((ns, sorted(uris)) for ns, uris in reads)
+
+
+@pytest.mark.parametrize("read", [*GRAPH_READS, "expansion"])
+async def test_an_edge_is_masked_by_the_item_a_namespace_asserting_its_link_stores_at_the_address_read(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """`pub` and `team` each hold `Q`, and four items of `team` each assert a
+    `references` link toward `Q` with a note that spells the value `team`'s `Q` holds
+    under the class `team` hides. Read from `pub`'s `Q`, each edge records `team`'s `Q`
+    beside the item read and its asserting item, and its note reads `masked` in the place
+    of that value, counted once each, on a fetch of one document, of several items and on
+    a search hit, with one values read that names `team`'s five items. The one page of
+    links reads each namespace's heads once: `pub`'s of the four other ends, and `team`'s
+    of the four and of `Q`, and the alias read is made once for the page, not once a
+    link. Fails when an edge records, at the address its link is read from, the item read
+    alone, or when the item there is looked up once for each link."""
+    classed = _held_in_both(world, monkeypatch)
+    others = [P, R, S, T]
+    for uri in others:
+        if uri != P:
+            world.doc(uri, ns="team")
+        world.link(uri, uri, Q, ns="team", attributes=NOTE)
+    alias_reads: list[Sequence[int]] = []
+
+    async def alias_rows(org: str, keys: Sequence[int], owners: Sequence[str]) -> list[Any]:
+        alias_reads.append(keys)
+        return await world.alias_rows(org, keys, owners)
+
+    monkeypatch.setattr(item_links_read.store, "alias_rows", alias_rows)
+
+    notes, shown, recorded = await _links_of_p(read, world, monkeypatch, Q)
+
+    assert notes == [("referenced_by", NOTE_MASKED)] * 4
+    assert shown == {("team", P, "Team's P"), *(("team", uri, uri) for uri in (R, S, T))}
+    in_team = sorted(("team", uri) for uri in (*others, Q))
+    assert [sorted(items) for items, _, _ in classed.reads] == [in_team]
+    surface = "search" if read == "expansion" else "fetch"
+    assert classed.counted == [("customer_id", surface, 4)]
+    assert _looked_up(world, read) == [("pub", sorted(others)), ("team", sorted([*others, Q]))]
+    assert len(world.pages) == 1 and len(alias_reads) == 1
+    if read != "expansion":
+        at_q = [(("pub", Q), ("team", uri), ("team", Q)) for uri in sorted(others)]
+        assert sorted(recorded) == at_q
+
+
+async def test_a_nodes_own_page_masks_an_edge_under_the_item_an_asserting_namespace_stores_at_its_address(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page a cut node's `next` serves records for an edge the items the walk records
+    for it: the two links `team`'s `P` asserts toward `Q`, read one a page from `pub`'s
+    `Q`, are the edges the whole walk serves, each recording `team`'s `Q`, and the
+    `references` edge reads `masked` in the place of that item's value on its own page.
+    Each of the three reads takes one values read, of `team`'s two items. Fails when a
+    node's own page records fewer items for an edge than the walk does."""
+    classed = _held_in_both(world, monkeypatch)
+    world.link(P, P, Q, ns="team", attributes=NOTE)
+    world.link(P, P, Q, ns="team", relation="mentions")
+
+    first = await _document_graph(world, Q, limit=1)
+    cut = first.nodes[0].cut
+    assert cut is not None and cut.reason == "limit"
+    rest = await _document_graph(world, Q, **cut.next.arguments["links"])
+    whole = await _document_graph(world, Q)
+
+    paged = [*first.edges, *rest.edges]
+    assert [(e.relation, e.attributes) for e in paged] == [
+        ("mentioned_by", {}),
+        ("referenced_by", NOTE_MASKED),
+    ]
+    assert [e.model_dump() for e in paged] == [e.model_dump() for e in whole.edges]
+    assert [e._masked_under for e in paged] == [(("pub", Q), ("team", P), ("team", Q))] * 2
+    assert [sorted(items) for items, _, _ in classed.reads] == [[("team", P), ("team", Q)]] * 3
+
+
+@pytest.mark.parametrize(
+    ("hides", "ns", "uri", "read", "recorded", "count"),
+    [
+        *(
+            ("team", "pub", P, read, (("pub", P), ("pub", Q), ("team", Q), ("team", P)), 1)
+            for read in (*GRAPH_READS, "expansion")
+        ),
+        ("team", "team", P, "one document", (("team", P), ("pub", Q), ("team", Q), ("pub", P)), 1),
+        ("team", "pub", Q, "one document", (("pub", Q), ("pub", P), ("team", Q), ("team", P)), 1),
+        ("pub", "team", Q, "one document", (("team", Q), ("pub", P), ("pub", Q), ("team", P)), 1),
+        # the title of a node spells the value too: the item read's, then the other end's
+        ("team", "team", Q, "one document", (("team", Q), ("pub", P), ("pub", Q), ("team", P)), 2),
+        ("pub", "team", P, "one document", (("team", P), ("pub", Q), ("team", Q), ("pub", P)), 2),
+    ],
+)
+async def test_an_edge_two_namespaces_assert_is_masked_by_the_item_each_stores_at_either_end(
+    world: LinkWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    hides: str,
+    ns: str,
+    uri: str,
+    read: str,
+    recorded: tuple[tuple[str, str], ...],
+    count: int,
+) -> None:
+    """`pub` and `team` each hold `P` and `Q`, and the `P` of each asserts `P
+    -references-> Q` with one note, which spells the value the `Q` of `hides` holds under
+    the class that namespace hides: one link with two asserting items. Read from any of
+    the four items, its edge records the item each of the two namespaces stores at the
+    other end beside the item shown there, then the asserting items, and its note reads
+    `masked` in the place of the value, with one values read that names the two items of
+    `hides`. Fails when an edge two namespaces assert records, at an end, only the item
+    the read shows there."""
+    classed = _held_twice(world, monkeypatch, hides=hides)
+    world.link(P, P, Q, ns="team", attributes=NOTE)
+
+    notes, _, items = await _links_of_p(read, world, monkeypatch, uri, ns)
+
+    assert [attributes for _, attributes in notes] == [NOTE_MASKED]
+    assert [sorted(named) for named, _, _ in classed.reads] == [[(hides, P), (hides, Q)]]
+    surface = "search" if read == "expansion" else "fetch"
+    assert classed.counted == [("customer_id", surface, count)]
+    if read != "expansion":
+        assert items == [recorded]
+
+
+@pytest.mark.parametrize("read", [*GRAPH_READS, "expansion"])
+async def test_an_edge_is_masked_by_a_mirrored_copy_and_a_namespaces_own_document_at_the_address_read(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """`team` holds its own `drive/notes` beside a source's admitted copy of it. On a
+    fetch of the own document, the edge of the link the copy of `drive/plan` asserts
+    toward `drive/notes` records the copy of `drive/notes`, which holds a value under the
+    class `team` hides. On a search hit stored at the copy, the edge of the link `team`'s
+    `S` asserts toward `drive/notes` records the own document, which holds the value. In
+    both the note reads `masked` in the place of the value, counted once, with one values
+    read that names the item read, the asserting item and the item recorded. Fails when
+    an edge records, at the address its link is read from, the item read alone."""
+    classed = _own_beside_a_copy(world, monkeypatch)
+    if read == "expansion":
+        world.doc(S, ns="team")
+        classed.value("drive/notes", "ACME-7", ns="team")
+        world.link(S, S, "drive/notes", ns="team", attributes=NOTE)
+        hit = _hit("drive/notes", ns="team")
+        hit._stored_at = (MIRROR, COPY)
+        [served] = (await _knowledge(monkeypatch, [hit], expand=EXPAND))["results"]
+        notes = [item["edge"]["attributes"] for item in served["linked"]]
+        named = [(MIRROR, COPY), ("team", S), ("team", "drive/notes")]
+    else:
+        classed.value(COPY, "ACME-7", ns=MIRROR)
+        world.link(OTHER, "drive/plan", "drive/notes", ns=MIRROR, attributes=NOTE)
+        graph = await _graph_of(read, world, "drive/notes", ns="team")
+        notes = [e.attributes for e in graph.edges]
+        named = [(MIRROR, COPY), (MIRROR, OTHER), ("team", "drive/notes")]
+        recorded = (("team", "drive/notes"), (MIRROR, OTHER), (MIRROR, COPY))
+        assert [e._masked_under for e in graph.edges] == [recorded]
+
+    assert notes == [NOTE_MASKED]
+    assert [sorted(items) for items, _, _ in classed.reads] == [named]
+    surface = "search" if read == "expansion" else "fetch"
+    assert classed.counted == [("customer_id", surface, 1)]
+
+
+@pytest.mark.parametrize("read", GRAPH_READS)
+async def test_an_edge_is_masked_by_the_item_an_asserting_namespace_names_by_an_alias_of_the_address_read(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """`team` stores no item at `Q`: it moved the address to `docs/q-new.md`, whose item
+    holds a value under the class `team` hides, and its `P` asserts `P -references-> Q`
+    with a note that spells the value. Read from `pub`'s `Q`, the edge records the item
+    `team`'s alias of `Q` names, and its note reads `masked` in the place of the value,
+    with one values read that names it and the asserting item. Fails when the item an
+    asserting namespace holds at the address read is looked for by the address's stored
+    forms alone."""
+    classed = _held_in_both(world, monkeypatch)
+    del world.heads[("team", Q)]
+    world.doc("docs/q-new.md", ns="team", title="Team's ACME-7")
+    classed.value("docs/q-new.md", "ACME-7", ns="team")
+    world.alias(Q, "docs/q-new.md", ns="team", reason="moved")
+    world.link(P, P, Q, ns="team", attributes=NOTE)
+
+    graph = await _graph_of(read, world, Q)
+
+    [edge] = graph.edges
+    assert edge.attributes == NOTE_MASKED
+    assert edge._masked_under == (("pub", Q), ("team", P), ("team", "docs/q-new.md"))
+    named = [("team", P), ("team", "docs/q-new.md")]
+    assert [sorted(items) for items, _, _ in classed.reads] == [named]
+
+
+BILLING = "entity:service/billing"
+# A link by the item that asserts it, its ends and that item's namespace.
+_TO_Q = (P, P, Q, "team")
+_TO_NOTES = (OTHER, "drive/plan", "drive/notes", MIRROR)
+_AT_Q = (("pub", Q), ("team", P))
+_AT_NOTES = (("team", "drive/notes"), (MIRROR, OTHER))
+
+
+@pytest.mark.parametrize("read", GRAPH_READS)
+@pytest.mark.parametrize(
+    ("link", "change", "recorded"),
+    [
+        (_TO_Q, lambda w: w.withheld.add(("team", Q)), _AT_Q),
+        (_TO_Q, lambda w: w.heads.pop(("team", Q)), _AT_Q),
+        (_TO_NOTES, lambda w: w.admitted.discard((MIRROR, COPY)), _AT_NOTES),
+        (_TO_NOTES, lambda w: w.unlisted.add((MIRROR, COPY)), _AT_NOTES),
+        # `pub`'s `P` asserts the link too, and `team`'s `P` is withheld
+        (_TO_Q, lambda w: (w.link(P, P, Q), w.withheld.add(("team", P))), (("pub", Q), ("pub", P))),
+        # `team`'s alias of `Q` names `docs/q-new.md`, and `team`'s `S` asserts it
+        (
+            _TO_Q,
+            lambda w: (
+                w.doc(S, ns="team"),
+                w.doc("docs/q-new.md", ns="team"),
+                w.alias(Q, "docs/q-new.md", ns="team", reason="moved", owner=S),
+                w.withheld.add(("team", S)),
+            ),
+            (*_AT_Q, ("team", Q)),
+        ),
+        (
+            _TO_Q,
+            lambda w: (w.doc("docs/q-new.md"), w.alias(Q, "docs/q-new.md", reason="moved")),
+            (*_AT_Q, ("team", Q)),
+        ),
+        (_TO_Q, lambda w: w.doc(Q, ns="team", deleted=True), (*_AT_Q, ("team", Q))),
+        # `team`'s `Q` asserts the link too
+        (
+            _TO_Q,
+            lambda w: (w.link(Q, P, Q, ns="team"), w.doc(Q, ns="team", deleted=True)),
+            (*_AT_Q, ("team", Q)),
+        ),
+        ((P, Q, BILLING, "team"), None, (("pub", Q), ("team", Q), ("team", P))),
+        ((Q, Q, BILLING, "pub"), None, (("pub", Q),)),
+    ],
+    ids=[
+        "withheld",
+        "never stored",
+        "a copy not admitted",
+        "a copy not listed",
+        "an asserting item withheld",
+        "an alias asserted by a withheld item",
+        "an alias in a namespace that asserts no row",
+        "deleted",
+        "an asserting item deleted",
+        "to an entity",
+        "to an entity, by the item read",
+    ],
+)
+async def test_an_edge_records_at_the_address_read_only_an_item_the_reader_may_read(
+    world: LinkWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    read: str,
+    link: tuple[str, str, str, str],
+    change: Any,
+    recorded: tuple[tuple[str, str], ...],
+) -> None:
+    """The item an asserting namespace stores at the address read is recorded as the
+    links read resolved it, and the one values read names the items recorded that are
+    stored where the class is hidden. `team`'s `Q` withheld from the reader or never
+    stored, and the copy of `drive/notes` the plan does not admit or search and listing
+    do not show, are not recorded, and neither is `team`'s `Q` where the item of `team`
+    that asserts the link is withheld: only the namespace of an asserting item the reader
+    may read is looked in. An alias of `Q` names a place only in such a namespace, and
+    only where the reader may read the item that asserts the alias: the item it names is
+    not recorded where a withheld item of `team` asserts it, nor where it is `pub`'s,
+    which asserts no row of the link. A deleted `Q` of `team`, an ordinary namespace, is
+    recorded, as a deleted other end is, and also where it asserts the link: its rows are
+    dropped, so it is not among the asserting items the edge lists. A link from `Q` to an
+    entity, whose other end is no item, records `team`'s `Q` when `team`'s `P` asserts
+    it, with one head read, `team`'s, of the two; asserted by the item read alone, it
+    records that item, with one head read, `pub`'s, of `Q`, and no values read. Fails
+    when a place is taken from a link's row, the namespace of its asserting item with the
+    address read, without the read's check of the head stored there and of the asserting
+    item, when an alias names a place without either condition, when a deleted item that
+    asserts the link is left out of the places, or when a place is looked for only where
+    the other end is an item."""
+    owner, source, target, ns = link
+    if ns == MIRROR:
+        classed = _own_beside_a_copy(world, monkeypatch)
+        classed.value(COPY, "ACME-7", ns=MIRROR)
+    else:
+        classed = _held_in_both(world, monkeypatch)
+    world.link(owner, source, target, ns=ns, attributes=NOTE)
+    if change is not None:
+        change(world)
+
+    graph = await _graph_of(read, world, recorded[0][1], ns=recorded[0][0])
+
+    assert [e._masked_under for e in graph.edges] == [recorded]
+    hiding = sorted(at for at in recorded if at[0] != "pub")
+    assert [sorted(items) for items, _, _ in classed.reads] == ([hiding] if hiding else [])
+    if target == BILLING:
+        assert _looked_up(world, read) == ([("team", [P, Q])] if hiding else [("pub", [Q])])
+
+
+def test_what_an_address_names_keeps_the_places_each_link_recorded() -> None:
+    """Four links toward `Q`: a `fixes` link that found `team`'s `Q`, the item the
+    address names, and records `team`'s `R`, a `mentions` link that found that item and
+    records no place, a `references` link that found it too and records `team`'s `P`, and
+    the second address form of that link, which found `pub`'s `Q`. The `fixes` link keeps
+    its own place, the `mentions` link records none, and both `references` links record
+    `pub`'s `Q`, then `team`'s `P`. Fails when a link takes the places another link
+    toward the address recorded, when a link's places are not joined with what its forms
+    found, or when places come out in another order than namespace, then address."""
+    in_team = item_links_read.Resolved(Q, "team", "team", Q, "live")
+    found = {
+        ("fixes", 1, 1): dataclasses.replace(in_team, also_found=(("team", R),)),
+        ("mentions", 1, 1): in_team,
+        ("references", 1, 1): dataclasses.replace(in_team, also_found=(("team", P),)),
+        ("references", 1, 2): item_links_read.Resolved(Q, "pub", "pub", Q, "live"),
+    }
+
+    named = item_links_read._one_item_per_address(found, None)
+
+    assert {link: end.also_found for link, end in named.items()} == {
+        ("fixes", 1, 1): (("team", R),),
+        ("mentions", 1, 1): (),
+        ("references", 1, 1): (("pub", Q), ("team", P)),
+        ("references", 1, 2): (("pub", Q), ("team", P)),
+    }
+    assert [end.stands_in for end in named.values()] == [False, False, False, True]
+
+
+@pytest.mark.parametrize(
+    ("read", "relation"),
+    [
+        (addresses.decision_address("pub", "b"), "revises"),
+        (finding_address("pub", "schema", "k"), "decided_in"),
+    ],
+    ids=["a decision", "a finding's record"],
+)
+async def test_an_item_read_that_is_no_document_looks_up_no_item_at_its_own_address(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str, relation: str
+) -> None:
+    """A decision, or a finding's record, is read with the one link another decision
+    asserts toward it. The link is served, and no item is looked for at the address read:
+    the read makes no alias read and no head read. Fails when the address of a decision
+    or of a finding's record is looked up as a document's is."""
+    other = addresses.decision_address("pub", "a")
+    world.decisions[other] = ("pub", "A")
+    world.link(other, other, read, relation=relation, asserter=LINEAGE_ASSERTER)
+    alias_reads: list[Sequence[int]] = []
+
+    async def alias_rows(org: str, keys: Sequence[int], owners: Sequence[str]) -> list[Any]:
+        alias_reads.append(keys)
+        return await world.alias_rows(org, keys, owners)
+
+    monkeypatch.setattr(item_links_read.store, "alias_rows", alias_rows)
+    scope = await item_links_read.scope_for(ORG, "pub")
+    ref = item_links_read.SeedRef("pub", read, read, "pub", ())
+    [seed] = await item_links_read.with_keys(ORG, [ref])
+    terms = item_links_read.authority_terms(scope, "strong")
+    hub = settings.knowledge_links_hub_degree
+
+    got = await item_links_read.node_links(
+        scope, [seed], [], terms, 10, hub_degree=hub, skip=(), direction="in"
+    )
+
+    assert [link.other_address for link in got[seed].links] == [other]
+    assert world.head_reads == [] and alias_reads == []
+
+
+_ADDRESSES_READ = [(BILLING, False), (board_address(BoardId("acme", 7)), False), (Q, True)]
+
+
+@pytest.mark.parametrize(
+    ("read", "listed", "by"),
+    [
+        *((read, listed, "another item") for read, listed in _ADDRESSES_READ),
+        *((read, listed, "the item read") for read, listed in _ADDRESSES_READ),
+        (Q, True, "the item read, as the to end"),
+    ],
+)
+def test_the_rows_of_a_link_list_the_address_read_only_where_it_names_a_document(
+    world: LinkWorld, read: str, listed: bool, by: str
+) -> None:
+    """One link of the address read: `P` asserts it toward that address with no
+    attribute, or the item read itself asserts it with a note, from that address or, for
+    `Q`, toward it. The link's end lists the address its rows are read from, by their
+    key and address, for a document, and lists nothing for an entity or a board, where no
+    item is looked for. Fails when an item is looked for at the address of an entity or
+    of a board, also where it is looked for there because a row of the link carries an
+    attribute."""
+    if by == "another item":
+        world.link(P, P, read, relation="mentions")
+    elif by == "the item read":
+        world.link(read, read, P, relation="mentions", attributes=NOTE)
+    else:
+        world.link(read, P, read, relation="mentions", attributes=NOTE)
+    at = addresses.key(ORG, read)
+    seed = item_links_read.SeedRef("pub", read, read, "pub", (at,))
+    rows = [r for r in world.ends.values() if r.end_key == at]
+
+    [end] = item_links_read._ends(rows, seed).values()
+
+    assert end.owners == (("pub", P if by == "another item" else read),)
+    assert end.listed == (((at, read),) if listed else ())
+
+
+Q_NEW = "docs/q-new.md"
+ONE = "https://git.example/acme/team?tab=notes"
+OTHER_FORM = "https://git.example/acme/team"
+BOARD = board_address(BoardId("acme", 7))
+
+
+def _team_with_p(world: LinkWorld, monkeypatch: pytest.MonkeyPatch) -> ClassedWorld:
+    """`team`, which the reader reads, holds `P` and hides `customer` from the request. A
+    case adds its own items, values, aliases and links."""
+    world.reach.add("team")
+    world.doc(P, ns="team")
+    return classed_world(monkeypatch, [IN_TEAM])
+
+
+def _asserted_by_q_alone(world: LinkWorld, monkeypatch: pytest.MonkeyPatch) -> ClassedWorld:
+    """`team` holds `P`, `Q` and `docs/q-new.md`, which holds `ACME-7` under the class
+    `team` hides, and `team`'s `Q` alone asserts `Q -references-> P` with a note that
+    spells the value. A case adds its own alias of `Q`."""
+    classed = _team_with_p(world, monkeypatch)
+    world.doc(Q, ns="team")
+    world.doc(Q_NEW, ns="team")
+    classed.value(Q_NEW, "ACME-7", ns="team")
+    world.link(Q, Q, P, ns="team", attributes=NOTE)
+    return classed
+
+
+def _read_by_its_alias(world: LinkWorld, monkeypatch: pytest.MonkeyPatch) -> ClassedWorld:
+    """`team` holds `P`, `docs/q-new.md`, which a `moved` alias of `Q` names, so its
+    links are read by the key of `Q` too, and another item stored at `Q`, which holds
+    `ACME-7` under the class `team` hides. A case adds its own links."""
+    classed = _team_with_p(world, monkeypatch)
+    world.doc(Q_NEW, ns="team")
+    world.doc(Q, ns="team")
+    classed.value(Q, "ACME-7", ns="team")
+    world.alias(Q, Q_NEW, ns="team", reason="moved")
+    return classed
+
+
+def _under_two_forms(world: LinkWorld, monkeypatch: pytest.MonkeyPatch) -> ClassedWorld:
+    """`team` holds `P`, an item at a web address with a query and another at that address
+    without it, a stored form of the first, which holds `ACME-7` under the class `team`
+    hides. The first alone asserts a `references` link from itself to `P` with a note
+    that spells the value."""
+    classed = _team_with_p(world, monkeypatch)
+    world.doc(ONE, ns="team")
+    world.doc(OTHER_FORM, ns="team")
+    classed.value(OTHER_FORM, "ACME-7", ns="team")
+    world.link(ONE, ONE, P, ns="team", attributes=NOTE)
+    return classed
+
+
+def _alias_reads(world: LinkWorld, monkeypatch: pytest.MonkeyPatch) -> list[Sequence[int]]:
+    """The keys of each alias read a links read makes from here on, in order."""
+    reads: list[Sequence[int]] = []
+
+    async def alias_rows(org: str, keys: Sequence[int], owners: Sequence[str]) -> list[Any]:
+        reads.append(keys)
+        return await world.alias_rows(org, keys, owners)
+
+    monkeypatch.setattr(item_links_read.store, "alias_rows", alias_rows)
+    return reads
+
+
+@pytest.mark.parametrize("read", [*GRAPH_READS, "expansion"])
+async def test_an_edge_the_item_read_alone_asserts_is_masked_by_the_item_its_namespace_names_by_an_alias_of_the_address_read(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """`team` holds `Q` and `docs/q-new.md`, which a `moved` alias of `Q` names and which
+    holds a value under the class `team` hides. `team`'s `Q` alone asserts `Q
+    -references-> P` with a note that spells the value. Read from `team`'s `Q`, the edge
+    records the item the alias names after the item read and the other end, and its note
+    reads `masked` in the place of the value, counted once, on a fetch of one document,
+    of several items and on a search hit, with one values read that names the three
+    items. The one page of links makes one alias read, of the keys of `P` and of `Q`, and
+    one head read, of `team`'s three addresses."""
+    classed = _asserted_by_q_alone(world, monkeypatch)
+    world.alias(Q, Q_NEW, ns="team", reason="moved")
+    alias_reads = _alias_reads(world, monkeypatch)
+
+    notes, _, recorded = await _links_of_p(read, world, monkeypatch, Q, "team")
+
+    assert notes == [("references", NOTE_MASKED)]
+    items = [("team", P), ("team", Q_NEW), ("team", Q)]
+    assert [sorted(named) for named, _, _ in classed.reads] == [items]
+    surface = "search" if read == "expansion" else "fetch"
+    assert classed.counted == [("customer_id", surface, 1)]
+    assert _looked_up(world, read) == [("team", [P, Q_NEW, Q])]
+    assert [len(keys) for keys in alias_reads] == [2] and len(world.pages) == 1
+    if read != "expansion":
+        assert recorded == [(("team", Q), ("team", P), ("team", Q_NEW))]
+
+
+@pytest.mark.parametrize("read", GRAPH_READS)
+async def test_an_edge_the_item_read_asserts_at_an_address_its_alias_names_it_by_is_masked_by_the_item_stored_there(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """`team` holds `docs/q-new.md`, which a `moved` alias of `Q` names, and another item
+    stored at `Q`, which holds a value under the class `team` hides. The item read
+    asserts `Q -references-> P` with a note that spells the value, so its row lists `Q`,
+    the address it is read from. The edge records the item `team` stores at `Q` after the
+    item read and the other end, and its note reads `masked` in the place of the value,
+    counted once, with one values read that names the three items."""
+    classed = _read_by_its_alias(world, monkeypatch)
+    world.link(Q_NEW, Q, P, ns="team", attributes=NOTE)
+
+    graph = await _graph_of(read, world, Q_NEW, ns="team")
+
+    [edge] = graph.edges
+    assert edge.attributes == NOTE_MASKED
+    assert edge._masked_under == (("team", Q_NEW), ("team", P), ("team", Q))
+    items = [("team", P), ("team", Q_NEW), ("team", Q)]
+    assert [sorted(named) for named, _, _ in classed.reads] == [items]
+    assert classed.counted == [("customer_id", "fetch", 1)]
+
+
+@pytest.mark.parametrize("read", [*GRAPH_READS, "expansion"])
+async def test_an_edge_the_item_read_alone_asserts_is_masked_by_the_item_its_namespace_stores_under_another_form_of_the_address_read(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """`team` holds the item read at a web address with a query and another item at that
+    address without it, a stored form of the first, which holds a value under the class
+    `team` hides. The item read alone asserts a `references` link from itself to `P`
+    with a note that spells the value. The edge records the item stored under the other
+    form after the item read and the other end, and its note reads `masked` in the place
+    of the value, counted once, on a fetch of one document, of several items and on a
+    search hit, with one values read that names the three items and one head read, of
+    `team`'s three addresses."""
+    classed = _under_two_forms(world, monkeypatch)
+
+    notes, _, recorded = await _links_of_p(read, world, monkeypatch, ONE, "team")
+
+    assert notes == [("references", NOTE_MASKED)]
+    items = [("team", P), ("team", OTHER_FORM), ("team", ONE)]
+    assert [sorted(named) for named, _, _ in classed.reads] == [items]
+    surface = "search" if read == "expansion" else "fetch"
+    assert classed.counted == [("customer_id", surface, 1)]
+    assert _looked_up(world, read) == [("team", [P, OTHER_FORM, ONE])]
+    if read != "expansion":
+        assert recorded == [(("team", ONE), ("team", P), ("team", OTHER_FORM))]
+
+
+def _alias_by_s(w: LinkWorld) -> None:
+    """`team`'s `S` asserts that `Q` names `docs/q-new.md`."""
+    w.doc(S, ns="team")
+    w.alias(Q, Q_NEW, ns="team", reason="moved", owner=S)
+
+
+_AT_TEAM_Q = (("team", Q), ("team", P))
+_AT_ONE = (("team", ONE), ("team", P))
+
+
+@pytest.mark.parametrize("read", GRAPH_READS)
+@pytest.mark.parametrize(
+    ("state", "change", "recorded"),
+    [
+        (_asserted_by_q_alone, None, _AT_TEAM_Q),
+        (
+            _asserted_by_q_alone,
+            lambda w: (_alias_by_s(w), w.withheld.add(("team", S))),
+            _AT_TEAM_Q,
+        ),
+        (
+            _asserted_by_q_alone,
+            lambda w: (_alias_by_s(w), w.withheld.add(("team", Q_NEW))),
+            _AT_TEAM_Q,
+        ),
+        (
+            _asserted_by_q_alone,
+            lambda w: (w.doc(Q_NEW), w.alias(Q, Q_NEW, reason="moved")),
+            _AT_TEAM_Q,
+        ),
+        (
+            _asserted_by_q_alone,
+            lambda w: (_alias_by_s(w), w.doc(Q_NEW, ns="team", deleted=True)),
+            (*_AT_TEAM_Q, ("team", Q_NEW)),
+        ),
+        (_under_two_forms, lambda w: w.withheld.add(("team", OTHER_FORM)), _AT_ONE),
+        (_under_two_forms, lambda w: w.heads.pop(("team", OTHER_FORM)), _AT_ONE),
+        (
+            _under_two_forms,
+            lambda w: w.doc(OTHER_FORM, ns="team", deleted=True),
+            (*_AT_ONE, ("team", OTHER_FORM)),
+        ),
+    ],
+    ids=[
+        "no alias",
+        "an alias asserted by a withheld item",
+        "an alias that names a withheld item",
+        "an alias in a namespace that asserts no row",
+        "an alias that names a deleted item",
+        "another form withheld",
+        "another form never stored",
+        "another form deleted",
+    ],
+)
+async def test_an_edge_the_item_read_alone_asserts_records_at_the_address_read_only_an_item_the_reader_may_read(
+    world: LinkWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    read: str,
+    state: Any,
+    change: Any,
+    recorded: tuple[tuple[str, str], ...],
+) -> None:
+    """The item the namespace of the item read holds at the address read is recorded as
+    the links read resolved it, and the one values read names the items recorded. `team`'s
+    `Q` alone asserts `Q -references-> P` with a note. With no alias of `Q` the edge
+    records the item read and the other end alone, and so it does where a withheld item
+    of `team` asserts the alias, where the item the alias names is withheld, and where
+    the alias and the item it names are `pub`'s, which asserts no row of the link. A
+    deleted item the alias names is recorded, as a deleted other end is. An item `team`
+    stores under another form of the address read is not recorded when it is withheld or
+    never stored, and is when it is deleted."""
+    classed = state(world, monkeypatch)
+    if change is not None:
+        change(world)
+
+    graph = await _graph_of(read, world, recorded[0][1], ns="team")
+
+    assert [e._masked_under for e in graph.edges] == [recorded]
+    assert [sorted(items) for items, _, _ in classed.reads] == [sorted(recorded)]
+
+
+@pytest.mark.parametrize("noted", [True, False], ids=["an attribute", "no attribute"])
+@pytest.mark.parametrize("end", [BILLING, BOARD, P], ids=["an entity", "a board", "a document"])
+async def test_a_row_the_item_read_asserts_lists_the_address_read_only_where_its_link_carries_an_attribute(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, end: str, noted: bool
+) -> None:
+    """`pub`'s `Q` alone asserts one link, to an entity, a board or the document `P`. With
+    an attribute its row lists `Q`: the page looks `Q` up in one alias read and one head
+    read of `pub`, beside `P` where the end is a document. With no attribute the row
+    lists nothing: a link to an entity or a board makes no alias read and no head read,
+    and a link to `P` reads the key and the head of `P` alone. The edge records the item
+    read, and `P` where it is the end, with or without an attribute, and the one values
+    read names them."""
+    classed = classed_world(monkeypatch, CLASSED)
+    classed.value(Q, "ACME-7", ns="pub")
+    world.doc(Q)
+    world.link(Q, Q, end, attributes=NOTE if noted else None)
+    alias_reads = _alias_reads(world, monkeypatch)
+
+    graph = await _document_graph(world, Q)
+
+    uris = [*([P] if end == P else []), *([Q] if noted else [])]
+    assert [len(keys) for keys in alias_reads] == ([len(uris)] if uris else [])
+    assert _looked_up(world, "one document") == ([("pub", uris)] if uris else [])
+    recorded = (("pub", Q), ("pub", P)) if end == P else (("pub", Q),)
+    assert [e._masked_under for e in graph.edges] == [recorded]
+    assert [sorted(items) for items, _, _ in classed.reads] == [sorted(recorded)]
+
+
+@pytest.mark.parametrize(
+    ("store", "read"),
+    [(item_links_read.store, "alias_rows"), (item_links_read.documents, "head_columns")],
+    ids=["the alias read", "the head read"],
+)
+async def test_a_failed_alias_read_or_head_read_of_the_address_read_fails_the_links_read(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, store: Any, read: str
+) -> None:
+    """`pub`'s `Q` alone asserts one link with a note to an entity, so its page makes one
+    alias read and one head read, both for the address read alone. Where either fails, a
+    search expansion over the hit `Q` serves its hits as ranked with no linked item, its
+    leg `unavailable`, and notes `links_expand_dropped`, and a fetch of `Q` with `links`
+    raises the failure. Fails when the failure of either read is swallowed, the edge then
+    served under fewer items."""
+    classed = classed_world(monkeypatch, CLASSED)
+    classed.value(Q, "ACME-7", ns="pub")
+    world.doc(Q)
+    world.link(Q, Q, BILLING, attributes=NOTE)
+    plain = await _knowledge(monkeypatch, [_hit(Q)])
+    made = getattr(store, read)
+
+    async def broken(*a: Any, **k: Any) -> Any:
+        if not world.pages:  # the read of the hits' heads, before any page of links
+            return await made(*a, **k)
+        raise ConnectionError("the read failed")
+
+    monkeypatch.setattr(store, read, broken)
+    degradations.begin()
+    answer = await _knowledge(monkeypatch, [_hit(Q)], expand=EXPAND)
+    noted = degradations.current()
+
+    assert answer["results"] == plain["results"]
+    leg = _leg(answer)
+    assert leg is not None and (leg["state"], leg["reason"]) == ("unavailable", "INTERNAL_ERROR")
+    assert noted == ["search: links_expand_dropped (ConnectionError)"]
+    assert len(world.pages) == 1
+    with pytest.raises(ConnectionError, match="the read failed"):
+        await _document_graph(world, Q)
+
+
+@pytest.mark.parametrize("noted", [True, False], ids=["an attribute", "no attribute"])
+async def test_one_expansion_looks_the_addresses_of_its_hits_up_in_one_alias_read_and_one_head_read(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, noted: bool
+) -> None:
+    """Three hits of `pub` each alone assert one link to an entity. Where the links carry
+    an attribute, the expansion looks the three addresses up in one alias read of three
+    keys and one head read of `pub`, made once for the page after the read of the hits'
+    heads, with one page of ends. Where they carry none, it makes no alias read and no
+    head read past the hits'. Each hit carries its one linked item in both."""
+    hits = [Q, R, S]
+    for uri in hits:
+        world.doc(uri)
+        world.link(uri, uri, BILLING, attributes=NOTE if noted else None)
+    alias_reads = _alias_reads(world, monkeypatch)
+
+    answer = await _knowledge(monkeypatch, [_hit(uri) for uri in hits], expand=EXPAND)
+
+    assert [_others(h) for h in answer["results"]] == [[BILLING]] * 3
+    assert [len(keys) for keys in alias_reads] == ([3] if noted else [])
+    assert world.head_reads == [("pub", hits)] * (2 if noted else 1)
+    assert len(world.pages) == 1
+
+
+async def test_a_nodes_own_page_masks_an_edge_the_item_read_alone_asserts_as_the_walk_does(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page a cut node's `next` serves records for an edge the items the walk records
+    for it. `team`'s `Q` alone asserts `Q -mentions-> P` with no attribute and `Q
+    -references-> P` with a note that spells the value of the item a `moved` alias of `Q`
+    names. Read one a page from `team`'s `Q`, the two edges are the ones the whole walk
+    serves: the `mentions` edge records the item read and `P`, the `references` edge the
+    item the alias names too, and its note reads `masked` in the place of that item's
+    value on its own page. Each of the three reads takes one values read, of the items
+    its edges record."""
+    classed = _asserted_by_q_alone(world, monkeypatch)
+    world.alias(Q, Q_NEW, ns="team", reason="moved")
+    world.link(Q, Q, P, ns="team", relation="mentions")
+
+    first = await _document_graph(world, Q, ns="team", limit=1)
+    cut = first.nodes[0].cut
+    assert cut is not None and cut.reason == "limit"
+    rest = await _document_graph(world, Q, ns="team", **cut.next.arguments["links"])
+    whole = await _document_graph(world, Q, ns="team")
+
+    paged = [*first.edges, *rest.edges]
+    assert [(e.relation, e.attributes) for e in paged] == [
+        ("mentions", {}),
+        ("references", NOTE_MASKED),
+    ]
+    assert [e.model_dump() for e in paged] == [e.model_dump() for e in whole.edges]
+    recorded = [_AT_TEAM_Q, (*_AT_TEAM_Q, ("team", Q_NEW))]
+    assert [e._masked_under for e in paged] == recorded
+    assert [e._masked_under for e in whole.edges] == recorded
+    with_named = [("team", P), ("team", Q_NEW), ("team", Q)]
+    assert [sorted(items) for items, _, _ in classed.reads] == [
+        [("team", P), ("team", Q)],
+        with_named,
+        with_named,
+    ]
+
+
+_AT_Q_NEW = (("team", Q_NEW), ("team", P))
+
+
+@pytest.mark.parametrize("read", GRAPH_READS)
+@pytest.mark.parametrize(
+    ("rows", "note", "recorded", "uris", "keys"),
+    [
+        (
+            ((Q_NEW, Q_NEW, NOTE), (Q_NEW, Q, None)),
+            NOTE_MASKED,
+            (*_AT_Q_NEW, ("team", Q)),
+            [P, Q_NEW, Q],
+            3,
+        ),
+        (
+            ((S, Q_NEW, NOTE), (Q_NEW, Q, None)),
+            NOTE_MASKED,
+            (*_AT_Q_NEW, ("team", Q), ("team", S)),
+            [P, Q_NEW, Q, S],
+            3,
+        ),
+        (((Q_NEW, Q_NEW, None), (Q_NEW, Q, None)), {}, _AT_Q_NEW, [P], 1),
+    ],
+    ids=[
+        "the note on its own row from its own address",
+        "the note on the row of another item",
+        "no attribute",
+    ],
+)
+async def test_a_row_the_item_read_asserts_with_no_attribute_lists_its_address_where_a_row_of_its_link_carries_one(
+    world: LinkWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    read: str,
+    rows: tuple[tuple[str, str, dict[str, str] | None], ...],
+    note: dict[str, str],
+    recorded: tuple[tuple[str, str], ...],
+    uris: list[str],
+    keys: int,
+) -> None:
+    """`team` holds `docs/q-new.md`, which a `moved` alias of `Q` names, and another item
+    stored at `Q`, which holds a value under the class `team` hides. One `references`
+    link toward `P` has two rows, one read from each address of the item read: the item
+    read asserts the row from `Q` with no attribute, and it or `team`'s `S` asserts the
+    row from its own address. Where that row carries a note that spells the value, every
+    row of the link lists the address it is read from: the edge records the item stored
+    at `Q`, its note reads `masked` in the place of the value, counted once, and the one
+    alias read binds the keys of `P` and of the two addresses. Where neither row carries
+    an attribute the rows list nothing: the edge records the item read and `P`, and the
+    alias read binds the key of `P` alone. The one values read names the items recorded.
+    The one head read, `team`'s, is of `P`, and with a note of the two addresses of the
+    item read too, and of `S` where it asserts a row."""
+    classed = _read_by_its_alias(world, monkeypatch)
+    world.doc(S, ns="team")
+    for owner, source, attributes in rows:
+        world.link(owner, source, P, ns="team", attributes=attributes)
+    alias_reads = _alias_reads(world, monkeypatch)
+
+    notes, _, items = await _links_of_p(read, world, monkeypatch, Q_NEW, "team")
+
+    assert notes == [("references", note)]
+    assert items == [recorded]
+    assert [sorted(named) for named, _, _ in classed.reads] == [sorted(recorded)]
+    assert classed.counted == ([("customer_id", "fetch", 1)] if note else [])
+    assert _looked_up(world, read) == [("team", uris)]
+    assert [len(bound) for bound in alias_reads] == [keys]
 
 
 # --- a reply budget -----------------------------------------------------------------------
@@ -1253,16 +2882,20 @@ async def test_a_search_at_a_past_time_refuses_expand(
     assert read == []
 
 
-@pytest.mark.parametrize("model", [SearchInput, KnowledgeSearchInput])
-def test_a_build_without_expand_names_it_ignored(model: Any) -> None:
+@pytest.mark.parametrize("name", ["search.query", "knowledge.search"])
+def test_a_build_without_expand_names_it_ignored(name: str) -> None:
+    op = OPERATIONS_BY_NAME[name]
     fields: dict[str, Any] = {
-        name: (f.annotation, f) for name, f in model.model_fields.items() if name != "expand"
+        f: (info.annotation, info)
+        for f, info in op.input_model.model_fields.items()
+        if f != "expand"
     }
     before = create_model("Before", **fields)  # type: ignore[call-overload]
     args = {"org": ORG, "namespace": "pub", "query": "q", "expand": {"links": {}}}
+    older = dataclasses.replace(op, input_model=before)
 
-    assert ignored_block(SimpleNamespace(input_model=before), args)["ignored_args"] == ["expand"]
-    assert ignored_block(SimpleNamespace(input_model=model), args) == {}
+    assert ignored_block(older, args)["ignored_args"] == ["expand"]
+    assert ignored_block(op, args) == {}
 
 
 def test_the_expansion_leg_finishes_into_the_answer_coverage() -> None:

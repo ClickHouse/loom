@@ -435,7 +435,7 @@ def test_nothing_is_written_until_the_fleet_runs_the_migration(
         asked.append(migration)
         return state[0]
 
-    monkeypatch.setattr(catalog_stats.machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(catalog_stats.instances, "fleet_state", fleet_state)
     monkeypatch.setattr(catalog_stats.ch, "get_client", lambda: object())
     assert asyncio.run(catalog_stats.require_stats_fleet()) is False
     assert asked == [catalog_stats.catalog_store.STATS_MIGRATION]

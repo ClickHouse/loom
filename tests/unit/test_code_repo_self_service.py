@@ -757,6 +757,120 @@ async def test_code_repo_add_refuses_another_org(plane) -> None:
         await admin.handle_code_repo_add(CodeRepoAddInput(org="acme", repo="acme/widgets"))
 
 
+def _writing_to(*namespaces: str) -> AuthInfo:
+    """A writer's token whose write claim (`ns_write`) names `namespaces`."""
+    return AuthInfo(
+        subject="alice@x",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+        write_namespaces=namespaces,
+    )
+
+
+async def _add_refusal(request: CodeRepoAddInput, namespace: str) -> dict[str, Any]:
+    """The refusal of `request`, its namespace spelled `NS`."""
+    with pytest.raises(LoomServerError) as ei:
+        await admin.handle_code_repo_add(request)
+    return json.loads(json.dumps(ei.value.to_detail()).replace(namespace, "NS"))
+
+
+@pytest.mark.asyncio
+async def test_a_write_claim_adds_a_repository_only_under_a_name_it_names(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A token whose write claim leaves the new namespace out is refused before the
+    branch's remote read and the taken-name check, so a free and a taken name answer
+    alike; nothing is written. Within its claim the add goes through."""
+    free = CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main")
+    # The operator's entry holds code-clickhouse.
+    taken = CodeRepoAddInput(org=ORG, repo="acme/clickhouse", branch="main")
+    assert (await _add_refusal(taken, "code-clickhouse"))["code"] == "REPO_EXISTS"
+    remote = reg.remote_has_branch
+
+    async def no_remote_job(*_a: Any, **_k: Any) -> str:
+        raise AssertionError("a name outside the claim runs no remote job")
+
+    monkeypatch.setattr(reg, "remote_has_branch", no_remote_job)
+    set_current_auth(_writing_to("other"))
+    answers = [
+        await _add_refusal(free, "code-widgets"),
+        await _add_refusal(taken, "code-clickhouse"),
+    ]
+    assert answers[0]["code"] == "AUTH_INSUFFICIENT"
+    assert answers[0] == answers[1]
+    assert "not an admin of 'clickhouse/NS'" in answers[0]["message"]
+    assert plane.ch.inserted == [] and plane.grants == []
+    monkeypatch.setattr(reg, "remote_has_branch", remote)
+    set_current_auth(_writing_to("code-widgets"))
+    out = await admin.handle_code_repo_add(free)
+    assert (out.namespace, out.my_role) == ("code-widgets", "admin")
+
+
+@pytest.mark.asyncio
+async def test_a_write_claim_skips_an_extra_branch_outside_it_before_its_remote_read(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The skip says the token does not write the branch's namespace, and the remote is
+    not asked for that branch. A branch inside the claim is added."""
+    remote = reg.remote_has_branch
+    asked: list[str] = []
+
+    async def spy(repo: str, branch: str, *a: Any, **kw: Any) -> str:
+        asked.append(branch)
+        return await remote(repo, branch, *a, **kw)
+
+    monkeypatch.setattr(reg, "remote_has_branch", spy)
+    set_current_auth(_writing_to("code-widgets"))
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", branches=["dev"])
+    )
+    assert asked == ["main"]
+    assert out.namespace == "code-widgets" and out.also == []
+    assert out.skipped == [
+        {"branch": "dev", "reason": "this token does not write code-widgets-dev"}
+    ]
+    set_current_auth(_writing_to("code-gadgets", "code-gadgets-dev"))
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/gadgets", branch="main", branches=["dev"])
+    )
+    assert [a["namespace"] for a in out.also] == ["code-gadgets-dev"] and out.skipped == []
+    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+    assert [r["namespace"] for r in rows] == ["code-widgets", "code-gadgets", "code-gadgets-dev"]
+
+
+def _mapped(*roles: tuple[str, str]) -> AuthInfo:
+    """A token whose role map (`ns_roles`) is `roles`."""
+    return AuthInfo(
+        subject="alice@x",
+        org=ORG,
+        namespaces=tuple(ns for ns, _ in roles),
+        roles=(),
+        is_service_account=False,
+        ns_roles=roles,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_scoped_admin_of_an_entry_adds_a_branch_only_where_its_map_names_it(
+    plane,
+) -> None:
+    """`code.repo.add_branch` makes the branch's own namespace: a token with a role map
+    reaches it only where the map names it, as `namespace.register` holds a new name."""
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    add_dev = CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="dev")
+    set_current_auth(_mapped(("code-widgets", "admin")))
+    with pytest.raises(
+        AuthInsufficientError, match="not an admin of 'clickhouse/code-widgets-dev'"
+    ):
+        await admin.handle_code_repo_add_branch(add_dev)
+    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+    assert [r["namespace"] for r in rows] == ["code-widgets"]
+    set_current_auth(_mapped(("code-widgets", "admin"), ("code-widgets-dev", "writer")))
+    assert (await admin.handle_code_repo_add_branch(add_dev)).namespace == "code-widgets-dev"
+
+
 def _platform_admin(**fields: Any) -> AuthInfo:
     """A platform admin's flat token; `fields` scope it or make it act for a subject."""
     return AuthInfo(
@@ -3692,6 +3806,34 @@ async def test_a_branch_inherits_the_git_proxy_identity_and_only_a_platform_admi
     assert [r["git_proxy_identity"] for r in _registered(plane)] == [IDENTITY] * 2
 
 
+@pytest.mark.asyncio
+async def test_an_org_readable_branch_of_an_index_restricted_meanwhile_is_not_registered(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The index is restricted while the remote answers: the branch's access is read again
+    under the index's claim, and so is the refusal of `org_readable` on it. Fails when the
+    branch is registered."""
+    from tests.unit.principals import acting_as
+
+    _probes(monkeypatch)
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    plane.ch.heads["code-widgets"] = "b" * 40
+
+    async def _restricted_meanwhile(*_a: Any, **_k: Any) -> str:
+        _registered(plane)[0]["classification"] = "restricted"
+        return "a" * 40
+
+    monkeypatch.setattr(reg, "remote_has_branch", _restricted_meanwhile)
+    with acting_as(_platform_admin()), pytest.raises(ValidationError) as refused:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(
+                org=ORG, namespace="code-widgets", branch="dev", org_readable=True
+            )
+        )
+    assert refused.value.extra["code"] == "RESTRICTED_NOT_ORG_READABLE"
+    assert [r["namespace"] for r in _registered(plane)] == ["code-widgets"]
+
+
 @pytest.mark.parametrize("identity", ["acme:widgets", "two words", "a/b", "x" * 129, "ok\n"])
 def test_a_git_proxy_identity_outside_its_shape_is_refused_on_the_wire(identity: str) -> None:
     from pydantic import ValidationError as WireError
@@ -4043,6 +4185,8 @@ async def test_a_branch_of_an_operator_entry_over_a_path_is_registered(
         "content_store": "",  # a restricted branch has rows of its own
         "pinned": 0,
         "indexer": "local",
+        "org_readable": 0,
+        "trunk": 0,
         **reg.indexing_columns(repos.repo_for_namespace(ORG, "code-widgets")),
     }
     # read back: an entry of the registry over a path, which the workers clone as they
@@ -5047,6 +5191,15 @@ async def test_the_one_user_adds_a_repository_by_its_path(
         "embed_exclude": [],
         "include_contrib": 0,
         "include_contrib_paths": [],
+        # the per-repository settings an add by path names none of
+        "forge": "",
+        "depends_on": [],
+        "scip_extra_producers": [],
+        "scip_ts_projects": [],
+        "org_readable": 0,
+        "git_extra_branches": "",
+        "git_fetch_pr_heads": 1,
+        "trunk": 0,
         "created_by": "you",
         "active": True,
         # a new repository's first index writes into its store

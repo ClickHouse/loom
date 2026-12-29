@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 
@@ -30,15 +30,19 @@ async def test_lite_smoke_requires_the_written_memory_and_ingested_document(
     monkeypatch: pytest.MonkeyPatch, hit: str, state: str, failure: str
 ) -> None:
     ingest_file = AsyncMock(return_value={"state": state, "ingestion_id": "ingestion-1"})
+    set_ = AsyncMock()
+    uri, text, word = lite_smoke.UNSPACED
+    add = AsyncMock()
+    search = AsyncMock(return_value=[SimpleNamespace(source_uri=uri)])
 
     @asynccontextmanager
     async def agent(**kwargs):
         yield SimpleNamespace(
             memory=SimpleNamespace(
-                set=AsyncMock(),
+                set=set_,
                 search=AsyncMock(return_value=[SimpleNamespace(memory_key=hit)]),
             ),
-            knowledge=SimpleNamespace(ingest_file=ingest_file),
+            knowledge=SimpleNamespace(add=add, search=search, ingest_file=ingest_file),
         )
 
     monkeypatch.setattr(lite_smoke, "Agent", agent)
@@ -47,9 +51,15 @@ async def test_lite_smoke_requires_the_written_memory_and_ingested_document(
         ingestion_id = await lite_smoke.exercise("http://127.0.0.1:1")
     if not failure:
         assert ingestion_id == "ingestion-1"
+    # The search reads the memory's vector, which the write's verdict waits for.
+    set_.assert_awaited_once_with("deploy_window", ANY, wait_for_verdict=True)
     if hit == "deploy_window":
+        add.assert_awaited_once_with(text, source_uri=uri)
+        search.assert_awaited_once_with(word, search_mode="lexical")
         ingest_file.assert_awaited_once_with(lite_smoke.DOCUMENT, timeout_s=300)
     else:
+        add.assert_not_awaited()
+        search.assert_not_awaited()
         ingest_file.assert_not_awaited()
 
 
@@ -88,12 +98,14 @@ def _pair(
     async def agent(*, base_url: str, **kwargs):
         store = stores[base_url]
 
+        async def set_(memory_key: str, value: str, *, wait_for_verdict: bool = False) -> None:
+            assert wait_for_verdict, "the pair searches before the write's verdict"
+            store[memory_key] = value
+
         async def search(query: str) -> list[SimpleNamespace]:
             return [SimpleNamespace(memory_key=key) for key in store]
 
-        yield SimpleNamespace(
-            memory=SimpleNamespace(set=AsyncMock(side_effect=store.__setitem__), search=search)
-        )
+        yield SimpleNamespace(memory=SimpleNamespace(set=set_, search=search))
 
     monkeypatch.setattr(lite_smoke.lite, "ephemeral", ephemeral)
     monkeypatch.setattr(lite_smoke, "Agent", agent)

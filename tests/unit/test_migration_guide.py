@@ -4,9 +4,13 @@ where the table says, each setting is in the settings catalog, each SDK name res
 Agent built without a server or is an option of its constructor, each command parses, and
 each field is in its op's input or answer. Every dotted name, setting and command the prose
 names is a row, each step ends with the surface it uses, the prose names no product, and
-the worked example's code is the example file's. docs/guides/headless-bots.md gives each
-credential the writer rule `writer_of` computes from the claims this test states for that
-credential's token; no token is minted. Pure: no server, no network."""
+the code of steps 11 and 12 and of the worked example is the example file's. Step 12's
+table of answers classes each answer of a write once: its stored rows are the reasons
+`memory.set` answers `withheld` with, its 422 rows the reasons a write sent alone is refused
+for its label (`LABEL_REFUSALS`), and each refused reason is one the server raises.
+docs/guides/headless-bots.md gives each credential the writer rule `writer_of` computes
+from the claims this test states for that credential's token; no token is minted. Pure: no
+server, no network."""
 
 from __future__ import annotations
 
@@ -16,28 +20,30 @@ import itertools
 import re
 import shlex
 import textwrap
+from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Any, Final, Literal, get_args
 
 import loom
-from loom import cli
 
+from server.cli.login import runs_sdk_command
 from server.memory.domain.labels import Claims, writer_of
+from server.memory.domain.memory_import import LABEL_REFUSALS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import SYNTHETIC_TOOL_OPS, hidden_from_mcp
 from server.settings import Settings
 from server.transport.mcp_tools import listed_tool_names
 from tests.unit._docs_tables import cells, section, table
 from tests.unit._docs_tables import code_spans as spans_in
+from tests.unit._migration_example import EXAMPLE
 from tests.unit.cli_commands import console_faults
 from tests.unit.markdown_links import FENCE, HEADING, links
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs/guides/migrate-agent-framework.md"
 HEADLESS = ROOT / "docs/guides/headless-bots.md"
-EXAMPLE = ROOT / "sdk/python/examples/migrate_agent_framework.py"
 TS_SDK = ROOT / "sdk/typescript/src"
 # Where the TypeScript Agent takes a constructor option: its own options, or its client's.
 TS_OPTIONS = ("AgentOptions", "TransportOptions")
@@ -85,6 +91,12 @@ ALLOWED_PROPER = frozenset(
     }
 )
 HEADLESS_TABLE = "### Which writer rule a credential follows"
+# Step 12's table of answers: a write refused as sent, refused for now, and stored.
+ANSWERS: Final = "### Refusals and kept writes"
+ANSWER_COLUMNS: Final = ["Answer", "Reasons", "What it means", "What to do"]
+REFUSED: Final = 422
+STORED: Final = 200
+ANSWER_STATUSES: Final = frozenset({REFUSED, 503, STORED})
 PERSON = "ana@example.com"
 # What the writer rule reads of the token each credential issues, as stated here, not read
 # from a minted token: a service account's flag, the person who made it and whether it
@@ -149,6 +161,23 @@ def rows(text: str) -> list[Row]:
             raise ValueError(f"{name}: steps {steps!r}")
         out.append(Row(_unquoted(name), kind, _unquoted(where), numbers))
     return out
+
+
+@dataclass(frozen=True, slots=True)
+class AnswerRow:
+    # The Answer cell's leading number.
+    status: int
+    # The Reasons cell's code spans.
+    reasons: tuple[str, ...]
+
+
+def answer_rows() -> list[AnswerRow]:
+    """The rows of the guide's table under `ANSWERS`: an Answer cell is its status, alone
+    or before a comma."""
+    return [
+        AnswerRow(int(row["Answer"].split(",", 1)[0]), tuple(spans_in(row["Reasons"])))
+        for row in table(GUIDE, ANSWERS, ANSWER_COLUMNS)
+    ]
 
 
 def prose(text: str) -> str:
@@ -231,8 +260,9 @@ def _expanded(node: Any, defs: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]
         yield from _expanded(node.get(key), defs)
 
 
-def schema_has(schema: Mapping[str, Any], path: str) -> bool:
-    """Whether the dotted `path` names a property of `schema`, level by level."""
+def schema_at(schema: Mapping[str, Any], path: str) -> list[Mapping[str, Any]]:
+    """The schemas of the property the dotted `path` names in `schema`, level by level,
+    each expanded; none when a level lacks it."""
     defs = schema.get("$defs", {})
     level: list[Any] = [schema]
     for part in path.split("."):
@@ -242,9 +272,12 @@ def schema_has(schema: Mapping[str, Any], path: str) -> bool:
             for node in _expanded(parent, defs)
             if part in node.get("properties", {})
         ]
-        if not level:
-            return False
-    return True
+    return [node for found in level for node in _expanded(found, defs)]
+
+
+def schema_has(schema: Mapping[str, Any], path: str) -> bool:
+    """Whether the dotted `path` names a property of `schema`, level by level."""
+    return bool(schema_at(schema, path))
 
 
 def _units(text: str) -> Iterator[str]:
@@ -316,6 +349,7 @@ def _allowed(word: str) -> bool:
 TEXT = GUIDE.read_text(encoding="utf-8")
 ROWS = rows(TEXT)
 SECTIONS = sections(TEXT)
+ANSWER_ROWS = answer_rows()
 
 
 def _of(kind: Kind) -> list[Row]:
@@ -402,7 +436,8 @@ def test_every_command_row_parses() -> None:
         words = shlex.split(row.name)
         # A row is a command; the prose's spans give its flags.
         assert words[0] == "loom" and command(row.name) == row.name, row
-        assert row.where == ("SDK CLI" if words[1] in cli.COMMANDS else "server CLI"), row
+        # `loom` routes the words as `runs_sdk_command` decides, as console_faults does.
+        assert row.where == ("SDK CLI" if runs_sdk_command(words[1:]) else "server CLI"), row
     # test_without_dashboard_guide checks the commands and flags every guide prints, its
     # inline spans included; its console lines are parsed only on the pages that test lists.
     assert not console_faults(GUIDE)
@@ -415,6 +450,16 @@ def _schemas(name: str) -> tuple[Mapping[str, Any], ...]:
     op = OPERATIONS_BY_NAME[name]
     models = [op.input_model, *([op.output_model] if op.output_model else [])]
     return tuple(model.model_json_schema() for model in models)
+
+
+def _server_literals(names: frozenset[str]) -> frozenset[str]:
+    """Those of `names` that a `.py` file under server/ holds as a quoted string."""
+    quoted = re.compile(r"[\"'](" + "|".join(map(re.escape, sorted(names))) + r")[\"']")
+    return frozenset(
+        found
+        for path in (ROOT / "server").rglob("*.py")
+        for found in quoted.findall(path.read_text(encoding="utf-8"))
+    )
 
 
 def test_every_field_row_is_in_its_op() -> None:
@@ -449,6 +494,38 @@ def test_every_step_ends_with_its_surface() -> None:
         assert not absent, f"{row.name}: steps {absent} do not name it"
 
 
+def test_section_12_classes_each_answer_once() -> None:
+    body = SECTIONS[12]
+    assert body.index(f"\n{ANSWERS}\n") < body.rindex(f"\n{SURFACE}")
+    assert {row.status for row in ANSWER_ROWS} == ANSWER_STATUSES
+    assert all(row.reasons for row in ANSWER_ROWS)
+    # No reason is classed twice among the refusals or twice among the stored answers:
+    # `derived_from_mirror` refuses a mirror a write declares, and is the reason a write
+    # drawn from items it read one by one is kept or labelled.
+    classed = Counter((row.status == STORED, r) for row in ANSWER_ROWS for r in row.reasons)
+    assert not [reason for (_, reason), n in classed.items() if n > 1]
+
+
+def test_kept_answers_are_the_withheld_reasons() -> None:
+    stored = {r for row in ANSWER_ROWS if row.status == STORED for r in row.reasons}
+    withheld = {
+        value
+        for schema in _schemas("memory.set")
+        for node in schema_at(schema, "withheld.reason")
+        for value in node.get("enum", ())
+    }
+    assert withheld and stored == withheld
+
+
+def test_refused_reasons_are_raised() -> None:
+    refused = [row for row in ANSWER_ROWS if row.status != STORED]
+    assert {r for row in refused if row.status == REFUSED for r in row.reasons} == LABEL_REFUSALS
+    named = frozenset(r for row in refused for r in row.reasons)
+    raised = _server_literals(named)
+    unraised = [f"{r} ({row.status})" for row in refused for r in row.reasons if r not in raised]
+    assert not unraised, f"no server file raises {unraised}"
+
+
 def test_the_guide_names_no_product() -> None:
     assert not sorted({word for word in capitalised(TEXT) if not _allowed(word)})
 
@@ -461,12 +538,19 @@ def test_the_product_check_reads_link_text_and_skips_sentence_starts() -> None:
     assert capitalised(page) == ["Loom", "Acme", "Acme"]
 
 
-def test_the_worked_example_code_is_the_example_file() -> None:
+# The steps whose Python blocks are the example file's, beside the worked example.
+EXAMPLE_STEPS = (11, 12)
+
+
+def test_the_guide_code_is_the_example_file() -> None:
     example = EXAMPLE.read_text(encoding="utf-8")
-    blocks = re.findall(r"^```python\n(.*?)^```", section(GUIDE, "## Worked example"), re.M | re.S)
-    assert blocks
-    for block in blocks:
-        assert textwrap.dedent(block) in example
+    shown = {"the worked example": section(GUIDE, "## Worked example")}
+    shown |= {f"step {n}": SECTIONS[n] for n in EXAMPLE_STEPS}
+    for where, body in shown.items():
+        blocks = re.findall(r"^```python\n(.*?)^```", body, re.M | re.S)
+        assert blocks, f"{where} shows no Python block"
+        for block in blocks:
+            assert textwrap.dedent(block) in example, f"{where}: {block[:60]!r}"
 
 
 def test_the_guide_is_linked() -> None:

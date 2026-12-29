@@ -27,12 +27,14 @@ from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import connected_accounts as account_store
 from server.memory.app.decision_lineage import CascadeTally, SourceTally
+from server.memory.domain.prompt_fence import fence_untrusted
 from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
 
 SID = "11111111-1111-4111-8111-111111111111"
 MIRROR = "acl-" + "1" * 24
 NOW = datetime(2025, 1, 1, tzinfo=UTC)
+NONCE = "0a1b2c3d"
 # The plan as the handler prepares it; `world` puts a stand-in under the module's name.
 _PREPARE = source_access.prepare
 
@@ -150,6 +152,7 @@ async def test_mirror_source_inspection_checks_own_titles_after_public_registry_
             "document_id": "",
             "item_time": NOW.isoformat(),
             "time_precision": "marker",
+            "source_class": "imported",
         }
     ]
     # A mirror's counts are not shown: its documents are the checked sample.
@@ -206,6 +209,58 @@ async def test_ordinary_source_inspection_keeps_its_existing_document_lookup(wor
     assert [d.time_precision for d in output.documents] == ["marker"]
     app.discussion_turns.precision_counts.assert_awaited_once_with("acme", "team", "source:notes")
     app.discussion_turns.turn_maps_many.assert_not_awaited()
+
+
+def _served_as_mcp(output) -> list[dict]:
+    """The answer's documents as the MCP transport serves them: dumped, then fenced."""
+    dumped = output.model_dump(mode="json")
+    return fence_untrusted(dumped, NONCE)[0]["documents"]
+
+
+async def test_a_mirrored_document_names_imported_so_its_title_is_fenced(world):
+    """A mirrored source's document is its upstream's text and the title read keeps no
+    class, so the document names `imported` and the transport fences its title and the
+    revision stamp its upstream gave it. Fails when the document names no class and
+    they are served as Loom's own text."""
+    (doc,) = _served_as_mcp(await inspect())
+    assert doc["source_class"] == "imported"
+    assert doc["title"] == f"<<data title {NONCE}>>\nNotes\n<</data {NONCE}>>"
+    assert doc["source_revision"] == f"<<data source_revision {NONCE}>>\nr1\n<</data {NONCE}>>"
+    assert doc["source_uri"] == "gdrive:file#native"
+
+
+@pytest.mark.parametrize(
+    ("stored", "named", "title"),
+    [
+        ("imported", "imported", f"<<data title {NONCE}>>\nOrdinary\n<</data {NONCE}>>"),
+        # A row that stores no class, or one Loom does not know, is read as copied.
+        ("", "imported", f"<<data title {NONCE}>>\nOrdinary\n<</data {NONCE}>>"),
+        ("mirrored", "imported", f"<<data title {NONCE}>>\nOrdinary\n<</data {NONCE}>>"),
+        ("asserted", "asserted", "Ordinary"),
+    ],
+)
+async def test_a_served_document_names_the_class_its_row_is_read_by(
+    world, monkeypatch, stored, named, title
+):
+    """A served source's document is read from its own row, so it names the class that
+    row is read by (`provenance.fenced_class`) and the transport fences the title and
+    the revision stamp of a copied one. Fails when the document names no class."""
+    monkeypatch.setattr(
+        app, "_source_or_404", AsyncMock(return_value=replace(world[1], access="namespace"))
+    )
+    app.store.source_documents.return_value = [
+        {
+            "source_uri": "https://example.com/ordinary",
+            "title": "Ordinary",
+            "ingested_at": NOW,
+            "source_class": stored,
+            "source_revision": "etag-7",
+        }
+    ]
+    (doc,) = _served_as_mcp(await inspect())
+    assert (doc["source_class"], doc["title"]) == (named, title)
+    fenced = f"<<data source_revision {NONCE}>>\netag-7\n<</data {NONCE}>>"
+    assert doc["source_revision"] == (fenced if title != "Ordinary" else "etag-7")
 
 
 async def test_denied_titles_do_not_expose_document_count_or_status(world):
@@ -405,15 +460,16 @@ def administered(owned, monkeypatch):
     # The handler acts for the principal the plan was prepared for.
     monkeypatch.setattr(app, "current_auth", source_access.current_auth)
     monkeypatch.setattr(app.authz, "row_in_scope", owned.grant)
-    # The card read and the rate read ask the admin grant, and the retirements read asks
-    # it or, for a mirrored source, the platform admin role, tested in
-    # test_catalog_admin.py, test_source_rate_views.py and test_knowledge_sources.py: none
-    # here, so `grant` counts the owner and listing state checks alone.
+    # The card read, the rate read and the unread record ask the admin grant, and the
+    # retirements read asks it or, for a mirrored source, the platform admin role, tested
+    # in test_catalog_admin.py, test_source_rate_views.py and test_knowledge_sources.py:
+    # none here, so `grant` counts the owner and listing state checks alone.
     monkeypatch.setattr(
         app.catalog_admin, "cards_of", AsyncMock(return_value=app.catalog_admin.Cards())
     )
     monkeypatch.setattr(app, "_fill_retirements", AsyncMock())
     monkeypatch.setattr(app, "_fill_rate", AsyncMock())
+    monkeypatch.setattr(app.source_unread, "answers", AsyncMock(return_value={}))
     monkeypatch.setattr(source_access.settings, "knowledge_mirrored_sources_enabled", True)
     monkeypatch.setattr(
         crawl_sources, "require_operator", AsyncMock(side_effect=crawl_sources.unavailable())

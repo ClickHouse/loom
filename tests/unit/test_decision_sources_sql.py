@@ -174,6 +174,27 @@ async def test_a_batch_of_rewrites_lands_only_over_the_versions_read(ch: KeptCH)
     )
 
 
+@pytest.mark.parametrize("form", ["plain", "lineage"])
+async def test_a_rewrite_over_an_earlier_rows_edge_takes_the_versions_and_stance_it_names(
+    ch: KeptCH, form: store.RewriteForm
+) -> None:
+    """Fails when a decision written again over a deleted one takes over the earlier row's
+    edge with its versions and stance: its sole source would read as one of several,
+    supporting a version of the gone row, and a folded stance would never take quotes
+    again. The row's own edge keeps what it supports, which a re-mine never sets."""
+    await _put(ch, _edge(quotes=(), record_ids=("v1",), stance="folded"))
+    await _put(ch, _edge(uri="own.md", memory_id=M2, record_ids=("v2",), stance="changes"))
+    fresh = _edge(memory_id=M2, stance="states")
+    own = _edge(uri="own.md", memory_id=M2, section="Body", stance="states")
+    assert await store.rewrite_edges([(fresh, V1), (own, V1)], form=form, ch=ch) == []
+    (edges,) = (await store.edges_of_decisions("o", [fresh.key], ch=ch)).values()
+    heads = {e.source_uri: e for e in edges}
+    taken, kept = heads["doc.md"], heads["own.md"]
+    assert (taken.memory_id, taken.record_ids, taken.stance) == (M2, (), "states")
+    assert taken.quotes == fresh.quotes
+    assert (kept.section, kept.record_ids, kept.stance) == ("Body", ("v2",), "changes")
+
+
 class _Competing(KeptCH):
     """Inserts `rival` after the rewrite and before its read-back."""
 
@@ -299,3 +320,16 @@ async def test_a_sources_edges_come_in_keyset_pages_of_its_own_namespace(ch: Kep
         pages.append([(e.key[4], e.source_uri) for e in page])
         after = (page[-1].key[4], page[-1].source_uri)
     assert pages == [[("decision:1", "a.md"), ("decision:1", "b.md")], [("decision:2", "a.md")]]
+
+
+async def test_a_mirrored_sources_edges_are_those_its_id_ends(ch: KeptCH) -> None:
+    """Fails when a read given a mirrored source's suffix answers an edge citing the copy
+    another source of the same name keeps in the mirror, or when a read with none leaves
+    out an edge of the name."""
+    for key, uri in (("decision:1", "a.md#s1"), ("decision:2", "a.md#s0")):
+        edge = _edge(key=key, uri=uri, source_name="calls")
+        await _put(ch, replace(edge, key=("mirror", *edge.key[1:]), doc_namespace="mirror"))
+    own = await store.edges_of_source("o", "mirror", "calls", limit=10, uri_suffix="#s1", ch=ch)
+    assert [(e.key[4], e.source_uri) for e in own] == [("decision:1", "a.md#s1")]
+    every = await store.edges_of_source("o", "mirror", "calls", limit=10, ch=ch)
+    assert [e.key[4] for e in every] == ["decision:1", "decision:2"]

@@ -61,11 +61,9 @@ def rule(rule_id: str, field: str, value_type: str, inner: dict[str, Any], **kw:
 
 
 def compiled(*rules: FacetRule) -> dict[str, Any]:
-    """Each rule's compiled pattern or path lookup, as `compiled_facets` builds them."""
+    """Each rule's compiled pattern or map lookup, as `compiled_facets` builds them."""
     patterns = {r.id: re2.compile(p) for r in rules if (p := patterned(r)) is not None}
-    lookups = {
-        r.id: facets.path_lookup(r.rule) for r in rules if isinstance(r.rule, facets.PathMapRule)
-    }
+    lookups = {r.id: built for r in rules if (built := facets.lookup(r)) is not None}
     return patterns | lookups
 
 
@@ -194,6 +192,24 @@ def test_a_label_map_gives_each_matched_entrys_value_once() -> None:
         {"input": "metadata.labels", "entry": 0},
         {"input": "metadata.labels", "entry": 1},
     ]
+
+
+def test_a_map_lookup_finds_every_entry_a_text_matches_in_entry_order() -> None:
+    """Fails when the lookup built once per profile answers otherwise than a test of each
+    match: an exact match, a prefix match only for an entry with `prefix`, every entry a
+    text matches once, in entry order."""
+    entries = [
+        facets.MapEntry.model_validate({"match": ["comp:search"], "value": "Search"}),
+        facets.MapEntry.model_validate({"match": ["comp:"], "prefix": True, "value": "Other"}),
+        facets.MapEntry.model_validate({"match": ["comp"], "value": "Bare"}),
+        facets.MapEntry.model_validate({"match": ["co", "comp:s"], "prefix": True, "value": "S"}),
+    ]
+    find = facets.map_lookup(entries)
+    assert find("comp:search") == [0, 1, 3]
+    assert find("comp:searches") == [1, 3]
+    assert find("comp") == [2, 3]
+    assert find("co") == [3]
+    assert find("c") == [] and find("") == []
 
 
 def test_a_path_map_takes_the_longest_prefix_of_each_path() -> None:
@@ -612,6 +628,7 @@ def _declared() -> set[str]:
         *facets.DROP_REASONS,
         facets.TEMPLATE_UNMATCHED,
         facets.RULE_UNKNOWN,
+        facets.UNDECLARED,
         facets.INPUT_TITLE,
         facets.INPUT_TEXT,
         facets.INPUT_DERIVED,

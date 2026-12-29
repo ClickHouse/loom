@@ -2,7 +2,8 @@
 by kind and by the order of the rules, `set` as a field diff before `--apply` and the body
 it sends, `retire` and `restore` by the term's history, a possibly stale term's changes and
 its confirm line in `show`, `stale` and `set`, `confirm` with its refusals and its one
-retry, `--json` per subcommand, and the exit codes."""
+retry, `export` to a file or standard output with what it left out, `--json` per
+subcommand, and the exit codes."""
 
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ import pytest
 from loom import cli, cli_ontology, cli_output
 from loom.cli_apply import APPLY_HINT
 
+from server.identity.domain import ontology_doc
 from server.identity.domain.vocabulary_fold import key_text
 from tests.unit.test_cli_curator import _wired
 
@@ -29,6 +31,7 @@ MINE = "namespace.list_mine"
 TRY = "namespace.try_ontology"
 SET_INHERITED = "namespace.set_inherited_ontology"
 VERBS = "namespace.ontology_verbs"
+EXPORT = "namespace.export_ontology"
 BILLING = "aaaaaaaaaa"
 SHOWN = {BILLING: "acme/billing"}
 
@@ -96,6 +99,7 @@ class Server:
         )
         self.folds: list[str] = []
         self.verbs: tuple[int, dict[str, Any]] = (404, {"detail": "Not Found"})
+        self.exported: tuple[int, dict[str, Any]] = (404, {"detail": "Not Found"})
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         op = request.url.path.removeprefix("/v1/")
@@ -112,6 +116,8 @@ class Server:
             return httpx.Response(status, json=answer)
         if op == VERBS:
             return httpx.Response(self.verbs[0], json=self.verbs[1])
+        if op == EXPORT:
+            return httpx.Response(self.exported[0], json=self.exported[1])
         if op == SET_INHERITED:
             if self.refusal is not None:
                 return httpx.Response(self.refusal[0], json=self.refusal[1])
@@ -279,6 +285,80 @@ def test_list_prints_one_line_per_term_of_every_status(
     with pytest.raises(SystemExit) as refused:
         cli.main(["ontology", "list", "--status", "tombstoned"])
     assert refused.value.code == 2
+
+
+def test_list_retired_keeps_only_the_retired_and_rejected_terms(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--retired` prints a term hidden here or a seed relation the org hides:
+    the wire's tombstoned holds both, but STATUS calls them hidden and hidden at org, not
+    retired. `--hidden` keeps every term hidden here, an org term's too."""
+    rejected = _term("draft", status="tombstoned", rejected=True)
+    org_hidden = _term("blocks", "relation_verb", "tombstoned", origin="seed", off_at_org="hidden")
+    hidden_org_term = _term("invoice", status="tombstoned", origin="org", hidden=True)
+    server = wired(CUSTOMER, RETIRED, rejected, HIDDEN_COPY, org_hidden, hidden_org_term)
+    for flags in (["--retired"], ["--status", "retired"]):
+        code, out, _ = _run(capsys, "list", *flags)
+        assert code == 0
+        assert _sent(server.bodies(LIST)[-1]) == {"status": "tombstoned"}
+        assert [line.split()[1:3] for line in out.splitlines()[1:]] == [
+            ["customers", "retired"],
+            ["draft", "rejected"],
+        ]
+    code, out, _ = _run(capsys, "list", "--retired", "--json")
+    assert [e["name"] for e in json.loads(out)["entries"]] == ["customers", "draft"]
+    code, out, _ = _run(capsys, "list", "--hidden", "--json")
+    assert [e["name"] for e in json.loads(out)["entries"]] == ["caused_by", "invoice"]
+
+
+def test_list_counts_prints_about_how_many_entities_each_type_holds(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(CUSTOMER, _term("account"), BLOCKS)
+    real = server._list
+    server._list = lambda body: real(body) | {"type_counts": {"customer": 120, "account": 0}}  # type: ignore[method-assign]
+    code, out, err = _run(capsys, "list", "--counts")
+    assert (code, err) == (0, "")
+    assert _sent(server.bodies(LIST)[0]) == {"status": None, "counts": True}
+    header, *rows = out.splitlines()
+    assert header.split()[-3:] == ["STATE", "ENTITIES", "WARN"]
+    at = header.index("ENTITIES")
+    # An entity type's count, and - for a relation.
+    assert [row[at : at + len("about 120")].strip() for row in rows] == [
+        "about 120",
+        "about 0",
+        "-",
+    ]
+
+
+def test_a_count_the_server_could_not_make_prints_a_dash_and_says_so(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(CUSTOMER)
+    real = server._list
+    server._list = lambda body: real(body) | {"type_counts": None}  # type: ignore[method-assign]
+    code, out, err = _run(capsys, "list", "--counts")
+    header, row = out.splitlines()
+    assert code == 0 and row[header.index("ENTITIES") :].split()[0] == "-"
+    assert err.splitlines() == ["Could not count entities per type."]
+    # Without --counts there is no ENTITIES column and nothing is said.
+    code, out, err = _run(capsys, "list")
+    assert "ENTITIES" not in out and err == ""
+
+
+def test_list_counts_on_a_server_that_does_not_count_says_so_and_fails(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A server a release behind lists every term and names `counts` as ignored: the list
+    # must not print as if counted.
+    server = wired(CUSTOMER)
+    real = server._list
+    server._list = lambda body: real(body) | {"ignored_args": ["counts"]}  # type: ignore[method-assign]
+    code, out, err = _run(capsys, "list", "--counts")
+    assert (code, out) == (1, "")
+    assert err.splitlines() == [
+        "loom ontology: not applied by this server: counts; try again after the upgrade"
+    ]
 
 
 def test_list_escapes_the_origin_of_a_copy_as_every_other_cell() -> None:
@@ -717,7 +797,10 @@ def test_a_degraded_listing_refuses_a_code_ref_edit_and_says_why(
 
 
 def test_help_and_output_say_term_never_entry(capsys: pytest.CaptureFixture[str]) -> None:
-    for action in ("list", "show", "set", "stale", "confirm", "retire", "restore", "try"):
+    for action in (
+        *("list", "show", "set", "stale", "confirm", "retire", "restore", "try"),
+        *("apply", "applied", "accept"),
+    ):
         with pytest.raises(SystemExit):
             cli.main(["ontology", action, "--help"])
         text = capsys.readouterr().out
@@ -904,7 +987,7 @@ def test_closure_on_an_older_server_or_a_refused_relation_exits_1(
         [],
         {
             "code": "VALIDATION_FAILED",
-            "message": "relation calls is not marked transitive in namespace billing; ...",
+            "message": "relation calls is not marked transitive in namespace 'billing'; ...",
             "reason": "relation_not_transitive",
         },
     )
@@ -912,7 +995,7 @@ def test_closure_on_an_older_server_or_a_refused_relation_exits_1(
     assert (code, out) == (1, "")
     assert err == (
         "loom ontology: [VALIDATION_FAILED] relation calls is not marked transitive in "
-        "namespace billing; ...\n  reason: relation_not_transitive\n"
+        "namespace 'billing'; ...\n  reason: relation_not_transitive\n"
     )
 
 
@@ -1384,6 +1467,32 @@ def _preview(**fields: Any) -> tuple[int, dict[str, Any]]:
     return 200, {"enabled": True, "budget_tokens": 250, "preview": preview}
 
 
+@pytest.mark.parametrize("as_json", [False, True])
+def test_set_reports_listing_and_preview_notes_once_on_standard_error(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    server = wired(_term("customer"))
+    server.degraded = ["partial listing"]
+    server.tried = _preview()
+    # A field the command does not send, so the command prints it as a note and exits 0.
+    server.tried[1].update(
+        ignored_args=["zz_field"], degraded=["partial listing", "partial preview"]
+    )
+    flags = ["--json"] if as_json else []
+    code, out, err = _run(capsys, "set", "customer", "--add-alias", "client", *flags)
+    assert code == 0
+    assert err.splitlines() == [
+        "degraded: partial listing",
+        "not applied by the server: zz_field",
+        "degraded: partial preview",
+    ]
+    if as_json:
+        assert json.loads(out)["preview"] == server.tried[1]
+    else:
+        assert out.splitlines()[-1] == APPLY_HINT
+        assert "partial preview" not in out
+
+
 def test_set_prints_the_line_agents_would_read_for_the_term_as_edited(
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1686,17 +1795,38 @@ def test_hide_unhide_and_follow_dry_run_then_apply_over_the_term_as_read(
         ("follow", "not_copied", "billing does not keep a copy of blocks; nothing to follow"),
     ],
 )
+@pytest.mark.parametrize("hidden", [False, True])
 def test_nothing_to_unhide_or_follow_exits_0(
     wired: Callable[..., Server],
     capsys: pytest.CaptureFixture[str],
     command: str,
     reason: str,
     said: str,
+    hidden: bool,
 ) -> None:
-    server = wired(BLOCKS)
+    """Fails when a refusal that leaves nothing to do exits 1, or when the follow of a hidden
+    term that keeps no copy names an unhide, after which the follow is refused again."""
+    server = wired(BLOCKS | {"status": "tombstoned", "hidden": True} if hidden else BLOCKS)
     server.refusal = (422, {"detail": {"code": "VALIDATION_FAILED", "reason": reason}})
     code, out, err = _run(capsys, command, "blocks")
     assert (code, out, err) == (0, "", f"loom ontology {command}: {said}\n")
+
+
+def test_follow_of_a_hidden_copy_names_its_unhide_first(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the follow of a hidden copy, which the server refuses as `not_copied`,
+    exits 0 saying there is no copy, though the copy comes back on unhide."""
+    server = wired(HIDDEN_COPY)
+    server.refusal = (422, {"detail": {"code": "VALIDATION_FAILED", "reason": "not_copied"}})
+    code, out, err = _run(capsys, "follow", "caused_by")
+    assert (code, out) == (1, "")
+    assert err == (
+        "loom ontology follow: caused_by is a hidden copy in billing; show it with `loom "
+        "ontology unhide caused_by --kind relation_verb --org acme --namespace billing "
+        "--apply`, then follow with `loom ontology follow caused_by --kind relation_verb "
+        "--org acme --namespace billing --apply`\n"
+    )
 
 
 @pytest.mark.parametrize("flag", ["--memory-facts", "--no-memory-facts", "--inherit-memory-facts"])
@@ -1756,7 +1886,7 @@ def test_hiding_an_own_term_names_its_retire(
     message: str,
 ) -> None:
     """Fails when the refusal's text, which names the register op, reaches the person in
-    place of the CLI command that does it."""
+    place of the CLI command that does it, or when that command is a dry run."""
     server = wired(_term("customer"))
     text = f"Not changed: customer is billing's own term; {message}"
     server.refusal = (
@@ -1768,8 +1898,29 @@ def test_hiding_an_own_term_names_its_retire(
         1,
         "",
         f"loom ontology {command}: customer is billing's own term; {verb} it with `loom "
-        f"ontology {verb} customer --kind entity_type --org acme --namespace billing`\n",
+        f"ontology {verb} customer --kind entity_type --org acme --namespace billing --apply`\n",
     )
+
+
+def test_a_write_past_the_namespace_s_live_terms_names_the_limit_not_the_setting(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the server's text, which names the setting an operator raises, reaches
+    the person in place of the CLI's words, from a register or a seed relation's move."""
+    server = wired(RETIRED, HIDDEN_COPY)
+    text = (
+        "Not saved: billing holds 5,000 live terms, the limit (namespace_ontology_entries_max); "
+        "retire terms first, or ask an operator to raise the limit."
+    )
+    detail = {"code": "VALIDATION_FAILED", "message": text, "reason": "ontology_entries_max"}
+    server.refusal = (422, {"detail": {**detail, "count": 5000, "limit": 5000}})
+    said = (
+        "billing holds 5,000 live terms, the limit; retire terms first, or ask an operator to "
+        "raise the limit\n"
+    )
+    for argv in (["set", "invoice"], ["restore", "customers"], ["unhide", "caused_by"]):
+        code, out, err = _run(capsys, *argv, "--apply")
+        assert (code, out, err) == (1, "", f"loom ontology {argv[0]}: {said}"), argv
     # follow has no command of its own term to name: the server's text stands
     text = "Not changed: customer is billing's own term; it follows nothing."
     server.refusal = (
@@ -1811,6 +1962,148 @@ def test_a_spelling_an_own_verb_stores_names_that_verbs_retire(
     server.refusal = (422, {"detail": {**detail, "other": "fixes", "other_origin": "seed"}})
     code, _, err = _run(capsys, "set", "blocks", "--memory-facts")
     assert code == 1 and "loom ontology retire" not in err
+
+
+def test_a_register_refused_over_the_seed_inverse_names_both_ways_out(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `set` refused over the inverse a seed relation takes from the seed, which
+    an own verb stores, names no command for either way out its text gives: `set` sends no
+    inverse, so the note names the call that does."""
+    server = wired(BLOCKS)
+    text = (
+        "Not registered: blocks takes the inverse blocked_by from the seed, and blocked_by "
+        "would be stored as the same verb as the relation blocked_by; retire blocked_by, or "
+        "give blocks an inverse of its own ('' for none)."
+    )
+    detail = {
+        "code": "VALIDATION_FAILED",
+        "message": text,
+        "reason": "relation_spelling_taken",
+        "field": "inverse",
+        "other": "blocked_by",
+        "other_kind": "relation_verb",
+        "other_origin": "namespace",
+    }
+    server.refusal = (422, {"detail": detail})
+    code, _, err = _run(capsys, "set", "blocks", "--add-alias", "stops", "--apply")
+    assert code == 1
+    assert text in err
+    assert (
+        "retire blocked_by with `loom ontology retire blocked_by --kind relation_verb --org "
+        "acme --namespace billing --apply`"
+    ) in err
+    assert INVERSE_NOTE in err
+    assert "inverse" not in server.bodies(REGISTER)[-1]
+    # an alias the save sends, held by the namespace's own verb: its retire, no inverse note
+    server.refusal = (422, {"detail": {**detail, "field": "aliases[0]", "other": "stopped_by"}})
+    code, _, err = _run(capsys, "set", "blocks", "--add-alias", "stops", "--apply")
+    assert code == 1
+    assert (
+        "retire stopped_by with `loom ontology retire stopped_by --kind relation_verb --org "
+        "acme --namespace billing --apply`"
+    ) in err
+    assert "loom call" not in err
+
+
+# The note a refused inverse gets: it leaves sending no inverse to the server's text, which
+# a seed relation with no other relation field refuses again.
+INVERSE_NOTE = (
+    "this command sends no inverse: add another inverse to the register_ontology object it "
+    "prints with --json and no --apply, and send that object with `loom call "
+    "namespace.register_ontology --data @FILE --org acme --namespace billing`"
+)
+
+
+@pytest.mark.parametrize("reserved", [False, True])
+def test_a_spelling_a_seed_relation_stores_names_its_hide_unless_a_decision_relation(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str], reserved: bool
+) -> None:
+    """Fails when an inverse refused over a seed relation's stored form gets no hide, or no
+    inverse note, or a decision relation (`other_reserved`), which is never hidden, gets a
+    hide the CLI refuses."""
+    server = wired(BLOCKS)
+    detail = {
+        "code": "VALIDATION_FAILED",
+        "message": "Not registered: blocks takes the inverse blocked_by from the seed ...",
+        "reason": "relation_spelling_taken",
+        "field": "inverse",
+        "other": "decided_in" if reserved else "fixes",
+        "other_kind": "relation_verb",
+        "other_origin": "seed",
+    }
+    server.refusal = (422, {"detail": detail | ({"other_reserved": True} if reserved else {})})
+    code, _, err = _run(capsys, "set", "blocks", "--add-alias", "stops", "--apply")
+    assert code == 1 and INVERSE_NOTE in err
+    assert "loom ontology retire" not in err
+    hide = (
+        "hide fixes with `loom ontology hide fixes --kind relation_verb --org acme "
+        "--namespace billing --apply`"
+    )
+    assert (hide in err) is not reserved
+    assert "loom ontology hide decided_in" not in err
+
+
+@pytest.mark.parametrize("field", ["aliases[0]", "inverse"])
+@pytest.mark.parametrize(
+    "written",
+    [BLOCKS, _term("ships", "relation_verb", inverse="shipped_by")],
+    ids=["seed", "namespace"],
+)
+def test_a_spelling_the_relation_holds_itself_names_no_retire_or_hide_of_it(
+    wired: Callable[..., Server],
+    capsys: pytest.CaptureFixture[str],
+    field: str,
+    written: dict[str, Any],
+) -> None:
+    """Fails when a spelling refused as one of the written relation's own, read from both
+    ends (the server's "its own inverse"), names a hide or a retire of that relation, or a
+    refused inverse loses its note."""
+    name = written["name"]
+    server = wired(written)
+    detail = {
+        "code": "VALIDATION_FAILED",
+        "message": f"Not registered: x would be stored as the same verb as x, its own {field}",
+        "reason": "relation_spelling_taken",
+        "field": field,
+        "other": name,
+        "other_kind": "relation_verb",
+        "other_origin": written["origin"],
+    }
+    server.refusal = (422, {"detail": detail})
+    code, _, err = _run(capsys, "set", name, "--add-alias", "x", "--apply")
+    assert code == 1
+    assert f"retire {name}" not in err and f"hide {name}" not in err
+    assert (INVERSE_NOTE in err) is (field == "inverse")
+
+
+def test_a_seed_relations_only_inverse_refused_gets_no_empty_inverse_note(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the note on a refused seed inverse offers sending none: `caused_by` has
+    no other relation field, so a save with no inverse follows the seed, and its inverse,
+    again, which the server refuses as its text says."""
+    caused_by = _term("caused_by", "relation_verb", origin="seed", sha256="absent", aliases=[])
+    server = wired(caused_by)
+    text = (
+        "Not registered: caused_by takes the inverse causes from the seed, and causes would be "
+        "stored as the same verb as the relation causes; retire causes, or give caused_by "
+        "another inverse; with no inverse, it follows the seed unless another relation field "
+        "is set."
+    )
+    detail = {
+        "code": "VALIDATION_FAILED",
+        "message": text,
+        "reason": "relation_spelling_taken",
+        "field": "inverse",
+        "other": "causes",
+        "other_kind": "relation_verb",
+        "other_origin": "namespace",
+    }
+    server.refusal = (422, {"detail": detail})
+    code, _, err = _run(capsys, "set", "caused_by", "--description", "x", "--apply")
+    assert code == 1 and text in err and INVERSE_NOTE in err
+    assert '""' not in err
 
 
 def test_an_inherited_action_on_an_older_server_is_said_as_such(
@@ -1905,17 +2198,19 @@ def test_set_of_a_hidden_seed_relation_sends_its_status(
 def test_a_seed_relation_is_hidden_never_retired(
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Fails when `retire` or `restore` of a seed relation sends a register, or names a
+    `hide` or `unhide` that is a dry run."""
     server = wired(BLOCKS, HIDDEN_COPY)
     code, _, err = _run(capsys, "retire", "blocks")
     assert (code, err) == (
         1,
         "loom ontology retire: blocks comes from the seed; hide it with `loom ontology hide "
-        "blocks --kind relation_verb --org acme --namespace billing`\n",
+        "blocks --kind relation_verb --org acme --namespace billing --apply`\n",
     )
     code, _, err = _run(capsys, "restore", "caused_by")
     assert err.endswith(
         "caused_by comes from the seed; show it with `loom ontology unhide "
-        "caused_by --kind relation_verb --org acme --namespace billing`\n"
+        "caused_by --kind relation_verb --org acme --namespace billing --apply`\n"
     )
     assert server.bodies(REGISTER) == []
 
@@ -1935,13 +2230,18 @@ def test_a_decision_relation_is_never_retired(
 
 
 @pytest.mark.parametrize("reserved", [False, True])
+@pytest.mark.parametrize("written", [["Block"], ["blocks", "--kind", "entity_type"]])
 def test_a_name_a_seed_relation_holds_names_its_hide(
-    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str], reserved: bool
+    wired: Callable[..., Server],
+    capsys: pytest.CaptureFixture[str],
+    reserved: bool,
+    written: list[str],
 ) -> None:
-    """Fails when the hide is not named for a seed relation, or is named for a decision
-    relation (`other_reserved`), which is never hidden."""
+    """Fails when the hide is not named for a seed relation, the one of an entity type's
+    own name included, or is named for a decision relation (`other_reserved`), which is
+    never hidden."""
     server = wired()
-    message = "Not registered: Block matches the same words as the seed relation blocks; ..."
+    message = f"Not registered: {written[0]} matches the same words as the seed relation ..."
     detail = {
         "code": "VALIDATION_FAILED",
         "message": message,
@@ -1951,11 +2251,11 @@ def test_a_name_a_seed_relation_holds_names_its_hide(
         "other_origin": "seed",
     }
     server.refusal = (422, {"detail": detail | ({"other_reserved": True} if reserved else {})})
-    code, _, err = _run(capsys, "set", "Block", "--apply")
+    code, _, err = _run(capsys, "set", *written, "--apply")
     assert code == 1
     hide = (
         "hide blocks with `loom ontology hide blocks --kind relation_verb --org acme "
-        "--namespace billing`"
+        "--namespace billing --apply`"
     )
     assert (hide in err) is not reserved
 
@@ -1974,6 +2274,52 @@ def test_show_says_where_a_seed_relation_comes_from(
     assert "  memory facts: used" in out
     assert "  origin: Loom's seed vocabulary, copied here" in out
     assert "  warning: caused_by and causes ..." in out
+
+
+def test_show_and_list_say_what_links_read_in_place_of_a_shadowed_relation(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the CLI hides that a relation is a decision relation, or that links do
+    not read the namespace's own relation (or a spelling of it) as stored: a decision
+    relation's seed entry with the namespace's copy of its fields, and a namespace
+    relation named as a decision relation's inverse."""
+    copied = _term(
+        "supersedes", "relation_verb", origin="seed", copy_of="seed", reserved=True, shadowed=True
+    )
+    inverse = _term("superseded_by", "relation_verb", shadowed=True)
+    seed = _term("revises", "relation_verb", origin="seed", sha256="absent", reserved=True)
+    wired(BLOCKS, seed, inverse, copied)
+
+    out = _run(capsys, "show", "supersedes")[1].splitlines()
+    assert "  origin: Loom's seed vocabulary, copied here" in out
+    assert (
+        "  decision relation: links under this name are written only by Loom, from decision lineage"
+    ) in out
+    assert (
+        "  not read by links: this namespace's own copy of the relation's fields; register "
+        "the relation under another name, point source profiles and schemas at that name, "
+        "then drop the copy with `follow`"
+    ) in out
+    out = _run(capsys, "show", "superseded_by")[1].splitlines()
+    assert not any(line.startswith("  decision relation:") for line in out)
+    assert (
+        "  not read by links: its name, inverse or an alias spells one of Loom's decision "
+        "relations, which links read in its place; register it under another name or give "
+        "it another inverse or alias"
+    ) in out
+    out = _run(capsys, "show", "revises")[1].splitlines()
+    assert "  origin: Loom's seed vocabulary, not registered in this namespace" in out
+    assert not any(line.startswith("  not read by links:") for line in out)
+    out = _run(capsys, "show", "blocks")[1].splitlines()
+    assert not any(
+        line.startswith(("  decision relation:", "  not read by links:")) for line in out
+    )
+
+    listed = _run(capsys, "list")[1].splitlines()
+    assert listed[-1] == (
+        "Links read a spelling of superseded_by, supersedes as one of Loom's decision "
+        "relations; `show` says what to change."
+    )
 
 
 def test_verbs_prints_the_stored_verbs_no_term_holds(
@@ -2133,3 +2479,87 @@ def test_a_try_a_server_a_release_behind_refuses_for_the_parent_type_is_asked_wi
     code, out, err = _run(capsys, "set", "worker", "--parent", "s" * 201)
     assert (code, len(server.bodies(TRY)) - asked) == (1, 1)
     assert long in err and "cannot try a parent type" not in out + err
+
+
+DOCUMENT = "format: loom-ontology/1\nscope: {org: acme, namespace: billing}\nterms: []\n"
+
+
+def _exported(document: str = DOCUMENT, terms: int = 40, **partial: Any) -> dict[str, Any]:
+    return {
+        "document": document,
+        "format": "yaml",
+        "terms": terms,
+        "partial": {"code_refs_hidden": 0, "unreadable": [], **partial},
+    }
+
+
+def test_export_writes_the_file_to_standard_output_and_what_it_left_out_to_standard_error(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired()
+    server.exported = (200, _exported(code_refs_hidden=3, unreadable=["relation_verb/owns"]))
+    code, out, err = _run(capsys, "export")
+    assert (code, out) == (0, DOCUMENT)
+    assert err.splitlines() == [
+        "Exported 40 terms. 3 code refs in repositories you cannot read were left out.",
+        "1 term this server cannot read was left out (relation_verb/owns).",
+    ]
+    assert _sent(server.bodies(EXPORT)[-1]) == {"format": "yaml", "with_meta": False}
+
+
+def test_export_to_a_file_names_one_hidden_ref_and_the_terms_left_out(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    server = wired()
+    document = '{\n  "format": "loom-ontology/1"\n}\n'
+    unreadable = ["relation_verb/owns", "attribute/region"]
+    server.exported = (200, _exported(document, 1, code_refs_hidden=1, unreadable=unreadable))
+    path = tmp_path / "ontology.json"
+    code, out, err = _run(capsys, "export", "--format", "json", "--with-meta", "-o", str(path))
+    assert (code, out, path.read_text(encoding="utf-8")) == (0, "", document)
+    assert err.splitlines() == [
+        "Exported 1 term. 1 code ref in a repository you cannot read was left out.",
+        "2 terms this server cannot read were left out (relation_verb/owns, attribute/region).",
+    ]
+    assert _sent(server.bodies(EXPORT)[-1]) == {"format": "json", "with_meta": True}
+
+
+def test_export_past_the_bytes_a_plan_reads_says_it_applies_in_parts(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired()
+    # at the bound, in UTF-8 bytes: a character past ASCII counts for its bytes
+    at = DOCUMENT + "#" * (ontology_doc.MAX_BYTES - len(DOCUMENT) - 2) + "\u00e9"
+    server.exported = (200, _exported(at))
+    code, _, err = _run(capsys, "export")
+    assert (code, err.splitlines()) == (0, ["Exported 40 terms."])
+    server.exported = (200, _exported(at + "#"))
+    code, _, err = _run(capsys, "export")
+    assert (code, err.splitlines()) == (
+        0,
+        [
+            "Exported 40 terms.",
+            # rounded up: one byte past 2 MiB never reads as 2.0
+            "The file is 2.1 MiB, past the 2 MiB a plan reads: apply it in parts.",
+        ],
+    )
+
+
+def test_export_json_prints_the_answer_and_an_older_server_is_named(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired()
+    server.exported = (200, _exported())
+    code, out, _ = _run(capsys, "export", "--json")
+    assert (code, json.loads(out)) == (0, _exported())
+    older = (
+        1,
+        "",
+        "loom ontology export: this server does not support ontology files yet; try again "
+        "after the upgrade\n",
+    )
+    server.exported = (404, {"detail": {"code": "UNKNOWN_OP", "message": "unknown operation"}})
+    assert _run(capsys, "export") == older
+    # A server older still answers a route it lacks with a 404 that names no code.
+    server.exported = (404, {"detail": "Not Found"})
+    assert _run(capsys, "export") == older

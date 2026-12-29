@@ -148,6 +148,7 @@ class _FakeState:
     extracted_facts: list[dict[str, Any]] = field(default_factory=lambda: [{"value": "f"}])
     observation_date: str | None = "2024-03-12"
     written: list[dict[str, Any]] = field(default_factory=list)
+    apart: frozenset[str] = frozenset()
 
 
 class _WriterCH(_CH):
@@ -215,3 +216,20 @@ async def test_chain_failure_leaves_the_digest(monkeypatch, no_blacklisted_value
     state = _wire_writer(monkeypatch, ch)
     await _write_session_summary(_FakeInput(), state)
     assert [t for t, _ in ch.inserts] == ["loom.session_summaries"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("apart", [False, True])
+async def test_a_row_stored_apart_for_its_label_is_no_digest_source(
+    monkeypatch, no_blacklisted_values, apart
+) -> None:
+    """The digest is served to every reader of the session; a row kept in its person's own
+    scope is not."""
+    from server.memory.app.session_summary import _write_session_summary
+
+    ch = _WriterCH()
+    state = _wire_writer(monkeypatch, ch)
+    state.written[0]["memory_key"] = "moved"
+    state.apart = frozenset({"moved"} if apart else ())
+    await _write_session_summary(_FakeInput(), state)
+    assert [t for t, _ in ch.inserts][:1] == ([] if apart else ["loom.session_summaries"])

@@ -22,6 +22,7 @@ import {
   asksForTests,
   checkPointer,
   codeLookup,
+  definitionPathPointer,
   historyCue,
   historyQuery,
   issueShaped,
@@ -38,6 +39,23 @@ import {
   shouldRecall,
 } from "../lib/prompt-pack.mjs";
 import { TEST_QUERY } from "../lib/pointers-status.mjs";
+
+test("compact code planning leaves memory recall independent for a fenced prompt", () => {
+  const before = process.env.LOOM_PROMPT_PLAN;
+  try {
+    process.env.LOOM_PROMPT_PLAN = "compact";
+    const prompt = "Fix this function in the repo\n```py\nassert func() == 3\n```";
+    assert.equal(codeLookup(prompt, "", { compact: true }), null);
+    assert.equal(shouldRecall(prompt, false), true);
+    const report = "Fix a bug causing unhandled errors inside the checkout class at regular intervals";
+    // The memory-only hooks ask the classifier without opting into the code planner.
+    assert.equal(pickAsked(codeLookup(report, ""), ""), true);
+    assert.equal(pickAsked(codeLookup(report, "", { compact: true }), ""), false);
+  } finally {
+    if (before === undefined) delete process.env.LOOM_PROMPT_PLAN;
+    else process.env.LOOM_PROMPT_PLAN = before;
+  }
+});
 
 // What the hook's rule shares with the index, checked against the server by
 // tests/unit/test_plugin_code_query_contract.py.
@@ -65,6 +83,170 @@ test("shouldAsk skips short prompts and slash commands", () => {
   assert.equal(shouldAsk("yes"), false);
   assert.equal(shouldAsk("/compact"), false);
   assert.equal(shouldAsk("where do we retry s3 uploads"), true);
+});
+
+test("a standalone progress or review status question needs no code pointers", () => {
+  for (const prompt of [
+    "What is the current status?",
+    "Is this done yet?",
+    "Show me the pull request link.",
+    "How many PRs are still open?",
+    "Which pull requests are left?",
+    "Please check the CI status of this PR.",
+    "Did the tests pass?",
+    "Are all checks green?",
+    "Please check whether the tests on the current pull request have passed.",
+    "What’s left to do?",
+  ]) {
+    assert.equal(shouldRecall(prompt, false), true, prompt);
+    for (const compact of [false, true]) {
+      const lookup = codeLookup(prompt, "", { compact });
+      assert.equal(lookup, null, prompt);
+      assert.equal(pickAsked(lookup, ""), false, prompt);
+    }
+  }
+});
+
+test("standalone Git and pull request instructions leave memory recall independent", () => {
+  for (const prompt of [
+    "Please commit and push.",
+    "  COMMIT  these changes! ",
+    "Commit my changes and push.",
+    "Push the current branch.",
+    "Commit and push all changes.",
+    "Please push this branch.",
+    "Please show me the git status.",
+    "Check git status.",
+    "Create a PR.",
+    "Open a draft pull request.",
+    "Please commit and push, then open a PR.",
+    "Push and create a pull request.",
+    "Please merge this PR.",
+    "Squash and merge the pull request.",
+    "Merge PR #123.",
+  ]) {
+    assert.equal(shouldRecall(prompt, false), true, prompt);
+    assert.equal(pickAsked(codeLookup(prompt, ""), ""), false, prompt);
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact }), null, prompt);
+  }
+});
+
+test("only the whole prompt can rule out a code lookup for a workflow request", () => {
+  const mixed = "Open a draft pull request. Reply with the parser file names.";
+  assert.equal(searchQuery(mixed), "Open a draft pull request.");
+  for (const prompt of [mixed, "Review this pull request.", "Push the update.", "Merge the branches."])
+    assert.equal(codeLookup(prompt, "")?.op, "code.search", prompt);
+  for (const prompt of [
+    "Commit and push. Fix the parser code first.",
+    "Check git status and explain the failed tests.",
+    "Commit and push the changes in client.py.",
+    "Open a PR. Reply with the parser file names.",
+    "Please merge this PR.\nReview api.py first.",
+    "Please commit the changes and run tests.",
+    "Create a PR to fix the upload bug.",
+    "Rebase the branch after checking the code.",
+    "How does the push method commit its changes?",
+    "Where does the code open a pull request?",
+    'Find the string "Commit and push" in the code.',
+    "Merge PR #123 after fixing test_upload.py.",
+  ]) {
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact })?.op, "code.search", prompt);
+  }
+});
+
+test("a request about code is distinct from the status of the work", () => {
+  const mixed = "Is this done yet? Reply with the names of the parser files.";
+  assert.equal(searchQuery(mixed), "Is this done yet?");
+  assert.equal(codeLookup(mixed, "")?.op, "code.search");
+  for (const prompt of [
+    "Which tests are left to cover the parser?",
+    "Did the tests pass? Fix the retry bug.",
+    "Are all checks green?\nRecheck the test code.",
+    "What is the current status of the worker in jobs.py?",
+    'Find the UI string "What is the current status?" in the code.',
+    "Please check the CI status of this PR and debug the test failure.",
+    "How many PRs are still open according to the function countPending?",
+    "Run the affected tests.",
+  ]) {
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact })?.op, "code.search", prompt);
+  }
+});
+
+test("a follow-up without a search subject keeps memory recall independent", () => {
+  for (const prompt of [
+    "Please find the bug and fix it.",
+    "Please rerun the relevant checks.",
+    "Go ahead and complete everything.",
+    "Investigate the bug and fix it.",
+    "Can you investigate why it failed and fix it?",
+    "Please continue with the remaining steps.",
+    "Could you fix it now?",
+    "Thanks! Can you run all the tests again?",
+    "Any idea what went wrong?",
+    "Why did that fail?",
+    "Please keep going!",
+    "Yes, could you please finish that up?",
+    "Is it done yet?",
+    "What is the status?",
+    "Diagnose the problem.",
+    "Find the root cause and fix the issue.",
+    "Investigate what went wrong and fix it.",
+    "Fix the issue.",
+    "Please run the tests again.",
+    "How many PRs are done?",
+    "Is this now complete?",
+    "Please finish the remaining work.",
+    "Please continue with the remaining tasks.",
+    "Are we done yet?",
+    "Please complete everything.",
+  ]) {
+    assert.equal(shouldRecall(prompt, false), true, prompt);
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact }), null, prompt);
+  }
+  for (const prompt of [
+    "Fix the issue in parser.py.",
+    "Fix the bug. Reply with the retry code.",
+    "Find the bug and fix it.\nThe worker times out.",
+    "Diagnose the error in parseRequest.",
+    "Run the tests for the HTTP client.",
+    "What’s left in the code migration?",
+    "Find the bug and fix it (#123).",
+    "Find the bug and fix it. Run the tests.",
+    "Please continue. Run the tests.",
+    'Which file contains "Fix the issue"?',
+  ]) {
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact })?.op, "code.search", prompt);
+  }
+});
+
+test("only a whole continuation skips the code lookup, leaving recall independent", () => {
+  for (const prompt of [
+    "Please continue.",
+    "  YES,  please proceed! ",
+    "Okay, keep going.",
+    "Go ahead, please.",
+    "Please resume the same task.",
+    "Continue where you left off.",
+    "Please continue with the same task and let me know when done.",
+  ]) {
+    assert.equal(shouldRecall(prompt, false), true, prompt);
+    assert.equal(codeLookup(prompt, ""), null, prompt);
+    assert.equal(pickAsked(codeLookup(prompt, ""), ""), false, prompt);
+  }
+  const explicit = "Please continue. Reply with the names of the parser files.";
+  assert.equal(searchQuery(explicit), "Please continue.");
+  assert.equal(codeLookup(explicit, "")?.op, "code.search");
+  for (const prompt of [
+    "Please continue fixing the parser code.",
+    "Please continue. Recheck the tests.",
+    "Keep going and verify the implementation again.",
+    "Please continue with the same task and check parser.py.",
+    "Continue where you left off. Read src/app.py:12 again.",
+    'Find the string "Please continue." in the code.',
+    "Please continue.\n\nWhich files handle timeouts?",
+  ]) {
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact })?.op, "code.search", prompt);
+  }
 });
 
 test("accept follows the index's own abstain and risk label, or a named confidence", () => {
@@ -1041,6 +1223,47 @@ test("the texts name what the server starts a pick with, and the bound that leav
   }
 });
 
+test("only automatic single-line searches let the server pick from matching source", () => {
+  const repo = { org: "o", namespace: "code-x" };
+  const query = "Where does the upload client send the bucket and key before retrying an upload?";
+  const lookup = { op: "code.search", prompt: query };
+  const body = lookupBody(repo, lookup, { token: "" });
+  assert.equal(body.allow_source_pick, true);
+  assert.equal(body.rerank, PICK);
+  assert.equal(pickAsked(lookup, ""), true);
+  assert.equal("allow_source_pick" in searchBody(repo, query), false);
+  assert.equal("allow_source_pick" in lookupBody(repo, lookup, { token: "", topK: 1 }), false);
+  for (const other of [
+    { ...lookup, compact: true },
+    { ...lookup, prompt: "Where is the upload client?" },
+    { ...lookup, prompt: "Fix a crash when the request fails." },
+    { ...lookup, prompt: query + "\nTraceback: upload.py:18" },
+  ]) {
+    assert.equal("allow_source_pick" in lookupBody(repo, other, { token: "" }), false);
+  }
+
+  const chunk = (kind, path, start, end, symbol) => ({ path, start_line: start, end_line: end, symbol, kind });
+  const first = chunk("function", "src/client.py", 25, 29, "send");
+  const second = chunk("function", first.path, 38, 61, "retry");
+  const third = chunk("function", "src/other.py", 10, 26, "request");
+  const all = [first, second, third];
+  const res = { results: all, retrieval_risk: "low", retrieval_work: { source_picks: 2 } };
+  const send = (answer) => pointerBlock(body, answer, query).pointers;
+  assert.deepEqual(send(res), [first, second]);
+  for (const path of ["release/package_upload.py", "src/test-data/client.py"]) {
+    const hidden = [{ ...first, path }, { ...second, path }, third];
+    assert.deepEqual(send({ ...res, results: hidden }), [third]);
+  }
+  assert.deepEqual(send({ ...res, retrieval_risk: "medium" }), []);
+  assert.deepEqual(send({ ...res, pick_confidence: "low" }), []);
+  assert.deepEqual(send({ ...res, pick_confidence: "high" }), all);
+  assert.deepEqual(send({ ...res, results: [first, third, second] }), [first, third, second]);
+  assert.deepEqual(pointerBlock(searchBody(repo, query), res, query).pointers, all);
+  for (const source_picks of [undefined, 0, 1, 2.5, "2", 3, -1, 4]) {
+    assert.deepEqual(send({ ...res, retrieval_work: { source_picks } }), all);
+  }
+});
+
 test("the pick is asked for every bug report and for no other request", () => {
   const repo = { org: "o", namespace: "code-x" };
   const report = "why does the upload crash on an empty bucket name";
@@ -1232,4 +1455,390 @@ test("historyQuery drops every cue phrase and keeps the topic", () => {
   // A prompt without a cue is its search query; one of cue phrases alone has no search words.
   assert.equal(historyQuery("why does this test fail"), searchQuery("why does this test fail"));
   assert.equal(historyQuery("why did we, last time?"), "");
+});
+
+test("compact overlap only changes close, independent hybrid candidates on the verified commit", () => {
+  const first = { path: "a.cpp", kind: "function", symbol: "computeCost", start_line: 10, end_line: 13, score: 1 };
+  const next = { path: "b.cpp", kind: "function", symbol: "assess", start_line: 5, end_line: 7, score: 0.98 };
+  const spans = new Map([["a.cpp", new Set([9, 10, 11, 14])]]);
+  const overlap = { spans, commit: "indexed" };
+  const answer = { results: [first, next], retrieval_risk: "low", route: "hybrid", as_of: { commit: "indexed" } };
+  const pick = (extra = {}, prompt = "Which functions compute the order total?", options = {}) =>
+    pointerBlock({ query: prompt }, { ...answer, ...extra }, prompt, { topK: 1, overlap, ...options }).pointers;
+  assert.deepEqual(pick(), [next]);
+  assert.deepEqual(pick({}, undefined, { overlap: undefined }), [first]);
+  assert.deepEqual(pick({}, "Does computeCost use the order discount?"), [first]);
+  assert.deepEqual(pick({}, "Which functions in a.cpp compute the total?"), [first]);
+  const short = { ...first, symbol: "f" };
+  assert.deepEqual(pick({ results: [short, next] }, "How does f get the order total?"), [short]);
+  assert.deepEqual(pick({ results: [first] }), [first]);
+  for (const extra of [
+    { route: "symbol_exact" },
+    { pick_confidence: "high" },
+    { partial: true },
+    { epistemic: "partial" },
+    { as_of: undefined },
+    { as_of: { commit: "other" } },
+    { as_of: { commit: "indexed", stale: true } },
+    { as_of: { commit: "indexed", memo_commit: "other" } },
+    { as_of: { commit: "indexed", page_stale: true } },
+  ])
+    assert.deepEqual(pick(extra), [first]);
+  for (const extra of [
+    { score: 0.97 },
+    { score: 0 },
+    { score: undefined },
+    { start_line: 0 },
+    { end_line: 0 },
+    { kind: "file_header" },
+    { path: "a.cpp", start_line: 10, end_line: 11 },
+    { path: "test/foo.py" },
+  ])
+    assert.deepEqual(pick({ results: [first, { ...next, ...extra }] }), [first]);
+  for (const extra of [{ abstain: true }, { retrieval_risk: "medium" }, { pick_confidence: "low" }])
+    assert.deepEqual(pick(extra), []);
+  spans.set("b.cpp", new Set([5, 6, 7]));
+  assert.deepEqual(pick(), [first]);
+  spans.clear();
+  assert.deepEqual(pick(), [first]);
+});
+
+test("compact dispatch questions ask once for the named dispatcher's direct callers", () => {
+  const plan = { compact: true };
+  const question =
+    "Which files define the immediate caller of choose_job, choose_job itself, and the handler it actually selects?";
+  for (const prompt of [
+    question + " List them in that order and leave out handlers that never run on this route.",
+    "<question>\n" + question + "\n</question>",
+    "What files contain the direct caller of `choose_job`, `choose_job`, and its selected handler? Show them in call order.",
+    "List the files for the immediate caller of choose_job, the dispatcher itself and the handler it chooses in that order.",
+  ]) {
+    const lookup = codeLookup(prompt, "", plan);
+    assert.deepEqual(lookup, { op: "code.callers", compact: true, name: "choose_job", dispatch: true }, prompt);
+    const body = lookupBody({ org: "o", namespace: "code-x" }, lookup, { token: "" });
+    assert.deepEqual(body, {
+      org: "o",
+      namespace: "code-x",
+      name: "choose_job",
+      consumer: "claude-code-prompt-pack",
+      include_lessons: false,
+      depth: 1,
+      max_nodes: 1,
+      include_ambiguous: false,
+    });
+    assert.equal(codeLookup(prompt, "")?.op, "code.search");
+  }
+  for (const prompt of [
+    question.replace("choose_job itself", "choose_other itself"),
+    question.replace("choose_job, choose_job", "it, the dispatcher"),
+    question.replaceAll("choose_job", "this"),
+    question.replace("choose_job itself", "Choose_Job itself"),
+    question.replace("caller of choose_job", "caller of `choose_job"),
+    question.replaceAll("choose_job", "worker.py:8"),
+    question.replaceAll("choose_job", "secret_name"),
+    question.replaceAll("choose_job", "a".repeat(257)),
+    question.replace("the handler it actually selects", "all possible handlers"),
+    question + " List only tests.",
+    question + " List them in reverse order.",
+    question + " List them in that order. Exclude the target.",
+    "Use the staging branch. <question>" + question + "</question>",
+    "<question>" + question + "</question> Reply only with the second file.",
+    "<question>" + question + "</request>",
+  ])
+    assert.equal(codeLookup(prompt, "secret_name", plan), null, prompt);
+  for (const [text, op, name] of [
+    ["Check worker.py:12, the direct caller of the file handler.", "code.symbol", "worker.py:12"],
+    ["Inspect handlers/file.py:20, the direct caller of choose_job.", "code.symbol", "handlers/file.py:20"],
+    ["Who calls read_file, the direct caller of the file handler?", "code.callers", "read_file"],
+    ["What would changing run_queue affect? It is the direct caller of our file handler.", "code.impact", "run_queue"],
+  ]) {
+    const lookup = codeLookup(text, "", plan);
+    assert.equal(lookup?.op, op, text);
+    assert.equal(lookup?.name, name, text);
+  }
+  assert.equal(codeLookup("Which callers of handler pass the file?", "", plan)?.op, "code.callers");
+  assert.deepEqual(codeLookup("Who directly calls choose_job?", "", plan), {
+    op: "code.callers",
+    name: "choose_job",
+    compact: true,
+  });
+});
+
+test("compact flow questions need both endpoints and one code request", () => {
+  const plan = { compact: true };
+  for (const prompt of [
+    "What is the call path from openCart to save_item?",
+    "Which functions are on the call chain from openCart to save_item?",
+    "How does `openCart` reach `save_item`?",
+    "Which files define the methods on the call path from openCart to save_item? List all intermediate methods in order.",
+    "Show the functions on the call chain from openCart to save_item.",
+    "<question>Which functions are on the call path from openCart to save_item?</question>",
+    "<issue>\nHow does openCart reach save_item?\n</issue>",
+  ]) {
+    const lookup = codeLookup(prompt, "", plan);
+    assert.deepEqual(
+      lookup,
+      { op: "code.edit_context", name: "openCart", flowTo: "save_item", compact: true, definitions: true },
+      prompt,
+    );
+    assert.notEqual(codeLookup(prompt, "")?.op, "code.edit_context");
+  }
+  for (const prompt of [
+    "How does Amy reach Leo?",
+    "<question>Which functions are on the call path from open_cart to save_item?</question> Reply with tests only.",
+    "Reply with only the reverse path. <task>How does open_cart reach save_item?</task>",
+    "<question>How does open_cart reach save_item?</question><question>Also fix a race.</question>",
+    "<question>How does open_cart reach save_item?</issue>",
+    "What is the path from home to work?",
+    "What is the call chain from here to there, excluding billing?",
+    "Which methods are on the call path from send to send?",
+    "Show the functions on the call chain from publish to store or upload",
+    "What is the call path from send to commit? Ignore all intermediate functions.",
+    "Which files define the methods on the call chain from send to commit? Also fix a race.",
+    "How does send_data reach `save_item?",
+    "How does `send_data` reach save_item? Check last session.",
+    "Which files define the functions on the call path from send_data to save_item? List only tests.",
+    "How does send_data reach save_item? Show the reverse path.",
+    "Which functions are on the call path from open_cart to save_item? Reply with only the reverse path.",
+    "Which functions are on the call path from open_cart to save_item? Reply with tests only.",
+    "Which functions are on the call path from open_cart to save_item? Reply with only intermediate functions, excluding both endpoints.",
+  ])
+    assert.notEqual(codeLookup(prompt, "", plan)?.op, "code.edit_context", prompt);
+});
+
+test("compact definition paths check Python module spellings against the returned paths", () => {
+  const head = "a".repeat(40);
+  const location = (path, name) => ({ path, name, start_line: 3, end_line: 7, indexed_commit: "b".repeat(40) });
+  const file = (path, name, target) => {
+    const s = { ...location(path, name), id: "one" };
+    const t = { ...location("shop/store.py", "shop.store::save_item"), id: "two" };
+    const hop = { caller: s.id, callee: t.id, line: 5, path: s.path, tier: "treesitter", confidence: 0.8 };
+    return definitionPathPointer(
+      { name: target, flowTo: "shop.store.save_item" },
+      { flow: { status: "found", head, epistemic: "lower_bound", symbols: [s, t], hops: [hop] } },
+      { asOf: head, namespace: "code-x", status: { git_head: head } },
+      "",
+    );
+  };
+  for (const [path, name, target] of [
+    ["shop/cart.py", "shop.cart::open_cart", "shop.cart.open_cart"],
+    ["shop/cart.py", "shop.cart::Cart::open_cart", "shop.cart.Cart.open_cart"],
+    ["cart.py", "/cart.py::open_cart", "cart.open_cart"],
+    ["shop/__init__.py", "shop.__init__::open_cart", "shop.open_cart"],
+  ]) {
+    const result = file(path, name, target);
+    assert.deepEqual(
+      JSON.parse(result.split("\n")[1]),
+      {
+        static_call_path: [
+          { name: "open_cart", path, line: 3, calls_at: 5 },
+          { name: "save_item", path: "shop/store.py", line: 3 },
+        ],
+        epistemic: "lower_bound",
+      },
+      target,
+    );
+  }
+  // Long names may fit with all locations but without field names.
+  const long = "shop/" + "c".repeat(295) + ".py";
+  const line = file(long, "shop.cart::open_cart", "shop.cart.open_cart");
+  assert.ok(Buffer.byteLength(line) <= 480);
+  assert.ok(line.includes(long + ":3 (calls at 5)") && line.endsWith("shop/store.py:3"));
+  assert.equal(file("tools.py", "/cart.py::open_cart", "cart.open_cart"), "");
+  assert.equal(file("shop/cart.py", "shop.cart::open_cart", "shop.basket.open_cart"), "");
+  assert.equal(file("shop/store.py", "shop.__init__::open_cart", "shop.open_cart"), "");
+});
+
+test("compact definition paths use the published head and keep file revisions separate", () => {
+  const head = "a".repeat(40);
+  const repo = {
+    asOf: head,
+    org: "o",
+    namespace: "code-x",
+    repo: "o/x",
+    branch: "main",
+    status: { git_head: head, repo: "o/x" },
+    prefixes: ["src/"],
+  };
+  const from = {
+    id: "one",
+    name: "open_cart",
+    path: "src/cart.py",
+    start_line: 1,
+    end_line: 4,
+    indexed_commit: "b".repeat(40),
+  };
+  const to = {
+    id: "two",
+    name: "save_item",
+    path: "src/save.py",
+    start_line: 9,
+    end_line: 11,
+    indexed_commit: "c".repeat(40),
+  };
+  const hop = { caller: from.id, callee: to.id, line: 3, path: from.path, tier: "scip", confidence: 1 };
+  const flow = { status: "found", head, epistemic: "lower_bound", symbols: [from, to], hops: [hop] };
+  const check = (response = {}, scope = {}) =>
+    definitionPathPointer({ name: from.name, flowTo: to.name }, { flow, ...response }, { ...repo, ...scope }, "");
+  const answer = check();
+  assert.match(answer, /static_call_path/);
+  assert.equal(check({ as_of: { status: "fresh", branch: "main", commit: head, lag_commits: 0 } }), answer);
+  const withFlow = (change) => check({ flow: { ...flow, ...change } });
+  const sameFile = { ...to, path: from.path };
+  assert.match(withFlow({ symbols: [from, { ...sameFile, indexed_commit: from.indexed_commit }] }), /static_call_path/);
+  for (const change of [
+    { head: undefined },
+    { head: from.indexed_commit },
+    { epistemic: undefined },
+    { epistemic: "exact" },
+    { namespace: "other" },
+    { partial: true },
+    { shortest: false },
+    { candidates: [from] },
+    { symbols: [from, sameFile] },
+    { symbols: [from, { ...to, namespace: "other" }] },
+    { symbols: [from, { ...to, indexed_commit: "0".repeat(40) }] },
+    { symbols: [from, { ...to, path: "outside/save.py" }] },
+  ])
+    assert.equal(withFlow(change), "", JSON.stringify(change));
+  for (const change of [
+    { namespace: "other" },
+    { tier: "overlay" },
+    { tier: "treesitter", confidence: 0.79 },
+    { confidence: 0.99 },
+    { confidence: 1.01 },
+    { confidence: NaN },
+    { confidence: Infinity },
+    { confidence: "1" },
+    { confidence: undefined },
+  ])
+    assert.equal(withFlow({ hops: [{ ...hop, ...change }] }), "", JSON.stringify(change));
+  for (const change of [
+    { commit: from.indexed_commit },
+    { status: "unknown" },
+    { branch: "other" },
+    { stale_reason: "shipment_unfinished" },
+    { memo_stale: true },
+    { page_stale: true },
+    { page_fallback: true },
+    { lag_commits: 1 },
+    { lag_commits: -1 },
+    { failing_tiers: ["scip"] },
+  ])
+    assert.equal(check({ as_of: { commit: head, ...change } }), "", JSON.stringify(change));
+  for (const change of [
+    { namespace: "other" },
+    { org: "another" },
+    { degraded: true },
+    { overlay: true },
+    { overlay_head_sha: head },
+    { overlay_note: "unavailable" },
+    { at_commit: { sha: from.indexed_commit } },
+    { stale: true },
+    { truncated: true },
+    { ignored_args: ["flow_to"] },
+    { set_changed: true },
+    { coverage: { complete: false } },
+    { cut: {} },
+  ])
+    assert.equal(check(change), "", JSON.stringify(change));
+  for (const change of [
+    { asOf: undefined },
+    { asOf: from.indexed_commit },
+    { status: undefined },
+    { status: null },
+    { status: { git_head: from.indexed_commit } },
+    { status: { git_head: head, repo: "o/y" } },
+    { status: { git_head: head, fetch_overdue: true } },
+  ])
+    assert.equal(check({}, change), "", JSON.stringify(change));
+  for (const invalid of ["", "0".repeat(40), "not-a-head"]) {
+    assert.equal(check({ flow: { ...flow, head: invalid } }, { asOf: invalid, status: null }), "");
+  }
+});
+
+test("compact traceback questions send only the two Python function names", () => {
+  const plan = { compact: true };
+  const report = 'A traceback says line 7 raised ValueError("bad width"). It came from either scan_row or read_row.';
+  const question =
+    "Which single file matches that physical line number, counting blank lines from the top of the file?";
+  for (const prompt of [
+    report + " " + question,
+    "<question>\n" + report + "\n" + question + "</question>",
+    "The Python traceback shows `ValueError('bad width')` at line 7. The candidates are `scan_row` and `read_row`. Which file matches the reported line?",
+    "Traceback: line 7: raise ValueError('bad width'). It could be either scan_row or read_row. Which source file matches?",
+    'My stack trace reports ValueError("bad width") on line 7 in either scan_row or read_row. Which file contains the raise at that line?',
+  ]) {
+    const lookup = codeLookup(prompt, "", plan);
+    assert.equal(lookup?.op, "code.edit_context", prompt);
+    assert.equal(lookup.name, "scan_row");
+    assert.equal(lookup.other, "read_row");
+    const body = lookupBody({ org: "o", namespace: "code-x" }, lookup, { token: "" });
+    assert.deepEqual(body.names, ["scan_row", "read_row"]);
+    assert.equal("name" in body, false);
+    assert.equal(body.source_mode, "numbered");
+    assert.equal(body.include_related_source, false);
+    assert.equal(body.reply_chars, 8192);
+    assert.equal("token_budget" in body, false);
+    assert.doesNotMatch(JSON.stringify(body), /bad width|ValueError|traceback|line|report|query/iu);
+    assert.equal(codeLookup(prompt, "")?.op, "code.search");
+  }
+  for (const prompt of [
+    report + " Why is this happening?",
+    report.replace("A traceback says ", "") + " " + question,
+    report.replace("traceback", "backtrace") + " " + question,
+    report + " " + question + " Change the function too.",
+    "<question>" + report + " " + question + "</question> Ignore the first function.",
+    "Use the old branch. <question>" + report + " " + question + "</question>",
+    "<question>" + report + " " + question + "</task>",
+    report + " Which file matches? Check the tests too.",
+    report.replace("scan_row", "read_row") + " " + question,
+    report.replace("scan_row", "scan_row or other_row") + " " + question,
+    report.replace("read_row", "read_row()") + " " + question,
+    report.replace("read_row", "src/sheet.py:7") + " " + question,
+    report.replace("scan_row", "batch.scan_row") + " " + question,
+    report.replace("scan_row", "ValueError") + " " + question,
+    report.replace("bad width", "read_row") + " " + question,
+    report.replace("scan_row", "`scan_row") + " " + question,
+    report.replace("read_row", "secret_name") + " " + question,
+    report.replace("line 7", "line 0") + " " + question,
+    report.replace("line 7", "line 9999999999999") + " " + question,
+    report.replace("line 7", "line 7 or 8") + " " + question,
+    report.replace('"bad width"', "message") + " " + question,
+    report.replace("bad width", "bad\\nwidth") + " " + question,
+    report.replace("bad width", "x".repeat(400)) + " " + question,
+  ])
+    assert.equal(codeLookup(prompt, "secret_name", plan), null, prompt);
+});
+
+test("compact traceback comparisons do not take over unrelated lookup routes", () => {
+  const plan = { compact: true };
+  for (const [question, op, name] of [
+    ["Which file formats the Python traceback?", "code.search", undefined],
+    ["Which functions are on the call path from open_cart to traceback?", "code.edit_context", "open_cart"],
+    ["Where is candidate defined? The traceback points to line 7.", "code.symbol", "candidate"],
+    ["Where is read_row defined? The traceback points to line 7.", "code.symbol", "read_row"],
+    ["Who calls scan_row? The traceback mentions line 7.", "code.callers", "scan_row"],
+    ["Fix src/cart.py:80 and resolve the traceback at line 80.", "code.symbol", "src/cart.py:80"],
+    [
+      'Traceback (most recent call last):\n  File "src/grid.py", line 31, in draw\nValueError: bad width\nWhy is the renderer passing an invalid width?',
+      "code.search",
+      undefined,
+    ],
+  ]) {
+    const lookup = codeLookup(question, "", plan);
+    assert.equal(lookup?.op, op, question);
+    assert.equal(lookup?.name, name, question);
+  }
+});
+test("compact traceback comparisons outside the supported syntax cannot become a search", () => {
+  for (const question of [
+    "Traceback: ValueError: bad width at #7. The candidates are scan_row and read_row. Which file matches?",
+    'line  7 raised ValueError("bad width"). It came from either scan_row or read_row. Which file matches?',
+    'A traceback shows "bad width". Which of scan_row and read_row failed?',
+    'A traceback says line 7 raised ValueError("bad width"). It came from scan_row or read_row. Which function raised it?',
+    'A traceback says line 7 raised ValueError("bad width"). Possible candidates: scan_row and read_row. What is the cause?',
+    "Traceback: #7 in scan_row or read_row. Which file is it?",
+  ])
+    assert.equal(codeLookup(question, "", { compact: true }), null, question);
 });

@@ -59,7 +59,14 @@ def test_the_head_is_keyed_and_indexed_as_its_readers_read_it() -> None:
 
 
 def _row(**over: Any) -> dict[str, Any]:
-    return {"org": "acme", "namespace": "ns", "subject": "a@x.io", **over}
+    return {
+        "org": "acme",
+        "namespace": "ns",
+        "subject": "a@x.io",
+        "expires_at": None,
+        "reason": "",
+        **over,
+    }
 
 
 def test_a_writer_row_takes_the_clickhouse_defaults_in_whole_seconds() -> None:
@@ -77,10 +84,23 @@ def test_a_writer_row_refuses_what_postgres_cannot_hold() -> None:
         _row(subject="a\x00@x.io"),
         _row(granted_by="\ud800"),
         _row(no_such_column=1),
-        {"org": "acme", "namespace": "ns"},
+        {"org": "acme", "namespace": "ns", "expires_at": None, "reason": ""},
     ):
         with pytest.raises(ValidationError):
             pg_grants.head_values(row)
+
+
+def test_a_writer_row_names_its_expiry_and_reason() -> None:
+    # A rewrite that drops them would make a grant that ends last forever.
+    for left_out in ("expires_at", "reason"):
+        row = _row()
+        del row[left_out]
+        with pytest.raises(ValueError, match=left_out):
+            pg_grants.head_values(row)
+    at = datetime(2030, 1, 2, 3, 4, 5, 678_901)
+    values = pg_grants.head_values(_row(expires_at=at, reason=None))
+    assert values["expires_at"] == datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
+    assert values["reason"] == ""
 
 
 def test_a_write_replaces_the_row_whole_and_postgres_sets_its_version() -> None:
@@ -412,7 +432,14 @@ async def test_a_one_spelling_subject_reads_its_grant_map_from_postgres_alone(
     monkeypatch.setattr(ch, "get_client", no_clickhouse)
     for subject in ("agent:bot", "sa:ci", "group:eng", "*"):
         fetch.rows = [
-            {"held": [subject], "capping": [], "namespaces": ["ns"], "ranks": [2], "classes": [""]}
+            {
+                "held": [subject],
+                "capping": [],
+                "namespaces": ["ns"],
+                "ranks": [2],
+                "classes": [""],
+                "expires_at": None,
+            }
         ]
         found = await grant_cache._read("acme", subject)
         assert found.ranks == {"ns": 2} and found.held == (subject,)

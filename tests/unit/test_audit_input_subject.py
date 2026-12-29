@@ -29,7 +29,7 @@ from server.memory.api.models_crud import MemoryDeleteVersionInput, MemoryVerify
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.api.models_move import MemoryMoveInput
 from server.memory.api.models_records import MemoryRecordWriteInput
-from server.memory.api.models_webhook import WebhookRegisterInput
+from server.memory.api.models_webhook import TaggedEvents, WebhookRegisterInput
 from server.observability.audit import input_subject
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import post_rows
@@ -38,9 +38,19 @@ SECRET = "the merger closes on 12 March at 40 dollars a share"
 
 
 def _audited_subject(monkeypatch: pytest.MonkeyPatch, op_name: str, body: Any) -> dict[str, Any]:
+    return _audited(monkeypatch, op_name, body)[1]
+
+
+def _audited(
+    monkeypatch: pytest.MonkeyPatch, op_name: str, body: Any
+) -> tuple[str, dict[str, Any]]:
+    """The namespace the op's audit row of a call the gate admitted in `n` is filed under,
+    and its subject."""
+    filed: list[str] = []
     subjects: list[dict[str, Any]] = []
 
     async def _audit(**kw: Any) -> None:
+        filed.append(kw["namespace"])
         subjects.append(kw["subject"])
 
     monkeypatch.setattr(budgets, "effective_budget_ms", lambda op, b: b)
@@ -62,7 +72,7 @@ def _audited_subject(monkeypatch: pytest.MonkeyPatch, op_name: str, body: Any) -
         )
     )
     assert len(subjects) == 1
-    return subjects[0]
+    return filed[0], subjects[0]
 
 
 def test_decision_record_audit_row_holds_no_decision_text(monkeypatch) -> None:
@@ -225,14 +235,15 @@ def test_a_restored_snapshot_keeps_its_ids_and_counts_and_the_length_of_its_rows
         audit_tail=[],
     )
     body = NamespaceRestoreInput(org="o", target_namespace="dst", payload=payload)
-    subject = _audited_subject(monkeypatch, "namespace.restore", body)
+    filed, subject = _audited(monkeypatch, "namespace.restore", body)
     assert SECRET not in json.dumps(subject)
     shaped = subject["payload"]
-    assert (shaped["snapshot_id"], shaped["source_namespace"], shaped["memory_count"]) == (
-        _SNAPSHOT_ID,
-        "src",
-        1,
-    )
+    assert (shaped["snapshot_id"], shaped["memory_count"]) == (_SNAPSHOT_ID, 1)
+    # The row is the target's, and says nothing of where the snapshot was taken: the row
+    # the handler writes under the target names that, to a reader of it.
+    assert (filed, subject["target_namespace"]) == ("dst", "dst")
+    assert "source_namespace" not in shaped and "org" not in shaped
+    assert "src" not in json.dumps(subject)
     # The payload is marked `LedgerWithheld`: its rows keep their length, never a hash.
     memories = [row.model_dump(mode="json")]
     assert shaped["memories"] == {"chars": len(json.dumps(memories, separators=(",", ":")))}
@@ -332,6 +343,23 @@ def test_a_deferred_delete_version_writes_the_ops_audit_row(monkeypatch) -> None
     assert kw["subject"]["memory_key"] == "k"
     assert kw["subject"]["version"] == 1700000000000000001
     assert kw["subject"]["outcome"] == "deferred"
+
+
+def test_a_filtered_webhook_records_the_events_and_withholds_the_tag(monkeypatch) -> None:
+    body = WebhookRegisterInput(
+        org="o",
+        namespace="n",
+        url="https://hooks.example.com/services/the-token",
+        secret_ref="LOOM_WEBHOOK_SECRET_O__CI",
+        events=TaggedEvents(
+            types=["memory.written", "memory.revised"], require_tag="private-topic"
+        ),
+    )
+    subject = _audited_subject(monkeypatch, "webhook.register", body)
+    assert subject["events"] == ["memory.written", "memory.revised"]
+    assert subject["tag_filtered"] is True
+    assert "private-topic" not in json.dumps(subject)
+    assert "the-token" not in json.dumps(subject)
 
 
 def test_a_webhook_registration_names_where_events_go_and_keeps_the_urls_length(

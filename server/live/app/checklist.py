@@ -512,7 +512,9 @@ async def _golden(
     return None
 
 
-async def check_spec(row: SourceRow, spec: Spec, *, deadline: float, principal: str) -> CheckResult:
+async def check_spec(
+    row: SourceRow, spec: Spec, *, deadline: float, principal: str, approver: str = ""
+) -> CheckResult:
     """The golden check of `spec` on the stored registration `row`: each operation, at
     most `limits.max_in_flight` at once on one connection to the pinned host, until
     `deadline` (monotonic). A failure names the first operation by id that failed and its
@@ -524,7 +526,8 @@ async def check_spec(row: SourceRow, spec: Spec, *, deadline: float, principal: 
     be opened or a login that fails. The replica hosts, which the check never connects
     to, pass both items too before it connects: an approval lists every host of the
     source for the org's live calls, and a kill may go to each of them. `principal`: the
-    principal set the check runs for, whose tag the target counts its statements under."""
+    principal set the check runs for, whose tag the target counts its statements under;
+    `approver` is unused, since a ClickHouse operation reads as its registration."""
     c = candidate_of(row)
     results, pinned = await reach(c)
     if pinned is None:

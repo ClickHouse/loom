@@ -15,9 +15,16 @@ import logging
 import math
 from typing import Any, Literal
 
-from server.core.errors import VectorInputTooLargeError
-from server.core.shielded import to_its_end
-from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
+from server.core.background import read_beside
+from server.core.errors import ValidationError, VectorInputTooLargeError
+from server.memory.api.models_search import (
+    MemorySearchInput,
+    MemorySearchOutput,
+    TypeCheck,
+    _MemorySearchHit,
+)
+from server.memory.app.search import type_check
+from server.memory.app.search.scoring import key_item, one_per_key, per_key_fetch
 from server.memory.domain import code_change
 from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
 from server.observability import degradations
@@ -25,16 +32,29 @@ from server.settings import settings
 
 log = logging.getLogger("loom.loom_search")
 
+# The refusals of an `entity_type` the repository's vocabulary names no accepted type by.
+_TYPE_UNKNOWN = ("entity_type_unknown", "entity_type_pending")
+
 
 async def search_repo_decisions(
-    mem_input: MemorySearchInput, repo_namespace: str
+    mem_input: MemorySearchInput,
+    repo_namespace: str,
+    checked: TypeCheck | None = None,
+    *,
+    dropped: str = "repo_decisions_dropped",
+    abstains: bool = True,
 ) -> tuple[MemorySearchOutput, MemorySearchInput] | Literal["dropped"] | None:
     """The decision memories in `repo_namespace` that match `mem_input`'s
     query, with the input the search settled on; None when there is nothing to
-    add or the search abstains, `dropped` on ordinary backend failures. Typed input
-    refusals propagate. The token read scope is pinned as for the base search."""
+    add, the search abstains or the repository's vocabulary names no accepted type by
+    `entity_type`, `dropped` on ordinary backend failures, noted as the degradation
+    `dropped`. `abstains` False takes the decisions whatever the search's own verdict,
+    for a caller that keeps some of them and calibrates those alone, since the verdict
+    weighs every decision ranked. Typed input refusals propagate. The token read scope is
+    pinned as for the base search. Under `entity_type`, `checked` gains how the pass
+    applied it, whatever it answers: the repository in `skipped` when its vocabulary names
+    no accepted type by it, else the pass's own `type_check`."""
     from server.memory.app.search import handle_memory_search
-    from server.memory.app.search.scoring import one_per_key, per_key_fetch
 
     # The base search already reads its own namespace.
     if repo_namespace == mem_input.namespace or not mem_input.query.strip():
@@ -51,7 +71,8 @@ async def search_repo_decisions(
         # The fact legs only: session digests do not filter on memory_type.
         legs=["memory"],
         query=mem_input.query,
-        # One item per decision key: ask for enough rows that `top_k` keys survive the trim.
+        # One row per item (`key_item`): ask for enough rows that `top_k` items survive the
+        # trim.
         top_k=per_key_fetch(mem_input.top_k),
         # Kept whole here: the merge elides them as the home search elides its own.
         explain=True,
@@ -59,8 +80,11 @@ async def search_repo_decisions(
         tags_every=mem_input.tags_every,
         exclude_tags=mem_input.exclude_tags,
         # The scoped repository's decisions pass the same tag filter, review check, date
-        # window and excluded keys as the home rows.
+        # window, type check and excluded keys as the home rows, and replaced ones are
+        # served alike.
         reviewed_only=mem_input.reviewed_only,
+        entity_type=mem_input.entity_type,
+        include_superseded=mem_input.include_superseded,
         since=mem_input.since,
         until=mem_input.until,
         exclude_keys=list(mem_input.exclude_keys),
@@ -87,6 +111,9 @@ async def search_repo_decisions(
     decision_input._merged_into_parent = True
     # Its decisions join the parent's hits, and serve their quotes where the parent's do.
     decision_input._serve_quotes = mem_input._serve_quotes
+    # What they replaced is served as the parent's facts serve it, in as many places.
+    decision_input._follow_replaced = mem_input._follow_replaced
+    decision_input._kept_hits = mem_input.top_k
     # Marked for the same reasons as the parent's, which moves them after the merge.
     decision_input._ranks_settled = mem_input._ranks_settled
     try:
@@ -96,18 +123,27 @@ async def search_repo_decisions(
     except VectorInputTooLargeError:
         raise
     except Exception as e:  # noqa: BLE001 — an additive leg never fails the caller
-        degradations.partial("loom_search", "repo_decisions_dropped", e)
+        if isinstance(e, ValidationError) and e.extra.get("reason") in _TYPE_UNKNOWN:
+            if checked is not None:
+                checked.skipped.append(repo_namespace)
+            return None  # a type the repository does not hold finds nothing there
+        degradations.partial("loom_search", dropped, e)
         log.info(
             "repo decisions search on %s/%s did not answer: %s", mem_input.org, repo_namespace, e
         )
         return "dropped"
+    if checked is not None and out.type_check is not None:
+        type_check.add(checked, out.type_check)
     # Only decision rows: no computed row, digest or entity summary from this pass.
     decisions = [h for h in out.results if h.memory_type == "decision" and h.source == "fact"]
+    # The floor served a replaced decision under it last: back behind the one that replaced
+    # it, or the cut takes it first.
+    decisions.sort(key=lambda h: h.rank_score, reverse=True)
     decisions = one_per_key(decisions, repo_namespace, mem_input.top_k)
     settled = out._settled_input
-    if out.abstain or not decisions or settled is None:
+    if (out.abstain and abstains) or not decisions or settled is None:
         if out._looked.failed:  # its vector leg failed open: not an answer of no decision
-            degradations.partial("loom_search", "repo_decisions_dropped", "vector_leg_empty")
+            degradations.partial("loom_search", dropped, "vector_leg_empty")
             return "dropped"
         return None
     for h in decisions:
@@ -123,23 +159,23 @@ def merge_memory_hits(
     base: list[_MemorySearchHit], extra: list[_MemorySearchHit], home_ns: str
 ) -> tuple[list[_MemorySearchHit], list[_MemorySearchHit]]:
     """One memory list and the `extra` hits added to it. `base` keeps its own order
-    (rank order, not always falling similarity); each `extra` hit goes after the
-    last base hit whose similarity is at least its own (the rank scores of two
-    searches do not compare). A base row its search ranked down for stale code
+    (rank order, not always falling similarity). A retained name or governed
+    definition stays ahead of the extra hits. Otherwise each extra hit goes
+    after the last base hit at least as similar. A row moved down for stale code
     (moved, or left in place with nothing to pass) holds no slot: an `extra` hit
     lands after it only when a row below it that its search did not rank down is at
     least as similar, and its `code_changed_places` counts only its own search's
-    rows. An `extra` hit whose (namespace, memory_key) the base or an earlier extra
-    hit holds is left out. Nothing is cut: the extra hits are bounded by the
-    caller's `top_k` (`search_repo_decisions` keeps one per key), and a base hit
-    pushed out would be served on no page."""
-    seen = {(h.namespace or home_ns, h.memory_key) for h in base}
+    rows. An `extra` hit whose `key_item` the base or an earlier extra hit holds is left
+    out: a replaced decision and the current one of its key are two items. Nothing is
+    cut: the extra hits are bounded by the caller's `top_k` (`search_repo_decisions`
+    keeps one per item), and a base hit pushed out would be served on no page."""
+    seen = {key_item(h, home_ns) for h in base}
     slot_sims = [_slot_similarity(b) for b in base]
     # slots[i]: the extra hits that go after the first i base hits
     slots: list[list[_MemorySearchHit]] = [[] for _ in range(len(base) + 1)]
     added: list[_MemorySearchHit] = []
     for h in sorted(extra, key=lambda x: x.similarity, reverse=True):
-        key = (h.namespace or home_ns, h.memory_key)
+        key = key_item(h, home_ns)
         if key in seen:
             continue
         seen.add(key)
@@ -154,12 +190,14 @@ def merge_memory_hits(
 
 
 def _slot_similarity(b: _MemorySearchHit) -> float:
-    """The similarity a base row holds its slot at: a governed definition stays above every
-    extra hit, and a row moved for stale code holds none."""
+    """A definition or a retained name owns its slot regardless of similarity.
+    A row moved down for stale code holds no slot."""
     if b.governed:
         return math.inf
     if code_change.moved_for_stale_code(b):
         return -math.inf
+    if b.score_components.get("named_match") and not b._code_settled:
+        return math.inf
     return b.similarity
 
 
@@ -171,7 +209,8 @@ async def memory_with_repo_decisions(
     decisions, merged into the one section. Base failures and typed input
     refusals from either read propagate. A shared row the body budget cut names
     search.query with a larger budget (`_larger_budget_next`): the leg is what
-    every page of loom_search runs."""
+    every page of loom_search runs. Under `entity_type` the section's `type_check` holds
+    the repository pass's too, whether or not a decision joins."""
     from server.memory.app.search import handle_memory_search
     from server.memory.app.search.guidance import flag_replaced
     from server.memory.app.search.request import apply_explain_default
@@ -180,21 +219,14 @@ async def memory_with_repo_decisions(
     mem_input._larger_budget_next = SEARCH_QUERY_LARGER_BUDGET_NEXT
     if not repo_namespace:
         return await handle_memory_search(mem_input)
-    extra = asyncio.create_task(search_repo_decisions(mem_input, repo_namespace))
-
-    async def stopped() -> None:
-        await asyncio.gather(extra, return_exceptions=True)
-
-    try:
-        base = await handle_memory_search(mem_input)
-    except BaseException:
-        extra.cancel()
-        try:
-            await to_its_end(stopped(), name="memory.search.repo.cleanup")
-        except asyncio.CancelledError:
-            pass  # Preserve the base read's first failure after its sibling stops.
-        raise
-    found = await extra
+    checked = TypeCheck() if type_check.asked(mem_input) else None
+    base, found = await read_beside(
+        handle_memory_search(mem_input),
+        search_repo_decisions(mem_input, repo_namespace, checked),
+        name="memory.search.repo.cleanup",
+    )
+    if checked is not None and base.type_check is not None:
+        type_check.add(base.type_check, checked)
     if not isinstance(found, tuple):
         base._looked.repo_dropped = found == "dropped"
         return base

@@ -66,6 +66,7 @@ _STORED: Final = (
     "listing_count",
     "listing_digest",
     "profile_digest",
+    "removed_version",
 )
 WHERE_MAX: Final = 10_000  # not a setting: the longest page removals_where answers
 REMOVED_PER_ADDRESS: Final = 16  # not a setting: removed records of each kind one address answers
@@ -285,6 +286,27 @@ async def count_candidates(
             {"org": org, "ns": namespace, **params},
         )
     return int((row or {}).get("n") or 0)
+
+
+async def deferred_of(
+    org: str,
+    namespace: str,
+    hashes: Sequence[str],
+    *,
+    source_name: str,
+    ch: _CHClient | None = None,
+) -> list[Removal]:
+    """Each of these addresses' newest `store_retired` record of the source a legal hold
+    deferred."""
+    return await _by_hashes(
+        org,
+        namespace,
+        hashes,
+        "state = 'deferred' AND cause = 'store_retired' AND source_name = {name:String}",
+        "ORDER BY address_sha256, changed_at DESC LIMIT 1 BY address_sha256",
+        {"name": source_name},
+        ch,
+    )
 
 
 async def deferred_uris(
@@ -532,9 +554,9 @@ async def free_deferred(
     """One page of the namespace's deferred records no active hold covers, in key order
     after `after` and below the address hash `upto` ("g" sorts above every hash): what a
     hold release may run. `holds`: the namespace's hold parameters
-    (`legal_holds.held_params_of`), read once for its pages. Read at sequential
-    consistency, as the holds are."""
-    with own_write_reads():
+    (`legal_holds.held_params_of`), read once for its pages. A decision statement, read
+    at sequential consistency as the holds are."""
+    with own_write_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE {_NS} AND state = 'deferred'"
             " AND (address_sha256, removal_id) > ({a_hash:String}, {a_id:String})"
@@ -597,12 +619,16 @@ async def rewrite(
     state: str,
     hold_ids: Sequence[int] | None,
     pass_id: str | None,
+    removed_versions: Mapping[Key, int] | None = None,
     ch: _CHClient | None = None,
 ) -> set[Key]:
     """A new version of each record in `state`, every other column carried; `hold_ids`
-    and `pass_id` replaced unless None. Only a record whose stored row is still in the
-    state it was read in is written: one another writer moved since (a removal over a
-    candidate being cancelled) or with no stored row is left. Answers the keys written."""
+    and `pass_id` replaced unless None. `removed_versions` is record key to the version
+    of the head read at its address, which the new version of that record holds
+    (`removed_version`); a record it does not name carries the one it stored. Only a
+    record whose stored row is still in the state it was read in is written: one another
+    writer moved since (a removal over a candidate being cancelled) or with no stored row
+    is left. Answers the keys written."""
     read = {(r.address_sha256, r.removal_id): r.state for r in records}
     heads = await stored(org, namespace, list(read), ch=ch)
     changes: dict[str, Any] = {"state": state}
@@ -610,8 +636,15 @@ async def rewrite(
         changes["hold_ids"] = [int(h) for h in hold_ids]
     if pass_id is not None:
         changes["pass_id"] = pass_id
+    held = removed_versions or {}
     kept = {key: row for key, row in heads.items() if row["state"] == read.get(key)}
-    await insert([rewritten(row, **changes) for row in kept.values()], ch=ch)
+    await insert(
+        [
+            rewritten(row, **changes, **({"removed_version": held[key]} if key in held else {}))
+            for key, row in kept.items()
+        ],
+        ch=ch,
+    )
     return set(kept)
 
 
@@ -631,30 +664,35 @@ async def due_for_purge(
     return [(str(r["org"]), str(r["namespace"]), removal(r)) for r in rows]
 
 
-PURGED_MAX: Final = 100_000  # not a setting: purged documents one list of addresses answers
+PURGED_MAX: Final = 100_000  # not a setting: purged record rows one list of addresses answers
 
 
-async def purged_at(
+async def purges(
     addresses: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
-) -> list[tuple[str, str, str, str, datetime]]:
+) -> list[tuple[str, str, str, str, int, datetime]]:
     """The documents the privacy records in state `purged` name at these addresses of any
     org, each (org, namespace, address hash), as (org, namespace, address hash, doc_id,
-    purged at): the zero UUID for a record of a row with none, and when the newest
-    record of the document entered the state, by which every version the address held
-    below the purge's floor was gone. What a reconcile after a restore reads for a page
-    of Postgres heads, and a publication for a page of claimed deliveries. A decision
-    statement, as a record it misses leaves the head of a purged document in place, or
-    sends a delivery of one. One statement for each list of addresses a parameter
-    carries; a list that answers more than `PURGED_MAX` documents raises."""
+    below, purged at), one row for each document id and version: the zero UUID for a
+    record of a row with none, `below` the version of the head the removal read
+    (`removed_version`, 0 for a record that holds none), and when the newest such record
+    entered the state, by which every version the address held below the purge's floor
+    was gone. What a reconcile after a restore reads for a page of Postgres heads, a
+    publication for a page of claimed deliveries, and `documents._newest` for the heads
+    still owed it would serve. A decision statement, as a record it misses leaves the
+    head of a purged document in place, sends a delivery of one, or serves one. One
+    statement for each list of addresses a parameter carries; a list that answers more
+    than `PURGED_MAX` rows raises."""
     with own_write_reads(), decision_reads():
         rows = await query_all_sliced(
             ch or _default_client(),
             "SELECT org, namespace, toString(address_sha256) AS address_sha256,"
-            f" toString(doc_id) AS doc_id, max(changed_at) AS purged_at FROM {TABLE} FINAL"
+            " toString(doc_id) AS doc_id, removed_version AS below,"
+            f" max(changed_at) AS purged_at FROM {TABLE} FINAL"
             " WHERE (org, namespace, address_sha256)"
             " IN {at:Array(Tuple(String, String, FixedString(64)))}"
             " AND kind = 'privacy' AND state = 'purged'"
-            " GROUP BY org, namespace, address_sha256, doc_id LIMIT {lim:UInt32}",
+            " GROUP BY org, namespace, address_sha256, doc_id, removed_version"
+            " LIMIT {lim:UInt32}",
             {"at": sorted(set(addresses))},
             "at",
             ceiling=PURGED_MAX,
@@ -665,6 +703,7 @@ async def purged_at(
             str(r["namespace"]),
             str(r["address_sha256"]),
             str(r["doc_id"]),
+            int(r["below"]),
             as_aware_utc(r["purged_at"]),
         )
         for r in rows

@@ -10,8 +10,9 @@ row per token (`is_admin`).
 The claim itself, S, is an HMAC under a key derived from the first cell's root secret, over
 the org, its create request's hash and its claim version, so the first cell recomputes it
 for a replayed create and stores nothing it could leak. The stored hash also covers the
-email a sign-up's own claim was made for: S is 32 bytes of key material, so the hash cannot
-be tested against candidate emails.
+email a claim is bound to (a sign-up's verified email, or the `owner_email` a create or a
+reissue names), so the binding is read from the hash, never from the row: S is 32 bytes of
+key material, so the hash cannot be tested against candidate emails.
 """
 
 from __future__ import annotations
@@ -116,8 +117,8 @@ def secret(org: str, request_hash: bytes, claim_version: int) -> str:
 
 
 def stored_hash(claim: str, org: str, email: str = "") -> bytes:
-    """What the directory stores of `claim`: a SHA-256 over it, the org and the email a
-    sign-up's own claim was made for ('' for a claim a platform admin issued)."""
+    """What the directory stores of `claim`: a SHA-256 over it, the org and the email the
+    claim is bound to ('' for an unbound claim)."""
     parts = _fields(claim.encode(), org.encode(), email.strip().lower().encode())
     return hashlib.sha256(parts).digest()
 
@@ -135,19 +136,23 @@ class Claimable:
     claimed_at: datetime | None
     now: datetime
 
-    @property
-    def binds_email(self) -> bool:
-        """Whether the claim's hash covers an email: a sign-up's own claim does, a claim a
-        platform admin reissued does not."""
-        return self.origin == "self_service" and self.claim_version == 1
+    def bound_email(self, claim: str, email: str = "") -> str | None:
+        """The email `claim` is bound to when it is this org's live claim: `email` when the
+        stored hash covers it, '' when the claim is bound to none. None for a claim that is
+        not live, and for a bound claim posted without its email or with another."""
+        if self.claim_hash is None or self.claimed_at is not None or self.expires_at is None:
+            return None
+        if self.expires_at <= self.now:
+            return None
+        posted = email.strip()
+        for tried in (posted, "") if posted else ("",):
+            if hmac.compare_digest(self.claim_hash, stored_hash(claim, self.org, tried)):
+                return tried
+        return None
 
     def admits(self, claim: str, email: str = "") -> bool:
         """Whether `claim` posted with `email` is this org's live claim."""
-        if self.claim_hash is None or self.claimed_at is not None or self.expires_at is None:
-            return False
-        if self.expires_at <= self.now:
-            return False
-        return hmac.compare_digest(self.claim_hash, stored_hash(claim, self.org, email))
+        return self.bound_email(claim, email) is not None
 
 
 async def claimable(org: str) -> Claimable | None:

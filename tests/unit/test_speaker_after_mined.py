@@ -2,11 +2,12 @@
 suppression entry costs one keyed read, a document that is no meeting, chat or page mapped
 by its blocks' authors never fails its mining over entries that cannot be read, and a held
 meeting's quoting decisions are written on its wait row before they are purged, and purged
-again by key from that row by each later pass until a purge confirms them."""
+again by key from that row by each later pass until a purge confirms them. A mirror's copy
+is judged by the entries of the namespace the mirror serves, as the release judges it."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ from server.knowledge.app import document_state, speaker_documents
 from server.knowledge.app.document_state import HeadFacts
 
 URI = "gdrive://acme/files/f1"
+MIRROR = "acl-0123456789abcdef0123abcd"
 
 
 def _facts(metadata: dict[str, Any], *, deleted: bool = False) -> HeadFacts:
@@ -92,26 +94,40 @@ async def test_unreadable_entries_fail_a_turn_mapped_document(
         await speaker_saga.after_mined("o", "eng", URI)
 
 
-async def _world(monkeypatch: pytest.MonkeyPatch, *, held: bool) -> tuple[Any, Any]:
-    """A held (or unheld) meeting quoting Ana, whose entry keeps her out of `sw.NS`."""
+async def _world(
+    monkeypatch: pytest.MonkeyPatch, *, held: bool, mirror: str = "", by_name: bool = False
+) -> tuple[Any, Any]:
+    """A held (or unheld) meeting quoting Ana, whose entry keeps her out of `sw.NS`; with
+    `mirror`, the meeting and its decision are a copy in that live mirror of `sw.NS`, which
+    holds no entry, and the request includes the mirror. `by_name`: her turn and the entry
+    name her by her name alone."""
     from server.knowledge.app import suppression
+    from server.knowledge.domain.discussion import Participant
     from tests.unit import speaker_world as sw
 
+    ns = mirror or sw.NS
     world = sw.World().install(monkeypatch)
-    meeting = sw.meeting(URI, [("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)])
+    ana = Participant("Ana Ruiz", "", "") if by_name else sw.ANA
+    meeting = sw.meeting(URI, [("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)], (ana, sw.BEN), ns=ns)
     world.add(meeting)
+    if mirror:
+        world.live_mirrors = {sw.NS: mirror}
     if held:
-        world.holds[(sw.NS, URI)] = (7,)
-    decision = sw.decision("k1", URI)
+        world.holds[(ns, URI)] = (7,)
+    decision = sw.decision("k1", URI, ns=ns)
     world.quoting[URI] = [decision]
     world.stored_keys.add(decision.key)
-    se = sw.entry_of(sw.stored(sw.request()))
+    req = sw.request(
+        names=["Ana Ruiz"] if by_name else (),
+        mirrors={mirror: "include"} if mirror else None,
+    )
+    se = sw.entry_of(sw.stored(req))
 
     async def suppressor(org: str, ns: str) -> Any:
-        return suppression.Suppressor.of(org, [se])
+        return suppression.Suppressor.of(org, [se] if ns == sw.NS else [])
 
     async def entry(org: str, ns: str, entry_id: str) -> Any:
-        return se if entry_id == se.entry_id else None
+        return se if (ns, entry_id) == (sw.NS, se.entry_id) else None
 
     async def head_facts(org: str, ns: str, uris: list[str]) -> dict[str, HeadFacts]:
         return {URI: _facts({"ingested_format": "transcript"})}
@@ -160,6 +176,84 @@ async def test_a_key_left_unconfirmed_fails_the_try_and_the_next_purges_it_by_ke
     assert world.purged_keys == [[decision.key]] * 3
     assert not world.stored_keys
     assert len(world.waits) == 1  # only the pass that found the key writes it on the row
+
+
+def _placed_onto(world: Any) -> Any:
+    """The meeting's mined change placed onto another document's decision as a version
+    said before its current one (r1) and as a superseded proposal (prop-1), both quoting
+    Ana: the current version (r2) does not, so the decision is not one to purge."""
+    from tests.unit import speaker_world as sw
+
+    [mined] = world.quoting[URI]
+    placed = replace(mined, quoting=False, quoted=frozenset({"r1", "prop-1"}))
+    world.quoting[URI] = [placed]
+    proposal = replace(sw.version("prop-1", sw.SHIP), status="superseded", proposal=True)
+    world.decision_versions[placed.key] = [
+        sw.version("r1", sw.SHIP, memory_versions=(2,)),
+        sw.version("r2", "We ship after the review", current=True, memory_versions=(3,)),
+        proposal,
+    ]
+    return placed
+
+
+async def test_a_held_meetings_change_placed_as_an_earlier_version_or_a_proposal_is_scrubbed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a held meeting's mining leaves the person's words in a version that is
+    not current or in a proposal it placed onto another document's decision: the decision
+    stays, that version scrubbed and that proposal deleted as `speaker.decisions` keeps
+    one, and nothing is purged or written on the wait row."""
+    world, _se = await _world(monkeypatch, held=True)
+    placed = _placed_onto(world)
+    assert await speaker_saga.after_mined("o", "eng", URI) == 0
+    assert world.waits == [] and world.purged_keys == []
+    assert world.kept_changes == [
+        ("restamp", placed.key, (["r1"], [])),
+        ("scrub", placed.key, {"r1": [2]}),
+        ("proposals", placed.key, ["prop-1"]),
+    ]
+    assert placed.key in world.stored_keys
+
+
+async def test_a_scrub_left_by_a_held_meetings_mining_fails_its_try(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the failed keep skips the cache drop: the restamp before it already
+    changed the decision, so a cached answer may still quote the person."""
+    world, _se = await _world(monkeypatch, held=True)
+    _placed_onto(world)
+    world.stamp_left = 1
+    with pytest.raises(speaker_saga.SpeakerPurgeIncomplete):
+        await speaker_saga.after_mined("o", "eng", URI)
+    assert world.calls[-1] == "drop_caches"
+
+
+async def test_a_held_mirror_copys_quoting_decision_is_purged_by_its_namespaces_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the mining of a copy in a mirror reads the mirror's own entries, of which
+    it holds none: the decision mined from the copy quoting Ana stays readable until the
+    hold is released. The entry is that of the namespace the mirror serves, and the wait
+    row in the mirror names it, as the saga's own wait rows there do."""
+    world, se = await _world(monkeypatch, held=True, mirror=MIRROR)
+    [decision] = world.quoting[URI]
+    assert await speaker_saga.after_mined("o", MIRROR, URI) == 1
+    [wait] = world.waits
+    assert (wait["namespace"], wait["suppression_entry"]) == (MIRROR, se.entry_id)
+    assert world.purged_keys == [[decision.key]]
+    assert not world.stored_keys
+
+
+@pytest.mark.parametrize(("mirror", "purged"), [("", 1), (MIRROR, 0)], ids=["namespace", "mirror"])
+async def test_a_name_alone_matches_none_in_a_mirrors_copy(
+    monkeypatch: pytest.MonkeyPatch, mirror: str, purged: int
+) -> None:
+    """Fails when the mining of a mirror's copy purges a decision of a turn that names the
+    person by a name alone, which the release keeps there since another person may share
+    the name; in the namespace itself such a turn counts."""
+    world, _se = await _world(monkeypatch, held=True, mirror=mirror, by_name=True)
+    assert await speaker_saga.after_mined("o", mirror or "eng", URI) == purged
+    assert bool(world.purged_keys) is bool(purged)
 
 
 async def test_an_unheld_meeting_leaves_its_decisions_to_the_saga(

@@ -586,15 +586,20 @@ async def project_revised_edges(
     value still names) and, unless declared, of the names mined from the value. Written
     before the close of what the revision dropped, so an edge its new value still names
     stays open. A row that holds no edge (`holds_edges`: retired, ended, ...) projects
-    none. A 'high' row's value is never mined: it projects the pairs of the list it has,
-    fenced as `memory.set` fences them (`graph_holders.edge_holder`). A revision of the
+    none, nor does one with a label or removals (`derives_graph`). A 'high' row's value is
+    never mined: it projects the pairs of the list it has, fenced as `memory.set` fences
+    them (`graph_holders.edge_holder`). A revision of the
     `same_value` the row held projects only the pairs the row does not link at that
     value yet: a pair it links keeps its links, its weight and its edge as it is, open
     or ended, as a `memory.set` of an unchanged value leaves them. Fail-open: a failed
     write is recorded for the projection repair to replay without the pairs read as
     linked, but for a 'high' row, whose content no failure payload names."""
     high = row.get("sensitivity") == "high"
-    if not graph_holders.holds_edges(row) or (high and entities is None):
+    if (
+        not graph_holders.holds_edges(row)
+        or not graph_holders.derives_graph(row)
+        or (high and entities is None)
+    ):
         return
     scope = SimpleNamespace(tags=row.get("tags"), source_trace=row.get("source_trace", ""))
     ents = set_entities.revision_entities_for_projection(

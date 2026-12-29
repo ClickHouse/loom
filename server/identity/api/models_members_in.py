@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from typing import Annotated, Final
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import ConfigDict, Field, StringConstraints
 
 from server.core.principals import ID_PATTERN
+from server.core.read_envelope import SparseEnvelope
 from server.operations.reply_shape import ReplyResume
 
 # A larger conversation splits its list or answers under an open audience.
@@ -47,7 +48,7 @@ class IdentityMembersInInput(ReplyResume):
     )
 
 
-class IdentityMembersInOutput(BaseModel):
+class IdentityMembersInOutput(SparseEnvelope):
     all_members: bool = Field(
         description="True only when every person resolved to a Loom identity in the group."
     )

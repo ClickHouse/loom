@@ -74,6 +74,18 @@ async def test_a_prompt_is_claimed_once_per_interval(store: Store) -> None:
     assert await live(store, "U1", t0 + WEEK)
 
 
+async def test_a_claim_given_back_lets_the_line_go_again(store: Store) -> None:
+    t0 = now()
+    assert await claim(store, "U1", t0)
+    # Only the claim made at that time goes: another time's stands.
+    later = t0 + timedelta(seconds=1)
+    await store.release_prompt(PLATFORM, WORKSPACE, "U1", "consent", "consent", later)
+    assert not await claim(store, "U1", later)
+    await store.release_prompt(PLATFORM, WORKSPACE, "U1", "consent", "consent", t0)
+    assert not await live(store, "U1", later)
+    assert await claim(store, "U1", later)
+
+
 async def test_of_claims_made_at_once_exactly_one_wins(store: Store) -> None:
     t0 = now()
     won = await asyncio.gather(*(claim(store, "U1", t0) for _ in range(8)))
@@ -182,8 +194,11 @@ def test_a_state_key_holds_32_bytes_or_more(tmp_path: Path) -> None:
 async def test_the_migration_applies_once_under_two_starts(
     backend: Backend, tmp_path: Path
 ) -> None:
-    # A store as the previous release left it, before the delegation tables.
+    # A store as the previous release left it, before the delegation tables and every
+    # migration after them.
     undo = (
+        "DROP INDEX chat_turns_unsettled",
+        "ALTER TABLE chat_turns DROP COLUMN stop_requested_at",
         "DROP TABLE chat_delegation",
         "DROP TABLE chat_prompts",
         "UPDATE chat_app_meta SET value = '1' WHERE key = 'schema_version'",
@@ -210,4 +225,4 @@ async def test_the_migration_applies_once_under_two_starts(
             await s.close()
     query = "SELECT value FROM chat_app_meta WHERE key = 'schema_version'"
     rows = await backend.pg(query) if backend.kind == "postgres" else backend.lite(query)
-    assert [row[0] for row in rows] == ["2"]
+    assert [row[0] for row in rows] == ["3"]

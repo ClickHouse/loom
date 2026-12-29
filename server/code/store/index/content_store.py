@@ -201,18 +201,6 @@ def chunk_ids(
     ]
 
 
-def chunk_tables() -> list[str]:
-    """The chunk table of every vector table: the served one and each configured
-    second-model or prefix twin table."""
-    from server.core.vectors.code_tables import DEFAULT_TABLE, mapping
-
-    tables = [DEFAULT_TABLE]
-    for table, _dim in mapping().values():
-        if table not in tables:
-            tables.append(table)
-    return tables
-
-
 async def store_tables(ch: Any, *, with_text: bool = False) -> list[str]:
     """Every table Loom names that holds, or held, chunk rows: the `code_` tables of Loom's
     database that have an org, a namespace, a chunk id and a model, a prefix twin's among them,
@@ -220,7 +208,10 @@ async def store_tables(ch: Any, *, with_text: bool = False) -> list[str]:
     No table is taken by its columns alone: one whose name is no `code_` one and that the
     mapping does not name is not Loom's, nor is one whose engine keeps no newest row (a plain
     copy an operator made), since every chunk table is read `FINAL`. `with_text`: only those
-    that hold a chunk's text, which a prefix twin's own table does not."""
+    that hold a chunk's text, which a prefix twin's own table does not; one a twin shares with a
+    model whose mapping was removed does."""
+    from server.core.vectors.code_tables import DEFAULT_TABLE, mapping
+
     columns = ["org", "namespace", "chunk_id", "embedding_model", *(["content"] * with_text)]
     rows = await ch.query_all(
         "SELECT table FROM system.columns WHERE database = currentDatabase()"
@@ -231,7 +222,9 @@ async def store_tables(ch: Any, *, with_text: bool = False) -> list[str]:
         " GROUP BY table HAVING count() = length({columns:Array(String)})",
         {"columns": columns},
     )
-    return sorted({f"loom.{r['table']}" for r in rows} | set(chunk_tables()))
+    twins = set(twin_labels()) if with_text else set()
+    named = {table for label, (table, _dim) in mapping().items() if label not in twins}
+    return sorted({f"loom.{r['table']}" for r in rows} | named | {DEFAULT_TABLE})
 
 
 async def holds_own_rows(ch: Any, org: str, ns: str) -> bool:

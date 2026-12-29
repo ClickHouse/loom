@@ -398,26 +398,31 @@ after the rollout started, the pods already carry the token and the retry does n
 every upgrade's `post-upgrade` Job reseals what is left, and `loom secrets reseal` does it
 by hand.
 
-Every upgrade first runs a `pre-upgrade` Job, before every other hook:
-`loom secrets reseal --check-open` from the new image. When a stored value does not open
+Helm runs `loom secrets reseal --check-open` from the new image in a `pre-upgrade`
+Job before every other hook. When a stored value does not open
 under the sealing root or `LOOM_SEALING_SECRET_PREVIOUS`, the upgrade stops there with
-nothing changed, and the Job's log names each value. From a release older than 1.5.0,
-upgrade to 1.5.0 first: its `post-upgrade` reseal moves the values sealed under
-`LOOM_JWT_SECRET` to the sealing root. From 1.5.0 on, set the root that sealed them as
-`secrets.sealingSecretPrevious`, run `loom secrets reseal` in a pod of the running release,
-which moves those it opens, or enter each value again. When the check cannot run (no
+nothing changed, and the Job's log names each value. From 1.4 on ClickHouse alone,
+complete the [offline credential import](./upgrades.md#clickhouse-docker-deployments-on-14)
+in the destination image during the full stop, before this Job. The import does
+not support the Postgres authority. With a separate sealing root, set the root
+that sealed the values as `secrets.sealingSecretPrevious`, run `loom secrets reseal`
+in a pod of the running release to move the values it opens, or enter each value
+again. When the check cannot run (no
 sealing root set, a key manager or a store that does not answer), the upgrade stops the
 same way and the log says why. The check reads every stored value, a row per span a
 document's screening holds included, and verifies each in turn, tens of thousands a second
 on the Job's one CPU. Past `sealingCheck.activeDeadlineSeconds` (600 by default) Kubernetes
 stops the Job and the upgrade fails with nothing changed: for a deployment that holds tens
 of millions, raise it, and the upgrade's `--timeout` above it. After the upgrade from 1.5.0,
-run the check once more in a pod of this release. Argo CD would run that Job before every
-sync, the first one too, while the release's ClickHouse may not exist yet, so the Job
-carries `argocd.argoproj.io/hook: Skip` and Argo CD never runs it. There, before the sync
-that moves to this release, see
-`kubectl exec deploy/loom -- loom secrets reseal --check-open` exit 0 on the running
-release, Loom 1.5.0 or later ([upgrades](./upgrades.md#the-sealing-root)).
+run the check once more in a pod of this release.
+
+Argo CD skips the Job (`argocd.argoproj.io/hook: Skip`) because the first sync
+can precede ClickHouse creation. Before syncing an upgrade from 1.4 on ClickHouse
+alone, complete the [offline import](./upgrades.md#clickhouse-docker-deployments-on-14)
+with Loom stopped. Its final `loom secrets reseal --check-open` must exit 0 in
+the destination image. For a deployment already using a separate sealing root
+on Loom 1.5.0 or later, run `kubectl exec deploy/loom -- loom secrets reseal --check-open`
+on the running release and check that it exits 0 before syncing the upgrade.
 
 Every `helm rollback` first runs `loom deployment publish --check` with the target
 revision's env, and refuses a rollback whose root secret or embedding settings are not the
@@ -982,6 +987,102 @@ address, the job count and every `LOOM_EXTRACTOR_STT_*` name, which the chart se
 the values above. The startup check transcribes a bundled clip before the pod is ready,
 which takes a minute or more; the startup probe waits up to 10 minutes.
 
+## Content embedder
+
+`contentEmbedder.enabled: true` runs a regional embedder for content namespaces under the
+Postgres authority ([the content
+embedder](../architecture/content-shards.md#the-content-embedder)): an open-source inference
+server on a GPU, serving one open-weights embedding model over the OpenAI-compatible
+embeddings wire format, as a Deployment, a Service and a NetworkPolicy named
+`<release>-content-embedder`. It is off by default, and content then embeds with the
+embedding provider's 1,024-dimension prefix; it becomes the default at scale only once the
+answer-quality gate and the cost gate pass ([the cost
+check](../benchmarks/running.md#self-hosted-embedder-cost)). It needs the Postgres
+authority: `postgres.host`, or `LOOM_STORAGE_AUTHORITY=postgres` in `env`, `extraEnv`,
+`settingsFile` or, without `secrets.existingSecret`, `secrets.extra`. Content embeds only
+under it, so the render refuses the embedder otherwise. The render cannot read
+`secrets.existingSecret`, `envFrom` or an `extraEnv` `valueFrom`, so a release setting the
+authority only there sets it in `env` too.
+
+```yaml
+contentEmbedder:
+  enabled: true
+  model: <hub id of the model>
+  revision: <the 40-character hub commit id to read it at>
+  maxInputTokens: <the model's context in tokens>
+  download:
+    to:
+      - podSelector: { matchLabels: { app: egress-proxy } }
+        namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: proxy } }
+    port: 3128
+  env:
+    HTTPS_PROXY: http://egress-proxy.proxy:3128
+secrets:
+  contentEmbedderKey: <openssl rand -hex 24>
+```
+
+- The model answers at 1,024 dimensions. A hub id is read at start into the pod's cache (an
+  emptyDir of `cache.sizeLimit`, 8 GiB) at `revision`, a 40-character commit id, which is
+  required, through `download.to`, the hub's or a proxy's NetworkPolicy peers on
+  `download.port` (443), plus DNS unless `download.allowDns` is false. A branch or tag fails
+  the render: it can move, and a pod started later would serve other weights under the same
+  name. A model named `/models/<dir>` is read from `models.volume`, a volume of your own
+  mounted read-only at `/models`, and the pods reach nothing. The directory is the model's
+  name, so new files go in a new directory, such as `/models/<model>-<commit>`. A `/0`, an
+  empty selector and a hub id without peers fail the render.
+- `maxInputTokens`, the model's context in tokens, is required and at most
+  `maxBatchTokens`. The server cuts a longer input to its head, so the Loom pods get it as
+  `LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS` and fit each input within 80% of it by their own
+  cl100k count: they cut each query, bound each window and refuse a longer chunk before
+  sending it. A text the model's tokenizer splits into more than 1.25 times as many tokens
+  still passes, and the server embeds only its head; for a model whose tokenizer splits
+  your text that much finer, state less than its context.
+- The Loom web and workers pods get `LOOM_CONTENT_EMBEDDING_PROVIDER=compatible`,
+  `LOOM_CONTENT_EMBEDDING_BASE_URL` at the Service on 8080 and
+  `LOOM_CONTENT_EMBEDDING_MODEL`, `<model>@<revision>` or the directory, which the server
+  answers as; the render refuses those names in `env`, `extraEnv`, `secrets.extra` and the
+  settings file. An answer that names another model fails as the endpoint being down.
+  Content namespaces switch from the prefix to that model one at a time
+  ([a change of model](../architecture/content-shards.md#a-change-of-model)).
+- A new model or revision, or turning the embedder off, is a new embedding space that each
+  namespace switches to in turn, a few at a time, each re-embedding its chunks. In the same
+  upgrade, set `previous` to the old `model` and `revision`: a server of it,
+  `<release>-content-embedder-previous`, with its own Service and NetworkPolicy, embeds the
+  queries of the namespaces still serving it, and the Loom pods get
+  `LOOM_CONTENT_EMBEDDING_PREVIOUS_MODEL` and `_PREVIOUS_BASE_URL`. `previous.replicaCount`
+  sets its replicas, 1 by default and at least 1. It runs with `enabled` off as well, so a
+  rollback to the prefix keeps it. Without it, a namespace still serving the old model
+  searches without its vector leg, from its lexical leg alone, until its switch ends. Clear
+  `previous` once no namespace serves the old model ([a change of
+  model](../architecture/content-shards.md#a-change-of-model) has the query), and change the
+  model again only then, since only one previous model is kept.
+- The key is the release Secret's `LOOM_CONTENT_EMBEDDING_API_KEY`:
+  `secrets.contentEmbedderKey` (16 characters or more), or that key in
+  `secrets.existingSecret`. The server takes it as its API key and the Loom pods send it, so
+  a new key restarts both. The embedder's pods read that one key, mount no service-account
+  token, run as uid 10001 on a read-only root filesystem with every capability dropped, and
+  carry labels no other policy or Service selects. Their NetworkPolicy admits the release's
+  web and workers pods on 8080, and either form of the Loom pods' policy allows egress to
+  them.
+- The server batches the inputs of every Loom pod's calls, whatever their org, and keeps no
+  state. It takes inputs in arrival order, so while it embeds a backfill a search's query
+  embed waits behind the inputs queued before it. Its log level is `warn`, which drops its
+  per-request info line, and its spans are off, so its log holds no input; it exports no
+  trace, and `contentEmbedder.env` refuses `LOG_LEVEL`, `API_KEY` and `OTLP_ENDPOINT`.
+  Loom's own query cache is keyed by org.
+- The Service is plain HTTP inside the cluster. A call carrying a restricted namespace's
+  content goes to it only once `model_endpoint_insecure_allowed` lists its host,
+  `<release>-content-embedder`, or `<release>-content-embedder-previous`, with a reason
+  ([model endpoint posture](../architecture/security.md#model-endpoint-posture)); without
+  that, such a call answers `MODEL_ENDPOINT_INSECURE`.
+- The image is pinned by digest (`image.digest`, required): the default is the release built
+  for H100-class GPUs; another architecture takes the same release's image for it, by its
+  digest. `resources` asks for one GPU, `nodeSelector` and `tolerations` place the pods on
+  GPU nodes, and `maxBatchTokens` (16,384) bounds one batch.
+- With the endpoint down, a content embed answers `PROVIDER_UNAVAILABLE` after its retries
+  (`embedding_retry_total_s`), or `RETRY_BUDGET_EXHAUSTED` once the process's retries pass
+  their share, and nothing is cached.
+
 ## Vertex AI on GKE
 
 Use the Loom pods' Kubernetes service account as the workload identity. Configure
@@ -1022,8 +1123,13 @@ latency and server-fault objectives (`objectives`), the ClickHouse pool (`clickh
 missing telemetry and file descriptors (`process`), failing workers, the audit verifier and
 the integrity census (`workers`), the code-index fleet (`code-tiers`), the vector index
 cache (`vector-index`), the CPU of each search leg (`search`), trust surges and sign-up
-floods (`auth`), retention TTLs
-(`retention`) and the usage meter (`meter`).
+floods (`auth`), retention TTLs (`retention`), the usage meter (`meter`), erasure
+compaction (`erasure`), bot run records (`labels`), live legs and live sources (`live`),
+throttled upstreams and catalog probes (`sources`), stale access lists (`access`), the
+governance journal's drain (`governance`), backups and patch folds (`backup`), overdue
+credential rotations (`credentials`), extractors below their precision floor (`links`),
+assistant answer quality after a change (`answers`), orphan trace roots (`tracing`) and
+decision strata below the quality gate (`quality`).
 With `postgres.host` it adds the Postgres pools, retention sweeps, bloat, wraparound and
 the vacuum horizon (`postgres`), and the delivery pipeline (`delivery`). Each alert's
 runbook is a section of [alerts](./alerts.md), which its `runbook_url` annotation links
@@ -1054,7 +1160,20 @@ searches may average, one for each part whose graph a search loads,
 CPU seconds one search may spend at p95 in a document leg and in a memory leg,
 `signupOrgsPerHour`
 the orgs self-service sign-ups may create in an hour, and `jitOrgsPerHour` the personal
-orgs platform sign-ins may create in an hour.
+orgs platform sign-ins may create in an hour. For `LoomAnswerQualityShift` to fire within
+a day of a build or live-settings change, the 24-hour share of assistant answers that are
+unsupported or have a citation or name that failed its check must exceed
+`answerTrailShiftRatio` times its share over the week before, over at least
+`answerTrailMinAnswers` answers in those 24 hours. Those 24 hours hold the hours before
+the change, so at 1.5 a doubling fires about 12.5 hours after it
+([runbook](./alerts.md#loomanswerqualityshift)). `traceOrphansThreshold` (0) is the trace
+roots one process may export in an hour, outside any request, worker pass or registered
+origin, before `LoomTraceOrphans` warns ([runbook](./alerts.md#loomtraceorphans)).
+`LoomStuckWork` warns when the oldest request, answer or live leg of a process has run
+`stuckWorkBudgetFactor` (2) times its budget for `stuckWorkFor` (`10m`): it fires about
+ten minutes after the process logs its stuck line, which the process writes at the first
+metrics export that reads the work at twice its budget
+([runbook](./alerts.md#loomstuckwork)).
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
 `make check-alerts` renders the rules and runs their promtool tests, and
 `tests/unit/test_alert_inventory.py` fails on a rule without a row in [what to alert

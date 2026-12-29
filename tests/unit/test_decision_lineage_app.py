@@ -86,6 +86,7 @@ class _Store:
         self.writes: list[LineageEdge] = []
         self.rewrites: list[tuple[LineageEdge, int]] = []
         self.landed = True
+        self.forms: list[str] = []  # each rewrite's form
         monkeypatch.setattr(decision_sources, "edges_of_decisions", self.edges_of_decisions)
         monkeypatch.setattr(decision_sources, "write_edges", self.write_edges)
         monkeypatch.setattr(decision_sources, "rewrite_edges", self.rewrite_edges)
@@ -104,6 +105,7 @@ class _Store:
 
     async def rewrite_edges(self, pairs: Any, **kw: Any) -> list[LineageEdge]:
         self.rewrites.extend(pairs)
+        self.forms.append(kw.get("form", "plain"))
         return [] if self.landed else [e for e, _over in pairs]
 
 
@@ -170,6 +172,26 @@ async def test_record_mined_replaces_only_what_it_may(
         assert st.rewrites == []
 
 
+@pytest.mark.parametrize(
+    ("stored", "row", "left"),
+    [
+        ({"state": "refused"}, {}, True),
+        ({"cause": "erasure"}, {}, True),
+        ({"state": "kept", "kept_by": "pinned"}, {}, True),
+        ({"state": "retired", "cause": "deleted"}, {"tombstoned_at": "2026-01-01"}, True),
+        ({"state": "retired", "cause": "deleted"}, {}, False),
+        ({"state": "kept", "kept_by": "pinned", "memory_id": M1}, {}, False),
+        ({}, {}, False),
+    ],
+    ids=["refused", "erasure", "kept", "retired, row gone", "retired", "earlier kept", "live"],
+)
+def test_a_fresh_edge_leaves_as_stored_only_what_it_never_replaces(
+    stored: dict[str, Any], row: dict[str, Any], left: bool
+) -> None:
+    mined = _row(**row)
+    assert decision_lineage.left_as_stored(_edge(mined, **stored), mined) is left
+
+
 async def test_the_edges_of_a_run_are_one_read_and_one_insert(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -231,6 +253,22 @@ async def test_record_mined_answers_the_rewrites_that_did_not_land(
     st.landed = False
     fresh = _fresh(row)
     assert await decision_lineage.record_mined("o", [(row, fresh)]) == [fresh]
+
+
+async def test_a_placement_rewrites_an_edge_that_differs_in_what_it_supports_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a placement onto a decision this document is a source of leaves its
+    stored edge naming the version and stance it stored because its words read alike, or
+    when a re-mine rewrites an edge for its versions or stance."""
+    row = _row()
+    fresh = replace(_fresh(row), record_ids=("v3",), stance="changes")
+    stored = replace(fresh, record_ids=("v2",), stance="restates", version=7)
+    st = _Store(monkeypatch, [stored])
+    await decision_lineage.record_mined("o", [(row, fresh)])
+    assert st.rewrites == []
+    await decision_lineage.record_mined("o", [(row, fresh)], form="placed")
+    assert st.rewrites == [(fresh, 7)] and st.forms == ["plain", "placed"]
 
 
 async def test_an_earlier_edge_at_another_address_is_left(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -596,6 +634,7 @@ class _Marks:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, edges: list[LineageEdge]) -> None:
         self.edges = edges
         self.pages: list[tuple[str, str]] = []
+        self.suffixes: list[str] = []
         self.by_documents: list[list[str]] = []
         self.sets: list[tuple[list[LineageEdge], dict[str, Any]]] = []
         self.short = 0
@@ -605,11 +644,13 @@ class _Marks:
         monkeypatch.setattr(decision_sources, "set_edge_state", self.set_edge_state)
 
     async def edges_of_source(
-        self, org: str, namespace: str, name: str, *, after: Any, limit: int
+        self, org: str, namespace: str, name: str, *, after: Any, limit: int, uri_suffix: str
     ) -> list[LineageEdge]:
         self.pages.append(after)
+        self.suffixes.append(uri_suffix)
         mine = sorted(
-            (e for e in self.edges if e.source_name == name), key=lambda e: (e.key[4], e.source_uri)
+            (e for e in self.edges if e.source_name == name and e.source_uri.endswith(uri_suffix)),
+            key=lambda e: (e.key[4], e.source_uri),
         )
         return [e for e in mine if (e.key[4], e.source_uri) > after][:limit]
 
@@ -684,6 +725,46 @@ async def test_mark_source_pages_by_key_and_narrows_to_addresses(
     assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:2"]]
 
 
+async def test_mark_source_in_a_mirror_takes_the_copies_its_suffix_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a stamp given a mirrored source's suffix takes an edge citing another
+    source's copy of the same name, by the pages or by the addresses: in a mirror a
+    document is its source's by the id its address ends in, never by its name."""
+    marks = _Marks(monkeypatch, [_cited("decision:1", "a.md#s1"), _cited("decision:2", "a.md#s0")])
+    out = await decision_lineage.mark_source(
+        "o",
+        "acl-mirror",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p1",
+        held=lambda u: False,
+        uri_suffix="#s1",
+    )
+    assert (out.marked, out.complete) == (1, True) and marks.suffixes == ["#s1"]
+    assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:1"]]
+    marks.sets.clear()
+    await decision_lineage.mark_source(
+        "o",
+        "acl-mirror",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p2",
+        held=lambda u: False,
+        uris=["a.md#s1", "a.md#s0"],
+        uri_suffix="#s1",
+    )
+    assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:1"]]
+    assert marks.suffixes == ["#s1"]  # the addresses alone are read, by no page
+    # With no suffix, every address of the source's name is its own, as in a namespace.
+    marks.sets.clear()
+    await decision_lineage.mark_source(
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p3", held=lambda u: False
+    )
+    assert marks.suffixes == ["#s1", ""]
+    assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:1", "decision:2"]]
+
+
 async def test_mark_source_stops_between_pages_once_told_to(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -743,3 +824,62 @@ async def test_a_short_stamp_is_incomplete_and_a_cause_must_be_a_privacy_one(
         await decision_lineage.mark_source(
             "o", "docs", "drive", cause="source_retired", pass_id="p1", held=lambda u: False
         )
+    # A due stamp turns kept edges live, which only a provider's terms may do.
+    with pytest.raises(ValueError, match="provider's terms"):
+        await decision_lineage.mark_source(
+            "o",
+            "docs",
+            "drive",
+            cause="optout",
+            pass_id="p1",
+            held=lambda u: False,
+            due=lambda e: True,
+        )
+
+
+async def test_mark_source_stamps_due_edges_and_restates_kept_ones_under_the_terms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an edge not yet due is stamped, when a `kept` edge under a provider's
+    terms stays kept (a keep made before the terms kept nothing), when a due one kept for
+    another cause stays kept past its window, when one not yet due, or at a held address,
+    is turned live, or when a due edge whose other privacy mark the cascade has yet to act
+    on goes unanswered: a keep the cascade makes for that cause would then outlive the
+    window."""
+    marks = _Marks(
+        monkeypatch,
+        [
+            _cited("decision:1"),
+            _cited("decision:2", "later.md"),  # not due yet
+            _cited("decision:3", state="kept", cause="rolling_expired", kept_by="pinned"),
+            _cited("decision:4", state="kept", cause="retention", kept_by="pinned"),
+            _cited("decision:5", "held.md", state="kept", cause="rolling_expired"),
+            _cited("decision:6", "later.md", state="kept", cause="optout", kept_by="pinned"),
+            _cited("decision:7", "marked.md", cause="optout", kept_by="pinned"),
+            _cited("decision:8", "later.md", state="retired", cause="optout"),  # not due yet
+            _cited("decision:9", "stamped.md", cause="rolling_expired"),  # the terms decide
+        ],
+    )
+    out = await decision_lineage.mark_source(
+        "o",
+        "docs",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p1",
+        held=lambda u: u == "held.md",
+        due=lambda e: e.source_uri != "later.md",
+    )
+    assert (out.marked, out.restated, out.held, out.complete) == (1, 2, ["held.md"], True)
+    assert out.pending == ["marked.md"]
+    groups = [([e.key[4] for e in edges], kw) for edges, kw in marks.sets]
+    assert groups == [
+        (["decision:1"], dict(state="live", cause="rolling_expired", kept_by="", pass_id="p1")),
+        (["decision:3", "decision:4"], dict(state="live", cause="rolling_expired", pass_id="p1")),
+    ]
+    # Without `due`, a kept edge stays as it is.
+    marks.sets.clear()
+    out = await decision_lineage.mark_source(
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p2", held=lambda u: False
+    )
+    assert (out.restated, out.pending) == (0, [])
+    assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:1", "decision:2"]]

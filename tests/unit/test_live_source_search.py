@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import time
+from collections.abc import Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -418,6 +420,11 @@ def indexed(monkeypatch):
     from server.observability import capture_consent
     from server.settings import settings
 
+    # A server holds the op registry from boot, and the sections' deadline reads the op's
+    # budget from it (`budgets.request_time_left_s`). Loaded here, its import is no part of
+    # a search's time: a case that ran first would spend the budget on it and cut its
+    # sections.
+    importlib.import_module("server.operations.registry")
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
 
     async def namespaces(*args, **kwargs):
@@ -563,6 +570,7 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
     call = SimpleNamespace(
         op=OPERATIONS_BY_NAME["search.query"],
+        toolset=None,
         input_obj=request,
         arguments={"query": "question", "top_k": 2},
         rl_ns="allowed",
@@ -619,16 +627,17 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
 
 
 class _Deadline:
-    """A deadline `seconds` from its first reading."""
+    """A deadline `seconds` from its first reading of `clock`, the host's by default."""
 
-    def __init__(self, seconds: float) -> None:
+    def __init__(self, seconds: float, clock: Callable[[], float] = time.monotonic) -> None:
         self.seconds = seconds
+        self.clock = clock
         self.at: float | None = None
 
     def left(self) -> float:
         if self.at is None:
-            self.at = time.monotonic() + self.seconds
-        return self.at - time.monotonic()
+            self.at = self.clock() + self.seconds
+        return self.at - self.clock()
 
 
 @pytest.mark.parametrize("outcome", ["deadline", "caller_cancel"])
@@ -675,13 +684,19 @@ async def test_default_filtered_and_page_calls_do_not_start_live_work(native, in
     assert not native.started.is_set()
 
 
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     ("second_times_out", "coarse_loop_clock"),
     [(False, False), (True, False), (True, True)],
 )
 async def test_live_search_splits_the_budget_and_cuts_only_the_late_source(
-    native, indexed, monkeypatch, second_times_out, coarse_loop_clock
+    native, indexed, monkeypatch, idle_clock, second_times_out, coarse_loop_clock
 ):
+    """The loop, the leg's clock and the sections' deadline run on `idle_clock`, so the
+    late source's deadline passes only while it waits and the sections' deadline stays
+    ahead of it, whatever the host's load. With `coarse_loop_clock` the loop's timer
+    fires 0.1 s before the deadline on the leg's clock, and the source is cut as past
+    its deadline all the same."""
     source_two = SimpleNamespace(
         **{
             **vars(native.source),
@@ -722,7 +737,7 @@ async def test_live_search_splits_the_budget_and_cuts_only_the_late_source(
                     await asyncio.Event().wait()
             finally:
                 if coarse_loop_clock:
-                    expired_before_deadline.append(time.monotonic() < deadline)
+                    expired_before_deadline.append(idle_clock.monotonic() < deadline)
                     loop.time = original_loop_time
                 second_closed.set()
         return live_search.live_provider_search.ProviderPage(native.hits[source.source_id])
@@ -739,6 +754,14 @@ async def test_live_search_splits_the_budget_and_cuts_only_the_late_source(
         monkeypatch.setattr(live_search.live_provider_search, "revalidate", delayed_revalidate)
 
     monkeypatch.setattr(live_search.live_provider_search, "search", two_source_search)
+    # The handler's own deadline reads the host's clocks for the request's budget and for
+    # the start of its window (`BudgetDeadline`). This one stands in for it on the idle
+    # clock, at twice the live search's deadline: a live wait spends none of a request's
+    # budget.
+    sections_s = 2 * live_search.settings.knowledge_live_search_timeout_s
+    monkeypatch.setattr(
+        indexed, "BudgetDeadline", lambda: _Deadline(sections_s, idle_clock.monotonic)
+    )
     request = SearchInput(
         org="org", namespace="allowed", query="question", top_k=4, live=True, coverage="full"
     )
@@ -1096,8 +1119,9 @@ async def test_a_failed_shared_read_answers_every_source_unavailable(named, monk
 
 @pytest_asyncio.fixture(loop_scope="function")
 async def idle_clock(monkeypatch):
-    """Loop time and the leg's clock move only while every task waits, so a deadline
-    passes exactly when a source never answers, whatever the host's load."""
+    """Loop time and `time.monotonic` move only while every task waits, so a deadline
+    passes exactly when a source never answers, whatever the host's load. A name bound to
+    the host's `monotonic` at import keeps the host's clock."""
     from tests.unit.clock_fake import ManualClock, idle_time
 
     loop = asyncio.get_running_loop()

@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
+import { memoryKeyError } from "./memoryKeyError";
+import { useSharedWriteRule } from "./useSharedWriteRule";
 import { copyMemoryTo, type Identity } from "../api";
 import { humanizeError } from "../lib/errorWords";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
@@ -14,6 +16,7 @@ import { Alert, fieldError } from "../components/ui";
 interface Props {
   open: boolean;
   onOpenChange: (v: boolean) => void;
+  onPropose: (namespace: string) => void;
   // The memory's current location (org + source namespace).
   source: Identity;
   memoryKey: string;
@@ -22,7 +25,7 @@ interface Props {
   searchable: boolean;
 }
 
-export function CopyToNamespaceDialog({ open, onOpenChange, source, memoryKey, searchable }: Props) {
+export function CopyToNamespaceDialog({ open, onOpenChange, onPropose, source, memoryKey, searchable }: Props) {
   // The same namespaces Propose to namespace offers.
   const whoami = useStore((s) => s.whoami);
   const { rows, loading } = useNamespaceRoleRead(source.namespace);
@@ -41,17 +44,20 @@ export function CopyToNamespaceDialog({ open, onOpenChange, source, memoryKey, s
     setBusy(false);
   };
 
-  const keyError =
-    newKey.trim() === ""
-      ? null
-      : !/^[a-z][a-z0-9_]{0,79}$/.test(newKey.trim())
-        ? "Must be lower_snake_case, start with a letter, ≤80 chars"
-        : null;
+  const keyError = memoryKeyError(newKey);
 
-  const canSubmit = target !== "" && !keyError && !busy;
+  const rule = useSharedWriteRule(source.org, open ? target : "");
+  const review = rule === "review";
+  const canSubmit =
+    targets.some((t) => t.namespace === target) && rule !== "checking" && (review || !keyError) && !busy;
 
   const onSubmit = async () => {
     if (!canSubmit) return;
+    if (review) {
+      close(false);
+      onPropose(target);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -83,20 +89,25 @@ export function CopyToNamespaceDialog({ open, onOpenChange, source, memoryKey, s
       >
         <div className="space-y-4">
           <p className="text-sm text-text-muted leading-relaxed">
-            Copies <span className="font-mono text-text">{memoryKey}</span> from{" "}
-            <span className="font-mono text-text">{source.namespace}</span> into another namespace, where it is live at
-            once, with no review.{" "}
-            {searchable
-              ? "It is searchable there as soon as the copy is made"
-              : "No search returns it there, as none returns it here"}
-            , and it keeps a link back to its source; the original stays where it is. For a review by an administrator
-            of that namespace first, use Propose to namespace… instead.
+            Copy <span className="font-mono text-text">{memoryKey}</span> from{" "}
+            <span className="font-mono text-text">{source.namespace}</span>. The original stays here.
+            {!review && (
+              <>
+                {" "}
+                A live copy links back to it and skips review.{" "}
+                {searchable ? "Agents can search for the copy immediately." : "This copy will stay out of search."} For
+                admin review first, choose Propose to namespace.
+              </>
+            )}
           </p>
           <Select
             id="copy-target-namespace"
             label="Destination namespace (you can write to)"
             value={target || undefined}
-            onSelect={setTarget}
+            onSelect={(value) => {
+              setTarget(value);
+              setError(null);
+            }}
             disabled={rows === null}
             placeholder={
               loading
@@ -114,21 +125,30 @@ export function CopyToNamespaceDialog({ open, onOpenChange, source, memoryKey, s
               </Select.Item>
             ))}
           </Select>
-          <TextField
-            id="copy-new-key"
-            label="Key in destination (optional — defaults to the same key)"
-            value={newKey}
-            onChange={setNewKey}
-            placeholder={memoryKey}
-            {...fieldError("copy-new-key-error", keyError)}
-          />
-          <TextField
-            id="copy-reason"
-            label="Reason (optional — recorded on the audit log)"
-            value={rationale}
-            onChange={setRationale}
-            placeholder="promoting a validated finding to the shared namespace"
-          />
+          {review ? (
+            <Alert
+              state="info"
+              text={`${target} requires admin review. Open a proposal under the original key, ${memoryKey}. You can check it before sending.`}
+            />
+          ) : (
+            <>
+              <TextField
+                id="copy-new-key"
+                label="Key in destination (optional — defaults to the same key)"
+                value={newKey}
+                onChange={setNewKey}
+                placeholder={memoryKey}
+                {...fieldError("copy-new-key-error", keyError)}
+              />
+              <TextField
+                id="copy-reason"
+                label="Reason (optional — recorded on the audit log)"
+                value={rationale}
+                onChange={setRationale}
+                placeholder="promoting a validated finding to the shared namespace"
+              />
+            </>
+          )}
           {error && <Alert role="alert" state="danger" text={error} />}
         </div>
         <ModalFooter>
@@ -136,7 +156,7 @@ export function CopyToNamespaceDialog({ open, onOpenChange, source, memoryKey, s
             Cancel
           </Button>
           <Button type="primary" htmlType="submit" disabled={!canSubmit} loading={busy}>
-            Copy memory
+            {review ? "Open proposal form" : "Copy memory"}
           </Button>
         </ModalFooter>
       </form>

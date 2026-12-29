@@ -577,6 +577,8 @@ def _source_add(org: str, page: str) -> dict[str, Any]:
         "kind": "notion",
         "items": [{"type": "page", "id": page}],
         "credential": "read-only-source-credential",
+        # Its path: a service token's acknowledgement stores it due.
+        "collection_wide_ack": "0" * 64,
     }
 
 
@@ -645,7 +647,10 @@ async def test_a_keyed_source_write_applies_once(
     entered, open_ = asyncio.Event(), asyncio.Event()
     open_.set()
 
-    async def probe(kind: str, config: dict[str, Any], credential: str, *, items: Any = None):
+    async def probe(
+        kind: str, config: dict[str, Any], credential: str, *, items: Any = None, **_options: Any
+    ):
+        # `_options`: what else a handler hands the probe (`source_probes.probe`).
         entered.set()
         await open_.wait()
         return source_probes.Probe(documents=0, items=items or [])

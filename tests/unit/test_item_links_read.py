@@ -11,6 +11,7 @@ from typing import Any
 import pydantic
 import pytest
 
+from server.auth.reader_identity import ReaderIdentity
 from server.code.domain import units
 from server.core import ch_params, cursor_envelope, cursors, request_tail
 from server.core.ch import current_query_tag, query_tag
@@ -20,7 +21,7 @@ from server.core.read_envelope import ReplyBudget, bind_budget
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationDef
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
-from server.knowledge.app import document_reads, item_links_read, source_access
+from server.knowledge.app import coverage_tally, document_reads, item_links_read, source_access
 from server.knowledge.app.item_links_read import (
     EVERY_EXTRACTOR,
     EndRef,
@@ -28,9 +29,16 @@ from server.knowledge.app.item_links_read import (
     Room,
     StrongOnly,
     authority_terms,
+    every_row_terms,
     node_links,
 )
-from server.knowledge.domain.addresses import canonical, decision_address, key
+from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.addresses import (
+    canonical,
+    decision_address,
+    key,
+    parse_decision_address,
+)
 from server.knowledge.domain.item_links import (
     LINEAGE_ASSERTER,
     LinkPosition,
@@ -42,6 +50,9 @@ from server.knowledge.domain.item_links import (
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import documents
 from server.knowledge.store import item_links as store
+from server.memory.app.decision_ends import resolve as RESOLVE_DECISIONS
+from server.memory.domain.lineage import EXTRACTOR_WRITER
+from server.memory.store.records import DecisionRecord
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
@@ -105,7 +116,7 @@ async def test_strong_both_directions_each_once_with_fields(world: LinkWorld) ->
     seed, *others = graph["nodes"]
     assert seed == {
         "address": SEED, "title": "Seed", "kind": "document", "namespace": "pub",
-        "state": "live", "hop": 0, "degree": 2,
+        "source_class": "asserted", "state": "live", "hop": 0, "degree": 2,
     }  # fmt: skip
     assert {n["address"]: (n["title"], n["state"], n["hop"]) for n in others} == {
         "docs/issue.md": ("Issue", "live", 1),
@@ -170,6 +181,26 @@ async def test_each_node_names_its_items_source_class(world: LinkWorld) -> None:
         "docs/copied.md": "external",
         "entity:error_code/62": None,
     }
+
+
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_a_node_of_an_item_that_names_no_class_is_read_as_copied(
+    world: LinkWorld, stored: str
+) -> None:
+    """Fails when the node of an item that stores no class, or one Loom does not know, names
+    the stored class as it is: the seed of one item's read, a linked item's node, and each
+    seed of a read of several items. Over MCP its title would then reach the model
+    unfenced."""
+    world.heads[("pub", SEED)].source_class = stored
+    world.doc("docs/old.md", source_class=stored)
+    world.link(SEED, SEED, "docs/old.md")
+    read_as = {SEED: "imported", "docs/old.md": "imported"}
+
+    graph = await world.get(SEED)
+    assert {n["address"]: n.get("source_class") for n in graph["nodes"]} == read_as
+
+    several = await world.get_many([SEED, "docs/old.md"])
+    assert {n["address"]: n.get("source_class") for n in several["nodes"]} == read_as
 
 
 async def test_direction_and_relations_select_the_stored_pairs(world: LinkWorld) -> None:
@@ -266,6 +297,8 @@ def test_authority_terms_one_rule() -> None:
     assert only[0] == reserved
     assert "{strong:Array(Tuple(String, String))}" in only[1]
     assert only[2] == {**bound, "strong": [("pub", "extractor:s/r@2")]}
+    # A read that selects no served authority keeps the rows `all` keeps, under any scope.
+    assert (every_row_terms().where, dict(every_row_terms().params)) == (reserved, bound)
 
 
 async def test_a_link_to_a_relation_listing_a_decision_inverse_reads_under_its_own_name(
@@ -289,15 +322,40 @@ async def test_a_link_to_a_relation_listing_a_decision_inverse_reads_under_its_o
 # --- what the reader may read -----------------------------------------------------------
 
 
-async def test_a_decisions_lineage_link_is_not_served_and_counts_nowhere(
+async def test_a_decisions_lineage_link_is_served_as_a_decision_titled_with_its_outcome(
     world: LinkWorld,
 ) -> None:
+    """Fails when a source's `decided_in` link to a decision the reader reads is left out,
+    or its end is not a decision node titled with the outcome."""
+    world.doc("docs/a.md")
+    world.link(SEED, SEED, "docs/a.md", relation="fixes")
+    decision = decision_address("pub", "db-choice")
+    world.decisions[decision] = ("pub", "Use the column store")
+    world.link(decision, SEED, decision, relation="decided_in", asserter=LINEAGE_ASSERTER)
+
+    for authority in ("all", "strong"):
+        graph = await world.get(SEED, authority=authority)
+        assert targets(graph) == sorted(["docs/a.md", decision])
+        node = next(n for n in graph["nodes"] if n["address"] == decision)
+        assert (node["kind"], node["title"]) == ("decision", "Use the column store")
+    assert targets(await world.get(SEED, relations=["decided_in"])) == [decision]
+
+
+async def test_a_lineage_link_to_a_decision_the_reader_cannot_read_counts_nowhere(
+    world: LinkWorld,
+) -> None:
+    """Fails when a link to a decision that holds nothing, or one stored in a namespace the
+    reader does not read, is served or counted in a degree."""
     world.doc("docs/a.md")
     world.link(SEED, SEED, "docs/a.md", relation="fixes")
     before = await world.get(SEED, authority="all")
-    decision = decision_address("pub", "db-choice")
-    world.link(decision, SEED, decision, relation="decided_in", asserter=LINEAGE_ASSERTER)
-    world.link(decision, decision_address("pub", "db-choice", "v2"), decision_address(
+    absent = decision_address("pub", "db-choice")
+    hidden = decision_address("restricted", "db-choice")
+    world.decisions[hidden] = ("restricted", "Use the column store")
+    world.link(absent, SEED, absent, relation="decided_in", asserter=LINEAGE_ASSERTER)
+    world.link(hidden, SEED, hidden, ns="restricted", relation="decided_in",
+               asserter=LINEAGE_ASSERTER)  # fmt: skip
+    world.link(absent, decision_address("pub", "db-choice", "v2"), decision_address(
         "pub", "db-choice", "v1"), relation="supersedes", asserter=LINEAGE_ASSERTER)  # fmt: skip
 
     for authority in ("all", "strong"):
@@ -306,6 +364,118 @@ async def test_a_decisions_lineage_link_is_not_served_and_counts_nowhere(
         assert graph["nodes"][0]["degree"] == 1
     assert await world.get(SEED, authority="all") == before
     assert targets(await world.get(SEED, relations=["decided_in"])) == []
+
+
+async def test_a_decision_marked_wrong_shows_no_link_and_a_high_one_no_outcome(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over the decision resolver itself, its reads stood in: fails when a `decided_in`
+    link to a decision marked wrong, whose record stays active, is served, or when a
+    `high` decision's outcome is its node's title, which no list shows."""
+    from server.memory.app import decision_ends
+
+    heads = {"db-choice": {"sensitivity": "high"}, "cache": {"status": "rejected"}}
+
+    async def active(org: str, ns: str, keys: list[str], **kw: Any) -> list[DecisionRecord]:
+        body = json.dumps({"outcome": "Use the column store"})
+        return [
+            DecisionRecord(k, body, AT, False, "v1", EXTRACTOR_WRITER, None, "derived")
+            for k in keys
+        ]
+
+    async def guidance(idents: list[Any]) -> dict[Any, dict[str, Any]]:
+        served = {"status": "active", "sensitivity": "", "tombstoned_at": None}
+        return {i: served | heads[i[-1]] for i in idents}
+
+    monkeypatch.setattr(item_links_read.decision_ends, "resolve", RESOLVE_DECISIONS)
+    monkeypatch.setattr(decision_ends, "active_decision_records", active)
+    monkeypatch.setattr(decision_ends, "guidance_heads", guidance)
+    monkeypatch.setattr(decision_ends, "request_narrowed", lambda: False)
+    high, wrong = decision_address("pub", "db-choice"), decision_address("pub", "cache")
+    world.link(high, SEED, high, relation="decided_in", asserter=LINEAGE_ASSERTER)
+    world.link(wrong, SEED, wrong, relation="decided_in", asserter=LINEAGE_ASSERTER)
+
+    for authority in ("all", "strong"):
+        graph = await world.get(SEED, authority=authority)
+        assert targets(graph) == [high]
+        node = next(n for n in graph["nodes"] if n["address"] == high)
+        assert (node["kind"], node["title"], node["state"]) == ("decision", "", "live")
+        assert "column store" not in json.dumps(graph)
+
+
+_PER_ITEM_MIRROR = "acl-0123456789abcdef01234567"
+
+
+def _per_item_decisions(monkeypatch: pytest.MonkeyPatch, stored: str, shown: str) -> None:
+    """The decision at `stored` in the mirror of `pub` is a per-item decision its item's
+    list admits the reader to, shown under `pub` at `shown`; no other decision resolves."""
+    from server.memory.app.decision_ends import DecisionEnd
+
+    async def resolve(
+        org: str, namespaces: Any, addresses: Any, *, mirrors: Any = None
+    ) -> dict[str, DecisionEnd | None]:
+        admitted = (mirrors or {}).get(_PER_ITEM_MIRROR) in namespaces
+        end = DecisionEnd(
+            _PER_ITEM_MIRROR,
+            "Use the column store",
+            "derived",
+            shown="pub",
+            shown_address=shown,
+            access="per_item",
+        )
+        return {
+            a: end if a == stored and admitted else None
+            for a in addresses
+            if parse_decision_address(a) is not None
+        }
+
+    monkeypatch.setattr(item_links_read.decision_ends, "resolve", resolve)
+
+
+async def test_a_per_item_decision_is_shown_at_its_collections_address_and_never_its_mirrors(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A per-item decision's `decided_in` link is stored in the collection's mirror at the
+    mirror's address of the decision. Fails when its node or its edge names the mirror, or
+    its node does not show the collection and `access: per_item`."""
+    world.mirror_sources[(_PER_ITEM_MIRROR, SID)] = "pub"
+    stored = decision_address(_PER_ITEM_MIRROR, "db-choice")
+    shown = decision_address("pub", "db-choice")
+    _per_item_decisions(monkeypatch, stored, shown)
+    world.link(stored, SEED, stored, ns=_PER_ITEM_MIRROR, relation="decided_in",
+               asserter=LINEAGE_ASSERTER)  # fmt: skip
+
+    for authority in ("all", "strong"):
+        graph = await world.get(SEED, authority=authority)
+        assert targets(graph) == [shown]
+        node = next(n for n in graph["nodes"] if n["address"] == shown)
+        assert (node["kind"], node["namespace"], node["access"]) == ("decision", "pub", "per_item")
+        assert _PER_ITEM_MIRROR not in json.dumps(graph)
+
+
+async def test_a_per_item_decision_node_is_linked_by_its_stored_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a walk that reaches a per-item decision reads its links at the address its
+    node shows alone, where no link is stored, and not at the mirror's address its links
+    name."""
+    from server.knowledge.app.item_links_read import SeedRef
+
+    async def no_aliases(org: str, named: Any) -> dict[Any, list[str]]:
+        return {}
+
+    monkeypatch.setattr(store, "owned_alias_addresses", no_aliases)
+    stored = decision_address(_PER_ITEM_MIRROR, "db-choice")
+    shown = decision_address("pub", "db-choice")
+    per_item, plain = await item_links_read.with_keys(
+        ORG,
+        [
+            SeedRef(_PER_ITEM_MIRROR, stored, shown, "pub", ()),
+            SeedRef("pub", shown, shown, "pub", ()),
+        ],
+    )
+    assert per_item.keys == (key(ORG, shown), key(ORG, stored))
+    assert plain.keys == (key(ORG, shown),)
 
 
 async def test_a_link_is_served_only_to_a_reader_of_its_owner_and_both_ends(
@@ -416,6 +586,23 @@ async def test_an_entity_end_is_unresolved_and_a_deleted_one_gone(world: LinkWor
     )
     assert nodes["docs/old.md"]["state"] == "gone"
     assert nodes["docs/new.md"]["state"] == "revised"
+
+
+async def test_a_board_end_is_an_unresolved_board_and_another_unstored_end_dropped(
+    world: LinkWorld,
+) -> None:
+    """Fails when a board listing's member link is dropped for want of an item at the
+    board's address, or when any other address no item holds is served."""
+    board = "github://acme/projects/7"
+    world.link(SEED, SEED, board, relation="member_of")
+    world.link(SEED, SEED, "github://acme/projects/7/views/1", relation="member_of")
+    world.link(SEED, SEED, "docs/never.md")
+
+    nodes = {n["address"]: n for n in (await world.get(SEED))["nodes"][1:]}
+
+    assert list(nodes) == [board]
+    assert (nodes[board]["state"], nodes[board]["kind"]) == ("unresolved", "board")
+    assert (nodes[board]["title"], nodes[board]["namespace"]) == ("", "")
 
 
 async def test_a_revision_attribute_that_is_not_ascii_digits_names_no_revision(
@@ -850,6 +1037,199 @@ async def test_a_mirrored_node_shows_its_registration_and_bare_address(world: Li
     assert (await world.get(SEED))["edges"] == []
 
 
+SID = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
+COPY = f"drive/notes#{SID}"
+
+
+def _unlisted_copy(world: LinkWorld) -> None:
+    """A source registered in `team` whose mirror `acl-1` holds the copy `COPY`: its
+    access list admits the reader, and search and listing do not show it to them."""
+    world.mirror_sources[("acl-1", SID)] = "team"
+    world.doc(COPY, ns="acl-1", tags=(f"source-id:{SID}",), title="Harbour notes")
+    world.admitted.add(("acl-1", COPY))
+    world.unlisted.add(("acl-1", COPY))
+
+
+@pytest.mark.parametrize("drawn_as", ["asserter_and_end", "alias", "asserter"])
+async def test_a_copy_search_and_listing_leave_out_is_no_node_of_a_read_that_did_not_name_it(
+    world: LinkWorld, drawn_as: str
+) -> None:
+    """A mirrored copy a read did not start from is kept only where search and listing
+    show it to the reader: as the item that asserts a link to the seed and is its other
+    end, as the end a seed's link reaches through the copy's alias, and as the item that
+    asserts a link between the seed and a third item. Left out, the copy is no node, its
+    link is no edge, and the seed's `degree` and `cut` count nothing of it; shown, the
+    same world serves the link."""
+    _unlisted_copy(world)
+    if drawn_as == "asserter_and_end":
+        world.link(COPY, "drive/notes", SEED, ns="acl-1")
+    elif drawn_as == "alias":
+        world.alias("drive/old-notes", COPY, ns="acl-1", reason="lookup_form")
+        world.link(SEED, SEED, "drive/old-notes")
+    else:
+        world.doc("docs/x.md")
+        world.link(COPY, SEED, "docs/x.md", ns="acl-1", relation="mentions")
+
+    graph = await world.get(SEED)
+
+    [seed] = graph["nodes"]
+    assert graph["edges"] == [] and seed["degree"] == 0
+    assert "cut" not in graph and "cut" not in seed
+    assert "drive/notes" not in str(graph) and "Harbour notes" not in str(graph)
+    world.unlisted.clear()  # search and listing show the copy to the reader
+    assert targets(await world.get(SEED)) == [
+        "docs/x.md" if drawn_as == "asserter" else "drive/notes"
+    ]
+
+
+async def test_a_copy_its_caller_names_reads_its_links_whatever_its_class(
+    world: LinkWorld,
+) -> None:
+    """A copy a read starts from is found by its address, as a read by address finds it:
+    named among the items of a call, or read for its graph alone, a copy search and
+    listing do not show the reader is the seed node, and a link an ordinary item asserts
+    to it is read. Fails when the seed lookup filters as a draw does."""
+    _unlisted_copy(world)
+    world.reach.add("team")
+    world.doc("docs/x.md")
+    world.link("docs/x.md", "docs/x.md", "drive/notes")
+    alone = KnowledgeGetInput(org=ORG, namespace="team", source_uri="drive/notes", links={})
+
+    many = await world.get_many([("team", "drive/notes")])
+    walk = await item_links_read.read_links(alone, None, call={})
+
+    for graph in (many, item_links_read.answer_graph(walk, None).model_dump(mode="json")):
+        assert [(n["address"], n["namespace"], n["hop"]) for n in graph["nodes"]] == [
+            ("drive/notes", "team", 0),
+            ("docs/x.md", "pub", 1),
+        ]
+        assert graph["nodes"][0]["degree"] == 1
+        assert [(e["from"], e["to"]) for e in graph["edges"]] == [("docs/x.md", "drive/notes")]
+
+
+async def test_a_copy_the_call_names_is_no_other_end_of_another_named_item(
+    world: LinkWorld,
+) -> None:
+    """Only the seed lookup is a read by address: a copy the call names, which search and
+    listing do not show the reader, is a seed node, and as the other end of a second
+    named item's link it is under the filter. Here the link names the copy by an alias
+    the copy asserts and the read takes both directions, so it is read at the copy's own
+    node and served once, and the other item's `degree` does not count it."""
+    _unlisted_copy(world)
+    world.reach.add("team")
+    world.alias("drive/old-notes", COPY, ns="acl-1", reason="lookup_form")
+    world.link(SEED, SEED, "drive/old-notes")
+
+    graph = await world.get_many([SEED, ("team", "drive/notes")])
+
+    assert {n["address"]: (n["hop"], n["degree"]) for n in graph["nodes"]} == {
+        SEED: (0, 0),
+        "drive/notes": (0, 1),
+    }
+    assert [(e["from"], e["to"]) for e in graph["edges"]] == [(SEED, "drive/notes")]
+
+
+async def test_a_named_copy_reads_a_link_to_it_only_where_the_direction_covers_its_end(
+    world: LinkWorld,
+) -> None:
+    """A link to a copy the call names is not read at the other named item's node, and
+    the copy's own node reads it only where the read's `direction` covers the copy's end.
+    A read of `out` links takes the other item's row alone, whose other end is under the
+    filter: both items are seed nodes and no edge is served."""
+    _unlisted_copy(world)
+    world.reach.add("team")
+    world.alias("drive/notes", COPY, ns="acl-1", reason="lookup_form")  # of its own address
+    world.link(SEED, SEED, "drive/notes")
+    named = [SEED, ("team", "drive/notes")]
+
+    graph = await world.get_many(named, direction="out")
+
+    assert {n["address"]: (n["hop"], n["degree"]) for n in graph["nodes"]} == {
+        SEED: (0, 0),
+        "drive/notes": (0, 0),
+    }
+    assert graph["edges"] == []
+    both = await world.get_many(named)  # the copy's end is covered: its node reads the link
+    assert [(e["from"], e["to"]) for e in both["edges"]] == [(SEED, "drive/notes")]
+
+
+async def test_a_named_copy_reads_a_link_to_it_only_by_its_address_or_an_alias_it_asserts(
+    world: LinkWorld,
+) -> None:
+    """A link to a copy the call names is not read at the other named item's node, and
+    the copy's own node reads it only where the link names the copy by its address or by
+    an alias the copy asserts. A link that names it through an alias a second copy
+    asserts is served at neither node: both items are seed nodes with no edge."""
+    _unlisted_copy(world)
+    world.reach.add("team")
+    shown = f"drive/plan#{SID}"
+    world.doc(shown, ns="acl-1", tags=(f"source-id:{SID}",))
+    world.admitted.add(("acl-1", shown))
+    world.alias("drive/old-notes", COPY, ns="acl-1", reason="lookup_form", owner=shown)
+    world.link(SEED, SEED, "drive/old-notes")
+
+    graph = await world.get_many([SEED, ("team", "drive/notes")])
+
+    assert {n["address"]: (n["hop"], n["degree"]) for n in graph["nodes"]} == {
+        SEED: (0, 0),
+        "drive/notes": (0, 0),
+    }
+    assert graph["edges"] == []
+
+
+async def test_the_check_keeps_an_unnamed_copy_only_where_it_is_shown(world: LinkWorld) -> None:
+    """The one check of a links read keeps an ordinary row and a copy search and listing
+    show the reader, and a copy they do not show only for a caller that names it; the
+    plan is asked to confirm the copies kept and no other."""
+    _unlisted_copy(world)
+    listed = f"drive/plan#{SID}"
+    world.doc(listed, ns="acl-1", tags=(f"source-id:{SID}",))
+    world.admitted.add(("acl-1", listed))
+    scope = await item_links_read.scope_for(ORG, "pub")
+    at = [("pub", SEED), ("acl-1", listed), ("acl-1", COPY)]
+    heads = [world.heads[a].row() for a in at]
+
+    drawn = await item_links_read.visible(ORG, scope, heads)
+
+    assert list(drawn) == at[:2] and world.confirmed == [("acl-1", listed)]
+    world.confirmed.clear()
+    named = await item_links_read.visible(ORG, scope, heads, named=True)
+    assert list(named) == at and world.confirmed == at[1:]
+
+
+async def test_a_copy_the_check_leaves_out_moves_no_count(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The filter runs between the read check and the live confirmation: a copy past its
+    source's recheck age that search and listing do not show the reader is left out
+    before any source is asked about it, so it is not counted `recheck_unavailable`. The
+    same copy, named, is confirmed as a read by address confirms it: a source that
+    cannot answer withholds it and the count says so."""
+    world.doc(COPY, ns="acl-1", tags=(f"source-id:{SID}",))
+    plan = source_access.ReadPlan(
+        org=ORG,
+        sources={("acl-1", SID): "team"},
+        reader=ReaderIdentity("u1", frozenset({"u1@acme.example"}), frozenset({"acme.example"})),
+        recheck_ages={("acl-1", SID): source_access.RecheckAge(60, "no-such-kind")},
+    )
+    head = world.heads[("acl-1", COPY)].row()
+    shared = AccessList(owner="u2", domains=("acme.example",))
+
+    async def check(candidates: list[dict[str, Any]], *, chunks: bool) -> list[Any]:
+        return [source_access.Admitted("team", c, head, access=shared) for c in candidates]
+
+    monkeypatch.setattr(plan, "_check", check)
+    scope = LinkScope(
+        ORG, ("pub",), 0, plan, ("acl-1",), LabelScope(targets=("pub",)), EVERY_EXTRACTOR
+    )
+
+    with coverage_tally.collect() as drawn:
+        assert await item_links_read.visible(ORG, scope, [head]) == {}
+    with coverage_tally.collect() as named:
+        assert await item_links_read.visible(ORG, scope, [head], named=True) == {}
+    assert (drawn.counts(), named.counts()) == ({}, {"recheck_unavailable": 1})
+
+
 @pytest.mark.parametrize("ended", ["", "node", "asserter"])
 async def test_a_served_copy_is_proved_again_before_the_answer_is_sent(
     world: LinkWorld, ended: str
@@ -965,6 +1345,28 @@ async def test_strong_links_come_first_then_the_newest(world: LinkWorld) -> None
     lead = [t for i, t in enumerate(hub) if i % 3][::-1]
     assert order == strong + lead
     assert [e["authority"] for p in pages for e in p["edges"]] == ["strong"] * 100 + ["lead"] * 200
+
+
+async def test_hub_order_sorts_strong_then_newest_from_visible_rows(world: LinkWorld) -> None:
+    """Fails when a link's recency is taken from every row of it: the newest assertion of
+    the link to A, made by an item the reader cannot read, would move A ahead of B, and
+    the order would tell the reader that the item exists."""
+    world.reach.add("team")
+    world.doc("docs/a.md")
+    world.doc("docs/b.md")
+    world.doc("docs/hidden.md", ns="team")
+    world.withheld.add(("team", "docs/hidden.md"))
+    world.link(SEED, SEED, "docs/a.md", at=AT)
+    world.link(SEED, SEED, "docs/b.md", at=AT + timedelta(minutes=1))
+    world.link(
+        "docs/hidden.md", SEED, "docs/a.md", ns="team", asserter="person:h",
+        at=AT + timedelta(minutes=2),
+    )  # fmt: skip
+
+    graph = await world.get(SEED)
+
+    assert targets(graph) == ["docs/b.md", "docs/a.md"]
+    assert [e["asserters"] for e in graph["edges"]] == [["stated:text"], ["stated:text"]]
 
 
 async def test_the_order_is_the_same_whatever_the_page_size(
@@ -1224,7 +1626,7 @@ async def test_get_names_the_link_options_it_does_not_serve(
     )  # fmt: skip
     out = KnowledgeGetOutput(found=True, source_uri=SEED)
 
-    walk = await item_links_read.read_item_links(inp, [("pub", SEED)], call={})
+    walk = await item_links_read.read_item_links(inp, [("pub", SEED)], call={}, records={})
     item_links_read.note_walk(out, walk, inp)
     out.graph = item_links_read.answer_graph(walk, None)
 
@@ -1569,10 +1971,12 @@ async def test_the_target_check_finds_who_holds_each_key_with_no_reach_filter(
 ) -> None:
     """A target is held where a stored form of its address has a live head in the link's
     namespace, where a live alias of its key names a head or an entity, and as a mirror in
-    a reserved namespace; a key nothing holds is absent."""
+    a reserved namespace, each holder with the removals of the head that holds it and an
+    entity record's with none; a key nothing holds is absent."""
     from server.knowledge.app import link_targets
     from server.knowledge.app.item_links_read import TargetEnd, resolve_keys
     from server.knowledge.domain.link_checks import Holder
+    from server.knowledge.store.documents import DocumentHead
     from server.memory.app import entity_read
 
     mirror = "acl-" + "0" * 24
@@ -1591,8 +1995,16 @@ async def test_the_target_check_finds_who_holds_each_key_with_no_reach_filter(
             (k[moved], "team", project),
         ]
 
-    async def document_heads(org: str, targets: Any) -> dict[tuple[str, str], object]:
-        return {t: object() for t in targets if t in heads}
+    lapsed = ("x#1:everyone",)
+
+    async def document_heads(org: str, targets: Any) -> dict[tuple[str, str], DocumentHead]:
+        # the moved document's head carries a removal
+        carried = {("team", "kb://new.md"): lapsed}
+        return {
+            t: DocumentHead(1, "", "-", 1, reach_removed=carried.get(t, ()))
+            for t in targets
+            if t in heads
+        }
 
     async def holders(org: str, addresses: Any) -> dict[str, tuple[str, ...]]:
         asked.append(sorted(addresses))
@@ -1607,7 +2019,7 @@ async def test_the_target_check_finds_who_holds_each_key_with_no_reach_filter(
     )
     assert got == {
         k[plan]: (Holder(mirror, True), Holder("pub", False)),
-        k[moved]: (Holder(mirror, True), Holder("eng", False), Holder("team", False)),
+        k[moved]: (Holder(mirror, True), Holder("eng", False), Holder("team", False, lapsed)),
         k[service]: (Holder("ops", False),),
     }
     # the alias read takes only item keys; the entity read the entities and aliased ones

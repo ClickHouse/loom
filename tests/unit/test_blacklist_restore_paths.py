@@ -161,15 +161,13 @@ async def test_rollback_checks_later_batches_before_writing_the_first(
         ],
         remove=[],
     )
-    applied = namespace_rollback.Applied()
+    applied, at = namespace_rollback.Applied(), datetime.now(UTC).replace(tzinfo=None)
     with pytest.raises(HTTPException, match="422"):
+        checked = await namespace_rollback.refuse_before_writes(
+            "o", [("n", plan)], applied_at=at, ch=object()
+        )
         await namespace_rollback.apply_rollback(
-            "o",
-            "n",
-            plan,
-            applied_at=datetime.now(UTC).replace(tzinfo=None),
-            ch=object(),
-            applied=applied,
+            "o", "n", plan, applied_at=at, ch=object(), applied=applied, checked=checked
         )
     written.assert_not_awaited()
     assert applied.reinstated == applied.removed == 0
@@ -258,13 +256,15 @@ async def test_a_blocked_payload_does_not_create_namespace_or_grants(monkeypatch
     grant = AsyncMock()
     monkeypatch.setattr(namespaces, "account_change", lock)
     monkeypatch.setattr(namespaces, "get_client", lambda: ch)
-    monkeypatch.setattr(namespaces._registry, "resolve_subject", lambda: "owner")
+    monkeypatch.setattr(namespaces._registry, "resolve_subject", lambda _org: "owner")
     monkeypatch.setattr(namespaces._registry, "insert_admin_grant", grant)
     monkeypatch.setattr(
         namespaces._registry.registration, "refused_as_in_use", AsyncMock(return_value=False)
     )
     monkeypatch.setattr(pg_registry, "row", AsyncMock(return_value=None))  # a new name
     monkeypatch.setattr(pg_memory, "erased_ids", AsyncMock(return_value=set()))
+    # No stored version matches a payload row: each is written as the caller's content.
+    monkeypatch.setattr(store, "find_history_targets", AsyncMock(return_value=[]))
     payload = NamespaceSnapshotOutput(
         snapshot_id="22222222-2222-2222-2222-222222222222",
         org="o",

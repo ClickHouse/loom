@@ -13,46 +13,55 @@ from the change time the page before reached, so an issue changed between two re
 which moves to the end of the order, shifts no other past the listing; the turn's
 document bound and the pass's time bound are checked before each page. An issue whose
 stored copy has the listed revision is skipped without a fetch; a changed one has its
-comments read (only when it has any), is composed with them as its turns and written
-through `native_write`, so the namespace's speaker suppression and keep-out apply to
-every write. The stamp moves after each page whose issues were all handled, to the
-page's latest change less a margin and never past the listing's start less the same
-margin, so a turn that stops resumes from the last whole page; once an issue of the
-listing waits, the stamp stays below that issue's change, so the next listing names it
+comments read (only when it has any) and, once every live process writes event turns, the
+first and the latest field changes of its timeline in the source's `issue_event_fields`
+with their count, the first page of them in its comment query, is composed with them as
+its turns and written through `native_write`, so the namespace's speaker suppression and
+keep-out apply to every write. The stamp moves after each page whose issues were all
+handled, to the page's latest change less a margin and never past the listing's start less
+the same margin, so a turn that stops resumes from the last whole page; once an issue of
+the listing waits, the stamp stays below that issue's change, so the next listing names it
 again. A wait or a held write recorded at a change the listing passed without naming its
 issue is dropped: the issue is gone, or listed again at its new change. The repositories
-are read in turn order, the next turn starting after the last one this turn began.
+are read in turn order, the next turn starting after the last one this turn began; after a
+turn that read every one, it starts after the first one a page stuck in, so a page that
+stays stuck is asked after the others' and leaves them their step-down.
 
 A repository whose last full listing is older than the full interval, whose ignore lists
-changed, or that a full sync request or a released held issue names, is then listed
-whole, from its own cursor (`full_since`), so an issue that did not change is named too.
-A full listing stays due until it reaches its end, so one the turn's listing of changes or
-the pass cut short runs at a later turn, from that cursor, and counts from its own start
-(`full_started_at`); a full sync asked for after that start lists the repository again
-from its first issue. Each full listing that starts after another completed gives the
-repository's given-up issues one more try. A listing from no stamp, which may take several
-turns, counts as a full one once it ends, unless a full sync was asked for after it began.
+or whose source's history fields changed, or that a full sync request or a released held
+issue names, is then listed whole, from its own cursor (`full_since`), so an issue that
+did not change is named too. A full listing stays due until it reaches its end, so one the
+turn's listing of changes or the pass cut short runs at a later turn, from that cursor,
+and counts from its own start (`full_started_at`); a full sync asked for after that start
+lists the repository again from its first issue. Each full listing that starts after
+another completed gives the repository's given-up issues one more try. A listing from no
+stamp, which may take several turns, counts as a full one once it ends, unless a full sync
+was asked for after it began.
 
 A repository the installation lists, or one GitHub answers the token for (a list that
 stopped early can miss one), is read, unless it is private and no person attested that
 the namespace's readers are its audience. A rate limit and a refused credential end the
 turn; a repository the turn cannot read, or whose listing fails, is `no_access` with the
-reason in its state, fails the turn and keeps its stamp, and the others are read; one the
-turn reads is `ok` again. A page past the client's byte bound is asked again in smaller
+reason in its state and keeps its stamp, and the others are read; one the turn reads is
+`ok` again. Each repository is a container of the source (`source_containers`), recorded
+at the turn's end from its status (`_note_repositories`): a `no_access` one holds only
+itself, its synced-through time kept, and the turn ends ok unless every repository the
+source holds, withdrawn ones aside, is `no_access`, one the turn did not reach by the
+status it last recorded. A page past the client's byte bound is asked again in smaller
 pages first, and the page after it in a full one. A page of issues, comments or the
-installation's list that fails with a server error or no answer is asked again at half the
-size, down to the operator's floor and a few times at most, with no try starting once the
-pass starts no more work (`server.clients.page_step`); once a page of issues or comments
-is stuck, the turn asks each later one once, so an outage costs it one step-down. A
-listing keeps the size that answered, while an issue's next comment page is asked at the
-full size again. A page of issues still failing leaves its repository `no_access`, `stuck`
-since the first turn that stuck there, with its stamp at the last whole page, so the next
-turn asks the page again; the first page of that listing that answers ends that, and so
-does a turn whose listings of it fail otherwise. A comment page still failing
-makes its issue wait unwritten, so a copy with fewer comments never replaces the stored
-one, and an installation's list still failing is incomplete. The installation's whole list
-is read at most once a full interval; the turns between read it as far as it names the
-source's.
+installation's list that fails with a server error, a body that is not JSON or no answer
+(`github_issues.transient`) is asked again at half the size, down to the operator's floor
+and a few times at most, with no try starting once the pass starts no more work
+(`server.clients.page_step`); once a page of issues or comments is stuck, the turn asks
+each later one once, so an outage costs it one step-down. A listing keeps the size that
+answered, while an issue's next comment page is asked at the full size again. A page of
+issues still failing leaves its repository `no_access`, `stuck` since the first turn that
+stuck there, with its stamp at the last whole page, so the next turn asks the page again;
+the first page of that listing that answers ends that, and so does a turn whose listings of
+it fail otherwise. A comment page still failing makes its issue wait unwritten, so a copy
+with fewer comments never replaces the stored one, and an installation's list still failing
+is incomplete. The installation's whole list is read at most once a full interval; the
+turns between read it as far as it names the source's.
 
 A stored issue is retired only on evidence of its own. A full listing that reaches its end
 is followed by a sweep of the repository's stored issues the turn did not list: GitHub is
@@ -68,8 +77,9 @@ complete whole lists of the installation lacked it (`withdrawn_pending` until th
 retirements run once a turn, after every repository was read, through
 `sync.retire_absent`, so one under legal hold is deferred and every removal records how it
 was decided; a rule's and a scope's go before any lookup's. A rate limit or a refused
-credential drops the turn's lookups, and a turn the pass bound cut retires nothing; the
-sweep's cursor moves past an issue only once the turn decided it, and an issue an ignore
+credential drops the turn's lookups. A turn the pass bound cut before its retirements
+retires nothing, and one it cut during them keeps the retirements judged before the cut;
+the sweep's cursor moves past an issue only once the turn decided it, and an issue an ignore
 list left out that the turn did not retire, or whose repository it could not read, is kept
 in its repository's state (`ruled`, with its copy's revision) for a later turn, since the
 listing that named it moved on. A later turn retires it only once a listing of the
@@ -85,18 +95,24 @@ repository's pull requests lists it whole again, so the earlier ones are written
 `ok`); an installation that does not read pull requests keeps the stored ones and reads
 `missing_permission`, and an item that no longer sets `pulls` retires them by rule. A pull
 request's read takes the issues it closes and its commits, and an issue's comment query
-asks its duplicate marks while its state reason is `duplicate` and, in a repository whose
-pull requests are read, the pull requests that close it; an issue with none of these and
-no comment costs no query (`github.issue_facts`, `github_pulls.change_facts`). An
+asks its duplicate marks while its state reason is `duplicate`, in a repository whose
+pull requests are read the pull requests that close it, and with history fields set the
+first and the newest of the timeline items those fields read (`_history`); an issue with
+none of these and no comment costs no query (`github.issue_facts`,
+`github_pulls.change_facts`). An
 issue stored before documents carried GitHub's node id is fetched again whenever a listing
 names it, and a repository with one is listed whole again once (`ids_status`), so its
-copies keep their id across a transfer. A turn of an earlier build, during a rolling
-upgrade, writes neither pull requests nor node ids, and moves a repository's listing
-cursors and records its ignore lists without the record of them each turn of this build
-leaves (`cursors_left`): the next turn of this build lists the changes since the stamp it
-left again, and the repository whole again when such a turn took up a change of its
-ignore lists, or moved a full listing while the repository reads pull requests or a
-backfill runs.
+copies keep their id across a transfer. Once the repositories are read, the boards the
+items select are listed and their members linked (`github_boards.step`), unless a rate
+limit or a refused credential ended the turn. Each selected board is a container of the
+source too, whose entry a turn that does not list it keeps. A turn of an earlier build,
+during a rolling upgrade, writes neither pull requests nor node ids, and moves a
+repository's listing cursors and records its ignore lists without the record of them each
+turn of this build leaves (`cursors_left`): the next turn of this build lists the changes
+since the stamp it left again, and the repository whole again when such a turn took up a
+change of its ignore lists, or moved a full listing while the repository reads pull
+requests or a backfill runs. A change of the ignore lists such a turn took up also drops
+`ruled`, which names the issues the lists before it left out.
 """
 
 from __future__ import annotations
@@ -112,18 +128,33 @@ from typing import Any, Final, Literal
 
 from server.clients import github_feed, github_issues, page_step, upstream_draw
 from server.clients.github_issues import Installation, InstalledRepo
+from server.core import leases
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.knowledge.app import native_write, sync_health
+from server.knowledge.app import github_boards, native_write, source_unread, sync_health
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import kinds
 from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES, ItemMeta
 from server.knowledge.domain.kinds import github, github_pulls
 from server.knowledge.domain.kinds.base import NativeDocument
-from server.knowledge.domain.kinds.issues import ComposedIssue, compose_issue
+from server.knowledge.domain.kinds.github_boards import container_ids as board_containers
+from server.knowledge.domain.kinds.issues import (
+    EVENT_FIELDS_KEY,
+    NO_HISTORY,
+    ComposedIssue,
+    IssueHistory,
+    compose_issue,
+)
 from server.knowledge.domain.removals import Mechanism
-from server.knowledge.domain.sources import BACKFILL_STATUSES, KnowledgeSource, json_object
-from server.observability.metrics import record_change_request_written
+from server.knowledge.domain.source_containers import ContainerHealth
+from server.knowledge.domain.sources import (
+    BACKFILL_STATUSES,
+    NO_ACCESS_KEY,
+    KnowledgeSource,
+    json_object,
+)
+from server.observability.metrics import record_change_request_written, record_issue_events_folded
 from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.source_sync")
@@ -132,9 +163,8 @@ REPOSITORIES = "github_repositories"  # the sync-state key of each repository's 
 NEXT = "github_next"  # the sync-state key of the repository the next turn starts with
 # The sync-state key of when the turns last read the installation's whole list.
 INSTALLATION_LISTED = "github_installation_listed_at"
-# The sync-state key of the repositories the turns could not read, by name, for the
-# incident that names them (`ops.incidents`); NO_ACCESS_SHOWN of them at most.
-NO_ACCESS = "no_access"
+# The turns keep the repositories they could not read under NO_ACCESS_KEY, by name, for
+# the incident that names them (`ops.incidents`); NO_ACCESS_SHOWN of them at most.
 NO_ACCESS_SHOWN = 20  # not a setting: an incident names a few, the sync block every one
 LISTING = "list"  # a repository's `phase` while a full listing of it is under way
 SWEEP = "sweep"  # its `phase` from the end of a full listing until the sweep's end
@@ -156,12 +186,22 @@ _MECHANISM: Final[Mapping[Why, Mechanism]] = {
 _PAGE_OVERLAP = timedelta(seconds=1)
 # The state keys of a repository's backfills, each one of BACKFILL_STATUSES while it runs.
 _BACKFILL_KEYS: Final = ("pulls_status", "ids_status")
-# A repository's listing cursors and the digest of the ignore lists they list under, which
-# its state records as this build's last turn of it left them (`cursors_left`): a turn of an
-# earlier build during a rolling upgrade, which writes no pull request and no node id,
-# moves them without changing that record.
+# A repository's listing cursors and the digest of the ignore lists and the history fields
+# they list under (`github.revision_digest`, kept under the key `ignore_digest`, which an
+# earlier build reads), which its state records as this build's last turn of it left them
+# (`cursors_left`): a turn of an earlier build during a rolling upgrade, which writes no
+# pull request and no node id, moves them without changing that record.
 _CURSORS: Final = ("stamp", "full_since", "full_listed_at", "ignore_digest")
 CURSORS_LEFT = "cursors_left"
+# The turn statuses that end every read of the turn: its board step reads nothing then.
+_TURN_ENDED: Final = frozenset({"rate_limited", "credential_invalid"})
+# A repository's container health by its status; a withdrawn one is no longer read.
+_HEALTH: Final[Mapping[str, ContainerHealth]] = {
+    "ok": "ok",
+    "rate_limited": "rate_limited",
+    "no_access": "no_access",
+    WITHDRAWN: "stopped",
+}
 
 
 def application(credential: str) -> github_feed.Application:
@@ -178,7 +218,13 @@ class _Repository:
     key: str
     item: Mapping[str, Any]
     state: dict[str, Any]
+    # The digest of its ignore lists and the source's history fields its issues' revisions
+    # carry (`github.revision_digest`), and that of its ignore lists alone its pull
+    # requests' revisions carry (`github.pull_digest`).
     digest: str = ""
+    pull_digest: str = ""
+    # The fields of each written issue's history the turn reads; () reads none.
+    history: tuple[str, ...] = ()
     # Each issue the turn's listings handled, by file id, at the revision listed: a full
     # listing passes over those the listing of changes handled.
     handled: dict[str, str] = field(default_factory=dict)
@@ -206,6 +252,12 @@ class _Repository:
     written_pulls: set[str] = field(default_factory=set)  # the pull requests the turn wrote
     # The start of the turn's listing of changes, once it reached its end.
     listed_at: str = ""
+    # Why the turn could not read it (`_no_access`, `_stuck`): the turn's error when it
+    # could read none of its repositories.
+    failed_with: str = ""
+    # Its status is this turn's: False once a refused credential ended the turn at its own
+    # lookup, which leaves an earlier turn's status.
+    status_known: bool = True
 
 
 @dataclass
@@ -240,35 +292,41 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     kept = _states_of(detail)
     items = github.repositories_of(src)
     keys = list(items)
+    # Its boards too, whatever the turn reaches: a turn that ends before its board step
+    # keeps their entries, and one that no item selects any more is dropped.
+    result.container_ids = frozenset(keys) | board_containers(src.items)
     whole = sync.full_due({"full_listed_at": detail.get(INSTALLATION_LISTED, "")})
     opened = await _installation(src, run, result, keys, whole=whole)
     if opened is None:
         # The repositories' states stand as recorded, and so does the list that names them.
-        result.kind_state[NO_ACCESS] = _unreadable(keys, kept)
+        result.kind_state[NO_ACCESS_KEY] = _unreadable(keys, kept)
         return result
     inst, installed = opened
-    if whole:
-        # Complete or not: a list that never completes (a page that keeps failing, or one
-        # past `github_issues.MAX_REPOSITORY_PAGES`) is read whole once a full interval, not
-        # every turn. An incomplete one counts no withdrawal, so it only delays one.
-        result.kind_state[INSTALLATION_LISTED] = utc_now().isoformat()
+    # With no repository's stamp, the turn begins the source's first listing, from its start.
+    result.walk_began = bool(keys) and not any(_stamped(kept.get(k) or {}) for k in keys)
     stored = await sync.stored_copies_with_room(src, result)
     by_repo = _by_repository(result.copies or ())
     # A held issue a required suite released is named by a full listing alone.
     released = {_repository_of(k) for k in result.checks_released}
     named = set(keys)
     _forget_unnamed(result, kept, named, by_repo)
+    history = await sync.issue_history_fields(src)
     start = keys.index(detail[NEXT]) if detail.get(NEXT) in keys else 0
-    next_key = keys[start] if keys else ""
     ended = False  # a repository's full listing ended on this turn
     go_on = True
     read: list[_Repository] = []
-    for n, key in enumerate(keys[start:] + keys[:start]):
-        item = items[key]
-        repo = _Repository(key, item, dict(kept.get(key) or {}), github.ignore_digest(item))
-        repo.copies = by_repo.get(key, {})
+    stuck_after = 0  # repositories read by the time a page first stuck; 0 while none has
+    for key in keys[start:] + keys[:start]:
+        repo = _Repository(
+            key,
+            items[key],
+            dict(kept.get(key) or {}),
+            github.revision_digest(items[key], kinds.option(src, EVENT_FIELDS_KEY)),
+            github.pull_digest(items[key]),
+            history,
+            copies=by_repo.get(key, {}),
+        )
         kept[key] = repo.state
-        next_key = key
         if bound := run.cut_by():
             result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
             break
@@ -281,23 +339,123 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         ended = ended or repo.state.get("full_listed_at") != listed
         if result.unchanged > unchanged:
             repo.counts["unchanged"] = result.unchanged - unchanged
-        # Each repository keeps its own cursor: one the turn stopped in resumes from it
-        # when the rotation reaches it again, and the ones after it are not held back.
-        next_key = keys[(start + n + 1) % len(keys)]
+        if result.page_stuck and not stuck_after:
+            stuck_after = len(read)
         if not go_on:
             break
+    _note_repositories(result, read, named, kept)
     candidates = _candidates(read, kept, named, by_repo, lookups=go_on)
     decided = await _retire(src, run, result, candidates, read, by_repo, inst=inst, states=kept)
     retired = _retired(candidates, by_repo, result.addresses_touched)
     for repo in read:
         _settled(src, repo, decided, retired, stored)
-    for key in kept.keys() - named:
-        kept[key]["documents"] = _documents_left(by_repo[key], stored, retired)
-        kept[key]["pull_documents"] = _documents_left(_pulls_of(by_repo[key]), stored, retired)
-    result.kind_state |= {REPOSITORIES: kept, NEXT: next_key, NO_ACCESS: _unreadable(keys, kept)}
+    _unnamed_left(kept, named, by_repo, stored, retired)
+    result.kind_state |= {
+        REPOSITORIES: kept,
+        NEXT: _next_key(keys, start, len(read), stuck_after),
+        NO_ACCESS_KEY: _unreadable(keys, kept),
+    }
+    await _boards(src, inst, installed, kept, detail, run, result)
     # The copies then hold every repository's issues as a full listing named them.
     result.listed_whole = ended and all((kept.get(k) or {}).get("full_listed_at") for k in keys)
     return result
+
+
+def _note_repositories(
+    result: sync.TurnResult,
+    read: Collection[_Repository],
+    named: Collection[str],
+    states: Mapping[str, Any],
+) -> None:
+    """Each repository the turn read as a container of the source, named by its key, with
+    the health its status maps to (`_HEALTH`) and its status reason as the code, or the
+    health itself for a rate-limited one. An `ok` one is synced through the start of its
+    listing of changes, less the stamp's margin, once that listing reached its end; any
+    other keeps its time, and a repository the turn did not reach, or whose own lookup a
+    refused credential ended (`status_known`), keeps its entry. Each
+    waiting issue counts under its repository (`listed_in`), which keeps that repository's
+    time (`source_sync._record_containers`). The turn fails, with the first error it met,
+    only when none of the source's repositories reads, withdrawn ones aside, by their
+    `states`: this turn's for the ones it read, the stored ones for the ones it did not
+    reach. A turn the pass bound cut after one failing repository fails no source whose
+    other repositories read."""
+    result.listed_in = {
+        f: key for f in (*result.waits, *result.waited) if (key := _repository_of(f)) in named
+    }
+    for repo in read:
+        status = str(repo.state.get("status") or "")
+        if not repo.status_known or (health := _HEALTH.get(status)) is None:
+            continue  # no status of this turn's: it keeps its stored entry
+        listed = parse_iso_aware(repo.listed_at) if health == "ok" else None
+        synced = listed - timedelta(seconds=sync.STAMP_SKEW_S) if listed is not None else None
+        # A rate limit leaves the reason an earlier failure set, which is not its own.
+        reason = "" if health == "rate_limited" else str(repo.state.get("status_reason") or "")
+        result.container(
+            repo.key,
+            name=repo.key,
+            health=health,
+            synced_through=synced.isoformat() if synced is not None else None,
+            # A renamed repository's reason names the new one: its code alone.
+            error="" if health == "ok" else reason.partition(":")[0] or health,
+        )
+    failed = [r.failed_with for r in read if r.failed_with]
+    statuses = [(states.get(k) or {}).get("status") for k in named]
+    if failed and all(s == "no_access" for s in statuses if s != WITHDRAWN):
+        result.fail("failed", failed[0])
+
+
+def _stamped(state: Mapping[str, Any]) -> bool:
+    """Whether a repository's state holds the stamp its listing of changes reads on from."""
+    return sync.valid_stamp(str(state.get("stamp") or ""))
+
+
+def _next_key(keys: list[str], start: int, read: int, stuck_after: int) -> str:
+    """The repository the next turn starts with: the one after the last of the `read` this
+    turn read from `start`. Each keeps its own cursor, so one the turn stopped in resumes
+    from it when the rotation reaches it again, and the ones after it are not held back.
+    After a turn that read every one, it is the one after the first a page stuck in
+    (`stuck_after` read by then, 0 for none): one whose page stays stuck is read last, so
+    the pages of the others are not each asked once (`_step_policy`) on every turn."""
+    if not keys:
+        return ""
+    if read == len(keys) and stuck_after:
+        read = stuck_after
+    return keys[(start + read) % len(keys)]
+
+
+async def _boards(
+    src: KnowledgeSource,
+    inst: Installation,
+    installed: _Installed,
+    states: Mapping[str, Any],
+    detail: Mapping[str, Any],
+    run: sync.Pass,
+    result: sync.TurnResult,
+) -> None:
+    """The turn's board step (`github_boards.step`), unless a rate limit or a refused
+    credential ended the turn. Inside the installation are the repositories its list
+    named and each of the source's own not withdrawn from it, whatever this turn's read of
+    it answered, so a page that failed once withholds none of its board items and removes
+    no link; a list that stopped once it named the source's own leaves the rest unknown.
+    A step that fails is noted and logged, and the turn's repository state stands: the
+    next turn lists the boards again."""
+    if result.status in _TURN_ENDED:
+        return
+    held = {
+        k for k in github.repositories_of(src) if (states.get(k) or {}).get("status") != WITHDRAWN
+    }
+    inside = frozenset(installed.by_name) | held
+    try:
+        await github_boards.step(
+            src, inst, inside, detail, run, result, complete=installed.complete
+        )
+    except (sync.SourceGone, leases.LeaseLost):
+        raise
+    except Exception as e:  # noqa: BLE001 — the repositories' cursors must survive a board failure
+        log.warning(
+            "github source %s/%s: board step failed: %s", src.namespace, src.name, type(e).__name__
+        )
+        result.note = "; ".join(filter(None, [result.note, f"boards: {type(e).__name__}"]))
 
 
 async def _installation(
@@ -310,9 +468,9 @@ async def _installation(
 ) -> tuple[Installation, _Installed] | None:
     """The installation's token and the repositories its list names: the whole list when
     `whole`, else as far as it names the source's `keys`; None when the credential or a
-    rate limit ends the turn, with the reason in `result`. The installation goes into
-    `result` too, which the turn's revalidation pass reads through
-    (`revalidation_github`)."""
+    rate limit ends the turn, with the reason in `result`. A whole list read records when
+    (`INSTALLATION_LISTED`). The installation goes into `result` too, which the turn's
+    revalidation pass reads through (`revalidation_github`)."""
     try:
         credential = await source_ops.credential_for(src, deadline=run.budget.stop_after)
     except (ValidationError, TimeoutError):
@@ -344,6 +502,11 @@ async def _installation(
         )
         result.fail(status, sync.client_error(e))
         return None
+    if whole:
+        # Complete or not: a list that never completes (a page that keeps failing, or one
+        # past `github_issues.MAX_REPOSITORY_PAGES`) is read whole once a full interval, not
+        # every turn. An incomplete one counts no withdrawal, so it only delays one.
+        result.kind_state[INSTALLATION_LISTED] = utc_now().isoformat()
     by_name = {r.full_name: r for r in found}
     by_id = {r.repo_id: r for r in found}
     result.upstream = inst
@@ -395,8 +558,10 @@ def _follow(repo: _Repository, *, pulls_readable: bool) -> None:
     _follow_ids(repo)
 
 
-def _cursors(state: Mapping[str, Any]) -> list[str]:
-    return [str(state.get(k) or "") for k in _CURSORS]
+def _cursors(state: Mapping[str, Any]) -> dict[str, str]:
+    """The repository's listing cursors and the digest of its ignore lists and history
+    fields (`_CURSORS`), by name."""
+    return {k: str(state.get(k) or "") for k in _CURSORS}
 
 
 def _follow_earlier(repo: _Repository) -> None:
@@ -406,27 +571,34 @@ def _follow_earlier(repo: _Repository) -> None:
     The repository is listed whole again when they took up a change of its ignore lists,
     which wrote its issues again without their node ids and left its pull requests
     composed under the old lists, or moved a full listing, which passed over its pull
-    requests and the issues a backfill fetches again."""
+    requests and the issues a backfill fetches again. A change of the lists also drops
+    `ruled`, which such a turn kept: it names the issues the lists before it left out."""
     state = repo.state
-    left = state.get(CURSORS_LEFT)
-    if not isinstance(left, list) or len(left) != len(_CURSORS):
+    recorded = state.get(CURSORS_LEFT)
+    if not isinstance(recorded, dict):
         return  # no turn of this build recorded them yet: the backfills start on their own
-    stamp, *full, digest = _cursors(state)
-    if stamp != left[0]:
-        state["stamp"] = left[0]
-    moved = full != left[1:-1]
+    now, left = _cursors(state), _cursors(recorded)
+    if now["stamp"] != left["stamp"]:
+        state["stamp"] = left["stamp"]
+    lists_changed = now["ignore_digest"] != left["ignore_digest"]
+    if lists_changed:
+        state.pop("ruled", None)
+    moved = any(now[k] != left[k] for k in ("full_since", "full_listed_at"))
     backfilling = any(state.get(k) in BACKFILL_STATUSES for k in _BACKFILL_KEYS)
-    if digest != left[-1] or (moved and (repo.pulls or backfilling)):
+    if lists_changed or (moved and (repo.pulls or backfilling)):
         _list_whole_again(state)
 
 
 def _follow_lists(repo: _Repository) -> None:
-    """Record the item's ignore lists by their digest, and take up the stored issues an
-    earlier turn found them leaving out that no turn retired yet (`_ruled_before`). Once
-    the repository has a stamp, a change of the lists changed every issue's revision: a
-    full listing of it starts afresh, so each issue is written again under the lists as
-    they are now, and judged again before any is retired by them. A listing from no stamp
-    names every issue anyway."""
+    """Record the digest of the item's ignore lists and the source's history fields
+    (`github.revision_digest`), and take up the stored issues an earlier turn found the
+    lists leaving out that no turn retired yet (`_ruled_before`). Once the repository has
+    a stamp, a change of the digest changed every issue's revision: a full listing of it
+    starts afresh, so each issue is written again under the lists and fields as they are
+    now. A change of the fields alone leaves the pull requests' revisions (`pull_digest`)
+    as they were, so that listing passes over them unread. Any change of the digest drops
+    `ruled`, one of the fields alone too, since that listing judges every issue again
+    before any is retired. A listing from no stamp names every issue anyway."""
     state = repo.state
     if str(state.get("ignore_digest") or "") != repo.digest:
         state["ignore_digest"] = repo.digest
@@ -454,7 +626,7 @@ def _list_whole_again(state: dict[str, Any]) -> None:
     """Once the repository has a stamp, a full listing of it starts afresh: a first
     listing still under way named its earlier items as they were read then. A listing
     from no stamp names every item anyway."""
-    if sync.valid_stamp(str(state.get("stamp") or "")):
+    if _stamped(state):
         _list_again(state)
         state.pop("first_listing_at", None)
 
@@ -558,7 +730,11 @@ async def _repository(
     if not readable:
         repo.state.pop("stuck", None)
         return True
+    began = not _stamped(repo.state)
     listed = await _read(src, inst, repo, stored, run, result, detail=detail, released=released)
+    # A repository whose listing this turn read from its first issue: one the source
+    # gained goes on with the source's listing that ended.
+    result.item_began = result.item_began or (began and _stamped(repo.state))
     if listed is not None and not repo.stuck:
         repo.state.pop("stuck", None)
     if listed and repo.state.get("phase") == SWEEP:
@@ -590,7 +766,7 @@ async def _read(
         # leaves it for a later turn, though this one may settle the request that asked.
         state["phase"] = LISTING
     started = utc_now()
-    if not sync.valid_stamp(str(state.get("stamp") or "")):
+    if not _stamped(state):
         # A listing from no stamp names every issue that was there at its start once it
         # reaches its end, however many turns it takes.
         state["first_listing_at"] = started.isoformat()
@@ -655,7 +831,7 @@ async def _listing(
             )
         except github_issues.TooLarge:
             if not (size := github_issues.smaller_page(size)):
-                return _no_access(result, repo, "too_large")
+                return _no_access(repo, "too_large")
             url = ""  # the same page again, from where it started, smaller
             continue
         except page_step.PageStuck as e:
@@ -668,7 +844,7 @@ async def _listing(
             return None
         except github_issues.VendorError as e:
             # This repository's listing failed: its cursor stays, the others are read.
-            return _no_access(result, repo, _reason(e))
+            return _no_access(repo, _reason(e))
         if answered < size:
             size = limit = answered
         for entry in (*page.issues, *(page.pulls if repo.pulls else ())):
@@ -816,6 +992,20 @@ def _retired(
     return {f for f in candidates if by_repo[_repository_of(f)][f]["source_uri"] in touched}
 
 
+def _unnamed_left(
+    states: dict[str, Any],
+    named: Collection[str],
+    by_repo: Mapping[str, Mapping[str, dict[str, str]]],
+    stored: Collection[str],
+    retired: Collection[str],
+) -> None:
+    """The documents each repository no longer an item (`named`) still holds, its issues
+    and its pull requests: its entry goes once none is left (`_forget_unnamed`)."""
+    for key in states.keys() - named:
+        states[key]["documents"] = _documents_left(by_repo[key], stored, retired)
+        states[key]["pull_documents"] = _documents_left(_pulls_of(by_repo[key]), stored, retired)
+
+
 def _documents_left(
     copies: Collection[str], stored: Collection[str], retired: Collection[str]
 ) -> int:
@@ -929,10 +1119,10 @@ async def _access(
     result: sync.TurnResult,
 ) -> bool | None:
     """Whether the turn reads the repository: True (it is `ok` unless its listing fails),
-    False (it is skipped this turn: `no_access` with the reason, which fails the turn, or
-    `withdrawn_pending`) or None (a rate limit or a refused credential ended the turn). One
-    the installation lists is read, and so is one GitHub answers the token for, which a
-    list that stopped early may have missed; a private one only once a person attested it.
+    False (it is skipped this turn: `no_access` with the reason, or `withdrawn_pending`) or
+    None (a rate limit or a refused credential ended the turn). One the installation lists
+    is read, and so is one GitHub answers the token for, which a list that stopped early may
+    have missed; a private one only once a person attested it.
     One a complete list lacks though it was installed, or that GitHub no longer answers for
     though it was read, is withdrawn (`_withdrawn`); one GitHub lists under another name by
     its id was renamed, and the item names the old one."""
@@ -942,7 +1132,7 @@ async def _access(
     renamed = installed.by_id.get(known) if found is None and known is not None else None
     if renamed is not None:
         state.update(in_installation="1", withdrawn_listings=0)
-        return _no_access(result, repo, f"renamed: {renamed.full_name}")
+        return _no_access(repo, f"renamed: {renamed.full_name}")
     if found is not None:
         state["in_installation"] = "1"
     elif installed.complete and state.get("in_installation") == "1":
@@ -956,14 +1146,15 @@ async def _access(
             _limited(result, state)
             return None
         except github_issues.CredentialRefused as e:
+            repo.status_known = False
             result.fail("credential_invalid", sync.client_error(e))
             return None
         except github_issues.NotFound:
             if installed.complete and known is not None:
                 return _withdrawn(repo, counting=installed.counting)
-            return _no_access(result, repo, "http_404")
+            return _no_access(repo, "http_404")
         except github_issues.VendorError as e:
-            return _no_access(result, repo, _reason(e))
+            return _no_access(repo, _reason(e))
     if _number(state.get("withdrawn_listings")) >= WITHDRAWN_AFTER:
         # Its issues were retired: every one is written again.
         _list_again(state)
@@ -972,7 +1163,7 @@ async def _access(
     # id: never one that turned private, or was made again, since. A fresh read applies
     # the same rule to what the state records (`github.readable_id`).
     if found.private and found.repo_id not in github.attested_ids(src.kind_options):
-        return _no_access(result, repo, "private_unattested")
+        return _no_access(repo, github.PRIVATE_UNATTESTED)
     # Read this turn: what an earlier turn's failure or rate limit said no longer holds.
     state.update(status="ok", status_reason="", reset_at="")
     return True
@@ -994,19 +1185,23 @@ def _withdrawn(repo: _Repository, *, counting: bool) -> bool:
 
 def _reason(e: github_issues.VendorError) -> str:
     """Why a request for a repository failed, as its state names it: `http_<status>` for
-    an answered status, else what kept an answer from being read."""
+    an answered status, else what kept an answer from being read, a body that is not JSON
+    (`bad_answer`, as `page_step.reason_of` names a page stuck on one) included."""
     if isinstance(e, github_issues.Unreachable):
         return "unreachable"
     if isinstance(e, github_issues.TooLarge):
         return "too_large"
-    return f"http_{e.status}" if e.status else "bad_answer"
+    if isinstance(e, github_issues.NotJson) or not e.status:
+        return "bad_answer"
+    return f"http_{e.status}"
 
 
-def _no_access(result: sync.TurnResult, repo: _Repository, reason: str) -> bool:
-    """The repository is not read on this turn: its state says why, and the turn fails
-    naming it. False, as `_access` answers a skipped repository."""
+def _no_access(repo: _Repository, reason: str) -> bool:
+    """The repository is not read on this turn: its state says why, and its container
+    fails naming it (`_note_repositories`). False, as `_access` answers a skipped
+    repository."""
     repo.state.update(status="no_access", status_reason=reason, reset_at="")
-    result.fail("failed", f"no_access: {repo.key}")
+    repo.failed_with = repo.failed_with or f"no_access: {repo.key}"
     return False
 
 
@@ -1022,8 +1217,8 @@ def _stuck(
     reason, keeps every issue handled before the page and the stamp of the last whole
     page, so its next listing starts with the page, and records how it is stuck (`stuck`:
     the listing, the size, the tries and the reason it set) and since when, the first
-    turn's time kept while no page of that listing answers. The turn fails naming it, and
-    asks its later pages once. False, as `_no_access` answers."""
+    turn's time kept while no page of that listing answers. Its container fails naming
+    it, and the turn asks its later pages once. False, as `_no_access` answers."""
     at = (_stuck_of(repo.state, cursor) or {}).get("at")
     reason = page_step.reason_of(e.status)
     repo.stuck = result.page_stuck = True
@@ -1037,14 +1232,14 @@ def _stuck(
     repo.state.update(status="no_access", status_reason=reason, reset_at="")
     log.warning(
         "knowledge_source_sync: github source %s repository %s: page stuck at size %d after "
-        "%d tries (status %d)",
+        "%d tries (%s)",
         src.source_id,
         repo.key,
         e.size,
         e.tries,
-        e.status,
+        reason,
     )
-    result.fail("failed", f"listing_stuck: {repo.key} {e}")
+    repo.failed_with = repo.failed_with or f"listing_stuck: {repo.key} {e}"
     return False
 
 
@@ -1066,13 +1261,16 @@ async def _entry(
 ) -> bool:
     """Handle one listed issue or pull request through `sync.sync_item`; False when the
     turn must stop. An issue whose stored copy lacks the node id its entry gives is
-    fetched again at an unchanged revision, so the copy gets it."""
+    fetched again at an unchanged revision, so the copy gets it. One an ignored label
+    keeps out is noted for the listing's unread record under that label."""
     n, title = int(entry["number"]), str(entry.get("title") or "")
     pull = "pull_request" in entry
     f = {
         "id": github.file_id(repo.key, n),
         "name": f"#{n} {title}",
-        "modifiedTime": github.revision(str(entry["updated_at"]), repo.digest),
+        "modifiedTime": github.revision(
+            str(entry["updated_at"]), repo.pull_digest if pull else repo.digest
+        ),
         "webViewLink": str(entry.get("html_url") or ""),
         "uri": (github.pull_address if pull else github.address)(repo.key, n),
     }
@@ -1083,6 +1281,8 @@ async def _entry(
     result.documents_seen += 1
     if why := github.ignored(entry, repo.item):
         repo.counts[f"ignored_{why}"] += 1
+        if label := github.ignored_label(entry, repo.item):
+            source_unread.note("ignored_label", f["uri"], rule_id=f"label:{label}")
         sync.forget_files(result, [f["id"]])  # never written while it is ignored
         if f["id"] in repo.copies:
             repo.ruled.add(f["id"])  # its stored copy is retired by the rule
@@ -1155,8 +1355,10 @@ async def _write(
     # Its duplicate marks count only while its state reason is `duplicate`, and the pull
     # requests that close it are asked only of a repository whose pull requests are read.
     duplicates = entry.get("state_reason") == "duplicate"
+    # Its field changes come with its first comment page.
+    types = github.timeline_types(repo.history)
     # An issue with no comment and no fact to ask costs no comment query.
-    if type(listed) is not int or listed > 0 or duplicates or repo.pulls:
+    if type(listed) is not int or listed > 0 or duplicates or repo.pulls or types:
         try:
             nodes, total, node = await github_issues.issue_thread(
                 inst,
@@ -1166,11 +1368,24 @@ async def _write(
                 policy=_step_policy(run, result),
                 duplicates=duplicates,
                 pulls=repo.pulls,
+                event_types=types,
             )
         except (page_step.PageStuck, github_issues.VendorError) as e:
             return _unread(e, repo, f, result, "comments_unread")
-    record = github.record_of(entry, nodes, repo.key)
-    composed = compose_issue(record, github.ignore_lists(record, repo.item), store_kind="github")
+    events_max = settings.knowledge_issue_events_max
+    history = NO_HISTORY
+    if types:
+        try:
+            history = await _history(inst, repo, entry, node, events_max)
+        except github_issues.VendorError as e:
+            return _unread(e, repo, f, result, "events_unread")
+    record = github.record_of(entry, nodes, repo.key, history)
+    composed = compose_issue(
+        record,
+        github.ignore_lists(record, repo.item),
+        store_kind="github",
+        events_max=events_max,
+    )
     if composed is None:
         # Only an ignored author or label drops an issue, and `_entry` passed those over.
         return sync.counted(result, False)
@@ -1188,10 +1403,45 @@ async def _write(
     )
     await sync.require_current(src)
     try:
-        return await _write_document(src, result, f, doc)
+        out = await _write_document(src, result, f, doc)
     except Exception as e:  # noqa: BLE001 — one issue's write must not stop the others
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
         return sync.wait(f, result, f"write_failed:{type(e).__name__}", type(e).__name__)
+    if out == "written":
+        _count_events(repo.counts, len(record.events), composed.events_folded)
+        record_issue_events_folded(composed.events_folded)
+    return out
+
+
+async def _history(
+    inst: Installation,
+    repo: _Repository,
+    entry: Mapping[str, Any],
+    facts: Mapping[str, Any],
+    events_max: int,
+) -> IssueHistory:
+    """The issue's field changes of the repository's history fields: its first timeline
+    item and its latest `events_max - 1`, with the count of every one, read on from what
+    its first comment page answered (`facts`)."""
+    nodes, total = await github_issues.issue_events(
+        inst,
+        repo.key,
+        int(entry["number"]),
+        facts,
+        types=github.timeline_types(repo.history),
+        keep=events_max - 1,
+    )
+    url = str(entry.get("html_url") or "")
+    return github.history_of(nodes, total, repo.history, issue_url=url)
+
+
+def _count_events(counts: Counter[str], events: int, folded: int) -> None:
+    """A written issue's field changes read and those its document leaves out, into its
+    repository's counts: a write that fails counts none, so a retried one counts once."""
+    if events:
+        counts["events"] += events
+    if folded:
+        counts["events_folded"] += folded
 
 
 def _unread(
@@ -1508,7 +1758,6 @@ def _logged(src: KnowledgeSource, repo: _Repository) -> None:
 __all__ = [
     "INSTALLATION_LISTED",
     "NEXT",
-    "NO_ACCESS",
     "REPOSITORIES",
     "application",
     "turn",

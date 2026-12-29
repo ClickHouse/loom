@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { boxOf, installApi, isRecord, MIN_TARGET_PX, settled } from "./fixtures";
+import { arrowTo, boxOf, installApi, isRecord, MIN_TARGET_PX, settled } from "./fixtures";
 import { violations } from "./axe";
 
 const DESTINATION = "col-research";
@@ -407,14 +407,6 @@ async function tabTo(page: Page, target: Locator) {
   await expect(target).toBeFocused();
 }
 
-/** Presses an arrow key in a radio group and holds it until `radio` is checked: the group
- *  checks the radio it moves the focus to only while the key is down. */
-async function arrowTo(page: Page, key: string, radio: Locator) {
-  await page.keyboard.down(key);
-  await expect(radio).toBeChecked();
-  await page.keyboard.up(key);
-}
-
 /** A section of a dialog, by its heading: the innermost, since a source's details hold
  *  their blocks in sections of their own. */
 function sectionOf(page: Page, dialog: Locator, heading: string) {
@@ -552,7 +544,7 @@ for (const width of [1400, 375]) {
       await expect(name).toBeFocused();
       // The destination is the place the dialog opened from, with who can see it under it.
       await expect(dialog.getByLabel("Destination", { exact: true })).toContainText("Research");
-      await expect(dialog.getByRole("group", { name: "Who can see it" })).toContainText("No one is named on it");
+      await expect(dialog.getByRole("group", { name: "Who can see it" })).toContainText("No members listed");
       await expect(dialog.getByRole("radio", { name: "My connected account", exact: true })).toBeChecked();
       await expect(dialog.getByText(`Using ${SUBJECT}.`, { exact: true })).toBeVisible();
       // A writer is not the collection's admin: the shared credential stays listed, unavailable.
@@ -821,6 +813,13 @@ for (const width of [1400, 375]) {
       );
       await tabTo(page, field("Items"));
       await page.keyboard.type("space-1");
+      // Every reader of the collection reads the copies: the provider's permissions are declared.
+      await tabTo(page, dialog.getByRole("radio", { name: "Some items are only for some people", exact: true }));
+      await arrowTo(
+        page,
+        "ArrowDown",
+        dialog.getByRole("radio", { name: "Every item is meant for the whole namespace", exact: true }),
+      );
       const since = dialog.getByRole("checkbox", { name: "Changed since", exact: true });
       await tabTo(page, since);
       await page.keyboard.press("Space");
@@ -852,6 +851,7 @@ for (const width of [1400, 375]) {
         items: [{ id: "space-1" }],
         max_documents: 2000,
         paused: false,
+        upstream_rights: "none",
       });
       expect(state.assigns).toEqual([]);
 

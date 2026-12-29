@@ -58,10 +58,11 @@ in namespace/name order; a further one is not asked and its leg reads `skipped` 
 smaller of that and `top_k`: each registration asks for its share of that budget, and the
 hits are served in registration order until the budget is filled. The live sources' search
 operations in the same section have a source cap and a row budget of their own, of the
-same sizes. Each provider response is capped at the smaller of
-`knowledge_live_search_response_max_bytes` (1 MiB) and the configured source response
-limit. A leg whose connection dropped runs once more while `live_leg_min_ms` is left; there
-is no pagination.
+same sizes; a live source held for its environment tier takes no place under that cap and
+no share of that budget, and its leg reads `unavailable` with `tier_mismatch`. Each
+provider response is capped at the smaller of `knowledge_live_search_response_max_bytes`
+(1 MiB) and the configured source response limit. A leg whose connection dropped runs once
+more while `live_leg_min_ms` is left; there is no pagination.
 
 The `knowledge_live_search_*` settings are admin limits, read at call time. Raise one only
 after every replica runs a build that accepts the new value: a build that still has the
@@ -94,8 +95,10 @@ hits and time:
 - `cut_off` with `deadline`: its leg ran out of time, or its hits could not be renewed in
   time;
 - `unavailable`: the search failed (`upstream_error`, no cause given), its breaker is open
-  (`breaker_open`), its hits failed their renewal, or the caller's access could not be
-  verified (`reach_unverified`);
+  (`breaker_open`), its hits failed their renewal, the caller's access could not be
+  verified (`reach_unverified`), or it is a live source held for its environment tier
+  (`tier_mismatch`: its tier differs from the deployment's with no override for the pair,
+  [environment tiers](security.md#environment-tiers)), whose leg asks nothing upstream;
 - `rate_limited`: its upstream, or its credential's budget, refused the call;
   `retry_after_s` gives the seconds until the budget lets the next call out, and the
   answer's `degraded` lists `knowledge: live_rate_limited`;
@@ -223,6 +226,19 @@ erasure census covers the table, and its `live_handles.delete` step removes the 
 an erased namespace, and those of an erased user, filed under the user's id or stored
 with one of the user's tokens. The path creates no table of its own, and a cut's parked
 list holds no live hit.
+
+## Live bindings
+
+An entity kind's `live` binding ([a live binding](../features/knowledge.md#a-live-binding))
+names the live operation that reads a record's current state. A read of a record
+(`entity_read.served_records`) carries it as a call to make: the registration, the operation and
+the record's key as its `key_param`. The read neither runs the call nor looks the
+registration up. The caller's own `live.query` (MCP `loom_query`) runs it, under the
+caller's reach, so a binding whose registration or operation is gone answers there as not
+found. A `knowledge.get` of the entity's address with `fresh` runs it too, as one broker leg
+under the same reach and audit as a `live.query` call, and answers a gone binding as
+`no_binding` ([fresh reads of an entity](entity-identity.md#fresh-reads-of-an-entity)).
+Nothing either call returns is stored as a record or a document.
 
 Connected-account authority and deployment protection follow
 [document sources](document-sources.md). The user-visible response contract is in

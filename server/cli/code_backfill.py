@@ -465,11 +465,21 @@ async def _backfill(args: argparse.Namespace) -> int:
     # The run's `--workers` processes close on this stack once the run returns, its records
     # written, as one process retires after its command returns; the refresh lease the run
     # takes is released after them.
+    rc: int | None = None
     try:
         async with contextlib.AsyncExitStack() as stack:
-            return await _backfill_run(args, stack)
+            rc = await _backfill_run(args, stack)
+            return rc
     except (leases.LeaseLost, EntryLockLost) as e:
-        return _refresh_lease_lost(e)
+        if rc is None:
+            return _refresh_lease_lost(e)
+        # Lost while the workers retired, each exiting 0 or interrupted
+        # (`code_backfill_workers.opened` fails the run otherwise): the run's own writes
+        # have landed, and those of each worker that exited 0.
+        print(
+            f"the lease {e} was lost after the run's last write: its exit stands", file=sys.stderr
+        )
+        return rc
 
 
 async def _serve_worker(args: argparse.Namespace, worker: Any, org: str, ns: str) -> int:
@@ -543,7 +553,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     # (`backfill_claim`).
     claim = await stack.enter_async_context(branch_claim(org, ns, cfg))
     args.backfill_claim = None if claim is None else (claim.lease.handle(), claim.values)
-    if claim is None and not await _held_refresh_lease(stack, org, ns):
+    if claim is None and not await _held_refresh_lease(stack, org, ns, "loom code backfill"):
         return 1
 
     head = await _backfill_head(git_dir, cfg, args)
@@ -1297,18 +1307,17 @@ async def _backfill_batch_rounds(
     reuse_from: str = "",
     edges_only: bool = False,
 ) -> None:
-    """One cursor batch of the CLI backfill in rounds of
-    `code_ingest_round_files`: the round's sources
-    are read first, `RoundReads.prefetch` parses them and answers every
-    file's live-edge / live-symbol / declined-site / caller-guard / name reads
-    from one statement each, and `ingest_file` runs against the wrapper with
-    the parse it already holds. A per-file `live_symbols_for_path` read is one
-    whole-namespace-slice scan per file (~1 s, growing with the branch), which
-    caps a 50k-file release branch at ~2 files/s whatever `--concurrency`.
-    With `embedding_model` the round also reads its chunk index, a refused path's
-    rows and, from `reuse_from`, the vectors its new files copy, once each; the
-    edge pass (`edges_only`) reads no chunk but a refused path's.
-    Round size 0 keeps the per-file reads (the wrapper then only delegates).
+    """One cursor batch of the CLI backfill in rounds of `code_ingest_round_files`: the
+    round's sources are read first, `RoundReads.prefetch` parses them and answers every
+    file's live-edge / live-symbol / declined-site / caller-guard / name reads from one
+    statement each, and `ingest_file` runs against the wrapper with the parse it already
+    holds. A per-file `live_symbols_for_path` read is one whole-namespace-slice scan per
+    file (~1 s, growing with the branch), which caps a 50k-file release branch at ~2 files/s
+    whatever `--concurrency`. The round also reads, once, the contract facts, registration
+    facts and file row of a refused path and, outside the edge pass, of a path no parser
+    reads; with `embedding_model`, the round's chunk index and, from `reuse_from`, the
+    vectors its new files copy. The edge pass (`edges_only`) reads no chunk but a refused
+    path's. Round size 0 keeps the per-file reads (the wrapper then only delegates).
 
     The rows a round's failed writes left out are added to `counters` as the round
     ends, however it ends, and the batch ends with that round: the run stops there

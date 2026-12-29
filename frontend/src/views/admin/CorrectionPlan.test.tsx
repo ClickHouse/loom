@@ -524,7 +524,7 @@ describe("A correction's plan", () => {
     expect(screen.getByText("Refused: PRECONDITION_FAILED")).toBeInTheDocument();
     // The report is the link; the line reads as one sentence.
     expect(acceptLines()).toContain("Report rep-1 resolved on revision 1765432100000000123");
-    expect(await screen.findByText("Partly published, 1 of 2 published")).toBeInTheDocument();
+    expect(await screen.findByText("1 of 2 changes published")).toBeInTheDocument();
     // Still decidable: a repeat of the accept tries the refused item again, and the item
     // it published holds no accept back.
     expect(accept()).not.toHaveAttribute("aria-disabled");
@@ -636,7 +636,7 @@ describe("A correction's plan", () => {
       "Report r1 stays open: item second was not published",
       "Report r2 stays open: the procedure revision is still under test",
       "Report r3 stays open: the corrected fact is not promoted yet",
-      "Report r4 stays open: readers are served another revision",
+      "Report r4 stays open: readers are served another revision, or a procedure write refuses the procedure's row",
       "Report r5 stays open: the procedure serves another graph",
       "Report r6 stays open: resolving failed; accept again to retry",
       "Report r7 stays open: target_gone",
@@ -817,7 +817,7 @@ describe("A correction's plan", () => {
       read(applied),
     );
     await userEvent.click(accept());
-    expect(await screen.findByText("Published, 1 of 1 published")).toBeInTheDocument();
+    expect(await screen.findByText("Published 1 change")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent(PLAN_CHANGED);
     expect(screen.queryByRole("button", { name: /Accept|Reject/ })).toBeNull();
   });

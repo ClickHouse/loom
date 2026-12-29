@@ -2,7 +2,9 @@
 
 Verifies:
   - user_id erasure deletes memory + memory_embeddings, leaving no tombstone; scrubs
-    agent_events, the rows whose audience names the user included
+    agent_events, the rows whose audience names the user included, and the entries of
+    other callers' rows that name the user
+  - user_id erasure deletes the newest-call rows of the subjects that name the user
   - user_id erasure deletes the exposure rows of the user's reads
   - other users' data is untouched
   - audit_log gets erasure.started + erasure.completed rows with chain
@@ -31,7 +33,6 @@ from pathlib import Path
 import pytest
 
 from server.erasure.app import saga_steps
-from tests.integration.test_entity_person_erasure_ch import writable as writable  # the fixture
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
@@ -97,15 +98,33 @@ async def test_user_id_erasure_deletes_memory(admin_agent, ch_client) -> None:
         base_url=admin_agent.transport._base_url,
     ) as a:
         # Alice writes a few memories
-        await a.memory.set("prefers_json", True, memory_type="preference", user_id=target_user)
-        await a.memory.set("favorite_table", "events", memory_type="semantic", user_id=target_user)
+        await a.memory.set(
+            "prefers_json",
+            True,
+            memory_type="preference",
+            user_id=target_user,
+            wait_for_verdict=True,  # the erasure below counts its vector
+        )
+        await a.memory.set(
+            "favorite_table",
+            "events",
+            memory_type="semantic",
+            user_id=target_user,
+            wait_for_verdict=True,
+        )
         # Bob also writes (control). Distinct value from alice's
         # "prefers_json: True" — server/memory/app/conflicts.py canonicalizes
         # values and merges across users when the canonical form
         # matches (scope is (org, ns, customer, memory_type) — no
         # user_id filter). bob's True would merge into alice's row
         # and never reach loom.memory under bob's user_id.
-        await a.memory.set("prefers_yaml", "yaml-please", memory_type="preference", user_id="bob")
+        await a.memory.set(
+            "prefers_yaml",
+            "yaml-please",
+            memory_type="preference",
+            user_id="bob",
+            wait_for_verdict=True,  # his vector is read below
+        )
         # The ClickHouse assertions require the committed seeds to be published.
         listed = await a.memory.list(user_id=target_user)
         assert {"prefers_json", "favorite_table"} <= {
@@ -159,7 +178,7 @@ async def test_user_id_erasure_scrubs_agent_events(admin_agent, ch_client) -> No
         agent="dwaine",
         base_url=admin_agent.transport._base_url,
     ) as a:
-        await a.memory.set("k", 1, memory_type="semantic", user_id=target)
+        await a.memory.set("k", 1, memory_type="semantic", user_id=target, wait_for_verdict=True)
 
     # Poll briefly for agent_events flush (100ms emitter cadence)
     import asyncio
@@ -221,6 +240,152 @@ async def test_user_id_erasure_scrubs_the_audience_that_names_the_user(
     )
     assert rows[requests[target]] == (caller, "<erased>", "<erased>")
     assert rows[requests[other]] == (caller, f"user:{other}", "notes/plan.md")
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_user_id_erasure_scrubs_the_entries_of_other_callers_that_name_the_user(
+    admin_agent, ch_client
+) -> None:
+    """A ledger row of another caller whose `subject` entry is the user's id, alone or
+    after `user:` in another letter case, reads `<erased>` there and in the digest of its
+    arguments after the user's erasure, keeps its `role` entry and its caller's user_id,
+    and is counted by the step; a row whose entry names another user keeps every entry."""
+    ns = admin_agent.namespace
+    suffix = uuid.uuid4().hex[:6]
+    caller, target, other = f"ci-{suffix}", f"u1-{suffix}", f"u2-{suffix}"
+    subjects = {"alone": target, "principal": f"User:{target.upper()}", "other": other}
+    requests = {name: uuid.uuid4().hex for name in subjects}
+    for name, subject in subjects.items():
+        ch_client.command(
+            "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, "
+            "operation, request_id, latency_ms, success, kind, args) VALUES "
+            "(now64(3), 'erasure-test-org', {ns:String}, 'bot', {caller:String}, '-', "
+            "'grants.create', {request:String}, 10, true, 'request', "
+            "map('_sha256', '0123456789abcdef', 'role', 'viewer', 'subject', {subject:String}))",
+            parameters={"ns": ns, "caller": caller, "request": requests[name], "subject": subject},
+        )
+
+    result = await admin_agent.erasure.request_user_id(target, requester="ops@x.com")
+    assert result["status"] == "completed"
+    steps = {s["step"]: s for s in result["steps"]}
+    assert steps["agent_events.scrub"]["rows_affected"] == 2
+
+    rows = dict(
+        ch_client.query(
+            "SELECT request_id, (user_id, args['subject'], args['_sha256'], args['role']) "
+            "FROM loom.agent_events "
+            "WHERE org = 'erasure-test-org' AND request_id IN {ids:Array(String)}",
+            parameters={"ids": list(requests.values())},
+        ).result_rows
+    )
+    assert rows[requests["alone"]] == (caller, "<erased>", "<erased>", "viewer")
+    assert rows[requests["principal"]] == (caller, "<erased>", "<erased>", "viewer")
+    assert rows[requests["other"]] == (caller, other, "0123456789abcdef", "viewer")
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_user_id_erasure_scrubs_the_subject_and_the_carrier_that_name_the_user(
+    admin_agent, ch_client
+) -> None:
+    """A ledger row whose `subject` is the user's id in another letter case reads
+    `<erased>` there, in its `memory_key` and in its `memory_key` entry after the user's
+    erasure and keeps its `user_id`; a row whose `impersonated_by` is the user's id reads
+    `<erased>` there and in what it pointed at and keeps its `subject`; the step counts
+    both. A row whose `subject` is another user, and another end user's row whose
+    `impersonated_by` is the user's id, keep every column."""
+    ns = admin_agent.namespace
+    suffix = uuid.uuid4().hex[:6]
+    target, other = f"u1-{suffix}", f"u2-{suffix}"
+    callers = {
+        "own": (target.upper(), ""),
+        "carried-by": (other, target),
+        "other": (other, ""),
+        "end-user": (f"user:{other}", target),
+    }
+    requests = {name: uuid.uuid4().hex for name in callers}
+    for name, (subject, carrier) in callers.items():
+        ch_client.command(
+            "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, "
+            "operation, request_id, latency_ms, success, kind, subject, impersonated_by, "
+            "memory_key, args) VALUES "
+            "(now64(3), 'erasure-test-org', {ns:String}, 'bot', '-', '-', "
+            "'memory.get', {request:String}, 10, true, 'request', {subject:String}, "
+            "{carrier:String}, 'notes/one', map('memory_key', 'notes/one'))",
+            parameters={
+                "ns": ns,
+                "request": requests[name],
+                "subject": subject,
+                "carrier": carrier,
+            },
+        )
+
+    result = await admin_agent.erasure.request_user_id(target, requester="ops@x.com")
+    assert result["status"] == "completed"
+    steps = {s["step"]: s for s in result["steps"]}
+    assert steps["agent_events.scrub"]["rows_affected"] == 2
+
+    rows = dict(
+        ch_client.query(
+            "SELECT request_id, "
+            "(user_id, subject, impersonated_by, memory_key, args['memory_key']) "
+            "FROM loom.agent_events "
+            "WHERE org = 'erasure-test-org' AND request_id IN {ids:Array(String)}",
+            parameters={"ids": list(requests.values())},
+        ).result_rows
+    )
+    erased = "<erased>"
+    assert rows[requests["own"]] == ("-", erased, "", erased, erased)
+    assert rows[requests["carried-by"]] == ("-", other, erased, erased, erased)
+    assert rows[requests["other"]] == ("-", other, "", "notes/one", "notes/one")
+    assert rows[requests["end-user"]] == (
+        "-",
+        f"user:{other}",
+        target,
+        "notes/one",
+        "notes/one",
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_user_id_erasure_deletes_the_newest_call_rows_of_the_subjects_that_name_the_user(
+    admin_agent, ch_client
+) -> None:
+    """The newest-call row keyed by the user's id in another letter case and the one keyed
+    by `user:` and the id are read no more after the user's erasure, and the step counts
+    both; the row of another user and the row keyed by `sa:` and the id are as written."""
+    suffix = uuid.uuid4().hex[:6]
+    target, other = f"u1-{suffix}", f"u2-{suffix}"
+    subjects = [target.upper(), f"user:{target}", other, f"sa:{target}"]
+    ch_client.command(
+        "INSERT INTO loom.subject_last_seen (org, subject, last_seen, ts_hwm) "
+        "SELECT 'erasure-test-org', subject, maxState(ts), max(ts) FROM ("
+        "SELECT arrayJoin({subjects:Array(String)}) AS subject, "
+        "toDateTime64('2026-01-01 00:00:00', 3) AS ts) GROUP BY subject",
+        parameters={"subjects": subjects},
+    )
+
+    def newest_calls() -> dict:
+        return dict(
+            ch_client.query(
+                "SELECT subject, maxMerge(last_seen) FROM loom.subject_last_seen "
+                "WHERE org = 'erasure-test-org' AND subject IN {subjects:Array(String)} "
+                "GROUP BY subject",
+                parameters={"subjects": subjects},
+            ).result_rows
+        )
+
+    written = newest_calls()
+    assert sorted(written) == sorted(subjects)
+
+    result = await admin_agent.erasure.request_user_id(target, requester="ops@x.com")
+    assert result["status"] == "completed"
+    steps = {s["step"]: s for s in result["steps"]}
+    assert steps["subject_last_seen.delete"]["rows_affected"] == 2
+
+    assert newest_calls() == {s: written[s] for s in (other, f"sa:{target}")}
 
 
 @pytest.mark.slow
@@ -444,7 +609,12 @@ async def test_namespace_erasure_deletes_only_target(admin_agent, ch_client) -> 
             agent="dwaine",
             base_url=admin_agent.transport._base_url,
         ) as a:
-            await a.memory.set("k1", {"data": ns}, memory_type="semantic")
+            await a.memory.set(
+                "k1",
+                {"data": ns},
+                memory_type="semantic",
+                wait_for_verdict=True,  # the kept namespace's vector is read below
+            )
             await a.knowledge.add(
                 "Some content for the namespace",
                 source_uri=f"src://{ns}",
@@ -944,10 +1114,14 @@ async def test_a_session_erasure_removes_one_session_and_keeps_its_facts(
         "pg_threads.delete",
         "pg_conversation_states.delete",
         "conversations.tombstone",
+        "class_vectors.drop_conversations",
         "raw_evidence.delete",
         "link_suggestions.delete",
         "change_requests.delete",
         "run_ledger.delete",
+        "run_reads.delete",
+        "pg_run_reads.delete",
+        "pg_run_read_items.delete",
         "instance_transfers.drop",
     )
     ran = [name for name, _ in saga_steps.authority_steps(tuple((n, None) for n in named))]
@@ -962,7 +1136,6 @@ async def test_a_session_erasure_removes_one_session_and_keeps_its_facts(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("writable")
 async def test_a_user_erasure_removes_the_entity_record_of_their_email_and_its_mentions(
     mint_test_token, ch_client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -977,9 +1150,17 @@ async def test_a_user_erasure_removes_the_entity_record_of_their_email_and_its_m
     from server.memory.domain.entity_kinds import address_of
     from server.operations.base import Role
     from tests.integration import _in_process
+    from tests.integration._entity_person import (
+        DOC,
+        KIND,
+        mention,
+        open_entity_writes,
+        put,
+        register,
+    )
     from tests.integration._resources import unique_org
-    from tests.integration.test_entity_person_erasure_ch import DOC, KIND, _mention, _put, _register
 
+    open_entity_writes(monkeypatch)
     org = unique_org("erase-entity-person")
     ada = f"ada-{uuid.uuid4().hex[:6]}@example.com"
     record = address_of(KIND, "ada")
@@ -1006,11 +1187,11 @@ async def test_a_user_erasure_removes_the_entity_record_of_their_email_and_its_m
             ).result_rows[0][0]
         )
 
-    _register(ch_client, org, "eng")
+    register(ch_client, org, "eng")
     async with _in_process.served(monkeypatch) as client:
-        await _put(org, "eng", "catalog:hr/list", "ada", email=[ada])
-        await _put(org, "eng", "catalog:hr/list", "bea", email=["bea@example.com"])
-        await _mention(org, "pub", "ada")
+        await put(org, "eng", "catalog:hr/list", "ada", email=[ada])
+        await put(org, "eng", "catalog:hr/list", "bea", email=["bea@example.com"])
+        await mention(org, "pub", "ada")
         assert (await resolved()).targets == (record,)
         r = await client.post(
             "/v1/erasure.request",

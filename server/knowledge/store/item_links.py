@@ -10,12 +10,14 @@ The table names are `server.knowledge.domain.item_links`', which the erasure sha
 A builder takes the owner (`ItemRef`) and the writer's identity (`Writer`) apart, and
 every version from its caller in nanoseconds: no builder reads the clock. The write
 path's reads are keyed by owner and read no FINAL: the newest version of each key, by
-`LIMIT 1 BY`.
+`LIMIT 1 BY`. A link and a derivation record copy the owner head's label set and removals
+(`ItemRef`), so a read through `label_scope.where` hides them with their owner; an alias is
+served only with its owner head and copies neither.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import batched
@@ -63,6 +65,7 @@ from server.knowledge.domain.item_links import (
     next_page,
 )
 from server.knowledge.store import documents
+from server.knowledge.store.source_candidates import coarse_filter
 
 # Every column of each table, in schema order.
 LINK_COLUMNS: Final = (
@@ -91,6 +94,8 @@ LINK_COLUMNS: Final = (
     "actor",
     "source_class",
     "version",
+    "label_set_id",
+    "reach_removed",
 )
 ALIAS_COLUMNS: Final = (
     "org",
@@ -136,6 +141,8 @@ DERIVATION_COLUMNS: Final = (
     "session_id",
     "actor",
     "version",
+    "label_set_id",
+    "reach_removed",
 )
 
 
@@ -162,10 +169,10 @@ def link_row(
     removed_at: datetime | None = None,
     ends: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
-    """One version of `a` owned by `item`, a tombstone with `removed_at`. `ends`: the
-    (from, to) keys a caller already took of the canonical addresses (`owned_key`);
-    without them each address is checked and keyed here, ValueError for one that is not
-    canonical."""
+    """One version of `a` owned by `item`, with its head's label columns, a tombstone with
+    `removed_at`. `ends`: the (from, to) keys a caller already took of the canonical
+    addresses (`owned_key`); without them each address is checked and keyed here,
+    ValueError for one that is not canonical."""
     if ends is None:
         for address in (a.from_address, a.to_address):
             if canonical(address) != address:
@@ -193,6 +200,7 @@ def link_row(
         **_identity(writer),
         "source_class": writer.source_class,
         "version": version,
+        **item.label_columns(),
     }
 
 
@@ -245,8 +253,8 @@ def derivation_row(
     counts: DerivationCounts,
     version: int,
 ) -> dict[str, Any]:
-    """The derivation record of `item` at its revision, with `writer`'s identity tuple
-    and `actor`; the record stores no `source_class`."""
+    """The derivation record of `item` at its revision, with `writer`'s identity tuple,
+    `actor` and the item head's label columns; the record stores no `source_class`."""
     return {
         "org": item.org,
         "namespace": item.namespace,
@@ -268,12 +276,14 @@ def derivation_row(
         "counts": dict(counts.counts),
         **_identity(writer),
         "version": version,
+        **item.label_columns(),
     }
 
 
 def owned_row(org: str, namespace: str, owner_uri: str, r: LiveRow | LiveAlias) -> dict[str, Any]:
     """A live link or alias as `owner_uri`'s row, every column of it kept, addresses and
-    keys among them: a tombstone the diff made (or sent again), or a row a move carries."""
+    keys among them: a tombstone the diff made (or sent again), or a row a move carries.
+    The write sets a link's label columns to its owner head's."""
     return {"org": org, "namespace": namespace, "owner_uri": owner_uri, **r._asdict()}
 
 
@@ -296,7 +306,7 @@ _LIVE_OWNED: Final = (
     "SELECT owner_uri, asserter, relation, from_address, to_address, from_key, to_key, "
     "toString(basis) AS basis, toString(authority) AS authority, authority_rule, attributes, "
     "valid_from, valid_to, asserted_revision, asserted_at, removed, removed_at, agent, "
-    "user_id, session_id, actor, source_class, version "
+    "user_id, session_id, actor, source_class, version, label_set_id, reach_removed "
     f"FROM {LINK_TABLE} "
     "WHERE org = {org:String} AND namespace = {ns:String} AND owner_uri IN {owners:Array(String)} "
     "ORDER BY owner_uri, asserter, relation, to_key, from_key, version DESC "
@@ -314,7 +324,16 @@ _LIVE_ALIASES: Final = (
 _TIMES: Final = frozenset({"valid_from", "valid_to", "asserted_at", "removed_at"})
 # The integer columns, which a JSON reader answers as text past 32 bits.
 _INTS: Final = frozenset(
-    {"from_key", "to_key", "alias_key", "asserted_revision", "removed", "version", "revision"}
+    {
+        "from_key",
+        "to_key",
+        "alias_key",
+        "asserted_revision",
+        "removed",
+        "version",
+        "revision",
+        "label_set_id",
+    }
 )
 
 
@@ -341,7 +360,9 @@ async def live_owned(
             )
             for r in rows:
                 live = LiveRow(**_typed(r, LiveRow._fields))
-                live = live._replace(attributes=dict(live.attributes))
+                live = live._replace(
+                    attributes=dict(live.attributes), reach_removed=tuple(live.reach_removed)
+                )
                 out.setdefault(str(r["owner_uri"]), {})[live.key] = live
     return out
 
@@ -362,6 +383,110 @@ async def live_aliases(
                 live = LiveAlias(**_typed(r, LiveAlias._fields))
                 out.setdefault(str(r["owner_uri"]), {})[live.key] = live
     return out
+
+
+def _owns_term(column: str) -> str:
+    """`item_links.owns` in SQL over the asserter `column`, for the class bound as
+    `prefixes`: an entry ending in `:`, `/` or `@` owns every asserter it starts, any
+    other exactly itself."""
+    return (
+        f"arrayExists(p -> if(match(p, '[:/@]$'), startsWith({column}, p), {column} = p), "
+        "{prefixes:Array(String)})"
+    )
+
+
+# The live rows one writer's class holds at given ends of one relation and direction, in
+# one namespace: the key prefix bounds the read to those ends' rows of the relation and
+# direction, in every namespace, and the rest filters inside that range.
+_OWNED_END_ROWS: Final = (
+    "SELECT end_address, owner_uri, asserter, other_address, "
+    "toString(authority) AS authority, attributes, asserted_revision, label_set_id, "
+    "reach_removed "
+    f"FROM {ENDS_TABLE} FINAL "
+    "WHERE org = {org:String} AND end_key IN {keys:Array(UInt64)} "
+    "AND relation = {relation:String} AND direction = {direction:String} "
+    "AND namespace = {ns:String} AND removed = 0 "
+    f"AND {_owns_term('asserter')} "
+    "AND ({authority:String} = '' OR toString(authority) = {authority:String}) "
+    "LIMIT {limit:UInt32}"
+)
+
+
+async def owned_end_rows(
+    org: str,
+    namespace: str,
+    ends: Sequence[str],
+    *,
+    relation: str,
+    direction: Literal["out", "in"],
+    prefixes: Sequence[str],
+    authority: str = "",
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live `item_link_ends` rows of `relation` whose `direction` end is one of `ends`
+    and whose asserter the class `prefixes` owns, in `namespace`, at their stored
+    authority (`authority` '' for either), `limit` at most: one read per form field's
+    worth of ends, `limit` in all, whatever their labels and on every replica's writes,
+    since the writer diffs its next write against them."""
+    client = ch or _default_client()
+    rows: list[dict[str, Any]] = []
+    with sequential_reads():
+        for part in ch_params.chunks(sorted({key(org, e) for e in ends})):
+            if len(rows) >= limit:
+                break
+            rows += await client.query_all(
+                _OWNED_END_ROWS,
+                params={
+                    "org": org,
+                    "keys": part,
+                    "relation": relation,
+                    "direction": direction,
+                    "ns": namespace,
+                    "prefixes": list(prefixes),
+                    "authority": authority,
+                    "limit": limit - len(rows),
+                },
+            )
+    return rows
+
+
+# The owners of one asserter's live links of the given relations that end at an address,
+# in every namespace: the key prefix (org, end_key, relation, direction) bounds the read.
+_HOLDERS_AT: Final = (
+    "SELECT DISTINCT namespace, owner_uri "
+    f"FROM {ENDS_TABLE} FINAL "
+    "WHERE org = {org:String} AND end_key = {key:UInt64} "
+    "AND relation IN {relations:Array(String)} AND direction = 'in' "
+    "AND asserter = {asserter:String} AND removed = 0 "
+    "ORDER BY namespace, owner_uri LIMIT {limit:UInt32}"
+)
+
+
+async def holders_at(
+    org: str,
+    address: str,
+    *,
+    relations: Sequence[str],
+    asserter: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """The (namespace, owner) of each item whose live link of `relations`, asserted by
+    `asserter`, ends at `address`, in any namespace and whatever its labels, `limit` at
+    most, on every replica's writes: the owners a write of `address`'s removal rewrites."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            _HOLDERS_AT,
+            params={
+                "org": org,
+                "key": key(org, address),
+                "relations": list(relations),
+                "asserter": asserter,
+                "limit": limit,
+            },
+        )
+    return [(str(r["namespace"]), str(r["owner_uri"])) for r in rows]
 
 
 ENTITY_ALIASES_PER_KEY: Final = 32  # not a setting: the alias rows one address resolves by
@@ -543,6 +668,42 @@ async def insert_derivations(rows: list[dict[str, Any]], *, ch: _CHClient | None
     await (ch or _default_client()).insert(DERIVATION_TABLE, rows)
 
 
+# An owner's record written again under other label columns, every other column kept, at a
+# version past its own. The filter is the inner read's: the outer one replaces columns.
+_RELABEL_RECORD: Final = f"""INSERT INTO {DERIVATION_TABLE}
+SELECT * REPLACE ({{label_set_id:UInt64}} AS label_set_id,
+                  {{reach_removed:Array(String)}} AS reach_removed,
+                  greatest(version + 1, {{now_ns:UInt64}}) AS version)
+FROM (SELECT * FROM {DERIVATION_TABLE} FINAL
+      WHERE org = {{org:String}} AND namespace = {{ns:String}} AND source_uri = {{uri:String}})"""
+
+
+async def relabel_record(
+    org: str,
+    namespace: str,
+    uri: str,
+    *,
+    label_set_id: int,
+    reach_removed: Sequence[str],
+    now_ns: int,
+    ch: _CHClient | None = None,
+) -> None:
+    """The derivation record of `uri` written again with the label columns given, every
+    other column kept, at a version past its own and `now_ns`; nothing when it has none.
+    The record is read on every replica's writes: a replica behind the record's newest
+    version would write an older one past every version."""
+    params = {
+        "org": org,
+        "ns": namespace,
+        "uri": uri,
+        "label_set_id": label_set_id,
+        "reach_removed": list(reach_removed),
+        "now_ns": now_ns,
+    }
+    with sequential_reads():
+        await (ch or _default_client()).execute(_RELABEL_RECORD, params)
+
+
 class DerivationRecord(NamedTuple):
     """An item's derivation record as the write path reads it."""
 
@@ -558,19 +719,25 @@ class DerivationRecord(NamedTuple):
     session_id: str
     version: int
     failed_alone: bool  # its last derive failed alone (`FAILED_ALONE`)
+    # the owner head's label columns it was written with
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
 
 _RECORD_COLUMNS: Final = (
     "source_uri, source_name, revision, content_sha256, profile_version, profile_digest, "
     "toString(state) AS state, agent, user_id, session_id, version, "
-    f"counts['{FAILED_ALONE}'] > 0 AS failed_alone"
+    f"counts['{FAILED_ALONE}'] > 0 AS failed_alone, label_set_id, reach_removed"
 )
-# The record's fields that read as numbers or a flag; every other field reads as text.
+# The record's fields that read as numbers, a flag or a list; every other field reads as
+# text.
 _RECORD_TYPES: Final[dict[str, Callable[[Any], Any]]] = {
     "revision": int,
     "profile_version": int,
     "version": int,
     "failed_alone": bool,
+    "label_set_id": int,
+    "reach_removed": tuple,
 }
 
 
@@ -596,6 +763,60 @@ async def derivation_records(
             )
             out |= {str(r["source_uri"]): _record(r) for r in rows}
     return out
+
+
+class Derivation(NamedTuple):
+    """A derivation record as a writer outside the derive reads its own back."""
+
+    revision: int
+    digest: str  # `profile_digest`
+    state: str
+
+
+async def derivations_by_prefix(
+    org: str, namespace: str, prefix: str, *, ch: _CHClient | None = None
+) -> dict[str, Derivation]:
+    """The derivation record of every owner of `namespace` whose address starts with
+    `prefix`, by address: one range of the table's key."""
+    if not prefix:
+        raise ValueError("a derivation prefix reads one writer's owners; '' reads every one")
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri, revision, profile_digest, toString(state) AS state "
+        f"FROM {DERIVATION_TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String})",
+        params={"org": org, "ns": namespace, "prefix": prefix},
+    )
+    return {
+        str(r["source_uri"]): Derivation(
+            int(r["revision"]), str(r["profile_digest"]), str(r["state"])
+        )
+        for r in rows
+    }
+
+
+async def derivation_totals(
+    org: str,
+    namespace: str,
+    prefix: str,
+    digests: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> tuple[int, int]:
+    """(records, sum of their revisions) of the owners of `namespace` under `prefix` whose
+    record is under one of `digests`: one aggregate over `derivations_by_prefix`'s key
+    range. The digest is matched after FINAL picks each owner's newest record."""
+    if not prefix:
+        raise ValueError("a derivation prefix reads one writer's owners; '' reads every one")
+    row = await (ch or _default_client()).query_one(
+        "SELECT countIf(profile_digest IN {digests:Array(String)}) AS n, "
+        "sumIf(toUInt128(revision), profile_digest IN {digests:Array(String)}) AS total "
+        f"FROM {DERIVATION_TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String})",
+        params={"org": org, "ns": namespace, "prefix": prefix, "digests": list(digests)},
+    )
+    return (int(row["n"]), int(row["total"])) if row else (0, 0)
 
 
 # The items a removal of a source retracts: those whose record the source wrote and that
@@ -676,9 +897,7 @@ FROM (
         ORDER BY owner_uri, asserter, relation, to_key, from_key, version DESC
         LIMIT 1 BY owner_uri, asserter, relation, to_key, from_key) AS l
     INNER JOIN (SELECT source_uri, version {_PAGE_ITEMS}) AS r ON l.owner_uri = r.source_uri
-    WHERE (l.removed = 0 OR l.version >= r.version)
-      AND arrayExists(p -> if(match(p, '[:/@]$'), startsWith(l.asserter, p), l.asserter = p),
-                      {{prefixes:Array(String)}}))"""
+    WHERE (l.removed = 0 OR l.version >= r.version) AND {_owns_term("l.asserter")})"""
 # Every alias a page's items own, read by owner and written to the alias-keyed table,
 # whose view copies the tombstones back; named column by column, as the two tables differ.
 _ALIAS_COLUMNS: Final = (
@@ -697,11 +916,12 @@ FROM (
 WHERE removed = 0"""
 # Every live facet a page's items hold, read by item and written to the field-keyed
 # table, whose view copies the tombstones back; named column by column, as the two tables
-# differ.
+# differ. The item-keyed copy holds no label column: a tombstone takes its item's from the
+# item's record, which holds the owner head's.
 _FACET_COLUMNS: Final = (
     "org, namespace, field, value, source_uri, value_type, value_number, value_time, "
     "value_version, source_name, rule_id, revision, explain, removed, removed_at, agent, "
-    "user_id, session_id, actor, source_class, version"
+    "user_id, session_id, actor, source_class, version, label_set_id, reach_removed"
 )
 _FACETS_IN_PAGE: Final = (
     "org = {org:String} AND namespace = {ns:String} "
@@ -709,14 +929,17 @@ _FACETS_IN_PAGE: Final = (
     f"AND source_uri IN (SELECT source_uri {_PAGE_ITEMS})"
 )
 _RETRACT_FACETS: Final = f"""INSERT INTO {FACET_TABLE} ({_FACET_COLUMNS})
-SELECT org, namespace, field, value, source_uri, value_type, value_number, value_time,
-       value_version, source_name, rule_id, revision, explain, 1, now64(3, 'UTC'), agent,
-       user_id, session_id, {{actor:String}}, source_class, greatest(version + 1, {{now_ns:UInt64}})
+SELECT f.org, f.namespace, f.field, f.value, f.source_uri, f.value_type, f.value_number,
+       f.value_time, f.value_version, f.source_name, f.rule_id, f.revision, f.explain, 1,
+       now64(3, 'UTC'), f.agent, f.user_id, f.session_id, {{actor:String}}, f.source_class,
+       greatest(f.version + 1, {{now_ns:UInt64}}), r.label_set_id, r.reach_removed
 FROM (
     SELECT * FROM {FACET_ITEMS_TABLE} WHERE {_FACETS_IN_PAGE}
     ORDER BY source_uri, field, value, version DESC
-    LIMIT 1 BY source_uri, field, value)
-WHERE removed = 0"""
+    LIMIT 1 BY source_uri, field, value) AS f
+INNER JOIN (SELECT source_uri, label_set_id, reach_removed {_PAGE_ITEMS}) AS r
+    ON f.source_uri = r.source_uri
+WHERE f.removed = 0"""
 # A page's records still `pending`: one a wave wrote `current` since the page's link
 # statement read may hold rows its tombstones did not read, so the next pass selects it.
 _RETRACT_RECORDS: Final = f"""INSERT INTO {DERIVATION_TABLE}
@@ -1308,7 +1531,9 @@ class CandidateFilter:
     """The documents a `not_linked` filter reads as candidates: the live documents of
     `namespaces` that pass each search filter a document row answers as its chunks do. A
     filter left out here, or one a row answers more widely, keeps more candidates, never
-    fewer than the search's legs read."""
+    fewer than the search's legs read. A read of mirrors also takes the terms a mirror's
+    discovery statements take (`source_tags`, and `access_keys` with `observed_tags`);
+    none admits a copy, which the reader's check decides."""
 
     namespaces: tuple[str, ...]
     # Where the sources a source filter selected keep their documents, `(namespace,
@@ -1321,6 +1546,15 @@ class CandidateFilter:
     created: DateRange | None = None
     # The kinds `dated` compares by their creation time when they record one.
     created_kinds: tuple[str, ...] = ()
+    # A read of mirrors: the `source-id:` tags of the sources whose copies it keeps;
+    # empty = no such term.
+    source_tags: tuple[str, ...] = ()
+    # A read of mirrors: the stored keys that may admit the reader
+    # (`ReadPlan.discovery_keys`), a narrowing that admits nobody; None = no such term.
+    access_keys: tuple[str, ...] | None = None
+    # Beside `access_keys`: the tags of the observed sources whose copies the term keeps,
+    # whose lists store no key (`ReadPlan.discovery_tags`); no term without the keys.
+    observed_tags: tuple[str, ...] = ()
 
 
 # A document's creation time as its source recorded it, NULL when it records none: the
@@ -1337,6 +1571,11 @@ def _candidate_terms(f: CandidateFilter, params: dict[str, Any]) -> list[str]:
         where.append(tag_where(f.tags, params))
     if prefixes := documents.prefix_term(params, f.uri_prefixes):
         where.append(prefixes)
+    if f.source_tags:
+        where.append("hasAny(tags, {w_source_tags:Array(String)})")
+        params["w_source_tags"] = list(f.source_tags)
+    if f.access_keys is not None:
+        where.append(coarse_filter(params, f.access_keys, f.observed_tags))
     for side, op in (("since", ">="), ("until", "<=")):
         if f.dated is not None and (bound := getattr(f.dated, side)) is not None:
             # A document whose source records no date is dated by its write time, which
@@ -1369,7 +1608,9 @@ async def witness_candidates(
     """The next `n` candidates of `f` in key order after `after`, `(namespace,
     source_uri)`, with the columns a reader's check reads: one key range of
     `loom.documents` under the request's label scope over `f.namespaces`, less the
-    copies `exclude` leaves out (`copy_freshness.Withheld.sql`)."""
+    copies `exclude` leaves out (`copy_freshness.Withheld.sql`). Over mirrors, `f` names
+    the sources whose copies the read keeps, the stored keys that may admit the reader and
+    the observed sources whose copies store none."""
     if not f.namespaces:
         return []
     params: dict[str, Any] = {"org": org, "w_ns": after[0], "w_uri": after[1], "n": n}

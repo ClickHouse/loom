@@ -52,7 +52,7 @@ def world(monkeypatch):
         event("clients")
         return None, None, None, None, False, 0.0
 
-    async def precedent(*_args):
+    async def precedent(*_args, **_kwargs):
         event("precedent")
         return "", "", None
 

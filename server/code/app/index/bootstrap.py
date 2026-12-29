@@ -42,16 +42,19 @@ from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, repo_dir_mode, se
 from server.code.domain.index.repos import INDEXED_ELSEWHERE, externally_indexed, token_refusal
 from server.code.domain.index.state import (
     CLONE_TIMED_OUT,
+    DEPENDENTS_REDERIVE_KEY,
+    DEPENDENTS_SCANS_KEY,
     REMOTE_KEY,
     SANDBOX_REQUIRED_REFUSAL,
     STAGE_KEY,
     stage_stamp_key,
 )
 from server.core.background import gather_or_cancel
-from server.core.ch import sequential_reads
+from server.core.ch import own_write_reads, sequential_reads
 from server.core.errors import EgressRefused, error_kind
 from server.core.ttl_cache import TtlCache
 from server.llm import customer
+from server.observability import roots
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.bootstrap")
@@ -544,13 +547,14 @@ _FOREIGN: TtlCache[tuple[str, str], tuple[float, int]] = TtlCache(
 
 
 async def _logged(name: str, run: Any, cfg: Any) -> str:
-    """`run(cfg)` under its own query tag, its failure logged once by the job itself,
-    not by every read."""
+    """`run(cfg)` under its own query tag and trace root, its failure logged once by the
+    job itself, not by every read."""
     from server.core.ch import set_query_tag
 
     set_query_tag(f"code.mirror_{name}")
     try:
-        reason = str(await run(cfg))
+        with roots.background(f"code_mirror_{name}"):
+            reason = str(await run(cfg))
     except Exception:
         # A raised job's text reaches no reader (`_job_failure` shows its kind): it is
         # logged here, once, and re-raised for the task to hold.
@@ -779,6 +783,7 @@ async def index_slice(
                 counters["errors"] += 1
                 logger.warning("bootstrap: %s %s: %s", cfg.label, path, e)
 
+    await _drain_slice_bindings(cfg, repo, head, model_name, denylist, stop_after)
     started = time.monotonic()
     attempted, partial = await _slice_rounds(
         repo,
@@ -821,6 +826,50 @@ async def index_slice(
     }
 
 
+async def _drain_slice_bindings(
+    cfg: Any,
+    repo: Any,
+    head: str,
+    embedding_model: str,
+    denylist: Any,
+    stop_after: float | None,
+) -> None:
+    """Until the last slice writes git_head, the pass's drain leg skips this entry, so each
+    slice moves its saved lookups and lap on first, before its source rounds can spend the
+    pass deadline."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.dependents import drain_staged
+    from server.code.app.index.ingest import ingest_file
+
+    if not settings.code_ingest_dependents_enabled:
+        return
+    with own_write_reads():
+        counts = await repo.get_states(
+            cfg.org, cfg.namespace, [DEPENDENTS_SCANS_KEY, DEPENDENTS_REDERIVE_KEY]
+        )
+    if all(value in ("", "0") for value in counts.values()):
+        return
+
+    async def rules() -> Any:
+        return denylist
+
+    # One batch of providers can add an import lookup and a reader lookup.
+    await drain_staged(
+        repo,
+        cfg.org,
+        cfg.namespace,
+        head=head,
+        git_dir=cfg.git_dir,
+        budget=settings.code_ingest_dependents_drain_per_pass,
+        show_file=gitrepo.show_file,
+        ingest_file=ingest_file,
+        embedding_model=embedding_model,
+        load_rules=rules,
+        stop_after=stop_after,
+        rounds=2,
+    )
+
+
 async def _repair_slice_bindings(
     cfg: Any,
     repo: Any,
@@ -851,6 +900,7 @@ async def _repair_slice_bindings(
             commit_sha=head,
             git_dir=cfg.git_dir,
             show_file=gitrepo.show_file,
+            is_ancestor=None,  # at the commit it indexed: no row is past it
             ingest_file=ingest_file,
             embedding_model=embedding_model,
             dependents_enabled=True,

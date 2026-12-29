@@ -1,11 +1,11 @@
 """The fault gate's schedule (scripts/gates/testsupport/fault_gate/schedule.py): one seed
 gives one op sequence and one timeline per profile, every fault heals before the next
 starts, the phases keep the order the faults depend on, the budgets fit the job, each
-profile runs only the faults its mode has, and setup's worker rule holds every enabled
-worker's pass deadline at 900 s under each profile's settings. A hosted rung offers its
-row's load (rungs.py) over orgs each run names anew, names a phase short of that load or a
-cell short of its documents, and is refused without a row or its timed budgets, and the
-hosted timeline heals every fault in turn."""
+profile runs only the faults its mode has, the content profile runs each registered content
+case, and setup's worker rule holds every enabled worker's pass deadline at 900 s under each
+profile's settings. A hosted rung offers its row's load (rungs.py) over orgs each run names
+anew, names a phase short of that load or a cell short of its documents, and is refused
+without a row or its timed budgets, and the hosted timeline heals every fault in turn."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from dataclasses import replace
 import pytest
 import yaml
 
-from scripts.gates.testsupport.fault_gate import oracle, rungs, schedule
+from scripts.gates.testsupport.fault_gate import cases, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.deployment import (
     ClickHouseDeployment,
     PostgresDeployment,
@@ -105,7 +105,8 @@ def test_f4_turns_compaction_on_once_org_d_left_its_wait_never_on_a_time(profile
 
 
 @pytest.mark.parametrize(
-    ("profile", "minutes"), [("postgres", 173), ("clickhouse", 157), ("lite", 58)]
+    ("profile", "minutes"),
+    [("postgres", 173), ("clickhouse", 157), ("lite", 58), ("content", 91)],
 )
 def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> None:
     total = schedule.total_budget_min(schedule.timeline(7, profile))
@@ -114,18 +115,31 @@ def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> 
 
 def test_each_profile_has_a_job_with_its_timeout_and_profile() -> None:
     """The replicated profiles are entries of one matrix job, each with its timeout; Lite
-    has a job of its own."""
+    has a job of its own. Until a content case is registered, the content profile runs its
+    self-check alone, in a job of its own that runs only on a pull request, with the
+    replicated job's steps."""
     workflow = yaml.safe_load((paths.REPO_ROOT / ".github/workflows/fault-gate.yml").read_text())
-    replicated, lite = workflow["jobs"]["replicated"], workflow["jobs"]["lite"]
-    timeouts = {e["profile"]: e["timeout"] for e in replicated["strategy"]["matrix"]["include"]}
-    assert replicated["timeout-minutes"] == "${{ matrix.timeout }}"
+    jobs = workflow["jobs"]
+    replicated, lite = jobs["replicated"], jobs["lite"]
+    matrices = [replicated]
+    if cases.CASES:
+        assert "content" not in jobs
+    else:
+        content = jobs["content"]
+        assert content["if"] == "github.event_name == 'pull_request'"
+        assert (content["env"], content["steps"]) == (replicated["env"], replicated["steps"])
+        matrices.append(content)
+    entries = [e for job in matrices for e in job["strategy"]["matrix"]["include"]]
+    timeouts = {e["profile"]: e["timeout"] for e in entries}
+    assert all(job["timeout-minutes"] == "${{ matrix.timeout }}" for job in matrices)
     assert any('--profile "$PROFILE"' in s.get("run", "") for s in replicated["steps"])
     assert any("--profile lite" in s.get("run", "") for s in lite["steps"])
     assert {**timeouts, "lite": lite["timeout-minutes"]} == schedule.JOB_TIMEOUT_MIN
 
 
 def test_each_profile_covers_the_faults_its_timeline_opens_and_its_oracles_checks() -> None:
-    assert schedule.cases("postgres") == set(schedule.CASES)
+    assert schedule.cases("content") == {"I1", "I2", "I3", "I4", "R"}
+    assert schedule.cases("postgres") == set(schedule.CASES) - {"I4"}
     assert schedule.cases("clickhouse") == {
         *("F2", "F4", "F5", "F6", "F8a", "F8b"),
         *("I1", "I2", "I3", "R"),
@@ -134,6 +148,29 @@ def test_each_profile_covers_the_faults_its_timeline_opens_and_its_oracles_check
     assert schedule.erased_during("postgres") == ("F1a", "F2", "F3", "F8a")
     assert schedule.erased_during("clickhouse") == ("F2", "F8a")
     assert schedule.erased_during("lite") == ("F5",)
+    assert schedule.erased_during("content") == ()
+
+
+def test_the_content_timeline_runs_each_registered_case_between_preload_and_quiesce(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Setup, which starts the shards too, the preload, each registered content case's phase,
+    then the quiesce and the oracle, the leakage file as the postgres profile runs it and the
+    oracle again; none of the gate's own faults."""
+    after = ("quiesce", "oracle 1", "leakage", "oracle 2", "teardown")
+    registered = [case.phase.name for case in cases.CASES.values()]
+    names = [p.name for p in schedule.timeline(7, "content")]
+    assert names == ["setup", "preload", *registered, *after]
+    assert _phase("content", "leakage") == _phase("postgres", "leakage")
+    phase = schedule.Phase("warm-up-killed", 6, (schedule.Step("kill_warmer"),))
+    case = cases.Case(
+        "warm-up-killed", "resident-vector-search", "a warm-up killed", ("process",), phase
+    )
+    monkeypatch.setattr(cases, "CASES", cases.registry((case,)))
+    content = schedule.timeline(7, "content")
+    assert [p.name for p in content] == ["setup", "preload", "warm-up-killed", *after]
+    assert schedule.total_budget_min(content) == 79 + 6
+    assert "warm-up-killed" not in [p.name for p in schedule.timeline(7, "postgres")]
 
 
 def test_clickhouse_only_loses_the_replica_no_server_reaches() -> None:
@@ -190,7 +227,8 @@ def test_lite_kills_its_one_process_mid_write_and_restarts_it() -> None:
 
 
 def test_each_profile_names_its_storage_and_no_other_modes_settings() -> None:
-    pg, ch, lite = (schedule.gate_env(p) for p in schedule.PROFILES)
+    pg, ch, lite, content = (schedule.gate_env(p) for p in schedule.PROFILES)
+    assert content == pg
     assert pg["LOOM_STORAGE_AUTHORITY"] == "postgres" and pg["LOOM_PG_DURABILITY"]
     assert ch["LOOM_STORAGE_AUTHORITY"] == "clickhouse"
     assert ch["LOOM_CH_REPLICATED_MERGETREE"] == "true"
@@ -273,6 +311,19 @@ def test_the_worker_rule_holds_every_pass_deadline_at_900_s(
     assert all(value > 0 for value in plan.settings.values() if value is not False)
 
 
+@pytest.mark.parametrize("profile", ["clickhouse", "lite"])
+def test_the_servers_run_the_orphan_scan_the_search_check_waits_for(
+    profile: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in schedule.gate_env(profile).items():
+        monkeypatch.setenv(name, value)
+    served = Settings(_env_file=None)
+    assert served.embedding_worker_enabled
+    assert served.embedding_worker_idle_interval_seconds == schedule.ORPHAN_SCAN_S
+    grace = served.orphan_vector_reconcile_grace_seconds
+    assert grace == schedule.ORPHAN_GRACE_S < served.embedding_worker_orphan_recent_seconds
+
+
 def test_setting_values_become_the_environment_a_server_reads() -> None:
     env = schedule.setting_env({"erasure_reclaim_enabled": False, "x_max_pass_s": 700})
     assert env == {"LOOM_ERASURE_RECLAIM_ENABLED": "false", "LOOM_X_MAX_PASS_S": "700"}
@@ -349,7 +400,7 @@ def test_a_rung_with_no_row_or_no_timed_budget_is_refused() -> None:
 def test_the_hosted_timeline_fits_its_budgets_and_rebuilds_the_standby_first() -> None:
     phases = schedule.hosted(7, 30.0, 30)
     assert phases == schedule.hosted(7, 30.0, 30)
-    assert schedule.total_budget_min(phases) == 125 + 2 * 30
+    assert schedule.total_budget_min(phases) == 127 + 2 * 30
     (f1b,) = [p for p in phases if p.name == "F1b"]
     names = [s.name for s in f1b.steps]
     order = ["stop_loom", "wait_two_terms", "read_replay_point", "wait_sync_standby", "reconcile"]

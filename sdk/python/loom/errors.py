@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any, Literal, cast, get_args
+
+from loom.ops import REASON_CLASSES
 
 #: Whose move an error is (`LoomError.category`).
 ErrorCategory = Literal["input", "auth", "capacity", "dependency", "configuration", "internal"]
@@ -49,9 +52,26 @@ class LoomError(Exception):
         named = self.detail.get("retryable")
         return named if isinstance(named, bool) else _fallback_class(self)[1]
 
+    @property
+    def reason(self) -> str:
+        """The server's `detail.reason`: which refusal of its code this is, the word to
+        branch on (`docs/reference/errors.md` lists each with its next step); '' when the
+        body names none."""
+        named = self.detail.get("reason")
+        return named if isinstance(named, str) else ""
+
 
 class ValidationError(LoomError):
     code = "VALIDATION_FAILED"
+
+
+class LabelRefused(ValidationError):
+    """422 VALIDATION_FAILED whose `reason` refuses a write for the label the server would
+    store it under: nothing was stored. `namespaces` names the namespaces the write read,
+    as the body lists them; empty for a refusal that names none, such as a per-item or
+    disclosure refusal."""
+
+    namespaces: tuple[str, ...] = ()
 
 
 class SecretRefused(ValidationError):
@@ -72,16 +92,32 @@ DELEGATION_REQUIRED = "delegation_required"
 
 
 class DelegationRequired(AuthInvalid):
-    """`agent.delegation.token_for`: the person has not approved the bot, or their
-    consent ended. Show them `consent_link`, to them alone; '' when the server signed
-    none."""
-
-    reason = DELEGATION_REQUIRED
+    """The person has not approved the bot, or their consent ended: raised by
+    `agent.delegation.token_for`, and for any answer whose `reason` is
+    `delegation_required`. Show them `consent_link`, to them alone; '' when the server
+    signed none. The message never holds the link, and no client renews a token or resends
+    the call for it."""
 
     def __init__(self, message: str, *, consent_link: str = "") -> None:
         super().__init__(message)
         self.consent_link = consent_link
         self.detail = {"reason": DELEGATION_REQUIRED, "consent_link": consent_link}
+
+
+def delegation_required(body: bytes) -> bool:
+    """Whether an error answer's body refuses for a consent only the person can give
+    (`reason` `delegation_required` under `AUTH_INVALID`, as `from_response` classes it): a
+    renewed token or a resend cannot pass it, so a 401 of this reason ends the call."""
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return False
+    detail = payload.get("detail") if isinstance(payload, dict) else None
+    return (
+        isinstance(detail, dict)
+        and _reason_class(str(detail.get("reason") or ""), str(detail.get("code") or ""))
+        is DelegationRequired
+    )
 
 
 class AuthInsufficient(LoomError):
@@ -354,7 +390,6 @@ class Locked(LoomError):
     `.repo_path`, `.memory_key`, `.version`, `.next`, `.rejected_on`."""
 
     code = "LOCKED"
-    reason: str = ""
     protected_by: str = ""
     protected_at: str = ""
     refused_action: str = ""
@@ -370,7 +405,6 @@ class Locked(LoomError):
 #: The `detail` fields `from_response` copies onto a `Locked` error as text; `rejected_on`
 #: is set with `next`, for `PreconditionFailed` too.
 _LOCKED_FIELDS = (
-    "reason",
     "protected_by",
     "protected_at",
     "refused_action",
@@ -384,11 +418,27 @@ _LOCKED_FIELDS = (
 class WrongCell(PreconditionFailed):
     """The org the call acts in lives in another cell of this deployment: nothing was
     written. `.cell` names that cell when the server knows it ('' otherwise), `.org` the
-    org; `GET /cells/lookup?org=` on the router gives the cell's host to call instead."""
+    org, `.host` the host to call where the server knows it, and `.reason` why the org is
+    not here: `moved` (it moved to that cell), `incoming` (it is moving here and is still
+    served there), '' otherwise. `GET /cells/lookup?org=` on the router gives a cell's
+    host."""
 
     code = "WRONG_CELL"
     org: str = ""
     cell: str = ""
+    host: str = ""
+
+
+class OrgMoving(BackendUnavailable):
+    """503 ORG_MOVING: the org the call acts in is moving between cells and the cell refuses
+    the call for now. The refused write was not made, though what the call wrote before it
+    may have landed. Retry after `.retry_after_s`: once the move ends the call is served, or
+    answers `WrongCell` naming the org's new cell. `.state` names the move's step."""
+
+    code = "ORG_MOVING"
+    retry_after_s: float = DEFAULT_RETRY_AFTER_S
+    org: str = ""
+    state: str = ""
 
 
 class AnswerAlreadyStarted(PreconditionFailed):
@@ -398,8 +448,17 @@ class AnswerAlreadyStarted(PreconditionFailed):
     could not tell): use it rather than asking again."""
 
     code = "ANSWER_ALREADY_STARTED"
-    reason: str = ""
     run_id: str = ""
+
+
+#: The `detail` fields `from_response` copies onto each of these errors as text.
+_TEXT_FIELDS: dict[type[LoomError], tuple[str, ...]] = {
+    Locked: _LOCKED_FIELDS,
+    WrongCell: ("org", "cell", "host"),
+    OrgMoving: ("org", "state"),
+    AnswerAlreadyStarted: ("run_id",),
+    DelegationRequired: ("consent_link",),
+}
 
 
 ERROR_CODES: dict[str, type[LoomError]] = {
@@ -433,6 +492,7 @@ ERROR_CODES: dict[str, type[LoomError]] = {
     "CHANGE_REQUEST_LIMIT": RateLimited,
     "MEMORY_MOVED": PreconditionFailed,
     "WRONG_CELL": WrongCell,
+    "ORG_MOVING": OrgMoving,
     "ANSWER_ALREADY_STARTED": AnswerAlreadyStarted,
     # The store refused an override: no precondition, and not retried.
     "OVERRIDE_NOT_STORED": LoomError,
@@ -454,6 +514,20 @@ _STATUS_CLASSES: dict[int, type[LoomError]] = {
 }
 
 
+#: The SDK classes a refusal reason names (`loom.ops.REASON_CLASSES`).
+_SDK_CLASSES: dict[str, type[LoomError]] = {
+    "DelegationRequired": DelegationRequired,
+    "LabelRefused": LabelRefused,
+}
+
+
+def _reason_class(reason: str, code: str) -> type[LoomError] | None:
+    """The class of a refusal `reason` under `code`, when the reason has one of its own and
+    the code is that class's: a reason under another code is another refusal."""
+    cls = _SDK_CLASSES.get(REASON_CLASSES.get(reason, ""))
+    return cls if cls is not None and cls.code == code else None
+
+
 def from_response(
     payload: object,
     status: int | None = None,
@@ -461,24 +535,30 @@ def from_response(
     request_id: str = "",
     retry_after_s: float | None = None,
 ) -> LoomError:
-    """The exception for a server error body: a known `detail.code` picks the
-    class, else the HTTP `status` does (the table above; any other 5xx is
+    """The exception for a server error body: a `detail.reason` with a class of its
+    own under its code picks that class (`DelegationRequired`, `LabelRefused`), else a
+    known `detail.code` does, else the HTTP `status` (the table above; any other 5xx is
     `BackendUnavailable`), so a handler-specific code such as
     `PINNED_CONFLICT` or a proxy's error page still raises a class a caller
     can catch. A 429 is always `RateLimited`, a 5xx always a
     `BackendUnavailable`. `.code` keeps the server's code; `.detail` its
     detail object; `retry_after_s` lands on the classes that carry it."""
     detail = payload.get("detail") if isinstance(payload, dict) else None
-    code = ""
+    code = reason = ""
     if isinstance(detail, dict):
         code = str(detail.get("code") or "")
+        reason = str(detail.get("reason") or "")
         message = str(detail.get("message", ""))
     elif isinstance(detail, str):
         message = detail
     else:
         message = str(payload)[:500]
     status = int(status or 0)
-    cls = ERROR_CODES.get(code) or _STATUS_CLASSES.get(status, LoomError)
+    cls = (
+        _reason_class(reason, code)
+        or ERROR_CODES.get(code)
+        or _STATUS_CLASSES.get(status, LoomError)
+    )
     if status == 429:
         cls = RateLimited
     elif status >= 500 and not issubclass(cls, BackendUnavailable):
@@ -496,15 +576,14 @@ def from_response(
         err.retry_after_s = float(retry_after_s)
     if "current_sha256" in err.detail and hasattr(err, "current_sha256"):
         err.current_sha256 = str(err.detail["current_sha256"])
-    if isinstance(err, WrongCell):
-        err.org = str(err.detail.get("org") or "")
-        err.cell = str(err.detail.get("cell") or "")
-    if isinstance(err, AnswerAlreadyStarted):
-        err.reason = str(err.detail.get("reason") or "")
-        err.run_id = str(err.detail.get("run_id") or "")
+    for kind, names in _TEXT_FIELDS.items():
+        if isinstance(err, kind):
+            for name in names:
+                setattr(err, name, str(err.detail.get(name) or ""))
+    if isinstance(err, LabelRefused):
+        listed = err.detail.get("namespaces")
+        err.namespaces = tuple(str(n) for n in listed) if isinstance(listed, list) else ()
     if isinstance(err, Locked):
-        for name in _LOCKED_FIELDS:
-            setattr(err, name, str(err.detail.get(name) or ""))
         err.version = int(err.detail.get("version") or 0)
     if isinstance(err, Locked | PreconditionFailed):
         err.rejected_on = str(err.detail.get("rejected_on") or "")

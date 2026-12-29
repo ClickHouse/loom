@@ -40,7 +40,14 @@ import httpx
 from loom._address import not_sendable, sendable
 from loom.credentials import _bearer, _handed_to, _origin
 from loom.dpop import ProofKey
-from loom.errors import AuthInvalid, BackendUnavailable, LoomError, _busy, _set_sdk_class
+from loom.errors import (
+    AuthInvalid,
+    BackendUnavailable,
+    LoomError,
+    _busy,
+    _set_sdk_class,
+    delegation_required,
+)
 
 ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
@@ -263,7 +270,7 @@ class MachineLogin(httpx.Auth):
     def _request_token(self, request: httpx.Request, refused: str = "") -> str:
         if _origin(str(request.url)) != _origin(self.server):
             raise AuthInvalid(
-                f"refusing to send bot {self.profile!r}'s token to {request.url.host}"
+                f"refusing to send the token of bot {self.profile!r} to {request.url.host}"
             )
         return self.token(refused)
 
@@ -287,7 +294,7 @@ class MachineLogin(httpx.Auth):
         token = self._request_token(request)
         self._authorize(request, token)
         response = yield request
-        if response.status_code == 401:
+        if response.status_code == 401 and not delegation_required(response.read()):
             self._authorize(request, self._request_token(request, token))
             yield request
 
@@ -298,7 +305,7 @@ class MachineLogin(httpx.Auth):
         token = await asyncio.to_thread(self._request_token, request)
         self._authorize(request, token)
         response = yield request
-        if response.status_code == 401:
+        if response.status_code == 401 and not delegation_required(await response.aread()):
             token = await asyncio.to_thread(self._request_token, request, token)
             self._authorize(request, token)
             yield request

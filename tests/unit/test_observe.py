@@ -43,6 +43,17 @@ class StubCH:
         return self.query_one_returns.pop(0) if self.query_one_returns else None
 
 
+@pytest.fixture(autouse=True)
+def _no_inbox_entries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The session has no capture left in the inbox unless a test puts one there
+    (tests/unit/test_capture_inbox.py)."""
+
+    async def _none(**_scope: str) -> None:
+        pass
+
+    monkeypatch.setattr(observe_handlers.capture_landing, "land_session", _none)
+
+
 def _explode_embedder(*_a, **_k):  # pragma: no cover
     raise AssertionError("observe.record must NOT call the embedder on the hot path")
 
@@ -57,6 +68,13 @@ def install_ch(monkeypatch: pytest.MonkeyPatch):
 
         # No blacklist pattern matches unless a test installs one.
         monkeypatch.setattr("server.memory.app.blacklist_guard.find_match", _no_pattern)
+
+        # The row is written before the answer unless a test queues it in the capture inbox
+        # (tests/unit/test_capture_inbox.py): the row is the same either way.
+        async def _not_queued(_row: Any) -> bool:
+            return False
+
+        monkeypatch.setattr(observe_handlers.capture_landing, "may_queue", _not_queued)
         return ch
 
     return _install
@@ -86,10 +104,46 @@ async def test_record_single_insert_no_llm_no_embedding(install_ch, monkeypatch)
     row = rows[0]
     assert row["memory_type"] == "episodic"
     assert row["source_trace"] == "observe.record"
+    assert row["capture_demote_days"] is out.capture_demote_days is None
+    assert row["expires_at"] is None
+    assert row["on_expire"] == row["expire_reason"] == ""
     assert settings.get("async_insert") == 0
     assert out.kind == "file_edit"
     assert OBSERVATION_TAG in row["tags"]
     assert "file_edit" in row["tags"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run_id", ["-", "closed-run"])
+@pytest.mark.parametrize("ready", [False, True])
+@pytest.mark.parametrize("days", [3, 36500, 2**32])
+async def test_capture_is_independent_of_deletion(install_ch, monkeypatch, run_id, ready, days):
+    from server.settings import settings
+
+    async def fleet_at(migration: int) -> bool:
+        assert migration == observe_handlers._CAPTURE_DEMOTION_MIGRATION
+        return ready
+
+    monkeypatch.setattr(observe_handlers, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(settings, "memory_run_complete_expire_days", days)
+    ch = install_ch(StubCH())
+    answer = await handle_observe_record(
+        ObserveRecordInput(
+            org="org",
+            namespace="home",
+            agent="assistant",
+            session_id="tools",
+            run_id=run_id,
+            tool_name="Read",
+            demote_after_capture=True,
+        )
+    )
+    assert len(ch.insert_calls) == 1
+    row = ch.insert_calls[0][1][0]
+    expected = days if ready and days < 2**32 else None
+    assert row["capture_demote_days"] == answer.capture_demote_days == expected
+    assert row["expires_at"] is None
+    assert row["on_expire"] == row["expire_reason"] == ""
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,9 @@
 over every relation from a seed, up to four edges away, each with its kind, status and
 label, the edges between them as sentences, and the pending suggestions about them, kept
 apart from the path. A key the caller cannot read, or with no live row, is counted, never
-named.
+named. From a decision the path also follows the decisions of other scopes it restates or
+revises and its versions; a decision or version the caller cannot read is left out and
+counted nowhere.
 """
 
 from __future__ import annotations
@@ -49,7 +51,8 @@ class ChainRow(KindStateOptional):
     # The first 200 characters of its text; '' when the row reads high. Over MCP it is
     # fenced as data on a row copied from outside Loom.
     excerpt: str = ""
-    # `imported` or `external` for a row copied from outside Loom; '' for any other.
+    # `imported` or `external` for a row copied from outside Loom, `imported` too for one
+    # that stores no class Loom knows; '' for any other.
     source_class: str = ""
     # Who wrote its current claim, and when; '' and null when its history is not read yet,
     # or is too long to read back to the claim's first version.
@@ -66,25 +69,42 @@ class ChainRow(KindStateOptional):
 
 class ChainNode(BaseModel):
     memory_key: str
-    # Edges from the seed; 0 for the seed.
+    # Edges from the seed; 0 for the seed. A decision's current version sits one hop past
+    # the decision with no edge between them, and each older version one hop past the
+    # version that replaces it.
     hop: int
     # seed, why or impact: the side of the seed the node was reached on.
     direction: Literal["seed", "why", "impact"]
-    # The node's live rows you can read, at most 5, newest first.
+    # The node's live rows you can read, at most 5, newest first, the extractor's mined
+    # decision among them when the key holds one; for a version of a decision, one row:
+    # the decision's row with that version's outcome as its text.
     rows: list[ChainRow]
+    # The namespace that holds a decision of another scope than the request's; left out
+    # for a node of the request's namespace.
+    namespace: str = Field(default="", exclude_if=lambda namespace: not namespace)
+    # The record id of one version of a decision; left out for any other node.
+    version_id: str = Field(default="", exclude_if=lambda version: not version)
 
 
 class ChainEdge(BaseModel):
     from_key: str
     to_key: str
     relation: str
+    # The namespace and the version record id of each end, as its node names them; each
+    # left out when empty.
+    from_namespace: str = Field(default="", exclude_if=lambda namespace: not namespace)
+    to_namespace: str = Field(default="", exclude_if=lambda namespace: not namespace)
+    from_version: str = Field(default="", exclude_if=lambda version: not version)
+    to_version: str = Field(default="", exclude_if=lambda version: not version)
     # Who linked it; '' when unknown.
     author: str = ""
     # When the edge was declared, else when it was written.
     at: datetime
     # The edge as one sentence, each end with its kind and status (a row of no kind by
-    # its type, or as `memory` when it was copied from outside Loom), and the start of the
-    # from end's text unless that row reads high or was copied (its row's excerpt).
+    # its type, or as `memory` when it was copied from outside Loom, a version by its kind
+    # alone), and the start of the from end's text unless that row reads high or was
+    # copied (its row's excerpt). An end of another namespace is named `<key> in
+    # <namespace>`, and a version of a decision `<key> as said <day>`.
     sentence: Annotated[str, CONTENT]
 
 
@@ -112,14 +132,17 @@ class MemoryChainOutput(AudienceEcho):
     seed: str
     # The seed's decision record, when the seed is a decision; else null.
     seed_decision: DecisionRow | None = None
-    # Every node shown, the seed first, then by hop and key.
+    # Every node shown, the seed first, then by hop, key, namespace and version. A decision
+    # with one key in two namespaces is two nodes.
     nodes: list[ChainNode]
     # The edges whose two ends are both shown, newest first.
     edges: list[ChainEdge]
     # Pending suggestions about the shown nodes; never part of the path or its depth.
     suggested: list[ChainSuggestion] = Field(default_factory=list)
-    # Keys reached that you cannot read, or that hold no live row; counted, never named.
+    # Keys reached that you cannot read, or that hold no live row; counted, never named. A
+    # decision or version you cannot read is not counted.
     not_shown: int = 0
-    # True when the walk stopped at 200 nodes a direction, or a hop held more edges than
-    # one read takes.
+    # True when the walk stopped at 200 nodes a direction, or the decision leg at what the
+    # walks left of them a side, or a hop held more edges, or a node more decision links,
+    # than one read takes.
     cut: bool = False

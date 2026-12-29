@@ -25,12 +25,13 @@ from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth, personal_namespace
 from server.auth.jwt import AuthInfo
 from server.auth.single_user import bind_http_peer
-from server.core import label_scope, per_item_scope, ratelimit, tenant_slots
+from server.core import label_scope, per_item_scope, ratelimit, request_work, tenant_slots
 from server.core.ch import sequential_reads
 from server.core.content_disposition import content_disposition
 from server.core.errors import AudienceRequiredError, AuthInsufficientError
+from server.core.principals import subject_in
 from server.identity.app.per_item_facts import request_facts
-from server.identity.app.restricted_access import note_restricted_access
+from server.identity.app.restricted_access import note_platform_access, note_restricted_access
 from server.identity.domain.read_scope import pinned_user
 from server.knowledge.app import copy_freshness, document_rules, field_masking, hidden_reads
 from server.knowledge.domain import hidden_text, mark_notes
@@ -116,6 +117,7 @@ async def knowledge_download(
             # Outside the gate's refusals: an audience refusal keeps its status and reason.
             bound = await _reach(request, auth, org)
             scope.enter_context(reach.bound(bound))
+            request_work.ensure()  # where the gate keeps a platform grant's admission
             with _gate_refusals():
                 await check_authorized(auth, Role.VIEWER, org=org, namespace=namespace)
             if not token_org:
@@ -124,7 +126,7 @@ async def knowledge_download(
                 "knowledge.get",
                 namespace,
                 org=token_org or org,
-                actor=getattr(auth, "subject", None),
+                actor=subject_in(auth, org) if auth is not None else None,
                 label="knowledge.download",
                 traffic_class=cls,
                 org_tier=not ratelimit.org_charged(),
@@ -136,6 +138,7 @@ async def knowledge_download(
             await note_restricted_access(
                 auth, op="knowledge.download", org=org, namespace=namespace, transport="http"
             )
+            await note_platform_access(auth, op="knowledge.download", transport="http")
             ratelimit.keep_charge()
 
         from server.knowledge.app import source_downloads
@@ -180,7 +183,8 @@ async def _reach(request: Request, auth: AuthInfo | None, org: str) -> reach.Rea
     `user:<the person it reads as>`, spelled as the request names that person, and one
     that reads as no person under no audience, as on every content read: any other is
     refused `audience_user_rows` before it is looked up (`reach.resolve`). An
-    `audience_bound` refusal, and a bot's missing audience (`audience_required`), are
+    `audience_bound` refusal, a public client reading for another person
+    (`audience_not_permitted`) and a bot's missing audience (`audience_required`) are
     counted in `loom.auth.refusals`, as the op endpoint counts them."""
     header = request.headers.get(reach.AUDIENCE_HEADER)
     try:

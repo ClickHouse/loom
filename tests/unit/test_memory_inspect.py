@@ -6,12 +6,14 @@ the activity counts leave out inspector calls and say when the ledger keeps less
 the window; the extraction policy is read only for the org's admin or an admin of the
 namespace; a failed section is
 reported in `skipped`, and a view whose counts failed is not complete; the excerpt
-comes from the listed rows' previews; nothing is written.
+comes from the listed rows' previews; a listed decision names the class its record is
+read by; nothing is written.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,6 +24,11 @@ from server.memory.app import inspect as mi
 from server.memory.store.inspect import excerpt
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
+    _classed_record,
+    records,
+)
+from tests.unit.test_decision_trust import reads as trust_reads  # noqa: F401 — the fixture
 
 T0, T1 = datetime(2026, 1, 1), datetime(2026, 1, 2)
 MID = "00000000-0000-0000-0000-000000000001"
@@ -429,6 +436,106 @@ async def test_a_high_sensitivity_row_lists_no_excerpt_and_no_hash(
     assert row.memory_id == MID and row.excerpt == "" and row.content_sha256 == ""
     # No preview is read for it.
     assert not fake.statements("value_preview")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("trust_reads")
+@pytest.mark.parametrize(
+    ("row_class", "record_class", "named"),
+    [
+        ("derived", "external", "external"),
+        ("asserted", "imported", "imported"),
+        # A row that stores no class is read as copied text, `imported` over `external`.
+        ("", "external", "imported"),
+        ("", "derived", "imported"),
+        # A record that stores no class, and no record: the class the row stores.
+        ("", "", ""),
+        ("", None, ""),
+        ("derived", None, "derived"),
+    ],
+)
+async def test_a_listed_decision_names_the_class_its_record_is_read_by(
+    monkeypatch: pytest.MonkeyPatch,
+    records: SimpleNamespace,  # noqa: F811
+    row_class: str,
+    record_class: str | None,
+    named: str,
+) -> None:
+    """A decision row among the newest, with the people of its writer's active record.
+    Fails when the row serves the people of a record a copy wrote under the class it
+    stores, when a row that stores no class is named `external` under such a record, or
+    when a row with no record, or one whose record stores no class, names another class
+    than the one it stores."""
+    listed = {"memory_type": "decision", "source_class": row_class, "org": "o", "namespace": "ns"}
+
+    def decision(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [_newest(sql, params)[0] | listed]
+
+    if record_class is not None:
+        records.by_ns = {"ns": [_classed_record(decision("", {})[0], record_class)]}
+    fake = _ch(newest=decision)
+    fake.strict = False
+    fake.install(monkeypatch, "server.identity.app.namespace_catalog")
+    out = await mi.handle_memory_inspect(_inp(sample_limit=1))
+    (row,) = out.own.newest
+    assert row.source_class == named
+    assert row.owner == (None if record_class is None else "Ben Lee")
+    assert records.calls == [("ns", ["deploy/window"])] * 2  # one read per view
+
+
+@pytest.mark.usefixtures("trust_reads")
+@pytest.mark.parametrize("recorded", [False, True], ids=["no_record", "a_record_with_no_class"])
+@pytest.mark.parametrize("explain", [False, True], ids=["lean", "whole"])
+def test_a_newest_row_that_stores_no_class_is_fenced_as_copied_text_over_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+    records: SimpleNamespace,  # noqa: F811
+    recorded: bool,
+    explain: bool,
+) -> None:
+    """A decision row among the newest whose memory stores no class, with no record and
+    under a record that stores none, read over MCP. The row names the class it stores, '',
+    which a lean answer leaves out, and the fence reads it as copied text, as `memory.get`
+    names `imported` for the same row: its excerpt, its type and its record's people are
+    fenced as data in the text block and in `structuredContent`. Fails when any of them
+    reaches a model as written, or when the row names another class than the one stored."""
+    import json
+
+    from server.memory.domain import prompt_fence
+    from server.transport import mcp_tools
+    from tests.unit.test_untrusted_fence import _claude_code
+
+    nonce = "0a1b2c3d"
+    listed = {"memory_type": "decision", "source_class": "", "org": "o", "namespace": "team"}
+
+    def decision(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [_newest(sql, params)[0] | listed]
+
+    if recorded:
+        records.by_ns = {"team": [_classed_record(decision("", {})[0], "")]}
+    fake = _ch(newest=decision)
+    fake.strict = False
+    fake.install(monkeypatch, "server.identity.app.namespace_catalog")
+    monkeypatch.setattr(prompt_fence, "new_nonce", lambda *parts: nonce)
+    call = _claude_code(monkeypatch)
+    try:
+        asked = {"subject": "user", "id": "u1", "sample_limit": 1, "explain": explain}
+        result = call("loom_memory_inspect", asked)
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+
+    fenced = {"excerpt": "Deploys on Tuesdays.", "memory_type": "decision"}
+    if recorded:
+        fenced |= {"decision_maker": "Ana Ruiz", "owner": "Ben Lee"}
+    note, _, text = result["content"][0]["text"].partition("\n")
+    assert note == prompt_fence.UNTRUSTED_NOTE
+    for sent in (result["structuredContent"], json.loads(text)):
+        for view in ("own", "others"):
+            (row,) = sent[view]["newest"]
+            assert {k: row.get(k) for k in fenced} == {
+                k: prompt_fence.fence_data(k, v, nonce) for k, v in fenced.items()
+            }
+            assert row.get("source_class", "") == "" and ("source_class" in row) is explain
+            assert row.get("decision_maker_basis") == ("asserted" if recorded else None)
 
 
 @pytest.mark.asyncio

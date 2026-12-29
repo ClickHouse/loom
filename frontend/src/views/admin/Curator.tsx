@@ -7,6 +7,7 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { getMemoryById, isPassRun, listRunsPage, PASS_AGENT } from "../../api";
 import {
   CURATOR_FINDINGS_MAX,
+  consistentOpinion,
   curatorStatus,
   type CuratorBudget,
   type CuratorCorrectionLink,
@@ -179,7 +180,7 @@ const MODEL: Record<string, string> = {
   not_called: "no call was made",
   no_provider: "the deployment has no model provider",
   off: "the org's model calls are switched off, or the switch could not be read",
-  over_cap: "the curator's share of the daily cost cap was spent",
+  over_cap: "the spending check blocked model calls",
   unavailable: "three calls in a row failed",
 };
 
@@ -266,7 +267,7 @@ const STATES: Record<
     badge: "Not running",
     tone: "neutral",
     say: () =>
-      "Scheduled reviews cannot run on this deployment yet. The findings on this page refresh whenever you open it.",
+      "Scheduled reviews cannot run in this namespace yet. The findings on this page refresh whenever you open it.",
   },
   waiting: { badge: "On", tone: "info", say: (at) => `The first pass is due ${at}.` },
   overdue: {
@@ -278,6 +279,14 @@ const STATES: Record<
   ok: { badge: "On", tone: "success", say: (at) => `The next pass is due ${at}.` },
 };
 
+// The schedule can have a due date even when the worker cannot read the namespace.
+function passSchedule(status: CuratorStatus) {
+  const missing = unmetSetup(status.setup, status.mode);
+  const blockers = missing.filter((item) => item.needed_for === "pass");
+  const words = status.state && STATES[blockers.length ? "deployment_off" : status.state];
+  return { words, blockers, missing };
+}
+
 /** Whether the scheduled pass runs in the namespace, what the namespace's mode still needs
  *  with who can change each, its newest pass with how long it took, its model work, what it
  *  decided about its questions and its corrections, and the way to the passes on the Runs
@@ -286,7 +295,7 @@ const STATES: Record<
 function ScheduledPass({ status }: { status: CuratorStatus }) {
   const navigate = useStore((s) => s.navigate);
   if (!status.state) return null;
-  const words = STATES[status.state];
+  const { words, missing } = passSchedule(status);
   const last = status.last_pass;
   return (
     <Card
@@ -311,7 +320,7 @@ function ScheduledPass({ status }: { status: CuratorStatus }) {
             </p>
           </div>
         )}
-        <UnmetSetup entries={unmetSetup(status.setup, status.mode)} />
+        <UnmetSetup entries={missing} />
         {last && <LastPass pass={{ startedAt: last.started_at, status: last.status, outcome: last.outcome }} />}
         {last && last.duration_ms > 0 && <Line>{took(last.duration_ms)}</Line>}
         {last && <ModelWork pass={last} budget={status.budget} />}
@@ -356,11 +365,38 @@ function DecidedLine({ proposals }: { proposals: CuratorProposals }) {
   );
 }
 
-/** The proposal queue in counts, with the way to the tab that decides them. Under the
- *  counts: when more are pending than that tab lists at once, and how many hold an opinion
- *  that is no longer served. A server that sends neither fact draws neither line. */
-function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
+function opinionSummary(proposals: CuratorProposals, opinions: CuratorStatus["opinions"]): string {
+  const { pending, with_opinion: current } = proposals;
+  if (!opinions || pending === 0) return "";
+  if (opinions.unavailable === "too_large")
+    return "Too many proposals to count model opinions. You can still review each proposal.";
+  if (opinions.unavailable) return "Model opinions are unavailable. You can still review each proposal.";
+  if (typeof proposals.opinion_withheld !== "number" || typeof current !== "number") return "";
+  if (opinions.items.some((o) => o.earlier_guide || !consistentOpinion(o))) return "";
+  const checked = opinions.items.length;
+  if (current < checked || current + proposals.opinion_withheld > pending) return "";
+  // An earlier server can count a conflicting verdict beyond the visible page.
+  if (current > checked) {
+    if (checked !== CURATOR_FINDINGS_MAX) return "";
+    return `Model opinions cover at least ${fmtInt(checked)} of ${fmtInt(pending)} pending proposals. Check the rest in Proposals.`;
+  }
+  const count = `Model opinions cover ${fmtInt(current)} of ${fmtInt(pending)} pending ${pending === 1 ? "proposal" : "proposals"}.`;
+  return current < pending
+    ? `${count} You can review a proposal without an opinion.`
+    : `${count} Check each source before deciding.`;
+}
+
+function ProposalsCard({
+  proposals,
+  opinions,
+  full,
+}: {
+  proposals: CuratorProposals;
+  opinions: CuratorStatus["opinions"];
+  full: boolean;
+}) {
   const navigate = useStore((s) => s.navigate);
+  const coverage = opinionSummary(proposals, opinions);
   const withheld = needNewOpinion(proposals.opinion_withheld);
   return (
     <Card
@@ -380,13 +416,18 @@ function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
         <Line>{reasonOf(proposals.unavailable)}</Line>
       ) : (
         <div className="space-y-2">
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <div className={full ? "grid grid-cols-2 gap-3 md:grid-cols-4" : "grid grid-cols-2 gap-3"}>
             <Stat label="Pending" value={fmtInt(proposals.pending)} />
             <Stat label="Oldest waiting" value={proposals.pending > 0 ? days(proposals.oldest_days) : "—"} />
-            <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
-            <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+            {full && (
+              <>
+                <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
+                <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+              </>
+            )}
           </div>
-          <DecidedLine proposals={proposals} />
+          {coverage && <Line>{coverage}</Line>}
+          {full && <DecidedLine proposals={proposals} />}
           {proposals.over_scan_cap === true && <Line>{OVER_SCAN_CAP}</Line>}
           {withheld && <Line>{withheld}</Line>}
         </div>
@@ -483,7 +524,8 @@ function DraftedAnswersCard({
 
 /** Why the stewardship counts are missing, by the server's code. */
 const COUNTS_UNAVAILABLE: Record<string, string> = {
-  too_large: "Counts are not available: the namespace holds more items under stewardship than one read counts.",
+  too_large:
+    "This namespace has too many items to count or list in one check. Open a memory or document to check its review settings.",
 };
 /** The section's code for a failed read, which fills no field: neither a count nor the inbox. */
 const UNREADABLE = "unreadable";
@@ -501,24 +543,29 @@ function StewardshipCard({ section }: { section: CuratorStewardship }) {
     <Card
       title="Owners & review dates"
       actions={
-        <Link
-          component="button"
-          type="button"
-          size="sm"
-          onClick={() => navigate("admin:review_queue", { query: { tab: "stewardship" } })}
-        >
-          Open Owners & review dates
-        </Link>
+        section.unavailable !== "too_large" && (
+          <Link
+            component="button"
+            type="button"
+            size="sm"
+            onClick={() => navigate("admin:review_queue", { query: { tab: "stewardship" } })}
+          >
+            Open Owners & review dates
+          </Link>
+        )
       }
     >
       {section.unavailable === UNREADABLE ? (
-        <Line>The stewardship counts and the reminder could not be read just now.</Line>
+        <Line>Couldn’t load review counts or the weekly reminder.</Line>
       ) : (
         <div className="space-y-2">
           {section.unavailable ? (
             <Line>{COUNTS_UNAVAILABLE[section.unavailable] ?? "Counts are not available."}</Line>
           ) : counts.length === 0 && nobody === 0 ? (
-            <Line>Nothing under stewardship needs attention.</Line>
+            <Line>
+              No shared memories or documents you can see are scheduled for review. Open Owners & review dates and
+              choose Add for review.
+            </Line>
           ) : (
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
               {counts.map(([state, n]) => (
@@ -537,8 +584,12 @@ function StewardshipCard({ section }: { section: CuratorStewardship }) {
           {last && (
             <Line>
               Last reminder: week {last.week},{" "}
-              {isTaskStatus(last.status) ? STATUS_META[last.status].label : last.status},{" "}
-              <ListTime time={last.created_at} />.
+              {last.status === "blocked"
+                ? "waiting for a person"
+                : isTaskStatus(last.status)
+                  ? STATUS_META[last.status].label
+                  : last.status}
+              , <ListTime time={last.created_at} />.
               {/* The Tasks page opens a task of the namespace's own inboxes only. */}
               {section.inbox_ok !== false && (
                 <>
@@ -1059,7 +1110,7 @@ function CurrentFindings({
   if (primer?.over) actions.push({ title: "Startup budget" });
   finding("Worth pinning", pin);
   finding("Pins to remove", unpin);
-  const schedule = status.state && STATES[status.state];
+  const { words: schedule, blockers } = passSchedule(status);
   return (
     <div className="space-y-3">
       <nav aria-label="Current findings">
@@ -1116,6 +1167,7 @@ function CurrentFindings({
         )}
         <Line>Open Full report for setup requirements, review history and checks with no findings.</Line>
       </div>
+      {selected === "overview" && <UnmetSetup entries={blockers} />}
     </div>
   );
 }
@@ -1313,7 +1365,13 @@ export function CuratorPanel() {
         />
       )}
       {view === "all" && <ScheduledPass status={status} />}
-      {visible("Proposals") && status.proposals && <ProposalsCard proposals={status.proposals} />}
+      {visible("Proposals") && status.proposals && (
+        <ProposalsCard
+          full={view === "all"}
+          proposals={status.proposals}
+          opinions={status.mode === "assist" ? status.opinions : null}
+        />
+      )}
       {visible("Drafted answers") && status.drafts && (
         <DraftedAnswersCard drafts={status.drafts} mirrored={mirroredSource(status)} />
       )}

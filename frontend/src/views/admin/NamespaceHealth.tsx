@@ -16,9 +16,15 @@ import {
   type UserCorrectionEvent,
   type UserCorrectionRate,
 } from "../../api/maintenance";
+import { type DecisionSample, decisionSample, inOriginOrder } from "../../api/decisionStrata";
+import { vectorSearchStatus, type VectorSearchStatus } from "../../api";
+import { isCollectionName } from "../../lib/namespace";
 import { useIdentity, useStore } from "../../lib/state";
+import { methodAlert, vectorSettingsLink } from "../../lib/vectorMethods";
+import { PageLink } from "../../components/PageLink";
 import { useAbortableEffect } from "../../lib/hooks";
 import { callReason } from "../../lib/callReason";
+import { useOpReason } from "../../lib/useOpReason";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { toast, toastError } from "../../components/Toast";
 import { Unavailable } from "../../components/ui/Unavailable";
@@ -27,6 +33,9 @@ import { ListState } from "../../components/ui/ListState";
 import { batchStatus } from "../../lib/maintenanceWords";
 import { Loading, MetaList, MetaRow, Panel, SectionHeading, Stat, TextClamp } from "../../components/ui";
 import { ListTime } from "../../components/ui/ListTime";
+import { isOpAbsent } from "../../lib/opAbsent";
+import { originName, SAMPLES_ABSENT } from "../../lib/decisionStrataWords";
+import { FigureCell, publicPassed } from "./DecisionStrataReport";
 
 // What each calibration tier is, for the caption over the gates.
 const CALIBRATION_FROM: Record<string, string> = {
@@ -60,8 +69,10 @@ function useRead<T>(read: (signal: AbortSignal) => Promise<T>, deps: unknown[]):
  * One namespace's own health: how much of what it stores is served within the window
  * picked above the report (memory.health), its weekly user-correction rate (from the same
  * read) and the caller's own corrections (memory.user_corrections.list), the similarity
- * gates calibration gives it (calibration.get), and its newest extraction batches
- * (memory.extraction_status).
+ * gates calibration gives it (calibration.get), its newest extraction batches
+ * (memory.extraction_status), and for an admin of the namespace the decision sample's
+ * stored report (knowledge.suites.decision_sample) and a vector scope past its method's
+ * threshold or whose graph is not helping (knowledge.vector_search_status).
  */
 export function NamespaceHealthPanel() {
   const identity = useIdentity();
@@ -74,6 +85,15 @@ export function NamespaceHealthPanel() {
   const [calibration, rereadCalibration] = useRead((signal) => getCalibration(identity, { signal }), deps);
   const [batches, rereadBatches] = useRead((signal) => getExtractionBatches(identity, { signal }), deps);
   const [corrections, rereadCorrections] = useRead((signal) => listUserCorrections(identity, { signal }), deps);
+  // The threshold watch's findings are an admin's to read: a viewer's status carries none.
+  // A collection's role is no row of the namespace list, so its status is read and the
+  // server's redaction decides what it carries, as the Vector search control does.
+  const setReason = useOpReason("knowledge.vector_search_set", identity.namespace);
+  const admin = isCollectionName(identity.namespace) || setReason === null;
+  const [vector] = useRead(
+    (signal) => (admin ? vectorSearchStatus(identity, { signal }) : Promise.resolve(null)),
+    [...deps, admin],
+  );
 
   return (
     <div className="space-y-6">
@@ -97,6 +117,9 @@ export function NamespaceHealthPanel() {
           <MemoryReport health={h} />
         ))}
       </div>
+      {vector && "value" in vector && vector.value && (
+        <VectorMethod namespace={identity.namespace} status={vector.value} />
+      )}
       {health && "value" in health && <CorrectionRate rate={health.value.user_corrections ?? null} />}
       {section(corrections, "user corrections", rereadCorrections, (c) => (
         <YourCorrections events={c.events} reread={rereadCorrections} />
@@ -107,7 +130,86 @@ export function NamespaceHealthPanel() {
       {section(batches, "extraction batches", rereadBatches, (b) => (
         <Extractions batches={b} />
       ))}
+      <DecisionQuality />
     </div>
+  );
+}
+
+/** An admin's card of the namespace's decision quality: the stored latest report of its
+ *  decision sample, read once with `get` and never computed here, as decision precision
+ *  and recall per origin with their intervals and gate states, linking to Decision
+ *  labelling, where the report is computed again. */
+export function DecisionQuality() {
+  const identity = useIdentity();
+  const whoami = useStore((s) => s.whoami);
+  const navigate = useStore((s) => s.navigate);
+  const roleRead = useNamespaceRoleRead(identity.namespace);
+  const reason = callReason("knowledge.suites.decision_sample", roleRead, whoami, identity.namespace);
+  const [read, reread] = useRead<DecisionSample | null>(
+    (signal) => (reason ? Promise.resolve(null) : decisionSample(identity, "get", { signal })),
+    [identity.org, identity.namespace, reason],
+  );
+  const open = (
+    <Button
+      type="secondary"
+      htmlType="button"
+      onClick={() => navigate("admin:suites", { query: { suites_tab: "decision_labelling" } })}
+    >
+      Open Decision labelling
+    </Button>
+  );
+  const body = () => {
+    if (reason) return <p className="m-0 text-sm text-text-muted">{reason}</p>;
+    if (read !== null && "error" in read && isOpAbsent(read.error))
+      return <p className="m-0 text-sm text-text-muted">{SAMPLES_ABSENT}</p>;
+    return section(read, "decision quality", reread, (sample) => {
+      if (!sample || sample.state === "none")
+        return (
+          <p className="m-0 text-sm text-text-muted">
+            {`No deployment stratum. ${publicPassed(sample?.public_default_origins ?? [])}`}
+          </p>
+        );
+      if (!sample.reported_at)
+        return (
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="m-0 text-sm text-text-muted">No report yet.</p>
+            {open}
+          </div>
+        );
+      return (
+        <div className="space-y-3">
+          <Table
+            aria-label="Decision quality by origin"
+            size="sm"
+            headers={[{ label: "Origin" }, { label: "Decision precision" }, { label: "Decision recall" }]}
+            rows={inOriginOrder(Object.keys(sample.figures)).map((origin) => ({
+              id: origin,
+              items: [
+                { label: originName(origin) },
+                { label: <FigureCell figure={sample.figures[origin].decision_precision} /> },
+                { label: <FigureCell figure={sample.figures[origin].decision_recall} /> },
+              ],
+            }))}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="m-0 text-sm text-text-muted">
+              Reported <ListTime time={sample.reported_at} />
+            </p>
+            {open}
+          </div>
+        </div>
+      );
+    });
+  };
+  return (
+    <section aria-label="Decision quality">
+      <SectionHeading
+        label="Decision quality"
+        level={3}
+        caption="How often the decisions mined here are right and found, from the latest report of the namespace's decision sample."
+      />
+      {body()}
+    </section>
   );
 }
 
@@ -159,6 +261,35 @@ function NativeShare({ health }: { health: MemoryHealth }) {
 }
 
 const NO_DATA = "no data";
+
+/** Each vector scope of the namespace the threshold watch reports, past its method's
+ *  threshold or with a graph that is not helping, a line each with a link to the Vector
+ *  search settings that change its method. Nothing for a namespace with none, and for a
+ *  read that failed. */
+function VectorMethod({ namespace, status }: { namespace: string; status: VectorSearchStatus }) {
+  const said = status.classes.flatMap((c) =>
+    c.scopes.flatMap((s) => {
+      const line = s.threshold ? methodAlert(s.threshold, c.vector_class, s) : null;
+      return line ? [{ key: `${c.vector_class}/${s.scope}`, line }] : [];
+    }),
+  );
+  if (said.length === 0) return null;
+  return (
+    <section>
+      <SectionHeading label="Vector method" level={3} />
+      <ul className="m-0 list-none space-y-1 p-0 text-sm">
+        {said.map(({ key, line }) => (
+          <li key={key}>
+            {line}{" "}
+            <PageLink {...vectorSettingsLink(namespace, namespace)} mono={false}>
+              Review in Vector search
+            </PageLink>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
 /** The namespace's corrections per user turn and per captured session, newest week first;
  *  "no data" for a week with no turn examined, and in place of the table when the series

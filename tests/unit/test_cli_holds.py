@@ -515,9 +515,11 @@ def test_list_every_namespace_says_when_some_were_left_out(
     assert wire.calls[0][1]["namespaces"] == ["*"]
 
 
-def _signed_in(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, default: str) -> _Wire:
-    """A token of org acme whose default namespace the server names as `default` ("" for
-    none), and a server that answers one listing."""
+def _signed_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, default: str, *, token_org: str = "acme"
+) -> _Wire:
+    """A token of `token_org` whose default namespace the server names in org acme as
+    `default` ("" for none), and a server that answers one listing."""
     listing = (200, {"holds": [HOLD], "next_cursor": None, "placement": "open"})
     wire = _Wire(listing)
 
@@ -527,7 +529,7 @@ def _signed_in(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, default: str) ->
         return wire(request)
 
     _wired(monkeypatch, tmp_path, server)
-    claims = base64.urlsafe_b64encode(json.dumps({"org": "acme"}).encode()).decode()
+    claims = base64.urlsafe_b64encode(json.dumps({"org": token_org}).encode()).decode()
     monkeypatch.setenv("LOOM_API_KEY", f"e30.{claims.rstrip('=')}.sig")
     return wire
 
@@ -548,16 +550,65 @@ def test_list_every_namespace_needs_no_namespace(
     )
 
 
+@pytest.mark.parametrize("org", [(), ("--org", "acme"), ("--org", "globex")])
 def test_list_every_namespace_with_no_default_namespace_asks_for_one(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    org: tuple[str, ...],
 ) -> None:
     wire = _signed_in(monkeypatch, tmp_path, "")
-    assert _run(capsys, "list", "--all-namespaces") == (
+    assert _run(capsys, "list", "--all-namespaces", *org) == (
         2,
         "",
         f"loom holds: {cli_holds._NO_DEFAULT}\n",
     )
     assert wire.calls == []
+
+
+@pytest.mark.parametrize("token_org", ["acme", "*"])
+def test_list_every_namespace_of_another_org_asks_for_a_namespace_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    token_org: str,
+) -> None:
+    """Fails when an org-wide listing of an org other than the one of the token's default
+    namespace says the token has no default namespace, or sends a request."""
+    wire = _signed_in(monkeypatch, tmp_path, "legal", token_org=token_org)
+    code, out, err = _run(capsys, "list", "--all-namespaces", "--org", "globex")
+    assert (code, out) == (2, "")
+    assert err == (
+        "loom holds: list --all-namespaces is checked against your admin role on a "
+        "namespace, and this token's default namespace is in org acme, not globex: pass "
+        "--namespace with a namespace of org globex you are an admin of\n"
+    )
+    assert wire.calls == []
+
+
+def test_the_refusal_escapes_each_org_name() -> None:
+    assert cli_holds._why_no_namespace("glo\nbex", "ac\x1bme") == (
+        cli_holds._DEFAULT_ELSEWHERE.format(home="ac\\x1bme", org="glo\\nbex")
+    )
+
+
+def test_list_every_namespace_of_another_org_is_checked_on_the_namespace_given(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The form the refusal above asks for: the listing names the org and the namespace
+    given, and still every namespace."""
+    wire = _signed_in(monkeypatch, tmp_path, "legal", token_org="*")
+    argv = ("--org", "globex", "--namespace", "ops", "--all-namespaces", "--include-released")
+    code, out, err = _run(capsys, "list", *argv)
+    assert (code, err) == (0, "") and "H-7" in out
+    [(op, body)] = wire.calls
+    assert op == "knowledge.legal_hold.list"
+    assert (body["org"], body["namespace"], body["namespaces"], body["include_released"]) == (
+        "globex",
+        "ops",
+        ["*"],
+        True,
+    )
 
 
 def test_list_of_one_namespace_still_takes_it(

@@ -228,19 +228,29 @@ class FilesMixin(CodeRepoBase):
                 out.setdefault(str(r.pop("path")), []).append(r)
         return out
 
-    async def live_paths_named(self, org: str, ns: str, name: str, limit: int = 4000) -> list[str]:
-        """Every live file path whose basename is `name` (the `go.mod` files
-        of a multi-module repository, read once per namespace
-        for the module index), sorted, capped."""
+    async def live_paths_named(
+        self, org: str, ns: str, name: str, limit: int = 4000, *, prefix: str = ""
+    ) -> list[str]:
+        """Every live file path under `prefix` that is `name` or ends in `/name`, capped:
+        `name` itself first, then sorted. The `go.mod` files of a multi-module repository,
+        or the files a search names."""
         rows = await self._ch.query_all(
             """
             SELECT path FROM loom.code_files FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND (path = {name:String} OR endsWith(path, {suffix:String}))
+              AND startsWith(path, {prefix:String})
               AND tombstoned_at IS NULL
-            ORDER BY path LIMIT {limit:UInt32}
+            ORDER BY path != {name:String}, path LIMIT {limit:UInt32}
             """,
-            {"org": org, "ns": ns, "name": name, "suffix": "/" + name, "limit": int(limit)},
+            {
+                "org": org,
+                "ns": ns,
+                "name": name,
+                "suffix": "/" + name,
+                "prefix": prefix,
+                "limit": int(limit),
+            },
         )
         return [str(r["path"]) for r in rows]
 
@@ -456,8 +466,7 @@ class FilesMixin(CodeRepoBase):
         body read of a continuation page: the pool row names the ids and
         paths, this returns what the page serves. The column list is the
         legs' own — no vector and no `lexemes` (`* EXCEPT (embedding)` reads
-        56 ms median for five keys, this list 31 ms). Plain WHERE — no
-        PREWHERE in the code plane."""
+        56 ms median for five keys, this list 31 ms)."""
         out: list[dict[str, Any]] = []
         uniq = sorted({(str(p), str(c)) for p, c in keys})
 
@@ -615,27 +624,6 @@ class FilesMixin(CodeRepoBase):
             {"org": org, "ns": ns, "path": path, "line": line},
         )
         return str(rows[0]["content"]) if rows else None
-
-    async def chunk_line_span(
-        self, org: str, ns: str, path: str, start: int, end: int
-    ) -> tuple[int, int] | None:
-        """(lowest start_line, highest end_line) of the live chunks of `path` that
-        overlap `start..end`; None when none does."""
-        row = await self.chunk_query_one(
-            org,
-            ns,
-            """
-            SELECT min(start_line) AS lo, max(end_line) AS hi
-            FROM loom.code_chunks FINAL
-            WHERE org = {org:String} AND namespace = {ns:String} AND path = {path:String}
-              AND tombstoned_at IS NULL
-              AND start_line <= {end:UInt32} AND end_line >= {start:UInt32}
-            """,
-            {"org": org, "ns": ns, "path": path, "start": start, "end": end},
-        )
-        if not row or row.get("lo") is None:
-            return None
-        return int(row["lo"]), int(row["hi"])
 
     async def live_files_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return await self._ch.query_all(
@@ -863,6 +851,33 @@ class FilesMixin(CodeRepoBase):
                 return True
         return False
 
+    async def chunk_tag_owners(
+        self, org: str, ns: str, ids: list[str], embedding_model: str
+    ) -> list[dict[str, Any]]:
+        """One witness per path and revision, including paths outside a listing.
+
+        The symbol table can collapse two owners with the same qualified name
+        and signature. The chunk key contains the path. One extra witness
+        suffices to reject a batch that cannot have one owner per id.
+        """
+        if not ids:
+            return []
+        return await self.chunk_query_all(
+            org,
+            ns,
+            f"""
+            SELECT arrayJoin(arrayIntersect(symbol_ids, {{ids:Array(String)}})) AS symbol_id,
+                   path, indexed_commit
+            FROM {_chunk_table(embedding_model)} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
+              AND hasAny(symbol_ids, {{ids:Array(String)}})
+            GROUP BY symbol_id, path, indexed_commit
+            LIMIT {{limit:UInt32}}
+            """,
+            {"org": org, "ns": ns, "ids": ids, "model": embedding_model, "limit": len(ids) + 1},
+        )
+
     async def definition_fingerprints(
         self, org: str, ns: str, paths: list[str], embedding_model: str
     ) -> dict[tuple[str, str], str]:
@@ -977,10 +992,11 @@ class FilesMixin(CodeRepoBase):
         return digests, origins
 
     async def file_rows_for_paths(
-        self, org: str, ns: str, paths: list[str]
+        self, org: str, ns: str, paths: list[str], *, with_declarations: bool = False
     ) -> dict[str, dict[str, Any]]:
         """Path to language, indexed revision, blob hash, line count, source chunk count
-        and the index error its ingest recorded ('' for none).
+        and the index error its ingest recorded ('' for none). A declaration listing
+        also reads the parser digest to check any retained metadata against the blob.
 
         A result requires a live file record. A cited line beyond `loc` is outside that
         file. One read on the (org, namespace, path) key, the list bound by
@@ -990,9 +1006,10 @@ class FilesMixin(CodeRepoBase):
         if not wanted:
             return {}
         in_paths, params = ch_params.one_of("path", wanted, "paths")
+        proof = ", declaration_digest" if with_declarations else ""
         rows = await self._ch.query_all(
             f"""
-            SELECT path, lang, loc, indexed_commit, blob_sha, chunk_count, index_error
+            SELECT path, lang, loc, indexed_commit, blob_sha, chunk_count, index_error{proof}
             FROM loom.code_files FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND {in_paths} AND tombstoned_at IS NULL
@@ -1007,6 +1024,7 @@ class FilesMixin(CodeRepoBase):
                 "blob_sha": _hex(r.get("blob_sha")),
                 "chunk_count": int(r.get("chunk_count") or 0),
                 "index_error": str(r.get("index_error") or ""),
+                **({"declaration_digest": r["declaration_digest"]} if with_declarations else {}),
             }
             for r in rows
         }
@@ -1163,17 +1181,14 @@ class FilesMixin(CodeRepoBase):
         *,
         limit: int = 64,
     ) -> list[dict[str, Any]]:
-        """track_path diagnostic: every live chunk of a few named paths
-        scored with the SAME lexical expression the lexical leg
-        uses (tokens + positional idfs) and the same cosine the vector leg
-        uses. The predicate walks the ORDER BY prefix (org, namespace,
-        embedding_model, path), so only those files' granules are read;
-        plain WHERE like every read in this plane. `distance` is -1 for a
-        chunk with no vector or when no query vector was given (arrayResize
-        pads the empty vector so cosineDistance never throws on it; the `if`
-        masks the NaN). On 26.8 with 3072-dim bf16 vectors: one indexed file
-        8.4 MB / ~20 ms with the vector, 1.1 MB / 12 ms
-        without — the vector column's granule is the bytes."""
+        """track_path diagnostic: every live chunk of a few named paths scored as the
+        lexical leg scores it (tokens + positional idfs; the writer stores each token once)
+        and with the same cosine the vector leg uses. The predicate walks the ORDER BY
+        prefix (org, namespace, embedding_model, path), so only those files' granules are
+        read. `distance` is -1 for a chunk with no vector or when no query vector was given
+        (arrayResize pads the empty vector so cosineDistance never throws on it; the `if`
+        masks the NaN). On 26.8 with 3072-dim bf16 vectors: one indexed file 8.4 MB / ~20 ms
+        with the vector, 1.1 MB / 12 ms without — the vector column's granule is the bytes."""
         if not paths:
             return []
         vec_expr = (

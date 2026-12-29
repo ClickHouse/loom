@@ -5,9 +5,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
+from server.core import environment_tier
 from server.core.datetimes import naive_utc_now_ms
 from server.live.app.reach import LiveReach
 from server.live.domain.leg_identity import ReachView
@@ -61,6 +62,20 @@ def registration(
         active_spec=active_spec,
         state=state,  # type: ignore[arg-type]
         check_ok_at=naive_utc_now_ms() if check_ok_at is _NOW else check_ok_at,
+    )
+
+
+def stored_override(tier: str = "production", deployment_tier: str = "staging") -> str:
+    """The stored form of a namespace admin's override of `tier` on a `deployment_tier`
+    deployment (a registration's `tier_override`)."""
+    return environment_tier.override_json(
+        environment_tier.TierOverride(
+            "a read-only replica",
+            "human:admin@example.com",
+            datetime(2026, 12, 1, 10, 0, tzinfo=UTC),
+            tier,
+            deployment_tier,
+        )
     )
 
 

@@ -24,8 +24,8 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.principals import actor_for
 from server.memory.domain import fact_scope
-from server.memory.domain.trust import actor_for
 from tests.integration._eventually import eventually
 from tests.integration._resources import minted_identity, unique_org
 
@@ -92,6 +92,7 @@ async def _seed(client: httpx.AsyncClient, me: dict[str, str], user: str) -> Non
             "memory_key": SEED_KEY,
             "value": SEED,
             "memory_type": "preference",
+            "wait_for_verdict": True,  # a pack that follows searches for it
         },
     )
 

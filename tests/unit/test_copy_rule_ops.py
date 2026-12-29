@@ -698,7 +698,7 @@ CONSENT = {"enabled": True, "schedule_hours": 24, "schedule_revision": 1}
             True,
             ValidationError,
             422,
-            "a scheduled run never reads a restricted namespace or one with a default label",
+            "a scheduled run never reads a restricted namespace",
         ),
         (
             "owner_lost_access",

@@ -71,7 +71,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.link_targets import LinkPlan
 from server.knowledge.app.mark_refs import ref
-from server.knowledge.domain import drafts, mark_notes, write_outcome
+from server.knowledge.domain import document_review, drafts, mark_notes, write_outcome
 from server.knowledge.domain.drafts import DraftRow, DraftState, Live, OpenDraft, OpenRow
 from server.knowledge.domain.marks import Mark, actor_kind, open_parts
 from server.knowledge.domain.sections import SectionLookup, from_record
@@ -80,6 +80,7 @@ from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.documents import DocumentRow
+from server.knowledge.store.pg_documents import HeadUnpublished
 from server.memory.app import provenance
 from server.memory.domain import review_policy
 from server.observability import audit
@@ -138,6 +139,10 @@ class Proposal:
     metadata: str  # JSON, keys sorted, as loom.documents stores it
     change_note: str
     expected_draft_sha256: str | None
+    # The class the draft row stores: the one the write would store over the document
+    # the draft is held over (`writes._stored_class`), so a draft that holds a live
+    # document's text holds no weaker class than that document.
+    source_class: str
     replaces: tuple[str, ...] | None = None  # as sent; None when not sent
     derived_from: str = ""  # JSON as sent; '' when not sent
     # Who wrote the text and how its writer knows it, the class as the write sent it
@@ -492,7 +497,8 @@ async def _dry_run(
     doc = documents_repo.row_of(
         documents_repo.build_document_row(
             prior=prior,
-            **{k: stamp[k] for k in ("agent", "user_id", "session_id", "actor", "source_class")},
+            **{k: stamp[k] for k in ("agent", "user_id", "session_id", "actor")},
+            source_class=p.source_class,
             org=org,
             namespace=namespace,
             source_uri=source_uri,
@@ -559,7 +565,7 @@ def _draft_row(
         content=p.content,
         tags=p.tags,
         metadata=p.metadata,
-        source_class=stamp["source_class"],
+        source_class=p.source_class,
         content_sha256=sha,
         change_note=p.change_note,
         base_revision=live.revision if live.exists else 0,
@@ -1507,8 +1513,11 @@ def _already_live(live: Live) -> PreconditionFailedError:
 
 
 def _settled(draft: DraftRow, settled: write_outcome.Settled) -> LoomServerError:
-    """The refusal of a publish the write path stored nothing for: the live revision
-    already holds the draft, or a newer one overtook it."""
+    """The refusal of a publish the write path stored nothing for: the address's head is
+    one ClickHouse does not hold (`HeadUnpublished`), the live revision already holds the
+    draft, or a newer one overtook it."""
+    if settled.unpublished:
+        return HeadUnpublished(draft.source_uri)
     live = _live(settled.live)
     if settled.outcome == "unchanged" and live.revision == draft.base_revision:
         return _already_live(live)
@@ -1527,10 +1536,15 @@ async def _publish(
     input: KnowledgeDraftDecideInput, draft: DraftRow, publisher: str, channel: str
 ) -> KnowledgeDraftDecideOutput:
     """Publish the draft: embedded before the claim, then judged again and stored under
-    it, after the audit row."""
+    it, after the audit row. A draft at an address where a caller's write stores no
+    document, which an earlier build held, is refused 422 first
+    (`document_review.refuse_reserved_address`) and stays open for a reject."""
     # not served: the prior row gives the live revision and whether the draft landed
     prior = await documents_repo.get_one(
         input.org, input.namespace, input.source_uri, include_superseded=True
+    )
+    document_review.refuse_reserved_address(
+        "knowledge.draft_decide", input.source_uri, exists=live_of(prior).exists
     )
     prepared: PreparedText | None = None
     if draft.state == "open" and not _landed(draft, prior):
@@ -1559,15 +1573,19 @@ async def _prepared(
 ) -> tuple[PreparedText | write_outcome.Settled, LinkPlan | None]:
     """The draft text screened, chunked and embedded as its publish writes it, no claim
     taken, or how the write path settled it, with nothing embedded; and the draft's links
-    resolved again (`_links`), which the prepared write carries. The draft stores every
-    value its own write held masked (`screening.draft_text`); a placeholder its text keeps
-    from an earlier revision is found again, so its chunk stays unembedded."""
+    resolved again (`_links`), which the prepared write carries. The width is asked first
+    (`writes.chunk_embedder`), before the screen and the links read the store. The draft
+    stores every value its own write held masked (`screening.draft_text`); a placeholder
+    its text keeps from an earlier revision is found again, so its chunk stays
+    unembedded."""
     from server.knowledge.app import writes
 
+    embedder = await writes.chunk_embedder()
     body, screened = await writes.screened_body(await _body(draft))
     links = await _links(body)
     p = await writes.prepare_text(
         body,
+        embedder=embedder,
         route="knowledge.upsert",
         stamp=_author_stamp(draft),
         links=links,

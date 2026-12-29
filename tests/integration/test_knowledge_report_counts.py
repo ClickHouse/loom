@@ -17,7 +17,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from server.core import pg  # noqa: E402
+from server.core import label_scope, pg  # noqa: E402
 from server.core.ch import get_client  # noqa: E402
 from server.knowledge.api.models_reports import (  # noqa: E402
     KnowledgeReportsSubmitInput,
@@ -95,6 +95,7 @@ def _row(org: str, report_id: str, **kw: Any) -> dict[str, Any]:
         "source_class": "asserted",
         "created_at": T0,
         "updated_at": T0,
+        **label_scope.head_defaults(),
         **kw,
     }
 

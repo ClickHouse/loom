@@ -49,8 +49,10 @@ AUTHOR_KINDS: tuple[AuthorKind, ...] = get_args(AuthorKind)
 # The prefixes of a speaker key, each a kind a person hash takes.
 SpeakerKeyKind = Literal["email", "slack_id", "name", "uid"]
 # The source kinds whose map builders set `Participant.store_kind`: a participant's store
-# id under one of them is an upstream author id, keyed `uid:<kind>:<id>`.
-UID_KINDS: tuple[str, ...] = ("slack", "github", "linear", "notion")
+# id under one of them is an upstream author id, keyed `uid:<kind>:<id>`. It is a chat
+# member id under the chat kind, and a user id under the others (USER_ID_KINDS).
+USER_ID_KINDS: tuple[str, ...] = ("github", "linear", "notion")
+UID_KINDS: tuple[str, ...] = ("slack", *USER_ID_KINDS)
 MAX_HIT_TURNS = 20  # not a setting: wire contract, the cited turns one hit may list
 # The author a hit names for a passage with no speaker label.
 UNKNOWN_AUTHOR = "unknown"
@@ -116,6 +118,10 @@ class Turn:
     # One of AUTHOR_KINDS; '' when the store does not say (a meeting, a map written before
     # the author was kept).
     author_kind: AuthorKind | Literal[""] = ""
+    # `event` for a tracker's field change (an issue's status, resolution or assignee
+    # changed), whose text names the field, its old and new value and who changed it; ''
+    # for a message: a comment, a chat message or a spoken turn.
+    turn_kind: Literal["", "event"] = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -542,6 +548,7 @@ __all__ = [
     "TURNS_PAGE",
     "TURN_MAPPED_DOC_SQL",
     "UID_KINDS",
+    "USER_ID_KINDS",
     "AuthorKind",
     "CitedSpan",
     "DiscussionItem",

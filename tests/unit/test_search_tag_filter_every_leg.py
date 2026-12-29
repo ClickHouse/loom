@@ -65,6 +65,7 @@ def _inp(**kw: Any) -> SimpleNamespace:
         "exclude_tags": [],
         "include_duplicates": None,
         "_serve_line": None,
+        "_follow_replaced": False,
         "_repo_tags": (),
     }
     base.update(kw)
@@ -622,7 +623,9 @@ def test_the_legs_carry_every_tag_and_the_excluded_tags() -> None:
     assert (
         EXCLUDED in parts
         and TAG not in parts
-        and params == {"ls_t0": "ns", "exclude_tags": ["wip"]}
+        and "tags" not in params
+        and params["ls_t0"] == "ns"
+        and params["exclude_tags"] == ["wip"]
     )
 
 

@@ -41,6 +41,8 @@ KEYS = {
     "cli.location",
     "cli.location_document",
     "cli.scope_usage",
+    "cli.namespace_one",
+    "cli.namespace_none",
     "cli.stale_ahead",
     "cli.stale_refresh_hint",
     "cli.stale_refresh_refused",
@@ -97,6 +99,17 @@ KEYS = {
     "cli.confirm_commit_what.moved",
     "cli.confirm_commit_what.body",
     "cli.confirm_commit_what.returned",
+    "cli.collections.columns",
+    "cli.collections.personal",
+    "cli.collections.empty",
+    "cli.collections.next",
+    "cli.collections.hint",
+    "cli.sources.columns",
+    "cli.sources.paused",
+    "cli.sources.live",
+    "cli.sources.off",
+    "cli.sources.empty",
+    "cli.sources.hint",
     "cli.files.ls_stopped",
     "cli.files.grep_stopped",
     "cli.files.replaced",
@@ -111,6 +124,8 @@ KEYS = {
     "cli.files.changed",
     "cli.files.unsupported",
     "cli.files.fresh",
+    "cli.files.fresh_rows",
+    "cli.files.fresh_rows_cut",
     "cli.files.fresh_unavailable",
     "cli.files.no_turns",
     "cli.files.not_discussion",
@@ -147,10 +162,14 @@ KEYS = {
     "cli.search.skip.building",
     "cli.search.skip.merging",
     "cli.search.skip.filtered",
+    "cli.search.skip.permission",
     "cli.search.skip.page_size",
+    "cli.search.skip.version_resolved",
     "cli.search.skip.requested",
     "cli.search.skip.unverified",
     "cli.search.skip.failed",
+    "cli.search.skip.cold",
+    "cli.search.skip.below_min_size",
     "cli.search.lexical",
     "cli.search.reranked",
     "cli.search.tie",
@@ -349,6 +368,8 @@ REFUSED = (403, {"detail": {"code": "FORBIDDEN", "message": "needs reader on tea
 @pytest.mark.parametrize(
     ("args", "op"),
     [
+        (["collections"], "collection_list"),
+        (["sources", "--namespace", "team"], "knowledge_source_list"),
         (["ls", "--namespace", "team"], "knowledge_list"),
         (["cat", "a.md", "--namespace", "team"], "knowledge_get"),
         (["grep", "x", "--namespace", "team"], "knowledge_grep"),
@@ -372,6 +393,15 @@ def test_every_command_answers_a_refusal_through_fail(
         2,
         "",
         f"loom docs {args[0]}: needs reader on team (FORBIDDEN)\n",
+    )
+
+
+def test_search_skip_words_name_every_reason_the_server_sends() -> None:
+    from server.core.vectors.index.domain import SKIP_REASONS
+
+    prefix = "cli.search.skip."
+    assert {key.removeprefix(prefix) for key in CLI_TEXT if key.startswith(prefix)} == set(
+        SKIP_REASONS
     )
 
 

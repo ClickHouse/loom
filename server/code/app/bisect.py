@@ -430,7 +430,7 @@ async def _issue_stage(
     facts.bad, facts.good = bad or facts.bad, good or facts.good
     cand = None
     if facts.qa_ok and (rescan or (not facts.caused and not facts.introduced)):
-        cand = await lk.fix_candidate(org, tracker_ns, number)
+        cand = await lk.fix_candidate(source, org, tracker_ns, number)
     return facts, cand
 
 

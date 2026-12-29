@@ -6,8 +6,9 @@ every statement of a proof is sent after each request that joined its group arri
 
 For each kind of proof, `enabled` or `ensure`, a decided answer is kept for
 `KEPT_SECONDS` from the arrival of the latest request its proof was started for (`_keep`
-says which answer stays). A refusal is never kept (docs/architecture/document-sources.md,
-The session rule).
+says which answer stays). An `ensure` is kept for `enabled` too, so the process that set
+the latch reads it set at once. A refusal is never kept
+(docs/architecture/document-sources.md, The session rule).
 
 A proof that reads the latch absent sends five statements in one coordination session:
 the head (both engines, the Keeper client and the latch; it creates the session and names
@@ -481,6 +482,10 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
     else:
         outcome = decided
         _keep(ch, proof, group.last_arrival, decided)
+        if proof == "ensure":
+            # The latch this process wrote closes its own reads at once: an absence an
+            # `enabled` proof kept would admit an undeclared call for up to 5 s more.
+            _keep(ch, "enabled", group.last_arrival, decided)
     # Closed before it answers: a group that holds an answer is never joined.
     begun()
     members = group.members

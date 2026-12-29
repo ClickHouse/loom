@@ -10,6 +10,7 @@ import { axeViolations } from "../test/axe";
 import { renderAsRoles, ROLE_NAMESPACE, roleState } from "../test/renderAsRoles";
 import { act, fireEvent, render, screen, within } from "../test/rtl";
 import { NamespaceSettingsDialog } from "./NamespaceSettingsDialog";
+import { REPOSITORY_GOVERNANCE } from "./namespaceSettings/tabs";
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -46,8 +47,12 @@ const info: NamespaceInfo = {
   archived_on: null,
   preferred_namespaces: [],
   facet_person_grouping: "allow",
+  assistant_default_namespaces: [],
+  assistant_max_namespaces: 16,
   attribution_opt_out: [],
   label_person_writes: false,
+  decision_categories: [],
+  mine_uploads: false,
   label_settings: null,
   created_at: "",
   updated_at: "",
@@ -102,25 +107,29 @@ describe("NamespaceSettingsDialog tabs", () => {
       ]);
       expect(view.getByTestId("settings-locked")).toHaveTextContent("Needs admin on team.");
       expect(view.getByLabelText("Description")).toBeDisabled();
+      // The methods read-only: the rows, and no Change.
       const vector = view.getByRole("region", { name: "Vector search" });
-      expect(await within(vector).findByLabelText("Vector search method")).toBeDisabled();
-      expect(within(vector).queryAllByRole("button", { name: /index/ })).toEqual([]);
+      expect(await within(vector).findByRole("table", { name: "Documents" })).toBeInTheDocument();
+      expect(within(vector).queryAllByRole("button")).toEqual([]);
     });
   });
 
-  // Fails when Answers shows a control, Governance misses its rows, the Vector search tab
-  // is not the method's control, or a tab switch reads a tab's settings again.
+  // Fails when Answers misses the default answer set, Governance misses its rows, the
+  // Vector search tab is not the method's control, or a tab switch reads a tab's settings
+  // again.
   it("each tab holds its own body, and a tab switch reads nothing again", async () => {
     useStore.setState(roleState("admin"));
     const { baseElement } = render(dialog());
     await settle();
     const panel = (name: string) => screen.getByRole("tabpanel", { name });
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Answers" }));
-    expect(panel("Answers")).toHaveTextContent("Nothing to set here yet.");
+    expect(within(panel("Answers")).getByRole("group", { name: "Default answer set" })).toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Governance" }));
     expect(within(panel("Governance")).getByRole("group", { name: "Attribution opt-out" })).toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));
-    expect(await within(panel("Vector search")).findByLabelText("Vector search method")).toBeInTheDocument();
+    expect(
+      await within(panel("Vector search")).findByRole("button", { name: "Change method: Documents, Whole namespace" }),
+    ).toBeInTheDocument();
     expect(panel("General")).toHaveAttribute("data-state", "inactive");
     fireEvent.mouseDown(screen.getByRole("tab", { name: "General" }));
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));
@@ -142,10 +151,13 @@ describe("NamespaceSettingsDialog tabs", () => {
     // Nor does it hold an archive or a meeting to govern.
     expect(screen.queryByLabelText("Archived since")).toBeNull();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Governance" }));
-    expect(screen.getByRole("tabpanel", { name: "Governance" })).toHaveTextContent("Nothing to set here yet.");
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));
-    expect(screen.getByRole("tabpanel", { name: "Vector search" })).toHaveTextContent("Nothing to set here yet.");
+    expect(screen.getByRole("tabpanel", { name: "Governance" })).toHaveTextContent(REPOSITORY_GOVERNANCE);
+    // Its methods are listed and set as any namespace's.
     expect(api.vectorSearchStatus).not.toHaveBeenCalled();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));
+    const vector = screen.getByRole("tabpanel", { name: "Vector search" });
+    expect(await within(vector).findByRole("table", { name: "Documents" })).toBeInTheDocument();
+    expect(api.vectorSearchStatus).toHaveBeenCalledTimes(1);
   });
 
   // Fails when a server a release behind, which omits a field, gets a control that sends

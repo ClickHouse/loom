@@ -32,6 +32,7 @@ public class LoomClientTests
         Assert.Equal("application/json", s.ContentType);
         Assert.Equal("application/json", s.Header("Accept"));
         Assert.Equal("loom-dotnet/0.1.0", s.Header("User-Agent"));
+        Assert.Equal("loom-dotnet/0.1.0", s.Header("X-Loom-SDK"));
         Assert.Matches("^[0-9a-f-]{36}$", s.Header("X-Request-Id"));
         Assert.Equal("dev", s.Body.GetProperty("org").GetString());
         Assert.Equal("local", s.Body.GetProperty("namespace").GetString());

@@ -148,9 +148,9 @@ async def handle_memory_promote(
         if embedding and not is_definition_promotion and not judged_alone(src):
             # A close shared row under a *different* key means promoting this
             # value would contradict the namespace's agreed knowledge — refuse. A
-            # definition's names decide instead (`_check_shared_definitions`), and a
-            # requirement, hypothesis or experiment is judged against no row under
-            # another key.
+            # definition's names decide instead (`_check_shared_definitions`), and any
+            # other row judged alone (`JUDGED_ALONE_TYPES`) is judged against no row
+            # under another key.
             from server.memory.app import conflicts
 
             peers = await conflicts.check_against_shared(

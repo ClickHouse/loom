@@ -87,25 +87,22 @@ async def test_an_op_naming_no_namespace_admits_an_org_admin_of_its_org(
 
 async def test_an_op_naming_no_namespace_admits_no_org_admin_of_every_org(org):
     """An org admin administers its own org, and only a platform admin spans orgs: a token
-    of `*` that holds org_admin passes none of an org's ops that name no namespace, whatever
-    its claim, though a role below org_admin still admits it as any token of `*`."""
+    of `*` that holds org_admin acts in no org, whatever its claim, so it passes none of an
+    org's ops, at any role."""
     for namespaces in (("personal",), ("*",)):
         wide = _org_admin(org="*", namespaces=namespaces)
-        with pytest.raises(PermissionError, match="an org admin of org 'example' required"):
-            await authz.check_authorized(wide, Role.ORG_ADMIN, ORG)
-        await authz.check_authorized(wide, Role.ADMIN, ORG)
+        for role in (Role.ORG_ADMIN, Role.ADMIN):
+            with pytest.raises(PermissionError, match="token is for another org"):
+                await authz.check_authorized(wide, role, ORG)
 
 
 async def test_the_refusal_of_a_token_of_every_org_says_it_administers_none(org):
-    """The refusal names the token's org as the reason, not the role it holds, and says
-    which org's token would pass."""
+    """The refusal names the token's org as the reason, not the role it holds: in an org
+    it names, the org check's; with no org, that a token of `*` administers none."""
     wide = _org_admin(org="*", namespaces=("*",))
     with pytest.raises(PermissionError) as named:
         await authz.check_authorized(wide, Role.ORG_ADMIN, ORG)
-    assert str(named.value).startswith(
-        "an org admin of org 'example' required; a token of org '*' administers no org: "
-        "use a token of org 'example'"
-    )
+    assert str(named.value).startswith("token is for another org: the token's org is '*'")
     with pytest.raises(PermissionError) as unnamed:
         await authz.check_authorized(wide, Role.ORG_ADMIN, None)
     assert str(unnamed.value).startswith(
@@ -149,16 +146,19 @@ async def test_a_platform_admin_of_every_org_passes_no_org_op_on_an_org_host(org
 
 
 @pytest.mark.parametrize("role", [Role.VIEWER, Role.ADMIN])
-async def test_an_org_admin_is_refused_a_restricted_namespace_in_a_writers_words(org, role):
+async def test_an_org_admin_is_refused_a_restricted_namespace_and_told_the_way_in(org, role):
+    """An org admin administers access there (`authz._administers_access`), so it may tell
+    the namespace exists, and its refusal names the grant to itself that opens it. A
+    writer of the org gets the words a name its claim does not cover gets."""
     with pytest.raises(PermissionError) as refused:
         await authz.check_authorized(_org_admin(), role, ORG, SECRET)
-    # The words a name its claim does not cover gets, as a writer of the org is refused.
+    denied = authz._denied_message(_org_admin(), ORG, SECRET)
+    assert str(refused.value) == f"{denied}: {authz.ORG_ADMIN_GRANTS_ITSELF}"
     writer = replace(_org_admin(roles=(Role.WRITER,)), subject="writer@example.com")
-    assert str(refused.value) == authz._unnamed_message(_org_admin(), role, ORG, SECRET)
     with pytest.raises(PermissionError) as as_writer:
         await authz.check_authorized(writer, role, ORG, SECRET)
-    assert str(refused.value).replace("org_admin@", "writer@") == str(as_writer.value)
-    assert "restricted" not in str(refused.value)
+    assert str(as_writer.value) == authz._unnamed_message(writer, role, ORG, SECRET)
+    assert "restricted" not in str(as_writer.value)
 
 
 @pytest.mark.parametrize("role", [Role.VIEWER, Role.WRITER, Role.ADMIN])

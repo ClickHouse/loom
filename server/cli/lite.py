@@ -586,16 +586,67 @@ def _labelled(env: dict[str, str], port: int) -> dict[str, str]:
 
 def restore_cleanup(args: argparse.Namespace) -> int:
     """`loom lite --restore-cleanup`: on a stopped Lite's data directory, apply this
-    release's migrations, then `loom restore-cleanup` (with `--apply` when given), each a
-    child under the settings and key the server would get. The cleanup runs on the
-    schema it was written for, so a dry run migrates the copy too, as its next start
-    would. Nothing is served."""
+    release's migrations, then `loom restore-cleanup` (with `--apply` when given). The
+    cleanup runs on the schema it was written for, so a dry run migrates the copy too, as
+    its next start would. Nothing is served."""
+    cleanup = ["restore-cleanup", "--apply" if args.apply else "--dry-run"]
+    return _under_lite(args, [["migrate"], cleanup])
+
+
+def move(args: argparse.Namespace) -> int:
+    """`loom lite --move`: `loom deployment move` from a stopped Lite's data directory to a
+    ClickHouse server, with Postgres beside it or not (docs/operations/deployment-moves.md).
+    A dry run unless `--apply`. Nothing is served; in the directory only the record that it
+    moved changes, and the roll-ups of the refreshes that come due when the engine opens.
+    With `--release-source`, that record is set released, so the directory serves again;
+    with `--abandon`, a move that stopped part way is forgotten (a dry run unless
+    `--apply`)."""
+    if args.release_source:
+        return _under_lite(args, [["deployment", "move", "--release-source"]])
+    if args.abandon:
+        return _under_lite(args, [["deployment", "move", "--abandon", *_applied(args)]])
+    if not args.to_clickhouse:
+        print("✗ loom lite --move needs --to-clickhouse URL", file=sys.stderr)
+        return 2
+    step = ["deployment", "move", "--to-clickhouse", args.to_clickhouse]
+    if args.to_postgres:
+        step += ["--to-postgres", args.to_postgres]
+    if args.forget_deleted_orgs:
+        step += ["--forget-deleted-orgs"]
+    return _under_lite(args, [step + _applied(args)])
+
+
+def _applied(args: argparse.Namespace) -> list[str]:
+    return ["--apply"] if args.apply else []
+
+
+def export(args: argparse.Namespace) -> int:
+    """`loom lite --export`: write a stopped Lite's orgs (its own by default) into a bundle
+    directory, for `loom instance merge --from-bundle` or `loom instance import` on another
+    Loom Lite: a bundle imports only into a deployment of its own type
+    (docs/operations/consolidation.md). This release's migrations apply first,
+    as its next start would apply them; nothing else in the directory changes."""
+    if not args.out:
+        print("✗ loom lite --export needs --out DIR", file=sys.stderr)
+        return 2
+    settings = _settings(args)
+    if settings is None:
+        return 2
+    step = ["instance", "export", "--out", args.out]
+    step += [f"--org={org}" for org in args.orgs or [settings.self_signup_org]]
+    step += [f"--namespace={ns}" for ns in args.namespaces or ()]
+    return _under_lite(args, [["migrate"], step])
+
+
+def _under_lite(args: argparse.Namespace, steps: list[list[str]]) -> int:
+    """Run each `loom` command in turn, as a child under the settings and key Lite's server
+    would get, while this process holds the stopped data directory's lock."""
     settings = _settings(args)
     if settings is None:
         return 2
     data = Path(settings.chdb_path).expanduser().resolve()
     # Every Lite start leaves metadata/; a directory without it would get a new, empty
-    # store that the cleanup finds nothing in.
+    # store that the command finds nothing in.
     if not (data / "metadata").is_dir():
         print(f"✗ {data} is not a Loom Lite data directory", file=sys.stderr)
         return 2
@@ -605,7 +656,7 @@ def restore_cleanup(args: argparse.Namespace) -> int:
             print(f"✗ another loom lite holds {data}: stop it first", file=sys.stderr)
             return 1
         if settings.jwt_secret_is_dev_default() and not (data / SECRET_FILE).exists():
-            # A new key would open none of the credentials the cleanup revokes.
+            # A new key would open none of the credentials the dashboard saved.
             print(
                 f"✗ {data} has no {SECRET_FILE}: restore it with the directory, or set the "
                 "LOOM_JWT_SECRET it was written with",
@@ -613,8 +664,7 @@ def restore_cleanup(args: argparse.Namespace) -> int:
             )
             return 2
         env = _labelled(_server_env(settings, data), port_of(args))
-        cleanup = ["restore-cleanup", "--apply" if args.apply else "--dry-run"]
-        for step in (["migrate"], cleanup):
+        for step in steps:
             command = [sys.executable, "-P", "-m", "server.cli", *step]
             done = subprocess.run(command, env=env, check=False)
             if done.returncode:

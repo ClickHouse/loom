@@ -6,7 +6,7 @@ its live rows with the rows that diff writes."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -84,23 +84,22 @@ class ChunkDiff:
 
 def diff_chunks(
     existing: list[dict[str, Any]],
-    spans: Sequence[tuple[str, int, int, str, Sequence[int]]],
+    spans: Sequence[tuple[str, int, int, str, Sequence[int], Sequence[str]]],
     commit_sha: str,
-    symbol_ids: Mapping[str, Sequence[str]] | None = None,
     *,
     commits: Sequence[str] | None = None,
 ) -> ChunkDiff:
     """The chunks a file should hold against its live chunk index (`existing`, the rows of
     `live_chunk_index_for_path`). `spans` is one (chunk id, start line, end line, kind,
-    doc rows) per chunk, in the caller's order. An id with no live row is new, and a live
-    id not among `spans` is gone.
+    doc rows and symbol tags) per chunk, in the caller's order. An id with no live row is
+    new, and a live id not among `spans` is gone.
 
     `commits`, one per span, says the spans are another instance's live rows of the file,
     each at the commit its row was written at: a live id is then moved also when its
     `indexed_commit` differs from its span's, and a moved id takes that commit, where it
     otherwise takes `commit_sha`.
 
-    A live id among `spans` is moved when its span, kind or doc rows differ from the live
+    A live id among `spans` is moved when its span, kind, doc rows or tags differ from the live
     row's. A chunk id is content-addressed, so an edit ABOVE a function leaves its chunk id
     unchanged while every line number below the edit shifts; those rows are re-versioned with the
     new span (embedding and description carried over — nothing to recompute), or code.symbol /
@@ -113,14 +112,10 @@ def diff_chunks(
     them, so a parser or chunker that starts reporting them leaves the id alone. A row written
     before the column existed reads as no doc rows, so the first re-ingest of its file
     re-versions it with them, vector carried over (`moved_of` re-embeds nothing): the column
-    fills from the extractor, not from a rebuild of the corpus.
-
-    A shared branch's member row holds the chunk's symbol ids (`symbol_ids`: chunk id -> ids,
-    given for such a branch alone): they come from the signature, which the chunk id does not
-    see, so a kept chunk whose ids differ is moved to the new ones too."""
+    fills from the extractor, not from a rebuild of the corpus."""
     existing_by_id = {str(r["chunk_id"]): r for r in existing}
     moved: dict[str, dict[str, Any]] = {}
-    for i, (chunk_id, start_line, end_line, kind, doc_lines) in enumerate(spans):
+    for i, (chunk_id, start_line, end_line, kind, doc_lines, symbol_ids) in enumerate(spans):
         row = existing_by_id.get(chunk_id)
         if row is None:
             continue
@@ -129,24 +124,25 @@ def diff_chunks(
         old_kind = str(row.get("kind") or kind)
         old_doc = [int(n) for n in (row.get("doc_lines") or ())]
         doc = [int(n) for n in doc_lines]
+        # A function can change owner without changing its body or its chunk id.
+        retag = list(row.get("symbol_ids") or ()) != list(symbol_ids)
         at_other_commit = commits is not None and sha_text(row.get("indexed_commit")) != commit
-        ids = None if symbol_ids is None else [str(s) for s in symbol_ids[chunk_id]]
-        old_ids = [str(s) for s in row.get("symbol_ids") or ()]
         if (
             old_span != (start_line, end_line)
             or old_kind != kind
             or old_doc != doc
+            or retag
             or at_other_commit
-            or (ids is not None and old_ids != ids)
         ):
             moved[chunk_id] = {
                 "start_line": start_line,
                 "end_line": end_line,
                 "kind": kind,
                 "doc_lines": doc,
-                **({} if ids is None else {"symbol_ids": ids}),
                 "indexed_commit": commit,
             }
+            if retag:
+                moved[chunk_id]["symbol_ids"] = list(symbol_ids)
     held = {chunk_id for chunk_id, *_ in spans}
     return ChunkDiff(
         new=[i for i, span in enumerate(spans) if span[0] not in existing_by_id],

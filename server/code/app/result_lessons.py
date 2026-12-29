@@ -26,6 +26,7 @@ from server.code.api.models_read import CodeReadInput, CodeReadOutput
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app import common, enrich, memory_links
 from server.code.app.lead import LEAD_SHAPE
+from server.code.app.search.shared import page_plan
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain import deadline as code_deadline
@@ -215,8 +216,21 @@ class WithLessons:
             matched_symbols=symbols,
             source=source,
         )
+        found = _within_page(found, input, out)
         out.lessons, out.lessons_left_out = code_lessons.validate_python(found.rows), found.left_out
         return out
+
+
+def _within_page(found: path_lessons.Lessons, input: Any, out: Any) -> path_lessons.Lessons:
+    """`found` within what a code.search page left of its token budget: the rows that fit it
+    in rank order, each whole (`fit_lessons`), the rest counted as left out, every row when
+    nothing is left. The read picked its rows as it does with no budget. Another op's, or an
+    unlimited budget's, as they are."""
+    if not isinstance(input, CodeSearchInput) or not (budget := page_plan(input).token_budget):
+        return found
+    left = budget - out.tokens_returned
+    rows = code_plane_reads.fit_lessons(found.rows, left) if left > 0 else []
+    return path_lessons.Lessons(rows, found.left_out + len(found.rows) - len(rows))
 
 
 def _grep_match_scopes(
@@ -304,6 +318,8 @@ def grep_paths(input: CodeGrepInput, out: CodeGrepOutput) -> list[str]:
 
 
 def search_paths(input: Any, out: Any) -> list[str]:
+    if input.bodies in ("preview", "paths") and "include_lessons" not in input.model_fields_set:
+        return []
     # An abstained search's results are not stood behind, and a search over several
     # repositories, or over a repository group of any size, has no one team namespace:
     # no lessons on any of them.

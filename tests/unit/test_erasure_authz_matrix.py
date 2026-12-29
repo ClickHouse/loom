@@ -257,17 +257,17 @@ REQUEST: dict[str, dict[str, str]] = {
         "ns_list": "403",
         "ns_list_other": "403",
     },
+    # A token of `*` claims no org's namespaces: as a token of another org.
     "org_admin_wildcard_org": {
-        "ns_own": "ok",
+        "ns_own": "403",
         "ns_other": "403",
         "user_id": "403",
         "ns_list": "403",
         "ns_list_other": "403",
     },
-    # Its claim makes it admin of every namespace, and it holds no org-wide view.
     "org_admin_wildcard_org_and_claim": {
-        "ns_own": "ok",
-        "ns_other": "ok",
+        "ns_own": "403",
+        "ns_other": "403",
         "user_id": "403",
         "ns_list": "403",
         "ns_list_other": "403",
@@ -317,8 +317,8 @@ EXPORT: dict[str, dict[str, str]] = {
     "org_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok"},
     "org_admin_client_session": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
     "org_admin_other_org": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
-    "org_admin_wildcard_org": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
-    "org_admin_wildcard_org_and_claim": {"ns_own": "ok", "ns_other": "ok", "user_id": "403"},
+    "org_admin_wildcard_org": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
+    "org_admin_wildcard_org_and_claim": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
     "platform_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok"},
     "scoped": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
     "viewer": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
@@ -367,18 +367,18 @@ STATUS: dict[str, dict[str, str]] = {
         "ns_list_other": "hidden",
     },
     "org_admin_wildcard_org": {
-        "ns_own": "ok",
+        "ns_own": "hidden",
         "ns_other": "hidden",
         "user_id": "hidden",
-        "ns_list": "ok",
+        "ns_list": "hidden",
         "ns_list_other": "hidden",
     },
     "org_admin_wildcard_org_and_claim": {
-        "ns_own": "ok",
-        "ns_other": "ok",
+        "ns_own": "hidden",
+        "ns_other": "hidden",
         "user_id": "hidden",
-        "ns_list": "ok",
-        "ns_list_other": "ok",
+        "ns_list": "hidden",
+        "ns_list_other": "hidden",
     },
     "platform_admin": {
         "ns_own": "ok",
@@ -855,7 +855,7 @@ async def test_status_of_session_saga_requester_or_namespace_admin(
 async def test_erasure_status_of_a_speaker_saga(
     world: Any, monkeypatch: pytest.MonkeyPatch, who: str, namespaces: list[str], answer: str
 ) -> None:
-    """`speaker_authz.saga_visible` decides a speaker saga's status: an org-wide admin, or
+    """`speaker_authz.saga_view` decides a speaker saga's status: an org-wide admin, or
     an admin of a scope namespace, whose view reaches every scope namespace (R is a
     restricted namespace hidden from each caller here). A refusal is found=False."""
     from tests.unit import speaker_world as sw

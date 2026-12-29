@@ -581,6 +581,18 @@ async def test_ensure_never_takes_an_enabled_proofs_absence(monkeypatch):
     assert world.counts["set"] == 1 and not world.leases
 
 
+async def test_an_ensure_closes_the_absence_an_enabled_proof_kept(monkeypatch):
+    """Fails when `enabled` answers from an absence kept before this process's own `ensure`
+    wrote the latch: the process that makes a mirror would admit beside it."""
+    monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)
+    world = KeeperWorld()
+    assert not await store.enabled(ch=world)
+    await store.ensure(ch=world)
+    heads = world.counts["head"]
+    assert await store.enabled(ch=world)
+    assert world.counts["head"] == heads and world.kept_answers["enabled"].answer == "set"
+
+
 async def test_known_positive_latch_needs_no_barrier_or_cleanup():
     """Fails when a latch read as set costs more than the session's first statement."""
     world = KeeperWorld(enabled=True, visible=True)

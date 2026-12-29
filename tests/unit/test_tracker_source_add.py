@@ -38,6 +38,7 @@ from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
     GrantBusyError,
+    LoomServerError,
     OverloadedError,
     ValidationError,
     classified,
@@ -811,6 +812,53 @@ async def test_add_refusals_name_what_to_fix(_cfg, monkeypatch) -> None:
         current_auth_var.reset(token)
     assert tracker_source_add.required_role == Role.WRITER and tracker_source_add.audit
     assert tracker_source_add.skip_namespace_authz and not tracker_source_add.idempotent
+
+
+@pytest.mark.asyncio
+async def test_a_write_claim_adds_a_source_only_under_names_it_names(_cfg, monkeypatch) -> None:
+    """A token whose write claim leaves a namespace of the source out is refused before
+    the taken-name check and the probe, so a free and a taken name answer alike, and the
+    dry run refuses as the add does; nothing is written. Within its claim the add goes
+    through."""
+    ch = _cfg
+
+    def _writing_to(*namespaces: str) -> AuthInfo:
+        return dataclasses.replace(_auth(), write_namespaces=namespaces)
+
+    async def refusal(ns: str) -> dict[str, Any]:
+        spec = TrackerSourceNamespaceSpec(namespace=ns, repos=["a/b"])
+        with pytest.raises(LoomServerError) as ei:
+            await handle_tracker_source_add(_add_input(namespaces=[spec]))
+        return json.loads(json.dumps(ei.value.to_detail()).replace(ns, "NS"))
+
+    async def no_probe(**_: Any) -> Any:
+        raise AssertionError("a refused add asks no tracker")
+
+    assert (await refusal(PUB))["code"] == "NAMESPACE_TAKEN"  # the operator's
+    monkeypatch.setattr(ob, "probe_credential", no_probe)
+    token = current_auth_var.set(_writing_to("team-a"))
+    try:
+        answers = [await refusal("tracker-free"), await refusal(PUB)]
+        assert answers[0]["code"] == "AUTH_INSUFFICIENT"
+        assert answers[0] == answers[1]
+        assert "not an admin of 'clickhouse/NS'" in answers[0]["message"]
+        current_auth_var.set(_writing_to("tracker-clickstack"))  # not its second namespace
+        dry_and_wet = []
+        for dry_run in (True, False):
+            with pytest.raises(AuthInsufficientError) as ei:
+                await handle_tracker_source_add(_add_input(dry_run=dry_run))
+            dry_and_wet.append(ei.value.to_detail())
+        assert dry_and_wet[0] == dry_and_wet[1]
+        assert ch.inserted == {}
+        monkeypatch.setattr(ob, "probe_credential", _probe())
+        current_auth_var.set(_writing_to("tracker-clickstack", "tracker-stack-private"))
+        out = await handle_tracker_source_add(_add_input())
+    finally:
+        current_auth_var.reset(token)
+    assert [n["namespace"] for n in out.namespaces] == [
+        "tracker-clickstack",
+        "tracker-stack-private",
+    ]
 
 
 @pytest.mark.asyncio
@@ -2962,18 +3010,20 @@ def _loom_gates(
     monkeypatch: pytest.MonkeyPatch,
     *,
     fleet: bool = True,
+    runs: int | None = None,
     admin: bool | None = True,
     rules: tuple[str, ...] = (),
 ) -> None:
-    """Every replica reads the binding (or not), the caller administers each read
-    namespace (False: does not; None: the grant could not be read), and each read
-    namespace registers `rules` as derived rules."""
+    """Every replica reads the binding (or not), and runs migrations up to `runs` (None:
+    every one), the caller administers each read namespace (False: does not; None: the
+    grant could not be read), and each read namespace registers `rules` as derived
+    rules."""
     from server.auth import authz, machines
     from server.identity.app import namespace_ontology
     from server.identity.domain import relations
 
     async def require_fleet(ch: Any, migration: int) -> None:
-        if not fleet:
+        if not fleet or (runs is not None and migration > runs):
             raise machines.rollout_refusal()
 
     async def row_reach(org: str, namespace: str, role: Any = None) -> bool | None:
@@ -2986,6 +3036,23 @@ def _loom_gates(
     monkeypatch.setattr(machines, "require_fleet", require_fleet)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(namespace_ontology, "load_relations_of", load_relations_of)
+
+
+def _link_spec(**over: Any) -> dict[str, Any]:
+    """A spec whose `release_items` reads the `member_of` links of issues to a release
+    board, their status and fix version, with `over` on the table."""
+    table = {
+        "family": "issue",
+        "explode_links": "member_of",
+        "targets": {"github://acme/projects/7": "26.3"},
+        "columns": {
+            "release_version": "target",
+            "issue_number": "item:number",
+            "status": "link:status",
+            "fix_version": "link:field.F_fix",
+        },
+    }
+    return {"read_namespaces": [READ_NS], "tables": {"release_items": {**table, **over}}}
 
 
 @pytest.mark.asyncio
@@ -3094,6 +3161,38 @@ _RESERVED = ("acl-0123456789abcdef01234567", "crs-0123456789abcdef01234567", "te
             "BAD_STORE_SPEC",
             "'closes' is not registered",
         ),
+        # a link table's relation and the attributes it reads, as the registry holds them
+        ({"store_spec": _link_spec(explode_links="closes")}, "BAD_STORE_SPEC", "'closes' is not"),
+        (
+            {"store_spec": _link_spec(explode_links="supersedes")},
+            "BAD_STORE_SPEC",
+            "'supersedes' is a decision relation",
+        ),
+        (
+            {
+                "store_spec": _link_spec(
+                    columns={"release_version": "target", "status": "link:owner"}
+                )
+            },
+            "BAD_STORE_SPEC",
+            "relation 'member_of' declares no attribute 'owner'",
+        ),
+        (
+            {"store_spec": _link_spec(explode_links="fixes")},
+            "BAD_STORE_SPEC",
+            "relation 'fixes' declares no attribute 'field.F_fix'",
+        ),
+        # registered in every namespace by the seed, but written by decision lineage alone
+        (
+            {
+                "store_spec": {
+                    "read_namespaces": [READ_NS],
+                    "relations": {"references": "supersedes"},
+                }
+            },
+            "BAD_STORE_SPEC",
+            "'supersedes' is a decision relation",
+        ),
     ],
 )
 async def test_add_on_loom_refuses_what_it_cannot_bind(
@@ -3121,14 +3220,111 @@ async def test_a_reserved_read_namespace_is_refused_by_its_form_before_the_grant
 
 
 @pytest.mark.asyncio
-async def test_add_on_loom_refuses_a_relation_a_read_namespace_derives(_cfg, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"read_namespaces": [READ_NS], "relations": {"fixes": "closes"}},
+        _link_spec(explode_links="closes", columns={"release_version": "target"}),
+    ],
+    ids=["edge", "link-table"],
+)
+async def test_add_on_loom_refuses_a_relation_a_read_namespace_derives(
+    _cfg, monkeypatch, spec: dict[str, Any]
+) -> None:
     """A derived rule's links are computed at read: no read of the binding finds one."""
     _loom_gates(monkeypatch, rules=("closes",))
-    spec = {"read_namespaces": [READ_NS], "relations": {"fixes": "closes"}}
     with pytest.raises(ValidationError, match="'closes' is a derived rule") as refused:
         await handle_tracker_source_add(_loom_input(store_spec=spec))
     assert refused.value.to_detail()["code"] == "BAD_STORE_SPEC"
     assert "loom.qa_sources" not in _cfg.inserted
+
+
+@pytest.mark.asyncio
+async def test_add_on_loom_binds_a_link_table_of_attributes_the_registry_declares(
+    _cfg, monkeypatch
+) -> None:
+    """The seed's `member_of` declares `status` and the `field.*` family, which a board
+    listing writes, so a link table of them binds and is stored as sent."""
+    from server.tracker.domain import store_loom
+
+    _loom_gates(monkeypatch)
+    out = await handle_tracker_source_add(_loom_input(store_spec=_link_spec()))
+    assert out.store_spec is not None
+    table = out.store_spec.tables["release_items"]
+    assert (table.explode_links, table.targets) == (
+        "member_of",
+        {"github://acme/projects/7": "26.3"},
+    )
+    (row,) = _cfg.inserted["loom.qa_sources"]
+    assert store_loom.parse_spec(row["store_spec"]) == out.store_spec
+
+
+@pytest.mark.asyncio
+async def test_a_spec_with_a_link_table_waits_for_every_replica_to_read_one(
+    _cfg, monkeypatch
+) -> None:
+    """An earlier build reads a spec with a link table as one that does not parse, so such a
+    spec is stored, by an add or a switch, only once every replica runs the link tables'
+    migration; a spec without one waits for the store's own migration alone."""
+    from server.tracker.domain import store_loom
+
+    _loom_gates(monkeypatch, runs=store_loom.LINK_TABLES_MIGRATION - 1)
+    with pytest.raises(OverloadedError, match="not every Loom server runs this version"):
+        await handle_tracker_source_add(_loom_input(store_spec=_link_spec()))
+    assert "loom.qa_sources" not in _cfg.inserted
+    await handle_tracker_source_add(_loom_input())
+    with pytest.raises(OverloadedError, match="not every Loom server runs this version"):
+        await handle_tracker_source_set_mapping(_switch(store_spec=_link_spec()))
+    (row,) = _cfg.inserted["loom.qa_sources"]
+    assert store_loom.parse_spec(row["store_spec"]) == store_loom.default_spec([READ_NS])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("relation", "says"),
+    [("depends_on", None), ("blocked_chain", "'blocked_chain' is a derived rule")],
+)
+async def test_a_binding_reads_the_relations_its_read_namespaces_inherit_from_the_org(
+    _cfg, monkeypatch, relation: str, says: str | None
+) -> None:
+    """Fails when the spec check reads each read namespace's own verbs over the seed
+    alone: a relation of the org layer, which every read namespace inherits, is refused as
+    registered in none, and an org derived rule passes as a stored relation. The read
+    namespace registers no verb of its own."""
+    from server.identity.app import namespace_kinds, namespace_ontology
+    from server.identity.store import ontology as ontology_store
+
+    rule = '{"path":[{"direction":"out","optional":false,"relation":"fixes"}],"project":""}'
+    verb = {"kind": "relation_verb", "status": "accepted", "attributes": "[]", "aliases": []}
+    org = [{**verb, "name": "depends_on"}, {**verb, "name": "blocked_chain", "derived_json": rule}]
+    stamp = ontology_store.OrgStamp(1, len(org))
+
+    async def read_relation_verbs(_org: str, _names: Any) -> tuple[list[Any], Any]:
+        return [], stamp
+
+    async def read_org_rows(_org: str, *, chars: int) -> tuple[list[Any], Any]:
+        return org, stamp
+
+    async def kind_map(_org: str, **_: Any) -> dict[str, str]:
+        return {}
+
+    real = namespace_ontology.load_relations_of
+    _loom_gates(monkeypatch)
+    # the real registry read, over the org layer's rows
+    monkeypatch.setattr(namespace_ontology, "load_relations_of", real)
+    monkeypatch.setattr(ontology_store, "read_relation_verbs", read_relation_verbs)
+    monkeypatch.setattr(ontology_store, "read_org_rows", read_org_rows)
+    monkeypatch.setattr(namespace_kinds, "kind_map", kind_map)
+    namespace_ontology._org_bases.pop(ORG, None)
+    spec = {"read_namespaces": [READ_NS], "relations": {"fixes": relation}}
+    if says is None:
+        out = await handle_tracker_source_add(_loom_input(store_spec=spec, dry_run=True))
+        assert out.dry_run and out.store_spec is not None
+        assert out.store_spec.relations == {"fixes": relation}
+        return
+    with pytest.raises(ValidationError, match=re.escape(says)) as refused:
+        await handle_tracker_source_add(_loom_input(store_spec=spec, dry_run=True))
+    assert refused.value.to_detail()["code"] == "BAD_STORE_SPEC"
 
 
 @pytest.mark.asyncio

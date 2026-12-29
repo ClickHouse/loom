@@ -27,6 +27,7 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import sources as sources_repo
+from server.knowledge.store import vector_copy as copy_repo
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadMoved
 from server.llm import customer
@@ -117,7 +118,7 @@ class _World:
         monkeypatch.setattr(documents_repo, "get_many_by_uris", self._get_many)
         monkeypatch.setattr(discussion_writes, "carried_maps", self._no_maps)
         monkeypatch.setattr(chunks_repo, "live_inputs", self._live_inputs)
-        monkeypatch.setattr(chunks_repo, "vectors_by_input", self._vectors)
+        monkeypatch.setattr(copy_repo, "vectors_by_input", self._vectors)
         monkeypatch.setattr(writes, "handle_knowledge_upsert", self._upsert)
         monkeypatch.setattr(budget, "namespace_over_cap", self._over_cap)
         monkeypatch.setattr(events, "get_emitter", lambda: self)
@@ -293,8 +294,9 @@ def test_an_assigned_source_selects_by_its_prefix_and_a_namespace_source_by_its_
     assert by_prefix["uri_prefixes"] == [assigned_prefix("s-9")]
 
 
-def test_a_mirrored_source_reads_writes_and_books_in_its_mirror(world: _World) -> None:
-    world.source = dataclasses.replace(world.source, access="mirrored", source_id="s-2")
+@pytest.mark.parametrize("access", ["mirrored", "observed"])
+def test_a_mirrored_source_reads_writes_and_books_in_its_mirror(world: _World, access: str) -> None:
+    world.source = dataclasses.replace(world.source, access=access, source_id="s-2")
     row = world.add(
         _row(
             "gdrive:f1#s-2",
@@ -320,8 +322,11 @@ def test_a_mirrored_source_reads_writes_and_books_in_its_mirror(world: _World) -
     ]
 
 
-def test_a_mirrored_source_with_no_mirror_reads_nothing(world: _World) -> None:
-    world.source = dataclasses.replace(world.source, access="mirrored")
+@pytest.mark.parametrize("access", ["mirrored", "observed"])
+def test_a_mirrored_source_with_no_mirror_reads_nothing(world: _World, access: str) -> None:
+    """Fails when a source whose copies live in the mirror, an observed one among them,
+    is refused for the mirror its registry row does not name, or read in its namespace."""
+    world.source = dataclasses.replace(world.source, access=access)
     world.mirror = ""
     counts = _run(source="handbook", dry_run=False)
     assert (counts.home, counts.documents) == (NS, 0)

@@ -52,7 +52,12 @@ from tests.fixtures.proposal_triage_rules import RULES, unbacked
 from tests.fixtures.proposal_triage_table import BATCH, ONE_KEY, table
 from tests.integration._curator import _asks, _Model, _opinion_counts, _Org, _propose
 from tests.integration._eventually import eventually, wait_until
-from tests.integration._resources import ch_client_from_env, unique_org
+from tests.integration._resources import (
+    SYNCHRONOUS_INSERTS,
+    ch_client_from_env,
+    from_outside,
+    unique_org,
+)
 from tests.integration.test_graded_runs_proposals import _a_later_second
 
 SET: dict[str, Any] = json.loads(
@@ -82,8 +87,6 @@ _RECORD_CONFLICT = """
     FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {mid:UUID}
 """
-# The settings of the `ch_client` fixture: an insert is stored before the next read.
-_SYNCHRONOUS = {"async_insert": 0, "wait_for_async_insert": 1, "insert_deduplicate": 0}
 _STORED = """
     SELECT count() FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {mid:UUID}
@@ -214,7 +217,8 @@ class _Queue:
     def post(self, op: str, body: dict[str, Any], who: str) -> httpx.Response:
         token = self.tokens[who]
         headers = {"Authorization": f"Bearer {token}"} if token else {}
-        return self.http.post(f"/v1/{op}", json=body, headers=headers)
+        # Each token reads one namespace, and what a case writes is from outside Loom.
+        return self.http.post(f"/v1/{op}", json=from_outside(op, body), headers=headers)
 
     def call(self, op: str, body: dict[str, Any], who: str) -> dict[str, Any]:
         r = self.post(op, body, who)
@@ -459,7 +463,7 @@ def routes(control_plane_url: str) -> dict[str, _Route]:
     )
     # Synchronous inserts, as the `ch_client` fixture makes them: the conflict is stored
     # before the listing is read.
-    store = ch_client_from_env(settings=_SYNCHRONOUS) if records else None
+    store = ch_client_from_env(settings=SYNCHRONOUS_INSERTS) if records else None
     try:
         with httpx.Client(base_url=control_plane_url, timeout=120) as http:
             return {
@@ -650,7 +654,7 @@ def test_the_run_counts_equal_the_table_of_the_labels(routes: dict[str, _Route])
 # ---- a recommendation follows its inputs ----
 
 _GUIDE = "This namespace holds how the team ships a release."
-_FITS = '{"verdict": "fits", "reason": "in_scope"}'
+_FITS = '{"reason": "in_scope"}'
 _SECTIONS = ["proposals", "opinions"]
 
 

@@ -212,7 +212,10 @@ check before an add of one name shares one budget. A store that does not answer 
 `Unavailable`, and every later draw of the scope raises it too with no store call, so a
 flapping store lets nothing through unmetered; a turn that met it ends
 `upstream_budget_unavailable`, charges no file a pass for it, and is not listed by the
-failing sources read. An unchanged header limit is reported at most once a minute per
+failing sources read. Two steps after a turn's own work, the revalidation pass and the
+question of a source's upstream tenant, each draw in a scope of their own on the same
+budget: an outage they meet ends that step and leaves the turn as it ended. An unchanged
+header limit is reported at most once a minute per
 process. `tests/integration/test_upstream_draw_fleet.py` runs processes that take this
 path on each store: together they draw the declared rate and never pass it, a
 `Retry-After` answered to one of them stops them all until it ends, and a store that is
@@ -292,19 +295,31 @@ table reader, paces only to a declared rate: at the unknown-limit rate a databas
 would take hours with nothing to learn from. The readers keep their own delays, so the
 slower of the two paces a turn.
 
-Most steps send one request. A step that sends more sends the rest at the reader's own
-pace, which the share does not count, so the upstream may see a short run of requests
-faster than the share's rate, a declared one included:
+Most steps send one request. The mapped reader waits for the share before each call of a
+step after its first (`sync_types.CallsPerStep`): a page of a listing level above the
+documents', a restart after an expired cursor, a listing page asked again smaller or
+read in parts, and a follow-up of a fetch. Its removal check is no step of the turn, so
+it waits before every call of the check, the first included, and a check that calls
+nothing spends none. The share then counts every call it sends. A turn whose share runs
+out at such a call, before the turn moved its source on, ends `timeout` when the share's
+rate alone, one interval for each step since the listing's first, reaches the turn's
+length: the next turn would start the step again and stop at the same call
+([source mapping](source-mapping.md#transports-and-deadlines)). Any other reader's step
+that sends more sends the rest at the reader's own pace, which the share does not count,
+so the upstream may see a short run of requests faster than the share's rate, a declared
+one included:
 
 - A reader's first step also reads what it checks once a turn: the sitemap reader's
   `robots.txt` and sitemap, the table reader's read-only setting and freshness, the
-  mapped reader's tool list.
+  mapped reader's tool list and, over a service's protocol session, the `initialize`
+  request and the `initialized` notice that open the session. A service's protocol
+  session spaces each of those requests by the mapping's `pacing`, as it does the calls;
+  beside a host the tool list shares the slot of the first call, back to back with it.
 - A sitemap fetch may read the page's Markdown source before the page and, once a turn,
   the Markdown index; a fetch or move check of a page that redirects reads again at the
   path the redirect names.
-- A removal check that finds a document gone asks again whether the scope answers before
-  it says so: the sitemap reader reads the sitemap, the mapped reader its listing and,
-  failing that, the document it read last.
+- A removal check of the sitemap reader that finds a page gone reads the sitemap again
+  before it says so.
 
 A step may send none, too: a sitemap page whose entries come from a file already read.
 A rate-limit answer of the upstream ends the turn, at a removal check as at any other

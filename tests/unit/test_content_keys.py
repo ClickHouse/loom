@@ -134,10 +134,15 @@ _SQL_READ = re.compile(
 # A read of a stored row's field whose name a Python expression makes, the expression.
 _GENERATED_READ = re.compile(r"(?:\brow'?|\)|\})\s*(?:->>?|#>>?)\s*'\{([^}']+)\}")
 # How many generated reads each module makes with each expression, every one of which names
-# plain fields only: the column constants they iterate are checked below. A new read changes
-# a count; a reformat or a moved line does not.
+# plain fields only. The column constants most of them read are checked below; two build
+# their list at run time without the sealed fields: `sealed_memory.fields_sql` leaves out
+# `CONTENT_FIELDS`, and `source_documents.list_projection` its text fields. A new read
+# changes a count; a reformat or a moved line does not.
 _PLAIN_GENERATED_READS = {
     ("server/core/label_scope.py", "name"): 1,
+    ("server/erasure/store/pg_spellings.py", "WRITER"): 1,
+    ("server/erasure/store/pg_spellings.py", "c"): 2,
+    ("server/erasure/store/pg_spellings.py", "k"): 1,
     ("server/erasure/store/steps_pg.py", "MEMORY_ACTS[column]"): 1,
     ("server/erasure/store/steps_pg.py", "RESOLVER"): 1,
     ("server/erasure/store/steps_pg.py", "c"): 1,
@@ -151,6 +156,8 @@ _PLAIN_GENERATED_READS = {
     ("server/memory/domain/sealed_memory.py", "f"): 1,
     ("server/memory/store/pg_memory.py", "VALUE_LEN"): 1,
     ("server/memory/store/pg_memory.py", "f"): 1,
+    # A job's conflict rows, which the boot does not seal: `incoming_value`, `prior_value`.
+    ("server/memory/store/pg_records.py", "side"): 1,
 }
 
 
@@ -471,7 +478,7 @@ async def test_an_erasure_page_deletes_the_keys_in_its_transaction_after_the_row
         async def lock_namespaces(self, *_a: Any) -> None:
             return None
 
-    async def candidates(*_a: Any) -> tuple[list[Any], bool]:
+    async def candidates(*_a: Any, **_k: Any) -> tuple[list[Any], bool]:
         return [(("n", MEMORY_ID), 1)], True
 
     async def nothing(*_a: Any, **_k: Any) -> Any:

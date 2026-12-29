@@ -1,13 +1,14 @@
 """One idempotency decision for both transports (`gates.idempotency_check`):
 the key is scoped to the verified caller, the end user its token is pinned to
 included, or for an anonymous call to the authorized org; the validated input is
-hashed; a read-only op, one that keeps no replay (`replays`), a dry run of one whose
-dry run keeps none (`dry_run_replays`) or a call without a key never reads the cache,
-and a keyed write of any other op does."""
+hashed; a read-only op, one that keeps no replay (`replays`), a call its op keeps no
+answer of (`keeps_answer`: a dry run, a call that names a disclosure) or a call without
+a key never reads the cache, and a keyed write of any other op does."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,7 +20,7 @@ from server.auth.jwt import AuthInfo
 from server.core.errors import BackendUnavailableError
 from server.core.read_envelope import AudienceInput
 from server.knowledge.app import source_publication
-from server.operations.base import Operation, Role
+from server.operations.base import Operation, Role, no_dry_run
 from server.transport import gates
 from tests.unit.nesting_transports import IDENT, probe, wire
 
@@ -205,6 +206,10 @@ def test_a_committed_update_by_id_is_served_on_the_namespace_that_holds_its_row(
         "memory_id": "22222222-2222-2222-2222-222222222222",
         "version": 120,
         "content_sha256": "a" * 64,
+        # the label columns of the journal's row: a plain row of `team`
+        "has_row": True,
+        "label_set_id": None,
+        "reach_removed": None,
     }
     conn = Mock(fetch=AsyncMock(return_value=[revision]))
     asked: list[tuple[str, str, Role, bool]] = []
@@ -307,15 +312,79 @@ _PINS: tuple[dict[str, str], ...] = (
 
 def test_the_key_holds_the_end_user_a_token_is_pinned_to(reads: list[Any]) -> None:
     """The key the decision reads holds the end user the caller's token is pinned to, as
-    the read scope gate resolves it, and a token with no pin reads the key the org, the
-    subject, the op and the client key alone hash to. The body's hash is one for all, and
-    each decision makes one read. A key that holds no pin fails this at the count of keys."""
+    the read scope gate resolves it, and a token with no pin and through no party reads the
+    key the org, the subject, the op and the client key alone hash to. The body's hash is
+    one for all, and each decision makes one read. A key that holds no pin fails this at
+    the count of keys."""
     decided = [_decide(_op(), _alice(**pin), "k", _In(text="x")) for pin in _PINS]
     assert all(replay.scope is not None for replay in decided)
     _keys_of_alice([replay.scope.key for replay in decided if replay.scope is not None])
     assert [key for key, _ in reads] == [r.scope.key for r in decided if r.scope is not None]
     assert {body for _, body in reads} == {idempotency.request_hash(_In(text="x"))}
     assert {(r.scope.org, r.scope.subject) for r in decided if r.scope} == {("acme", "alice")}
+
+
+# The claims of `alice`'s seven tokens: through no party, through a caller acting for her,
+# through a delegation's bot, through an end user's agent (two agents), pinned to `u1`, and
+# pinned to `u1` through a caller acting for her.
+_PARTIES: tuple[dict[str, str], ...] = (
+    {},
+    {"impersonated_by": "sa:ci"},
+    {"act": "sa:ci"},
+    {"agent_principal": "agent:a"},
+    {"agent_principal": "agent:b"},
+    {"read_user_id": "u1"},
+    {"read_user_id": "u1", "impersonated_by": "sa:ci"},
+)
+
+
+def _keys_by_party(decided: list[str]) -> None:
+    """`decided` holds the keys read for `alice` under each of `_PARTIES`, in order: seven
+    values, the first the key of a token through no party and the sixth the key of the pin
+    `u1` through none."""
+    assert len(decided) == len(_PARTIES)
+    assert len(set(decided)) == 7
+    assert (decided[0], decided[5]) == (_ALICE_KEY, _ALICE_U1_KEY)
+
+
+def test_the_key_holds_each_party_a_call_runs_through(reads: list[Any]) -> None:
+    """The key the decision reads holds each party the call runs through, under its claim:
+    the caller acting for the subject, the bot of a delegation token and the agent of an end
+    user's token, beside the pin. A token through no party reads the key its other parts
+    alone hash to, pinned or not, and a second token through the same party, under another
+    consent, reads the first one's key. The body's hash is one for all. A key that holds no
+    party fails this at the count of keys."""
+    decided = [_decide(_op(), _alice(**claims), "k", _In(text="x")) for claims in _PARTIES]
+    keys = [replay.scope.key for replay in decided if replay.scope is not None]
+    _keys_by_party(keys)
+    second_consent = _alice(act="sa:ci", token_id="t2", delegation_id="d2")
+    again = _decide(_op(), second_consent, "k", _In(text="x"))
+    assert again.scope is not None and again.scope.key == keys[2]
+    assert [key for key, _ in reads] == [*keys, keys[2]]
+    assert {body for _, body in reads} == {idempotency.request_hash(_In(text="x"))}
+    assert {(r.scope.org, r.scope.subject) for r in decided if r.scope} == {("acme", "alice")}
+
+
+def test_under_postgres_the_claim_and_the_row_hold_each_party(
+    monkeypatch: pytest.MonkeyPatch, reads: list[Any]
+) -> None:
+    """Under the Postgres authority the decision hands the same key to the one transaction
+    that claims it and reads its row, so the row's `key_hash` and the claim hold the parties
+    too. A key that holds no party fails this at the count of keys."""
+    from server.core import pg
+
+    owned: list[str] = []
+
+    async def _check_owned(owner: Any, operation: str, body_hash: str) -> idempotency.CacheResult:
+        owned.append(owner.key)
+        return idempotency.CacheResult(hit=None, conflict=False)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(idempotency, "check_owned", _check_owned)
+    for claims in _PARTIES:
+        _decide(_op(), _alice(**claims), "k", _In(text="x"))
+    _keys_by_party(owned)
+    assert reads == []
 
 
 def test_under_postgres_the_claim_and_the_row_hold_the_pinned_end_user(
@@ -419,7 +488,7 @@ def test_a_dry_run_of_a_source_update_never_replays(reads: list[Any]) -> None:
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME["knowledge.source.update"]
-    assert op.replays and not op.dry_run_replays
+    assert op.replays and op.keeps_answer is no_dry_run
 
     def decide(**sent: Any) -> gates.Replay:
         inp = KnowledgeSourceUpdateInput(org="acme", namespace="n", name="docs", **sent)
@@ -442,6 +511,84 @@ def test_a_dry_run_of_any_other_op_is_checked(reads: list[Any]) -> None:
     model call, keeps its replay."""
     kept = _decide(_op(idempotent=False), None, "k", _Dry(dry_run=True))
     assert kept.scope is not None and reads == [(kept.scope.key, kept.body_hash)]
+
+
+# The fields a disclosure's confirm sends beside the write.
+_CONFIRMED = {
+    "disclosure": {"target": "n", "disclose_items": ["doc:1"]},
+    "preview_sha256": "0" * 64,
+}
+# The fields its preview sends.
+_PREVIEWED = {"disclosure": {"target": "n"}, "dry_run": True}
+_ROW = "8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7a10"
+# What each op below takes, sent as a person sends it over HTTP.
+_SENT = {
+    "memory.update_by_id": {"org": "o", "memory_id": _ROW, "value": "Ship Friday."},
+    "memory.set": {**IDENT, "memory_key": "deploy", "value": "Ship Friday."},
+    "skill.decide": {
+        "org": "o",
+        "namespace": "n",
+        "name": "deploy",
+        "decision": "publish",
+        "revision": 2,
+        "approved_sha256": "0" * 64,
+    },
+    "skill.review": {
+        "org": "o",
+        "namespace": "n",
+        "name": "deploy",
+        "revision": 2,
+        "approved_sha256": "0" * 64,
+        "action": "approve",
+    },
+    "memory.change_request_decide": {
+        "org": "o",
+        "namespace": "n",
+        "memory_id": _ROW,
+        "fingerprint": "f" * 64,
+        "decision": "accept",
+        "if_version": 3,
+    },
+}
+
+
+@pytest.mark.parametrize("name", ["memory.set", "memory.update_by_id"])
+def test_a_call_that_names_a_disclosure_never_replays(reads: list[Any], name: str) -> None:
+    """Fails when `memory.set` or `memory.update_by_id` sent with `disclosure` and a key
+    reads the stored answer. Its handler alone decides a disclosure, the preview and the
+    confirm, so the repeat runs. The same op sent without `disclosure` is a write, checked
+    like any other."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME[name]
+    assert op.replays and op.keeps_answer is not no_dry_run and not op.read_only
+
+    def decide(**sent: Any) -> gates.Replay:
+        inp = op.input_model.model_validate({**_SENT[name], **sent})
+        return asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
+
+    assert decide(**_PREVIEWED) == gates.Replay()
+    assert decide(**_CONFIRMED) == gates.Replay()
+    assert reads == []
+    written = decide()
+    assert written.scope is not None and reads == [(written.scope.key, written.body_hash)]
+    rehearsed = decide(dry_run=True)
+    assert rehearsed.scope is not None and len(reads) == 2
+
+
+def test_the_vector_search_report_never_replays(reads: list[Any]) -> None:
+    """Its answer is the threshold watch's list as it stands, ranked for the caller's reach:
+    a stored replay would answer a page of an earlier pass, or of a namespace no longer
+    in reach."""
+    from server.knowledge.api.models_vector_search import VectorSearchReportInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["knowledge.vector_search_report"]
+    assert op.replays is False
+    inp = VectorSearchReportInput(org="acme")
+    replay = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
+    assert replay == gates.Replay()
+    assert reads == []
 
 
 def test_an_instructions_sync_never_replays(reads: list[Any]) -> None:
@@ -568,3 +715,135 @@ def test_a_batch_entry_that_kept_a_proof_stores_no_answer_and_the_next_entry_sto
     assert list(wired.stored.values()) == [{"runs": 1}] and runs == {"kept": 2, "none": 1}
     assert not answers[1][0].get("_meta", {}).get("idempotentReplay")
     assert answers[1][1]["_meta"]["idempotentReplay"] is True
+
+
+def _declared(name: str, runs: list[str]) -> Operation:
+    """The op `name` as the registry declares it, what it says of a stored answer and its
+    input model included, behind a handler that counts its runs and the gates a probe
+    passes: a viewer's write that leaves no audit row and asks no session protection."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    async def handler(_inp: Any) -> _Ran:
+        runs.append(name)
+        return _Ran(runs=len(runs))
+
+    return dataclasses.replace(
+        OPERATIONS_BY_NAME[name],
+        handler=handler,
+        output_model=_Ran,
+        required_role=Role.VIEWER,
+        writes=True,
+        audit=False,
+        session_content=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "more", "handled"),
+    [
+        pytest.param("memory.update_by_id", _PREVIEWED, 2, id="memory.update_by_id-preview"),
+        pytest.param("memory.update_by_id", _CONFIRMED, 2, id="memory.update_by_id-confirm"),
+        pytest.param("memory.update_by_id", {}, 1, id="memory.update_by_id"),
+        pytest.param("memory.set", _PREVIEWED, 2, id="memory.set-preview"),
+        pytest.param("memory.set", _CONFIRMED, 2, id="memory.set-confirm"),
+        pytest.param("memory.set", {}, 1, id="memory.set"),
+        pytest.param("skill.decide", {"dry_run": True}, 2, id="skill.decide-dry-run"),
+        pytest.param("skill.decide", {}, 1, id="skill.decide"),
+        pytest.param("skill.review", {}, 2, id="skill.review"),
+        pytest.param("memory.change_request_decide", {}, 2, id="memory.change_request_decide"),
+    ],
+)
+def test_a_keyed_call_sent_again_reaches_the_handler_of_an_op_that_keeps_no_answer_of_it(
+    monkeypatch: pytest.MonkeyPatch, name: str, more: dict[str, Any], handled: int
+) -> None:
+    """One key and one body sent twice over HTTP to an op as the registry declares it. A
+    call the op keeps no stored answer of reaches the handler both times and stores
+    nothing. A call it keeps one of stores its answer, and the second send is served it."""
+    runs: list[str] = []
+    op = _declared(name, runs)
+    wired = wire(monkeypatch, [op])
+    body = {**_SENT[name], **more}
+
+    first, again = wired.post(op, body, "k"), wired.post(op, body, "k")
+
+    assert first.status_code == again.status_code == 200, (first.text, again.text)
+    assert "X-Idempotent-Replay" not in first.headers
+    assert len(runs) == handled
+    if handled == 2:
+        assert wired.stored == {} and again.json() == {"runs": 2}
+        assert "X-Idempotent-Replay" not in again.headers
+    else:
+        assert list(wired.stored.values()) == [{"runs": 1}] and again.json() == {"runs": 1}
+        assert again.headers["X-Idempotent-Replay"] == "true"
+
+
+@pytest.mark.parametrize("name", ["memory.set", "memory.update_by_id"])
+@pytest.mark.parametrize("more", [_PREVIEWED, _CONFIRMED], ids=["preview", "confirm"])
+def test_an_answer_stored_for_a_call_that_names_a_disclosure_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, name: str, more: dict[str, Any]
+) -> None:
+    """Fails when a call that names `disclosure` is served the answer its key holds. A build
+    that keeps an answer of every call of the op stores one (`earlier`, the op declared
+    without `keeps_answer`); this build, sent the same key and body over the same store,
+    reads none: its handler answers, and the stored answer stays as it is."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.transport import http as http_mod
+
+    runs: list[str] = []
+    op = _declared(name, runs)
+    earlier = dataclasses.replace(op, keeps_answer=None)
+    wired = wire(monkeypatch, [earlier])
+    body = {**_SENT[name], **more}
+    first = wired.post(earlier, body, "k")
+    assert first.status_code == 200, first.text
+    assert list(wired.stored.values()) == [{"runs": 1}]
+
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op])
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    again = dataclasses.replace(wired, http=TestClient(app), app=app).post(op, body, "k")
+
+    assert again.status_code == 200, again.text
+    assert again.json() == {"runs": 2} and "X-Idempotent-Replay" not in again.headers
+    assert list(wired.stored.values()) == [{"runs": 1}]
+
+
+def test_a_revocation_in_an_org_a_move_fences_keeps_no_record(
+    reads: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store's fence refuses an idempotency row filed under a `moving` org: a
+    revocation, which the fence lets write there, runs without one, whichever org the
+    caller's token is of, and a write still claims its key."""
+    from server.auth import tenancy
+    from server.core import org_registry
+
+    states = {"acme": "moving", "other": "draining"}
+    monkeypatch.setattr(
+        org_registry,
+        "listing",
+        lambda org: SimpleNamespace(state=states[org]) if org in states else None,
+    )
+    platform_admin = AuthInfo(
+        subject="ops",
+        org="platform",
+        namespaces=("n",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+
+    async def _go(
+        call: str, target: gates.Target = TARGET, auth: AuthInfo | None = None
+    ) -> gates.Replay:
+        tenancy.serving(call)
+        return await gates.idempotency_check(
+            _op(idempotent=False), auth, target, "k", _In(), transport="http"
+        )
+
+    assert asyncio.run(_go("narrows")) == gates.Replay() and reads == []
+    # Filed under the org the call acts in, not the token's.
+    assert asyncio.run(_go("narrows", auth=platform_admin)) == gates.Replay() and reads == []
+    assert asyncio.run(_go("write")).scope is not None and len(reads) == 1
+    draining = gates.Target(org="other", namespace="n", named_namespace="n", register_namespace="n")
+    assert asyncio.run(_go("narrows", draining)).scope is not None and len(reads) == 2

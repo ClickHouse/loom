@@ -14,7 +14,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from server.core.ifc import UNTRUSTED_CLASSES
+from server.memory.app.served_superseded import superseded_label
 from server.memory.domain import code_change, prompt_fence, replaced_names, served_label
 from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
@@ -27,6 +27,7 @@ from server.memory.domain.context_layout import (
     unshown_notes,
 )
 from server.memory.domain.cut_mark import rest_mark
+from server.memory.domain.provenance import names_copied
 
 READER_EXCERPT_CHARS = 2000
 
@@ -93,11 +94,12 @@ def reader_block(
     label before its served text (`served_label.text`), and no `[use: …]`: a step beside
     the label would be a second instruction on one line. A hit that names what a replaced
     decision was about says so after its label (`replaced_names.lead`); a hit memory.ask
-    reads carries no such mark. An out-of-date or upstream-changed hit prints no code
+    reads carries no such mark. A replaced hit says so before all of these, as memory.ask's
+    line does (`superseded_label`). An out-of-date or upstream-changed hit prints no code
     note, and an out-of-date one names the writer of a row the caller did not write after
     its type (`by=`, from its event's `writer`, set only on a server with sign-in). The
-    text of a hit copied from outside Loom (`UNTRUSTED_CLASSES`), with what it names of a
-    replaced decision, its type, and the body of another claim copied so
+    text of a hit copied from outside Loom (`provenance.names_copied`), with what it names
+    of a replaced decision, its type, and the body of another claim copied so
     (`DisputeItem.copied`), is fenced as data under one nonce drawn for the block, its
     links written as text (`prompt_fence.fence_data`); a check line fences the words it
     quotes and the term it suggests on the line, whatever the hit's class. The block then
@@ -141,7 +143,7 @@ def reader_block(
     for h, lead, claims, noted in zip(ordered, leads, under, unshown_notes(disputes), strict=True):
         key = str(_get(h, "memory_key") or "")
         raw_type = str(_get(h, "memory_type") or "")
-        copied = _get(h, "source_class") in UNTRUSTED_CLASSES
+        copied = names_copied(_get(h, "source_class"))
         mtype = _type_part(h, raw_type, copied, label_namespace, nonce)
         stage = str(_get(h, "stage") or "")
         event = _get(h, "event")
@@ -178,7 +180,12 @@ def reader_block(
         quiet = event or lbl.startswith(served_label.UPSTREAM_MARK)
         code = "" if quiet else code_change.hit_note(h)
         by = author_label([writer]) if writer else ""
-        text = served_label.lead(lbl) + names_lead + (f"{lead} {text}" if lead else text)
+        text = (
+            served_label.lead(superseded_label(h))
+            + served_label.lead(lbl)
+            + names_lead
+            + (f"{lead} {text}" if lead else text)
+        )
         checks, term = _check_part(h)
         fenced = fenced or term
         items = ""
@@ -208,7 +215,7 @@ def _type_part(h: Any, raw_type: str, copied: bool, label_namespace: str, nonce:
     `nonce`."""
     mtype = raw_type or "memory"
     if copied and raw_type:
-        mtype = prompt_fence.fence_data("memory_type", raw_type, nonce).replace("\n", " ")
+        mtype = prompt_fence.data_on_line("memory_type", raw_type, nonce)
     if label_namespace and _get(h, "namespace") == label_namespace:
         mtype = f"{mtype}, {label_namespace}"
     return mtype

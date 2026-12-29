@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any
+from contextlib import AbstractContextManager, nullcontext
+from typing import Any, Final
 
 from server.memory.app.ask.prompts import (
     _ABSTAIN_CONSERVATIVE,
@@ -56,9 +57,11 @@ from server.memory.app.ask.state import (
     _PERSONALIZE_OVERRIDE,
     _RECOUNT_OVERRIDE,
     _SYNTH_CALLS,
+    _UNKEYED_PROMPT,
 )
 from server.memory.domain import ask_attribution as _attr
 from server.memory.domain.ask_definitions import holds_definitions_of_one_name, other_claims
+from server.memory.domain.prompt_fence import BLOCK_END_NOTE, FENCE_NOTE, QUOTED_NOTE, has_fence
 
 logger = logging.getLogger(__name__)
 
@@ -267,6 +270,10 @@ def _context_notes(
             "as the answer). Never attribute another entity's facts to "
             f"'{hedge_ident}'."
         )
+    # The notes that quote text in a `data` block share one sentence on what those
+    # markers mean, after the last of them.
+    if any(has_fence(note) for note in _notes):
+        _notes.append(f" {QUOTED_NOTE}")
     return excerpts, _notes
 
 
@@ -423,14 +430,13 @@ def _reconciled_option(
     # read right, the option list was not. Deterministic; see the module.
     from server.memory.domain.ask_option_guard import reconcile_unoffered_claim
 
+    # No line below prints a word the answer drew from the pool.
     rec = reconcile_unoffered_claim(text, question)
     if rec.corrected:
         logger.info(
-            "memory.ask: option letter %s → %s (answer named %r as unoffered; the "
-            "option list offers it)",
+            "memory.ask: option letter %s → %s (the answer called an offered option unoffered)",
             rec.from_letter,
             rec.to_letter,
-            rec.named,
         )
         text = rec.text
     else:
@@ -439,9 +445,8 @@ def _reconciled_option(
         rem = reconcile_missing_letter(text, question)
         if rem.corrected:
             logger.info(
-                "memory.ask: option letter set to %s (the answer named %r without a letter)",
+                "memory.ask: option letter set to %s (the answer named it without a letter)",
                 rem.to_letter,
-                rem.named,
             )
             text = rem.text
     if not structured_mode:
@@ -466,7 +471,10 @@ def _reconciled_option(
         vc = verify_comparison(text, question)
         if vc.changed:
             logger.info(
-                "memory.ask: comparison → %s (%s: %s)", vc.letter, vc.comparative, vc.values
+                "memory.ask: comparison → %s (%s, %d value(s))",
+                vc.letter,
+                vc.comparative,
+                len(vc.values or {}),
             )
             text = vc.text
 
@@ -476,7 +484,7 @@ def _reconciled_option(
 
         va = verify_arithmetic(text, question)
         if va.changed:
-            logger.info("memory.ask: arithmetic → %s (%s)", va.letter, va.detail)
+            logger.info("memory.ask: arithmetic → %s", va.letter)
             text = va.text
 
         # Place-description options: the
@@ -486,7 +494,7 @@ def _reconciled_option(
 
         vloc = verify_entity_location(text, question, memories)
         if vloc.corrected:
-            logger.info("memory.ask: entity location per the pool (%s)", vloc.named)
+            logger.info("memory.ask: option letter set by the entity location the pool states")
             text = vloc.text
         text = _reconcile_option_letters(text, question)
     return text
@@ -517,10 +525,10 @@ async def _synthesize(
     knowledge_block: str = "",
     scratchpad: str = "",
 ) -> str:
-    from server.memory.domain.prompt_fence import FENCE_NOTE
-
     memories, excerpts, order_mode, nonce = _render_window(memories, intent, question)
-    system = f"{_SYNTH_SYSTEM}{_ABSTAIN_CONSERVATIVE} {FENCE_NOTE}"
+    # The window, the knowledge passages, the source turns, the run notes and each quoted
+    # note draw a code of their own, so the instructions also say where a block ends.
+    system = f"{_SYNTH_SYSTEM}{_ABSTAIN_CONSERVATIVE} {FENCE_NOTE} {BLOCK_END_NOTE}"
     excerpts, _notes = _context_notes(
         excerpts,
         question,
@@ -605,8 +613,11 @@ async def _synthesize(
         ),
     )
     _SYNTH_CALLS.set(int(_SYNTH_CALLS.get() or 0) + 1)
+    unkeyed = _holds_unkeyed_text(memories, raw_evidence, recent_block, scratchpad)
+    if unkeyed:
+        _UNKEYED_PROMPT.set(True)  # the answer's judge reads it (`_audit_answer`)
     # Labelled so the synthesis call is its own series, not llm.other.
-    with llm_stage(stage), _window_keys_scope(memories):
+    with llm_stage(stage), _window_keys_scope(memories), _uncached_when(unkeyed):
         res = await llm.complete(system, user, max_tokens=max_tokens)
     # The model that actually answered. Differs from the client's nominal
     # model when a runtime fallback served the call (LOOM_LLM_FALLBACK_MODEL);
@@ -631,13 +642,16 @@ async def _not_recorded_turns(
     search_input: Any,
     question: str,
     answer: str,
+    *,
+    held_out: bool,
 ) -> tuple[str, str, int]:
     """When the first answer says the memories do not record the asked fact,
     recall the raw turns the question's words match for a second reading — on
     chat-history QA misses the fact often sat in a turn the extractor passed over or
-    in a row the chunk wall kept out of the window. Returns (rendered turns,
-    note, turn count); empty text when the fallback does not apply or
-    nothing matched."""
+    in a row the chunk wall kept out of the window. When `held_out` (the pool holds
+    unattested `external` rows out), so do the turns, which the count leaves out too.
+    Returns (rendered turns, note, turn count); empty text when the fallback does not
+    apply or nothing matched."""
     from server.memory.app import ask_when_evidence as _awe
     from server.settings import settings as _s
 
@@ -659,6 +673,7 @@ async def _not_recorded_turns(
         user_id=getattr(search_input, "user_id", None),
         question=question,
         top_k=int(_s.memory_ask_when_evidence_top_k),
+        held_out=held_out,
         observation_date=getattr(search_input, "observation_date", None),
     )
     logger.info("memory.ask: not-recorded fallback recalled %d turn(s)", len(turns))
@@ -682,14 +697,15 @@ async def _not_recorded_second(
     *,
     search_input: Any,
     answer: str,
+    held_out: bool,
 ) -> tuple[str, int]:
     """The second reading over the dated raw turns when the
     answer says the memories do not record the asked fact. Returns (second
     answer, turns read) — ("", 0) when the fallback does not apply, nothing
     was recalled, or the second reading came back empty. The synthesis kwargs
     are the first reading's with the note appended and the turns as the raw
-    evidence."""
-    raw, note, n = await _not_recorded_turns(search_input, question, answer)
+    evidence. `held_out` as `_not_recorded_turns` reads it."""
+    raw, note, n = await _not_recorded_turns(search_input, question, answer, held_out=held_out)
     if not raw and not note:
         return "", 0
     kw = dict(kwargs)
@@ -710,26 +726,25 @@ def _reconcile_option_letters(text: str, question: str) -> str:
         verify_relative_date_option,
     )
 
+    # No line below prints a word the answer drew from the pool.
     vr = verify_relative_date_option(text, question)
     if vr.corrected:
         logger.info(
-            "memory.ask: option letter %s → %s (the stated date resolves to %r)",
+            "memory.ask: option letter %s → %s (the stated date resolves to it)",
             vr.from_letter,
             vr.to_letter,
-            vr.named,
         )
         text = vr.text
     nm = lead_with_needed_figure(text, question)
     if nm.corrected:
-        logger.info("memory.ask: 'need N more' answer now leads with %s", nm.named)
+        logger.info("memory.ask: 'need N more' answer now leads with its figure")
         text = nm.text
     rp = reconcile_place_options(text, question)
     if rp.corrected:
         logger.info(
-            "memory.ask: option letter %s → %s (place %r per the PLACES line)",
+            "memory.ask: option letter %s → %s (per the PLACES line)",
             rp.from_letter,
             rp.to_letter,
-            rp.named,
         )
     return rp.text
 
@@ -760,3 +775,40 @@ def _window_keys_scope(memories: list[Any]) -> Any:
     from server.llm.cache import window_keys_scope
 
     return window_keys_scope(_rendered_keys(memories))
+
+
+# The `source` of a pool hit that is a raw session turn: a turn of a batch still waiting
+# for extraction (`pending_evidence.pending_hits`) and a turn that states the value a
+# count question names (`ask_literal_evidence.turn_hits`). Its key names no stored row.
+_TURN_HIT_SOURCES: Final = frozenset({"pending", "evidence"})
+
+
+def _unkeyed_hit(m: Any) -> bool:
+    """Whether a pool hit prints text its key does not name: a raw session turn
+    (`_TURN_HIT_SOURCES`), or a fact shown as its source passage in place of its own text
+    (`bodies: "source"`), by the mark `payload._expand_source_bodies` leaves on it."""
+    shows_passage = bool((getattr(m, "score_components", None) or {}).get("source_body"))
+    return shows_passage or str(getattr(m, "source", "") or "") in _TURN_HIT_SOURCES
+
+
+def _holds_unkeyed_text(memories: list[Any], *blocks: str) -> bool:
+    """Whether a prompt that prints `memories` and `blocks` holds text no memory key
+    names: a raw session turn that joined the pool as a hit, a fact hit served its source
+    passage (the text of the evidence row its memory links to), or a block beside the
+    window that is not empty. `_synthesize` passes three: the raw session turns (an
+    ordering question's window turns, the dated turns of the not-recorded second
+    reading, the source turns of the deep pass), the request's recent turns
+    (`recent_messages`) and the run's notes."""
+    return any(blocks) or any(_unkeyed_hit(m) for m in memories)
+
+
+def _uncached_when(unkeyed: bool) -> AbstractContextManager[None]:
+    """The scope of one model call of an ask: outside the response cache, read and write,
+    when its prompt holds text no memory key names (`_holds_unkeyed_text`, which lists
+    the kinds) or the answer a synthesis wrote from such a prompt. A user erasure and
+    `memory.redact` delete a cached response by the memory keys its row lists
+    (`window_keys`), and none of them names that text, so a delete by key finds a
+    response written from it only through the memory rows of its window."""
+    from server.llm.cache import bypass
+
+    return bypass() if unkeyed else nullcontext()

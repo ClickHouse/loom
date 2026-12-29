@@ -29,6 +29,7 @@ writer deletes it or an erasure covers it.
 | ------------------------ | ------ | ------------------------------------------------------------------------------- |
 | `working_memory.set`     | writer | Replace a block's content; `char_limit` is enforced.                            |
 | `working_memory.append`  | writer | Append `addition` with `separator` (default newline).                           |
+| `working_memory.compact` | writer | Archive part of a block and replace it with a bookmark.                         |
 | `working_memory.replace` | writer | Replace every occurrence of `old` with `new` inside a block.                    |
 | `working_memory.delete`  | writer | Tombstone a block.                                                              |
 | `working_memory.get`     | viewer | Read one block, with `fill_ratio`.                                              |
@@ -63,6 +64,32 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as bot:
     print(await bot.working_memory.render(run_id="run-7"))
     # <working-memory block="state">cursor: ticket 4812 ...</working-memory>
 ```
+
+### Archive part of a block
+
+Use `working_memory.compact` with one selector. `replace_prefix_chars` archives a
+prefix, `target_text` archives the first exact match, and `keep_tail_chars` keeps at
+most that many characters at the end. If the block already fits the requested tail,
+the operation returns `archived_chars: 0` and leaves the block unchanged.
+
+Archiving requires a namespace-scoped token because recovering the text with
+`context.fetch` requires the same scope. A narrower token can still append when the
+addition fits or request compaction that leaves the block unchanged.
+
+The result names the archived text in `archived_blob_key`. Read it with `context.fetch`
+in the same namespace before `ttl_seconds` expires. The bookmark stays in the block
+after the archive expires. Set `on_overflow` to `compact` on `working_memory.append` to
+archive a prefix only when the addition would exceed the block limit.
+
+Identical text in the same namespace can reuse an archive for the same user. Erasing
+one user leaves other users' archives in place. A writer that needs to declare an
+unlabelled write can pass `labels: []` when its sources allow it.
+
+A block with namespace restrictions, item restrictions or pending removals cannot be
+archived. The same rule applies to a summary you supply. The archive does not
+carry those restrictions. The writer checks the block again after storing the archive.
+If the block has changed, the writer plans the edit again. An unused archive expires
+under the same time limit.
 
 ### Concurrent writes
 
@@ -108,9 +135,8 @@ labelled block carries its label into the run's later writes.
 A write whose label Loom cannot compute is refused 422 `derivation_required`, and nothing
 is stored:
 
-- A bot's `working_memory.append` or `working_memory.replace` whose run recorded no reads
-  and that sends neither `derived_from_run` nor `labels`. The bot's `working_memory.set` is
-  stored with `label_checked` false.
+- A bot's `working_memory.set`, `working_memory.append` or `working_memory.replace` whose
+  run recorded no reads and that sends neither `derived_from_run` nor `labels`.
 - A personal agent's write, on any of the three ops, into a namespace with
   `label_person_writes` on, when it sends no run, no `derived_from_run` and no `labels`.
 
@@ -240,7 +266,9 @@ async with Agent(org="acme", namespace="support", agent="chat") as bot:
 - **Sources.** The user's current `semantic`, `preference` and `decision` facts, under the
   same filter as the free-text fold: never a `high` row, a duplicate (its canonical row
   counts), a fact about someone else (`about:other`), a protected attribute, a memory
-  nobody decided (`stage=undecided`) or a stored request to forget. A pinned memory is
+  nobody decided (`stage=undecided`) or a stored request to forget. A
+  [labelled](../../architecture/labels.md) fact is no source either, whoever reads the
+  profile. A pinned memory is
   decided, and its fact reads the option without the hedge it was stored with. Each fact is
   dated by when it became true (`valid_at`), else when it last changed, and a build reads
   the most confident and most recently changed first, so an edit is read as the newest
@@ -260,7 +288,9 @@ async with Agent(org="acme", namespace="support", agent="chat") as bot:
   to the newest place in what the model reads and into the newest of the facts
   a build reads. Of two facts that disagree under different keys, the one locked
   or unlocked last then reads as the most recent. A recall or a backfill, which
-  keeps the row's last change, does not. The digest covers every source, while a
+  keeps the row's last change, does not. A fact that carries
+  [removals](../../architecture/labels.md) counts in the digest, and a build leaves it
+  out. The digest covers every source, while a
   build reads only the `LOOM_STRUCTURED_PROFILE_MEMORY_LIMIT` (100) most confident
   and newest: for a user with more facts than that, a change to one outside that set still
   costs a model call that cannot change the answer. A schema change is rebuilt from the
@@ -279,7 +309,10 @@ async with Agent(org="acme", namespace="support", agent="chat") as bot:
   served (`pending`). A user whose facts are all gone gets an all-`null` profile without
   a model call. An expired or redacted profile row reads as no profile (`pending`) and is
   rebuilt. A `high` profile row also reads as no profile, but the worker leaves it as it
-  is: it holds like a pin until the key moves to a new version.
+  is: it holds like a pin until the key moves to a new version. Under Postgres a read
+  waits until ClickHouse holds the namespace's earlier writes, and answers 503
+  `PROJECTION_BEHIND` when the wait runs out. It does not wait for a write whose delivery
+  is parked ([delivery](../../architecture/storage-authority.md#delivery)).
 - **Output cap.** The model may write the `structured_profile` entry of `LLM_MAX_TOKENS`
   (32, changed through `LOOM_LLM_MAX_TOKENS_OVERRIDES`) plus the schema's estimate of a
   full answer: each key with its punctuation, and each value (one per property, `maxItems`

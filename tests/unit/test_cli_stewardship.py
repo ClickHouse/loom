@@ -107,8 +107,8 @@ BLOCK = [
 ]
 REVIEWS = [
     "  reviews",
-    "    confirmed  by human:ana  2026-10-12T09:00:00Z (95d ago)",
-    "    correction_requested  by human:bo  2026-07-01T09:00:00Z (198d ago)  of earlier content",
+    f"    confirmed  by human:ana  2026-10-12T09:00:00Z (95d ago)  memory version {VERSION}",
+    f"    correction_requested  by human:bo  2026-07-01T09:00:00Z (198d ago)  memory version {VERSION}  of earlier content",
 ]
 MEMORY_CONTENT = [
     "content",
@@ -501,6 +501,121 @@ def test_list_json_is_the_answer(server: _Server, capsys: pytest.CaptureFixture[
     assert answer["ignored_args"] == ["state"] and set(answer) >= {"counts", "fallback_steward"}
 
 
+@pytest.mark.parametrize("action", ["show", "review"])
+@pytest.mark.parametrize(
+    "end, stamp, past",
+    [
+        ("2020-10-24T00:00:00", "2020-10-24 00:00:00 UTC", True),
+        ("2027-01-15T12:00:00Z", "2027-01-15 12:00:00 UTC", True),
+        ("2027-01-15T12:00:01Z", "2027-01-15 12:00:01 UTC", False),
+        ("2099-04-02T01:10:08+01:00", "2099-04-02 00:10:08 UTC", False),
+    ],
+)
+def test_a_review_distinguishes_the_period_from_the_next_review_date(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    action: str,
+    end: str,
+    stamp: str,
+    past: bool,
+) -> None:
+    server.memory = _memory(valid_at="2020-10-18T01:30:00+01:30", valid_to=end)
+    flags = ["--result", "confirmed"] if action == "review" else []
+    code, out, err = _run(capsys, action, *MEMORY, *flags)
+    assert (code, err) == (0, "")
+    assert server.ops() == [GET, MEMORY_GET]
+    assert "2020-10-18 00:00:00 UTC" in out
+    assert stamp in out and out.index(stamp) < out.index("--apply")
+    assert ("Current searches skip this memory" in out) == past
+    assert ("request a correction to the end date" in out) == past
+    assert ("keeps that end date" in out) != past
+    assert "this content is still right" not in out
+
+
+@pytest.mark.parametrize("action", ["show", "review"])
+def test_a_correction_leaves_no_remaining_period(
+    server: _Server, capsys: pytest.CaptureFixture[str], action: str
+) -> None:
+    server.memory = _memory(valid_at="2020-10-24T01:00:00+01:00", valid_to="2020-10-24T00:00:00")
+    flags = ["--result", "confirmed"] if action == "review" else []
+    code, out, err = _run(capsys, action, *MEMORY, *flags)
+    assert (code, err) == (0, "")
+    assert server.ops() == [GET, MEMORY_GET]
+    assert "2020-10-24 00:00:00 UTC" in out and "no remaining period" in out
+    assert "Check memory history for earlier dates" in out
+    assert "for the period" not in out and "still right" not in out
+    if action == "show":
+        assert "To confirm the stored text only" in out
+
+
+@pytest.mark.parametrize("action", ["show", "review"])
+@pytest.mark.parametrize(
+    "start,end,ended",
+    [
+        ("2020-10-25", "2020-10-24", True),
+        ("2090-01-01", "2090-01-01", False),
+        ("2091-01-01", "2090-01-01", False),
+    ],
+)
+def test_dates_cover_no_time(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    action: str,
+    start: str,
+    end: str,
+    ended: bool,
+) -> None:
+    server.memory = _memory(valid_at=start + "T00:00:00Z", valid_to=end + "T00:00:00Z")
+    flags = ["--result", "confirmed"] if action == "review" else []
+    code, out, err = _run(capsys, action, *MEMORY, *flags)
+    assert (code, err) == (0, "")
+    assert f" {start} 00:00:00 UTC" in out and f" {end} 00:00:00 UTC" in out
+    assert ("no remaining period" if start == end else "end is before the start") in out
+    assert ("Current searches skip this memory" in out) == ended
+    assert ("Current searches may still show this memory" in out) != ended
+    assert "for the period" not in out and "still right" not in out
+    if action == "show":
+        assert "To confirm the stored text only" in out
+
+
+def test_show_of_an_open_period(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:
+    server.memory = _memory(valid_at="2020-10-18T01:30:00+01:30")
+    code, out, err = _run(capsys, "show", *MEMORY)
+    assert (code, err) == (0, "")
+    assert "2020-10-18 00:00:00 UTC" in out
+    assert "No end date is set." in out
+
+
+def test_show_names_each_reviewed_version(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    newest = _review("confirmed", "human:ana", "2026-10-12T09:00:00Z")
+    first = _review("confirmed", "human:bo", "2026-10-01T09:00:00Z")
+    server.reviews = [
+        newest,
+        {**first, "target_version": VERSION - 1, "target_version_text": str(VERSION - 1)},
+    ]
+    code, out, err = _run(capsys, "show", *MEMORY)
+    assert (code, err) == (0, "")
+    assert any(
+        "by human:ana" in line and f"memory version {VERSION}" in line for line in out.splitlines()
+    )
+    assert any(
+        "by human:bo" in line and f"memory version {VERSION - 1}" in line
+        for line in out.splitlines()
+    )
+    server.reviews = [{**newest, "target_revision": 3}, first]
+    code, out, err = _run(capsys, "show", *DOCUMENT)
+    assert (code, err) == (0, "")
+    assert any(
+        "by human:ana" in line and "document revision 3" in line for line in out.splitlines()
+    )
+    assert any(
+        "by human:bo" in line and f"document version {VERSION}" in line for line in out.splitlines()
+    )
+    assert "memory version" not in out
+
+
 def test_show_prints_the_item_its_reviews_the_content_the_hash_and_the_command(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -571,7 +686,7 @@ def test_show_of_a_document_prints_its_title_text_and_what_a_review_covers(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     pages = {"unit": "pages", "total": 14, "extracted": 12, "failed": [], "lost": ["images"]}
-    server.document = _document(coverage=pages)
+    server.document = _document(extraction=pages)
     code, out, err = _run(capsys, "show", *DOCUMENT)
     assert (code, err) == (0, "")
     # A document is one row whatever agent the call carries: the session's own is left.
@@ -605,7 +720,7 @@ def test_show_of_a_document_prints_its_title_text_and_what_a_review_covers(
     ]
     assert "--agent" not in out
     # A file the extraction did not count, and a text without a title.
-    server.document = _document(title="", coverage={"failed": ["page 3"]})
+    server.document = _document(title="", extraction={"failed": ["page 3"]})
     code, out, _ = _run(capsys, "show", *DOCUMENT)
     assert code == 0 and out.split("\n")[10:14] == [
         "  partial      the extraction did not read the whole file",
@@ -613,9 +728,13 @@ def test_show_of_a_document_prints_its_title_text_and_what_a_review_covers(
         "Refunds take five days.",
         "Ask support.",
     ]
-    server.document = _document(coverage={"unit": "", "total": 3, "extracted": 3})
+    # The report is read from `extraction`, whatever `coverage` holds.
+    server.document = _document(extraction={"unit": "", "total": 3, "extracted": 3}, coverage=pages)
     code, out, _ = _run(capsys, "show", *DOCUMENT)
     assert code == 0 and "  partial" not in out
+    # An older server sends the report only as `coverage`.
+    older = cli_stewardship._content_lines("document", _document(coverage=pages))
+    assert "  partial      the extraction read 12 of 14 pages; not kept: images" in older
 
 
 def test_show_reads_no_content_for_an_item_that_takes_no_review(
@@ -992,7 +1111,7 @@ def test_assign_apply_sends_only_the_flags_given(
     assert code == 0 and out.split("\n") == [
         f"unchanged: {BLOCK[0]}",
         *BLOCK[1:],
-        "  last review  confirmed by human:ana at 2026-10-12T09:00:00Z (95d ago)",
+        "  last review  confirmed by human:ana at 2026-10-12T09:00:00Z (95d ago)  memory version 1",
         "",
     ]
     code, out, _ = _run(

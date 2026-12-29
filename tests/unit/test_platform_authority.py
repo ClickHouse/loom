@@ -13,9 +13,10 @@ import ast
 import contextlib
 import inspect
 import json
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -35,8 +36,13 @@ from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.grant_cache import GrantMap
 from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.app import handlers as erasure
+from server.erasure.app import speaker_added
+from server.erasure.domain import export_pages
+from server.erasure.domain.speaker_match import ClearPerson, HashedPerson
+from server.erasure.store import speaker_items
 from server.identity.api.models import NamespaceRegisterInput
-from server.identity.app import conversation_logging, instance_transfers
+from server.identity.api.models_deployment import DeploymentStatusInput
+from server.identity.app import conversation_logging, deployment_status, instance_transfers
 from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification as classification
 from server.identity.app import orgs as org_admin
@@ -129,7 +135,7 @@ async def _ok(value: Any) -> Any:
     return value
 
 
-_ASSIGNED = SimpleNamespace(name="drive", registrant_subject="someone-else@example.com")
+_ASSIGNED = SimpleNamespace(name="drive", registrant_subject="someone-else@example.com", org=OTHER)
 _SHARED = SimpleNamespace(
     kind="drive", credential_mode="shared", worker_history=None, org=HOME, namespace="team"
 )
@@ -583,6 +589,54 @@ def _export(scope_type: str, scope_value: str) -> Awaitable[Any]:
     return erasure.handle_erasure_export(asked)
 
 
+# The request a preview of "team" builds for one person, and the row its record keeps of
+# them.
+_PERSON_REQUEST = json.dumps(
+    {
+        "preview_id": "6f1c0f8e-2b4a-4c1e-9a57-0d3e5b7c9a10",
+        "namespaces": ["team"],
+        "identifiers": {"emails": ["ana@example.com"]},
+    }
+)
+_PERSON_ROW = speaker_added.PersonRecord(
+    at=datetime(2026, 1, 1),
+    digest="",
+    person=HashedPerson.of_clear(HOME, ClearPerson.of(["ana@example.com"], [], [])),
+    forms={},
+    parts={},
+)
+
+
+async def _per_user_page(auth: AuthInfo) -> Any:
+    """erasure.export's next page of a per-user section of a person's export, asked by
+    `auth` as an admin of the namespace the preview searched, with a cursor of that
+    section built here and bound to its subject. The refusal comes before the cursor's
+    position is read, so the position is empty."""
+    asked = ErasureExportInput(
+        org=HOME, scope_type="speaker", scope_value=_PERSON_REQUEST, requester="ops@example.com"
+    )
+    scope = export_pages.cursor_scope(
+        auth.subject,
+        asked.org,
+        asked.scope_type,
+        asked.scope_value,
+        asked.requester,
+        asked.section_limit,
+        asked.include_tombstoned,
+    )
+    issued = int(time.time())
+    at = export_pages.Cursor(
+        export_pages.USER_SECTIONS[0], {}, datetime.fromtimestamp(issued, UTC), issued, ("u-1",)
+    )
+    page = asked.model_copy(update={"cursor": export_pages.encode(scope, at)})
+    with (
+        patch.object(authz, "row_in_scope", AsyncMock(return_value=True)),
+        patch.object(speaker_items, "preview_markers", AsyncMock(return_value={"team"})),
+        patch.object(speaker_added, "person_record", AsyncMock(return_value=_PERSON_ROW)),
+    ):
+        return await erasure.handle_erasure_export(page)
+
+
 async def _auth_on(call: Callable[[], Any]) -> Any:
     """`call` on a server with auth on, where a bearer header verifies as the current
     principal."""
@@ -630,7 +684,8 @@ async def _set_logging(namespace: str) -> None:
 
 async def _delete_session(namespace: str) -> None:
     """conversation.delete's check on a session of `namespace` the caller wrote part of."""
-    writers = AsyncMock(return_value={(namespace, "s"): {"me", ""}})
+    found = conversations.session_lexical.SessionWriters({(namespace, "s"): {"me", ""}}, {})
+    writers = AsyncMock(return_value=found)
     with (
         patch.object(conversations.session_lexical, "session_writers", writers),
         patch.object(conversations, "my_writer_list", AsyncMock(return_value=("me",))),
@@ -689,6 +744,7 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "erasure of a namespace list": lambda a: _erasure("namespace_list", '["team-a", "team-b"]'),
     "export of a user": lambda a: _export("user_id", "u-1"),
     "export of a namespace list": lambda a: _export("namespace_list", '["team-a", "team-b"]'),
+    "export of a person, a per-user section": _per_user_page,
     "collection gate": lambda a: sharing.check(a, Role.ADMIN, OTHER, "col-team"),
     "assigned source removal": lambda a: sources._require_registrant_or_operator(_ASSIGNED),
     "self-service repository rule": lambda a: repo_admin._require_platform_admin(),
@@ -699,6 +755,7 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "git proxy identity": lambda a: repo_admin._require_git_proxy_admin(
         "proxy-1", repo_admin._NAMES_GIT_PROXY_IDENTITY
     ),
+    "org reach": lambda a: repo_admin._require_reach_admin(True),
     "watch of another org": lambda a: watch_routes._resolve_key(OTHER, "", False, "", a),
     "admin route in another org": lambda a: admin_routes.admit_org(a, OTHER, "list bots"),
     "admin route acting in another org": lambda a: admin_routes.refuse_foreign_org(
@@ -712,6 +769,9 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     ),
     "instance transfer": lambda a: _auth_on(instance_transfers._admin),
     "org administration": lambda a: _auth_on(org_admin._admin),
+    "deployment status": lambda a: _auth_on(
+        lambda: deployment_status.handle_deployment_status(DeploymentStatusInput())
+    ),
     "usage month": lambda a: _auth_on(
         lambda: usage.handle_usage_month(UsageMonthInput(month="2026-03"))
     ),
@@ -951,9 +1011,9 @@ async def test_every_refusal_asks_the_one_rule(
 # Each function that decides whether a refusal says why a held platform_admin does not
 # count, or calls a helper that does, and the NOTE_SITES entries that reach it.
 NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
-    "server/auth/authz.py:_check_branch_claims": ("gate, a role no namespace binds",),
     "server/auth/authz.py:_check_provisioning": ("gate, another org",),
     "server/auth/authz.py:_check_restricted.refused": ("restricted gate",),
+    "server/auth/authz.py:_check_token": ("gate, a role no namespace binds",),
     "server/auth/authz.py:_claims_refusal": ("gate, a namespace", "gate, a repository"),
     "server/auth/authz.py:_missing_words": ("gate, a namespace the audience does not read",),
     "server/auth/authz.py:_refusal": ("gate, another org", "gate, a role no namespace binds"),
@@ -961,6 +1021,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     "server/auth/authz.py:require_platform_admin": (
         "instance transfer",
         "org administration",
+        "deployment status",
         "usage month",
         "mirror purges in the audit log",
     ),
@@ -979,8 +1040,10 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     ),
     "server/code/app/repo_admin.py:_require_git_proxy_admin": ("git proxy identity",),
     "server/code/app/repo_admin.py:_require_platform_admin": ("self-service repository rule",),
+    "server/code/app/repo_admin.py:_require_reach_admin": ("org reach",),
     "server/code/app/repo_groups.py:_require_admin": ("repository group edit",),
     "server/code/app/search_fanout.py:authorize": ("code search fan-out",),
+    "server/erasure/app/handlers.py:_export_sections": ("export of a person, a per-user section",),
     "server/erasure/app/handlers.py:_export_shown": (
         "export of a user",
         "export of a namespace list",
@@ -990,6 +1053,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
         "erasure of a namespace list",
     ),
     "server/identity/app/conversation_logging.py:check_may_set_logging": ("recording switch",),
+    "server/identity/app/deployment_status.py:handle_deployment_status": ("deployment status",),
     "server/knowledge/app/conversations.py:_authorize_session_delete": (
         "part-written session delete",
     ),
@@ -1030,7 +1094,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     "server/tasks/app/watch_routes.py:_resolve_key": ("watch of another org", "inbox watch"),
     "server/tracker/app/sources.py:_authority": ("tracker source rotation",),
     "server/transport/access_refusal.py:refusal": ("index refusal over MCP, a read",),
-    "server/transport/mcp_auth.py:_not_accessible_result": ("index screen over MCP",),
+    "server/transport/mcp_auth.py:_plane_refusal": ("index screen over MCP",),
     "server/transport/mcp_auth.py:_refusal_body": ("namespace screen over MCP",),
     "server/transport/mcp_auth.py:_screen_tool_call": ("another org over MCP",),
     "server/transport/mcp_call.py:forbidden_result": (

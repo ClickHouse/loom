@@ -13,7 +13,12 @@ import re
 
 from clickhouse_connect.driver.exceptions import DatabaseError, DataError, OperationalError
 
-from server.core.errors import BACKEND_NOT_NOW, BackendUnavailableError, OverloadedError
+from server.core.errors import (
+    BACKEND_NOT_NOW,
+    BackendTimeoutError,
+    BackendUnavailableError,
+    OverloadedError,
+)
 from server.settings import settings
 
 # Transient connection failures worth a reconnect-retry. NOT ClickHouseError:
@@ -31,6 +36,8 @@ _NETWORK_ERROR_MARK = "Network Error"
 # A coded vector column refuses a vector of another width with this code
 # (SIZES_OF_ARRAYS_DONT_MATCH); running the same INSERT again cannot pass.
 WIDTH_MISMATCH_CODE = 190
+# A CHECK constraint refused an insert: on a cell, a move's fence (`ch.insert`).
+VIOLATED_CONSTRAINT_CODE = 469
 # A statement names a table or a database that does not exist.
 UNKNOWN_TABLE_CODE = 60
 UNKNOWN_DATABASE_CODE = 81
@@ -43,6 +50,10 @@ MEMORY_LIMIT_EXCEEDED_CODE = 241  # not a setting: ClickHouse's error code
 # UNFINISHED, which a mutation awaited with `mutations_sync` (or `lightweight_deletes_sync`)
 # raises when it failed on a part or some replicas have not applied it.
 UNFINISHED_CODE = 341  # not a setting: ClickHouse's error code
+# A function given a type it cannot read (ILLEGAL_TYPE_OF_ARGUMENT).
+ILLEGAL_TYPE_OF_ARGUMENT_CODE = 43
+# A KILL QUERY that matched no statement, under `kill_throw_if_noop` (NOTHING_TO_KILL).
+NOTHING_TO_KILL_CODE = 785  # not a setting: ClickHouse's error code
 
 
 def is_transient_network_error(e: BaseException) -> bool:
@@ -345,6 +356,12 @@ def error_code(e: BaseException | str) -> int | None:
     `Code: <n>.`, or None."""
     m = _SERVER_CODE.search(str(e))
     return int(m.group(1)) if m else None
+
+
+def timed_out(e: BaseException) -> bool:
+    """Whether a statement ended at its time limit: ClickHouse's (`max_execution_time`,
+    TIMEOUT_EXCEEDED), or this process's (`BackendTimeoutError`)."""
+    return isinstance(e, BackendTimeoutError) or error_code(e) == TIMEOUT_EXCEEDED_CODE
 
 
 def error_name(e: BaseException | str) -> str | None:

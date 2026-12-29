@@ -21,10 +21,12 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from server.core import instances
 from tests.integration import _in_process
 from tests.integration._resources import unique_org
 from tests.integration._sources import seed_source
 from tests.integration.test_knowledge_sources import FOLDER
+from tests.unit._fleet import lowest_live
 
 KEY_A = "AKIA" + "Q7" * 8
 KEY_B = "AKIA" + "R8" * 8
@@ -38,23 +40,19 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncCl
     """The real operations, gates and handlers on a server that requires a token, in this
     process, every replica current."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
-    from fastapi import FastAPI
-
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
 
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     async with _in_process.stores():
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -100,7 +98,7 @@ class Place:
         )
         self.headers = {"Authorization": f"Bearer {token}"}
         from server.auth.jwt import verify_token
-        from server.memory.domain.trust import actor_for
+        from server.core.principals import actor_for
 
         auth = verify_token(token)
         # The writer the server records for this admin's calls.

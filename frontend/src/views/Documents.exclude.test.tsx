@@ -325,6 +325,35 @@ describe("Library: Exclude from its source… for a namespace admin", () => {
     expect(sources.setSourceRules).not.toHaveBeenCalled();
   });
 
+  // Fails when a row of another namespace than the header's is read without the rows the
+  // page holds: a flat token's admin grant there counts for nothing, and the rules the
+  // server admits are not offered.
+  it("All documents: an admin by grant of the row's own namespace gets the document rule's dry run", async () => {
+    history.replaceState(null, "", "/documents?place=all");
+    api.listKnowledge.mockResolvedValue({ rows: [{ ...COPY, namespace: "ops" }], total: 1, next_cursor: null });
+    const grant = (namespace: string, role: MyNamespaceEntry["role"]) =>
+      ({ namespace, role, status: "active", kind: "memory" }) as MyNamespaceEntry;
+    useStore.setState({
+      identity: { org: "acme", namespace: "team", agent: "loom-ui" },
+      view: "knowledge",
+      whoami,
+      myNamespaces: [grant("team", "writer"), grant("ops", "admin")],
+    });
+    render(
+      <>
+        <Documents />
+        <ConfirmViewport />
+        <ToastViewport />
+      </>,
+    );
+    await exclude(userEvent.setup());
+    await dialog();
+    expect(sources.setSourceRules).toHaveBeenCalledWith({ org: "acme", namespace: "ops" }, "notes", {
+      add: [DOCUMENT_RULE],
+      dry_run: true,
+    });
+  });
+
   // Fails when a dry run the holds refused hides why Delete for good now is unavailable, or
   // leaves no working restorable exclusion.
   it("an unreadable hold list leaves Delete for good now unavailable and the restorable choice working", async () => {

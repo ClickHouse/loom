@@ -14,7 +14,7 @@ edges from compiler-tier coverage.
 `code_ingest` is on by default and finds nothing to do until a repository is configured
 ([repositories](repositories.md)); [Workers](#workers) lists each worker's default. The
 default `core` MCP toolset lists no code tools unless `LOOM_MCP_CODE_TOOLS=true`;
-`?toolset=coding` always does.
+`?toolset=coding&schema_profile=compact` always does.
 
 ![The Repositories page: an indexed repository, its branches and its tracker](../../images/dashboard-repositories.png)
 
@@ -617,6 +617,28 @@ which it does when a commit changes a `.go`, `go.mod` or `go.sum` file of the mo
 memory linked to a top-level Go definition follows it to its new name the next time its file
 changes, and its link reads `moved`.
 
+A Python implementation with an undotted filename stem at the repository root
+keeps the full filename in its scope. The definition of `save` in `receipt.py` is
+`/receipt.py::save`. The slash marks the repository root. A user can still look up
+`receipt.save`. If a native namespace also defines `receipt::save`, use
+`receipt.py:receipt.save` to choose the Python file. A compiler reference takes the
+root name only when the defining document establishes it. A reference with
+competing definitions has no single target. For a Python import, a sibling
+package with an initializer takes precedence over the module. The resolver
+checks the nearest fixture file, including `conftest.py` at the root.
+
+After every replica runs this build, let the paced repair finish. It refreshes
+Python symbols and the shared edge, chunk and guard stages across languages.
+Allow time for this work. Refresh each affected Python compiler index
+with `loom code scip-full`. In a mixed repository where a native definition could
+share the name and signature, re-read those native files at the indexed commit
+with `loom code backfill --paths-file` and `--embed`. Re-read callers with
+`--edges-second-pass` once the definitions are present. See
+[repairs](../../operations/code-index-operations.md#repairs). Until both passes
+finish, a definition hidden by a shared key can be missing and a caller can
+still name the shared key. Check pinned symbol names and ids, including
+vocabulary entries such as `receipt.py#/receipt.py::save`.
+
 ## How an agent uses it
 
 ```mermaid
@@ -650,7 +672,7 @@ Clients:
 
 - The Claude Code and Codex plugins ([claude-code.md](../integrations/claude-code.md),
   [codex.md](../integrations/codex.md)) resolve the checkout's remote to its code
-  namespace, send `X-Loom-Code-Scope: <org>/<namespace>` and list `?toolset=coding`.
+  namespace, send `X-Loom-Code-Scope: <org>/<namespace>` and list `?toolset=coding&schema_profile=plugin`.
   In an indexed checkout their code hook, by default, refuses two kinds of call with
   the index's answer: a whole-file read of a file over 800 lines, with the file's
   declarations, and a one-file grep for a symbol, with its definition, once per symbol
@@ -769,9 +791,12 @@ generated from the same schemas.
 
 - **`epistemic`.** `code.callers` and `code.impact` answer `exact` when the compiler
   tier covers every seed file, no call site named like a seed was declined, no
-  override seed lacks its base, and no file in the namespace is marked stale because the
-  compiler tier skipped its document (it may hold a caller no edge shows). Otherwise
-  `lower_bound`, with `causes`:
+  override seed lacks its base, the index has finished repairing dependent files and
+  no file in the namespace is marked stale because the compiler tier skipped its document.
+  An unchanged file can gain or lose a call when a definition moves. Until the index
+  finishes checking those files, `code.callers`, `code.callees` and `code.impact` report
+  `lower_bound` with `repair_pending`. If the queue read fails they report
+  `repair_state_unread`. Other causes of a lower bound include
   `unresolved_calls`, `ambiguous_calls`, `dispatch_seeds_missing`,
   `treesitter_only_files`, `external_calls`, `ctor_edges_absent`, `scip_stale_files`,
   `truncated`, `contract_match`, `cross_repo_not_searched:<group>`. The last two come
@@ -829,7 +854,7 @@ Start with `code.index_status` (watermarks, lags, tiers, worker errors) and
 | a fix you know exists is not found         | wrong branch namespace                                    | `code.grep mode=presence namespaces=[…]`                              |
 | `AUTH_INSUFFICIENT` on every `code.*` call | the token does not name the code namespace                | join the repository, or mint with `--namespaces`                      |
 | a call that names no namespace is refused  | no code scope, no default, not one readable repository    | pass `namespace`, bind the client, or set `LOOM_CODE_NAMESPACE`       |
-| no code tools in the MCP list              | the `core` toolset without `LOOM_MCP_CODE_TOOLS=true`     | mount `?toolset=coding`, or set the flag                              |
+| no code tools in the MCP list              | the `core` toolset without `LOOM_MCP_CODE_TOOLS=true`     | mount `?toolset=coding&schema_profile=compact`, or set the flag       |
 | `code.search` says lexical-only            | embedding coverage below `LOOM_CODE_READY_EMBED_COVERAGE` | enable `code_embed_recovery`; watch `embedding_coverage`              |
 | callers look incomplete for a language     | the language has only the fast tier                       | read `epistemic` / `causes`; `code.coverage` shows the `scip` column  |
 | every namespace re-indexing after a deploy | an extractor module changed (the stamp moved)             | expected; progress is in `code_index_state`                           |

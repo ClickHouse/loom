@@ -502,10 +502,15 @@ def erasures(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
             raise
         seen["steps"].append("ran to its end")
 
+    async def no_plan(org: str, names: Any) -> str:
+        return ""
+
     monkeypatch.setattr(saga.erasure_ledger, "insert_request_checkpoint", checkpoint)
     monkeypatch.setattr(saga.audit, "emit", nothing)
     monkeypatch.setattr(saga.webhooks, "announce_erasure", nothing)
     monkeypatch.setattr(saga, "_run_steps", steps)
+    # No label namespace's rows to reach: the request reads no label state.
+    monkeypatch.setattr(handlers.label_reach, "plan_detail", no_plan)
     return seen
 
 
@@ -558,7 +563,7 @@ async def test_a_call_writes_what_follows_its_stopped_erasure(
     async def replay_row(*args: Any, **kwargs: Any) -> None:
         written.append("replay")
 
-    monkeypatch.setattr(collections, "resolve_subject", lambda: "u")
+    monkeypatch.setattr(collections, "resolve_subject", lambda _org: "u")
     monkeypatch.setattr(collections, "delete_namespace", remove)
     monkeypatch.setattr(_common, "emit_op_audit", audit_row)
     monkeypatch.setattr(idempotency, "store", replay_row)

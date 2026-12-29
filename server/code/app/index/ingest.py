@@ -20,6 +20,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
 
+from server.code.app.index import declaration_digest
 from server.code.app.index.cpu_gate import off_loop
 from server.code.app.index.denylist import GENERATED_REFUSAL, Denylist, default_denylist
 from server.code.app.index.describe import _describe_new_chunks
@@ -43,6 +44,7 @@ from server.code.app.index.ingest_reconcile import (
     _reconcile_facets,
     _reconcile_registrations,
     _reconcile_symbols,
+    note_risk_moves,
 )
 from server.code.app.index.ingest_resolve import _live_paths, _py_layout
 from server.code.app.index.ingest_stats import (
@@ -171,9 +173,11 @@ async def ingest_file(
     parsed: tuple[ParsedFile | None, str] | None = None,
 ) -> FileIngestStats:
     """Ingest one file at one commit: chunks (+embeddings), treesitter symbols,
-    name-resolved edges; tombstone rows that disappeared. `parsed` is the `(ParsedFile,
-    error)` a round's `parse_for_round` already produced for this source, so a batched
-    file is parsed once.
+    name-resolved edges; tombstone rows that disappeared. A file the denylist refuses or no
+    parser reads indexes nothing and has the path's earlier rows tombstoned; one no parser
+    reads keeps them under `edges_only` and under a scoped heal over unchanged bytes
+    (`heal_scope`). `parsed` is the `(ParsedFile, error)` a round's `parse_for_round`
+    already produced for this source, so a batched file is parsed once.
 
     `stages` is a heal's scope: the stages whose extractor stamp moved since the
     namespace last converged (`extractor_stamp.STAGES`). None runs every stage — the
@@ -218,8 +222,12 @@ async def ingest_file(
     pf, stats.error = (
         parsed if parsed is not None else await asyncio.to_thread(parse_for_ingest, path, source)
     )
+    scope = heal_scope(stages, source, live_content_hash)
     if pf is None:
         stats.skipped = True
+        # the earlier content's rows would answer for bytes the path no longer holds
+        if not edges_only and scope is None:
+            await _retire(repo, org, ns, path=path, embedding_model=embedding_model, stats=stats)
         return stats
     if edges_only:
         if stats.error:
@@ -229,7 +237,6 @@ async def ingest_file(
         return stats
     parse_ok = not stats.error  # kept: the edge stage adds its own error to it
 
-    scope = heal_scope(stages, source, live_content_hash)
     if scope is not None:
         stats.stages_run = tuple(s for s in _STAGES if s in scope)
     # A reference fixture has no symbol semantics and no edges: the symbol and edge
@@ -245,31 +252,21 @@ async def ingest_file(
     run_edge = (scope is None or "edge" in scope) and not is_reference
     run_guard = (scope is None or "guard" in scope) and not (is_reference or is_sql)
 
-    # chunking can parse again (a host file's shell, a TLA+ spec): off the event loop
-    try:  # A declared-only file has no chunks (the reconcile retires any)
-        layout = None
-        if pf.lang == "python" and not declared_only:
-            present = await _live_paths(repo, org, ns, pf)
-            if present is not None:
-                layout = await _py_layout(repo, org, ns, present)
-        chunks, structural_prefixes, facets, contracts = (
-            ([], {}, [], [])
-            if declared_only
-            else await off_loop(
-                chunks_and_facets, pf, path, source, max_chunk_chars, layout, stats.error
-            )
-        )
-    except Exception as chunk_exc:  # noqa: BLE001 — one bad file must not sink the commit
-        # E.g. a RecursionError on a 10K-line generated table: the file row
-        # records WHY it has no chunks and the rest of the commit indexes.
-        # Existing chunks/symbols for the path are left live until a
-        # successful re-ingest replaces them.
-        logger.warning("code ingest: chunking failed for %s: %s", path, chunk_exc)
-        stats.error = error_text("chunk", chunk_exc)
-        await _write_error_row(
-            repo, org, ns, path=path, pf=pf, source=source, commit_sha=commit_sha, error=stats.error
-        )
+    cut = await _cut_chunks(
+        repo,
+        org,
+        ns,
+        pf,
+        path=path,
+        source=source,
+        commit_sha=commit_sha,
+        max_chunk_chars=max_chunk_chars,
+        declared_only=declared_only,
+        stats=stats,
+    )
+    if cut is None:
         return stats
+    chunks, structural_prefixes, facets, contracts = cut
 
     # ---- chunks ----------------------------------------------------------
     wrote_chunks = run_chunk and await _chunk_stage(
@@ -342,10 +339,51 @@ async def ingest_file(
                 commit_sha=commit_sha,
                 chunk_count=len(chunks),
                 error=stats.error,
+                retained_symbols=run_symbol and stats.symbols_new < len(pf.symbols),
             )
         ],
     )
     return stats
+
+
+async def _cut_chunks(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pf: ParsedFile,
+    *,
+    path: str,
+    source: bytes,
+    commit_sha: str,
+    max_chunk_chars: int,
+    declared_only: bool,
+    stats: FileIngestStats,
+) -> tuple[list[Chunk], dict[int, str], list[Facet], list[Facet]] | None:
+    """The file's chunks, their structural prefixes, its facets and its contract facts:
+    all empty for a declared-only file, which has no chunks (the reconcile retires any).
+    None when the layout read or the chunking failed: the file row then records why the
+    file has no chunks and the rest of the commit indexes, and the path's live chunks and
+    symbols stay until a successful ingest replaces them."""
+    if declared_only:
+        return [], {}, [], []
+    try:
+        layout = None
+        if pf.lang == "python":
+            present = await _live_paths(repo, org, ns, pf)
+            if present is not None:
+                layout = await _py_layout(repo, org, ns, present)
+        # chunking can parse again (a host file's shell, a TLA+ spec): off the event loop
+        return await off_loop(
+            chunks_and_facets, pf, path, source, max_chunk_chars, layout, stats.error
+        )
+    except Exception as chunk_exc:  # noqa: BLE001 — one bad file must not sink the commit
+        # E.g. a RecursionError on a 10K-line generated table.
+        logger.warning("code ingest: chunking failed for %s: %s", path, chunk_exc)
+        stats.error = error_text("chunk", chunk_exc)
+        await _write_error_row(
+            repo, org, ns, path=path, pf=pf, source=source, commit_sha=commit_sha, error=stats.error
+        )
+        return None
 
 
 async def _refused(
@@ -372,7 +410,7 @@ async def _refused(
     if reason and not declared_only:
         stats.skipped = True
         stats.excluded = reason
-        await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+        await _retire(repo, org, ns, path=path, embedding_model=embedding_model, stats=stats)
         return True, declared_only
 
     cap = int(_settings.code_ingest_max_file_bytes)
@@ -424,7 +462,7 @@ async def record_oversize(
     if reason and not _declared_not_searched(reason, stats):
         stats.skipped = True
         stats.excluded = reason
-        await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+        await _retire(repo, org, ns, path=path, embedding_model=embedding_model, stats=stats)
         return stats
     cap = int(_settings.code_ingest_max_file_bytes)
     stats.error = f"{SKIPPED}: {too_large.size} bytes > code_ingest_max_file_bytes ({cap})"
@@ -540,9 +578,8 @@ async def _chunk_stage(
     reference fixture or an embed-excluded path). True when it wrote a row."""
     unembedded = is_reference or embed_excluded
 
-    # The reconcile compares ids, spans and doc rows, so it reads only those; the full
-    # rows — vector included, a mirrored version must carry every column — are fetched
-    # afterwards for just the chunks it rewrites.
+    # Reconcile ids, spans, doc rows and symbol tags before fetching full
+    # rows with vectors for the chunks that need a new version.
     existing = await repo.live_chunk_index_for_path(org, ns, path, embedding_model)
     ids = content_store.chunk_ids(
         org, ns, chunks, function_signatures(pf.symbols), structural_prefixes
@@ -550,14 +587,10 @@ async def _chunk_stage(
     diff = diff_chunks(
         existing,
         [
-            (i, c.start_line, c.end_line, c.kind, c.doc_lines)
+            (i, c.start_line, c.end_line, c.kind, c.doc_lines, c.symbol_ids)
             for i, c in zip(ids, chunks, strict=True)
         ],
         commit_sha,
-        # a shared branch's member row holds the ids, so a change of them alone writes it
-        {i: c.symbol_ids for i, c in zip(ids, chunks, strict=True)}
-        if content_store.chunk_source(org, ns).shared
-        else None,
     )
     to_insert = [chunks[i] for i in diff.new]
     moved_rows, tombstones = await rewritten_chunks(repo, org, ns, path, embedding_model, diff)
@@ -865,11 +898,13 @@ def _file_row(
     commit_sha: str,
     chunk_count: int,
     error: str,
+    retained_symbols: bool = False,
 ) -> dict[str, Any]:
     """The `code_files` row — `index_error` is what `code.index_errors`,
     and `code.coverage.files_errored` read.
     `pf` is None for a file that was never parsed (size cap)."""
     text = source.decode("utf-8", "replace")
+    blob = blob_sha(source)
     return build_row(
         "code_files",
         org=org,
@@ -878,7 +913,10 @@ def _file_row(
         lang=pf.lang if pf else language(path),
         module=module_of(path),
         content_hash=hashlib.sha256(source).hexdigest(),
-        blob_sha=blob_sha(source),
+        declaration_digest=declaration_digest.parsed(pf, commit_sha, blob)
+        if pf and retained_symbols and not error
+        else "",
+        blob_sha=blob,
         size_bytes=len(source),
         loc=text.count("\n") + 1,
         chunk_count=chunk_count,
@@ -886,6 +924,15 @@ def _file_row(
         index_error=error,
         indexed_commit=commit_sha,
     )
+
+
+async def _retire(
+    repo: CodeRepo, org: str, ns: str, *, path: str, embedding_model: str, stats: FileIngestStats
+) -> None:
+    """Tombstones the path's rows and keeps the callers they leave in `stats` for the risk
+    refresh."""
+    gone = await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+    stats.caller_moves, stats.call_sources = gone.caller_moves, gone.call_sources
 
 
 async def tombstone_file(
@@ -897,9 +944,10 @@ async def tombstone_file(
     embedding_model: str,
     file_tombstones: list[dict[str, Any]] | None = None,
 ) -> FileIngestStats:
-    """A file deleted at HEAD: tombstone its chunks, treesitter symbols, edges, declined
-    sites, contract facts, registration facts and the file row. Returns the names and ids it
-    retired, so the commit's dependents set can re-resolve the files that called into this one.
+    """A file deleted at HEAD, refused or no longer read by any parser: tombstone its
+    chunks, treesitter symbols, edges, caller guards, declined sites, contract facts,
+    registration facts and the file row. Returns the names and ids it retired, so the
+    commit's dependents set can re-resolve the files that called into this one.
 
     `file_tombstones`: a caller that passes a list gets the file row's tombstones
     appended to it in place of the write, and writes them itself once the path's other
@@ -925,6 +973,7 @@ async def tombstone_file(
     edges = await repo.live_edges_for_path(org, ns, path, "treesitter")
     await repo.insert_rows("code_edges", [CodeRepo.tombstone_of("code_edges", r) for r in edges])
     stats.edges_tombstoned = len(edges)
+    note_risk_moves(stats, edges, [], edges)
     # Caller-guard rows of a deleted file go with its edges (a namespace the writer
     # never ran on has none; one keyed probe)
     try:

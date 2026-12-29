@@ -26,8 +26,11 @@ followed by `(read from NAME)`, the inverse it is stored under: `bob owns acme` 
 cell.
 
 What the server did not apply or could not read is printed on standard error, after the
-text. `--json` prints the operation's answer and nothing else; only that answer holds the
-verb as each fact was stored (`relation_stored`).
+text. So is a line for an answer that may be cut: one whose type labels ran out
+(`subject_type`, `object_type`, `neighbor_type` or `node_types` read more entities than a
+request labels), else one that names the field to raise. `--json` prints the operation's
+answer and nothing else; only that answer holds the verb as each fact was stored
+(`relation_stored`).
 
 Exit 0 when the answer was printed, an empty one included. Exit 1 when the call is
 refused or does not answer. Exit 2 when a flag or a field is refused before a request.
@@ -44,7 +47,8 @@ from typing import Any
 
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_fields import FieldError, with_flags
-from loom.cli_output import print_notes, utc_minute
+from loom.cli_output import option, print_notes, printed_command, session_words, utc_minute
+from loom.errors import ValidationError
 
 OPS = {
     "list": "facts.list",
@@ -65,6 +69,22 @@ _HEADERS = {
     "path": ("SUBJECT", "RELATION", "OBJECT", "CO_OCCUR"),
 }
 _EMPTY = "-"
+# The line a cut answer prints on standard error: (when its type labels ran out, when it
+# reached its limit).
+_CUT = {
+    "list": (
+        "Type labels ran out, so some facts were left out: add subject, object or entity",
+        "More facts may exist: raise limit",
+    ),
+    "related": (
+        "Type labels ran out, so some neighbours were left out: name a narrower neighbor_type",
+        "More neighbours may exist: raise top_k",
+    ),
+    "traverse": (
+        "Type labels ran out, so the walk stopped early: name narrower node_types",
+        "More entities may be reachable: raise max_nodes",
+    ),
+}
 
 
 def add_parser(sub: Any) -> None:
@@ -203,6 +223,18 @@ def render_path(answer: Mapping[str, Any]) -> list[str]:
     )
 
 
+def cut_line(command: str, answer: Mapping[str, Any]) -> str:
+    """The line `command`'s answer prints when it may be cut, "" when it is whole: the
+    type labels' line when the server noted `entity_types_capped`, else the limit's."""
+    lines = _CUT.get(command)
+    if lines is None or answer.get("truncated") is not True:
+        return ""
+    degraded = answer.get("degraded")
+    noted = degraded if isinstance(degraded, list) else []
+    capped = any(": entity_types_capped" in str(entry) for entry in noted)
+    return lines[0] if capped else lines[1]
+
+
 RENDER = {
     "list": render_list,
     "related": render_related,
@@ -225,20 +257,61 @@ async def _call(args: argparse.Namespace, base_url: str | None, body: Mapping[st
         return await agent.call(OPS[args.facts_command], body)
 
 
+# What the server's entity-type refusals (`server.memory.app.type_filter`) name as the way
+# to list, add or accept entity types, each said here as the `loom ontology` command, as
+# `loom memory-search` says them (`server.cli.shell`, which runs without this package).
+_LIST_TYPES = 'namespace.list_ontology {kind: "entity_type"}'
+_ADD_TYPES = "namespace.register_ontology"
+_ACCEPT_TYPE = "an admin accepts it"
+
+
+def _type_refusal(args: argparse.Namespace, detail: Mapping[str, Any]) -> str:
+    """The server's text of a type field (`subject_type`, `object_type`, `neighbor_type`,
+    a `node_types` entry) that names no accepted entity type (`entity_type_unknown` or
+    `entity_type_pending`), with the ops it names and a pending type's accept said as
+    `loom ontology` commands; '' for any other refusal. The rest of the text, the accepted
+    types among it, is the server's."""
+    if detail.get("reason") not in ("entity_type_unknown", "entity_type_pending"):
+        return ""
+    session, where = session_words(args), option("--namespace", args.namespace)
+    kind, apply = ["--kind", "entity_type"], [*where, "--apply"]
+    listing = printed_command(["loom", "ontology", "list", *kind], session, where)
+    add = printed_command(["loom", "ontology", "set", "NAME", *kind], session, apply)
+    accept = ["loom", "ontology", "accept", str(detail.get("entity_type") or ""), *kind]
+    said_as = {
+        _LIST_TYPES: f"`{listing}`",
+        _ADD_TYPES: f"`{add}`",
+        _ACCEPT_TYPE: f"{_ACCEPT_TYPE} with `{printed_command(accept, session, apply)}`",
+    }
+    text = _line(detail.get("message") or "")
+    for said, command in said_as.items():
+        text = text.replace(said, command)
+    return text
+
+
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom facts list`, `related`, `traverse` or `path`. A field set by a flag and by
-    a token is exit 2 before any request; a request that fails raises, as every command's
-    does."""
+    a token is exit 2 before any request; a type field that names no accepted entity type
+    is exit 1 with the `loom ontology` commands its refusal asks for (`_type_refusal`); any
+    other request that fails raises, as every command's does."""
     command = args.facts_command
     try:
         body = _body(args)
     except FieldError as e:
         print(f"loom facts {command}: {e}", file=sys.stderr)
         return 2
-    answer = asyncio.run(_call(args, base_url, body))
+    try:
+        answer = asyncio.run(_call(args, base_url, body))
+    except ValidationError as e:
+        if not (refused := _type_refusal(args, e.detail)):
+            raise
+        print(f"loom facts {command}: {refused}", file=sys.stderr)
+        return 1
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
         return 0
     print("\n".join(RENDER[command](answer)))
     print_notes(answer)
+    if line := cut_line(command, answer):
+        print(line, file=sys.stderr)
     return 0

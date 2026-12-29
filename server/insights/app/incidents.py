@@ -7,20 +7,24 @@ of the workers this deployment runs (`loom.worker_status`), the org's request fa
 (`loom_telemetry.sli_minute`) and the org's limits it holds `org_quota.NEAR_RATIO` or more
 of, named by share alone since any viewer of the org polls it, and this process's rate
 limiter errors per gate (`limiter_errors.status`), named by count and error kind alone.
-Beside the incidents it names the org's document sources whose last sync failed and its
-Slack sources with a followed channel that waits too long for its notice (their sync
-states), and to a namespace's admins its sources whose archive import failed, which are
-the org's to fix, and in the ClickHouse-only mode the org's request objectives from the
-same rollup read; neither makes the answer `degraded`. A source that breaks its contract
+Beside the incidents it names the org's document sources whose last sync failed, its
+Slack sources with a followed channel that waits too long for its notice and the
+partitions of its worker sources whose absent documents are held (their sync states),
+and to a namespace's admins its sources whose archive import failed, which are the org's
+to fix, and in the ClickHouse-only mode the org's request objectives from the same
+rollup read; neither makes the answer `degraded`. A source that breaks its contract
 (`source_contract`, from the catalogue's newest clocks, probe and contract rows) is an
 incident, read beside the failing sources. Nothing names another org: a provider or
 worker incident carries an error's kind, never its text, and the request counts and the
 sources are those of the org the call acts in, read only by a token over every namespace
-of it (the rollup keeps no namespace or user; a source names its namespace). In each
-process, each of its reads runs at most once per `_READ_TTL_S` (the
-ping, the worker streaks, and per org the request counts and the limits' usage), and the
-failing sources once per `_SOURCES_TTL_S` (per org and collection reach), so clients
-polling during an outage do not add load. Each read is cut at a readiness check's bound
+of it (the rollup keeps no namespace or user; a source names its namespace). The vector
+scopes the threshold watch lists (`knowledge.vector_search_report`) are incidents for a
+caller that reads the org whole: at most one per kind and severity, naming the scope that
+takes the most scan CPU and how many more share it, so they never crowd out the others.
+In each process, each of its reads runs at most once per `_READ_TTL_S` (the ping, the
+worker streaks, and per org the request counts, the vector scopes and the limits' usage),
+and the failing sources once per `_SOURCES_TTL_S` (per org and collection reach), so
+clients polling during an outage do not add load. Each read is cut at a readiness check's bound
 (`readiness_check_timeout_s`) on both sides, and one that does not answer within it is
 named in the answer's `degraded` as long as that failure is cached; the others still
 answer, so the op answers during a ClickHouse outage too. The caller's collection reach,
@@ -32,9 +36,9 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from server.core import limiter_errors, pg
 from server.core.ch import statement_timeout
@@ -42,7 +46,10 @@ from server.core.datetimes import utc_now
 from server.core.errors import LoomServerError, caller_text, error_kind
 from server.core.ttl_cache import TtlCache
 from server.insights.api.models_ops import (
+    IncidentSeverity,
     OpsFailingSource,
+    OpsHeldCatalogue,
+    OpsHeldPartition,
     OpsIncident,
     OpsIncidentsInput,
     OpsIncidentSources,
@@ -53,6 +60,8 @@ from server.insights.api.models_ops import (
 )
 from server.insights.domain.objectives import LATENCY, SERVER_FAULTS, Calls, Objective
 from server.insights.store import ops as ops_store
+from server.knowledge.api.models_vector_search import VectorSearchReportEntry
+from server.knowledge.app import vector_search_report
 from server.observability import degradations, provider_health
 from server.settings import settings
 
@@ -251,6 +260,47 @@ async def _quota_read(org: str) -> list[OpsIncident]:
     return found
 
 
+async def _vector_methods(org: str) -> list[VectorSearchReportEntry]:
+    """The vector scopes of the org the threshold watch lists."""
+    return await vector_search_report.rows(org, None)
+
+
+# The kinds of a listed vector scope's incident (`OpsIncident.kind`).
+_VectorKind = Literal["vector_method_threshold", "vector_method_not_helping"]
+
+
+def _vector_incidents(entries: Sequence[VectorSearchReportEntry]) -> list[OpsIncident]:
+    """At most one incident per kind and severity of the listed vector scopes: their
+    threshold while past the report share (`error` past the check share), else their
+    graph not helping. Each names the scope that takes the most scan CPU, with the
+    watch's advice for it (`vector_search_report.advice_text`), then how many more share
+    it."""
+    groups: dict[tuple[_VectorKind, IncidentSeverity], list[VectorSearchReportEntry]] = {}
+    for e in entries:
+        kind: _VectorKind = (
+            "vector_method_threshold"
+            if e.threshold_state != "clear"
+            else "vector_method_not_helping"
+        )
+        severity: IncidentSeverity = "error" if e.threshold_state == "over" else "warn"
+        groups.setdefault((kind, severity), []).append(e)
+    out: list[OpsIncident] = []
+    for (kind, severity), listed in groups.items():
+        top = min(listed, key=vector_search_report.rank_key)
+        detail = vector_search_report.advice_text(top)
+        if (more := len(listed) - 1) > 0:
+            detail += f" ({more} more {'scope' if more == 1 else 'scopes'})"
+        out.append(
+            OpsIncident(
+                kind=kind,
+                subject=f"{top.namespace}/{top.vector_class}/{top.scope}",
+                severity=severity,
+                detail=detail,
+            )
+        )
+    return out
+
+
 async def _reads_org_whole(org: str) -> OrgRead:
     """`org_whole_read`, naming an unread restricted set, repository registry or tenancy
     check in `degraded` (`_org_unread`)."""
@@ -421,23 +471,41 @@ async def _contract(org: str, scope: str, params: dict[str, Any]) -> list[OpsInc
 
 async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentSources:
     """The org's failing document sources in the namespaces and collections `scope`
-    admits, how many and the latest few, and its Slack sources whose oldest followed
-    channel has waited `knowledge_source_pending_notice_incident_days` or longer for its
-    notice, how many and the longest waiting."""
-    from server.knowledge.app.sources import failing_sources, notice_waiting_sources
+    admits, how many and the latest few, its Slack sources whose oldest followed channel
+    has waited `knowledge_source_pending_notice_incident_days` or longer for its notice,
+    how many and the longest waiting, its entity catalogue partitions the removal guard
+    holds, how many and the longest held, and the partitions of its worker sources whose
+    absent documents are held, how many and the latest few."""
+    from server.knowledge.app.entity_catalog import held_catalogues
+    from server.knowledge.app.sources import (
+        failing_sources,
+        held_partition_sources,
+        notice_waiting_sources,
+    )
 
     cutoff = utc_now() - timedelta(days=settings.knowledge_source_pending_notice_incident_days)
-    (failing, sample), (waiting, waits) = await asyncio.gather(
+    (
+        (failing, sample),
+        (waiting, waits),
+        (catalogues, catalogue_holds),
+        (partitions, partition_holds),
+    ) = await asyncio.gather(
         failing_sources(org, sample=MAX_SOURCE_SAMPLE, scope=scope, scope_params=params),
         notice_waiting_sources(
             org, sample=MAX_SOURCE_SAMPLE, cutoff=cutoff, scope=scope, scope_params=params
         ),
+        held_catalogues(org, sample=MAX_SOURCE_SAMPLE, scope=scope, scope_params=params),
+        held_partition_sources(org, sample=MAX_SOURCE_SAMPLE, scope=scope, scope_params=params),
     )
     return OpsIncidentSources(
         failing=failing,
         sample=[OpsFailingSource.model_validate(row) for row in sample],
         notice_waiting=waiting,
         notice_waiting_sample=[OpsNoticeWaiting.model_validate(row) for row in waits],
+        catalogues_held=catalogues,
+        catalogues_held_sample=[OpsHeldCatalogue.model_validate(row) for row in catalogue_holds],
+        partitions_held=partitions,
+        partitions_held_sample=[OpsHeldPartition.model_validate(row) for row in partition_holds],
         read="read",
     )
 
@@ -543,28 +611,41 @@ def _with_imports(
     )
 
 
-async def _org_reads(org: str, minutes: int) -> tuple[_OrgCalls, OrgRead, _SourceReads]:
-    """The org's request incidents and objectives, whether its counts were read, and its
-    failing sources, its sources with a channel waiting too long for its notice and its
-    contract incidents. No single org to read (an org-wide token that named none) is
+async def _org_reads(
+    org: str, minutes: int
+) -> tuple[_OrgCalls, OrgRead, _SourceReads, list[VectorSearchReportEntry]]:
+    """The org's request incidents and objectives, whether its counts were read, its
+    failing sources, its sources with a channel waiting too long for its notice, its held
+    source partitions and its contract incidents, and its vector scopes the threshold
+    watch lists. No single org to read (an org-wide token that named none) is
     `not_permitted`, as is a token that may not read the whole org."""
     whole: OrgRead = await _reads_org_whole(org) if org and org != "*" else "not_permitted"
     if whole != "read":
-        return _OrgCalls([], None), whole, _SourceReads(OpsIncidentSources(read=whole), [])
-    (calls, answered), sources = await asyncio.gather(
+        return _OrgCalls([], None), whole, _SourceReads(OpsIncidentSources(read=whole), []), []
+    (calls, answered), sources, (vectors, _) = await asyncio.gather(
         _cached("requests", org, lambda: _requests(org, minutes), _OrgCalls([], None)),
         _sources_read(org),
+        _cached(
+            "vector_methods", org, lambda: _vector_methods(org), list[VectorSearchReportEntry]()
+        ),
     )
-    return calls, "read" if answered else "unread", sources
+    return calls, "read" if answered else "unread", sources, vectors
 
 
 async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
-    """The current incidents, errors first, the org's failing sources and sources with a
-    channel waiting too long for its notice and, in the ClickHouse-only mode, its
-    objectives; none of the last three is an incident: a source's refused credential and
-    a channel's notice are its org's to settle, and a burn is the chart's alert."""
+    """The current incidents, errors first, the org's failing sources, sources with a
+    channel waiting too long for its notice and held partitions and, in the
+    ClickHouse-only mode, its objectives; none of the last four is an incident: a
+    source's refused credential, a channel's notice and a partition's loss are its org's
+    to settle, and a burn is the chart's alert."""
     minutes = settings.ops_incidents_window_minutes
-    ready, (workers, _), (calls, requests, sources), quota, (pinged, _) = await asyncio.gather(
+    (
+        ready,
+        (workers, _),
+        (calls, requests, sources, vectors),
+        quota,
+        (pinged, _),
+    ) = await asyncio.gather(
         _readiness(),
         _cached("workers", "", _workers, list[OpsIncident]()),
         _org_reads(input.org, minutes),
@@ -590,6 +671,7 @@ async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
         *calls.incidents,
         *quota,
         *sources.contract,
+        *_vector_incidents(vectors),
     ]
     incidents.sort(key=lambda i: (i.severity != "error", i.kind, i.subject))
     return OpsIncidentsOutput(

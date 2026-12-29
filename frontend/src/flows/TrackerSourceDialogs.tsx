@@ -689,6 +689,7 @@ export function RegisterTrackerSourceDialog({
             onTouch={(k) => setTouched((t) => ({ ...t, [k]: true }))}
           />
           <StoreSpecFields
+            org={org}
             read={read}
             onRead={setRead}
             filled={checked?.result.store_spec ?? null}
@@ -1212,7 +1213,6 @@ function ConnectStep({
             onChange={(v) => set("database", v)}
             aria-describedby={id("fills")}
           />
-          {/* A div: the link's icon is a block element, which a paragraph cannot hold. */}
           <div className="mt-1 text-xs text-text-muted">
             <span id={id("fills")}>{FILLS_NOTE}</span>{" "}
             <ExternalLink size="sm" href={docsUrl(FILLS_DOCS_PAGE, FILLS_DOCS_ANCHOR)}>
@@ -1253,13 +1253,13 @@ function ConnectStep({
             aria-hidden="true"
             className={`transition-transform ${advanced ? "rotate-90" : ""}`}
           />
-          Advanced
+          Advanced{" "}
           <span className="text-xs text-text-muted truncate">
             — name <span className="font-mono">{form.name || "…"}</span>,{" "}
             {form.restricted
               ? "private, join by approval"
               : `public, ${form.join_policy === "open" ? "joins at once" : "join by approval"}`}
-          </span>
+          </span>{" "}
           {nameProblem && !advanced && (
             <Icon name="warning" size="xs" color={WARN} aria-label="needs attention" className="ml-auto shrink-0" />
           )}
@@ -1913,12 +1913,14 @@ type EditedSpec = Partial<Record<StoreSpecAdvancedField, string>>;
  *  the person edits is kept as typed in `edited` and sent, an untouched one only as the
  *  tracker keeps it (`keptSpecFields`). */
 function StoreSpecFields({
+  org,
   read,
   onRead,
   filled,
   edited,
   onEdited,
 }: {
+  org: string;
   read: string[];
   onRead: (v: string[]) => void;
   filled: TrackerStoreSpec | null;
@@ -1927,7 +1929,7 @@ function StoreSpecFields({
 }) {
   const whoami = useStore((st) => st.whoami);
   const mine = useStore((st) => st.myNamespaces);
-  const choices = readNamespaceChoices(whoami, mine, read);
+  const choices = readNamespaceChoices(whoami, mine, read, org);
   const [advanced, setAdvanced] = useState(false);
   return (
     <div className="space-y-3">
@@ -2113,6 +2115,7 @@ export function EditStoreDialog({
           />
           {target === "loom" && (
             <StoreSpecFields
+              org={org}
               read={read}
               onRead={setRead}
               filled={checked?.result.store_spec ?? source.store_spec ?? null}

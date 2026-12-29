@@ -1,6 +1,7 @@
 """A definition is identified by its key: nothing judges it against a row under another
 key, and its namespace-wide row is revised only by its own write. A requirement,
-hypothesis or experiment row is judged alone the same way (`JUDGED_ALONE_TYPES`)."""
+hypothesis, experiment or proven query is judged alone the same way
+(`JUDGED_ALONE_TYPES`)."""
 
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ KEYS = {
     "requirement": "req:audit-log",
     "hypothesis": "hyp:ledger-latency",
     "experiment": "exp:ledger-latency",
+    "proven_query": "proven_query:events:0a1b2c3d4e5f:6a7b8c9d0e1f",
 }
 alone = pytest.mark.parametrize("judged", sorted(JUDGED_ALONE_TYPES))
 
@@ -153,6 +155,7 @@ async def test_a_postgres_point_write_reads_no_peer_for_a_row_judged_alone(
     w = set_commit._SetWrite(
         input=input, version=1, retyped_from="", existing=None, expires_at=None
     )
+    w.memory_row = {"memory_type": judged}
     policy = await set_commit._pg_peer_rows(w, SimpleNamespace(policy="auto_reinforce"))
     assert (policy, w.peer_rows, w.max_distance) == ("auto_reinforce", [], 0.0)
 
@@ -163,7 +166,7 @@ def test_a_bulk_row_judged_alone_never_folds_into_another_row_of_its_bytes(judge
 
     def folded(memory_type: str) -> dict[str, str]:
         state = _BulkWriteState()
-        entry = SimpleNamespace(memory_key=KEYS[judged], memory_type=memory_type)
+        entry = SimpleNamespace(memory_key=KEYS[judged], memory_type=memory_type, valid_to=None)
         dup = Keeper("arr_note", "mid-1", ())  # the same bytes under another key
         _bulk_skip_gate(entry, "sha", state, dup)
         return state.identity_duplicates
@@ -187,7 +190,8 @@ async def test_a_postgres_verdict_on_a_row_judged_alone_captures_only_the_policy
 
     def w(memory_type: str) -> Any:
         return SimpleNamespace(
-            input=SimpleNamespace(org="o", namespace="n", memory_type=memory_type),
+            input=SimpleNamespace(org="o", namespace="n"),
+            memory_row={"memory_type": memory_type},
             policy=policy,
             stored_in="n",
         )
@@ -276,6 +280,7 @@ def test_consolidation_leaves_a_member_rewritten_as_a_row_judged_alone(judged: s
         created_at=datetime(2026, 1, 1),
         expires_at=None,
     )
-    assert not _held_since(member, "sha")
+    read = {"content_sha256": "sha"}
+    assert not _held_since(member, read)
     # A type-only rewrite keeps the hash; the merge still leaves the row.
-    assert _held_since(member.model_copy(update={"memory_type": judged}), "sha")
+    assert _held_since(member.model_copy(update={"memory_type": judged}), read)

@@ -23,10 +23,15 @@ from typing import Any, NamedTuple
 
 from server.code.domain.anchor import local_name
 from server.code.domain.lesson import copied_class
-from server.core import cut_deadline
+from server.core import cut_deadline, label_scope
 from server.memory.api.models_for_file import MemoryForFileInput
 from server.memory.app.code_link_reads import inputs_now, relocated
-from server.memory.app.code_plane_reads import PER_PATH_ROWS, fit_dependencies, lesson_tokens
+from server.memory.app.code_plane_reads import (
+    PER_PATH_ROWS,
+    fit_dependencies,
+    lesson_names,
+    lesson_tokens,
+)
 from server.memory.app.for_file import listing_rows, value_text
 from server.memory.domain import code_change
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, is_whole_row
@@ -163,7 +168,10 @@ async def paths_with_matched_links(
     timeout_s: float,
 ) -> set[str]:
     """Files with a visible, current lesson for the returned source: its code is as the
-    memory describes it, or somebody said since the change that the memory is still true."""
+    memory describes it, or somebody said since the change that the memory is still true.
+    The links are read under each name the lesson read may serve a row under
+    (`code_plane_reads.lesson_names`), and a link counts only with a head the request's
+    scope serves (`code_links.path_hint_heads`)."""
     until = time.monotonic() + timeout_s
     revisions = [
         (path, next(iter(commits)))
@@ -172,7 +180,10 @@ async def paths_with_matched_links(
         and len(commits := source.revisions.get(path, set())) == 1
         and "" not in commits
     ]
-    links = await code_links.path_hint_links(org, namespaces, trunk_ns, revisions, until=until)
+    if not revisions:
+        return set()
+    names = await lesson_names(org, namespaces)
+    links = await code_links.path_hint_links(org, names, trunk_ns, revisions, until=until)
     matches = [
         link
         for link in links
@@ -391,7 +402,8 @@ async def lessons_for_paths(
         else set()
     )
     for path, hit in _ordered_candidates(candidates, query):
-        key = (str(hit["namespace"]), str(hit["memory_key"]))
+        # A derived shadow's row is its target's (`label_scope.present`), as a reader names it.
+        key = (label_scope.present(str(hit["namespace"])), str(hit["memory_key"]))
         if key in seen:
             continue
         if (path, str(hit.get("memory_id") or "")) in omitted:

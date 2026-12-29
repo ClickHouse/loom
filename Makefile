@@ -1,4 +1,4 @@
-.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version write-shapes write-parity previous-release test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-quality-gate bench-revision bench-revision-dry bench-raw-vs-extracted bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay bench-living-docs lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
+.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version test-mixed-version-pg test-deployment-moves write-shapes write-parity previous-release test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-decision-strata-check bench-quality-gate bench-revision bench-revision-dry bench-raw-vs-extracted bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay bench-living-docs lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
 
 # Interpreter for the python-invoking targets: the local .venv, which CI also
 # builds from uv.lock (`uv sync --locked`).
@@ -144,17 +144,29 @@ test-unit:
 	$(PYTHON) -m pytest tests/unit -q -n auto
 	$(PYTHON) -m pytest bench -q
 
+# The cases marked `undeclared` need a deployment without the mirror latch, and the latch
+# case sets it, so they run first, in that order, then the rest; each run goes on after a
+# failure of the one before (tests/integration/_session_protection.py).
+LATCH_CASE = tests/integration/test_mirror_latch_at_creation.py
 test-integration:
-	$(PYTHON) -m pytest tests/integration -v
+	@status=0; \
+	$(PYTHON) -m pytest tests/integration -v -m undeclared --ignore=$(LATCH_CASE) || status=1; \
+	$(PYTHON) -m pytest $(LATCH_CASE) -v || status=1; \
+	$(PYTHON) -m pytest tests/integration -v -m "not undeclared" || status=1; \
+	exit $$status
 
 # The integration suite against Loom Lite (tests/integration/_lite_server.py): a Lite
 # process from source on a fresh directory, with its own extractor; needs chdb-core.
 # ARGS replaces the pytest arguments (default: what CI's auth-off parts run, on every
-# core).
+# core). Lite boots with mirrored sources on, which sets the mirror latch, so a case marked
+# `undeclared` skips there (tests/integration/conftest.py).
 LITE_IT_ARGS = tests/integration -q -n auto \
 	--ignore=tests/integration/test_mirror_checked_search_http.py \
 	--ignore=tests/integration/test_mirror_checked_list_http.py \
 	--ignore=tests/integration/test_per_item_reads.py \
+	--ignore=tests/integration/test_collection_per_item_limits.py \
+	--ignore=tests/integration/test_sdk_per_item_recall.py \
+	--ignore=tests/integration/test_per_item_census.py \
 	--ignore=tests/integration/test_cross_principal_leakage.py \
 	--ignore=tests/integration/test_read_scope_isolation.py
 test-integration-lite:
@@ -166,14 +178,14 @@ test-integration-lite:
 # may pin one package incompatibly. SDK_ADAPTERS_RESOLUTION=lowest-direct installs
 # every direct requirement (the SDK's own, the extra's, pytest) at its lower bound.
 # mypy is the [dev] pin. `make test-sdk-adapter-crewai` runs one.
-SDK_ADAPTER_EXTRAS := agno haystack langchain llamaindex openai-agents crewai autogen pydantic-ai ag2 agent-framework claude-memory google-adk pipecat dspy
+SDK_ADAPTER_EXTRAS := agno haystack langchain llamaindex openai-agents crewai autogen pydantic-ai ag2 agent-framework claude-memory google-adk pipecat dspy semantic-kernel
 SDK_ADAPTERS_VENV ?= .venv-sdk-adapters
 SDK_ADAPTERS_PYTHON ?= 3.12
 SDK_ADAPTERS_RESOLUTION ?= highest
 # The adapters typed through structural twins need no extra: every venv checks them too.
 SDK_ADAPTERS_NO_EXTRA = $(addprefix sdk/python/loom/integrations/,__init__.py langgraph.py strands.py)
 test-sdk-adapters: $(addprefix test-sdk-adapter-,$(SDK_ADAPTER_EXTRAS))
-.PHONY: test-sdk-mastra-memory test-sdk-mastra-memory-live
+.PHONY: test-sdk-mastra-memory test-sdk-mastra-memory-live test-sdk-stores-live
 test-sdk-mastra-memory:
 	npm --prefix sdk/typescript run test -- src/integrations/mastra-memory.test.ts
 
@@ -181,6 +193,12 @@ test-sdk-mastra-memory-live:
 	@test -n "$(LOOM_BASE_URL)" || (echo "LOOM_BASE_URL must name the task's Loom server"; exit 1)
 	@test -n "$(LOOM_API_KEY)" || (echo "LOOM_API_KEY must authorize the test namespace"; exit 1)
 	npm --prefix sdk/typescript run test:integ -- test/integ/mastra-memory.test.ts
+
+# The TypeScript stores' reads of their own rows; a session turns conversation recording on.
+test-sdk-stores-live:
+	@test -n "$(LOOM_BASE_URL)" || (echo "LOOM_BASE_URL must name the task's Loom server"; exit 1)
+	@test -n "$(LOOM_API_KEY)" || (echo "LOOM_API_KEY must administer the test namespace"; exit 1)
+	npm --prefix sdk/typescript run test:integ -- test/integ/store-per-item.test.ts
 
 test-sdk-adapter-%: PY = $(abspath $(SDK_ADAPTERS_VENV))/$*/bin/python
 test-sdk-adapter-%: MODULE = $(subst -,_,$*)
@@ -201,6 +219,20 @@ test-sdk-adapter-%:
 test-mixed-version:
 	$(PYTHON) scripts/gates/mixed_version.py $(if $(BASE),--base $(BASE),) $(if $(REQUIRE),--require,)
 
+# The same two builds on one throwaway Postgres and ClickHouse under the Postgres
+# authority: commits, a lane killed mid-send, erasures and redactions through both, and
+# each build's redaction replay after a ClickHouse restore.
+test-mixed-version-pg:
+	$(PYTHON) scripts/gates/mixed_version_pg.py $(if $(BASE),--base $(BASE),) $(if $(REQUIRE),--require,)
+
+# The upgrade from the newest release (BASE overrides it), every move up the deployment
+# ladder and team deployments absorbed into a central one of each shape, on throwaway
+# ClickHouse and Postgres containers (docker), the same data read back after each; BULK
+# adds that many agent events and up to 3000 memories, STAGES picks some of ladder, lite,
+# consolidate and consolidate-pg.
+test-deployment-moves:
+	$(PYTHON) scripts/gates/deployment_moves.py $(if $(BASE),--base $(BASE),) $(if $(BULK),--bulk $(BULK),) $(if $(REQUIRE),--require,) $(foreach s,$(STAGES),--stage $(s))
+
 # Rewrites the statement-shape snapshots of the storage authority the server at
 # LOOM_BASE_URL runs (tests/snapshots/mode_shapes/<authority>/): the ClickHouse
 # statements of each write and of each read sent with no time field. Fails and writes
@@ -212,9 +244,10 @@ write-shapes:
 
 # Rewrites tests/fixtures/previous_release.json from the release tags' trees: the highest
 # version each first-party client was released at, which fixes its per-item entry
-# (server/core/client_build.py). By hand only, never in CI, so the entries stay fixed.
+# (server/core/client_build.py), and the last release's tag, whose plugins an integration
+# case runs. By hand only, never in CI, so the entries stay fixed.
 previous-release:
-	$(PYTHON) scripts/release/previous_release.py
+	$(PYTHON) -m scripts.release.previous_release
 
 # Write latency of the working tree against BASE (default the merge base with
 # origin/main), per op and mode, under each storage authority or the one AUTHORITY
@@ -303,6 +336,12 @@ bench-capture-precision:
 	@$(BENCH_PYTHON) bench/capture_precision.py \
 		--base-url $(or $(LOOM_BASE_URL),http://localhost:7777) \
 		--out /tmp/loom_capture_precision_$$(date +%s).csv
+
+# The public decision stratum's free checks: the gold set's structure, its provenance and at
+# least 100 gold decisions per origin, with no server and no spend (bench/decision_strata.py;
+# the paid run is on request).
+bench-decision-strata-check:
+	@$(BENCH_PYTHON) bench/decision_strata.py check --minimum 100
 
 # Retrieval-quality release gate. Fails (exit 1) when recall falls under the
 # recorded baseline, so a ranking regression can block a release instead of being
@@ -495,11 +534,12 @@ bench-clickgap-replay:
 		--max-mean-tokens $(or $(MAX_MEAN_TOKENS),4000)
 
 # Hygiene: the CI lint job's checks, minus formatting and types (format-check,
-# typecheck). Every generated file with a --check (SDK tables, the SDK's copy of the
-# section split, the plugins' copy of the `loom pr decisions` lines, Codex plugin
-# copies, the served skills, the configuration and docs/reference tables, the reach
-# manifest, the plugin eval's tool definitions, the invisible-character fixture) must
-# match its source; regenerate with the script named in the failure.
+# typecheck). Every generated file with a --check (SDK tables, the refusal vectors,
+# the SDK's copy of the section split, the plugins' copy of the `loom pr decisions`
+# lines, Codex plugin copies, the served skills, the configuration and docs/reference
+# tables, the reach manifest, the content shard schema, the plugin eval's tool
+# definitions, the invisible-character fixture, the stable-op vectors every SDK reads)
+# must match its source; regenerate with the script named in the failure.
 lint:
 	$(PYTHON) -m ruff check server extractor sdk/python tests scripts .claude
 	$(PYTHON) scripts/gates/function_length_gate.py
@@ -513,6 +553,8 @@ lint:
 	$(PYTHON) scripts/codegen/sdk_rust_gen.py --check
 	$(PYTHON) scripts/codegen/sdk_rust_gen.py --fixtures --check
 	$(PYTHON) scripts/codegen/sdk_go_gen.py --check
+	$(PYTHON) scripts/codegen/refusal_vectors.py --check
+	$(PYTHON) scripts/codegen/contract_vectors.py --check
 	$(PYTHON) scripts/codegen/pr_lines.py --check
 	$(PYTHON) scripts/codegen/agent_plugin_sync.py --check
 	$(PYTHON) scripts/codegen/standalone_skills.py --check
@@ -523,6 +565,7 @@ lint:
 	$(PYTHON) scripts/codegen/docs_reference.py --check
 	$(PYTHON) scripts/codegen/op_reach_census.py --check
 	$(PYTHON) scripts/codegen/content_census.py --check
+	$(PYTHON) scripts/codegen/content_schema.py --check
 	$(PYTHON) scripts/codegen/plugin_eval_tools.py --check
 	$(PYTHON) scripts/codegen/invisible_chars.py --check
 	$(PYTHON) scripts/codegen/coverage_words.py --check

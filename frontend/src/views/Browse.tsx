@@ -1,5 +1,8 @@
 import {
+  lazy,
   memo,
+  Suspense,
+  useCallback,
   useDeferredValue,
   useEffect,
   useId,
@@ -28,17 +31,16 @@ import { hasOwnReach } from "../lib/role";
 import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
 import { joinsThroughCreator } from "../lib/joinActions";
 import { MembersDialog } from "../flows/MembersDialog";
-import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { SqlAccessDialog } from "../flows/SqlAccessLine";
 import { GuideDialog } from "../flows/GuideDialog";
 import { COLLECTION_PREFIX, NAMESPACE_NAME, isCollectionName, isPersonalCollection } from "../lib/namespace";
-import { RANK } from "../lib/canCall";
+import { RANK, allows } from "../lib/canCall";
 import { roleOnNamespace } from "../lib/namespaceRole";
 import { AUTO_REGISTER_TAG, canEditGuide, claimStanding, ownerSetupLine, withdrawWords } from "../lib/namespaceUpdate";
 import { callReason } from "../lib/callReason";
 import { CreateNamespaceDialog } from "../flows/CreateNamespaceDialog";
 import { InvitationCard } from "./InvitationCard";
-import { useStore, useIdentity } from "../lib/state";
+import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { RowSkeleton } from "../components/Skeleton";
 import { Alert, ListRow, LoadingSkeleton, PageHeader, Panel, SectionHeading, Tip } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
@@ -57,7 +59,13 @@ import { useAbortableEffect } from "../lib/hooks";
 import { PageContainer } from "../layout/PageContainer";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { oneOf } from "../lib/oneOf";
+import { SETTINGS_TABS, type SettingsTab } from "../flows/namespaceSettings/tabs";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
+
+// The settings dialog pulls in its tabs' forms; its chunk loads on its first open.
+const NamespaceSettingsDialog = lazy(() =>
+  import("../flows/NamespaceSettingsDialog").then((m) => ({ default: m.NamespaceSettingsDialog })),
+);
 
 const isCodeKind = (kind: string | undefined) => kind === "code";
 const isTrackerKind = (kind: string | undefined) => kind === "qa" || kind === "tracker";
@@ -152,6 +160,8 @@ export function Browse() {
   const [joinDialog, setJoinDialog] = useState<{ ns: string; row: BrowseEntry } | null>(null);
   const [manageNs, setManageNs] = useState<string | null>(null);
   const [settingsNs, setSettingsNs] = useState<string | null>(null);
+  // The tab a link opened the settings on (`?settings=open&settings_tab=`); none from a row.
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | undefined>(undefined);
   const [guideNs, setGuideNs] = useState<string | null>(null);
   const [sqlAccessNs, setSqlAccessNs] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -166,6 +176,20 @@ export function Browse() {
   const setView = useStore((s) => s.setView);
   const navigate = useStore((s) => s.navigate);
   const whoami = useStore((s) => s.whoami);
+
+  // A row's Settings opens on General; a link's on the tab it names. It calls only state
+  // setters, so the memoised row actions keep it.
+  const openSettings = useCallback((ns: string) => {
+    setSettingsTab(undefined);
+    setSettingsNs(ns);
+  }, []);
+  // `?settings=open` opens the page namespace's settings, on `settings_tab` when it names a
+  // tab; closing them drops both keys, so a reload does not reopen them.
+  useEffect(() => {
+    if (urlParam("settings") !== "open" || !identity.namespace) return;
+    setSettingsTab(oneOf(SETTINGS_TABS, urlParam("settings_tab")) ?? undefined);
+    setSettingsNs(identity.namespace);
+  }, [identity.namespace]);
 
   // The latest read wins: a join's, a withdraw's or a leave's read still in flight when the
   // org changes, or when a newer read starts, answers nothing.
@@ -313,7 +337,7 @@ export function Browse() {
   const managedProps = {
     subject: whoami?.subject ?? identity.org,
     onInvite: setManageNs,
-    onSettings: setSettingsNs,
+    onSettings: openSettings,
     onRepositories: () => setView("code"),
   };
 
@@ -379,8 +403,9 @@ export function Browse() {
   // Active rows only (a pending request grants nothing); the "you read" lines use this,
   // since an admin claim reaches no restricted repository and makes no collection exist.
   const typedRole = mineRows?.find((r) => r.namespace === typedName && r.status !== "pending")?.role;
-  // The role the server would act on, for the request card: an admin claim the server admits
-  // past its claim admins every namespace (`adminEverywhere`).
+  // The role the server would act on, for the request card (`roleOnNamespace`): the gate's
+  // own answer on the name's row, else admin under an admin claim that reaches the name
+  // (`adminOn`), else what the row says.
   const typedReach = roleOnNamespace(whoami, mineRows, typedName);
   // A repository past the first page is known only from the server's search.
   const elsewhere =
@@ -454,14 +479,14 @@ export function Browse() {
   const rowActions = useMemo<SpaceActions>(
     () => ({
       withdraw: (ns) => void handlers.current.withdraw(ns),
-      settings: setSettingsNs,
+      settings: openSettings,
       guide: setGuideNs,
       sqlAccess: setSqlAccessNs,
       join: (row) => setJoinDialog({ ns: row.namespace, row }),
       invite: setManageNs,
       leave: (ns) => void handlers.current.leave(ns),
     }),
-    [],
+    [openSettings],
   );
   // A keystroke whose deferred filter still matches the same page leaves the row tree untouched.
   const publicRows = useMemo(() => {
@@ -760,17 +785,22 @@ export function Browse() {
         />
       )}
       {settingsNs && (
-        <NamespaceSettingsDialog
-          open={true}
-          onOpenChange={(v) => {
-            if (!v) {
-              setSettingsNs(null);
-              load();
-            }
-          }}
-          org={identity.org}
-          namespace={settingsNs}
-        />
+        <Suspense fallback={null}>
+          <NamespaceSettingsDialog
+            open={true}
+            onOpenChange={(v) => {
+              if (!v) {
+                setSettingsNs(null);
+                setViewParam("settings", null);
+                setViewParam("settings_tab", null);
+                load();
+              }
+            }}
+            org={identity.org}
+            namespace={settingsNs}
+            initialTab={settingsTab}
+          />
+        </Suspense>
       )}
       {sqlAccessNs && (
         <SqlAccessDialog
@@ -927,19 +957,20 @@ const SpaceRow = memo(function SpaceRow({
         : join;
   // A first write grants nothing: its owner is a member only through a grant of its own.
   const member = standing === "member" || standing === "admin" || (standing === "setup" && !!role);
-  // Reading a guide takes a role on the namespace (a public row's visibility widens no
-  // read); a viewer waiting on an upgrade still holds one.
-  const canReadGuide = member || !!role;
-  /** The More menu: Settings where you manage it, Guide where no summary is shown, Copy name,
-   *  Leave where you belong. */
+  // A role on the namespace opens its settings (read-only below admin), its guide and its
+  // SQL read access; a public row's visibility widens no read, and a viewer waiting on an
+  // upgrade still holds one.
+  const holdsRole = member || !!role;
+  /** The More menu: Settings where you hold a role (read-only below admin), Guide where no
+   *  summary is shown, Copy name, Leave where you belong. */
   const menu: RowMenuItem[] = [
-    ...(standing === "admin" ? [{ label: "Settings", icon: "gear" as const, onSelect: settings }] : []),
+    ...(holdsRole ? [{ label: "Settings", icon: "gear" as const, onSelect: settings }] : []),
     // A row whose summary is shown opens the guide from it: one way in, not two.
-    ...(canReadGuide && !guideSummary
+    ...(holdsRole && !guideSummary
       ? [{ label: "Guide", icon: "info-in-circle" as const, onSelect: () => actions.guide(namespace) }]
       : []),
     // An admin reads it in Settings, with the SQL users' names; any other role, here.
-    ...(canReadGuide && standing !== "admin"
+    ...(holdsRole && standing !== "admin"
       ? [{ label: "SQL read access", icon: "database" as const, onSelect: () => actions.sqlAccess(namespace) }]
       : []),
     {
@@ -1034,7 +1065,7 @@ const SpaceRow = memo(function SpaceRow({
           </div>
           {description && <p className="mt-0.5 truncate text-xs text-text-muted">{description}</p>}
           {guideSummary &&
-            (canReadGuide ? (
+            (holdsRole ? (
               // Above the row's stretched open button, so it takes its own click; the link
               // truncates its own text, so nothing clips its ring.
               <span className="list-row-control mt-0.5 inline-flex max-w-full min-w-0 align-top">
@@ -1299,7 +1330,7 @@ function RequestAccessCard({
 
   const standing = claimStanding(whoami, typedName);
   // A token's claim (jwt) is no grant: its holder asks as a newcomer.
-  const alreadyHasIt = existingRole !== undefined && existingRole !== "jwt" && RANK[existingRole] >= RANK[role];
+  const alreadyHasIt = existingRole !== undefined && existingRole !== "jwt" && allows(role, existingRole);
 
   const submit = async () => {
     if (!typedName || alreadyHasIt || busy) return;

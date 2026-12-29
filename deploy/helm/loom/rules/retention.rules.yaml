@@ -1,7 +1,10 @@
 # The lease holder's retention workers report these per table. A restamp writes a
-# retention change onto the rows written before it, once a day by default; a hold keeps a
-# lengthened namespace's rows until then. A TTL the reconcile pass cannot install is
-# reported in both modes.
+# retention change onto the rows written before it, once a day by default, or once a week
+# where it rewrites the table's parts, as on ClickHouse 26.12 and later; a hold keeps a
+# lengthened namespace's rows until then. The worker reports a table's oldest change once
+# it is older than two of that table's intervals and 0 until then, so the restamp rule
+# fires only for a change that is behind its own table's runs. A TTL the reconcile pass
+# cannot install is reported in both modes.
 groups:
   - name: loom-retention
     rules:
@@ -12,7 +15,7 @@ groups:
           severity: warning
           job: __JOB__
         annotations:
-          summary: "{{ $labels.table }}: a retention change is not on the rows written before it after two days"
+          summary: "{{ $labels.table }}: a retention change is not on the rows written before it after two of the table's restamp intervals"
           description: "The oldest retention change {{ $labels.table }} has not restamped is {{ $value | humanizeDuration }} old, so rows written before it still expire by the old value."
           runbook_url: __RUNBOOK_URL__#loomretentionrestampbehind
       - alert: LoomRetentionHoldUnapplied

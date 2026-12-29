@@ -258,6 +258,25 @@ def test_a_person_filter_an_older_server_ignored_raises() -> None:
     assert _post("erasure.list", {"status": "done"}, unsent) == unsent
 
 
+def test_a_push_scheme_an_older_server_ignored_raises() -> None:
+    """Fails when a `knowledge.source.push_configure` answer that names a sent `scheme`
+    in `ignored_args` reaches the caller as a Standard Webhooks setup: that server set up
+    the provider's own scheme, whose signatures the sender never makes. A current
+    server's answer is returned."""
+    sent = {"name": "issues", "enabled": True, "scheme": "standard_webhooks"}
+    older = {"status": "pending", "provider": "linear", "ignored_args": ["scheme"]}
+    with pytest.raises(NotAppliedError) as raised:
+        _post("knowledge.source.push_configure", sent, older)
+    err = raised.value
+    assert (err.fields, err.stored) == (("scheme",), True)
+    assert str(err) == (
+        "knowledge.source.push_configure: this server does not support scheme; it stored "
+        "the write without it"
+    )
+    current = {"status": "pending", "provider": "linear", "scheme": "standard_webhooks"}
+    assert _post("knowledge.source.push_configure", sent, current) == current
+
+
 def test_an_import_end_an_older_server_dropped_raises() -> None:
     """Fails when an import answer without `valid_to_written` reaches the caller as one
     that stored the ends its entries named: a server a release behind drops a field of
@@ -275,6 +294,23 @@ def test_an_import_end_an_older_server_dropped_raises() -> None:
     assert _post("memory.import", {"entries": [{"value": "a"}]}, older) == older
     applied = {**older, "valid_to_written": 1}
     assert _post("memory.import", ended, applied) == applied
+
+
+@pytest.mark.parametrize("op", ["memory.set", "memory.bulk_set", "working_memory.append"])
+def test_a_per_item_outcome_an_older_server_ignored_raises(op: str) -> None:
+    """Fails when a write whose answer names a sent `per_item_outcome` in `ignored_args`
+    reaches the caller as applied: that server stored the write as it labels any write.
+    An answer without the name is returned, whether or not it carries `applied`."""
+    sent = {"key": "k", "value": "v", "per_item_outcome": "kept"}
+    with pytest.raises(NotAppliedError) as raised:
+        _post(op, sent, {"stored": True, "ignored_args": ["per_item_outcome"]})
+    err = raised.value
+    assert type(err) is NotAppliedError
+    assert (err.fields, err.stored, err.code) == (("per_item_outcome",), True, "NOT_APPLIED")
+    assert _post(op, sent, {"stored": True}) == {"stored": True}
+    served = {"field": "per_item_outcome", "requested": "kept", "served": "labelled"}
+    applied = {"stored": True, "applied": [served | {"reason": "no_person"}]}
+    assert _post(op, sent, applied) == applied
 
 
 def test_an_audience_header_the_answer_does_not_echo_raises(

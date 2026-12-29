@@ -10,12 +10,19 @@ document that now holds the knowledge. A reporter lists the reports they filed w
 same op. A report never edits its target; the fix is an ordinary memory or document write.
 A participant who reads a meeting, a thread or a decision from one asks its admins to
 remove it, or their words in it, with a [removal request](#removal-requests): a report of
-kind `remove` that an admin resolves with what was done.
+kind `remove` that an admin resolves with what was done. A person's `wrong` label on an
+assistant answer (`assistant.feedback.submit`) files a review draft on each verified item
+the answer cited that the labeler reads, skipping an item whose namespace's rules deny the
+call or whose cited version has moved: an open `incorrect` report with the labeler as its
+reporter, written under the server's own `actor` `process:answer-feedback` with
+`source_class` `derived`, since the server, not the labeler, composes its text
+([review drafts](assistant.md#review-drafts-and-answer-reports)).
 
 ```mermaid
 flowchart LR
     A["agent or client"] -->|"knowledge.reports.submit"| R["loom.knowledge_reports"]
     P["participant (viewer)"] -->|"knowledge.reports.request_removal"| R
+    L["person labelling an answer"] -->|"assistant.feedback.submit: wrong"| R
     R -->|"knowledge.reports.list / get"| M["maintainers (admins)"]
     R -->|"knowledge.reports.list / get: their own"| A
     M -->|"knowledge.reports.update"| R
@@ -550,17 +557,17 @@ evidence goes back to `taken` when a maintainer holds it, else to `open`.
 ## Removal requests
 
 A person who reads a meeting transcript, a chat, issue, change request or email thread,
-a page whose turn map names who wrote its blocks, or a decision mined from a meeting or a
-chat asks the namespace's admins to take it out of Loom with
-`knowledge.reports.request_removal` (viewer, audited, experimental). Those documents are
-the ones a person erasure acts on (`turn_mapped_doc`). The request is a report of kind
-`remove`; `knowledge.reports.submit` never files one. It names its target in one of two
-ways:
+a page whose turn map names who wrote its blocks, or a decision mined from a meeting, a
+chat, an email thread or an issue thread asks the namespace's admins to take it out of
+Loom with `knowledge.reports.request_removal` (viewer, audited, experimental). Those
+documents are the ones a person erasure acts on (`turn_mapped_doc`). The request is a
+report of kind `remove`; `knowledge.reports.submit` never files one. It names its target
+in one of two ways:
 
 | `target`     | What the server reads                                                                                                                                                                                                                                                         |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `source_uri` | The address of a transcript, of a chat, issue, change request or email thread, or of a page, or a Slack or Drive link to it, resolved to the stored address. The namespace's own copy is read as `knowledge.get` reads it, and the report stores the address, never the link. |
-| `memory_id`  | A decision's memory id, read as `memory.get_by_id` reads it, in the namespace the request names. Its origin is `meeting` or `chat`. The report stores the row's identity tuple and key, as a report about a memory does.                                                      |
+| `memory_id`  | A decision's memory id, read as `memory.get_by_id` reads it, in the namespace the request names. Its origin is `meeting`, `chat`, `email` or `issue`. The report stores the row's identity tuple and key, as a report about a memory does.                                    |
 
 An item the caller cannot read, or that is gone, answers 404 with one message, whatever
 the reason, so a request never says whether a link names something the caller cannot
@@ -586,7 +593,7 @@ names a legal hold. A directory that cannot be read leaves the email empty and n
 `knowledge: requester_email_unread` as degraded.
 
 Every reader of a removal request whose address is served also reads what its document
-is (`target_discussion`): `meeting` for a transcript, `chat` for a chat, issue, change
+is (`removal_item`): `meeting` for a transcript, `chat` for a chat, issue, change
 request or email thread, `page` for another page whose turn map names who wrote its
 blocks; for a decision, the document it cites, in the detail an admin reads. A document
 action records it when an admin resolves the request, so it still names the item once
@@ -832,7 +839,11 @@ the server from the token (`writer_actor`, `source_class_for(default="asserted")
 from the body: a maintainer's change names the maintainer, added evidence the reporter.
 `written_by` holds the person that token stands for, folded as the reporter is, so a
 service account's version names its creator while its `actor` names the account. With
-auth off the writer is the agent that filed the report, or `-` for an update.
+auth off the writer is the agent that filed the report, or `-` for an update. A review
+draft, which a person's `wrong` label on an assistant answer files, carries the server's
+own `actor` `process:answer-feedback` with `source_class` `derived`, while its reporter
+and `written_by` name the labeler
+([review drafts](assistant.md#review-drafts-and-answer-reports)).
 
 ## Read scope
 
@@ -883,9 +894,15 @@ writer waits for one bounded page. A user's pages, and the residue census and
 `loom reconcile` when they count a user's reports, read only the reports that name the user,
 through the GIN index on `person_keys`: `<org>/<name>` for the reporter, the user id, the
 assignee, `reason_by` and `written_by`, lower-cased, which every write of a row sets. The
-read stays on that index whatever share of the table names the user. A user erasure clears
-names in place and keeps the version, so a writer builds its change from a head it read
-after it started: the version of an earlier read cannot show that it is stale. The
+read stays on that index whatever share of the table names the user. A report whose keys
+name the user while none of its names does would match every page of the user: the page that
+reads one deletes and clears its other reports, and then the step fails. The erasure's
+`failure_reason` counts such reports of the page and names none, and the server log names
+each by its namespace and id, as many as one line holds, with a count of the rest. Every
+later run fails the same way after its page: the erasure completes only after an operator
+has repaired the report, so that its keys name the people its names do. A user erasure
+clears names in place and keeps the version, so a writer builds its change from a head it
+read after it started: the version of an earlier read cannot show that it is stale. The
 ClickHouse steps take no write fence under that authority: no build writes the ClickHouse
 table there, so the rows they reach are the frozen ones the first boot copied. Deleting a
 memory, a document or a source deletes no report: a report copies nothing from its target,

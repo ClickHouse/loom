@@ -119,7 +119,7 @@ async def test_a_namespace_reads_its_stamps_once_per_cache_life(clock: ManualClo
     clock.advance(copy_freshness.STAMP_CACHE_SECONDS - 0.5)
     assert await copy_freshness.stamps(ORG, ["docs"], ch=ch) == first
     assert _reads(ch) == (1, 1)
-    assert first == {"docs": (copy_freshness.SourceStamp(ONE, NOW - timedelta(hours=1)),)}
+    assert first == {"docs": (copy_freshness.SourceStamp(ONE, NOW - timedelta(hours=1), "notes"),)}
 
     clock.advance(0.5)  # the cache's life has run out: a stamp is kept strictly less
     await copy_freshness.stamps(ORG, ["docs"], ch=ch)
@@ -185,7 +185,9 @@ async def test_concurrent_misses_of_one_namespace_share_one_read() -> None:
 
     assert isinstance(done[0], asyncio.CancelledError)
     assert (
-        done[1] == done[2] == {"docs": (copy_freshness.SourceStamp(ONE, NOW - timedelta(hours=1)),)}
+        done[1]
+        == done[2]
+        == {"docs": (copy_freshness.SourceStamp(ONE, NOW - timedelta(hours=1), "notes"),)}
     )
     assert _reads(ch) == (1, 1)
 
@@ -532,7 +534,7 @@ def test_the_clause_is_built_from_the_prefix_constant(monkeypatch: pytest.Monkey
     """Fails when the prefix or the offset of the source id is written into the term,
     when an empty set yields a term, or when the term names a source without its
     namespace."""
-    monkeypatch.setattr(assigned_source, "_COPY_ADDRESSES", "worker-copy/")
+    monkeypatch.setattr(assigned_source, "COPY_ADDRESSES", "worker-copy/")
     params: dict[str, Any] = {}
     assert (
         assigned_source.withheld_sql([], [], params, fields=lambda pairs: (pairs,)) == ""
@@ -603,27 +605,104 @@ def test_past_bound_only_keeps_the_sources_past_the_bound_alone() -> None:
         unread_native=frozenset({"cards"}),
         unread_clocks=frozenset({"clocks"}),
         audience=frozenset({"cut"}),
+        held_copies=frozenset({("docs", TWO)}),
+        ack_sources=frozenset({("docs", "notes")}),
+        due=frozenset({copy_freshness.DueSource("docs", "later", "ack_due", NOW.isoformat())}),
     )
     # Every field is set, so a field a later change adds fails here until it is.
     assert all(getattr(held, f.name) for f in dataclasses.fields(held))
-    assert held.past_bound_only() == copy_freshness.Withheld(pairs=pairs)
+    # The copies of a source withheld for an acknowledgement are left out of the
+    # candidates too: no leg serves them, whatever it reads.
+    assert held.past_bound_only() == copy_freshness.Withheld(
+        pairs=pairs, held_copies=frozenset({("docs", TWO)})
+    )
+
+
+async def test_an_assigned_source_past_its_acknowledgement_deadline_is_withheld_uncounted() -> None:
+    """Fails when the copies of a source assigned to a worker past the deadline of an
+    acknowledgement or a declaration it lacks are served, when a count of what a read
+    left out counts them, when the source is not named to the reader, or when a deadline
+    still ahead withholds anything or is not named with what the source lacks."""
+    due = {
+        "past": (NOW - timedelta(hours=1)).isoformat(),
+        "ahead": (NOW + timedelta(days=1)).isoformat(),
+    }
+    declared = {"upstream_rights": {"value": "per_item", "at": NOW.isoformat()}}
+    three = "33333333-3333-4333-8333-333333333333"
+    ch = _store(
+        [
+            _source("docs", "past", ONE, timedelta(days=1))
+            | {"options_json": json.dumps({"ack_due_at": due["past"]})},
+            _source("docs", "ahead", TWO, timedelta(days=1))
+            | {"options_json": json.dumps({"ack_due_at": due["ahead"], **declared})},
+            _source("docs", "undeclared", three, timedelta(days=1))
+            | {"options_json": json.dumps({"ack_due_at": due["ahead"]})},
+        ],
+        [_state("docs", name, timedelta(hours=1)) for name in ("past", "ahead", "undeclared")],
+    )
+    held = await copy_freshness.withheld(ORG, ["docs"], ch=ch)
+    assert held.held_copies == {("docs", ONE)} and not held.pairs
+    assert held.ack_sources == {("docs", "past")} and held.namespaces == {"docs"}
+    assert held.hides_address("docs", assigned_source.assigned_uri(ONE, "doc-1"), tags=())
+    assert not held.hides_address("docs", assigned_source.assigned_uri(TWO, "doc-1"), tags=())
+    # The sources due with a deadline ahead serve, each named with what it lacks.
+    assert held.due == {
+        copy_freshness.DueSource("docs", "ahead", "ack_due", due["ahead"]),
+        copy_freshness.DueSource("docs", "undeclared", "declaration_due", due["ahead"]),
+    }
+    # A counted statement neither counts nor reads them: its WHERE leaves them out.
+    params: dict[str, Any] = {}
+    assert held.held_sql(params)[0] == "0"
+    where = held.counted_where(["scope"], params)
+    assert where[0] == "scope" and where[1].startswith("NOT (")
+    assert "{wh_acked:Array(Tuple(String, String))}" in where[1]
+    assert params["wh_acked"] == [("docs", ONE)] and "wh_pairs" not in params
+    # With no such source the WHERE is the scope alone.
+    assert copy_freshness.Withheld().counted_where(["scope"], {}) == ["scope"]
+
+
+@pytest.mark.parametrize("acked", [1, 3000], ids=["one", "past_one_field"])
+def test_a_counted_statement_binds_each_parameter_as_the_withheld_term_does(acked: int) -> None:
+    """Fails when a counted read's terms rebind a parameter the withheld term bound to
+    another value: a statement sent afterwards with that term on the same dict (the
+    plain read again, a tie group) would serve the copies of a source withheld for an
+    acknowledgement, here also when they fill more than one form field."""
+    pairs = frozenset({("docs", ONE)})
+    copies = frozenset(("docs", _numbered(n)) for n in range(acked))
+    held = copy_freshness.Withheld(pairs=pairs, stale=pairs, held_copies=copies)
+    params: dict[str, Any] = {}
+    where = held.sql(params)
+    bound = dict(params)
+    held.held_sql(params)
+    held.counted_where(["scope"], params)
+    assert {name: params[name] for name in bound} == bound
+    assert params["wh_pairs"] == [("docs", ONE)] and "wh_pairs1" not in params
+    acked_names = sorted(name for name in params if name.startswith("wh_acked"))
+    assert sum(len(params[name]) for name in acked_names) == acked
+    assert all(f"{{{name}:Array(Tuple(String, String))}}" in where for name in acked_names)
 
 
 def _called(tree: ast.AST) -> set[str]:
-    """The names a tree refers to, as a bare name or as an attribute."""
-    return {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {
-        n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
-    }
+    """The names a tree refers to, as a bare name, as an attribute or in an import."""
+    return (
+        {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+        | {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+        | {n.name for n in ast.walk(tree) if isinstance(n, ast.alias)}
+    )
 
 
 def test_every_chunk_statement_goes_through_the_checked_where() -> None:
     """Fails when a function of `search.py` that holds a statement over `loom.chunks`
     does not take its WHERE from `_where`, or from `_held_where` and `_leaving_out`
     together, or when the unchecked `_common_where` is named anywhere but in `_held_where`,
-    in the mirrored search, whose namespaces hold no assigned source, and in `cut_where`,
-    the scope of the read that counts the namespaces an audience cut, which serves no row
-    and counts each whatever the state of its copies: a leg added later cannot read
-    without the check."""
+    in the mirrored search's two statements, whose copies are each judged by the age of
+    their own access list (`ReadPlan.current`), in `cut_where`, the scope of the read that
+    counts the namespaces an audience cut, in `_label_nearest`, which counts the shadow
+    rows it withheld for their label, and in `_copy_where`, the same scope over the copy
+    rows, which `_scanned` leaves the withheld documents out of as it does the chunks' and
+    `_cut_scan` does not. The two counts' scans of `loom.chunks` go through `_nearest_keys`,
+    which answers keys and distances alone and which nothing else calls: they serve no row
+    and count each whatever the state of its copies. A leg added later cannot read without the check."""
     # A function nested in another is read as part of it.
     functions = {
         node.name: node
@@ -642,18 +721,25 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
             for n in ast.walk(node)
         )
     }
-    assert reading == {"_scan", "_cut_scan"}
+    assert reading == {"_scanned", "_nearest_keys"}
+    counts = {name for name, node in functions.items() if "_nearest_keys" in _called(node)}
+    assert counts == {"_cut_scan", "_label_nearest"}
     assert "cut_where" in _called(functions["_cut_scan"])
-    for name in reading - {"_cut_scan"}:
+    for name in reading - {"_nearest_keys"}:
         called = _called(functions[name])
         assert "_where" in called or {"_held_where", "_leaving_out"} <= called, name
+    assert "_copy_where" in _called(functions["_scanned"]) & _called(functions["_cut_scan"])
 
     unchecked: dict[str, set[str]] = {}
     for path in sorted(APP.parent.parent.rglob("*.py")):
         text = path.read_text()
+        if "_nearest_keys" in text and path != APP / "search.py":
+            assert "_nearest_keys" not in _called(ast.parse(text)), path
         if "_common_where" not in text:
             continue
         tree = ast.parse(text)
+        if "_common_where" not in _called(tree):
+            continue  # named in prose alone
         inside = {
             node.name
             for node in ast.walk(tree)
@@ -662,8 +748,13 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
         }
         unchecked[path.relative_to(APP.parent.parent).as_posix()] = inside
     assert unchecked == {
-        "knowledge/app/search.py": {"_held_where", "cut_where"},
-        "knowledge/app/source_search.py": {"_statement"},
+        "knowledge/app/search.py": {
+            "_held_where",
+            "cut_where",
+            "_copy_where",
+            "_label_nearest",
+        },
+        "knowledge/app/source_search.py": {"_statement", "rows"},
     }
 
 

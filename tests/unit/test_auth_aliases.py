@@ -5,6 +5,8 @@ test_grants_list_pages.py."""
 
 from __future__ import annotations
 
+import asyncio
+import re
 import time
 from typing import Any
 from unittest.mock import AsyncMock
@@ -12,6 +14,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth import aliases as al
+from server.auth import fail_closed
+from tests.unit.ch_fake import RecordingCH
 
 
 def _ch(rows):
@@ -81,6 +85,244 @@ async def test_under_postgres_spellings_read_on_the_caller_s_connection(monkeypa
     assert conn.sent == [("acme", "jdoe")]
 
 
+def _answered(accounts: list[dict[str, str]], sql: str, subject: str) -> list[dict[str, str]]:
+    """What a store holding `accounts` answers a tie statement about `subject`: the
+    accounts whose handle or address it is in any case, each pair once under `DISTINCT`,
+    and no more rows than the statement's `LIMIT`."""
+    low = subject.lower()
+    named = [a for a in accounts if low in (a["owner_email"].lower(), a["contact_email"].lower())]
+    if "SELECT DISTINCT" in sql:
+        named = [dict(pair) for pair in dict.fromkeys(tuple(a.items()) for a in named)]
+    limit = re.search(r"LIMIT (\d+)", sql)
+    assert limit is not None, sql
+    return named[: int(limit.group(1))]
+
+
+def _directory_of(
+    monkeypatch: pytest.MonkeyPatch, authority: str, accounts: list[dict[str, str]]
+) -> RecordingCH:
+    """The directory of `authority` holding `accounts`: the ClickHouse client a read is
+    given, which under the Postgres authority is sent nothing, the head answering."""
+    from server.core import pg
+
+    async def fetch(sql: str, org: str, subject: str) -> list[dict[str, str]]:
+        return _answered(accounts, sql, subject)
+
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg, "fetch", fetch)
+    return RecordingCH().on(
+        "FROM loom.namespaces FINAL", lambda sql, params: _answered(accounts, sql, params["sub"])
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_spellings_reach_every_account_that_names_a_subject(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Fails when a change keyed by exact spelling is written under the spellings of
+    `TIE_ROWS` of the accounts that name its subject. One account more than that bound
+    names a handle with as many addresses, and an address under as many handles:
+    `spellings` answers each of them, from either store, and inside `whole_ties` too,
+    whose bound is the other reads'."""
+    count = al.TIE_ROWS + 1
+    addresses = [f"a{i}@example.com" for i in range(count)]
+    handles = [f"handle-{i}" for i in range(count)]
+    accounts = [{"owner_email": "jdoe", "contact_email": a} for a in addresses]
+    accounts += [{"owner_email": h, "contact_email": "avery@example.com"} for h in handles]
+    ch = _directory_of(monkeypatch, authority, accounts)
+    assert await al.spellings("acme", "jdoe", ch=ch) == ["jdoe", *addresses]
+    assert await al.spellings("acme", "avery@example.com", ch=ch) == ["avery@example.com", *handles]
+    with al.whole_ties():
+        assert await al.spellings("acme", "jdoe", ch=ch) == ["jdoe", *addresses]
+    assert len(ch.calls) == (0 if authority == "postgres" else 3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_spellings_come_in_one_order_however_the_store_returns_the_accounts(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Fails when two reads of one subject can answer its spellings in two orders: the
+    subject first, then an address's lower case, then the tied spellings sorted, whatever
+    order the store returns the accounts in."""
+    accounts = [
+        {"owner_email": "kim", "contact_email": "Avery@Example.com"},
+        {"owner_email": "jdoe", "contact_email": "avery@example.com"},
+        {"owner_email": "Ann", "contact_email": "avery@example.com"},
+    ]
+    ordered = ["Avery@example.com", "avery@example.com", "Ann", "Avery@Example.com", "jdoe", "kim"]
+    for stored in (accounts, accounts[::-1]):
+        ch = _directory_of(monkeypatch, authority, stored)
+        assert await al.spellings("acme", "Avery@example.com", ch=ch) == ordered
+
+
+@pytest.mark.parametrize(
+    ("subject", "written"),
+    [
+        ("Avery@Example.com", ["Avery@Example.com", "avery@example.com"]),
+        ("avery@example.com", ["avery@example.com"]),
+        ("U-Avery", ["U-Avery"]),
+    ],
+)
+def test_the_spellings_read_with_no_directory_are_the_subject_and_an_emails_lower_case(
+    subject: str, written: list[str]
+) -> None:
+    """Fails when a handle is lowered, an email is not, or a lower-case email is listed
+    twice: the list `spellings` starts with and a revocation past the bound records."""
+    assert al.written_spellings(subject) == written
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_spellings_past_their_bound_raise_and_answer_no_part_of_them(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Fails when a subject that more pairs name than one read takes is answered with
+    some of them. The read asks for one pair more than `WHOLE_TIE_ROWS` and raises on
+    getting it; at the bound it answers every pair, and a pair many accounts store is one
+    pair."""
+    pairs = [
+        {"owner_email": f"handle-{i:04}", "contact_email": "avery@example.com"}
+        for i in range(al.WHOLE_TIE_ROWS + 1)
+    ]
+    past = _directory_of(monkeypatch, authority, pairs)
+    with pytest.raises(al.TooManySpellings) as over:
+        await al.spellings("acme", "avery@example.com", ch=past)
+    # The bound counts pairs, and the read names nothing as revoked.
+    assert f"more than {al.WHOLE_TIE_ROWS:,} pairs" in str(over.value)
+    assert over.value.revoked == ()
+    at_bound = _directory_of(monkeypatch, authority, [*pairs[:-1], *pairs[:-1]])
+    found = await al.spellings("acme", "avery@example.com", ch=at_bound)
+    assert found == ["avery@example.com", *(p["owner_email"] for p in pairs[:-1])]
+
+
+@pytest.mark.asyncio
+async def test_spellings_are_one_distinct_statement_bound_by_parameters() -> None:
+    """The ClickHouse statement of `spellings`, whole: the active accounts with an address
+    whose handle or address is the subject, verified or not, each pair once, one pair past
+    the bound, the org and the subject bound as parameters."""
+    ch = RecordingCH().on("FROM loom.namespaces FINAL", [])
+    assert await al.spellings("acme", "jdoe", ch=ch) == ["jdoe"]
+    (sent,) = ch.calls
+    assert " ".join(sent.sql.split()) == (
+        "SELECT DISTINCT owner_email, contact_email FROM loom.namespaces FINAL"
+        " WHERE org = {org:String} AND ifNull(active, true) = true AND contact_email != ''"
+        " AND (lower({sub:String}) = lower(owner_email)"
+        f" OR lower({{sub:String}}) = lower(contact_email)) LIMIT {al.WHOLE_TIE_ROWS + 1}"
+    )
+    assert sent.params == {"org": "acme", "sub": "jdoe"}
+
+
+@pytest.mark.asyncio
+async def test_the_verified_spellings_are_the_whole_statement_over_verified_pairs() -> None:
+    """Fails when the read of a subject's verified pairs, which a revocation past the
+    bound of all its pairs records, is not the whole statement with the verified
+    predicate, or drops a stored spelling that equals the subject in another case: the
+    token check reads a revocation by the exact subject."""
+    from server.core.grant_sql import VERIFIED_EMAIL_SQL
+
+    stored = [{"owner_email": "U-Lee", "contact_email": "Lee@Acme.io"}]
+    ch = RecordingCH().on("FROM loom.namespaces FINAL", stored)
+    found = await al.spellings("acme", "lee@acme.io", ch=ch, verified_only=True)
+    assert found == ["lee@acme.io", "Lee@Acme.io", "U-Lee"]
+    (sent,) = ch.calls
+    assert " ".join(sent.sql.split()) == (
+        "SELECT DISTINCT owner_email, contact_email FROM loom.namespaces FINAL"
+        " WHERE org = {org:String} AND ifNull(active, true) = true AND contact_email != ''"
+        f" AND {VERIFIED_EMAIL_SQL} AND (lower({{sub:String}}) = lower(owner_email)"
+        f" OR lower({{sub:String}}) = lower(contact_email)) LIMIT {al.WHOLE_TIE_ROWS + 1}"
+    )
+    pairs = [
+        {"owner_email": f"handle-{i:04}", "contact_email": "lee@acme.io"}
+        for i in range(al.WHOLE_TIE_ROWS + 1)
+    ]
+    past = RecordingCH().on("FROM loom.namespaces FINAL", pairs)
+    with pytest.raises(al.TooManySpellings):
+        await al.spellings("acme", "lee@acme.io", ch=past, verified_only=True)
+
+
+def _accounts_at(address: str, count: int) -> list[dict[str, str]]:
+    """`count` accounts whose verified email is `address`."""
+    return [{"owner_email": f"handle-{i}", "contact_email": address} for i in range(count)]
+
+
+@pytest.mark.asyncio
+async def test_a_tie_read_at_its_bound_raises_where_every_spelling_counts() -> None:
+    """Fails when a reader that checks a revocation under each spelling it reads
+    (`whole_ties`) is answered from a tie read that returned `TIE_ROWS` accounts. The
+    statement takes any `TIE_ROWS` of the accounts that name the subject, so a spelling
+    may be left out. One account fewer answers, and so does the same read outside the
+    block, as every other reader takes it."""
+    address = "avery@example.com"
+    cut = _ch(_accounts_at(address, al.TIE_ROWS))
+    with al.whole_ties(), pytest.raises(al.TieCut):
+        await al.account_spellings("acme", address, fresh=True, ch=cut)
+    assert len(await al.account_spellings("acme", address, fresh=True, ch=cut)) == al.TIE_ROWS + 1
+    whole = _ch(_accounts_at(address, al.TIE_ROWS - 1))
+    with al.whole_ties():
+        spellings = await al.account_spellings("acme", address, fresh=True, ch=whole)
+    assert spellings == [address, *(f"handle-{i}" for i in range(al.TIE_ROWS - 1))]
+
+
+@pytest.mark.asyncio
+async def test_the_bound_counts_the_accounts_a_tie_read_then_leaves_out() -> None:
+    """Fails when the count of a tie read inside `whole_ties` leaves out an account the
+    read then drops, which took a place of the statement's bound: an account that keeps
+    `public` as its address, in the read of the account stored under that handle, and a
+    row whose stored address spells another subject. A verified alias is no account and
+    takes no place."""
+    named = [{"owner_email": f"handle-{i}", "contact_email": "public"} for i in range(1, 8)]
+    own = {"owner_email": "public", "contact_email": "pat@example.com"}
+    with al.whole_ties(), pytest.raises(al.TieCut):
+        await al.account_spellings("acme", "public", fresh=True, ch=_ch([own, *named]))
+    with al.whole_ties():
+        got = await al.account_spellings("acme", "public", fresh=True, ch=_ch([own, *named[1:]]))
+    assert got == ["public", "pat@example.com"]
+    spelled = [{"owner_email": f"handle-{i}", "contact_email": "sa:bot"} for i in range(8)]
+    with al.whole_ties(), pytest.raises(al.TieCut):
+        await al._rows("acme", "sa:bot", _ch(spelled))
+    aliases = [
+        {"owner_email": "handle-0", "contact_email": f"a{i}@example.com", "alias": 1}
+        for i in range(al.TIE_ROWS)
+    ]
+    with al.whole_ties():
+        rows = await al._rows("acme", "handle-0", _ch(aliases), with_aliases=True)
+    assert len(rows) == al.TIE_ROWS
+
+
+@pytest.mark.asyncio
+async def test_a_tie_read_after_the_block_answers_at_its_bound() -> None:
+    """Fails when `whole_ties` stays set after its block, a failed one included: a
+    reader outside it would refuse a read every other reader takes."""
+    address = "avery@example.com"
+    cut = _ch(_accounts_at(address, al.TIE_ROWS))
+    with pytest.raises(al.TieCut):
+        with al.whole_ties():
+            await al._rows("acme", address, cut)
+    assert len(await al._rows("acme", address, cut)) == al.TIE_ROWS
+
+
+@pytest.mark.asyncio
+async def test_a_cached_tie_answers_inside_the_block_from_its_one_read() -> None:
+    """`whole_ties` checks the reads its block sends to the store, and a tie the cache
+    holds (`aliases_of`, `subject_aliases`) sends none. Fails when a cached answer at
+    the bound raises `TieCut` inside the block, or when the block reads the store again
+    for the tie, once for each read of it. A fresh read of the same tie in the same
+    block is sent and raises."""
+    address = "avery@example.com"
+    cut = _ch(_accounts_at(address, al.TIE_ROWS))
+    cached = await al.aliases_of("acme", address, ch=cut)
+    assert cached == [address, *(f"handle-{i}" for i in range(al.TIE_ROWS))]
+    with al.whole_ties():
+        for read in (al.aliases_of, al.subject_aliases, al.aliases_of):
+            assert await read("acme", address, ch=cut) == cached
+        cut.query_all.assert_awaited_once()
+        with pytest.raises(al.TieCut):
+            await al.account_spellings("acme", address, fresh=True, ch=cut)
+    assert cut.query_all.await_count == 2
+
+
 @pytest.mark.asyncio
 async def test_aliases_of_raises_on_a_failed_read_and_caches_a_good_one() -> None:
     """A caller that matches a person by their verified emails is told the read failed,
@@ -92,6 +334,124 @@ async def test_aliases_of_raises_on_a_failed_read_and_caches_a_good_one() -> Non
     up = _ch([{"owner_email": "jdoe", "contact_email": "avery@example.com"}])
     assert await al.aliases_of("acme", "jdoe", ch=up) == ["jdoe", "avery@example.com"]
     assert await al.aliases_of("acme", "jdoe", ch=down) == ["jdoe", "avery@example.com"]
+
+
+class _Directory:
+    """The accounts a tie read reads, by (org, subject): each read takes the rows held as it
+    starts and answers once `release` is set, raising while `down`."""
+
+    def __init__(self, rows: dict[tuple[str, str], list[dict[str, str]]]) -> None:
+        self.rows = rows
+        self.down = False
+        self.sent: list[tuple[str, str]] = []
+        self.reading = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def query_all(self, _sql: str, *, params: dict[str, Any]) -> list[dict[str, str]]:
+        key = (params["org"], params["sub"])
+        self.sent.append(key)
+        rows, down = self.rows.get(key, []), self.down
+        self.reading.set()
+        await self.release.wait()
+        if down:
+            raise RuntimeError("directory down")
+        return rows
+
+
+_JDOE = {("acme", "jdoe"): [{"owner_email": "jdoe", "contact_email": "avery@example.com"}]}
+
+
+@pytest.mark.asyncio
+async def test_misses_of_one_subject_at_once_share_one_read() -> None:
+    directory = _Directory(_JDOE)
+    calls = asyncio.gather(*(al.aliases_of("acme", "jdoe", ch=directory) for _ in range(5)))
+    await asyncio.wait_for(directory.reading.wait(), 5)
+    directory.release.set()
+    answers = await calls
+    assert directory.sent == [("acme", "jdoe")]
+    assert answers == [["jdoe", "avery@example.com"]] * 5
+    answers[0].append("mine")  # each caller holds a list of its own
+    assert answers[1] == ["jdoe", "avery@example.com"]
+    assert al._CACHE.get(("acme", "jdoe")) == ("jdoe", "avery@example.com")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_refuses_every_caller_sharing_it_and_is_kept_for_none() -> None:
+    """Each caller of a burst whose shared read fails answers as it would have alone:
+    `aliases_of` raises, `subject_aliases` answers the subject alone and notes the failed
+    read in its own context. The failure is not kept: the next miss reads again."""
+    directory = _Directory(_JDOE)
+    directory.down = True
+
+    async def alone_and_noted() -> tuple[list[str], bool]:
+        fail_closed.reset()
+        spellings = await al.subject_aliases("acme", "jdoe", ch=directory)
+        return spellings, fail_closed.unreadable()
+
+    calls = asyncio.gather(
+        *(al.aliases_of("acme", "jdoe", ch=directory) for _ in range(3)),
+        *(alone_and_noted() for _ in range(3)),
+        return_exceptions=True,
+    )
+    await asyncio.wait_for(directory.reading.wait(), 5)
+    directory.release.set()
+    answers = await calls
+    assert [type(answer) for answer in answers[:3]] == [RuntimeError] * 3
+    assert answers[3:] == [(["jdoe"], True)] * 3
+    assert directory.sent == [("acme", "jdoe")] and ("acme", "jdoe") not in al._CACHE
+    directory.down = False
+    assert await al.aliases_of("acme", "jdoe", ch=directory) == ["jdoe", "avery@example.com"]
+    assert directory.sent == [("acme", "jdoe")] * 2
+
+
+@pytest.mark.asyncio
+async def test_two_subjects_at_once_each_get_their_own_answer() -> None:
+    directory = _Directory(
+        _JDOE | {("acme", "ann"): [{"owner_email": "ann", "contact_email": "ann@example.com"}]}
+    )
+    calls = asyncio.gather(
+        al.aliases_of("acme", "jdoe", ch=directory),
+        al.aliases_of("acme", "ann", ch=directory),
+        al.aliases_of("other", "jdoe", ch=directory),
+    )
+    await asyncio.wait_for(directory.reading.wait(), 5)
+    directory.release.set()
+    assert await calls == [["jdoe", "avery@example.com"], ["ann", "ann@example.com"], ["jdoe"]]
+    assert sorted(directory.sent) == [("acme", "ann"), ("acme", "jdoe"), ("other", "jdoe")]
+
+
+@pytest.mark.asyncio
+async def test_a_miss_after_an_invalidation_does_not_join_the_read_begun_before_it() -> None:
+    directory = _Directory(_JDOE)
+    first = asyncio.ensure_future(al.aliases_of("acme", "jdoe", ch=directory))
+    await asyncio.wait_for(directory.reading.wait(), 5)
+    al.invalidate_org("acme")  # an unlink lands while the read runs
+    directory.rows = {}
+    second = asyncio.ensure_future(al.aliases_of("acme", "jdoe", ch=directory))
+    directory.release.set()
+    assert await first == ["jdoe", "avery@example.com"]
+    assert await second == ["jdoe"]
+    assert directory.sent == [("acme", "jdoe")] * 2
+    assert al._CACHE.get(("acme", "jdoe")) == ("jdoe",)
+
+
+@pytest.mark.asyncio
+async def test_a_shared_read_runs_outside_its_starter_s_clickhouse_blocks() -> None:
+    """Another request may await the read, so a cut caller's `stops_when_cut()` does not
+    send it as a read that cut stops."""
+    from server.core import ch
+
+    sent: list[dict[str, Any]] = []
+
+    class _Recording:
+        async def query_all(self, _sql: str, *, params: dict[str, Any]) -> list[dict[str, str]]:
+            sent.append(ch.statement_settings("SELECT 1"))
+            return []
+
+    with ch.stops_when_cut():
+        assert await al.aliases_of("acme", "jdoe", ch=_Recording()) == ["jdoe"]
+        assert ch.statement_settings("SELECT 1")["readonly"] == 2
+    assert ["readonly" in settings for settings in sent] == [False]
 
 
 @pytest.mark.asyncio
@@ -220,16 +580,18 @@ async def test_restricted_gate_reads_the_pair(monkeypatch) -> None:
 
 
 # The Postgres statement of the unverified read (`aliases._rows_in_postgres`), whole: each
-# side matched on its index key, then whole (`pg_registry.equals`).
+# pair once, each side matched on its index key, then whole (`pg_registry.equals`), one
+# pair past the bound.
 _UNVERIFIED_TIES = (
-    "SELECT n.owner_email, n.contact_email FROM loom.namespaces AS n"
+    "SELECT DISTINCT n.owner_email, n.contact_email FROM loom.namespaces AS n"
     " WHERE n.org = $1 AND n.active AND n.contact_email <> ''"
     ' AND ((loom.email_key(lower(n.owner_email COLLATE "C"))'
     ' = loom.email_key(lower($2::text COLLATE "C"))'
     ' AND lower(n.owner_email COLLATE "C") = lower($2::text COLLATE "C"))'
     ' OR (loom.email_key(lower(n.contact_email COLLATE "C"))'
     ' = loom.email_key(lower($2::text COLLATE "C"))'
-    ' AND lower(n.contact_email COLLATE "C") = lower($2::text COLLATE "C"))) LIMIT 8'
+    f' AND lower(n.contact_email COLLATE "C") = lower($2::text COLLATE "C")))'
+    f" LIMIT {al.WHOLE_TIE_ROWS + 1}"
 )
 
 
@@ -239,9 +601,9 @@ async def test_under_postgres_the_spellings_a_revocation_reaches_are_one_head_st
 ) -> None:
     """Under the Postgres authority `spellings` asks the registry head once, for the org and
     the subject as given, by the whole predicate: active accounts with an address, the
-    handle or the address folded on both sides, an unverified address too. It sends
-    ClickHouse nothing, and a head read that fails raises: a revocation or an erasure
-    reaches no spelling on a guess."""
+    handle or the address folded on both sides, an unverified address too, each pair
+    once. It sends ClickHouse nothing, and a head read that fails raises: a revocation
+    or an erasure reaches no spelling on a guess."""
     from server.core import pg
 
     asked: list[tuple[str, tuple[Any, ...]]] = []
@@ -260,14 +622,39 @@ async def test_under_postgres_the_spellings_a_revocation_reaches_are_one_head_st
     assert await al.spellings("acme", "Avery@example.com") == [
         "Avery@example.com",
         "avery@example.com",
-        "jdoe",
         "Avery@Example.com",
+        "jdoe",
     ]
     assert asked == [(_UNVERIFIED_TIES, ("acme", "Avery@example.com"))]
     monkeypatch.setattr(pg, "fetch", down)
     with pytest.raises(ConnectionError):
         await al.spellings("acme", "jdoe")
     ch.query_all.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_the_verified_spellings_are_the_whole_statement_too(
+    monkeypatch,
+) -> None:
+    """Under the Postgres authority the read of a subject's verified pairs is the whole
+    statement of `spellings` with the verified predicate: each pair once, one pair past
+    the bound."""
+    from server.core import pg, pg_grants
+
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        asked.append((" ".join(sql.split()), args))
+        return [{"owner_email": "U-Lee", "contact_email": "lee@acme.io"}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    found = await al.spellings("acme", "u-lee", verified_only=True)
+    assert found == ["u-lee", "U-Lee", "lee@acme.io"]
+    verified = _UNVERIFIED_TIES.replace(
+        "AND n.contact_email <> ''", f"AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}"
+    )
+    assert verified != _UNVERIFIED_TIES and asked == [(verified, ("acme", "u-lee"))]
 
 
 # The Postgres statement of a list's ties (`aliases._ties_in_postgres`), whole: the
@@ -422,7 +809,7 @@ async def test_under_postgres_a_verified_alias_names_its_persons_account_spellin
     monkeypatch.setattr(pg, "fetch", _head(rows, asked, held))
     admitted: list[list[tuple[str, str]]] = []
 
-    async def admit(org: str, pairs: Any, ch: Any) -> dict[tuple[str, str], str]:
+    async def admit(org: str, pairs: Any, ch: Any, **_: Any) -> dict[tuple[str, str], str]:
         admitted.append(list(pairs))
         return {p: "jdoe" for p in pairs if p[0] == "jdoe"}
 
@@ -464,7 +851,7 @@ async def test_under_postgres_a_subject_two_accounts_hold_names_neither(
     )
     monkeypatch.setattr(pg, "fetch", _head(rows, [], held))
 
-    async def admit(org: str, pairs: Any, ch: Any) -> dict[tuple[str, str], str]:
+    async def admit(org: str, pairs: Any, ch: Any, **_: Any) -> dict[tuple[str, str], str]:
         return {p: p[0] for p in pairs}
 
     monkeypatch.setattr(alias_rows, "admitted", admit)
@@ -512,6 +899,60 @@ async def test_verified_tie_reads_a_deactivated_account_only_when_asked(
         == tied
     )
     assert [active in sql for sql in sent] == [True, False]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_verified_ties_read_deactivated_accounts_only_when_asked(
+    monkeypatch, authority: str
+) -> None:
+    """A list's ties keep to active accounts and their aliases, unless the caller keys
+    departed people: then every statement leaves the active condition out, in either
+    store, and the alias admission takes a deactivated account's aliases too."""
+    from server.auth import alias_rows, pg_alias_rows
+    from server.core import mode_steps, pg
+
+    sent: list[str] = []
+    row = {
+        "tie_key": "frank@example.com",
+        "owner_email": "u-frank",
+        "contact_email": "frank@example.com",
+        "alias": False,
+    }
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append(" ".join(sql.split()))
+        return [row]
+
+    ch = AsyncMock()
+
+    async def query_all(sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        sent.append(" ".join(sql.split()))
+        return [row]
+
+    ch.query_all.side_effect = query_all
+    admitted: list[bool] = []
+
+    async def admit(
+        org: str, pairs: Any, ch: Any, *, include_inactive: bool = False
+    ) -> dict[tuple[str, str], str]:
+        admitted.append(include_inactive)
+        return {}
+
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(mode_steps, "_passed", {pg_alias_rows.STEP})
+    monkeypatch.setattr(alias_rows, "admitted", admit)
+    active = "AND n.active" if authority == "postgres" else "AND ifNull(active, true) = true"
+    tied = {"frank@example.com": ["frank@example.com", "u-frank"]}
+    assert await al.verified_ties("acme", ["frank@example.com"], ch=ch) == tied
+    # The list's statement, then the one for the handle found that was not asked.
+    assert [active in sql for sql in sent] == [True, True]
+    sent.clear()
+    found = await al.verified_ties("acme", ["frank@example.com"], ch=ch, include_inactive=True)
+    assert found == tied
+    assert [active in sql for sql in sent] == [False, False]
+    assert admitted == [False, True]
 
 
 # ---- every grant read the dashboard and the MCP identity make ----------------
@@ -629,3 +1070,84 @@ async def test_a_failed_grant_read_is_no_grant_at_the_gate_and_raises_for_a_writ
     assert await authz.grant_role_for("acme", "team", "jdoe") is None
     with pytest.raises(ConnectionError):
         await authz.read_grant_role("acme", "team", ["jdoe"])
+
+
+async def _past_the_bound(*_: Any, **__: Any) -> list[str]:
+    raise al.TooManySpellings
+
+
+@pytest.mark.asyncio
+async def test_a_grant_revoke_of_an_address_past_the_bound_with_no_row_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `grants.revoke` of an address no verified account holds, with no row of
+    its own in the namespace, that more pairs name than the spellings read takes answers
+    anything but 409 `too_many_spellings`: it takes no row on a part of the accounts."""
+    from server.core.errors import PreconditionFailedError
+    from server.identity.app import grants
+    from server.identity.store import grants as grants_repo
+
+    async def unheld(org: str, subject: str, **_: Any) -> tuple[list[str], bool]:
+        return [subject], False
+
+    async def none_stored(*_: Any, **__: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(al, "verified_tie", unheld)
+    monkeypatch.setattr(al, "spellings", _past_the_bound)
+    monkeypatch.setattr(grants_repo, "stored_spellings", none_stored)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await grants._live_grant_rows("acme", "team", "lee@acme.io")
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"]) == (409, "too_many_spellings")
+    assert f"more than {al.WHOLE_TIE_ROWS:,} pairs" in detail["message"]
+
+
+@pytest.mark.parametrize(
+    ("held", "held_before", "refused"),
+    [(False, False, True), (True, False, False), (False, True, False)],
+)
+@pytest.mark.asyncio
+async def test_grants_revoke_refuses_only_an_unheld_address_that_never_held_a_grant(
+    monkeypatch: pytest.MonkeyPatch, held: bool, held_before: bool, refused: bool
+) -> None:
+    """Fails when `grants.revoke` of an address more pairs name than the spellings read
+    takes answers 409 `too_many_spellings` anywhere but where no verified account holds
+    the address and it never held a grant of its own in the namespace: an address a
+    verified account holds, or one whose grant there ended, reads no spellings and
+    answers that nothing is revoked."""
+    from server.core.errors import PreconditionFailedError
+    from server.identity.api.models_grants import GrantsRevokeInput
+    from server.identity.app import grants
+    from server.identity.store import grants as grants_repo
+
+    async def tie(org: str, subject: str, **_: Any) -> tuple[list[str], bool]:
+        return [subject], held
+
+    async def stored(org: str, namespace: str, spellings: list[str], **kw: Any) -> list[str]:
+        return list(spellings) if kw.get("rows") == "all" and held_before else []
+
+    monkeypatch.setattr(al, "verified_tie", tie)
+    monkeypatch.setattr(al, "spellings", _past_the_bound)
+    monkeypatch.setattr(grants_repo, "stored_spellings", stored)
+    revoke = GrantsRevokeInput(org="acme", namespace="team", subject="lee@acme.io")
+    if not refused:
+        assert (await grants.revoke_grant(revoke)).revoked is False
+        return
+    with pytest.raises(PreconditionFailedError) as e:
+        await grants.revoke_grant(revoke)
+    assert (e.value.status_code, e.value.extra["reason"]) == (409, "too_many_spellings")
+
+
+@pytest.mark.asyncio
+async def test_an_erasure_fence_counts_a_person_past_the_bound_as_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the check of whether a user erasure names a person raises, or answers
+    no, for a person more pairs name than the spellings read takes: the read cannot
+    tell, so the caller refuses. No erasure to compare with reads nothing."""
+    from server.erasure.app import ledger_reads
+
+    monkeypatch.setattr(al, "spellings", _past_the_bound)
+    assert await ledger_reads.names_a_person("acme", {"someone"}, ["Lee@Acme.io"]) is True
+    assert await ledger_reads.names_a_person("acme", set(), ["Lee@Acme.io"]) is False

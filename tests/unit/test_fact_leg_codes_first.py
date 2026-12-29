@@ -16,7 +16,7 @@ def _pinned(monkeypatch: pytest.MonkeyPatch):
     from server.settings import settings
 
     monkeypatch.setattr(settings, "memory_search_key_axis", "off")
-    monkeypatch.setattr(settings, "memory_search_fact_codes_first", "off", raising=False)
+    monkeypatch.setattr(settings, "vector_method_default_memory", "exact")
     patch_parts.reset()
     yield
     patch_parts.reset()

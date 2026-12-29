@@ -11,9 +11,15 @@ from typing import Any
 import pytest
 
 from server.knowledge.domain.kinds import github
-from server.knowledge.domain.kinds.issues import IgnoreLists, compose_issue
+from server.knowledge.domain.kinds.issues import (
+    EVENT_FIELDS,
+    IgnoreLists,
+    compose_issue,
+    default_event_fields,
+)
 
 REPO = "acme/api"
+DEFAULT_FIELDS = default_event_fields("github")
 
 
 def _entry(**kw: Any) -> dict[str, Any]:
@@ -54,17 +60,59 @@ def test_an_issue_s_address_item_id_and_origin() -> None:
     assert github.document_id("https://github.com/acme/api/issues/12", {}) is None
 
 
+def test_an_issue_or_pull_request_link_names_both_addresses_of_its_number() -> None:
+    """The form its segment names first; the repository lower-cased, as the sync stores
+    it; any page of the item, a query and a fragment read alike. Any other link names
+    nothing."""
+    issue, pull = github.address(REPO, 12), github.pull_address(REPO, 12)
+    assert github.link_addresses(" https://github.com/Acme/API/issues/12#issuecomment-3 ") == (
+        issue,
+        pull,
+    )
+    assert github.link_addresses("http://www.github.com/acme/api/pull/12/files?w=1") == (
+        pull,
+        issue,
+    )
+    for other in (
+        "https://github.com/acme/api",
+        "https://github.com/acme/api/issues/new",
+        "https://github.com/acme/api/issues/012",
+        "https://gitlab.example.com/acme/api/issues/12",
+        "github://acme/api/issues/12",
+        "https://github.com/acme/a pi/issues/12",
+    ):
+        assert github.link_addresses(other) == (), other
+
+
 def test_the_revision_is_the_change_time_until_an_ignore_list_is_set() -> None:
     item = {"type": "repository", "id": REPO, "owner": "acme", "name": "api"}
-    assert github.ignore_digest(item) == ""
+    assert github.revision_digest(item, DEFAULT_FIELDS) == ""
     assert github.revision("2026-02-03T04:05:06Z", "") == "2026-02-03T04:05:06Z"
     listed = {**item, "ignore_labels": ["wontfix", "bug"]}
-    digest = github.ignore_digest(listed)
+    digest = github.revision_digest(listed, DEFAULT_FIELDS)
     assert len(digest) == 8
     # The order a list was given in does not change it; another list does.
-    assert github.ignore_digest({**item, "ignore_labels": ["bug", "wontfix"]}) == digest
-    assert github.ignore_digest({**item, "ignore_issue_authors": ["bug", "wontfix"]}) != digest
+    assert (
+        github.revision_digest({**item, "ignore_labels": ["bug", "wontfix"]}, DEFAULT_FIELDS)
+        == digest
+    )
+    other = {**item, "ignore_issue_authors": ["bug", "wontfix"]}
+    assert github.revision_digest(other, DEFAULT_FIELDS) != digest
     assert github.revision("2026-02-03T04:05:06Z", digest) == f"2026-02-03T04:05:06Z#{digest}"
+
+
+def test_a_changed_history_field_list_changes_the_revision() -> None:
+    """The default fields keep the digest an ignore list alone gives, so an upgrade
+    rewrites nothing; any other list, [] among them, writes every issue again."""
+    item = {"type": "repository", "id": REPO, "owner": "acme", "name": "api"}
+    listed = {**item, "ignore_labels": ["wontfix"]}
+    plain = github.revision_digest(listed, DEFAULT_FIELDS)
+    fewer = github.revision_digest(item, ("status",))
+    assert len(fewer) == 8 and fewer != github.revision_digest(item, ())
+    assert github.revision_digest(listed, ("status",)) not in (plain, fewer)
+    assert github.revision_digest(item, ("status",)) == fewer
+    # A pull request's document holds no History: its digest is the ignore lists' alone.
+    assert github.pull_digest(listed) == plain and github.pull_digest(item) == ""
 
 
 def test_an_issue_is_tagged_with_its_repository_state_and_labels() -> None:
@@ -116,6 +164,92 @@ def test_the_document_carries_the_exact_dates_and_names_people_by_user_id() -> N
     assert "501" not in doc.text and "502" not in doc.text
 
 
+ISSUE_URL = "https://github.com/acme/api/issues/12"
+
+
+def _item(kind: str, minute: int, **kw: Any) -> dict[str, Any]:
+    return {
+        "__typename": kind,
+        "id": f"node-{minute}",
+        "createdAt": f"2026-01-06T00:{minute:02d}:00Z",
+        "actor": {"__typename": "User", "login": "cy", "databaseId": 503},
+        **kw,
+    }
+
+
+def test_each_timeline_item_is_one_change_of_its_field() -> None:
+    fields = EVENT_FIELDS["github"]
+    nodes = [
+        _item("ClosedEvent", 1, stateReason="NOT_PLANNED", url=f"{ISSUE_URL}#event-1"),
+        _item("ReopenedEvent", 2),
+        _item("AssignedEvent", 3, assignee={"__typename": "User", "login": "dee"}),
+        _item("UnassignedEvent", 4, assignee={"__typename": "User", "login": "dee"}),
+        _item("LabeledEvent", 5, label={"name": "bug"}),
+        _item("UnlabeledEvent", 6, label={"name": "bug"}),
+        _item("RenamedTitleEvent", 7, previousTitle="Old", currentTitle="New"),
+        _item("MilestonedEvent", 8, milestoneTitle="v2"),
+        _item("DemilestonedEvent", 9, milestoneTitle="v2"),
+        _item("ClosedEvent", 10, actor={"__typename": "Bot", "login": "triage[bot]"}),
+    ]
+    events = github.field_changes(nodes, fields, issue_url=ISSUE_URL)
+    assert [(e.field, e.from_value, e.to_value) for e in events] == [
+        ("status", "open", "closed (not planned)"),
+        ("status", "closed", "open"),
+        ("assignee", "", "dee"),
+        ("assignee", "dee", ""),
+        ("labels", "", "bug"),
+        ("labels", "bug", ""),
+        ("title", "Old", "New"),
+        ("milestone", "", "v2"),
+        ("milestone", "v2", ""),
+        ("status", "open", "closed"),
+    ]
+    first = events[0]
+    assert (first.actor, first.actor_id, first.actor_non_human) == ("cy", "id:503", False)
+    assert first.at == datetime(2026, 1, 6, 0, 1, tzinfo=UTC)
+    assert (first.url, first.event_id) == (f"{ISSUE_URL}#event-1", "node-1")
+    # An item without a link of its own cites the issue; a bot actor is non-human.
+    assert events[1].url == ISSUE_URL
+    assert events[-1].actor_non_human
+
+
+def test_a_closed_item_shows_its_reason_by_the_fields_chosen() -> None:
+    closed = [_item("ClosedEvent", 1, stateReason="NOT_PLANNED")]
+    shown = github.field_changes(closed, ("status", "resolution"), issue_url=ISSUE_URL)
+    assert [(e.field, e.to_value) for e in shown] == [("status", "closed (not planned)")]
+    (alone,) = github.field_changes(closed, ("resolution",), issue_url=ISSUE_URL)
+    assert (alone.field, alone.from_value, alone.to_value) == ("resolution", "", "not planned")
+    (bare,) = github.field_changes(closed, ("status",), issue_url=ISSUE_URL)
+    assert bare.to_value == "closed"
+    # A closing that names no reason, as an older one does, is a resolution to `closed`.
+    reasonless = [_item("ClosedEvent", 4, stateReason=None)]
+    (older,) = github.field_changes(reasonless, ("resolution",), issue_url=ISSUE_URL)
+    assert (older.field, older.from_value, older.to_value) == ("resolution", "", "closed")
+    # A field outside the list is never emitted, whatever the timeline answers.
+    others = [_item("ReopenedEvent", 2), _item("LabeledEvent", 3, label={"name": "bug"})]
+    assert github.field_changes(others, ("assignee",), issue_url=ISSUE_URL) == ()
+
+
+def test_the_timeline_is_asked_for_the_types_of_the_chosen_fields_alone() -> None:
+    assert github.timeline_types(DEFAULT_FIELDS) == (
+        "ASSIGNED_EVENT",
+        "CLOSED_EVENT",
+        "REOPENED_EVENT",
+        "UNASSIGNED_EVENT",
+    )
+    assert github.timeline_types(("title",)) == ("RENAMED_TITLE_EVENT",)
+    assert github.timeline_types(()) == ()
+    assert set(github.TIMELINE_TYPES) == set(EVENT_FIELDS["github"])
+
+
+def test_a_history_counts_every_item_of_its_types() -> None:
+    nodes = [_item("ReopenedEvent", 1), _item("ReopenedEvent", 2)]
+    history = github.history_of(nodes, 40, ("status",), issue_url=ISSUE_URL)
+    assert (len(history.events), history.total, history.more) == (2, 40, False)
+    record = github.record_of(_entry(), [], REPO, history)
+    assert (len(record.events), record.events_total) == (2, 40)
+
+
 def test_ignored_labels_and_authors_compare_in_any_case() -> None:
     item = {
         "ignore_labels": ["area: planner"],
@@ -125,13 +259,69 @@ def test_ignored_labels_and_authors_compare_in_any_case() -> None:
     assert github.ignored(_entry(), item) == "label"
     assert github.ignored(_entry(), {"ignore_issue_authors": ["ANA".lower()]}) == "issue_author"
     assert github.ignored(_entry(), {"ignore_labels": ["wontfix"]}) == ""
+    # The label an unread record names is the list's own spelling, the issue's first.
+    assert github.ignored_label(_entry(), {"ignore_labels": ["area: planner", "bug"]}) == "bug"
+    assert github.ignored_label(_entry(), item) == "area: planner"
+    assert github.ignored_label(_entry(), {"ignore_issue_authors": ["ana"]}) == ""
     record = github.record_of(
         _entry(), [_comment(author={"login": "Ben", "databaseId": 502})], REPO
     )
     lists = github.ignore_lists(record, {"ignore_comment_authors": ["ben"]})
-    assert lists.comment_authors == frozenset({"Ben"})
+    assert lists.comment_authors == frozenset({("Ben", False)})
     composed = compose_issue(record, lists, store_kind="github")
     assert composed is not None and "Seen on the main branch" not in composed.text
+
+
+@pytest.mark.parametrize("listed", ["build-helper[bot]", "build-helper"])
+def test_a_bot_s_login_matches_an_ignore_list_with_or_without_its_bot_suffix(
+    listed: str,
+) -> None:
+    """Fails when a bot's comment escapes a list naming it in the other spelling: REST
+    ends a bot's login with `[bot]` and GraphQL, which reads the comments, does not."""
+    rest_bot = {"login": "Build-Helper[bot]", "id": 900, "type": "Bot"}
+    graphql_bot = {"__typename": "Bot", "login": "Build-Helper", "databaseId": 900}
+    assert github.ignored(_entry(user=rest_bot), {"ignore_issue_authors": [listed]}) == (
+        "issue_author"
+    )
+    said = [_comment(author=graphql_bot, body="Build passed."), _comment(url="u2")]
+    record = github.record_of(_entry(), said, REPO)
+    lists = github.ignore_lists(record, {"ignore_comment_authors": [listed]})
+    assert lists.comment_authors == frozenset({("Build-Helper", True)})
+    composed = compose_issue(record, lists, store_kind="github")
+    assert composed is not None and composed.dropped["ignored_author"] == 1
+    assert "Build passed." not in composed.text and "Seen on the main branch" in composed.text
+
+
+def test_a_bot_s_spelling_in_an_ignore_list_never_names_a_person() -> None:
+    """Fails when `<name>[bot]` drops the person `<name>`, whose login GitHub keeps apart
+    from the bot's."""
+    item = {"ignore_issue_authors": ["ana[bot]"], "ignore_comment_authors": ["ben[bot]"]}
+    assert github.ignored(_entry(), item) == ""
+    record = github.record_of(_entry(), [_comment()], REPO)
+    assert github.ignore_lists(record, item) == IgnoreLists()
+    assert not github.listed_login({"ana[bot]"}, "ana", bot=False)
+    assert github.listed_login({"ana"}, "ANA", bot=False)
+
+
+def test_a_listed_bot_s_comments_leave_and_a_person_of_its_login_keeps_theirs() -> None:
+    """Fails when the bot `ana[bot]`, whose comment GraphQL gives the login `ana`, takes the
+    comments of the person `ana` with its own."""
+    bot = {"__typename": "Bot", "login": "ana", "databaseId": 900}
+    person = {"__typename": "User", "login": "ana", "databaseId": 501}
+    said = [
+        _comment(author=bot, body="Build passed."),
+        _comment(author=person, body="Fixed by the planner rewrite.", url="u2"),
+    ]
+    record = github.record_of(_entry(), said, REPO)
+    lists = github.ignore_lists(record, {"ignore_comment_authors": ["ana[bot]"]})
+    composed = compose_issue(record, lists, store_kind="github")
+    assert composed is not None and composed.dropped["ignored_author"] == 1
+    assert "Build passed." not in composed.text
+    assert "Fixed by the planner rewrite." in composed.text
+    # A bare login names both accounts.
+    lists = github.ignore_lists(record, {"ignore_comment_authors": ["ana"]})
+    both = compose_issue(record, lists, store_kind="github")
+    assert both is not None and both.dropped["ignored_author"] == 2
 
 
 def _credential(**kw: Any) -> str:

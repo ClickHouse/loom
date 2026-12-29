@@ -34,6 +34,8 @@ const INFO = {
   visibility: "private",
   attribution_opt_out: [],
   label_person_writes: false,
+  decision_categories: [],
+  mine_uploads: false,
   label_settings: null,
   created_at: "",
   updated_at: "",
@@ -147,6 +149,31 @@ describe("the label settings", () => {
       { text: "Nobody checked loses reach", warning: false },
       { text: "Checked 200 of 3,000 people one by one, admins first: more may lose reach.", warning: false },
     ]);
+  });
+
+  // Fails when a working_for change's counts are missing before Confirm, or a capped
+  // delegator count reads as exact.
+  it("shows what the named bots read before Confirm, marking a capped count", () => {
+    const counts = {
+      ...PREVIEW,
+      working_for_rows: 1200,
+      working_for_rows_not_by_named_bots: 800,
+      working_for_delegators_without_grant: 5000,
+      working_for_delegators_capped: true,
+    };
+    expect(labelPreviewLines(counts, NAMESPACE).map((l) => l.text)).toEqual([
+      "12 people and 2 groups lose reach",
+      "340 rows are withheld",
+      "Admins who lose this namespace's administration: ada@example.com, bo@example.com (and 1 more)",
+      "Rows in this namespace: 1,200",
+      "Rows not written by these bots: 800",
+      "Delegators of these bots with no grant here: 5,000+",
+      "You keep reach.",
+    ]);
+    const exact = labelPreviewLines({ ...counts, working_for_delegators_capped: false }, NAMESPACE);
+    expect(exact.map((l) => l.text)).toContain("Delegators of these bots with no grant here: 5,000");
+    const none = labelPreviewLines({ ...PREVIEW, working_for_rows: null }, NAMESPACE);
+    expect(none.some((l) => l.text.startsWith("Rows in this"))).toBe(false);
   });
 
   // Fails when a stale confirm is shown as a plain failure or offers Confirm again.

@@ -298,6 +298,8 @@ async def test_an_unreadable_directory_refuses_the_set(world: dict[str, Any], ds
     assert await _definitions(org) == []
 
 
+# A user's residue reads ClickHouse's history for the memories that name the user.
+@pytest.mark.usefixtures("ch")
 async def test_the_user_step_rewrites_only_the_user_s_definitions_and_the_residue_counts_them(
     world: dict[str, Any],
 ) -> None:

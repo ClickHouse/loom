@@ -1006,7 +1006,7 @@ async def test_a_native_command_chunks_as_the_http_op_does_under_an_override(
         retirement.get_gate().enrolled = True
 
     monkeypatch.setattr(pc, "register_process", _register)
-    for name in ("load_active_configuration", "_retire_until"):
+    for name in ("load_active_configuration", "_retire_until", "retire_dead_on_host"):
         monkeypatch.setattr(pc, name, _noop)
     monkeypatch.setattr(pc, "drain_task_sets", _noop)
     monkeypatch.setattr(pc, "flush_registered_buffers", _noop)
@@ -1247,3 +1247,13 @@ async def test_a_live_knowledge_rerank_default_names_a_configured_endpoint(
     for value in ("acme", "none", "builtin:openai"):
         await so.change(name, value)
         assert settings.knowledge_search_rerank_default == value
+
+
+def test_the_capacity_class_takes_a_built_class_alone() -> None:
+    # 1b and larger are not built: the field's type refuses them, which settings.set
+    # answers with 422.
+    assert so.check_field("capacity_class", "10m") == "10m"
+    assert so.check_field("capacity_class", "") == ""
+    for unbuilt in ("1b", "10b", "100b", "10M"):
+        with pytest.raises(ValidationError, match="capacity_class"):
+            so.check_field("capacity_class", unbuilt)

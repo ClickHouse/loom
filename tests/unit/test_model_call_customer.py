@@ -787,6 +787,7 @@ def test_code_ingest_names_each_repos_org_in_its_commits_bootstrap_and_walk(
 
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget, repo_registry
+    from tests.unit.claims_fake import held_leases
 
     seen: list[str] = []
     cfg = SimpleNamespace(
@@ -805,10 +806,13 @@ def test_code_ingest_names_each_repos_org_in_its_commits_bootstrap_and_walk(
 
     async def run_repo(cfg: Any, result: Any, budget: Any) -> Any:
         await _model_call(seen)
-        return SimpleNamespace(cfg=cfg, bootstrap=True, walk=True, documents=False)
+        return pass_budget.RepoPass(cfg, None, "", "", False, bootstrap=True, walk=True)
 
     async def leg(plan: Any, result: Any, budget: Any) -> None:
         await _model_call(seen)
+
+    async def no_drain(plan: Any) -> bool:
+        return False
 
     monkeypatch.setattr(repo_registry, "refresh_db_repos", nothing)
     monkeypatch.setattr(w, "_inactive_namespaces", nothing)
@@ -820,6 +824,8 @@ def test_code_ingest_names_each_repos_org_in_its_commits_bootstrap_and_walk(
     monkeypatch.setattr(w, "_run_repo", run_repo)
     monkeypatch.setattr(w, "_bootstrap_leg", leg)
     monkeypatch.setattr(w, "_walk_leg", leg)
+    monkeypatch.setattr(w, "_owes_drain", no_drain)
+    held_leases(monkeypatch)
     result = pass_budget.CodeIngestResult()
     asyncio.run(w._run(result))
     assert seen == ["acme"] * 3 and not result.errors
@@ -987,9 +993,9 @@ def test_the_entity_extractor_names_each_rows_org(metered, monkeypatch, caplog) 
     async def under_cap(pairs: Any) -> dict[Any, bool]:
         return dict.fromkeys(pairs, False)
 
-    async def extract(value: str) -> list[str]:
+    async def extract(value: str) -> ee.Named:
         await _model_call(seen)
-        return ["alice"]
+        return ee.Named(["alice"], {})
 
     monkeypatch.setattr(ee, "namespaces_over_cap", under_cap)
     monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
@@ -1042,7 +1048,9 @@ def test_the_profile_fold_names_the_identitys_org(metered, monkeypatch, caplog) 
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            return [{"memory_id": "m1", "value": "prefers tea", "since": "2026-01-01"}]
+            # A plain fact, with the namespace and label columns its read selects.
+            label = {"namespace": "ns", "label_set_id": 0, "reach_removed": []}
+            return [{"memory_id": "m1", "value": "prefers tea", "since": "2026-01-01", **label}]
 
     written: list[str] = []
 

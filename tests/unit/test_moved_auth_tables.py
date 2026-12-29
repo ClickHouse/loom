@@ -184,7 +184,12 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/governance_fields.py:<module>": "classification",
         "server/core/governance_journal.py:<module>": "classification",
         "server/auth/machines.py:verify_any_workload": "pg:server.auth.pg_machines.of_issuer",
+        "server/auth/machines.py:by_client_id_url": "pg:server.auth.pg_machines.by_client_id_url",
+        "server/auth/machines.py:client_id_url_registered": (
+            "pg:server.auth.pg_machines.client_id_url_registered"
+        ),
         "server/auth/machines.py:_copy_page": "copy",
+        "server/auth/machines.py:orgs_of": "pg:server.auth.pg_machines.orgs_of",
         # The admin listing's bot orgs, read from the registry under Postgres.
         "server/auth/revocation.py:_ch_active": "pg:server.auth.pg_machines.orgs_of",
         "server/auth/revocation.py:named_orgs": "pg:server.auth.pg_machines.orgs_of",
@@ -264,8 +269,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/revocation.py:_copy_page": "copy",
         "server/core/governance_fields.py:<module>": "classification",
         "server/core/governance_journal.py:<module>": "classification",
-        # REVOKED, which `revoked_among` reads under ClickHouse-only.
+        # REVOKED, which `revoked_among` and `org_revoked` read under ClickHouse-only.
         "server/cli/instance_export.py:<module>": "pg:server.auth.pg_revocation.outright_among",
+        "server/cli/cell_move_inventory.py:<module>": "classification",
         "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
@@ -318,7 +324,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/scim.py:find": "pg:server.auth.pg_scim.find",
         "server/auth/scim.py:page": "pg:server.auth.pg_scim.page",
         "server/auth/scim.py:any_deactivated": "pg:server.auth.pg_scim.any_deactivated",
+        "server/auth/scim.py:inactive": "pg:server.auth.pg_scim.inactive",
         "server/auth/scim.py:deleted_subjects": "pg:server.auth.pg_scim.deleted_subjects",
+        "server/auth/scim.py:addresses_held": "pg:server.auth.pg_scim.addresses_held",
         "server/auth/scim.py:_row": "pg:server.auth.pg_scim.get",
         "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
         "server/auth/scim.py:_write": "pg:server.auth.pg_scim.upsert",
@@ -333,6 +341,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/cli/instance_export.py:<module>": "pg:server.auth.pg_scim.deactivated_among",
         # `_NAMED`, the sets whose members a restore's event names: it reads no row.
         "server/cli/journal_widening.py:<module>": "classification",
+        "server/cli/cell_move_inventory.py:<module>": "classification",
         "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
@@ -350,7 +359,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/governance_fields.py:record_place": "classification",
         # Whether an override holds a recorded change, judged on the row its caller read.
         "server/core/governance_fields.py:_holds_field": "classification",
-        "server/core/runtime_overrides.py:load": "pg:server.core.pg_overrides.rows",
+        "server/core/runtime_overrides.py:stored": "pg:server.core.pg_overrides.rows",
         "server/core/runtime_overrides.py:copy_step": "copy",
         "server/core/backup_groups.py:<module>": "classification",
         # A replay plans an override from its record and the restored row: it reads no row.
@@ -402,7 +411,10 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/sso_links.py:copy_step": "copy",
         "server/core/governance_fields.py:<module>": "classification",
         "server/auth/login.py:resolve_identity_for_email": "pg:server.auth.pg_sso_links.reaching",
-        "server/auth/reader_identity.py:resolve_reader": "pg:server.auth.pg_sso_links.reader_rows",
+        # The readers' ClickHouse-only statements (`_READER_SQL`, `_READERS_SQL`), and their
+        # Postgres forms (`reader_rows`, `reader_rows_many`), which `resolve_reader` and
+        # `resolve_readers` send instead.
+        "server/auth/reader_identity.py:<module>": "pg:server.auth.pg_sso_links.reader_rows_many",
         "server/auth/scim.py:_subjects": "pg:server.auth.pg_sso_links.reaching",
         "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
         "server/auth/scim_people.py:_Decision.linked_since": (
@@ -441,9 +453,9 @@ MOVED: dict[str, dict[str, str]] = {
         # The ties of several keys and addresses at once, and their Postgres form beside them.
         "server/auth/aliases.py:_ties_in_clickhouse": "pg:server.auth.aliases._ties_in_postgres",
         "server/auth/aliases.py:_ties_in_postgres": "pg:server.auth.aliases._ties_in_postgres",
-        "server/auth/reader_identity.py:resolve_reader": "pg:server.auth.pg_sso_links.reader_rows",
-        # The grant map's ClickHouse-only statement (`_TIES_AND_RANKS`), and its Postgres
-        # form, which `_read_in_postgres` sends instead.
+        "server/auth/reader_identity.py:<module>": "pg:server.auth.pg_sso_links.reader_rows_many",
+        # A person's spellings under ClickHouse-only (`_SPELLINGS`, sent in
+        # `_PERSON_GRANTS`), and its Postgres form, which `_read_in_postgres` sends instead.
         "server/core/grant_cache.py:<module>": "pg:server.core.grant_cache._read_in_postgres",
         "server/core/grant_cache.py:_pg_read_sql": "pg:server.core.grant_cache._pg_read_sql",
         "server/core/label_scope.py:<module>": "classification",
@@ -527,7 +539,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/instances.py:beat": "pg:server.core.pg_instances.upsert",
         # `read_live`'s KeeperMap read: under Postgres it reads `pg_instances.live`.
         "server/core/instances.py:_read_live_keeper": "ch_only",
-        "server/core/instances.py:read_below": "pg:server.core.pg_instances.below",
+        "server/core/instances.py:read_below_both": "pg:server.core.pg_instances.below",
         "server/core/instances.py:_prune": "pg:server.core.pg_instances.prune",
         "server/core/instances.py:copy_step": "copy",
         "server/core/backup_groups.py:<module>": "classification",

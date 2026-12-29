@@ -20,8 +20,12 @@ from server.core.llm_free import reads_llm_free
 from server.core.shielded import to_its_end
 from server.memory.api.models_search import SEARCH_ENTITY_FILTER_MAX, MemorySearchInput
 from server.memory.app import identity as identity_app
+from server.memory.app import type_filter
 from server.memory.app.identity import EntityIdentity
 from server.memory.app.private_notes import PrivateReach
+from server.memory.app.recall_credit import CreditDecision
+from server.memory.app.search import type_check
+from server.memory.app.search.context import NamespaceOrder
 from server.memory.app.search.query_plan import _enrichment_parser_gate_active
 from server.memory.domain.graph_quality import names_only
 from server.memory.domain.search_types import Overlay
@@ -60,11 +64,12 @@ class _SearchRun:
     # Where the caller's private notes are (`private.launch_reach`); None when the request
     # gets none.
     private_reach_task: asyncio.Task[PrivateReach | None] | None = None
+    # The recall-credit decision (`launch_recall_decision`); None when the pass cannot
+    # credit (auto-touch off, or merged into its parent).
+    recall_decision_task: asyncio.Task[CreditDecision] | None = None
     # Scope, filled before the embed (parser-gate prelaunch) or after it.
     namespaces: list[str] = field(default_factory=list)
-    # Whether `namespaces` is a priority order (a scoped token's), and the
-    # caller's namespaces the all_mine fan-out cut at its cap.
-    order_authoritative: bool = False
+    namespace_order: NamespaceOrder = "directory"
     namespaces_skipped: list[str] = field(default_factory=list)
     # The caller's namespaces of the fan-out that the request's audience cut, which the
     # search counts candidates of and serves none of (`audience_count`); None for a search
@@ -77,6 +82,11 @@ class _SearchRun:
     identity_by_ns: dict[str, EntityIdentity] = field(default_factory=dict)
     identity_task: asyncio.Task[_Names] | None = None
     identity_prelaunched: bool = False
+    # Under `entity_type`, the read of the type's entity names in each namespace it resolved
+    # in (`type_check.settle`): phase 9 resolves the type and narrows `namespaces` before
+    # the embed, the read overlaps the embed, and phase 11 awaits it into `type_scope`.
+    type_task: asyncio.Task[type_check.TypeScope] | None = None
+    type_scope: type_check.TypeScope | None = None
     # Set once the retrieval stages ran; read by the fallback, verdict and
     # output phases (every return path reports the same values).
     ns_calibration: Any = None
@@ -108,9 +118,10 @@ class _SearchRun:
         await self.close(failure=failure)
 
     def cancel_pending(self) -> list[asyncio.Task[Any]]:
-        """Cancel every task this pass launched that is still running. The normal path has
-        awaited them all; an exception, or a `wait_for` timeout cancelling a re-entrant pass,
-        would otherwise leave their ClickHouse reads running after the search returned."""
+        """Cancel every task this pass launched that is still running: what an early return,
+        an exception or a `wait_for` timeout cancelling a re-entrant pass left unawaited,
+        and a recall-credit decision that no served hit needed. The closer read a cancelled
+        decision joined is shared and runs on (`recall_credit._CLOSER_READS`)."""
         tasks = [
             task
             for task in (
@@ -120,7 +131,9 @@ class _SearchRun:
                 self.taken_up_namespaces_task,
                 self.private_reach_task,
                 self.identity_task,
+                self.type_task,
                 self.term_task,
+                self.recall_decision_task,
                 *self.side_tasks,
             )
             if task is not None
@@ -149,13 +162,14 @@ class _SearchRun:
 
 
 def _launch_scope_reads(input: MemorySearchInput) -> _SearchRun:
-    """Phase 4: launch the config-plane reads (rerank config, calibration,
-    fan-out namespaces, taken-up namespaces, private notes) as tasks so they overlap the
-    plan/LLM/embed phases, and note whether the token's namespace order is
-    authoritative."""
+    """Phase 4: launch the config-plane reads (rerank config, calibration, fan-out
+    namespaces, taken-up namespaces, private notes) as tasks so they overlap the
+    plan/LLM/embed phases, and start the recall-credit decision (`launch_recall_decision`),
+    which runs on the pass's scan slots beside retrieval."""
     from server.memory.app.embedder_calibration import resolve_calibration
     from server.memory.app.rerank import get_namespace_rerank_config
     from server.memory.app.search import private, taken_up
+    from server.memory.app.search.telemetry import launch_recall_decision
 
     # Config-plane reads depend only on request identity, so they run
     # concurrently with the plan/LLM/embed stages and are awaited at first use.
@@ -180,6 +194,7 @@ def _launch_scope_reads(input: MemorySearchInput) -> _SearchRun:
         fanout_task=_fanout_task,
         taken_up_namespaces_task=taken_up.launch_take_up_read(input),
         private_reach_task=private.launch_reach(input),
+        recall_decision_task=launch_recall_decision(input),
     )
 
 
@@ -194,7 +209,9 @@ async def _settle_namespaces(
     if run.fanout_task is not None:
         fanout = await run.fanout_task
         run.namespaces, run.namespaces_skipped = fanout.split(input.namespace)
-        run.order_authoritative = fanout.ordered
+        run.namespace_order = (
+            "named" if fanout.named else "token" if fanout.ordered else "directory"
+        )
         run.audience_cut = fanout.audience_cut
     actual_work["namespace_count"] = len(run.namespaces)
 
@@ -236,14 +253,25 @@ async def _prelaunch_canonical_lookup(
     llm_query_entities: list[str],
     actual_work: dict[str, Any],
 ) -> None:
-    """Phase 9 (parser gate only): resolve the namespace + entity scope before
-    the embed and launch the identity read of the asked names so it overlaps the embed
-    RTT. Writes the scope and the task into `run`; gate off leaves `run`
-    untouched and the scope is resolved serially after the embed."""
-    if not _enrichment_parser_gate_active(input):
+    """Phase 9 (parser gate or `entity_type`): resolve the namespace + entity scope before
+    the embed and launch the identity read of the asked names, and the read of the type's
+    entity names (`type_check.settle`), so they overlap the embed RTT. The type resolves
+    first (`resolve_each`, its snapshots mostly cached), so a type that names an accepted
+    one nowhere is refused before any provider call, and a namespace it names none in is
+    neither searched, counted nor read for names. Writes the scope and the tasks into
+    `run`; otherwise `run` is left untouched and the scope is resolved serially after the
+    embed."""
+    typed = type_check.asked(input)
+    if not typed and not _enrichment_parser_gate_active(input):
         return
     await _settle_namespaces(input, run, actual_work)
     asked = _entity_filter(input, llm_query_entities)
+    if typed:
+        resolved = await type_filter.resolve_each(input.org, run.namespaces, str(input.entity_type))
+        run.namespaces = [ns for ns in run.namespaces if ns in resolved.filters]
+        actual_work["namespace_count"] = len(run.namespaces)
+        run.type_task = create_deferred_task(type_check.settle(input, resolved))
+        run.type_task.add_done_callback(_retain_task_result)
     if asked:
         run.identity_task = create_deferred_task(_search_names(input, run, asked))
         run.identity_task.add_done_callback(_retain_task_result)
@@ -258,8 +286,10 @@ async def _resolve_entity_scope(
 ) -> None:
     """Phase 11: settle the namespaces searched and the names each namespace's legs bind
     — serially here, or by awaiting the read phase 9 prelaunched. A cluster above 256
-    names is cut with `identity_capped`; a failed read answers names as written.
-    Writes the result into `run`."""
+    names is cut with `identity_capped`; a failed read answers names as written. Under
+    `entity_type`, each namespace's names of the type, which phase 9 started reading
+    (`type_check.settle`) over the namespaces the type resolved in. Writes the result into
+    `run`."""
     names: _Names | None = None
     if not run.identity_prelaunched:
         # Default (serial) path: entity-filter build, namespace resolution and the
@@ -271,6 +301,8 @@ async def _resolve_entity_scope(
     elif run.identity_task is not None:
         # Parallel path: the read was launched before the embed and overlapped its RTT.
         names = await run.identity_task
+    if run.type_task is not None:
+        run.type_scope = await run.type_task
     if names is None:
         return
     run.identity_by_ns, run.entity_filter_by_ns = names

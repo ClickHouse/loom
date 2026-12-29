@@ -96,6 +96,9 @@ export const ITEM_KEY = "Item key";
 /** Under the Item key field while a kind is picked and no key is typed. */
 export const ITEM_KEY_NEEDED = "Type the item's key to filter by one item, or pick Any kind.";
 export const REQUEST_ID = "Request id";
+export const RUN_ID = "Run id";
+export const RUN_FILTER_IGNORED =
+  "This server is a release behind and ignored the run filter. The list shows the reads of every run.";
 export const APPLY_FILTERS = "Apply filters";
 export const CLEAR_FILTERS = "Clear filters";
 export const OPEN_REQUEST = "Open request";
@@ -134,9 +137,9 @@ export const RECEIPT_COLUMNS = {
 } as const;
 
 export const LOADING_READS = "Loading reads…";
-export const NO_READS = "No reads in this window";
+export const NO_READS = "No read receipts in this window";
 export const NO_READS_DETAIL =
-  "A receipt is written for each item a read returns in a namespace you administer, and lists here once someone reads.";
+  "Check the time window and which namespaces you administer. Receipts can arrive late, expire or be missing.";
 export const PAGE_EXPIRED = "This page expired. Start again from the first page.";
 export const FIRST_PAGE = "Start again";
 export const NO_ADMIN = "You administer no namespace in this organization, so it has no reads to show you.";

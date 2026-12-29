@@ -27,6 +27,8 @@ PERSON_ONLY_OPS: Mapping[str, str] = {
 }
 # The fields only a person sends, by op.
 PERSON_ONLY_FIELDS: Mapping[str, tuple[str, ...]] = {
+    "knowledge.source.update": ("mailbox_attestations", "mailbox_credential_ack"),
+    "knowledge.source.worker_assign": ("mailbox_attestations", "mailbox_credential_ack"),
     "knowledge.update_metadata": ("protected", "hidden_visible"),
     "namespace.register": (
         "protected_prefixes",
@@ -58,6 +60,12 @@ def person_only_reason(op: str, body: Mapping[str, Any]) -> str:
     """What the call does that only a person does; '' when nothing."""
     if op in PERSON_ONLY_OPS:
         return PERSON_ONLY_OPS[op]
+    if op == "grants.create" and str(body.get("subject") or "").strip().lower() == "public":
+        # A dry run, or a call without a hash, only previews. Only a JSON true reads as a
+        # dry run here, so a confirm is never asked as a preview.
+        if body.get("dry_run") is True or not body.get("preview_sha256"):
+            return "it previews opening a collection to anyone"
+        return "it opens a collection to anyone"
     sent = [f for f in PERSON_ONLY_FIELDS.get(op, ()) if body.get(f) is not None]
     return f"it sets {', '.join(sent)}" if sent else ""
 

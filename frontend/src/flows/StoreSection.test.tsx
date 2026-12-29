@@ -370,10 +370,10 @@ describe("store words", () => {
 
   it("words the held deletions and the three steps out of the hold", () => {
     expect(storeHeldLines(4)).toEqual([
-      "Zoom deleted 4 copies at once, more than Loom removes on its own: none was removed.",
+      "Loom holds 4 copies of meetings Zoom deleted or trashed, more than it removes on its own: none was removed.",
       STORE_WORDS.heldSteps,
     ]);
-    expect(storeHeldLines(1)[0]).toMatch(/^Zoom deleted 1 copy at once/);
+    expect(storeHeldLines(1)[0]).toMatch(/^Loom holds 1 copy of meetings/);
     expect(storeHeldLines(0)).toEqual([]);
     expect(storeHeldLines(null)).toEqual([]);
   });

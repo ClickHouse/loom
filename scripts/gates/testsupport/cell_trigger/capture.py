@@ -135,10 +135,10 @@ class Codec:
     def __init__(self, specification):
         self.p = specification
         need(
-            len(self.p["memory_fields"]) == 73
-            and len(set(self.p["memory_fields"])) == 73
+            len(self.p["memory_fields"]) == 74
+            and len(set(self.p["memory_fields"])) == 74
             and set(self.p["memory_types"]) == set(self.p["memory_fields"])
-            and len(self.p["sparse_defaults"]) == 53
+            and len(self.p["sparse_defaults"]) == 54
             and len(self.p["audit_fields"]) == 13,
             "closed protocol",
         )

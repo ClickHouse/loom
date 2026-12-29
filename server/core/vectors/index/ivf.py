@@ -104,6 +104,13 @@ class Assigned:
     band: int
 
 
+def wants_clusters(rows: int, *, scan_rows: int) -> bool:
+    """Whether a graph scope whose coded copy holds `rows` live rows has that copy
+    clustered: once it reaches `scan_rows`, the class's scan threshold, so a search its
+    graph cannot serve reads the probed clusters rather than every row."""
+    return rows >= scan_rows
+
+
 def clusters_for(rows: int, target: int, dim: int) -> tuple[int, str | None]:
     """Clusters to train for `rows` vectors of `dim` dimensions at `target` rows a
     cluster, and what capped them: `router` at MAX_CLUSTERS, `sample_memory` where the
@@ -135,7 +142,7 @@ def unit_rows(vectors: np.ndarray) -> np.ndarray:
     return out / np.where(norms > 0, norms, 1.0)
 
 
-def _going_on() -> None:
+def going_on() -> None:
     """The `stop` of a training no caller can stop."""
 
 
@@ -210,7 +217,7 @@ def train(
     deadline: float,
     batch: int = BATCH,
     iters: int = ITERATIONS,
-    stop: Callable[[], None] = _going_on,
+    stop: Callable[[], None] = going_on,
 ) -> Trained:
     """Unit centroids of `sample` (float16 or float32 rows), by k-means++ seeds picked
     within half the time left before `deadline` (`time.monotonic()`), then mini-batch
@@ -382,6 +389,21 @@ def clamp(
         kept.append(cid)
         total += sizes.get(cid, 0)
     return kept, False
+
+
+def widens(centroids: Centroids, probes: int, scan_threshold: int) -> bool:
+    """Whether twice the probes are more clusters that the clamp would not cut: the
+    fresh tier and the largest clusters of that many stay within `scan_threshold`.
+    Probes that cover every cluster a route takes already widen nothing: an emptied one
+    is read whatever the probes (`probe_ids`). A build's recall check doubles its probes
+    while they widen the read."""
+    empty = set(centroids.empty)
+    routed = [int(c) for c in centroids.ids if int(c) not in empty]
+    wider = min(len(routed), probes * 2)
+    if wider == min(len(routed), probes):
+        return False
+    largest = sorted((centroids.sizes.get(c, 0) for c in routed), reverse=True)[:wider]
+    return centroids.sizes.get(0, 0) + sum(largest) <= scan_threshold
 
 
 def probe_ids(

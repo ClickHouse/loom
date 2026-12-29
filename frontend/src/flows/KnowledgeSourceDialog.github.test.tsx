@@ -1,8 +1,8 @@
 /**
  * A GitHub add: the App's id, the installation's id and its private key, the repositories
  * and their ignore lists, and a dry run that answers a checklist. A refused line keeps Add
- * off, a private repository needs the person's statement before Add, and the key is never
- * shown.
+ * off, a private repository needs the person's statement before Add, the History fields
+ * start at the kind's default, and the key is never shown.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addKnowledgeSource } from "../api/knowledgeSources";
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
+import { DEFAULT_EVENT_FIELDS, EVENT_FIELDS } from "../lib/discussion";
 import {
   sourceAddBody,
   type AccessRule,
@@ -135,11 +136,13 @@ describe("a GitHub add", () => {
       "Issues: Passed",
       "Mode: Passed",
     ]);
-    expect(checklist()).toHaveAttribute("aria-live", "polite");
+    expect(checklist().parentElement).toHaveAttribute("aria-live", "polite");
     // Each line's icon; its own drawing is nested in it.
-    const icons = checklist().querySelectorAll("li > div > svg");
-    expect(icons).toHaveLength(6);
-    for (const icon of icons) expect(icon).toHaveAttribute("aria-hidden", "true");
+    for (const line of lines) {
+      const icons = line.querySelectorAll("svg:not(svg svg)");
+      expect(icons).toHaveLength(1);
+      expect(icons[0]).toHaveAttribute("aria-hidden", "true");
+    }
     expect(lines[5]).toHaveTextContent("Index: every issue is copied and kept current");
     expect(add).toBeEnabled();
     const body = lastBody();
@@ -150,7 +153,7 @@ describe("a GitHub add", () => {
       private_key: "-----BEGIN PRIVATE KEY-----\nc2VjcmV0LWtleS1ib2R5...ZXN0cw\n-----END PRIVATE KEY-----\n",
     });
     fireEvent.click(add);
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("issues", undefined, true, true));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("issues", undefined, true, true, ""));
     expect(lastBody().dry_run).toBe(false);
     expect(lastBody()).not.toHaveProperty("kind_options");
     expect(document.body.textContent ?? "").not.toContain(SECRET);
@@ -184,6 +187,39 @@ describe("a GitHub add", () => {
     const refused = await screen.findByText("Permissions: Refused.");
     expect(refused.closest("li")).toHaveTextContent("issues: write is refused");
     expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows a refused add's checklist in place of the passing check's", async () => {
+    // The installation gained a write permission between the check and the add.
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => {
+      if (dryRun) return answer(true);
+      throw new ApiError({
+        status: 400,
+        code: "CREDENTIAL_REFUSED",
+        message: "the installation must hold read-only access to issues and metadata, and nothing more: issues:write",
+        detail: {
+          reason: "permission_refused",
+          permissions: ["issues:write"],
+          checks: [
+            PASSED[0],
+            {
+              name: "permissions",
+              outcome: "refused",
+              detail: "issues: write is refused: Loom reads with a read-only installation",
+            },
+          ],
+        },
+      });
+    });
+    const { container } = open();
+    fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText("Permissions: Passed.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    expect(await screen.findByText("Permissions: Refused.")).toBeInTheDocument();
+    expect(screen.getAllByRole("list", { name: "Checks" })).toHaveLength(1);
+    expect(screen.queryByText("Permissions: Passed.")).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
   });
 
@@ -307,5 +343,28 @@ describe("a GitHub add", () => {
     open(vi.fn(), false);
     expect(screen.queryByRole("radio", { name: "GitHub issues" })).toBeNull();
     expect(screen.queryByLabelText(/^App private key/)).toBeNull();
+  });
+});
+
+describe("the history fields of a GitHub add", () => {
+  it("ticks the kind's default and sends the fields only once they change", async () => {
+    vi.mocked(addKnowledgeSource).mockRejectedValue(new Error("stop"));
+    const { container } = open();
+    fill();
+    const group = screen.getByRole("group", { name: "History fields" });
+    const boxes = within(group).getAllByRole("checkbox");
+    const defaults: readonly string[] = DEFAULT_EVENT_FIELDS.github;
+    expect(boxes.map((b) => b.getAttribute("aria-checked"))).toEqual(
+      EVENT_FIELDS.github.map((f) => String(defaults.includes(f))),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(1));
+    expect(lastBody().kind_options).toBeUndefined();
+    fireEvent.click(within(group).getByRole("checkbox", { name: "Labels" }));
+    fireEvent.click(within(group).getByRole("checkbox", { name: "Resolution" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(lastBody().kind_options).toEqual({ issue_event_fields: ["status", "assignee", "labels"] });
+    expect(await axeViolations(container)).toEqual([]);
   });
 });

@@ -2,12 +2,20 @@
 fake store reads: `texts_of` answers each served decision's record fields and the quotes
 of its served edges, under the record of the decision's own identity; `find_decisions`
 answers the quotes that are the person's turns, which a record keeps whole, and the runs
-of the person's words a decision holds.
+of the person's words a decision holds, and names on each decision it finds the class its
+text is read by (`decision.read_class`), from its writer's row and the record of its
+current version, the row alone with no record version, with no record read of its own;
+`served_outcomes` lists each row's text under the class of the row and of its writer's
+active record, the strictest class where that writer holds two.
 
 A defect these fail on: a tombstoned decision judged, a deleted edge's quote read as the
 decision's, another identity's record read for a key, one record read per key rather
 than per namespace, a quote of the person's turn shorter than a run left out of
-`turn_quotes`, or a run of the person's words a decision holds left out of its `runs`."""
+`turn_quotes`, a run of the person's words a decision holds left out of its `runs`, a
+found decision named by another class than `decision.read_class` gives for its writer's
+row and the record of its current version, a listed outcome named by a class less strict
+than one of its writer's active records stores, a record read `find_decisions` sends of
+its own, or a class named after its read failed."""
 
 from __future__ import annotations
 
@@ -18,16 +26,22 @@ from typing import Any
 import pytest
 
 from server.erasure.domain import speaker_match as sm
-from server.memory.app import speaker_decisions
+from server.memory.app import decision_versions_read, speaker_decisions
+from server.memory.app.decisions import parse_record_json
+from server.memory.domain.decision_people import People
+from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.lineage import LineageEdge, MemoryKey, Quote
-from server.memory.store import decision_sources, records
-from server.memory.store.records import DecisionRecord
+from server.memory.store import decision_proposals, decision_sources, records
+from server.memory.store.records import DecisionRecord, KindRecord
 
 AGENT = "extractor"
 DOC = "zoom://acme/meetings/planning"
 K1: MemoryKey = ("eng", AGENT, "-", "-", "decision:k1")
 K2: MemoryKey = ("ops", AGENT, "-", "-", "decision:k2")
+K3: MemoryKey = ("eng", AGENT, "-", "-", "decision:k3")
 GONE: MemoryKey = ("eng", AGENT, "-", "-", "decision:gone")
+# The version read itself, kept before `_Store` puts its stand-in in its place.
+_versions = decision_versions_read.versions
 
 
 def _quote(text: str, turn_id: int | None = None, speaker: str = "") -> Quote:
@@ -101,6 +115,7 @@ class _Store:
         monkeypatch.setattr(decision_sources, "edges_of_documents", self.edges_of_documents)
         monkeypatch.setattr(decision_sources, "content_authors", self.content_authors)
         monkeypatch.setattr(records, "active_decision_records", self.active)
+        monkeypatch.setattr(decision_versions_read, "versions", self.versions)
 
     async def rows_of(self, keys: Any) -> dict[Any, Any]:
         return {k6: self.rows[k6[1:]] for k6 in keys if k6[1:] in self.rows}
@@ -119,6 +134,27 @@ class _Store:
     async def content_authors(self, org: str, ns: str, pairs: Any) -> dict[str, str]:
         return {}
 
+    async def versions(self, org: str, ns: str, keys: Any, **kw: Any) -> dict[MemoryKey, list[Any]]:
+        """Each active record as its writer's one version, which every untagged edge supports."""
+        return {
+            (ns, *r.identity, r.memory_key): [
+                VersionRead(
+                    version_id=r.record_id,
+                    said_at=None,
+                    ingested_at=r.created_at,
+                    status="active",
+                    current=True,
+                    texts={k: str(v) for k, v in parse_record_json(r.record_json).items()},
+                    people=People(),
+                    edges=(),
+                    memory_versions=(),
+                    source_class=r.source_class,
+                )
+            ]
+            for r in self.records.get(ns, [])
+            if r.memory_key in keys
+        }
+
     async def active(self, org: str, ns: str, keys: list[str]) -> list[DecisionRecord]:
         self.record_reads.append((ns, list(keys)))
         return [r for r in self.records.get(ns, []) if r.memory_key in keys]
@@ -127,6 +163,50 @@ class _Store:
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     return _Store(monkeypatch)
+
+
+def _held(
+    key: MemoryKey,
+    rid: str,
+    outcome: str,
+    source_class: str,
+    *,
+    day: int = 3,
+    status: str = "active",
+) -> KindRecord:
+    """A record of `key`'s writer, active unless `status` says otherwise, as the record
+    history answers it."""
+    return KindRecord(
+        key[4],
+        (key[1], key[2], key[3]),
+        rid,
+        f'{{"outcome": "{outcome}"}}',
+        datetime(2026, 11, day),
+        status,
+        source_class=source_class,
+    )
+
+
+def _version_read(monkeypatch: pytest.MonkeyPatch, held: list[KindRecord]) -> list[list[Any]]:
+    """Put the version read itself back, over the store's active read: the record history
+    answers the records of `held` whose writers it is asked for, oldest first, and no
+    memory version, first version or proposal is stored. Answers the history reads."""
+    reads: list[list[Any]] = []
+
+    async def history(org: str, ns: str, schema: str, writers: Any) -> list[KindRecord]:
+        reads.append(list(writers))
+        mine = [r for r in held if (r.memory_key, *r.identity) in writers]
+        return sorted(mine, key=lambda r: r.created_at)
+
+    async def nothing(*_a: Any, **_kw: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(decision_versions_read, "versions", _versions)
+    monkeypatch.setattr(records, "kind_record_history", history)
+    monkeypatch.setattr(records, "writer_versions", nothing)
+    monkeypatch.setattr(records, "first_versions", nothing)
+    monkeypatch.setattr(decision_proposals, "stored_of", nothing)
+    return reads
 
 
 async def test_texts_of_reads_each_served_decision_by_its_own_record_and_served_edges(
@@ -181,7 +261,6 @@ async def test_a_found_decision_keeps_its_quotes_of_the_persons_turns(store: _St
         person_labels={DOC: frozenset({"ana ruiz"})},
         person_turn_ids={(DOC, 3): frozenset({2}), ("zoom://old", 3): frozenset({2})},
         needles=frozenset(),
-        include_naming=False,
     )
     assert found.quoting
     assert found.turn_quotes == ((DOC, "Agreed."), (DOC, "Ship it Friday."))
@@ -204,7 +283,328 @@ async def test_a_found_decision_keeps_the_runs_of_the_persons_words_its_texts_ho
         person_labels={},
         person_turn_ids={},
         needles=frozenset(),
-        include_naming=False,
     )
     assert (found.quoting, found.turn_quotes) == (True, ())
     assert found.runs == sm.quote_runs(["We will ship the export on Friday after the"])
+
+
+def _turn_edge() -> LineageEdge:
+    """An edge of K1 whose one quote is turn 2 of DOC at revision 3."""
+    return _edge(K1, (_quote("Ship it Friday.", turn_id=2),))
+
+
+async def _found() -> list[speaker_decisions.FoundDecision]:
+    """The decisions found from DOC for a person who holds turn 2 of its revision 3."""
+    return await speaker_decisions.find_decisions(
+        "acme",
+        "eng",
+        {DOC: set()},
+        person_labels={},
+        person_turn_ids={(DOC, 3): frozenset({2})},
+        needles=frozenset(),
+    )
+
+
+# (the class the writer's row stores, the class its active record stores or None for a
+# writer with no active record, the class the found decision names). `contact` is a
+# class Loom does not know.
+@pytest.mark.parametrize(
+    ("row_class", "record_class", "named"),
+    [
+        ("asserted", "imported", "imported"),
+        ("asserted", "external", "external"),
+        ("asserted", "contact", "imported"),
+        ("extracted", "imported", "imported"),
+        ("external", "imported", "imported"),
+        ("", "", "imported"),
+        ("contact", "", "imported"),
+        ("imported", "asserted", "imported"),
+        ("asserted", "", ""),
+        ("asserted", "asserted", ""),
+        ("", None, "imported"),
+        ("external", None, "external"),
+        ("asserted", None, ""),
+    ],
+)
+async def test_a_found_decision_names_the_class_its_text_is_read_by(
+    store: _Store, row_class: str, record_class: str | None, named: str
+) -> None:
+    """A found decision names the class `decision.read_class` gives for its writer's row
+    and the record of its current version, beside that record's outcome (the row's text
+    and the row's class alone with no record version), with no record read of its own."""
+    store.rows = {K1: _row(K1, source_class=row_class)}
+    store.edges = [_turn_edge()]
+    if record_class is not None:
+        record = _record(K1, "We ship on Friday")._replace(source_class=record_class)
+        store.records = {"eng": [record]}
+    [found] = await _found()
+    assert found.source_class == named
+    assert found.outcome == ("Decided." if record_class is None else "We ship on Friday")
+    assert store.record_reads == []
+
+
+@pytest.mark.parametrize(
+    ("record_class", "other_class", "named"),
+    [("imported", "asserted", "imported"), ("asserted", "imported", "")],
+)
+async def test_a_found_decision_names_the_class_of_the_record_its_outcome_is_read_from(
+    store: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    record_class: str,
+    other_class: str,
+    named: str,
+) -> None:
+    """Over the version read itself: a found decision lists the outcome of the record the
+    record history answers as its current version and names that record's class."""
+    store.rows = {K1: _row(K1, source_class="asserted")}
+    store.edges = [_turn_edge()]
+    store.records = {
+        "eng": [_record(K1, "We ship on Monday")._replace(record_id="r2", source_class=other_class)]
+    }
+    _version_read(monkeypatch, [_held(K1, "r1", "We ship on Friday", record_class)])
+    [found] = await _found()
+    assert (found.outcome, found.source_class) == ("We ship on Friday", named)
+
+
+@pytest.mark.parametrize(
+    ("earlier_class", "current_class", "named"),
+    [("imported", "asserted", ""), ("asserted", "imported", "imported")],
+)
+async def test_a_found_decision_of_a_revised_record_names_its_current_record_s_class(
+    store: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    earlier_class: str,
+    current_class: str,
+    named: str,
+) -> None:
+    """Over the version read itself: where a superseded record of its writer comes before
+    the active one, the found decision lists the active record's outcome and names that
+    record's class."""
+    store.rows = {K1: _row(K1, source_class="asserted")}
+    store.edges = [_turn_edge()]
+    store.records = {"eng": [_record(K1, "We ship on Friday")._replace(source_class=current_class)]}
+    _version_read(
+        monkeypatch,
+        [
+            _held(K1, "r0", "We ship on Monday", earlier_class, day=2, status="superseded"),
+            _held(K1, "r1", "We ship on Friday", current_class),
+        ],
+    )
+    [found] = await _found()
+    assert (found.outcome, found.source_class) == ("We ship on Friday", named)
+
+
+@pytest.mark.parametrize(
+    ("earlier_class", "latest_class", "named"),
+    [("imported", "asserted", ""), ("asserted", "imported", "imported")],
+)
+async def test_a_found_decision_with_no_active_record_in_its_history_names_its_latest_record_s_class(
+    store: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    earlier_class: str,
+    latest_class: str,
+    named: str,
+) -> None:
+    """Over the version read itself: where the record history answers no active record of
+    its writer, the found decision lists the outcome of the version said latest, which an
+    edge tagged with that record supports, and names that record's class."""
+    store.rows = {K1: _row(K1, source_class="asserted")}
+    store.edges = [_edge(K1, (_quote("Ship it Friday.", turn_id=2),), record_ids=("r1",))]
+    store.records = {"eng": [_record(K1, "We ship on Friday")._replace(source_class=latest_class)]}
+    _version_read(
+        monkeypatch,
+        [
+            _held(K1, "r0", "We ship on Monday", earlier_class, day=2, status="superseded"),
+            _held(K1, "r1", "We ship on Friday", latest_class, status="superseded"),
+        ],
+    )
+    [found] = await _found()
+    assert (found.outcome, found.source_class) == ("We ship on Friday", named)
+
+
+async def test_a_found_decision_whose_current_record_holds_no_outcome_names_that_record_s_class(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over the version read itself: where the record of its current version holds no
+    outcome, the found decision lists its row's text and names the class
+    `decision.read_class` gives for the row and that record."""
+    store.rows = {K1: _row(K1, source_class="asserted")}
+    store.edges = [_turn_edge()]
+    store.records = {"eng": [_record(K1, "")._replace(source_class="imported")]}
+    _version_read(monkeypatch, [_held(K1, "r1", "", "imported")])
+    [found] = await _found()
+    assert (found.outcome, found.source_class) == ("Decided.", "imported")
+
+
+@pytest.mark.parametrize("held_by", ["another writer", "nobody"])
+async def test_a_found_decision_with_no_record_version_of_its_writer_names_its_row_s_class(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, held_by: str
+) -> None:
+    """Over the version read itself: a found decision whose writer the record history
+    answers no record of lists its row's text and names its row's class alone, where the
+    record at the key is another writer's and where the history answers none."""
+    store.rows = {K1: _row(K1, source_class="external")}
+    store.edges = [_turn_edge()]
+    writer = "w" if held_by == "another writer" else AGENT
+    store.records = {
+        "eng": [_record(K1, "We ship on Friday", agent=writer)._replace(source_class="imported")]
+    }
+    theirs: MemoryKey = (K1[0], "w", K1[2], K1[3], K1[4])
+    held = [_held(theirs, "r1", "We ship on Friday", "imported")]
+    _version_read(monkeypatch, held if held_by == "another writer" else [])
+    [found] = await _found()
+    assert (found.outcome, found.source_class) == ("Decided.", "external")
+
+
+async def test_a_page_of_found_decisions_sends_one_record_read_a_namespace(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over the version read itself: two decisions of one namespace are each found with
+    their record's outcome and class, from the one active read and the one history read
+    the version read sends for the namespace."""
+    store.rows = {K1: _row(K1, source_class="asserted"), K3: _row(K3, source_class="asserted")}
+    store.edges = [_turn_edge(), _edge(K3, (_quote("Demo on Monday.", turn_id=2),))]
+    store.records = {
+        "eng": [
+            _record(K1, "We ship on Friday")._replace(source_class="imported"),
+            _record(K3, "We demo on Monday")._replace(record_id="r3", source_class="external"),
+        ]
+    }
+    history_reads = _version_read(
+        monkeypatch,
+        [
+            _held(K1, "r1", "We ship on Friday", "imported"),
+            _held(K3, "r3", "We demo on Monday", "external"),
+        ],
+    )
+    found = await _found()
+    assert [(f.key, f.outcome, f.source_class) for f in found] == [
+        (K1, "We ship on Friday", "imported"),
+        (K3, "We demo on Monday", "external"),
+    ]
+    assert store.record_reads == [("eng", ["decision:k1", "decision:k3"])]
+    assert len(history_reads) == 1
+
+
+@pytest.mark.parametrize(
+    ("older_class", "newer_class", "named"),
+    [("asserted", "imported", ""), ("imported", "asserted", "imported")],
+)
+@pytest.mark.parametrize("newer_first", [False, True])
+async def test_a_found_decision_whose_writer_holds_two_active_records_names_its_current_record_s_class(
+    store: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    older_class: str,
+    newer_class: str,
+    named: str,
+    newer_first: bool,
+) -> None:
+    """Over the version read itself: where one writer holds two active records at a key,
+    the found decision lists the outcome of the record the version read takes as current,
+    the older, and names that record's class, in whichever order the active read answers
+    the two."""
+    store.rows = {K1: _row(K1, source_class="asserted")}
+    store.edges = [_turn_edge()]
+    older = _record(K1, "We ship on Friday")._replace(source_class=older_class)
+    newer = _record(K1, "We ship on Monday")._replace(record_id="r2", source_class=newer_class)
+    store.records = {"eng": [newer, older] if newer_first else [older, newer]}
+    _version_read(
+        monkeypatch,
+        [
+            _held(K1, "r2", "We ship on Monday", newer_class, day=4),
+            _held(K1, "r1", "We ship on Friday", older_class),
+        ],
+    )
+    [found] = await _found()
+    assert (found.outcome, found.source_class) == ("We ship on Friday", named)
+
+
+async def test_a_listed_outcome_names_the_class_its_decision_is_read_by(store: _Store) -> None:
+    """`served_outcomes` names, beside each served row's text, the class
+    `decision.read_class` gives for its writer's row and that writer's active record;
+    another writer's record at the key lends none. One record read a namespace holds
+    every key of it; a tombstoned decision is in no answer."""
+    store.rows = {
+        K1: _row(K1, source_class="asserted"),
+        K2: _row(K2),
+        K3: _row(K3, source_class="external"),
+        GONE: _row(GONE, tombstoned_at=datetime(2026, 1, 1)),
+    }
+    store.records = {
+        "eng": [
+            _record(K1, "We ship on Friday")._replace(source_class="imported"),
+            _record(K3, "Another writer's", agent="w")._replace(source_class="imported"),
+        ]
+    }
+    assert await speaker_decisions.served_outcomes("acme", [K2, K3, K1, GONE]) == {
+        K1: ("m-decision:k1", "Decided.", "imported"),
+        # No class on its row and no active record: read as copied.
+        K2: ("m-decision:k2", "Decided.", "imported"),
+        # The record at its key is another writer's: its row's class alone.
+        K3: ("m-decision:k3", "Decided.", "external"),
+    }
+    assert store.record_reads == [
+        ("eng", ["decision:k1", "decision:k3"]),
+        ("ops", ["decision:k2"]),
+    ]
+
+
+# The classes its writer's two active records store, in the order the read answers them,
+# and the class the listed outcome names; the row stores `asserted`.
+@pytest.mark.parametrize(
+    ("first", "second", "named"),
+    [
+        ("asserted", "imported", "imported"),
+        ("imported", "asserted", "imported"),
+        ("", "external", "external"),
+        ("", "", ""),
+    ],
+)
+async def test_a_listed_outcome_names_the_strictest_class_of_its_writer_s_active_records(
+    store: _Store, first: str, second: str, named: str
+) -> None:
+    """`served_outcomes` lists the row's text under `decision.read_class` of the row and
+    the strictest class its writer's active records at the key store, in whichever order
+    the read answers them; a writer whose active records store none is read by the row
+    alone. One record read."""
+    store.rows = {K1: _row(K1, source_class="asserted")}
+    store.records = {
+        "eng": [
+            _record(K1, "We ship on Friday")._replace(source_class=first),
+            _record(K1, "We ship on Monday")._replace(record_id="r2", source_class=second),
+        ]
+    }
+    assert await speaker_decisions.served_outcomes("acme", [K1]) == {
+        K1: ("m-decision:k1", "Decided.", named)
+    }
+    assert store.record_reads == [("eng", ["decision:k1"])]
+
+
+async def test_a_class_read_that_fails_fails_the_read(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record read that raises fails the read that names a class by it, so no decision
+    is listed under a class its record was not read for: `served_outcomes` on its active
+    read, and `find_decisions` over the version read itself on its active read and on
+    its record history read."""
+    store.rows = {K1: _row(K1, source_class="asserted")}
+    store.edges = [_turn_edge()]
+    store.records = {"eng": [_record(K1, "We ship on Friday")._replace(source_class="imported")]}
+
+    async def failing(org: str, ns: str, keys: list[str]) -> list[DecisionRecord]:
+        raise RuntimeError("the record read failed")
+
+    _version_read(monkeypatch, [_held(K1, "r1", "We ship on Friday", "imported")])
+    monkeypatch.setattr(records, "active_decision_records", failing)
+    with pytest.raises(RuntimeError, match="the record read failed"):
+        await speaker_decisions.served_outcomes("acme", [K1])
+    with pytest.raises(RuntimeError, match="the record read failed"):
+        await _found()
+
+    async def failing_history(org: str, ns: str, schema: str, writers: Any) -> list[KindRecord]:
+        raise RuntimeError("the record history read failed")
+
+    monkeypatch.setattr(records, "active_decision_records", store.active)
+    monkeypatch.setattr(records, "kind_record_history", failing_history)
+    with pytest.raises(RuntimeError, match="the record history read failed"):
+        await _found()

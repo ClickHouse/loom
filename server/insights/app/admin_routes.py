@@ -35,7 +35,7 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
-from server.core.naming import RESERVED_REFUSED, is_reserved_name, sent_name_refusal
+from server.core.naming import RESERVED_REFUSED, SENTINEL, is_reserved_name, sent_name_refusal
 from server.core.paths import MIGRATIONS_DIR
 from server.erasure.app.backends import ErasureBackendError, LangfuseBackend
 from server.insights.app.admin_models import (
@@ -55,10 +55,14 @@ from server.insights.app.admin_models import (
     ConsumersOutput,
     ConsumersWindow,
     ConsumerTaggingRow,
+    ContentEmbeddingSetInput,
+    ContentEmbeddingSetOutput,
     EventsTailInput,
     EventsTailOutput,
     FleetCostInput,
     FleetCostOutput,
+    MirrorPrerequisite,
+    MirrorReadiness,
     NamespaceAdoptInput,
     PromptsEvaluateInput,
     PromptsEvaluateOutput,
@@ -125,10 +129,10 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     """A per-namespace admin (a flat `admin` role, or a scoped token's
     `ns_roles`) is not deployment or org authority and never passes. The gate
     judges the identity the op transports run the call as
-    (`gateway.effective_auth`), and a call acting for another subject counts as
-    writer here, so it never passes either: an admin route acts and records under
-    the caller's own name. A verified caller refused a setting change is told the
-    setting it named is a platform setting."""
+    (`gateway.effective_auth`), and a call acting for another subject
+    (`X-Loom-On-Behalf-Of`) never passes either, whatever its token holds: an admin
+    route acts and records under the caller's own name. A verified caller refused a
+    setting change is told the setting it named is a platform setting."""
     from server.auth.bearer import missing_bearer, refused_acting_for, verify_request_bearer
     from server.auth.gateway import effective_auth
 
@@ -147,8 +151,8 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
-                "message": f"this admin endpoint requires the {needed.name} role, and a call"
-                " acting for another subject counts as WRITER here",
+                "message": "this admin endpoint acts under the caller's own name and"
+                " serves no call sent with X-Loom-On-Behalf-Of",
             },
         )
     if info.has_ns_roles() or not info.has_role(needed):
@@ -167,12 +171,16 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     return info
 
 
-def _admin_actor(info: AuthInfo | None) -> str:
-    """The actor an admin route records: the verified subject, or with auth off the single
-    user's."""
+def _admin_actor(info: AuthInfo | None, org: str) -> str:
+    """The actor an admin route records on a row of `org`: the verified subject as it is
+    in `org` (`subject_in`), its own subject on a deployment-wide row (`org` is `-`), or
+    with auth off the single user's."""
     from server.auth.single_user import single_user_subject
+    from server.core.principals import subject_in
 
-    return info.subject if info is not None else (single_user_subject() or "dev-admin")
+    if info is None:
+        return single_user_subject() or "dev-admin"
+    return info.subject if org == SENTINEL else subject_in(info, org)
 
 
 async def _platform_setting_refusal(request: Request, needed: Role) -> str:
@@ -225,12 +233,15 @@ async def admin_schema_status() -> SchemaStatusOutput:
 
     expected = live_objects(MIGRATIONS_DIR.glob("*.sql")) if MIGRATIONS_DIR.exists() else set()
     expected.update(RUNNER_TABLES)
-    if settings.ch_users_per_statement():
+    if settings.analysis_runs():
         # The analyst user's setup writes them, and only where it runs.
         expected.update(EVENT_VIEWS)
 
     # Skip internal MV inner_id.* tables — repo helper filters them.
     present = set(await admin_repo.list_loom_tables())
+    if not settings.ch_analysis_enabled:
+        # Switching insights.query off drops nothing: the views its setup wrote stay.
+        expected.update(present.intersection(EVENT_VIEWS))
     if pg.enabled() and link_queue_view.VIEW not in present:
         # The Postgres authority drops it once the code-link worker's first pass has run.
         expected.discard(link_queue_view.VIEW)
@@ -1143,16 +1154,54 @@ async def admin_tenant_inflight_set(
     )
 
 
+@admin_router.post("/v1/admin/content_embedding.set")
+async def admin_content_embedding_set(
+    input: ContentEmbeddingSetInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> ContentEmbeddingSetOutput:
+    """Set or clear an org's content embedding controls on every server process.
+
+    Body shapes:
+      {org, weight?, daily_tokens?, window_days?, sources?}  — install: the org's share of
+                             each shard's embedding drain, its daily token budget, and its
+                             embedding cap (documents changed within `window_days`, of
+                             `sources`); a control left out takes its default
+      {org, clear: true}   — remove: every control takes its default again
+
+    The controls bind content namespaces under the Postgres authority only.
+    """
+    from server.core import embed_controls
+    from server.core import runtime_overrides as ro
+
+    set_query_tag("admin.content_embedding_set")
+    await admit_org(info, input.org, "set embedding controls for")
+    # The stored row, not this process's view: another process may have changed it.
+    stored = (await ro.load()).get(ro.CONTENT_EMBEDDING, {}).get((input.org,))
+    previous = stored if isinstance(stored, dict) else {}
+    default = embed_controls.DEFAULT.as_value()
+    controls = input.controls()
+    if input.clear or controls == embed_controls.DEFAULT:
+        await ro.clear(ro.CONTENT_EMBEDDING, (input.org,), default=default)
+        embed_controls.clear_controls(input.org)
+        value: dict[str, Any] = {}
+    else:
+        value = controls.as_value()
+        await ro.put(ro.CONTENT_EMBEDDING, (input.org,), value, default=default)
+        embed_controls.set_controls(input.org, controls)
+    return ContentEmbeddingSetOutput(ok=True, org=input.org, controls=value, previous=previous)
+
+
 @admin_router.post("/v1/admin/settings.list")
 async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
     """Every setting with its value in force in this process, its default, where
     the value came from (override, dashboard, env, env_file, settings_file,
     inferred, default) and whether it is live; the oldest ClickHouse replica's
-    version against Loom's floor; and the notices that hold while a value is in force."""
+    version against Loom's floor; the notices that hold while a value is in force; and
+    mirror readiness, in the words `loom doctor` prints."""
     from server.core import settings_overrides
     from server.core.ch import get_client
     from server.core.schema import preflight
     from server.insights.app import setting_notices
+    from server.knowledge.app import mirror_readiness
 
     rows = settings_overrides.rows(prefix=input.prefix, changed=input.changed)
     set_query_tag("admin.settings_list")
@@ -1169,10 +1218,20 @@ async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
         admitted=None if version is None else preflight.admitted(version),
     )
     notices = await setting_notices.standing_within(settings.readiness_check_timeout_s)
+    readiness = await mirror_readiness.state()
     return SettingsListOutput(
         settings=[SettingRow(**r) for r in rows],
         clickhouse=clickhouse,
         notices=[SettingWarning(**n) for n in notices],
+        mirror_readiness=MirrorReadiness(
+            state=readiness.state.value,
+            switch=mirror_readiness.asked(),
+            prerequisites=[
+                MirrorPrerequisite(name=p.name, state=p.state.value, means=p.means)
+                for p in readiness.prerequisites
+            ],
+            summary=mirror_readiness.describe(readiness),
+        ),
     )
 
 
@@ -1201,7 +1260,7 @@ async def admin_settings_set(
         input.value,
         clear=input.clear,
         expected=input.expected if "expected" in input.model_fields_set else NOT_GIVEN,
-        actor=_admin_actor(info),
+        actor=_admin_actor(info, SENTINEL),  # a setting is the deployment's, no org's
     )
     return SettingSetOutput(
         ok=True,
@@ -1812,7 +1871,8 @@ async def admin_request_alerts(
     The body confirms the dashboard's org. Even a platform administrator opening
     a second org must never receive another tenant's notifications here.
     """
-    from server.auth.context import process_caller, resolve_org_scope, set_current_auth
+    from server.auth.context import resolve_org_scope, set_current_auth
+    from server.core.principals import process_caller
     from server.identity.domain.read_scope import request_read_narrowed
     from server.observability.store import request_health
 
@@ -1852,12 +1912,12 @@ async def admin_namespace_adopt(
     request: Request,
     input: NamespaceAdoptInput,
 ) -> dict[str, object]:
-    """Install a new admin on a standard namespace that has no remaining active
-    admin grant: the recovery path for an orphaned one. Refuses if the namespace
-    already has an active admin — use `grants.create` from that session instead.
-    A collection, an unregistered name, a restricted namespace the restricted gate
-    refuses the caller at admin and an unreadable classification get one 404; an
-    orphaned restricted namespace is an operator's to repair."""
+    """Install a new admin on a namespace that has no remaining active admin grant:
+    the recovery path for an orphaned one, a restricted one included, which an org admin
+    of the org may adopt. Refuses if the namespace already has an active admin — use
+    `grants.create` from that session instead. A collection, an unregistered name, a
+    restricted namespace `may_administer` refuses the caller and an unreadable
+    classification get one 404."""
     # Redundant with the router-level dependency; kept because this handler
     # also needs the verified subject as the audit actor.
     info = await require_org_admin(request)
@@ -1874,7 +1934,7 @@ async def admin_namespace_adopt(
                 "admin of it signed in itself, or a platform admin",
             },
         )
-    actor = _admin_actor(info)
+    actor = _admin_actor(info, input.org)
 
     from server.auth.sharing import is_collection
     from server.identity.app.grants import adopt_namespace
@@ -1962,7 +2022,7 @@ async def admin_security_canary_run(request: Request) -> CanaryRunOutput:
             "security_canary.run",
             org=org,
             namespace="-",
-            actor=_admin_actor(info),
+            actor=_admin_actor(info, org),
             subject={"round_id": round_id},
         )
     return CanaryRunOutput(
@@ -2007,7 +2067,7 @@ async def admin_security_canary_remove(request: Request) -> CanaryRemoveOutput:
     if not org:
         raise PreconditionFailedError(_CANARY_ORG_UNSET, reason="canary_org_unset")
     set_current_auth(info)  # the erasures check the caller
-    actor = _admin_actor(info)
+    actor = _admin_actor(info, org)
     try:
         out = await security_canary.remove(org, actor)
     except security_canary.RoundRunning:

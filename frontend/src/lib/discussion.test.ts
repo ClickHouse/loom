@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { DiscussionTurn } from "../api";
-import { codePointSlice, excerptPieces, lowConfidenceLine, offsetText, spanPieces, turnLink } from "./discussion";
+import { repositoryText } from "../test/opNames";
+import {
+  codePointSlice,
+  DEFAULT_EVENT_FIELDS,
+  EVENT_FIELDS,
+  eventChange,
+  excerptPieces,
+  lowConfidenceLine,
+  offsetText,
+  spanPieces,
+  turnLink,
+} from "./discussion";
 
 // Turn ranges count code points, as the server's string indices do; the recording opens at its
 // start, so its link says where to go in it.
@@ -96,5 +107,22 @@ describe("low-confidence spans", () => {
       "Low confidence: Rusk (0.42). Check the recording.",
     );
     expect(lowConfidenceLine(text, [], [later], { recording_files: 1 })).toBe("");
+  });
+});
+
+// The server's copy of the history fields; null in a frontend-only checkout.
+const eventFieldsText = await repositoryText("tests/fixtures", "event_fields.json");
+
+describe("issue history", () => {
+  it.skipIf(eventFieldsText === null)("lists the fields and defaults the server takes", () => {
+    const copy = JSON.parse(eventFieldsText ?? "{}");
+    expect(copy.fields).toEqual(EVENT_FIELDS);
+    expect(copy.defaults).toEqual(DEFAULT_EVENT_FIELDS);
+  });
+
+  it("shows an event's field and values, and any other text as it is", () => {
+    expect(eventChange("cy changed status at 2026-11-03T15:00:00Z: open → closed")).toBe("status: open → closed");
+    expect(eventChange("Zoë changed title at 2026-11-03T15:00:00Z: a\nb → (none)")).toBe("title: a\nb → (none)");
+    expect(eventChange("a comment")).toBe("a comment");
   });
 });

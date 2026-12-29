@@ -86,6 +86,7 @@ Consolidate a procedure's accumulated run traces into an improved graph: rank th
 | `strikes` | `int` | Consecutive failed runs at the end of the trace log, and whether the procedure is struck out. |
 | `quarantined` | `bool` | True when the procedure is struck out (see `strike_limit`). |
 | `retention` | `dict[str, float]` | Success retention over the trace log: pairs of consecutive runs whose first succeeded, how many of their seconds did, and the rate. |
+| `source_class` | `str` | Provenance class of the memory row this call read the steps from: asserted \| extracted \| observed \| derived \| imported \| external, and `imported` for a row that stores none or one this build does not know. |
 
 ## `procedure.fork`
 
@@ -116,6 +117,7 @@ Copy a procedure from a namespace the caller can read into the request namespace
 | `name` | `str` | Name of the new procedure (`new_name` or the source's). |
 | `steps` | `list[str]` | The copied steps. |
 | `forked_from` | `dict[str, Any]` | Lineage: source org, namespace, key, revision, digest, template flag, run stats, who forked it, why, and when. |
+| `source_class` | `str` | Provenance class of the name and steps: `imported`, or `external` for a source read as `external`, for a copy into another namespace than its source's; inside one namespace the class of the source's memory row. |
 
 ## `procedure.list`
 
@@ -143,7 +145,7 @@ Enumerate registered procedures in the namespace (optionally filtered by memory_
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `procedures` | `list[_ProcedureSummary]` | The namespace's procedures (name, situation, tags, key, creation time). |
+| `procedures` | `list[_ProcedureSummary]` | The namespace's procedures (name, situation, tags, key, creation time, class). |
 
 ## `procedure.locate`
 
@@ -179,9 +181,9 @@ Where am I in this procedure, and what comes next?
 | `status` | `Literal['template', 'exercised', 'authored', 'candidate', 'quarantined']` | `template`, `exercised`, `authored`, `candidate` or `quarantined`. |
 | `matched` | `bool` | True when `at` (or the last of `recent_path`) names a node of the graph. |
 | `active` | `dict[str, Any] \| None` | The node the agent is at; `None` when not matched. |
-| `hops` | `list[list[dict[str, Any]]]` | hops[0] = one step ahead, hops[1] = two ahead, ... (dead ends omitted). |
-| `entry_nodes` | `list[str]` | When not matched: node ids with no incoming edge, where the procedure starts. |
-| `dominant_next` | `list[str]` | Next node ids along the proven path from the active node. |
+| `hops` | `list[list[dict[str, Any]]]` | hops[0] = one step ahead, hops[1] = two ahead, ... (dead ends omitted); at most 1024 transitions in all, the first of a stored graph that holds more. |
+| `entry_nodes` | `list[str]` | When not matched: node ids with no incoming edge, where the procedure starts; at most 256. |
+| `dominant_next` | `list[str]` | Next node ids along the proven path from the active node; at most 256. |
 | `revisits` | `dict[str, int]` | Trajectory window: visits per node in this run, whether the active node is being revisited, and the untaken exits from it. |
 | `looping` | `bool` | True when the active node already appears earlier in `recent_path`. |
 | `exits` | `list[str]` | When looping: node ids reachable from the active node not yet visited in this run; empty otherwise. |
@@ -189,6 +191,7 @@ Where am I in this procedure, and what comes next?
 | `rendered` | `str` | Deterministic text of the above, ready to drop into a prompt. |
 | `run_stats` | `dict[str, int]` | The procedure's folded `{total, ok}`. |
 | `for_agent` | `dict[str, int]` | `{total, ok}` for the calling agent; empty for `*`, `-` or no runs. |
+| `source_class` | `str` | Provenance class of the procedure's memory row: asserted \| extracted \| observed \| derived \| imported \| external, and `imported` for a row that stores none or one this build does not know. |
 
 ## `procedure.match`
 
@@ -285,5 +288,6 @@ Propose an edited topology for a procedure — you are the refiner.
 | `digest` | `str` | Hash of the proposed topology; the gate uses it to recognise a rejected one. |
 | `steps` | `list[str]` | The linear step list derived from the new graph. |
 | `outcome` | `Literal['opened', 'superseded', 'withdrawn']` | `opened` (a revision under test), `superseded` (it replaced one under test) or `withdrawn` (the accepted graph was proposed again: nothing is under test). |
+| `source_class` | `str` | Provenance class of the memory row this call read and wrote over: asserted \| extracted \| observed \| derived \| imported \| external, and `imported` for a row that stores none or one this build does not know. |
 
 <!-- prettier-ignore-end -->

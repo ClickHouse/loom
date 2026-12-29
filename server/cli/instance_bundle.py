@@ -36,7 +36,10 @@ from server.core.shielded import in_thread
 from server.identity.domain.instance_map import org_refusal, quoted
 
 FORMAT = "loom-instance-bundle"
-VERSION = 3
+# 4: memories carry their label entries and removals, a shadow's rows are exported, and
+# `labels` names each namespace an entry names at its incarnation; a build that reads 3
+# would land them unlabelled.
+VERSION = 4
 MANIFEST = "manifest.json"
 ORIGINALS = "originals"
 _CHUNK = 1 << 20
@@ -201,6 +204,7 @@ SECTIONS = frozenset(
         "connected_accounts",
         "blacklist",
         "memories",
+        "labels",
         "documents",
         "memory_refusals",
         "revoked",

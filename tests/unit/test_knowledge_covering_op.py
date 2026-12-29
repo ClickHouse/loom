@@ -172,6 +172,38 @@ async def test_a_document_not_served_is_neither_returned_nor_counted(world: Worl
     assert out.total == 2
 
 
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_lookup_that_finds_no_anchor_reads_the_heads_under_postgres(
+    world: World, postgres: bool
+) -> None:
+    """Fails when a lookup whose anchors name no document answers without one read of
+    the heads under the Postgres authority (with Postgres down, its empty page would read
+    as a file no document covers), reads them without that authority, or reads them
+    once more when the page's own head read ran."""
+    world.postgres = postgres
+    out = await _rows(path="src/billing/invoice.py")
+    assert (out.rows, out.total) == ([], 0)
+    assert world.asked("heads_answer") == ([ORG] if postgres else [])
+    world.anchors = [anchor_row("doc://live.md")]
+    world.documents = [page_document("doc://live.md")]
+    out = await _rows(path="src/billing/invoice.py")
+    assert out.total == 1
+    assert world.asked("heads_answer") == ([ORG] if postgres else [])
+    assert len(world.asked("serving")) == (1 if postgres else 0)
+
+
+async def test_a_symbol_the_index_does_not_hold_reads_the_heads_under_postgres(
+    world: World,
+) -> None:
+    """Fails when a symbol lookup whose definitions read finds nothing answers without
+    one read of the heads under the Postgres authority."""
+    world.postgres = True
+    out = await _rows(symbol="Invoice")
+    assert (out.rows, out.total) == ([], 0)
+    assert world.asked("candidates") == []
+    assert world.asked("heads_answer") == [ORG]
+
+
 async def test_a_withheld_copy_is_neither_read_returned_nor_counted(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -230,6 +262,22 @@ async def test_a_copied_document_s_row_names_its_class_and_no_title_over_mcp(
     assert fenced["title"] == "<<data title 0a1b2c3d>>\nAlpha doc\n<</data 0a1b2c3d>>"
     (row,) = (await _rows(path="src/billing/invoice.py")).rows
     assert row.location == "[doc://a.md] Alpha doc › Alpha"
+
+
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_a_row_of_a_document_that_names_no_class_is_read_as_copied(
+    world: World, stored: str
+) -> None:
+    """A row of a document that stores no class, or one Loom does not know, names
+    `imported` (`provenance.fenced_class`), so over MCP its location leaves the title to
+    the fence and its guidance reads the same class. Fails when the row names the stored
+    class as it is."""
+    world.anchors = [anchor_row("doc://a.md", section_key="k1", section_path=["Alpha"])]
+    world.documents = [page_document("doc://a.md", title="Alpha doc", source_class=stored)]
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        (row,) = (await _rows(path="src/billing/invoice.py")).rows
+    assert (row.source_class, row.location) == ("imported", "[doc://a.md] › Alpha")
+    assert row.use_guidance is not None and row.use_guidance.source_class == "imported"
 
 
 async def test_a_row_reads_the_marks_of_its_own_section_key(world: World) -> None:

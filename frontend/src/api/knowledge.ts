@@ -7,7 +7,9 @@ import type { Draft, OpenDraft } from "./documentDrafts";
 import { ApiError } from "../lib/errors";
 import type { Finding } from "../lib/findings";
 import type { Locator } from "../lib/locator";
+import { isOpAbsent } from "../lib/opAbsent";
 import type { HitLifecycle } from "../lib/sourceArchive";
+import type { LabelView } from "./labels";
 
 /** POST a file's bytes as the body (`/v1/knowledge.upload?...`), parsed as JSON. Pass a
  *  `signal` for a large file: without one the call is bounded like any other. */
@@ -665,8 +667,9 @@ export interface LinkNode {
   kind: string;
   /** The namespace to read it in; "" for an entity. */
   namespace: string;
-  /** `revised`: changed since a link named a revision; `gone`: deleted; `unresolved`: an
-   *  entity no item stands for. */
+  /** `live` (an entity: one record, or one verified key's records, answers it);
+   *  `revised`: changed since a link named a revision; `gone`: deleted; `unresolved`: an
+   *  entity no record answers strongly. */
   state: "live" | "revised" | "gone" | "unresolved";
   /** Hops from the document read: 0 for the document itself. */
   hop: number;
@@ -757,27 +760,38 @@ type LinksAnswer = Pick<KnowledgeDocument, "found" | "ignored_args"> & {
   applied?: AppliedOption[];
 };
 
-/** One `knowledge.get` of a document's links, its first line alone of text. */
-async function readLinks(body: Record<string, unknown>, signal?: AbortSignal): Promise<DocumentLinks> {
-  const a = await post<LinksAnswer>("/v1/knowledge.get", { ...body, lines: { start: 1, end: 1 } }, signal);
-  return { found: a.found, graph: a.graph ?? null, ignored: a.ignored_args ?? [], applied: a.applied ?? [] };
-}
+/** The `fields` of a links read: the address alone, so the server answers the graph with
+ *  no read of the document's text, marks or discussion. With no readable live item at the
+ *  address it reads the document whole, so a missing one still answers as missing. */
+const GRAPH_ALONE = ["source_uri"];
 
-/** The links of the document at `sourceUri`, as `links` asks. */
-export function documentLinks(
+const linksOf = (a: LinksAnswer): DocumentLinks => ({
+  found: a.found,
+  graph: a.graph ?? null,
+  ignored: a.ignored_args ?? [],
+  applied: a.applied ?? [],
+});
+
+/** The links of the document at `sourceUri`, as `links` asks: the graph alone. */
+export async function documentLinks(
   id: Pick<Identity, "org" | "namespace">,
   sourceUri: string,
   links: LinksRequest,
   signal?: AbortSignal,
 ): Promise<DocumentLinks> {
-  return readLinks({ org: id.org, namespace: id.namespace, source_uri: sourceUri, links }, signal);
+  const body = { org: id.org, namespace: id.namespace, source_uri: sourceUri, links, fields: GRAPH_ALONE };
+  return linksOf(await post<LinksAnswer>("/v1/knowledge.get", body, signal));
 }
 
-/** The page a cut's `next` serves, called with its arguments as given: they name the item
- *  and the links fields its cursor is bound to. Every cut of a graph reads on with
- *  `knowledge.get`. */
-export function moreLinks(org: string, next: NextCall, signal?: AbortSignal): Promise<DocumentLinks> {
-  return readLinks({ ...next.arguments, org }, signal);
+/** The page a cut's `next` serves (`readNextPage`): its arguments name the item, the links
+ *  fields its cursor is bound to and the `fields` of the read it continues, so a page is
+ *  the graph alone too. Every cut of a graph reads on with `knowledge.get`. */
+export async function moreLinks(
+  id: Pick<Identity, "org" | "namespace">,
+  next: NextCall,
+  signal?: AbortSignal,
+): Promise<DocumentLinks> {
+  return linksOf(await readNextPage<LinksAnswer>(id, next, { signal }));
 }
 
 /** A person's confirmation of an agent's finding in `org`: a decided link between the record
@@ -1014,6 +1028,9 @@ export interface ReplyCut {
 export interface KnowledgeDocument {
   found: boolean;
   source_uri: string;
+  /** Who else the document is hidden from; absent from an unlabelled document and from a
+   *  server a release behind. */
+  label?: LabelView;
   /** The namespace the document is read in (for a mirrored copy, the reader's); absent
    *  from an older server. */
   namespace?: string | null;
@@ -1166,6 +1183,10 @@ export interface DiscussionTurn {
   /** Who wrote the turn: "bot" for an integration or app account; "" when the store does not
    *  say (absent from an older server). */
   author_kind?: "" | "person" | "bot" | "agent";
+  /** "event" for a change of an issue's field (its text "<actor> changed <field> at <time>:
+   *  <from> → <to>"), which an issue thread lists after its comments; "message" otherwise
+   *  (absent from an older server). */
+  turn_kind?: "message" | "event";
   /** From the start of the turn's own recording file; null for chat and section precision. */
   offset_start_ms: number | null;
   offset_end_ms: number | null;
@@ -1254,6 +1275,8 @@ export async function getKnowledge(
     replyChars?: number;
     /** `facets`: also where each facet value came from, in `facet_explain`. */
     explain?: "facets";
+    /** Only these answer fields, beside those every answer keeps; unset, every field. */
+    fields?: string[];
   } = {},
 ): Promise<KnowledgeDocument> {
   return post<KnowledgeDocument>(
@@ -1270,23 +1293,21 @@ export async function getKnowledge(
       ...(opts.turnsCursor ? { turns_cursor: opts.turnsCursor } : {}),
       ...(opts.replyChars ? { reply_chars: opts.replyChars } : {}),
       ...(opts.explain ? { explain: opts.explain } : {}),
+      ...(opts.fields ? { fields: opts.fields } : {}),
     },
     opts.signal,
   );
 }
 
 /** The page of a document that a cut answer's `cut.next` reads, its arguments posted as
- *  given: they name the offset and the text the first page read. */
-export async function readNextPage(
+ *  given: they name the offset and the text the first page read, or for a links read its
+ *  cursor. `T`: the answer's shape, as the read's `fields` keep it. */
+export async function readNextPage<T = KnowledgeDocument>(
   id: Pick<Identity, "org" | "namespace">,
   next: NextCall,
   opts: RequestOpts = {},
-): Promise<KnowledgeDocument> {
-  return post<KnowledgeDocument>(
-    "/v1/knowledge.get",
-    { org: id.org, namespace: id.namespace, ...next.arguments },
-    opts.signal,
-  );
+): Promise<T> {
+  return post<T>("/v1/knowledge.get", { org: id.org, namespace: id.namespace, ...next.arguments }, opts.signal);
 }
 
 /** One ingestion of a document (`revisions` of `knowledge.inspect`). */
@@ -1448,8 +1469,9 @@ export interface SyncedFrom {
 export type Authority = "primary" | "authoritative" | "corroborating" | "unrated";
 
 /** How a hit matched: the literal string, the query's words, its meaning, an identifier the
- *  query names, the item's title. */
-export type MatchedBy = "literal" | "words" | "meaning" | "key" | "title";
+ *  query names, the item's title, or only the filters of a listing with no query word;
+ *  `citation_prior` when the request's citation prior weighed its document's citers. */
+export type MatchedBy = "literal" | "words" | "meaning" | "key" | "title" | "filter" | "citation_prior";
 
 /** What a read of now covers (`coverage` of a read with no time field, and of the reads
  *  behind an assistant's answer): `complete` is false when a source read is not current or
@@ -1541,11 +1563,14 @@ export interface KnowledgeHit {
   discussion?: DiscussionHit | null;
 }
 
-/** A searched namespace whose method is `hnsw` that a search ranked by brute force. */
+/** A searched namespace a search ranked otherwise than by its vector search method: one
+ *  whose method is `hnsw` or `ivf` by brute force, or any by the exact scan under
+ *  `brute_force`. */
 export interface VectorIndexSkip {
   namespace: string;
-  /** Why, in the server's word: `building`, `merging`, `filtered`, `page_size`,
-   *  `requested`, `unverified` or `failed`. */
+  /** Why, in the server's word: `building`, `merging`, `filtered`, `permission`,
+   *  `page_size`, `version_resolved`, `requested`, `unverified`, `cold`, `failed` or
+   *  `below_min_size`. */
   reason: string;
 }
 
@@ -1777,6 +1802,10 @@ export type VectorSearchMethod = "exact" | "codes_first" | "hnsw" | "ivf";
 /** What a set may ask for besides a method: `brute_force`, the class's scan, and
  *  `default`, which clears the scope's override so it follows the class default. */
 export type VectorSearchRequest = VectorSearchMethod | "brute_force" | "default";
+/** What a documents scope whose method is `hnsw`, set or the class default, reads while
+ *  its graph cannot serve a search: its coded copy (through its clusters once they are
+ *  verified), or a full-precision scan. */
+export type VectorGraphFallback = "copy" | "exact";
 /** The kinds of vectors a namespace holds, each with its own default method. */
 export type VectorClass = "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";
 
@@ -1794,6 +1823,20 @@ export interface VectorIvfStatus {
   checked_recall_strict?: number | null;
   band: number;
   band_held_by: string;
+}
+
+/** One ClickHouse replica's hold of a scope's graph. */
+export interface ReplicaWarmth {
+  /** The replica's host name for a platform admin, its position among the replicas
+   *  (`1`, `2`, ...) for anyone else. */
+  replica: string;
+  /** Whether the replica has loaded the graph since it started, with no cache miss since. */
+  warm: boolean;
+  /** When the index worker found the graph loaded on the replica; null before that. */
+  warmed_at: string | null;
+  /** Seconds from the replica's last restart until the index worker found the graph
+   *  loaded on it; null when the replica has not restarted since the graph was ready. */
+  warmup_seconds: number | null;
 }
 
 /** One scope's method and state: `""` is the whole namespace. A viewer reads its sizes
@@ -1815,6 +1858,9 @@ export interface VectorScopeStatus {
   progress?: number | null;
   /** recall@10 the build checked on the scope's own vectors; null before a check. */
   recall?: number | null;
+  /** documents: what a search reads while the scope's graph cannot serve it; null for
+   *  another class, and absent from an older server. */
+  fallback?: VectorGraphFallback | null;
   clusters?: number | null;
   generation?: number | null;
   fresh_rows?: number | null;
@@ -1833,10 +1879,18 @@ export interface VectorScopeStatus {
   budget_limit?: string;
   built_at?: string | null;
   verified_at?: string | null;
+  /** Each ClickHouse replica and whether it has loaded the graph, for a graph searches can
+   *  read; empty otherwise. A search uses the graph only once every replica is warm. */
+  replicas?: ReplicaWarmth[];
   ivf?: VectorIvfStatus | null;
   /** The sentence each method is refused with now; an admin's only. */
   refused?: Partial<Record<VectorSearchMethod, string>>;
   warnings?: VectorScopeWarning[];
+  /** What the threshold watch last found of the scope, for an admin of the namespace. Null
+   *  for a viewer, and while the watch has nothing to report of the scope: it has not
+   *  evaluated it lately, or found it clear, its graph helping and its searches not mostly
+   *  filtered. */
+  threshold?: VectorScopeThreshold | null;
 }
 
 /** One vector class of the namespace: its default, the vector its search embeds, its
@@ -1868,6 +1922,18 @@ export interface VectorDryRunWarning {
   text: string;
 }
 
+/** What the searches a graph cannot serve cost through the fallback a set names. */
+export interface VectorFallbackCost {
+  /** The share of the namespace's searches of the last day its fallback answered. */
+  share: number;
+  searches_per_second: number;
+  cpu_seconds_per_search: number;
+  /** share × searches a second × CPU seconds a search. */
+  cpu_seconds_per_second: number;
+  /** `estimated` while the last day holds fewer than 100 searches. */
+  source: "measured" | "estimated";
+}
+
 /** What a set would cost, as its dry run states it. */
 export interface VectorDryRun {
   method: VectorSearchMethod;
@@ -1886,6 +1952,8 @@ export interface VectorDryRun {
   org_share?: number | null;
   deployment_share?: number | null;
   clusters?: number | null;
+  /** What the fallback the set names costs; null for a set that names none. */
+  fallback_cost?: VectorFallbackCost | null;
   warnings: VectorDryRunWarning[];
 }
 
@@ -1900,12 +1968,124 @@ export interface VectorSearchSetAnswer extends VectorSearchStatus {
   ignored_args?: string[];
 }
 
-/** The back-fill of a namespace's coded copy of its document vectors. */
+/** `report` past the report share of the method's threshold, `over` past the check share. */
+export type VectorThresholdState = "clear" | "report" | "over";
+/** What a report's `share` is a share of. */
+export type VectorBinding =
+  | "vector_rows"
+  | "ivf_clusters"
+  | "conflict_scan"
+  | "graph_memory"
+  | "graph_parts"
+  | "graph_rebuild"
+  | "filtered_share"
+  | "below_minimum";
+export type VectorReportFlag = "method_threshold_passed" | "method_not_helping";
+/** The phase of a scope's configured method while it serves nothing yet and a set of it
+ *  would queue no build: a graph or clusters queued, building or held, or a move to a scan
+ *  or to clusters whose recall check has not passed (`moving`). A set changes nothing then,
+ *  so no method is recommended. A failed build or move is none: a set starts it again. */
+export type VectorPendingBuild = "queued" | "building" | "held" | "moving";
+/** Why a graph that would help a scope is withheld, as `knowledge.vector_search_set`
+ *  refuses `hnsw`: every vector index turned off, a server below this release, a ClickHouse
+ *  replica below the floor or unread, every index table a new placement could take at its
+ *  part budget or unread, or the memory budget. */
+export type VectorGraphRefusal =
+  | "indexes_off"
+  | "fleet_upgrading"
+  | "clickhouse_release"
+  | "part_budget"
+  | "memory_budget";
+
+/** What the threshold watch last found of a scope. */
+export interface VectorScopeThreshold {
+  threshold_state: VectorThresholdState;
+  evaluated_method: VectorSearchMethod;
+  /** The phase of the scope's configured method while it serves nothing yet. */
+  pending_build?: VectorPendingBuild | null;
+  /** Why a graph that would bring the scope under the report share is refused now. */
+  graph_refused?: VectorGraphRefusal | null;
+  share: number;
+  binding?: VectorBinding | null;
+  recommended: VectorSearchMethod[];
+  scope_vectors: number;
+  projected_p95_ms: number;
+  cpu_ms_per_search: number;
+  filtered_share?: number | null;
+  scan_cpu_share: number;
+  rate_source: "ledger" | "default";
+  flags: VectorReportFlag[];
+  evaluated_at: string;
+}
+
+/** One scope `knowledge.vector_search_report` lists. */
+export interface VectorSearchReportEntry {
+  org: string;
+  /** The namespace whose control sets the scope: a mirror's owner, a shadow's target. */
+  namespace: string;
+  /** `repository@branch` for a code branch's namespace; "" elsewhere. */
+  label: string;
+  vector_class: VectorClass;
+  /** "" for the whole namespace, `private`, `shared` or `chunks`, `mirror` or `derived`. */
+  scope: string;
+  scope_kind: "namespace" | "memory" | "derived" | "mirror";
+  configured: VectorSearchMethod;
+  serving: VectorSearchMethod;
+  /** The phase of the scope's configured method while it serves nothing yet. */
+  pending_build?: VectorPendingBuild | null;
+  /** Why a graph that would bring the scope under the report share is refused now. */
+  graph_refused?: VectorGraphRefusal | null;
+  threshold_state: VectorThresholdState;
+  not_helping: boolean;
+  share: number;
+  binding: VectorBinding;
+  scan_cpu_share: number;
+  scope_vectors: number;
+  projected_p95_ms: number;
+  cpu_ms_per_search: number;
+  filtered_share: number | null;
+  rate_source: "ledger" | "default";
+  /** Every served method that would bring the scope under the report share, cheapest
+   *  first; empty for a mirror and for a scope none brings under it. */
+  recommended: VectorSearchMethod[];
+  /** What a change to the first recommended method takes, a graph or `ivf` clusters;
+   *  null for a scan and with none. */
+  cost: { storage_bytes: number; memory_bytes: number; build_seconds: number } | null;
+  flags: VectorReportFlag[];
+  evaluated_at: string;
+}
+
+/** What `knowledge.vector_search_report` answers: a page of scopes, ranked by their share
+ *  of the scan CPU. */
+export interface VectorSearchReport {
+  entries: VectorSearchReportEntry[];
+  next_cursor: string | null;
+  /** When the threshold watch last completed a pass; null before its first, or unread. */
+  last_pass_at: string | null;
+  /** The share past which a scope is listed. */
+  report_share: number;
+  degraded?: string[];
+}
+
+/** The vector scopes past their method's report share, or whose graph is not helping
+ *  (`knowledge.vector_search_report`). `org: null` reads every org's: a platform admin's
+ *  read. */
+export async function vectorSearchReport(
+  body: { org: string | null; page_size: number; cursor?: string | null },
+  opts: RequestOpts = {},
+): Promise<VectorSearchReport> {
+  return post<VectorSearchReport>("/v1/knowledge.vector_search_report", body, opts.signal);
+}
+
+/** A namespace's coded copy of its document vectors, which its searches read. */
 export interface VectorCopyStatus {
-  /** `waiting` (the upgrade is not on every replica yet), `queued`, `backfilling` or
-   *  `ready`. */
+  /** `ready`: every chunk write stores its vector in the copy first. `waiting`, `queued`
+   *  and `backfilling` are a copy still being filled, which only an older server answers
+   *  during a rolling upgrade. */
   state: "waiting" | "queued" | "backfilling" | "ready";
-  /** Rows copied, and rows to copy. */
+  /** The namespace's live chunk rows of the serving model, which every write copies
+   *  first: both equal once ready. An older server answers fewer `copied` while it fills
+   *  a copy. */
   copied: number;
   total: number;
   /** Whole percent of copied over total, rounded down: the figure the command line
@@ -1913,7 +2093,8 @@ export interface VectorCopyStatus {
   progress: number;
   started_at?: string | null;
   ready_at?: string | null;
-  /** Why a copy that was ready is filled again: `copy_rows_missing`, or "". */
+  /** Why a copy that was ready is filled again: `copy_rows_missing`, which only an older
+   *  server answers; "" otherwise. */
   reason?: string;
 }
 
@@ -1932,27 +2113,50 @@ export async function vectorSearchStatus(
   return { ...out, classes: out.classes ?? [] };
 }
 
-/** Set the method of one class and scope (`knowledge.vector_search_set`); the documents
- *  whole namespace unless `vectorClass` or `scope` say otherwise, which the body names
- *  only away from those defaults. A dry run changes nothing and states what the change
+/** The body fields `vectorSearchSet` sends besides the method, the fallback and `dry_run`,
+ *  which every server takes: the class and the scope, each only away from the documents
+ *  whole namespace, so a plain documents call reads the same to every server. */
+export function vectorSetTarget(
+  vectorClass: VectorClass,
+  scope: string,
+): { vector_class?: VectorClass; scope?: string } {
+  return { ...(vectorClass === "documents" ? {} : { vector_class: vectorClass }), ...(scope ? { scope } : {}) };
+}
+
+/** Set the method of one class and scope (`knowledge.vector_search_set`), what a documents
+ *  scope reads while its graph cannot serve (`fallback`), or both: a null method leaves
+ *  it as it is. The documents whole namespace unless `vectorClass` or `scope` say
+ *  otherwise (`vectorSetTarget`). A dry run changes nothing and states what the change
  *  would cost; the answer is the status after the call. */
 export async function vectorSearchSet(
   id: Pick<Identity, "org" | "namespace">,
-  method: VectorSearchRequest,
+  method: VectorSearchRequest | null,
   {
     dryRun = false,
     vectorClass = "documents",
     scope = "",
-  }: { dryRun?: boolean; vectorClass?: VectorClass; scope?: string } = {},
+    fallback = null,
+    signal,
+  }: {
+    dryRun?: boolean;
+    vectorClass?: VectorClass;
+    scope?: string;
+    fallback?: VectorGraphFallback | null;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<VectorSearchSetAnswer> {
-  const out = await post<VectorSearchSetAnswer>("/v1/knowledge.vector_search_set", {
-    org: id.org,
-    namespace: id.namespace,
-    method,
-    ...(vectorClass === "documents" ? {} : { vector_class: vectorClass }),
-    ...(scope ? { scope } : {}),
-    dry_run: dryRun,
-  });
+  const out = await post<VectorSearchSetAnswer>(
+    "/v1/knowledge.vector_search_set",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      ...(method === null ? {} : { method }),
+      ...(fallback === null ? {} : { fallback }),
+      ...vectorSetTarget(vectorClass, scope),
+      dry_run: dryRun,
+    },
+    signal,
+  );
   return { ...out, classes: out.classes ?? [] };
 }
 
@@ -1974,7 +2178,7 @@ export interface KnowledgeFormats {
 }
 
 /** The formats this deployment's extractors read; null from a server that predates the
- *  op (a 404), whose answer the page then does not guess. */
+ *  op (`isOpAbsent`), whose answer the page then does not guess. */
 export async function knowledgeFormats(
   id: Pick<Identity, "org" | "namespace">,
   opts: RequestOpts = {},
@@ -1982,7 +2186,7 @@ export async function knowledgeFormats(
   try {
     return await post<KnowledgeFormats>("/v1/knowledge.formats", { org: id.org, namespace: id.namespace }, opts.signal);
   } catch (e) {
-    if (e instanceof ApiError && e.status === 404) return null;
+    if (isOpAbsent(e)) return null;
     throw e;
   }
 }

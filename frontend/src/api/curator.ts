@@ -35,6 +35,8 @@ export interface CuratorProposals {
   /** Pending proposals whose stored opinion is not served, because the proposal or its
    *  evidence changed since. A server on an earlier build sends none. */
   opinion_withheld?: number;
+  /** Pending proposals with an opinion on their current text and the current guide. */
+  with_opinion?: number;
 }
 
 /** The tokens the guide and the pinned facts spend of their startup budgets. */
@@ -233,6 +235,23 @@ export interface CuratorRequest {
 /** What the report says about one proposal's opinion: the verdict served, or why none is. */
 export type OpinionOnProposal = { served: CuratorOpinion } | { withheld: CuratorWithheldOpinion };
 
+/** Earlier servers accepted the verdict and reason independently. */
+export function consistentOpinion(o: CuratorOpinion): boolean {
+  const verdict = o.verdict.code;
+  switch (o.reason.code) {
+    case "in_scope":
+      return verdict === "fits";
+    case "outside_scope":
+    case "not_durable":
+    case "sensitive":
+      return verdict === "does_not_fit";
+    case "unclear":
+      return verdict === "unclear";
+    default:
+      return false;
+  }
+}
+
 /** The `opinions` section by proposal id: the served verdict or the withheld entry. A
  *  proposal with neither has no key. An item marked `earlier_guide` reads as withheld for
  *  `evidence_changed`, and an answer with no `withheld` list as one that withholds nothing
@@ -241,8 +260,17 @@ export function opinionsByProposal(answer: CuratorStatus): Map<string, OpinionOn
   const out = new Map<string, OpinionOnProposal>();
   for (const withheld of answer.opinions?.withheld ?? []) out.set(withheld.memory_id, { withheld });
   for (const o of answer.opinions?.items ?? []) {
-    const withheld = { memory_id: o.memory_id, reason: "evidence_changed", title: "Guide changed since opinion" };
-    out.set(o.memory_id, o.earlier_guide ? { withheld } : { served: o });
+    if (o.earlier_guide) {
+      out.set(o.memory_id, {
+        withheld: { memory_id: o.memory_id, reason: "evidence_changed", title: "Guide changed since opinion" },
+      });
+    } else if (!consistentOpinion(o)) {
+      out.set(o.memory_id, {
+        withheld: { memory_id: o.memory_id, reason: "inconsistent", title: "The verdict and reason disagree" },
+      });
+    } else {
+      out.set(o.memory_id, { served: o });
+    }
   }
   return out;
 }

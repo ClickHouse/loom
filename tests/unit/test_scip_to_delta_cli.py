@@ -10,6 +10,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from google.protobuf.message import DecodeError
@@ -18,7 +19,7 @@ _HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
 _CONVERTER = _HARNESS / "scip_to_delta.py"
 
 
-def _pb():
+def _pb() -> ModuleType:
     spec = importlib.util.spec_from_file_location("scip_pb2", _HARNESS / "vendor" / "scip_pb2.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)

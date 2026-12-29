@@ -3,14 +3,13 @@
 A pattern narrows the pool BEFORE the legs rank it: `position(content, pat)` /
 `positionCaseInsensitive` / `match(content, re)` and the path filters (rg-style globs → RE2 for
 `multiMatchAny(path, ...)`, extension sets via `endsWith`) go in the plain WHERE of both legs, next
-to the identity keys — PREWHERE is banned in the code plane, and a text skip index over tokens does
-not help a substring predicate; the n-gram index over `lower(content)` does, when the statement
-carries the `LIKE` guard `grep_plan.content_predicate` emits.
+to the identity keys. A text skip index over tokens does not help a substring predicate; the
+n-gram index over `lower(content)` does, when the statement carries the `LIKE` guard
+`grep_plan.content_predicate` emits.
 
 Bytes consequence, stated once here: a whole-namespace content predicate
-reads every granule's `content` under the identity prefix (on the order
-of the lexemes the lexical leg already reads), and the dense leg then
-reads `embedding` only for the granules that hold a match. Selective
+reads every granule's `content` under the identity prefix, and the dense
+leg then reads `embedding` only for the granules that hold a match. Selective
 patterns (a few percent of files) cut the vector bytes to a few granules;
 a common pattern ADDS a content scan to the vector leg and buys nothing,
 so the pool is capped by matched-file count (`code_search_pattern_max_files`)

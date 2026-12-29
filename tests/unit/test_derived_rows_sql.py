@@ -1,12 +1,17 @@
 """The reads a person erasure judges and counts derived rows by, run as real SQL on
 clickhouse-local: the unredacted versions of many memories and the revisions of many
-documents below their bounds, a page at a time (or their numbers alone), the census of an erased key bound to
-the version that ended its judged head, and the wait rows of held derived documents.
+documents below their bounds, a page at a time (or their numbers alone), the census of
+an erased key bound to the version that ended its judged head, the wait rows of held
+derived documents, counted and named, and the rows whose label set carries one of the
+person's items.
 
 A defect these fail on: a redacted version judged again, a document revision read at or
 past its bound, an older copy of a revision read instead of its newest, a key's bound
 paired with another key, a later write counted as residue, a judged head that is still
-live passing the census, or a wait row read through a text alias of its erasure id."""
+live passing the census, a wait row read through a text alias of its erasure id, a
+labelled row found by a label set id another shadow holds, or found only by its head and
+so lost once a merge folds its older versions, or a document's link into a mirror read
+past its tombstone, from another kind, document, mirror or org, or cut at a page."""
 
 from __future__ import annotations
 
@@ -16,7 +21,7 @@ import pytest
 
 from server.erasure.store import derived_rows, hold_waits
 from server.memory.domain.lineage import MemoryKey
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -175,19 +180,163 @@ VALUES
   ('acme', 'eng', '{ERASURE}', 'zoom://acme/planning', '', 'speaker', '', [7], 2,
    'waiting', 1, []),
   ('acme', 'wiki', '{OTHER}', 'wiki://acme/d', '', 'speaker_derived', '', [7], 0,
-   'waiting', 1, ['revision:1'])
+   'waiting', 1, ['revision:1']),
+  ('acme', 'wiki', '{ERASURE}', 'wiki://acme/e', '', 'speaker_derived', '', [7], 0,
+   'waiting', 1, ['revision:1', 'per_item:mirror-x']),
+  ('acme', 'wiki', '{ERASURE}', 'wiki://acme/f', '', 'speaker_derived', '', [7], 0,
+   'waiting', 1, ['revision:1']),
+  ('acme', 'wiki', '{ERASURE}', 'wiki://acme/f', '', 'speaker_derived', '', [7], 0,
+   'done', 2, ['revision:1']),
+  ('acme', 'wiki', '{ERASURE}', 'wiki://acme/g', '', 'speaker_derived', '', [7], 0,
+   'waiting', 1, ['revision:4'])
 """
 
 
-async def test_the_wait_rows_of_derived_documents_are_read_by_erasure(tmp_path: Path) -> None:
-    """The erasure ids bound are UUIDs and filter the column, not a text alias of it."""
+async def test_the_wait_rows_of_derived_documents_are_counted_and_named_by_erasure(
+    tmp_path: Path,
+) -> None:
+    """The erasure ids bound are UUIDs and filter the column, not a text alias of it. A
+    row is counted at its latest version, in one group by its state, its kept mark and its
+    per-item key, never a scrub's, another scope type's or another erasure's; the waiting
+    ones are named by address, `limit` at most, never a per-item one or one done."""
     ch = KeptCH(tmp_path, ddl("erasure_hold_waits"), _WAITS)
-    rows = await hold_waits.derived_waits(ORG, [ERASURE], ch=ch)  # type: ignore[arg-type]
+    groups = await hold_waits.derived_wait_counts(
+        ORG,
+        [ERASURE],
+        kept="kept",
+        per_item="per_item:",
+        ch=ch,  # type: ignore[arg-type]
+    )
     assert [
-        (r["erasure_id"], r["source_uri"], r["scope_type"], r["state"], r["decision_keys"])
-        for r in rows
+        (g["erasure_id"], g["namespace"], bool(g["done"]), bool(g["kept"]), g["per_item"], g["n"])
+        for g in groups
     ] == [
-        (ERASURE, "wiki://acme/a", "speaker_derived", "waiting", ["revision:3"]),
-        (ERASURE, "wiki://acme/b", "speaker_derived", "done", ["kept", "revision:2"]),
-        (ERASURE, "wiki://acme/c", "speaker_derived_scrub", "waiting", ["revision:1"]),
+        (ERASURE, "wiki", False, False, "", 2),
+        (ERASURE, "wiki", False, False, "per_item:mirror-x", 1),
+        (ERASURE, "wiki", True, False, "", 1),
+        (ERASURE, "wiki", True, True, "", 1),
     ]
+    first = await hold_waits.derived_waiting(
+        ORG,
+        ERASURE,
+        ["wiki", "eng"],
+        per_item="per_item:",
+        limit=1,
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert first == [("wiki", "wiki://acme/a")]
+    every = await hold_waits.derived_waiting(
+        ORG,
+        ERASURE,
+        ["wiki", "eng"],
+        per_item="per_item:",
+        limit=10,
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert every == [("wiki", "wiki://acme/a"), ("wiki", "wiki://acme/g")]
+
+
+def _labelled(org: str, key: MemoryKey, version: int, label_set_id: int) -> str:
+    ns, agent, user_id, session_id, memory_key = key
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, tags, version, label_set_id) VALUES"
+        f" ('{org}', '{ns}', '{agent}', '{user_id}', '{session_id}', '{memory_key}',"
+        f" 'semantic', '\"Decided: ship\"', [], {version}, {label_set_id})"
+    )
+
+
+async def test_the_rows_whose_label_carries_an_item_are_read_a_page_at_a_time(
+    tmp_path: Path,
+) -> None:
+    """A row is found by any stored version that carries an asked set in its own shadow,
+    once, past every page, also once a merge has folded its head's older versions away;
+    the extractor's decisions, another shadow's row under the same label set id and
+    another org's are not."""
+    eng, ops = "eng~derived", "ops~derived"
+    relabelled: MemoryKey = (eng, "bot", "-", "-", "notes/a")  # its head carries no set
+    plain: MemoryKey = (eng, "bot", "-", "-", "notes/b")
+    decision: MemoryKey = (eng, "loom-decisions", "-", "-", "notes/c")
+    elsewhere: MemoryKey = (ops, "bot", "-", "-", "notes/d")  # 41, asked in eng only
+    other: MemoryKey = (ops, "bot", "-", "-", "notes/e")
+    ch = KeptCH(
+        tmp_path,
+        ddl("memory"),
+        ddl("memory_versions"),
+        view("memory_versions_mv"),
+        _labelled(ORG, relabelled, 1, 41),
+        _labelled(ORG, relabelled, 2, 0),
+        _labelled(ORG, plain, 1, 41),
+        _labelled(ORG, plain, 2, 41),
+        _labelled(ORG, decision, 1, 41),
+        _labelled(ORG, elsewhere, 1, 41),
+        _labelled(ORG, other, 1, 42),
+        _labelled("globex", plain, 1, 41),
+        "OPTIMIZE TABLE loom.memory FINAL",
+    )
+    heads = await ch.query_all(
+        "SELECT label_set_id FROM loom.memory WHERE memory_key = 'notes/a'", {}
+    )
+    assert heads == [{"label_set_id": 0}]  # merged: only the head is left there
+    found = await derived_rows.labelled_keys(ORG, [(ops, 42), (eng, 41)], limit=2, ch=ch)  # type: ignore[arg-type]
+    assert found == [(relabelled, 41), (plain, 41), (other, 42)]
+    assert await derived_rows.labelled_keys(ORG, [(eng, 9)], ch=ch) == []  # type: ignore[arg-type]
+
+
+MIRROR = "acl-0123456789abcdef01234567"
+OTHER_MIRROR = "acl-fedcba9876543210fedcba98"
+
+
+def _link(
+    org: str,
+    uri: str,
+    edge: int,
+    target: tuple[str, str],
+    *,
+    kind: str = "derived_from",
+    version: int = 1,
+    tombstoned: bool = False,
+) -> str:
+    return (
+        "INSERT INTO loom.document_links (org, namespace, source_uri, kind, edge_id,"
+        " declared_by, target_namespace, target_uri, state, tombstoned_at, version) VALUES"
+        f" ('{org}', 'wiki', '{uri}', '{kind}', '00000000-0000-4000-8000-0000000000{edge:02d}',"
+        f" 'field', '{target[0]}', '{target[1]}', 'live',"
+        f" {'now()' if tombstoned else 'NULL'}, {version})"
+    )
+
+
+async def test_the_links_of_found_documents_into_a_mirror_are_read_a_page_at_a_time(
+    tmp_path: Path,
+) -> None:
+    """Each live `derived_from` link an asked document declares into an asked mirror, past
+    every page; a link ended since, of another kind, into another namespace or mirror,
+    from a document not asked or of another org is not."""
+    notes, recap = "wiki://acme/notes", "wiki://acme/recap"
+    ch = KeptCH(
+        tmp_path,
+        ddl("document_links"),
+        _link(ORG, notes, 1, (MIRROR, "drive://acme/a")),
+        _link(ORG, notes, 2, (MIRROR, "drive://acme/b")),
+        _link(ORG, notes, 3, (MIRROR, "drive://acme/ended")),
+        _link(ORG, notes, 3, (MIRROR, "drive://acme/ended"), version=2, tombstoned=True),
+        _link(ORG, notes, 4, (MIRROR, "drive://acme/replaced"), kind="replaces"),
+        _link(ORG, notes, 5, ("eng", "zoom://acme/planning")),
+        _link(ORG, notes, 6, (OTHER_MIRROR, "drive://acme/c")),
+        _link(ORG, recap, 7, (MIRROR, "drive://acme/a")),
+        _link(ORG, "wiki://acme/other", 8, (MIRROR, "drive://acme/d")),
+        _link("globex", notes, 9, (MIRROR, "drive://acme/e")),
+    )
+    found = await derived_rows.links_into(
+        ORG,
+        [("wiki", notes), ("wiki", recap)],
+        [MIRROR],
+        limit=2,
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert [(d.source_uri, d.item_namespace, d.item_uri) for d in found] == [
+        (notes, MIRROR, "drive://acme/a"),
+        (notes, MIRROR, "drive://acme/b"),
+        (recap, MIRROR, "drive://acme/a"),
+    ]
+    assert await derived_rows.links_into(ORG, [("wiki", notes)], [], ch=ch) == []  # type: ignore[arg-type]

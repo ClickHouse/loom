@@ -54,6 +54,10 @@ from server.memory.domain.record_kinds import is_reserved
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 
+# Its clients declare no session protection: it needs a deployment without the mirror
+# latch, and runs before any mirror is made (`_session_protection`).
+pytestmark = pytest.mark.undeclared
+
 SRC_ORG, DST_ORG = unique_org("okfsrc"), unique_org("okfdst")
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -141,6 +145,7 @@ def test_reimport_writes_nothing_and_prune_removes_deleted_copies(
                 "memory_key": k,
                 "memory_type": "semantic",
                 "value": f"{k}: the test fails when the part count passes {len(k) * 100}.",
+                "wait_for_verdict": True,
                 "tags": ["lesson"],
                 "entities": ["MergeTree"],
                 # Compared through memory.bulk_get rather than memory.list.
@@ -633,10 +638,13 @@ def test_a_pin_reaches_the_copy_beside_its_duplicates(
     reworded = rule.replace("raise the retry", "raise retry")
     pinned = {"agent": "claude", "memory_key": "rules/retry-limit"}
     fact = {"namespace": src, **pinned, "value": rule}
-    _op(url, token, org, "memory.set", fact)
+    # Waiting stores its search document before the duplicates' checks read the documents.
+    _op(url, token, org, "memory.set", {**fact, "wait_for_verdict": True})
     for key, value in (("notes/retry-limit", rule), ("chats/retry-limit", reworded)):
         row = {"agent": "claude", "memory_key": key, "value": value, "run_id": "another-run"}
-        stored = _op(url, token, org, "memory.set", {"namespace": src, **row})
+        stored = _op(
+            url, token, org, "memory.set", {"namespace": src, **row, "wait_for_verdict": True}
+        )
         assert stored["status"] == "duplicate"
     _op(url, token, org, "memory.pin", fact)
 
@@ -650,7 +658,7 @@ def test_a_pin_reaches_the_copy_beside_its_duplicates(
         assert (got["value"], got["pinned"], got["status"]) == (rule, True, "active")
 
     theirs = {"agent": "codex", "memory_key": "talks/retry-limit", "value": reworded}
-    _op(url, token, org, "memory.set", {"namespace": held, **theirs})
+    _op(url, token, org, "memory.set", {"namespace": held, **theirs, "wait_for_verdict": True})
     idle = "rules-retry-limit.md: stored as a duplicate of another memory; its pin guards nothing"
     for _run in (1, 2):
         ran = _loom(url, token, "import", bundle, "--org", org, "--namespace", held)
@@ -681,7 +689,8 @@ def test_a_text_two_users_hold_is_copied_with_its_pin(
     ]
     for user, key, value, pinned in rows:
         row = {"agent": "claude", "user_id": user, "memory_key": key, "value": value}
-        _op(url, token, org, "memory.set", {"namespace": src, **row, "pinned": pinned})
+        row |= {"namespace": src, "pinned": pinned, "wait_for_verdict": True}
+        _op(url, token, org, "memory.set", row)
 
     bundle = str(tmp_path / "bundle")
     _loom(url, token, "export", "--org", org, "--namespace", src, "--out", bundle)
@@ -724,6 +733,8 @@ def test_a_merge_made_by_an_import_reinforces_its_row_once(
     held: dict[str, str] = {}
     for key, value in (("rules/billing-export", exact), ("rules/cache-flush", near)):
         row = {"namespace": ns, "agent": "local", "memory_key": key, "value": value}
+        # Waiting stores its search document before the import's checks read the documents.
+        row["wait_for_verdict"] = True
         held[key] = str(_op(url, local, DST_ORG, "memory.set", row)["memory_id"])
     billing, cache = held["rules/billing-export"], held["rules/cache-flush"]
     for key, value in (("notes/billing-export", exact), ("notes/cache-flush", reworded)):
@@ -753,6 +764,7 @@ def test_a_merge_made_by_an_import_reinforces_its_row_once(
         "agent": "local",
         "memory_key": "reviews/billing-export",
         "value": exact,
+        "wait_for_verdict": True,
     }
     for run in (1, 2, 3):
         ran = _loom(url, writer, *imp)
@@ -789,6 +801,7 @@ def test_a_conflict_settled_at_the_source_fails_no_copy_and_carries_no_retired_p
     ids: dict[str, str] = {}
     for key, value in ((pinned, rule.format(3)), (won, rule.format(5))):
         row = {"namespace": src, "agent": "claude", "memory_key": key, "value": value}
+        row["wait_for_verdict"] = True
         ids[key] = _op(url, token, org, "memory.set", row)["memory_id"]
     held = {"namespace": src, "agent": "claude", "memory_key": pinned, "value": rule.format(3)}
     _op(url, token, org, "memory.pin", held)
@@ -1326,7 +1339,8 @@ class _Machine:
     def state(self, key: str, value: str, agent: str = "", **more: Any) -> None:
         """`memory.set` of a fact, under this machine's own agent unless one is named."""
         body = {"agent": agent or self.agent, "memory_key": key, "memory_type": "semantic"}
-        assert self.op("memory.set", **(body | more), value=value)["status"] == "active"
+        body |= {"value": value, "wait_for_verdict": True}
+        assert self.op("memory.set", **(body | more))["status"] == "active"
 
     def row(self, agent: str, key: str) -> dict[str, Any]:
         """The row `agent` holds at `key`. memory.get answers another agent's row of the
@@ -1924,3 +1938,41 @@ def test_without_a_token_the_single_user_manages_the_namespace_a_first_write_reg
         "namespace.restore",
         {"target_namespace": ns, "payload": snapshot, "overwrite": True},
     )
+
+
+def test_two_pinned_imports_keep_both_users_through_a_bundle(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """Two users restore the same chunk at one index with different links. Both copies
+    must survive the namespace export and the import of its files on another target."""
+    url = control_plane_url
+    ns = f"okf-users-{uuid.uuid4().hex[:6]}"
+    bundle = tmp_path / "bundle"
+    users = ("alice", "bob")
+    for user in users:
+        token = mint_test_token(
+            org=SRC_ORG, namespaces=[ns], subject=f"writer-{user}", read_user_id=user
+        )
+        chunk = {
+            "session_id": "shared",
+            "content": "The lighthouse flashes every ten seconds.",
+            "user_id": "source",
+            "memory_keys": ["common", f"note-{user}"],
+        }
+        wrote = _op(
+            url,
+            token,
+            SRC_ORG,
+            "memory.import_evidence",
+            {"namespace": ns, "agent": "bot", "chunks": [chunk]},
+        )
+        assert (wrote["chunks_written"], wrote["links_written"]) == (1, 2)
+    reader = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="reader")
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="writer")
+    _loom(url, reader, "export", "--org", SRC_ORG, "--namespace", ns, "--out", str(bundle))
+    assert len(list((bundle / "evidence").rglob("*.md"))) == 2
+    _loom(url, writer, "import", str(bundle), "--org", DST_ORG, "--namespace", ns)
+    page = _op(url, writer, DST_ORG, "memory.export_evidence", {"namespace": ns})
+    assert [(c["user_id"], c["memory_keys"]) for c in page["chunks"]] == [
+        (u, ["common", f"note-{u}"]) for u in users
+    ]

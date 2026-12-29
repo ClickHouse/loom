@@ -147,7 +147,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
             return None
         return next(a for a in w.accounts if a.lower() == subject.lower())
 
-    async def store_grant(input: GrantsCreateInput, *_a: Any, issuer: str | None = None) -> Granted:
+    async def store_grant(
+        input: GrantsCreateInput, *_a: Any, issuer: str | None = None, checked: bool = False
+    ) -> Granted:
         # Written under the handle a verified email ties to, as the real one writes it.
         input = input.model_copy(update={"subject": canonical_of(input.subject)})
         if w.cancel is not None:
@@ -161,10 +163,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
             raise w.grant_error
         if not w.grant_lands:
             w.grants.append((input, issuer))
-        return Granted(datetime.now(UTC), input.subject, [])
+        return Granted(datetime.now(UTC), input.subject, [], input.expires_at)
 
-    async def subject_grant_role(org: str, namespace: str, subject: str) -> Role | None:
-        return w.maker_roles.get(subject)
+    async def unchecked(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def account_grant_role(org: str, namespace: str, account: str) -> Role | None:
+        return w.maker_roles.get(account)
 
     async def account_active(org: str, creator: str) -> bool:
         return creator not in w.disabled
@@ -213,7 +218,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical)
     monkeypatch.setattr("server.auth.aliases.verified_owner", verified_owner)
     monkeypatch.setattr(mod, "store_grant", store_grant)
-    monkeypatch.setattr(mod, "subject_grant_role", subject_grant_role)
+    # The grant's checks that hold no claim, which the immediate grant runs before
+    # `store_grant`, belong to the faked write too.
+    monkeypatch.setattr(mod, "check_grant", unchecked)
+    monkeypatch.setattr(mod, "account_grant_role", account_grant_role)
     monkeypatch.setattr(mod, "creator_account_active", account_active)
     monkeypatch.setattr(mod, "is_revoked", lambda subject, **_: subject in w.revoked)
     monkeypatch.setattr(mod.grants_repo, "find_active_grant", find_active_grant)
@@ -283,6 +291,46 @@ async def test_a_handle_an_account_signs_in_as_is_granted_at_once(world: World) 
     assert (out.outcome, out.subject, out.link_path) == ("granted", "robin", "")
     assert [(g.subject, g.role) for g, _ in world.grants] == [("robin", "writer")]
     assert world.invites == {}
+
+
+@pytest.mark.asyncio
+async def test_a_grant_made_at_once_takes_the_expiry_and_reason_sent(world: World) -> None:
+    ends = datetime(2031, 1, 2, 3, 4, 5, tzinfo=UTC)
+    out = await mod.handle_grants_invite(
+        GrantsInviteInput(
+            org="o", namespace="ns", to="Robin", role="writer", expires_at=ends, reason="audit"
+        )
+    )
+    assert (out.outcome, out.subject, out.expires_at) == ("granted", "robin", ends)
+    assert [(g.subject, g.expires_at, g.reason) for g, _ in world.grants] == [
+        ("robin", ends, "audit")
+    ]
+
+
+@pytest.mark.parametrize(
+    "sent", [{"expires_at": datetime(2031, 1, 2, tzinfo=UTC)}, {"reason": "audit"}]
+)
+@pytest.mark.asyncio
+async def test_an_email_that_would_get_a_link_is_refused_an_expiry_or_a_reason(
+    world: World, sent: dict[str, Any]
+) -> None:
+    """A link carries neither: the grant it makes would last for good, with no reason."""
+    with pytest.raises(ValidationError, match="carries no expiry or reason"):
+        await mod.handle_grants_invite(
+            GrantsInviteInput(org="o", namespace="ns", to="pat@example.com", role="writer", **sent)
+        )
+    assert world.grants == [] and world.invites == {}
+
+
+@pytest.mark.asyncio
+async def test_an_invitation_refuses_an_expiry_already_past(world: World) -> None:
+    with pytest.raises(ValidationError, match="expires_at must be in the future"):
+        await mod.handle_grants_invite(
+            GrantsInviteInput(
+                org="o", namespace="ns", to="Robin", role="writer", expires_at=datetime.now(UTC)
+            )
+        )
+    assert world.grants == []
 
 
 @pytest.mark.asyncio
@@ -642,7 +690,7 @@ async def test_the_makers_grant_is_read_as_the_gate_reads_it(
         seen.append(sequential_reads_active())
         return Role.ADMIN
 
-    monkeypatch.setattr(mod, "subject_grant_role", role)
+    monkeypatch.setattr(mod, "account_grant_role", role)
     await invite("robin@example.com")
     assert seen == [True]
     # Listed right after, the new link stands: a lagging read would mark it stopped.
@@ -917,7 +965,7 @@ async def test_a_failed_read_of_the_makers_grants_refuses(
         fail_closed.note_unreadable()
         return None
 
-    monkeypatch.setattr(mod, "subject_grant_role", unreadable)
+    monkeypatch.setattr(mod, "account_grant_role", unreadable)
     signed_in("robin")
     with pytest.raises(BackendUnavailableError, match="could not be read"):
         await accept(secret)  # a 503: the dashboard keeps the link

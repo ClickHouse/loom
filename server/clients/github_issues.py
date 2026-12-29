@@ -1,8 +1,10 @@
 """The issues and pull requests of a `github` knowledge source's repositories: an
 installation's token and repositories, a repository's issue pages (its pull requests
 among them), an issue's comments with the facts it states (its duplicate marks and the
-pull requests that close it), a pull request's detail with the issues it closes and its
-commits, whether a batch of issues still exists and one issue's own lookup.
+pull requests that close it), an issue's field changes (its first and its latest timeline
+events, with their count), a pull request's detail with the issues it closes and its
+commits, whether a batch of issues still exists, one issue's own lookup, and the accounts
+an organization's single sign-on ties to emails.
 
 A source reads through a GitHub App installation. Its token is minted for the whole
 installation, so the permissions it answers are every permission the installation holds:
@@ -12,11 +14,11 @@ caller's entry point opened before it is sent and reports its answer
 (`server.clients.upstream_draw`). A rate limit is told apart from a refusal before
 anything else, so an exhausted budget never reads as a repository the installation cannot
 see. No redirect is followed, and a next link is used only on this host and on the path
-it continues. A listing page that fails with a server error or no answer may be asked
-again in smaller pages before the listing is stuck there (`transient`,
-`server.clients.page_step`). Errors carry the status, never a response body, and a
-permission refusal names a permission and its level only where each has its checked
-shape.
+it continues. A listing page that fails with a server error, an answer whose body is not
+JSON or no answer may be asked again in smaller pages before the listing is stuck there
+(`transient`, `server.clients.page_step`). Errors carry the status, never a response
+body, and a permission refusal names a permission and its level only where each has its
+checked shape.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Literal
@@ -89,7 +91,10 @@ DUPLICATE_EVENTS = 20  # not a setting: an issue's latest duplicate marks and un
 CLOSED_BY_MAX = 25  # not a setting: the pull requests read that close one issue
 CLOSES_MAX = 50  # not a setting: the issues read that one pull request closes
 COMMIT_PAGE = 100  # not a setting: the API's page ceiling
-_AUTHOR = "author { __typename login ... on User { databaseId } ... on Bot { databaseId } }"
+EVENT_PAGE = 100  # not a setting: the API's page ceiling
+# Who wrote or did something: a login and, for a user or a bot, its numeric id.
+_PERSON = "{ __typename login ... on User { databaseId } ... on Bot { databaseId } }"
+_AUTHOR = f"author {_PERSON}"
 _COMMENT_NODES = f"nodes {{ databaseId body url createdAt isMinimized {_AUTHOR} }}"
 _REF = "number repository { nameWithOwner }"
 # The fields of an issue or a pull request whose nodes name items of other repositories.
@@ -104,11 +109,32 @@ _ELSEWHERE_ERRORS = frozenset({"FORBIDDEN", "NOT_FOUND"})
 # An issue or a pull request a duplicate mark names, typed.
 _ITEM_REF = f"__typename ... on Issue {{ {_REF} }} ... on PullRequest {{ {_REF} }}"
 _DUPLICATE_EVENT = f"createdAt duplicate {{ {_ITEM_REF} }} canonical {{ {_ITEM_REF} }}"
+# The fields of each timeline item type an issue's history read asks (`issue_events`).
+_ACTOR = f"actor {_PERSON}"
+_EVENT_FIELDS = {
+    "ClosedEvent": "url stateReason",
+    "ReopenedEvent": "",
+    "AssignedEvent": "assignee { ... on Actor { login } }",
+    "UnassignedEvent": "assignee { ... on Actor { login } }",
+    "LabeledEvent": "label { name }",
+    "UnlabeledEvent": "label { name }",
+    "RenamedTitleEvent": "previousTitle currentTitle",
+    "MilestonedEvent": "milestoneTitle",
+    "DemilestonedEvent": "milestoneTitle",
+}
+_EVENT_NODES = (
+    "nodes { __typename "
+    + " ".join(f"... on {k} {{ id createdAt {_ACTOR} {v} }}" for k, v in _EVENT_FIELDS.items())
+    + " }"
+)
+_EVENT_PAGE_INFO = "totalCount pageInfo { hasPreviousPage startCursor }"
 # What an issue's first comment page asks of the issue beside its comments, each part
-# only when its flag is set: its latest duplicate marks and unmarks, and the pull requests
-# that close it, which only an installation that reads pull requests may ask, or the whole
-# query fails. That list holds closed pull requests too, merged or not, so each states
-# its state (`kinds.github.issue_facts` leaves out one closed unmerged).
+# only when its flag is set: its latest duplicate marks and unmarks, the first and the
+# newest EVENT_PAGE of its timeline items of `$types` with their count (its field changes,
+# `issue_events`), and the pull requests that close it, which only an installation that
+# reads pull requests may ask, or the whole query fails. That list holds closed pull
+# requests too, merged or not, so each states its state (`kinds.github.issue_facts` leaves
+# out one closed unmerged).
 _ISSUE_FACTS = f"""
       timelineItems(last: {DUPLICATE_EVENTS},
           itemTypes: [MARKED_AS_DUPLICATE_EVENT, UNMARKED_AS_DUPLICATE_EVENT])
@@ -119,10 +145,29 @@ _ISSUE_FACTS = f"""
           ... on UnmarkedAsDuplicateEvent {{ {_DUPLICATE_EVENT} }}
         }}
       }}
+      eventsHead: timelineItems(first: 1, itemTypes: $types) @include(if: $events) {{
+        {_EVENT_NODES}
+      }}
+      eventsTail: timelineItems(last: {EVENT_PAGE}, itemTypes: $types) @include(if: $events) {{
+        {_EVENT_PAGE_INFO} {_EVENT_NODES}
+      }}
       closedByPullRequestsReferences(first: {CLOSED_BY_MAX}, includeClosedPrs: true)
           @include(if: $pulls) {{
-        totalCount nodes {{ state {_REF} }}
+        nodes {{ state {_REF} }}
       }}"""
+# The page of an issue's timeline items of `$types` before the cursor `$before`.
+_EVENTS_QUERY = f"""
+query IssueEvents($owner: String!, $name: String!, $number: Int!,
+                  $types: [IssueTimelineItemsItemType!], $last: Int!, $before: String) {{
+  repository(owner: $owner, name: $name) {{
+    issue(number: $number) {{
+      eventsTail: timelineItems(last: $last, before: $before, itemTypes: $types) {{
+        {_EVENT_PAGE_INFO} {_EVENT_NODES}
+      }}
+    }}
+  }}
+}}
+"""
 # A page of an issue's or a pull request's comments, newest first, by the parent's field;
 # an issue's with its facts when asked.
 _COMMENTS_QUERIES: Mapping[str, str] = MappingProxyType(
@@ -141,7 +186,12 @@ query($owner: String!, $name: String!, $number: Int!, $last: Int!, $before: Stri
 }}
 """
         for parent, flags, facts in (
-            ("issue", ", $duplicates: Boolean = false, $pulls: Boolean = false", _ISSUE_FACTS),
+            (
+                "issue",
+                ", $duplicates: Boolean = false, $pulls: Boolean = false"
+                ", $events: Boolean = false, $types: [IssueTimelineItemsItemType!] = []",
+                _ISSUE_FACTS,
+            ),
             ("pullRequest", "", ""),
         )
     }
@@ -165,7 +215,7 @@ query($owner: String!, $name: String!, $number: Int!, $last: Int!, $before: Stri
       baseRefName headRefName headRefOid mergeCommit {{ oid }}
       {_AUTHOR}
       labels(first: 100) {{ nodes {{ name }} }}
-      closingIssuesReferences(first: {CLOSES_MAX}) {{ totalCount nodes {{ {_REF} }} }}
+      closingIssuesReferences(first: {CLOSES_MAX}) {{ nodes {{ {_REF} }} }}
       {_REVIEWS}
       comments(last: $last) {{
         totalCount
@@ -206,6 +256,12 @@ class RateLimited(_vendor.RateLimited):
     def __init__(self, message: str, *, retry_after_s: float) -> None:
         super().__init__(message, status=429)
         self.retry_after_s = retry_after_s
+
+
+class NotJson(VendorError):
+    """An answer of the status asked for whose body is not JSON, such as an error page a
+    proxy or the host's front end serves under load: `status` is the answer's. A page
+    step asks it again, as a server error (`transient`)."""
 
 
 class PermissionRefused(CredentialRefused):
@@ -349,7 +405,7 @@ async def _send(
     try:
         return json.loads(data), headers
     except ValueError:
-        raise VendorError(f"{what}: body is not JSON") from None
+        raise NotJson(f"{what}: body is not JSON", status=status) from None
 
 
 def smaller_page(size: int) -> int:
@@ -360,10 +416,11 @@ def smaller_page(size: int) -> int:
 
 def transient(e: BaseException) -> bool:
     """Whether a failed page may answer when asked again smaller: a server error (500, 502,
-    503, 504) or no answer read at all (`Unreachable`: a transport error, a body cut short
-    or the request's timeout). A refusal, a rate limit, a lookup's answer, an answer that
-    is no JSON and a page past PAGE_MAX_BYTES are not."""
-    if isinstance(e, Unreachable):
+    503, 504), an answer whose body is not JSON (`NotJson`, an error page served under
+    load) or no answer read at all (`Unreachable`: a transport error, a body cut short or
+    the request's timeout). A refusal, a rate limit, a lookup's answer, a JSON answer of
+    another shape and a page past PAGE_MAX_BYTES are not."""
+    if isinstance(e, Unreachable | NotJson):
         return True
     return type(e) is VendorError and e.status in _TRANSIENT_STATUSES
 
@@ -516,9 +573,10 @@ async def installed_repositories(
     whether that list is complete: every page answered. With `wanted` (lower-cased
     `owner/name`), it stops once it named each of them, or once more of its pages are left
     than names it has not reached, since a `repository` lookup of each of those costs fewer
-    requests. A page that fails with a server error or no answer is asked again smaller as
-    `policy` allows, and the pages after it keep that size. A rate limit and a refused
-    token raise; any other failure, a page stuck included, ends the list incomplete."""
+    requests. A page that fails as `transient` says (a server error, a body that is not
+    JSON or no answer) is asked again smaller as `policy` allows, and the pages after it
+    keep that size. A rate limit and a refused token raise; any other failure, a page
+    stuck included, ends the list incomplete."""
     found: list[InstalledRepo] = []
     missing = set(wanted) if wanted is not None else None
     url = f"{API}/installation/repositories?per_page={REPOSITORY_PAGE}"
@@ -609,7 +667,7 @@ async def _comment_page(
     number: int,
     parent: Literal["issue", "pullRequest"],
     before: str | None,
-    flags: Mapping[str, bool],
+    flags: Mapping[str, Any],
     size: int,
 ) -> dict[str, Any]:
     """`parent`'s node in one page of its comments: its `comments` object, the `size`
@@ -661,20 +719,28 @@ async def issue_thread(
     policy: page_step.StepPolicy = page_step.ONCE,
     duplicates: bool = False,
     pulls: bool = False,
+    event_types: Sequence[str] = (),
 ) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
     """The issue's comments, oldest first, how many it has, and the facts of the issue its
     first page asked: with `duplicates` its latest duplicate marks and unmarks
-    (`timelineItems`), with `pulls` the pull requests that close it
+    (`timelineItems`), with `event_types`, timeline item types, the first and the newest
+    of those items with their count (`eventsHead`, `eventsTail`, which `issue_events`
+    reads on from), with `pulls` the pull requests that close it
     (`closedByPullRequestsReferences`), which only an installation that reads pull
     requests may ask. The comments are read newest first, a page at a time, until the
     bodies read reach `max_bytes` or after MAX_COMMENT_PAGES pages, so the ones left out
     are the oldest; a page past PAGE_MAX_BYTES is asked again smaller, and TooLarge only
-    past the smallest. A page that fails with a server error or no answer is asked again
-    smaller, from the same cursor, as `policy` allows, and page_step.PageStuck once it
-    still fails. The page after it is asked at the size before the failure again, and a
-    page that answered only smaller is not counted against MAX_COMMENT_PAGES, so a
-    failure never leaves out a comment a read without it reads."""
-    flags = {k: True for k, on in (("duplicates", duplicates), ("pulls", pulls)) if on}
+    past the smallest. A page that fails as `transient` says (a server error, a body that
+    is not JSON or no answer) is asked again smaller, from the same cursor, as `policy`
+    allows, and page_step.PageStuck once it still fails. The page after it is asked at
+    the size before the failure again, and a page that answered only smaller is not
+    counted against MAX_COMMENT_PAGES, so a failure never leaves out a comment a read
+    without it reads."""
+    flags: dict[str, Any] = {
+        k: True for k, on in (("duplicates", duplicates), ("pulls", pulls)) if on
+    }
+    if event_types:
+        flags |= {"events": True, "types": list(event_types)}
     pages, total, facts = await _comment_pages(
         inst,
         full_name,
@@ -691,6 +757,53 @@ async def issue_thread(
     return ordered, max(total, len(ordered)), facts
 
 
+async def issue_events(
+    inst: Installation,
+    full_name: str,
+    number: int,
+    facts: Mapping[str, Any],
+    *,
+    types: Sequence[str],
+    keep: int,
+) -> tuple[list[dict[str, Any]], int]:
+    """The issue's timeline items of `types`, oldest first: its first and its latest
+    `keep`, never the pages between, and how many it has. `facts` is what its first
+    comment page answered asked with `event_types` (`issue_thread`): the first item and
+    the newest EVENT_PAGE with the count; each later query asks the EVENT_PAGE before the
+    earliest read, until `keep` are read or the first item meets them, so an issue with
+    up to EVENT_PAGE + 1 items costs the comment page's query alone, and `keep` items
+    ceil(keep / EVENT_PAGE) queries, the comment page's among them."""
+    what = "github issue events"
+    found = facts.get("eventsTail")
+    if not isinstance(found, dict):
+        raise VendorError(f"{what}: unexpected answer")
+    head = _nodes(facts.get("eventsHead") or {})
+    total = found["totalCount"] if isinstance(found.get("totalCount"), int) else 0
+    tail = _nodes(found)
+    before = _earlier(found)
+    owner, name = github_values.repository(full_name).split("/")
+    variables = {"owner": owner, "name": name, "number": number, "types": list(types)}
+    # Once the first item and those read make up the count, no item lies between them.
+    while before is not None and len(tail) < keep and len(head) + len(tail) < total:
+        asked = {**variables, "last": min(EVENT_PAGE, keep - len(tail)), "before": before}
+        data, _ = await _send(
+            "POST",
+            GRAPHQL,
+            inst.token,
+            "graphql",
+            what,
+            body={"query": _EVENTS_QUERY, "variables": asked},
+        )
+        found = _graphql_field(data, what, "issue").get("eventsTail")
+        if not isinstance(found, dict):
+            raise VendorError(f"{what}: unexpected answer")
+        tail = _nodes(found) + tail
+        before = _earlier(found)
+    read = {n.get("id") for n in tail}
+    nodes = [n for n in head if n.get("id") not in read] + tail
+    return nodes, max(total, len(nodes))
+
+
 async def _comment_pages(
     inst: Installation,
     full_name: str,
@@ -703,7 +816,7 @@ async def _comment_pages(
     policy: page_step.StepPolicy,
     pages_left: int,
     size: int = PAGE_SIZES[0],
-    flags: Mapping[str, bool] | None = None,
+    flags: Mapping[str, Any] | None = None,
 ) -> tuple[list[list[dict[str, Any]]], int, dict[str, Any]]:
     """The pages of `parent`'s comments before the cursor `before`, newest page first, how
     many it has, and the parent's other fields the first page asked under `flags`, read
@@ -777,25 +890,35 @@ def _elsewhere(error: Any, key: str) -> bool:
 
 
 def _graphql_field(data: Any, what: str, key: str) -> dict[str, Any]:
-    """The repository's field `key` in a query's answer: NotFound for a `NOT_FOUND` error
-    or a null field, VendorError for any other error and for a null repository, which
-    the installation no longer reads (or GitHub no longer holds): no answer about the
-    field. An error under a field that names other repositories' items (`_elsewhere`)
-    fails nothing: its value is null."""
-    if not isinstance(data, dict):
-        raise VendorError(f"{what}: unexpected answer")
-    answered = data.get("data")
+    """The repository's field `key` in a query's answer (`_answered_field`); VendorError
+    for a null repository, which the installation no longer reads (or GitHub no longer
+    holds): no answer about the field. An error under a field that names other
+    repositories' items (`_elsewhere`) fails nothing: its value is null."""
+    answered = data.get("data") if isinstance(data, dict) else None
     if isinstance(answered, dict) and "repository" in answered and answered["repository"] is None:
         raise VendorError(f"{what}: repository_unreadable")
+    return _answered_field(data, what, ("repository", key), lambda e: _elsewhere(e, key))
+
+
+def _answered_field(
+    data: Any, what: str, path: tuple[str, str], ignored: Callable[[Any], bool]
+) -> dict[str, Any]:
+    """The field at `path`, (root, field), of a GraphQL query's answer: NotFound for a
+    `NOT_FOUND` error or a null root or field, VendorError for any other error and for an
+    answer of another shape. An error `ignored` holds for, at a value GitHub answers null
+    beside the rest of the answer, fails nothing."""
+    if not isinstance(data, dict):
+        raise VendorError(f"{what}: unexpected answer")
     errors = data.get("errors")
     if isinstance(errors, list):
-        errors = [e for e in errors if not _elsewhere(e, key)]
+        errors = [e for e in errors if not ignored(e)]
     if isinstance(errors, list) and errors:
         if any(isinstance(e, dict) and e.get("type") == "NOT_FOUND" for e in errors):
             raise NotFound(f"{what}: not_found", status=404)
         raise VendorError(f"{what}: graphql_error")
+    root, key = path
     try:
-        found = data["data"]["repository"][key]
+        found = data["data"][root][key]
     except (KeyError, TypeError):
         raise NotFound(f"{what}: not_found", status=404) from None
     if not isinstance(found, dict):
@@ -845,12 +968,11 @@ async def pull_detail(
     a number that is no pull request of the repository, VendorError for an answer with no
     number and for a repository GitHub answers null; a query past PAGE_MAX_BYTES is asked
     again for fewer reviews and comments, its older comment pages at that size, and
-    TooLarge only past the smallest. The query and each older comment page that fail with
-    a server error or no answer are asked again smaller as `policy` allows, as an issue's
-    comment pages are, and page_step.PageStuck once they still fail. Reviews have no older
+    TooLarge only past the smallest. The query and each older comment page that fail as
+    `transient` says are asked again smaller as `policy` allows, as an issue's comment
+    pages are, and page_step.PageStuck once they still fail. Reviews have no older
     page, so a query that answered only smaller and left some out has them asked again by
-    themselves at the size it asked, never smaller: a copy never holds fewer of them
-    because a request failed."""
+    themselves (`_more_reviews`)."""
     what = "github pull request"
     owner, name = github_values.repository(full_name).split("/")
     size = PAGE_SIZES[0]
@@ -871,14 +993,11 @@ async def pull_detail(
     if type(pull.get("number")) is not int:
         raise VendorError(f"{what}: unexpected answer")
     if answered < size and _reviews_cut(pull):
-        again, _ = await page_step.fetch_stepping(
-            functools.partial(_pull_page, _REVIEWS_QUERY, inst, owner, name, number),
-            size=size,
-            policy=replace(policy, floor=size),
-            position="pull request reviews",
-            transient=transient,
+        reviews = await _more_reviews(
+            inst, owner, name, number, size=size, answered=answered, policy=policy
         )
-        pull["reviews"] = _graphql_field(again, what, "pullRequest").get("reviews")
+        if reviews is not None:
+            pull["reviews"] = reviews
     pull = await pull_commits(inst, full_name, number, pull, commits_max=commits_max)
     found = pull.get("comments")
     if not isinstance(found, dict):
@@ -906,6 +1025,38 @@ async def pull_detail(
         )
     ordered = [n for page in reversed(pages) for n in page] + first
     return pull | {"comments": found | {"nodes": ordered}}
+
+
+async def _more_reviews(
+    inst: Installation,
+    owner: str,
+    name: str,
+    number: int,
+    *,
+    size: int,
+    answered: int,
+    policy: page_step.StepPolicy,
+) -> Any:
+    """The pull request's latest reviews asked by themselves at `size`, the size its
+    detail query asked before it answered only `answered` of them. A failure is asked
+    again at that size and never smaller (`policy` floored there), so a copy never holds
+    fewer reviews because a request failed; page_step.PageStuck once it still fails. An
+    answer past PAGE_MAX_BYTES is asked again smaller while that still reads more than
+    `answered`, as the detail query is; None after that, so the detail's own stand."""
+    while size > answered:
+        try:
+            again, _ = await page_step.fetch_stepping(
+                functools.partial(_pull_page, _REVIEWS_QUERY, inst, owner, name, number),
+                size=size,
+                policy=replace(policy, floor=size),
+                position="pull request reviews",
+                transient=transient,
+            )
+        except TooLarge:
+            size = smaller_page(size)
+            continue
+        return _graphql_field(again, "github pull request", "pullRequest").get("reviews")
+    return None
 
 
 async def pull_commits(
@@ -986,6 +1137,323 @@ async def exist(inst: Installation, full_name: str, numbers: Sequence[int]) -> d
     return {n: isinstance(repo.get(f"i{k}"), dict) for k, n in enumerate(numbers)}
 
 
+# not a setting: the identities one email's filter reads; a NameID names one identity
+SSO_MATCHES = 5
+_SSO_NODES = "nodes { samlIdentity { nameId emails { value } } user { login databaseId } }"
+
+
+@functools.cache
+def _sso_query(n: int) -> str:
+    """The single sign-on query of `n` emails: an alias `e<k>` per email, which filters
+    the organization's SAML identities by NameID as the typed variable `$e<k>`, so no
+    value is ever written into the query's text."""
+    emails = "".join(f", $e{k}: String!" for k in range(n))
+    aliases = " ".join(
+        f"e{k}: externalIdentities(userName: $e{k}, first: {SSO_MATCHES}) {{ {_SSO_NODES} }}"
+        for k in range(n)
+    )
+    return (
+        f"query($owner: String!{emails}) {{ repositoryOwner(login: $owner) {{ "
+        f"... on Organization {{ samlIdentityProvider {{ {aliases} }} }} }} }}"
+    )
+
+
+def _names_email(identity: Any, email: str) -> bool:
+    """Whether a SAML identity names `email` (lower-cased) as its NameID or one of its
+    emails, compared case-insensitively."""
+    if not isinstance(identity, dict):
+        return False
+    listed = identity.get("emails")
+    named = [identity.get("nameId")]
+    named += (
+        [e.get("value") for e in listed if isinstance(e, dict)] if isinstance(listed, list) else []
+    )
+    return any(isinstance(n, str) and n.strip().lower() == email for n in named)
+
+
+async def sso_members(
+    inst: Installation, owner: str, emails: Sequence[str]
+) -> list[tuple[int, str]]:
+    """(GitHub's user id, login) of each account whose SAML identity at the organization
+    `owner` names one of `emails` (lower-cased), each once, in one query. An owner that is
+    a person, or an organization without SAML single sign-on, ties no account to an email:
+    none. MissingPermission when the installation does not read the organization's
+    members, which GitHub requires; any GraphQL error, and an answer of another shape,
+    raise VendorError, so the lookup reads whole or not at all."""
+    if inst.permissions.get("members") != "read":
+        raise MissingPermission(("members:read",))
+    what = "github sso identities"
+    variables = {"owner": owner, **{f"e{k}": e for k, e in enumerate(emails)}}
+    data, _ = await _send(
+        "POST",
+        GRAPHQL,
+        inst.token,
+        "graphql",
+        what,
+        body={"query": _sso_query(len(emails)), "variables": variables},
+    )
+    if not isinstance(data, dict) or data.get("errors") or not isinstance(data.get("data"), dict):
+        raise VendorError(f"{what}: graphql_error")
+    org = data["data"].get("repositoryOwner")
+    provider = org.get("samlIdentityProvider") if isinstance(org, dict) else None
+    if not isinstance(provider, dict):
+        return []
+    found: dict[int, str] = {}
+    for k, email in enumerate(emails):
+        connection = provider.get(f"e{k}")
+        for node in _nodes(connection) if isinstance(connection, dict) else ():
+            user = node.get("user")
+            if not _names_email(node.get("samlIdentity"), email) or not isinstance(user, dict):
+                continue
+            user_id, login = user.get("databaseId"), user.get("login")
+            if type(user_id) is int and user_id > 0 and isinstance(login, str) and login:
+                found.setdefault(user_id, login)
+    return sorted(found.items())
+
+
+BOARD_LIST_PAGE = 100  # not a setting: the API's page ceiling
+BOARD_ITEM_PAGE = 100  # not a setting: as BOARD_LIST_PAGE
+BOARD_FIELDS = 50  # not a setting: the fields a board's answer names, its declared ones first
+ITEM_VALUES = 30  # not a setting: the field values one board item's answer holds
+BOARD_TITLE_CHARS = 256  # not a setting: a board's title as an answer keeps it
+_FIELD_ID = "field { ... on ProjectV2FieldCommon { id } }"
+# An owner's boards, a page at a time; the login is a typed variable.
+_BOARD_LIST_QUERY = f"""
+query($owner: String!, $after: String) {{
+  repositoryOwner(login: $owner) {{
+    ... on ProjectV2Owner {{
+      projectsV2(first: {BOARD_LIST_PAGE}, after: $after) {{
+        pageInfo {{ hasNextPage endCursor }}
+        nodes {{ number title closed }}
+      }}
+    }}
+  }}
+}}
+"""
+# A page of one board's items with its title and fields; login and number are variables.
+_BOARD_PAGE_QUERY = f"""
+query($owner: String!, $number: Int!, $after: String) {{
+  repositoryOwner(login: $owner) {{
+    ... on ProjectV2Owner {{
+      projectV2(number: $number) {{
+        title
+        fields(first: {BOARD_FIELDS}) {{
+          nodes {{ ... on ProjectV2FieldCommon {{ id name dataType }} }}
+        }}
+        items(first: {BOARD_ITEM_PAGE}, after: $after) {{
+          totalCount
+          pageInfo {{ hasNextPage endCursor }}
+          nodes {{
+            type isArchived
+            content {{
+              ... on Issue {{ {_REF} }}
+              ... on PullRequest {{ {_REF} }}
+            }}
+            fieldValues(first: {ITEM_VALUES}) {{
+              nodes {{
+                ... on ProjectV2ItemFieldSingleSelectValue {{ name {_FIELD_ID} }}
+                ... on ProjectV2ItemFieldNumberValue {{ number {_FIELD_ID} }}
+                ... on ProjectV2ItemFieldDateValue {{ date {_FIELD_ID} }}
+                ... on ProjectV2ItemFieldIterationValue {{ title {_FIELD_ID} }}
+              }}
+            }}
+          }}
+        }}
+      }}
+    }}
+  }}
+}}
+"""
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+# A board item's type as GitHub answers it, as `BoardItem.kind` reads it; any other type
+# (a redacted item) is `hidden`.
+_ITEM_KINDS: Mapping[str, Literal["issue", "change", "draft"]] = MappingProxyType(
+    {"ISSUE": "issue", "PULL_REQUEST": "change", "DRAFT_ISSUE": "draft"}
+)
+# The key of each field value type's own value in an answer.
+_VALUE_KEYS = MappingProxyType(
+    {"SINGLE_SELECT": "name", "NUMBER": "number", "DATE": "date", "ITERATION": "title"}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class BoardRef:
+    number: int
+    title: str
+    closed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class BoardListPage:
+    boards: list[BoardRef]
+    next_cursor: str  # '' on the last page
+
+
+@dataclass(frozen=True, slots=True)
+class BoardItem:
+    """One board item: an issue, a change request, a draft, or one whose content the
+    installation may not see (`hidden`: no repository or number is answered for it)."""
+
+    kind: Literal["issue", "change", "draft", "hidden"]
+    full_name: str  # `owner/name` lower-cased; '' for a draft or a hidden item
+    number: int
+    archived: bool
+    # each value of a single select, number, date or iteration field by field id: (its
+    # type, its text as a link carries it, `board_value`)
+    values: Mapping[str, tuple[str, str]]
+
+
+@dataclass(frozen=True, slots=True)
+class BoardPage:
+    title: str
+    fields: dict[str, tuple[str, str]]  # field id -> (name, data type), in board order
+    items: list[BoardItem]
+    next_cursor: str  # '' on the last page
+    total: int
+
+
+def board_value(data_type: str, raw: Any) -> str:
+    """A field value's text as a link carries it: a single select's option name and an
+    iteration's title cut to BOARD_TITLE_CHARS with no space around them, as the link
+    writer stores a keyword, a number as Python writes a float with no trailing `.0`, a
+    date as `YYYY-MM-DD`; '' for a value of another type or shape."""
+    if data_type in ("SINGLE_SELECT", "ITERATION"):
+        return raw.strip()[:BOARD_TITLE_CHARS].rstrip() if isinstance(raw, str) else ""
+    if data_type == "NUMBER":
+        if isinstance(raw, bool) or not isinstance(raw, int | float) or not math.isfinite(raw):
+            return ""
+        return repr(float(raw)).removesuffix(".0")
+    if data_type == "DATE" and isinstance(raw, str) and _DATE.fullmatch(raw[:10]):
+        return raw[:10]
+    return ""
+
+
+def _hidden_content(error: Any) -> bool:
+    """A `FORBIDDEN` or `NOT_FOUND` error GitHub answers beside a board page at one item's
+    content, or under it, which the installation may not read (an item of a private
+    repository it does not cover): that content is null, and the item reads `hidden`."""
+    if not isinstance(error, dict) or error.get("type") not in _ELSEWHERE_ERRORS:
+        return False
+    path = error.get("path")
+    return (
+        isinstance(path, list)
+        and len(path) > 5
+        and path[:4] == ["repositoryOwner", "projectV2", "items", "nodes"]
+        and path[5] == "content"
+    )
+
+
+def _owner_field(data: Any, what: str, key: str) -> dict[str, Any]:
+    """The owner's field `key` in a board query's answer (`_answered_field`): NotFound for
+    an owner GitHub answers null, as it answers one the installation may not see. An error
+    at a board item's content (`_hidden_content`) fails nothing: that item is hidden."""
+    return _answered_field(data, what, ("repositoryOwner", key), _hidden_content)
+
+
+def _next_cursor(connection: Mapping[str, Any]) -> str:
+    """The cursor of a connection's next page; '' on its last."""
+    info = connection.get("pageInfo")
+    if not isinstance(info, dict) or not info.get("hasNextPage"):
+        return ""
+    cursor = info.get("endCursor")
+    return cursor if isinstance(cursor, str) else ""
+
+
+async def board_list(inst: Installation, owner: str, *, after: str = "") -> BoardListPage:
+    """A page of `owner`'s boards, open and closed, from the cursor `after`: each one's
+    number, title (cut to BOARD_TITLE_CHARS) and whether it is closed. NotFound when the
+    owner is absent or not visible to the installation; RateLimited and VendorError as a
+    query's answer is classified (`_owner_field`)."""
+    what = "github boards"
+    variables = {"owner": owner, "after": after or None}
+    data, _ = await _send(
+        "POST",
+        GRAPHQL,
+        inst.token,
+        "graphql",
+        what,
+        body={"query": _BOARD_LIST_QUERY, "variables": variables},
+    )
+    listed = _owner_field(data, what, "projectsV2")
+    boards = [
+        BoardRef(
+            n["number"], str(n.get("title") or "")[:BOARD_TITLE_CHARS], n.get("closed") is True
+        )
+        for n in _nodes(listed)
+        if type(n.get("number")) is int and n["number"] > 0
+    ]
+    return BoardListPage(boards, _next_cursor(listed))
+
+
+def _board_item(node: Mapping[str, Any], fields: Mapping[str, tuple[str, str]]) -> BoardItem:
+    """One item node of a board page as `BoardItem`: a redacted one, or one with no
+    content or no repository and number answered, is `hidden`."""
+    archived = node.get("isArchived") is True
+    kind = _ITEM_KINDS.get(str(node.get("type") or ""))
+    if kind == "draft":
+        return BoardItem("draft", "", 0, archived, {})
+    if kind is None or (found := _content_ref(node.get("content"))) is None:
+        return BoardItem("hidden", "", 0, archived, {})
+    values: dict[str, tuple[str, str]] = {}
+    for value in _nodes(node.get("fieldValues") or {}):
+        on = value.get("field")
+        fid = on.get("id") if isinstance(on, dict) else None
+        data_type = fields.get(fid, ("", ""))[1] if isinstance(fid, str) else ""
+        key = _VALUE_KEYS.get(data_type)
+        if key is not None and (text := board_value(data_type, value.get(key))):
+            values[str(fid)] = (data_type, text)
+    return BoardItem(kind, found[0], found[1], archived, values)
+
+
+def _content_ref(content: Any) -> tuple[str, int] | None:
+    """(`owner/name` lower-cased, number) of an issue's or a change request's content
+    node, `{number, repository {nameWithOwner}}`; None without both."""
+    if not isinstance(content, dict):
+        return None
+    repo, number = content.get("repository"), content.get("number")
+    name = repo.get("nameWithOwner") if isinstance(repo, dict) else None
+    if not isinstance(name, str) or type(number) is not int or number < 1:
+        return None
+    try:
+        return github_values.repository(name).lower(), number
+    except github_values.FeedInputError:
+        return None
+
+
+async def board_page(inst: Installation, owner: str, number: int, *, after: str = "") -> BoardPage:
+    """A page of the board `owner/number`'s items from the cursor `after`, with its title,
+    its fields (id -> (name, data type), in board order) and its item count. NotFound when
+    the owner or the board is absent or not visible to the installation; RateLimited and
+    VendorError as a query's answer is classified (`_owner_field`)."""
+    what = "github board"
+    variables = {"owner": owner, "number": number, "after": after or None}
+    data, _ = await _send(
+        "POST",
+        GRAPHQL,
+        inst.token,
+        "graphql",
+        what,
+        body={"query": _BOARD_PAGE_QUERY, "variables": variables},
+    )
+    board = _owner_field(data, what, "projectV2")
+    fields = {
+        f["id"]: (str(f.get("name") or ""), str(f.get("dataType") or ""))
+        for f in _nodes(board.get("fields") or {})
+        if isinstance(f.get("id"), str) and f["id"]
+    }
+    items = board.get("items")
+    if not isinstance(items, dict):
+        raise VendorError(f"{what}: unexpected answer")
+    total = items.get("totalCount")
+    return BoardPage(
+        title=str(board.get("title") or "")[:BOARD_TITLE_CHARS],
+        fields=fields,
+        items=[_board_item(n, fields) for n in _nodes(items)],
+        next_cursor=_next_cursor(items),
+        total=total if type(total) is int else 0,
+    )
+
+
 def _moved_to(location: str) -> int | None:
     """The id of the repository an issue's lookup was sent on to, on this host; None for
     any other address."""
@@ -1025,13 +1493,19 @@ async def lookup(inst: Installation, full_name: str, number: int, *, repo_id: in
 
 __all__ = [
     "API",
+    "BOARD_FIELDS",
+    "BOARD_ITEM_PAGE",
+    "BOARD_LIST_PAGE",
+    "BOARD_TITLE_CHARS",
     "CLOSED_BY_MAX",
     "CLOSES_MAX",
     "COMMIT_PAGE",
     "DEFAULT_RETRY_AFTER_S",
     "DUPLICATE_EVENTS",
+    "EVENT_PAGE",
     "EXIST_BATCH",
     "GRAPHQL",
+    "ITEM_VALUES",
     "MAX_COMMENT_PAGES",
     "METHOD_CLASSES",
     "ORIGIN",
@@ -1039,8 +1513,13 @@ __all__ = [
     "PAGE_SIZES",
     "REPOSITORY_PAGE",
     "REQUIRED",
+    "SSO_MATCHES",
     "UNRECOGNISED_LEVEL",
     "UNRECOGNISED_PERMISSION",
+    "BoardItem",
+    "BoardListPage",
+    "BoardPage",
+    "BoardRef",
     "CredentialRefused",
     "Installation",
     "InstalledRepo",
@@ -1048,16 +1527,21 @@ __all__ = [
     "IssuePage",
     "MissingPermission",
     "NotFound",
+    "NotJson",
     "PermissionRefused",
     "RateLimited",
     "Redirected",
     "TooLarge",
     "Unreachable",
     "VendorError",
+    "board_list",
+    "board_page",
+    "board_value",
     "comments",
     "exist",
     "installation",
     "installed_repositories",
+    "issue_events",
     "issue_page",
     "issue_thread",
     "lookup",
@@ -1065,5 +1549,6 @@ __all__ = [
     "pull_detail",
     "repository",
     "smaller_page",
+    "sso_members",
     "transient",
 ]

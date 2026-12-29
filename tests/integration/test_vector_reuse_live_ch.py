@@ -9,7 +9,9 @@ window. Another model, namespace or org reuses nothing, and neither does a delet
 or held chunk. The lookup's cost is read from `system.query_log`: a first write of many
 new documents sends no lookup, a re-send reads its own addresses' granules, an edit's or a
 moved text's namespace-wide probe reads what the bloom filter keeps, and a probe past its
-row bound stops before reading a granule. In a mirror, a source's first copy of an item
+row bound stops before reading a granule, whether the namespace's coded copy, which the
+vectors are read from, is of one cluster or of many. A re-send reuses every vector from
+the copy, and a text only a retired version holds is embedded again. In a mirror, a source's first copy of an item
 reuses every vector another source's copy of it holds, read in the same one statement, and
 no copy is read across a namespace, a mirror or an org.
 
@@ -27,6 +29,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _copy_vectors
 from tests.integration._resources import as_person, unique_org
 from tests.unit.embedder_tokens import TokenEmbedder
 
@@ -39,8 +42,11 @@ DOCS = 1000
 PATHS = ("upsert", "bulk_add", "sync", "discussion", "worker_put", "ingest", "rechunk")
 # The documents a write path has in flight at once.
 AT_ONCE = 8
-# The statement that looks digests up (`chunks.vectors_by_input`), and no other.
+# The statement that looks digests up (`vector_copy.vectors_by_input`), and no other.
 LOOKUP = "%AS sha, embedding AS vector%"
+# A Drive source whose admin attested its terms keeps its copies, so its writes reuse stored
+# vectors; one without is rolling and embeds again.
+ATTESTED = {"terms_attestation": {"at": "2026-11-01T00:00:00+00:00", "sha256": "0" * 64}}
 
 Docs = Sequence[tuple[str, str]]
 Send = Callable[[int], Awaitable[None]]
@@ -219,6 +225,7 @@ async def _sync(org: str, ns: str, docs: Docs, n: int, *, discussion: bool) -> N
         name="handbook-sync",
         kind="recording" if discussion else "gdrive",
         source_id=str(uuid.UUID(int=1)),
+        kind_options={} if discussion else dict(ATTESTED),
     )
 
     async def one(i: int, uri: str, text: str) -> None:
@@ -539,6 +546,44 @@ async def test_only_a_live_stored_vector_is_reused(
     await written_again("doc/other")
 
 
+async def test_a_resend_reuses_the_copys_vectors_and_no_retired_one(
+    ch: Any, embedder: TokenEmbedder, reuse: _Outcomes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A re-send of unchanged documents from another replica calls the embedder for none
+    of their windows, each lookup reading the copy; once an edit retires a document's
+    version, its old text written at another address is embedded again: only the retired
+    version's copy rows hold it. Fails when a lookup reads the chunks, misses a window the
+    copy holds, or reuses a retired version's vector."""
+    from server.knowledge.store import vector_copy as copy_repo
+
+    org, docs = unique_org("vector-reuse-copy"), _docs(6)
+    read_from: list[bool] = []
+    unread = copy_repo.vectors_by_input
+
+    async def lookup(*args: Any, from_copy: bool, **kw: Any) -> Any:
+        read_from.append(from_copy)
+        return await unread(*args, from_copy=from_copy, **kw)
+
+    monkeypatch.setattr(copy_repo, "vectors_by_input", lookup)
+    await _upsert(org, NS, docs)
+    windows = sum(n for _, n, _ in (await _held(ch, org, NS)).values())
+    assert windows == 2 * len(docs)
+    await _another_replica(ch, embedder, reuse)
+    read_from.clear()
+    await _upsert(org, NS, docs)
+    assert embedder.calls == [] and reuse.added == {("upsert", "hit"): windows}
+    assert read_from and all(read_from)
+
+    (uri, text), edited = docs[0], _text(0).replace("Refunds", "Credits")
+    await _upsert(org, NS, [(uri, edited)])
+    await _another_replica(ch, embedder, reuse)
+    await _upsert(org, NS, [("doc/elsewhere/b", text)])
+    # The second window's text is the edit's too, so it is reused; the first is embedded.
+    assert [len(call) for call in embedder.calls] == [1]
+    assert "Refunds for order class 0" in embedder.calls[0][0]
+    assert reuse.added == {("upsert", "hit"): 1, ("upsert", "miss"): 1}
+
+
 @contextmanager
 def _tagged(tag: str) -> Iterator[str]:
     from server.core.ch import query_tag
@@ -562,6 +607,28 @@ def _lookups(ch_client: Any, tag: str) -> list[tuple[bool, int, int]]:
     return [(bool(listed), int(read), int(code)) for listed, read, code in rows]
 
 
+def _vectors_read(ch_client: Any, tag: str) -> set[str]:
+    """The tables whose vectors the lookup statements sent under `tag` read, as the query
+    log names them (`_copy_vectors.logged`)."""
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    rows = ch_client.query(
+        "SELECT DISTINCT arrayJoin(arrayFilter(c -> endsWith(c, '.embedding'), columns))"
+        " FROM system.query_log WHERE event_date >= yesterday() AND type = 'QueryFinish'"
+        " AND startsWith(log_comment, {tag:String}) AND query LIKE {lookup:String}",
+        parameters={"tag": tag, "lookup": LOOKUP},
+    ).result_rows
+    return {column.removesuffix(".embedding") for (column,) in rows}
+
+
+async def _namespace_rows(ch: Any, org: str, table: str) -> int:
+    """The rows of `table` in `NS` of `org`."""
+    row = await ch.query_one(
+        f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}}",
+        params={"org": org, "ns": NS},
+    )
+    return int(row["n"])
+
+
 @pytest.fixture
 async def seeded_org(ch: Any) -> AsyncIterator[str]:
     """The org a rows-read case seeds other addresses' rows into (`_seed`; theirs end in
@@ -570,7 +637,7 @@ async def seeded_org(ch: Any) -> AsyncIterator[str]:
     org = unique_org("vector-reuse-rows")
     yield org
     seeded, params = "org = {org:String} AND endsWith(source_uri, '/a')", {"org": org}
-    for table in ("loom.chunks", "loom.chunk_supersessions"):
+    for table in ("loom.chunks", "loom.chunk_supersessions", "loom.chunk_ivf"):
         await ch.execute(
             f"ALTER TABLE {table} DELETE WHERE {seeded}",
             params=params,
@@ -582,10 +649,11 @@ async def seeded_org(ch: Any) -> AsyncIterator[str]:
         assert left["n"] == 0, table
 
 
-async def _seed(ch: Any, org: str, ns: str, embedder: TokenEmbedder) -> None:
+async def _seed(ch: Any, org: str, ns: str, embedder: TokenEmbedder, *, clusters: int = 1) -> None:
     """100,000 chunk rows of other addresses under the embedder's model, one an address
-    (`doc/<n>/a`, so `_uri(i)` sorts between two of them), over three months of parts, and
-    1,000,000 retired ingestions of those addresses."""
+    (`doc/<n>/a`, so `_uri(i)` sorts between two of them), over three months of parts,
+    their copy rows, spread over `clusters` clusters of the copy's sort key, and 1,000,000
+    retired ingestions of those addresses."""
     params = {"org": org, "ns": ns, "em": embedder.model_name, "dim": embedder.dim}
     await ch.execute(
         "INSERT INTO loom.chunks (org, namespace, embedding_model, embedding_dim, source_uri,"
@@ -611,8 +679,25 @@ async def _seed(ch: Any, org: str, ns: str, embedder: TokenEmbedder) -> None:
         " number % 10 + 2, now() FROM numbers(1000000)",
         params=params,
     )
+    await ch.execute(
+        "INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, set_id, cid, band,"
+        " source_uri, chunk_idx, doc_version, hidden, agent, user_id, session_id,"
+        " label_set_id, reach_removed, embed_input_sha256, embedding)"
+        " SELECT org, namespace, embedding_model, 0,"
+        " toUInt32(cityHash64(source_uri) % {clusters:UInt32}), 0, source_uri, chunk_idx,"
+        " doc_version, hidden, agent, user_id, session_id, label_set_id, reach_removed,"
+        " embed_input_sha256, embedding FROM loom.chunks"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        params={**params, "clusters": clusters},
+        settings={
+            "max_block_size": 8192,
+            "min_insert_block_size_rows": 8192,
+            "min_insert_block_size_bytes": 0,
+        },
+    )
 
 
+@pytest.mark.parametrize("clusters", [1, 32], ids=["copy", "clustered-copy"])
 async def test_lookup_rows_read(
     ch: Any,
     ch_client: Any,
@@ -620,6 +705,7 @@ async def test_lookup_rows_read(
     reuse: _Outcomes,
     seeded_org: str,
     monkeypatch: pytest.MonkeyPatch,
+    clusters: int,
 ) -> None:
     """Fails when the lookup reads the namespace instead of the write's addresses: a first
     write of new documents that sends a lookup, a re-send whose statement reads more than
@@ -629,13 +715,15 @@ async def test_lookup_rows_read(
 
     The namespace holds 100,000 other chunk rows under the model, one an address, each
     written address sorting between two of them, over three months of parts, and
-    1,000,000 retired ingestions of those addresses."""
+    1,000,000 retired ingestions of those addresses. The lookups read the coded copy,
+    which holds every one of those rows, in one cluster or spread over 32 (`clusters`),
+    and every row the writes add."""
     from server.core.ch_errors import TOO_MANY_ROWS_CODE
     from server.knowledge.app.vector_reuse import PROBE_MAX
-    from server.knowledge.store import chunks as chunks_repo
+    from server.knowledge.store import vector_copy as copy_repo
 
     org = seeded_org
-    await _seed(ch, org, NS, embedder)
+    await _seed(ch, org, NS, embedder, clusters=clusters)
     docs = _docs(DOCS)
     assert 2 * DOCS > PROBE_MAX
     with _tagged(f"reuse-first-{org}") as first:
@@ -649,11 +737,19 @@ async def test_lookup_rows_read(
     # and the 1,000-row part the first call wrote them in. A read that skipped the address
     # term would take the 100,000 seeded chunk rows.
     assert listed and code == 0 and read <= 2 * 2 * 8192 + 1000, read
+    assert _vectors_read(ch_client, ten) == {_copy_vectors.logged("loom.chunk_ivf")}
 
     with _tagged(f"reuse-all-{org}") as every:
         await _bulk_add(org, NS, docs)
-    # One statement a call of 500 entries, and no probe.
-    assert [(listed, code) for listed, _, code in _lookups(ch_client, every)] == [(True, 0)] * 2
+    # One statement a call of 500 entries, and no probe. Its 500 addresses lie across the
+    # namespace, so each reads the namespace's copy rows under the model and the side
+    # table's around its addresses, and no more: the failure-and-recovery page gives what
+    # the copy reads over more clusters.
+    held = await _namespace_rows(ch, org, "loom.chunk_ivf")
+    held += await _namespace_rows(ch, org, "loom.chunk_supersessions")
+    lookups = _lookups(ch_client, every)
+    assert [(listed, code) for listed, _, code in lookups] == [(True, 0)] * 2
+    assert all(read <= held for _, read, _ in lookups), (lookups, held)
 
     await _another_replica(ch, embedder, reuse)
     with _tagged(f"reuse-edit-{org}") as edit:
@@ -669,11 +765,12 @@ async def test_lookup_rows_read(
         await _bulk_add(org, NS, [("doc/moved/b", _text(6))])
     assert embedder.calls == [] and reuse.added == {("bulk_add", "hit"): 2}
     [(probed, read, code)] = _lookups(ch_client, moved)
-    assert not probed and code == 0 and read <= chunks_repo.PROBE_ROWS_READ, read
+    assert not probed and code == 0 and read <= copy_repo.PROBE_ROWS_READ, read
+    assert _vectors_read(ch_client, moved) == {_copy_vectors.logged("loom.chunk_ivf")}
 
     # Where the probe would read past its bound it stops before reading a granule, finds
     # nothing and fails nothing: the windows are embedded.
-    monkeypatch.setattr(chunks_repo, "PROBE_ROWS_READ", 100)
+    monkeypatch.setattr(copy_repo, "PROBE_ROWS_READ", 100)
     await _another_replica(ch, embedder, reuse)
     with _tagged(f"reuse-bound-{org}") as bound:
         await _bulk_add(org, NS, [("doc/moved/c", _text(6))])
@@ -720,6 +817,7 @@ async def _registered(org: str, ns: str, mirror: str, name: str) -> Any:
         namespace=ns,
         name=name,
         kind="gdrive",
+        kind_options=dict(ATTESTED),
         source_id=str(uuid.uuid4()),
         created_at=datetime.now(UTC).replace(microsecond=0),
         items=[{"type": "file", "id": "synthetic-file"}],

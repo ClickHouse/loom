@@ -28,13 +28,14 @@ from server.memory.app.search.handler import handle_memory_search
 from server.operations.base import MCP_HIDDEN
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.reply_shape import (
+    DEFAULT_SHAPE,
     NARROW_HINTS,
     OFFSET,
     REPLY_CHARS_WIRE_MAX,
     ReplyResume,
 )
 from server.settings import Settings
-from server.transport.reply_budget import DEFAULT_SHAPE, PARKERS, PINNERS, shape_of
+from server.transport.reply_budget import PARKERS, PINNERS, shape_of
 from tests.unit._call_graph import Function, callees, calls_method, paths_to
 from tests.unit._credential_fields import credential_fields
 from tests.unit.tracked_files import tracked
@@ -43,12 +44,18 @@ BY_NAME = {op.name: op for op in ALL_OPERATIONS}
 # The ops whose reply is never cut, each with why.
 WHOLE_ONLY = {
     "audit.reads": "its `next` resumes after the page's last row, past any row a cut left out",
+    "content.screen": "a host posts the `redacted` text as served, so a cut would post part of it",
     "erasure.speaker_preview": "a confirmation erases what the preview lists",
     "memory.chain": "its edges name its nodes, and its own boolean `cut` is the walk's",
+    "namespace.plan_ontology": "an apply sent its `expect` writes what the plan previewed",
+    "org.plan_ontology": "an apply sent its `expect` writes what the plan previewed",
 }
-# The write ops that take `reply_chars` and ignore it, each with why.
+# The ops past the read-only floor that take `reply_chars`, each with why.
 WRITES_WITH_THE_FIELD = {
     "erasure.speaker_preview": "its preview is refused rather than served past the budget",
+    "org.export_ontology": "an org admin's read, fitted over MCP as namespace.export_ontology",
+    "org.list_ontology": "an org admin's read, fitted over MCP as namespace.list_ontology",
+    "org.plan_ontology": "an org admin's preview, refused past the budget as a namespace's",
 }
 # The ops whose cut names no continuation: each counts the rows it dropped.
 NO_RESUME = {"insights.query": "counts dropped rows"}
@@ -258,6 +265,7 @@ DECLARED = {
     "memory.search": ("items", ("results",), ("top_k", "bodies")),
     "knowledge.list": ("items", ("rows",), ("limit",)),
     "ops.capabilities": ("items", ("ops",), ()),
+    "memory.history": ("items", ("decision_versions", "rows"), ("limit",)),
     "insights.query": ("rows", ("rows",), ("limit", "sql")),
     "context.fetch": ("ranges", ("content",), ("limit", "pattern")),
     "knowledge.source.live": ("ranges", ("document.text",), ()),
@@ -286,8 +294,13 @@ DECLARED = {
     "code.diagram": ("self", (), ()),
     "code.rename_plan": ("self", (), ()),
     "audit.reads": ("whole", (), ("limit",)),
+    "content.screen": ("whole", (), ("text",)),
     "erasure.speaker_preview": ("whole", (), ("namespaces",)),
     "memory.chain": ("whole", (), ("depth", "direction")),
+    "namespace.plan_ontology": ("whole", (), ("only",)),
+    "org.export_ontology": ("ranges", ("document",), ()),
+    "org.list_ontology": ("items", ("entries",), ()),
+    "org.plan_ontology": ("whole", (), ("only",)),
 }
 
 
@@ -488,6 +501,18 @@ def test_every_narrow_name_is_an_input_field():
     assert set(NARROW_HINTS) <= {n for op in ALL_OPERATIONS for n in op.input_model.model_fields}
 
 
+def test_a_field_that_shortens_one_lists_items_names_a_list_the_shape_cuts():
+    """Fails when `narrow_items` names a field the shape does not offer or a list it does not
+    cut, or when a shape that offers `snippet_chars` does not say which list it shortens."""
+    for op in ALL_OPERATIONS:
+        if (shape := op.reply_shape) is None:
+            continue
+        shortens = dict(shape.narrow_items)
+        assert set(shortens) <= set(shape.narrow), op.name
+        assert set(shortens.values()) <= set(shape.paths), op.name
+        assert ("snippet_chars" in shape.narrow) == ("snippet_chars" in shortens), op.name
+
+
 def _offset_shape_problems(op) -> list[str]:
     """What breaks the offset rule for `op`: an `offset` shape exactly when its input takes
     `ReplyResume` (`knowledge.get`, which pages itself, takes it with no such shape), and
@@ -654,10 +679,13 @@ def test_a_read_op_with_no_declared_shape_takes_the_measured_default():
         op.name for op in ALL_OPERATIONS if op.reply_shape and op.reply_shape.kind == "items"
     ]
     # A declared `items` shape names its paths, but that of an op that is never replayed,
-    # which is cut where its reply is largest, as the default is.
+    # which is cut where its reply is largest, as the default is, and the default itself
+    # with what the answer holds beside its rows (`spare`).
     for name in declared_items:
         shape = BY_NAME[name].reply_shape
-        assert shape is not None and (shape.paths or name in NOT_REPLAYED), name
+        assert shape is not None
+        default = dataclasses.replace(shape, spare=(), spare_left_out="") == DEFAULT_SHAPE
+        assert shape.paths or name in NOT_REPLAYED or default, name
 
 
 def test_the_wire_maximum_is_the_ceiling_setting_maximum():

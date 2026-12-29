@@ -100,6 +100,30 @@ afterEach(() => {
 });
 
 describe("MemoryInspector history labels", () => {
+  it.each(["active", "conflicted"])("uses this session's own status for a %s memory", async (status) => {
+    vi.mocked(getMemory).mockResolvedValue({ ...LIVE, session_id: "claim-session-8", status });
+    useStore.setState({ identity, inspectedMemoryKey: "k" });
+    render(<MemoryInspector identity={identity} memoryKey="k" onClose={() => {}} onChanged={() => {}} />);
+    await screen.findAllByText("shared text");
+    const warning = screen.queryByText("Check this conflict before relying on the memory.");
+    if (status === "conflicted") expect(warning).toBeVisible();
+    else expect(warning).toBeNull();
+  });
+
+  it.each(["claim-session-7", "-", "*", ""])("identifies the session from the saved memory (%s)", async (session) => {
+    vi.mocked(getMemory).mockResolvedValue({ ...LIVE, session_id: session });
+    useStore.setState({ identity, inspectedMemoryKey: "k" });
+    render(<MemoryInspector identity={identity} memoryKey="k" onClose={() => {}} onChanged={() => {}} />);
+    await screen.findAllByText("shared text");
+    const label = screen.queryByText("Session ID");
+    if (session === "claim-session-7") {
+      expect(label).toBeVisible();
+      expect(label?.nextElementSibling).toHaveTextContent(session);
+    } else {
+      expect(label).toBeNull();
+    }
+  });
+
   it("compares a version with its own memory's previous version, not the adjacent row", async () => {
     useStore.setState({ identity, inspectedMemoryKey: "k" });
     render(<MemoryInspector identity={identity} memoryKey="k" onClose={() => {}} onChanged={() => {}} />);
@@ -881,8 +905,13 @@ describe("MemoryInspector history at another time", () => {
     );
   });
 
-  it("shows an error, never today's value, when the answer carries no coverage", async () => {
-    const today: MemoryDetail = { ...LIVE, value: "today's text read as then" };
+  // Fails when a block alone passes for an answer of then: every read answers one, and a
+  // read of today's has no `clock`.
+  it.each([
+    ["carries no coverage", undefined],
+    ["carries today's coverage", { complete: true, summary: "Searched memory." }],
+  ])("shows an error, never today's value, when the answer %s", async (_, coverage) => {
+    const today: MemoryDetail = { ...LIVE, value: "today's text read as then", coverage };
     await openHistory("known_as_of=2026-09-01T00%3A00%3A00Z", today);
     expect(await screen.findByRole("alert")).toHaveTextContent("its answer carries no coverage");
     expect(screen.queryByText("today's text read as then")).toBeNull();

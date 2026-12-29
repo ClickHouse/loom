@@ -64,6 +64,7 @@ def write_config(backend: Backend, fake_loom: FakeLoom, tmp_path: Path) -> Path:
             "org": "acme",
             "namespace": "handbook",
             "token_file": str(tmp_path / "token"),
+            "session_protection_dir": str(tmp_path / "session-protection"),
         },
         "platform": {
             "adapter": pg_platform.NAME,
@@ -122,7 +123,8 @@ async def test_a_killed_replicas_turns_are_answered_once(
         await db.executemany("INSERT INTO fake_holds (turn_id) VALUES ($1)", [(t,) for t in held])
         for tid in held:
             fake_loom.key_gate(tid).set()
-        await eventually(lambda: counted(db, "SELECT count(*) FROM fake_posts", HELD), 30)
+        answers = "SELECT count(*) FROM fake_posts WHERE part = 'answer'"
+        await eventually(lambda: counted(db, answers, HELD), 30)
         assert a.stop(signal.SIGKILL) == -signal.SIGKILL
         await eventually(lambda: not fake_loom.open_keys(), 10)
         assert sum(fake_loom.disconnects.values()) == TURNS - HELD
@@ -139,8 +141,16 @@ async def test_a_killed_replicas_turns_are_answered_once(
         fake_loom.gate.set()
         posted = "SELECT count(*) FROM chat_turns WHERE state = 'posted'"
         await eventually(lambda: counted(db, posted, TURNS), 60)
+        # Each turn's signals clear after its terminal write: its progress message is
+        # deleted, and its question shows done alone.
+        left_open = "SELECT count(*) FROM chat_turns WHERE marks->'open' <> '{}'::jsonb"
+        await eventually(lambda: counted(db, left_open, 0), 30)
+        assert await db.fetchval("SELECT count(DISTINCT mark) FROM fake_marks") == 1
+        done = "SELECT count(*) FROM fake_marks WHERE mark = 'white_check_mark'"
+        assert await db.fetchval(done) == TURNS
         per_turn = await db.fetch(
-            "SELECT turn_id, part, count(*) AS n FROM fake_posts GROUP BY turn_id, part"
+            "SELECT turn_id, part, count(*) AS n FROM fake_posts WHERE NOT deleted "
+            "GROUP BY turn_id, part"
         )
         assert {(r["turn_id"], r["part"], r["n"]) for r in per_turn} == {
             (tid, "answer", 1) for tid in ids

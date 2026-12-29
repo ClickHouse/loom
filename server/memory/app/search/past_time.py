@@ -28,6 +28,9 @@ is, not an option of the request.
 
 It leaves what a search with no time field leaves as the record of a read: the receipt
 of each hit served with its text, and one exposure-ledger row. Nothing else is written.
+Its vector leg reads no graph or copy: the request's report names it as the scan, with
+`version_resolved` for a scope whose graph or clusters would serve a search with no time
+field (`memory_vector_leg.past_leg`).
 """
 
 from __future__ import annotations
@@ -41,7 +44,7 @@ from typing import Any
 
 from server.core import label_scope, tenant_slots
 from server.core.background import gather_or_cancel
-from server.core.ch import caller_shaped, sequential_reads
+from server.core.ch import caller_shaped, get_client, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.naming import named
 from server.core.past_time import Instants, Kind
@@ -49,6 +52,7 @@ from server.core.tag_sql import tags_match
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
 from server.identity.app.request_scope import request_scope
+from server.knowledge.app import vector_index_read
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app import past_time
 from server.memory.app.past_time import (
@@ -59,21 +63,30 @@ from server.memory.app.past_time import (
     SharedServed,
     SharedSet,
 )
+from server.memory.app.retrieval import memory_vector_leg
 from server.memory.app.retrieval.fusion import _rrf_lexical_weight
 from server.memory.app.retrieval.lexical import _lexical_score_expr
 from server.memory.app.search import pg_validation
-from server.memory.app.search.payload import _apply_bodies
+from server.memory.app.search.payload import (
+    SNIPPET_SCAN_CHARS,
+    _apply_bodies,
+    _set_excerpt,
+    _value_text,
+)
 from server.memory.app.search.request import _apply_top_k_ceiling
 from server.memory.app.search.scoring import rows_per_key
 from server.memory.app.search.telemetry import _schedule_exposure
 from server.memory.domain.context_block import cap_rows_per_key
-from server.memory.domain.excerpt import build_excerpt
+from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt, query_snippet
+from server.memory.domain.memory_kinds import served_whole
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.query_intent import parse_query_intent
+from server.memory.domain.recall import query_tokens
 from server.memory.domain.search_sql import agent_filter_note, hard_tag_filter
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_sql import served_statuses
+from server.memory.domain.trust import attests
 from server.memory.store import past_time_search as store
 from server.memory.store.past_time import KeyId, ScopeQuery
 from server.memory.store.past_time_search import Candidate, SearchSet
@@ -120,6 +133,8 @@ def asked(op: str, input: Any) -> Instants | None:
             # A window dates today's rows; a search at another time reads versions.
             "since": getattr(input, "since", None) is not None,
             "until": getattr(input, "until", None) is not None,
+            # Labels are today's, and a search at another time skips every filter.
+            "entity_type": getattr(input, "entity_type", None) is not None,
         },
     )
 
@@ -297,13 +312,14 @@ def _text(row: MemoryRow) -> str:
 @dataclass(slots=True)
 class Seat:
     """A candidate the rule kept as the per-key cap reads it (`cap_rows_per_key`): the
-    key it counts, the dates a hit carries and the fused score. On a key's newest row
-    that takes a better-ranked row's place the cap writes that place's score and the
-    components that say so."""
+    key it counts, the status and the dates a hit carries and the fused score. On a key's
+    newest row that takes a better-ranked row's place the cap writes that place's score
+    and the components that say so."""
 
     key: KeyId
     namespace: str
     memory_key: str
+    status: str
     valid_at: str
     temporal_anchor: str
     created_at: str
@@ -327,6 +343,7 @@ def seats(
             key,
             namespace,
             row.memory_key,
+            row.status,
             _iso(row.valid_at),
             _iso(row.temporal_anchor),
             _iso(row.created_at),
@@ -368,6 +385,9 @@ def _hit(
         version=row.version,
         created_at=_iso(row.created_at),
         source_class=fenced_class(row.source_class),
+        # whether an attestation binds the text of the version served, which memory.ask
+        # at that time reads for its probation
+        verified=attests(row.verified_by, row.verified_sha256, row.content_sha256),
         source_resource_id=row.source_resource_id or "",
         tags=list(row.tags) if input.include_tags else None,
         superseded_at=_iso(answer.superseded_at) or None,
@@ -638,6 +658,26 @@ def _cuts(
 _Served = tuple[_MemorySearchHit, MemoryRow | None]
 
 
+def _historical_snippets(served: list[_Served], input: MemorySearchInput) -> None:
+    """Look past a clip only in the version already cleared for this read."""
+    chars = input.snippet_chars
+    if chars is None or input.bodies not in ("full", "excerpt"):
+        return
+    terms = query_tokens(input.query)
+    left = SNIPPET_SCAN_CHARS
+    for hit, row in served:
+        if served_whole(hit):
+            continue
+        value = None
+        if terms and row is not None and len(hit.content_excerpt) >= EXCERPT_LIMIT:
+            text = _value_text(row.value)
+            if len(text) <= left:
+                value = text
+                left -= len(text)
+        snippet = query_snippet(hit.content_excerpt, terms, chars, value=value, key=hit.memory_key)
+        _set_excerpt(hit, snippet, input, value=value)
+
+
 async def _private_hits(
     input: MemorySearchInput,
     instants: Instants,
@@ -789,6 +829,13 @@ async def search_at(
     search, rule = _search_set(input, instants)
     shared = await _shared_set(input, search, instants)
     ranked = await _ranked(input, instants, search, shared, vector, model, started_s)
+    if vector is not None and vector_index_read.reported():
+        # The vector leg in the request's report, as a search with no time field names
+        # its own: a scope whose graph would serve that search is `version_resolved`.
+        leg = await memory_vector_leg.past_leg(
+            input.org, input.namespace, input.scope, ch=get_client()
+        )
+        memory_vector_leg.record(leg)
     read: RankedRead | None = None
     served: list[_Served] = []
     if input.scope != "shared":
@@ -802,6 +849,7 @@ async def search_at(
     for _, row in served:
         if row is not None:
             note_row(row)  # the revision this search served with its text
+    _historical_snippets(served, input)
     _apply_bodies(hits, input)
     # A namespace with no shared copy to rank, or one the fence hides, misses none.
     cut, shared_cut = _cuts(ranked, hits, int(input.top_k), embed_failed)

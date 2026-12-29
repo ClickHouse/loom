@@ -49,6 +49,8 @@ def test_the_registry_keeps_every_mirror_a_namespace_had(tmp_path: Path) -> None
         assert await namespace_census.in_use(ORG, "team", [], ch=ch)  # type: ignore[arg-type]
         # Only the new mirror is live: the old one was forgotten.
         assert await mirrors.mirrors_of(ORG, ["team"], live_only=True, ch=ch) == {MIRROR: "team"}
+        live = await mirrors.owners_of([(ORG, MIRROR), (ORG, OLD_MIRROR)], live_only=True, ch=ch)
+        assert live == {(ORG, MIRROR): "team"}
         await mirrors.forget_mirrors(ORG, found, ch=ch)
         # Forgotten, the mirrors still reach a later erasure, and no longer hold the name;
         # a later forget finds none live to write again.
@@ -262,13 +264,18 @@ def test_an_erasure_fails_on_any_row_left_in_a_mirror(
     registry: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     counted = _counted(monkeypatch, left_in_mirror=1)
-    from server.erasure.app import saga
+    from server.erasure.app import owner_notices, saga
 
     async def checkpoint(**kw: Any) -> None:
         assert kw["row"]["mirror_marked"]
 
+    async def no_owner(*_: Any) -> int:
+        return 0
+
     monkeypatch.setattr(saga, "checkpoint", checkpoint)
     monkeypatch.setattr(saga, "authority_steps", lambda _: [])
+    monkeypatch.setattr(owner_notices, "capture_namespace", no_owner)
+    monkeypatch.setattr(owner_notices, "notify_namespace", no_owner)
     holder: dict[str, Any] = {}
     row: Any = {}
     with pytest.raises(saga_steps.ErasureStepError) as failed:
@@ -400,6 +407,7 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
     monkeypatch.setattr(steps_graph, "count_orphan_row_links", _orphans)
     monkeypatch.setattr(resting_documents, "erased_residue", _no_residue)
     monkeypatch.setattr(steps_ledgers, "count_late_read_receipts", _none_left)
+    monkeypatch.setattr(steps_ledgers, "count_late_citation_credits", _none_left)
     monkeypatch.setattr(steps_memory, "count_shared_versions_before", _none_left)
     monkeypatch.setattr(steps_living_documents, "count_before", _none_left)
     monkeypatch.setattr(steps_living_documents, "count_drafts_before", _none_left)
@@ -416,7 +424,7 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
     assert asyncio.run(hygiene._re_verify_completed(None, row, resume=False)) == 0
     # Each check reads the namespace, its shadow and its mirror, as the saga erased them,
     # the decision marks naming their addresses too.
-    assert scopes == [["team", SHADOW, MIRROR]] * 9
+    assert scopes == [["team", SHADOW, MIRROR]] * 10
 
 
 def test_a_listing_row_is_a_full_row(monkeypatch: pytest.MonkeyPatch) -> None:

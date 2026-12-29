@@ -11,7 +11,7 @@ its filters; the least budget a refusal names serves a page."""
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from tests.fixtures.catalog import (
@@ -54,13 +54,15 @@ def _token(mint: Any, org: str, ns: str, subject: str = "viewer", role: str = "v
 def _entries(answer: dict[str, Any]) -> list[tuple[str, ...]]:
     """A page's entries in the order the answer serves them: each card it serves (not a
     `continued` header), then each waiting channel and item, each line and each pushed
-    set."""
+    set. An MCP page leaves out a card's empty lists."""
     cards = [*answer.get("sources", []), *answer.get("repository_sets", [])]
     out: list[tuple[str, ...]] = [
         ("card", c["type"], c["name"]) for c in cards if not c.get("continued")
     ]
-    out += [("pending", c["name"], w["item_key"]) for c in cards for w in c["pending_notice"]]
-    out += [("item", c["name"], i["key"]) for c in cards for i in c["items"]]
+    out += [
+        ("pending", c["name"], w["item_key"]) for c in cards for w in c.get("pending_notice", [])
+    ]
+    out += [("item", c["name"], i["key"]) for c in cards for i in c.get("items", [])]
     out += [("line", line) for line in answer.get("summary", [])]
     out += [("pushed", s["tag"]) for s in answer.get("pushed_sets", [])]
     return out
@@ -200,7 +202,8 @@ async def test_a_chain_reads_the_counts_its_first_page_read(
     first = (await post(served, viewer, body)).json()
     assert first["next"] is not None
 
-    later = datetime.now(UTC).replace(microsecond=0)
+    # The next whole second: this one began before the first page read.
+    later = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=1)
     chat = world.chats[0]
     ids = [str(i["id"]) for i in chat.items]
     counts = [(c, 100_000 if c == "C0X022" else (i % 23) + 1) for i, c in enumerate(ids)]

@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 import server.auth.bearer as bearer
 import server.transport._common as transport_common
+from server.auth import revocation
 from server.core import label_scope, pg
 from server.core.datetimes import as_aware_utc
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
@@ -34,7 +35,11 @@ from server.memory.app import stewardship as app
 from server.memory.domain import stewardship as rules
 from server.memory.store import pg_memory
 from server.memory.store import stewardship as store
-from server.memory.store.reads import label_heads_by_identity_keys, live_revisions
+from server.memory.store.reads import (
+    label_heads_by_identity_keys,
+    live_revisions,
+    revision_scope,
+)
 from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -48,6 +53,8 @@ SHA = "a" * 64
 STAMP = {"assigned_at"}
 # The store's insert, kept before a fixture puts the in-memory table in its place.
 INSERT_EVENT = store.insert_event
+# The revocation check, kept before the `world` fixture puts its set in its place.
+REVOKED_ANY_CASE = revocation.revoked_outright_any_case
 
 
 def _identity_key(row: dict[str, Any]) -> tuple[str, ...]:
@@ -62,17 +69,20 @@ def _identity_key(row: dict[str, Any]) -> tuple[str, ...]:
 
 
 _IDENTITY = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
-_LABEL_HEAD = ("version", "input_namespaces", "label_set_id", "reach_removed")
+_LABEL_HEAD = ("version", "input_namespaces", "label_set_id", "reach_removed", "actor")
 
 
 def _label_head(
     key: tuple[str, ...], row: dict[str, Any], *, include_tombstoned: bool
 ) -> dict[str, Any]:
     """A row of the world, or a head of the Postgres authority, as
-    `label_heads_by_identity_keys` reads it: its identity, version and label columns,
-    and its deletion with `include_tombstoned`, never its value."""
+    `label_heads_by_identity_keys` reads it: its identity, version, label columns and
+    writer, and its deletion with `include_tombstoned`, never its value."""
     fields = _LABEL_HEAD + (("tombstoned_at",) if include_tombstoned else ())
-    return dict(zip(_IDENTITY, key, strict=True)) | {c: row.get(c) for c in fields}
+    values = dict(zip(_IDENTITY, key, strict=True)) | {c: row.get(c) for c in fields}
+    if include_tombstoned:
+        values["expired"] = row.get("expired", False)
+    return values
 
 
 class _World:
@@ -169,13 +179,13 @@ class _World:
         label scope admits, as the store's read applies its condition."""
         self.asked += list(identities)
         named = set(identities)
-        scope = await label_scope.scope(org, [ns])
+        scope = await revision_scope(org, ns)
         return [
             dict(r)
             for r in self.memory
             if (r["agent"], r["user_id"], r["session_id"], r["memory_key"]) in named
             and r["tombstoned_at"] is None
-            and label_scope.admits(r, scope)
+            and label_scope.admits(r, scope, table="loom.memory")
         ]
 
     async def label_heads(
@@ -503,6 +513,27 @@ async def test_assign_refuses_a_revoked_steward(world: _World) -> None:
     with pytest.raises(ValidationError) as refused:
         await _assign(steward=ANA, review_every_days=90)
     assert refused.value.message == f"{ANA} cannot sign in; name another steward"
+
+
+async def test_a_steward_scim_revoked_with_a_capital_sigma_is_refused_until_released(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SCIM's revocation of `Σ-team` in this process's snapshot refuses the steward, stored
+    lower-cased as `σ-team`, and reports it revoked; SCIM's release admits it again."""
+    monkeypatch.setattr(revocation, "revoked_outright_any_case", REVOKED_ANY_CASE)
+    monkeypatch.setattr(revocation, "_revoked_jtis", frozenset())
+    monkeypatch.setattr(revocation, "_revoked_folded", frozenset())
+    monkeypatch.setattr(revocation, "_revoked_before", {})
+    monkeypatch.setattr(revocation, "_recent", [])
+    world.roles["σ-team"] = Role.WRITER
+    standing = app._Standing(ORG, {"σ-team": Role.WRITER}, frozenset())
+    revocation._apply_locally(revocation.SCIM_PREFIX + "Σ-team", None)
+    with pytest.raises(ValidationError, match="σ-team cannot sign in"):
+        await _assign(steward="Σ-team", review_every_days=90)
+    assert standing.problem("σ-team") == "steward_revoked"
+    revocation._apply_locally(revocation.SCIM_PREFIX + "Σ-team", 2_000_000_000)  # released
+    assert standing.problem("σ-team") is None
+    assert (await _assign(steward="Σ-team", review_every_days=90)).changed
 
 
 async def test_assign_names_a_live_group_and_refuses_an_empty_or_unknown_one(world: _World) -> None:
@@ -925,7 +956,7 @@ class Postgres:
         self.published = 8
         self.ch = RecordingCH().on("FROM loom.memory FINAL", self._rows)
         monkeypatch.setattr(pg, "enabled", lambda: True)
-        monkeypatch.setattr(pg_memory, "heads_by_keys", self._heads_by_keys)
+        monkeypatch.setattr(pg_memory, "served_key_heads", self._served_key_heads)
         monkeypatch.setattr(pg_memory, "barrier", self._nothing_behind)
         monkeypatch.setattr(pg_memory, "label_heads_by_identity_keys", self._label_heads)
         monkeypatch.setattr(app, "live_revisions", self._live_revisions)
@@ -940,6 +971,9 @@ class Postgres:
     def _row(self) -> dict[str, Any]:
         return {
             "memory_key": self.key,
+            "namespace": next(
+                (k[1] for k, h in self.heads.items() if h["version"] == self.published), NS
+            ),
             "id": "00000000-0000-0000-0000-0000000000a1",
             "version": self.published,
             "sensitivity": "low",
@@ -952,6 +986,27 @@ class Postgres:
             "source_class": "asserted",
             "updated_at": datetime(2026, 1, 1),
             "status": "active",
+        }
+
+    async def _served_key_heads(
+        self,
+        org: str,
+        ids: Sequence[tuple[str, ...]],
+        *,
+        label: label_scope.LabelScope,
+        include_tombstoned: bool,
+        **_: Any,
+    ) -> dict[tuple[str, ...], dict[str, Any]]:
+        """The live head the test caller can read under either name of the key, under the
+        condition rendered on loom.memory."""
+        assert not include_tombstoned
+        return {
+            k[2:]: {**head, "memory_id": self._row()["id"], "org": org, "memory_key": k[-1]}
+            for k, head in self.heads.items()
+            if k[0] == org
+            and k[2:] in ids
+            and head.get("tombstoned_at") is None
+            and label_scope.admits(head, label, table="loom.memory")
         }
 
     async def _heads_by_keys(
@@ -1001,6 +1056,45 @@ async def test_a_head_clickhouse_trails_is_read_again_and_never_reads_missing(
     assert [i.state for i in (await _list()).items] == ["never_reviewed"]
     postgres.heads.clear()
     assert [i.state for i in (await _list()).items] == ["missing"]
+
+
+async def test_the_callers_own_head_clickhouse_trails_is_read_again_and_never_hidden(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority the key's head is the caller's own row, in the
+    namespace's derived shadow, of a label set read on its writer's rows alone: a row
+    `live_revisions` serves. While ClickHouse trails it, the item asks for a retry and the
+    read waits for the shadow's publication; once ClickHouse holds it, its state is read.
+    Fails when the head is judged, or the wait named, under a scope rendered on no table
+    that names its writer, which admits no own row: the item then reads as one the caller
+    may not read."""
+    await _assign(steward=ANA, review_every_days=90)
+    shadow, me = f"{NS}~derived", "sa:me"
+    label = label_scope.LabelScope(
+        targets=(NS,), own_only={shadow: frozenset({21})}, own_actor=me, org=ORG
+    )
+
+    async def load(org: str, targets: Any) -> label_scope.LabelScope:
+        return label
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    postgres = Postgres(monkeypatch)
+    head = postgres.heads.pop((ORG, NS, "-", "-", "-", postgres.key))
+    own = head | {"namespace": shadow, "label_set_id": 21, "actor": me}
+    postgres.heads[(ORG, shadow, "-", "-", "-", postgres.key)] = own
+    waited: list[str] = []
+
+    async def barrier(org: str, namespaces: Any, *_: Any, **__: Any) -> pg_memory.Barrier:
+        waited.extend(namespaces or ())
+        return pg_memory.Barrier({})
+
+    monkeypatch.setattr(pg_memory, "barrier", barrier)
+    postgres.published = 7
+    with pytest.raises(OverloadedError, match="changed while its state was read"):
+        await _list()
+    assert shadow in waited
+    postgres.published = 8
+    assert [i.state for i in (await _list()).items] == ["never_reviewed"]
 
 
 def _event(key: str, event: str, at: str, **cols: Any) -> str:

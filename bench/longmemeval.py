@@ -53,7 +53,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import httpx
 
@@ -74,11 +74,14 @@ except ModuleNotFoundError:  # `python bench/x.py` puts bench/ itself on sys.pat
 # the paired arm below judges with byte-identical prompts to memory.ask.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bench._gate import (
+    GoldProvenance,
+    JudgeContext,
     add_gate_arguments,
     agreement,
     flip_rate,
     gate_from_args,
     identical_share,
+    judge_context,
     majority_label,
     measurement_fields,
     printed_lines,
@@ -143,6 +146,9 @@ _DEFAULT_READER_MODEL = os.environ.get("BENCH_READER_MODEL") or "gpt-4o-mini"
 # The exact snapshot the official evaluate_qa.py model_zoo pins for "gpt-4o".
 _OFFICIAL_JUDGE_MODEL = "gpt-4o-2024-08-06"
 _DEFAULT_JUDGE_MODEL = os.environ.get("BENCH_JUDGE_MODEL") or _OFFICIAL_JUDGE_MODEL
+# LongMemEval's question and answer pairs were drafted with a model's help and checked by
+# people (docs/benchmarks/methodology.md, Ground truth).
+GOLD: Final[GoldProvenance] = "person_verified"
 _JUDGE_ATTEMPTS = 4
 # Reader/judge calls accept any OpenAI-compatible endpoint (gateway, proxy,
 # vLLM) — parity with bench/official run_generation.py's --openai_base_url.
@@ -634,10 +640,48 @@ def _judge_cell(rows: list[ItemResult]) -> str:
     return f"{correct}/{len(rows)} ({correct / len(rows) * 100.0:.1f}%)" if rows else "—"
 
 
+def arm_judges(
+    args: argparse.Namespace,
+    ask_arms: Sequence[dict],
+    *,
+    judge_model: str | None,
+    reader_model: str,
+    answerer: str,
+) -> dict[str, JudgeContext]:
+    """The judge of each --ask-arms arm's comparison with the first arm, by label, built
+    before the run: the circular check reads the reader model of the two arms it compares
+    (memory.ask answers with the server's model, which the harness does not name). Empty
+    without a judge. Raises ValueError for an unreadable `--trust-snapshot`."""
+    if not (judge_model and ask_arms):
+        return {}
+    # Imported here: the registry imports this module to read the judge's inputs.
+    from bench.judge_configs import fingerprint_of
+
+    fingerprint = fingerprint_of("longmemeval", models=(judge_model,))
+    models = {
+        arm_label(a, j): ()
+        if str(a.get("answerer") or answerer) == "loom-ask"
+        else (str(a.get("reader_model") or reader_model),)
+        for j, a in enumerate(ask_arms)
+    }
+    first = next(iter(models))
+    return {
+        label: judge_context(
+            args,
+            fingerprint=fingerprint,
+            judge_models=(judge_model,),
+            arms={first: models[first], label: models[label]},
+            gold=GOLD,
+        )
+        for label in list(models)[1:]
+    }
+
+
 def _paired_cells(
     base: dict[tuple[str, int], ItemResult],
     arm: dict[tuple[str, int], ItemResult],
     *,
+    judge: JudgeContext | None,
     seed: int,
     gate_args: argparse.Namespace | None,
     unwritten: Collection[str],
@@ -648,7 +692,8 @@ def _paired_cells(
     accuracy or delta. Published: the arm's accuracy and the paired bootstrap
     of the per-item judge delta over the items the gate paired. `unwritten`
     is the run's `unwritten_builds`: the arms share one ingest, so each row
-    of such a question is a broken run of its arm."""
+    of such a question is a broken run of its arm. `judge` is the pair's
+    (`arm_judges`); judged labels with none raise ValueError."""
     from bench.bootstrap import paired_bootstrap
 
     def inputs(rows: dict[tuple[str, int], ItemResult]) -> tuple[dict, dict]:
@@ -666,12 +711,15 @@ def _paired_cells(
     cells: dict = {"not_judged": not_judged} if not_judged else {}
     if not (a_lab or b_lab):
         return cells
+    if judge is None:
+        raise ValueError("judged labels with no judge context: build it with arm_judges")
     # The gate reads each item's MAJORITY label; `--gate` prints its
     # statistical verdict block under the arm's row.
     g = gate_from_args(
         gate_args or argparse.Namespace(),
         a_lab,
         b_lab,
+        judge=judge,
         broken_a=a_broken,
         broken_b=b_broken,
         clusters={k: r.question_type for k, r in arm.items()},
@@ -696,7 +744,11 @@ def _paired_cells(
 
 
 def arm_summary(
-    results: list, *, seed: int = 7, gate_args: argparse.Namespace | None = None
+    results: list,
+    *,
+    judges: Mapping[str, JudgeContext],
+    seed: int = 7,
+    gate_args: argparse.Namespace | None = None,
 ) -> list[dict]:
     """One row per arm of an --ask-arms run, paired against the FIRST arm:
     judged accuracy, deep-pass fire rate, ask p50 latency, and the paired
@@ -710,7 +762,8 @@ def arm_summary(
     run with one arm prints them, and not the comparison's: the by-type tables
     and the overall lines read the first arm's rows, the per-k table every
     arm's, and each counts an item that raised or a failed judge call as
-    WRONG, whatever the state of a pair."""
+    WRONG, whatever the state of a pair. `judges` holds each compared arm's
+    judge by label (`arm_judges`)."""
     by_arm: dict[str, dict[tuple[str, int], ItemResult]] = defaultdict(dict)
     order: list[str] = []
     for r in results:
@@ -744,7 +797,12 @@ def arm_summary(
         if arm != order[0]:
             row.update(
                 _paired_cells(
-                    base, by_arm[arm], seed=seed, gate_args=gate_args, unwritten=unwritten
+                    base,
+                    by_arm[arm],
+                    judge=judges.get(arm),
+                    seed=seed,
+                    gate_args=gate_args,
+                    unwritten=unwritten,
                 )
             )
         rows.append(row)
@@ -2626,6 +2684,17 @@ async def main() -> int:
                 file=sys.stderr,
             )
 
+    try:
+        judges = arm_judges(
+            args,
+            ask_arms,
+            judge_model=judge_model,
+            reader_model=reader_model,
+            answerer=args.answerer,
+        )
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
     instrument = f", reader_model={reader_model}, judge_model={judge_model}" if judge_model else ""
     print(
         f"loom-longmemeval against {args.base_url}, items={len(dataset)}, "
@@ -2898,7 +2967,8 @@ async def main() -> int:
             )
         if ask_arms:
             print()
-            for line in arm_table(arm_summary(all_results, seed=args.seed, gate_args=args)):
+            arm_rows = arm_summary(all_results, judges=judges, seed=args.seed, gate_args=args)
+            for line in arm_table(arm_rows):
                 print(line)
         if sweep_ks:
             print()

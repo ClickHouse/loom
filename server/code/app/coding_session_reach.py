@@ -1,5 +1,6 @@
 """What a caller may see of coding sessions, for every read of one or of a list of them: the
-namespaces they lie in, and what they were served there."""
+namespaces they lie in, and what they were served there. A lookup of one request's receipts
+(`run.reliance` by request id) reads the same reach of the namespace it names."""
 
 from __future__ import annotations
 

@@ -425,11 +425,17 @@ async def _payload_for(
     """The point read — keyed (pr_number, merge_sha), or (pr_number, head) for an open PR —
     then the build on a miss or of a stored brief that is `_outdated`. With
     `history_at_merge`, the build alone: a stored brief's history is not bounded at the
-    merge. A working tree, which is no PR, has no stored brief either."""
+    merge. A working tree, which is no PR, has no stored brief either, and a code namespace
+    whose tracker reads Loom's store has no point read, nor has any on a process that holds
+    no read of the tracker links or of the repository registry."""
+    from server.code.app.index.packs import tracker_on_loom_store
+
     with code_span("review_brief.point_read") as sp:
         try:
             if (is_open and not (pr_number and head_sha)) or history_at_merge:
                 row = None
+            elif await tracker_on_loom_store(org, ns):
+                row = None  # its tracker, history and blame sections follow each caller's reach
             else:
                 row = await repo.review_brief(
                     org, ns, pr_number=pr_number, merge_sha=head_sha if is_open else merge_sha

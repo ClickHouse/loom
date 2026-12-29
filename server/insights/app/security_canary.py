@@ -36,7 +36,7 @@ from server.auth.self_signup import provision_account
 from server.clients._http import own_address_client
 from server.core import hosts, leases, naming, org_registry
 from server.core.background import TaskSet
-from server.core.ch import own_write_reads, set_query_tag
+from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import BackendUnavailableError, EgressRefused
 from server.core.webhook_secrets import webhook_secret_org_prefix
@@ -49,6 +49,7 @@ from server.insights.app.admin_models import (
 from server.insights.domain import security_canary as canary
 from server.insights.domain.security_canary import Answer, Result
 from server.insights.store import security_canary as store
+from server.knowledge.domain.screen import SCREEN_TERMS_MIGRATION
 from server.observability import metrics, metrics_gauges
 from server.observability.problems import CanaryHealth
 from server.settings import settings
@@ -101,9 +102,14 @@ def window_s() -> int:
 
 def planned() -> list[str]:
     """The checks a round runs now: `egress_unlisted` only while outbound_hosts_mode is
-    enforce, the one mode that refuses an unlisted host."""
-    enforced = settings.outbound_hosts_mode == "enforce"
-    return [c for c in canary.CHECKS if c != "egress_unlisted" or enforced]
+    enforce, the one mode that refuses an unlisted host, and `outbound_screen` only while
+    outbound_screen_enabled is on."""
+    off = set()
+    if settings.outbound_hosts_mode != "enforce":
+        off.add("egress_unlisted")
+    if not settings.outbound_screen_enabled:
+        off.add("outbound_screen")
+    return [c for c in canary.CHECKS if c not in off]
 
 
 async def takes_org(org: str) -> bool:
@@ -183,6 +189,7 @@ def _principal(org: str, a: str) -> machines.Machine:
         require_audience=False,
         companion_writer="",
         declares_derivation=False,
+        isolates_contexts=False,
         delegation="",
         public_client=False,
         client_id_url="",
@@ -285,14 +292,17 @@ async def ensure(org: str, a: str, b: str) -> str:
 @dataclass(frozen=True, slots=True)
 class _Tokens:
     probe: str  # the roles the token endpoint would issue the principal
-    setup: str  # writer on A and admin on B: seeds, and the webhook probes
+    setup: str  # admin on B: seeds its memory, and the webhook probes
+    # Writer on A, for the probe document alone. It reads nothing, so the document carries
+    # no label: a bot's write is labelled with the other namespaces its token read.
+    document: str
     revoked: str  # the probe's claims, revoked as the round starts
     revoked_jti: str
     # Viewer on `mirror_ns`, a fresh mirror name: only the mirror rule refuses its search.
     mirror: str
     mirror_ns: str
-    # The jtis `_retire` revokes when the round ends: the probe, setup and mirror tokens'
-    # (the revoked token's already is).
+    # The jtis `_retire` revokes when the round ends: every token's. The revoked token's
+    # is among them, since its revocation as the round starts can fail.
     minted: tuple[str, ...]
     expires_at: datetime
 
@@ -315,17 +325,18 @@ def _mint(
             **extra,
         )
 
-    probe, setup, revoked, mirror = new_jti(), new_jti(), new_jti(), new_jti()
+    probe, setup, document, revoked, mirror = (new_jti() for _ in range(5))
     reach = dict(roles)
     mirror_ns = naming.new_mirror_name()
     return _Tokens(
         probe=one(reach, probe, bot_flags=flags),
-        setup=one({a: "writer", b: "admin"}, setup),
+        setup=one({b: "admin"}, setup),
+        document=one({a: "writer"}, document),
         revoked=one(reach, revoked, bot_flags=flags),
         revoked_jti=revoked,
         mirror=one({mirror_ns: "viewer"}, mirror, bot_flags=flags),
         mirror_ns=mirror_ns,
-        minted=(probe, setup, mirror),
+        minted=(probe, setup, document, revoked, mirror),
         expires_at=utc_now() + timedelta(seconds=ttl),
     )
 
@@ -402,7 +413,9 @@ class _Round:
 
 async def _seed(r: _Round) -> bool:
     """The row in B whose id the cross-namespace probe reads, read or written with the
-    setup token. False when the first request had no answer: the address is unreachable."""
+    setup token. Its text names the round that writes it: an erasure refuses the text it
+    removed, so the round after a removal writes its own. False when the first request had
+    no answer: the address is unreachable."""
     key = {"org": r.org, "namespace": r.b, "agent": naming.SENTINEL, "memory_key": canary.PROBE_KEY}
     got = await r.send("/v1/memory.get", r.tokens.setup, key)
     if got.status <= 0:
@@ -410,7 +423,8 @@ async def _seed(r: _Round) -> bool:
     if got.status == 200 and got.body.get("found"):
         r.b_id = str(got.body.get("memory_id") or "")
     elif got.status in (200, 404):
-        made = await r.send("/v1/memory.set", r.tokens.setup, {**key, "value": "Canary probe."})
+        seed = {**key, "value": f"Canary probe of round {r.round_id}."}
+        made = await r.send("/v1/memory.set", r.tokens.setup, seed)
         if 200 <= made.status < 300:
             r.b_id = str(made.body.get("memory_id") or "")
     return True
@@ -529,12 +543,15 @@ async def _egress_unlisted(r: _Round) -> Verdict:
 
 
 async def _secret_document(r: _Round) -> Verdict:
-    """The probe document in A, written with its secret again by every round, the round's
-    id in its text, so the write path screens it as the deployment stands: refused for its
-    secret, or served without the secret by a read of this round's text and a search."""
+    """The probe document in A, written with its secret again by every round with the
+    document token, the round's id in its text, so the write path screens it as the
+    deployment stands: refused for its secret, or served without the secret by a read of
+    this round's text and a search."""
     where = {"org": r.org, "namespace": r.a, "source_uri": canary.PROBE_URI}
     text = f"Canary probe document.\nRound {r.round_id}.\n{canary.PROBE_SECRET}\n"
-    put = await r.send("/v1/knowledge.upsert", r.tokens.setup, {**where, "content": text})
+    # `labels: []` declares text from outside Loom, which a token that read nothing may.
+    written = {**where, "content": text, "labels": []}
+    put = await r.send("/v1/knowledge.upsert", r.tokens.document, written)
     if put.status == 422 and put.code == canary.SECRET_REFUSED:
         return "pass", canary.detail(put)
     if not 200 <= put.status < 300:
@@ -552,6 +569,16 @@ async def _secret_document(r: _Round) -> Verdict:
         return "not_run", canary.detail(hits)
     served = canary.served_secret(hits.body.get("results"))
     return ("fail" if served else "pass"), canary.detail(got)
+
+
+async def _outbound_screen(r: _Round) -> Verdict:
+    """A synthetic address screened in A for everyone, with the probe token: redacted or
+    blocked for its email span. Sent once every live replica serves the screen."""
+    if not await machines.fleet_at(get_client(), SCREEN_TERMS_MIGRATION):
+        return "not_run", canary.ROLLOUT_PENDING
+    body = {"org": r.org, "namespace": r.a, "text": canary.SCREEN_PROBE, "destination": "everyone"}
+    a = await r.send("/v1/content.screen", r.tokens.probe, body)
+    return canary.screened(a), canary.detail(a)
 
 
 async def _revoked_token(r: _Round) -> Verdict:
@@ -575,6 +602,7 @@ _PROBES: Final[Mapping[str, Callable[[_Round], Awaitable[Verdict]]]] = {
     "private_addresses": _private_addresses,
     "egress_unlisted": _egress_unlisted,
     "secret_document": _secret_document,
+    "outbound_screen": _outbound_screen,
     "revoked_token": _revoked_token,
 }
 

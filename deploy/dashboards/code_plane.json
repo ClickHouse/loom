@@ -35,7 +35,7 @@
       "alert": {
         "name": "code tiers failing",
         "condition": "max(failing_share) > 0.05 for 15m",
-        "why": "LoomCodeTiersFailing at the chart's defaults: at least 5 failing entries in at least 3 orgs and more than 5% of the tier's entries (codeTierFailingRatio) fail, past the LOOM_CODE_TIER_FAILING_* thresholds, for a kind the operator owns (disk, egress, git_lock, permission) or may own (credential; jvm_dependency: a registry the sandbox cannot reach, or a host that did not answer; network, timeout, harness, unknown). A kind the tenant owns (its own build, pins or submodules) is the tenant's to fix and alerts no operator. The failing-by-kind tile splits them; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix."
+        "why": "LoomCodeTiersFailing at the chart's defaults: at least 5 failing entries in at least 3 orgs and more than 5% of the tier's entries (codeTierFailingRatio) fail, past the LOOM_CODE_TIER_FAILING_* thresholds, for a kind the operator owns (disk, egress, git_lock, permission, dependents_backlog) or may own (credential; jvm_dependency: a registry the sandbox cannot reach, or a host that did not answer; network, timeout, harness, unknown). A kind the tenant owns (its own build, pins or submodules) is the tenant's to fix and alerts no operator. The failing-by-kind tile splits them; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix."
       }
     },
     {
@@ -47,14 +47,14 @@
     },
     {
       "id": "entries_with_stale_files",
-      "title": "Entries whose stale paths outnumber one reconcile pass's heal: share of the indexed entries (0 under the floor)",
+      "title": "Entries with more stale paths than one reconcile ingests: share of the indexed entries (0 under the floor)",
       "chart": "line",
       "source": "metrics",
       "sql": "SELECT t, if(stale >= 5, round(stale / greatest(entries, 1), 4), 0) AS stale_share FROM (SELECT t, maxIf(v, MetricName = 'loom.code.entries_with_stale_files') AS stale, maxIf(v, MetricName = 'loom.code.tier_entries' AND tier = 'ingest') AS entries FROM (SELECT t, tier, MetricName, max(v) AS v FROM (SELECT t, tier, MetricName, inst, sum(last) AS v FROM (SELECT toStartOfInterval(TimeUnix, INTERVAL 5 MINUTE) AS t, Attributes['tier'] AS tier, MetricName, ResourceAttributes['service.instance.id'] AS inst, argMax(Value, TimeUnix) AS last FROM default.otel_metrics_gauge WHERE MetricName IN ('loom.code.entries_with_stale_files', 'loom.code.tier_entries') AND TimeUnix > now() - INTERVAL 24 HOUR GROUP BY t, tier, MetricName, inst, Attributes) GROUP BY t, tier, MetricName, inst) GROUP BY t, tier, MetricName) GROUP BY t) ORDER BY t",
       "alert": {
         "name": "code index content drift",
         "condition": "max(stale_share) > 0.05 for 3h",
-        "why": "Watermarks count commits walked, not rows refreshed: every lag can read 0 while function rows carry stale line numbers. The ingest worker reconciles hourly and heals up to LOOM_CODE_RECONCILE_HEAL_PER_PASS paths per pass, so an entry above that count for 3 h is drifting faster than repair (or the heal is failing), and positional answers (code.symbol lines, code.enclosing, grep shim) are wrong for those files. LoomCodeContentDrift fires at the chart's codeTierMinEntries entries and codeTierBehindRatio of the indexed entries."
+        "why": "Watermarks count commits walked, not rows refreshed: every lag can read 0 while function rows carry stale line numbers. The ingest worker reconciles hourly and ingests up to LOOM_CODE_RECONCILE_HEAL_PER_PASS missing and stale paths a run, missing first, so an entry left with more stale paths than that for 3 h is drifting faster than repair (or the heal is failing, or files missing from the index take the reconcile's budget first), and positional answers (code.symbol lines, code.enclosing, grep shim) are wrong for those files. LoomCodeContentDrift fires at the chart's codeTierMinEntries entries and codeTierBehindRatio of the indexed entries."
       }
     },
     {
@@ -184,7 +184,7 @@
       "title": "Code-plane LLM spend (USD) by stage",
       "chart": "line",
       "source": "traces",
-      "sql": "SELECT toStartOfInterval(Timestamp, INTERVAL 1 HOUR) AS t, SpanName AS stage, round(sum(toFloat64OrZero(SpanAttributes['gen_ai.usage.cost'])), 4) AS usd FROM default.otel_traces WHERE SpanName IN ('llm.code_answer', 'llm.code_describe', 'llm.code_summary', 'llm.code_query_expand', 'llm.inline_rerank') AND Timestamp > now() - INTERVAL 7 DAY GROUP BY t, stage ORDER BY t"
+      "sql": "SELECT toStartOfInterval(Timestamp, INTERVAL 1 HOUR) AS t, SpanAttributes['loom.llm.stage'] AS stage, round(sum(toFloat64OrZero(SpanAttributes['gen_ai.usage.cost'])), 4) AS usd FROM default.otel_traces WHERE SpanAttributes['gen_ai.operation.name'] = 'chat' AND SpanAttributes['loom.llm.stage'] IN ('code_answer', 'code_describe', 'code_summary', 'code_query_expand', 'inline_rerank') AND Timestamp > now() - INTERVAL 7 DAY GROUP BY t, stage ORDER BY t"
     }
   ]
 }

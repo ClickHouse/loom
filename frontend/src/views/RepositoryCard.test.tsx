@@ -166,7 +166,7 @@ function actions() {
     onAddBranch: vi.fn(),
     onRefresh: vi.fn(),
     onRemove: vi.fn(),
-    onDocumentsChanged: vi.fn(),
+    onReread: vi.fn(),
   };
   const record: RecordActionProps = {
     onOpen: vi.fn(),
@@ -193,7 +193,7 @@ function mount(
   }: { open?: boolean; trackerNote?: string; delegated?: boolean; claim?: string[] } = {},
 ) {
   const a = actions();
-  const [card] = buildCards(repos, sources, delegated, claim);
+  const [card] = buildCards("dev", repos, sources, delegated, claim);
   const utils = render(
     <RepositoryCard
       card={card}
@@ -641,6 +641,7 @@ describe("RepositoryCard: the branch table", () => {
     const a = actions();
     const onReindex = vi.fn();
     const [card] = buildCards(
+      "dev",
       [branch({ my_role: "admin" }), branch({ namespace: "b", branch: "25.8", my_role: "admin" })],
       [],
     );
@@ -925,6 +926,7 @@ describe("RepositoryCard: the branch table", () => {
     const a = actions();
     const onRemoveAll = vi.fn();
     const [card] = buildCards(
+      "dev",
       [
         branch({ my_status: "member", my_role: "admin", source: "config" }),
         branch({ namespace: "code-clickhouse-25-8", branch: "25.8", my_status: "member" }),
@@ -936,7 +938,7 @@ describe("RepositoryCard: the branch table", () => {
     await user.click(screen.getByRole("menuitem", { name: "Remove repository…" }));
     expect(onRemoveAll).toHaveBeenCalledWith(card.code);
     cleanup();
-    const [read] = buildCards([branch({ my_status: "member", my_role: "viewer" })], []);
+    const [read] = buildCards("dev", [branch({ my_status: "member", my_role: "viewer" })], []);
     render(<RepositoryCard card={read} busy={null} code={{ ...a.code, onRemoveAll }} record={a.record} defaultOpen />);
     const menu = await openActionMenu(user);
     expect(within(menu).queryByRole("menuitem", { name: "Remove repository…" })).toBeNull();
@@ -946,7 +948,7 @@ describe("RepositoryCard: the branch table", () => {
     const user = userEvent.setup();
     const a = actions();
     const onRemoveAll = vi.fn();
-    const [card] = buildCards([branch({ my_status: "member", my_role: "admin", source: "config" })], []);
+    const [card] = buildCards("dev", [branch({ my_status: "member", my_role: "admin", source: "config" })], []);
     render(
       <RepositoryCard
         card={card}
@@ -968,7 +970,7 @@ describe("RepositoryCard: the branch table", () => {
     expect(screen.queryByRole("button", { name: "Add branch" })).toBeNull();
     cleanup();
     const a = actions();
-    const [card] = buildCards([branch({ my_role: "admin", my_status: "member" })], []);
+    const [card] = buildCards("dev", [branch({ my_role: "admin", my_status: "member" })], []);
     render(
       <RepositoryCard
         card={card}
@@ -1105,12 +1107,64 @@ describe("RepositoryCard: the tracker line", () => {
   });
 });
 
+describe("RepositoryCard: the trunk's audience grants, for every reader", () => {
+  const trunk = {
+    primary_namespace: "code-clickhouse",
+    trunk_namespace: "code-clickhouse",
+    my_status: "member",
+    my_role: "viewer",
+  } as const;
+
+  it("lists the trunk's grants outside Settings, and none from a branch row", () => {
+    mount(
+      [
+        branch({ ...trunk, audience_grants: ["group:eng"], audience_grants_source: "op" }),
+        branch({ ...trunk, namespace: "code-clickhouse-26-8", branch: "26.8", audience_grants: ["group:ops"] }),
+      ],
+      [],
+    );
+    const grants = screen.getByRole("group", { name: "Audience grants" });
+    expect(within(grants).getByText("group:eng")).toBeInTheDocument();
+    expect(within(grants).queryByText("group:ops")).toBeNull();
+    expect(screen.queryByText("Settings")).toBeNull();
+  });
+
+  it("finds the trunk the server names, not the primary namespace", () => {
+    // A primary namespace registered before its trunk names none: the branch named the trunk
+    // holds the list a save may change.
+    mount(
+      [
+        branch({ ...trunk, trunk_namespace: "", audience_grants: ["group:eng"] }),
+        branch({
+          ...trunk,
+          namespace: "code-clickhouse-main",
+          branch: "main",
+          trunk_namespace: "code-clickhouse-main",
+          audience_grants: ["group:ops"],
+        }),
+      ],
+      [],
+    );
+    const grants = screen.getByRole("group", { name: "Audience grants" });
+    expect(within(grants).getByText("group:ops")).toBeInTheDocument();
+    expect(within(grants).queryByText("group:eng")).toBeNull();
+  });
+
+  it("shows no section where the server sends no grants, or names no trunk", () => {
+    const { unmount } = mount([branch(trunk)], []);
+    expect(screen.queryByRole("group", { name: "Audience grants" })).toBeNull();
+    unmount();
+    mount([branch({ ...trunk, trunk_namespace: undefined, audience_grants: ["group:eng"] })], []);
+    expect(screen.queryByRole("group", { name: "Audience grants" })).toBeNull();
+  });
+});
+
 describe("RepositoryCard: Settings, for maintainers", () => {
   it("is folded; opened it holds the access and the details — source, host, database, origin, branch namespaces — and passes axe", async () => {
     const user = userEvent.setup();
     const a = actions();
     a.code.onSetAccess = vi.fn();
-    const [card] = buildCards([branch({ my_role: "admin", my_status: "member" })], [source()]);
+    const [card] = buildCards("dev", [branch({ my_role: "admin", my_status: "member" })], [source()]);
     const { container } = render(
       <RepositoryCard card={card} busy={null} code={a.code} record={a.record} defaultOpen />,
     );
@@ -1138,6 +1192,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     a.code.onSetAccess = vi.fn();
     const admin = { my_role: "admin", my_status: "member", trunk_namespace: "code-clickhouse" } as const;
     const [card] = buildCards(
+      "dev",
       [
         branch({ ...admin, inheritance: "" }),
         branch({ ...admin, namespace: "code-clickhouse-26-8", branch: "26.8", inheritance: "inherits" }),
@@ -1186,7 +1241,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
       inheritance: "off",
       inheritance_blocked_by: "field",
     });
-    const [card] = buildCards([trunk, apart], []);
+    const [card] = buildCards("dev", [trunk, apart], []);
     render(<RepositoryCard card={card} busy={null} code={a.code} record={a.record} defaultOpen />);
     await user.click(screen.getByRole("button", { name: "Settings" }));
     const panel = screen.getByRole("region", { name: "Access to acme/widgets" });
@@ -1215,6 +1270,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
       trunk_namespace: "code-widgets",
     } as const;
     const [card] = buildCards(
+      "dev",
       [
         branch({ ...admin, namespace: "code-widgets", branch: "main", inheritance: "" }),
         branch({ ...admin, namespace: "code-widgets-1-1", branch: "1.1", inheritance: "inherits" }),
@@ -1252,6 +1308,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     // The trunk is hidden from this caller: the branch that takes its readers is still
     // changed alone, by a call on its own namespace.
     const [card] = buildCards(
+      "dev",
       [
         branch({
           ...admin,
@@ -1298,7 +1355,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     await user.click(screen.getByRole("button", { name: "Settings" }));
     expect(screen.queryByRole("group", { name: "Decisions and pull requests" })).toBeNull();
 
-    const [card] = buildCards([branch({ my_status: "member", my_role: "admin", pr_decisions: switches })], []);
+    const [card] = buildCards("dev", [branch({ my_status: "member", my_role: "admin", pr_decisions: switches })], []);
     rerender(<RepositoryCard card={card} busy={null} code={code} record={record} defaultOpen />);
     const group = screen.getByRole("group", { name: "Decisions and pull requests" });
     expect(within(group).getByRole("switch", { name: "Decisions blocks in PR descriptions" })).toBeChecked();
@@ -1322,7 +1379,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     ];
     const out = mount(rows(true, switches.set_at), []);
     const reread = (offers: boolean, set_at: string) => {
-      const [card] = buildCards(rows(offers, set_at), []);
+      const [card] = buildCards("dev", rows(offers, set_at), []);
       out.rerender(<RepositoryCard card={card} busy={null} code={out.code} record={out.record} defaultOpen />);
     };
     await user.click(screen.getByRole("button", { name: "Settings" }));
@@ -1339,7 +1396,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
       set_at: SAVED_AT,
     });
     await user.click(toggle());
-    await waitFor(() => expect(out.code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(out.code.onReread).toHaveBeenCalledOnce());
     return { ...out, reread, toggle };
   }
 
@@ -1387,7 +1444,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
       origin: "registry",
     });
     const a = actions();
-    const [card] = buildCards([branch()], [bad]);
+    const [card] = buildCards("dev", [branch()], [bad]);
     render(<RepositoryCard card={card} busy={null} code={a.code} record={a.record} adminOpsPresent defaultOpen />);
     await user.click(screen.getByText("Settings"));
     expect(
@@ -1429,7 +1486,7 @@ describe("RepositoryCard — the tracker links", () => {
       bound_trackers: Array.isArray(bound) ? bound : bound ? [bound] : [],
     });
     const card = must(
-      buildCards([row], sources).find((c) => c.repo === "ClickHouse/ClickHouse"),
+      buildCards("dev", [row], sources).find((c) => c.repo === "ClickHouse/ClickHouse"),
       "ClickHouse card",
     );
     render(<RepositoryCard card={card} busy={null} code={a.code} record={a.record} defaultOpen />);
@@ -1613,7 +1670,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const out = mount(rows(documents), []);
     // The page read the repositories again: the mounted card is given the row that read brought.
     const reread = (entry: CodeRepoDocuments) => {
-      const [card] = buildCards(rows(entry), []);
+      const [card] = buildCards("dev", rows(entry), []);
       out.rerender(<RepositoryCard card={card} busy={null} code={out.code} record={out.record} defaultOpen />);
     };
     return { ...out, reread, section: () => screen.getByRole("region", { name: "Markdown files as documents" }) };
@@ -1676,7 +1733,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     // attached-documents list says where the files went.
     expect(await within(section()).findByLabelText("Paths")).toHaveValue("docs/**/*.md\nREADME.md");
     expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled();
-    expect(code.onDocumentsChanged).toHaveBeenCalledOnce();
+    expect(code.onReread).toHaveBeenCalledOnce();
     expect(toast).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining("brings its Markdown files over as documents"),
       "ok",
@@ -1715,7 +1772,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
       "Not applied by this server: Excluded paths. Try again after the upgrade.",
     );
     expect(toast).not.toHaveBeenCalled();
-    expect(code.onDocumentsChanged).toHaveBeenCalledOnce();
+    expect(code.onReread).toHaveBeenCalledOnce();
     expect(within(section()).getByRole("switch", { name: "Automatic anchors" })).not.toBeChecked();
     expect(within(section()).getByLabelText("Excluded paths")).toHaveValue(" docs/archive/** \n");
     expect(within(section()).getByRole("button", { name: "Save" })).toBeEnabled();
@@ -1869,7 +1926,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const { section, reread, code } = mountWith(OFF);
     await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(code.onReread).toHaveBeenCalledOnce());
     // The row says what was saved; then the option is turned off elsewhere.
     reread(ON);
     reread({ ...ON, enabled: false });
@@ -1886,7 +1943,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const { section, reread, code } = mountWith(OFF);
     await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(code.onReread).toHaveBeenCalledOnce());
     // One process answers with the saved option; another still serves the status it cached before.
     reread(ON);
     reread(OFF);
@@ -1900,7 +1957,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     await user.click(within(section()).getByLabelText("Link template"));
     await user.paste(TEMPLATE);
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(code.onReread).toHaveBeenCalledTimes(2));
     reread(OFF);
     expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
     expect(within(section()).getByLabelText("Link template")).toHaveValue(TEMPLATE);
@@ -1913,7 +1970,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     await user.click(within(section()).getByLabelText("Paths"));
     await user.paste("README.md");
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(code.onReread).toHaveBeenCalledTimes(3));
     reread({ ...ON, link_template: TEMPLATE });
     expect(within(section()).getByLabelText("Paths")).toHaveValue("README.md");
   });
@@ -2020,7 +2077,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
     expect(within(section()).getByLabelText("Link template")).toHaveValue("http://example.com/{path}");
     expect(within(section()).getByRole("button", { name: "Save" })).toBeEnabled();
-    expect(code.onDocumentsChanged).not.toHaveBeenCalled();
+    expect(code.onReread).not.toHaveBeenCalled();
     expect(screen.queryByRole("region", { name: "Documents" })).toBeNull();
     // The next save clears the message while it runs.
     vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ link_template: "" }));
@@ -2069,7 +2126,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const toggle = within(section()).getByRole("switch", { name: "Markdown files as documents" });
     await user.click(toggle);
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(code.onReread).toHaveBeenCalledOnce());
     // Save is disabled on the clean form and cannot hold the focus it had.
     expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled();
     expect(toggle).toHaveFocus();
@@ -2091,7 +2148,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const more = screen.getByRole("button", { name: "More actions for ClickHouse/ClickHouse" });
     more.focus();
     settle(stored({}));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(code.onReread).toHaveBeenCalledOnce());
     await waitFor(() => expect(section()).not.toHaveAttribute("aria-busy"));
     expect(more).toHaveFocus();
   });
@@ -2104,7 +2161,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     expect(screen.queryByRole("region", { name: "Markdown files as documents" })).toBeNull();
     cleanup();
     // The op answers as absent: the section leaves, with no error.
-    vi.mocked(setCodeRepoDocuments).mockRejectedValue(new ApiError({ status: 404, code: "NOT_FOUND" }));
+    vi.mocked(setCodeRepoDocuments).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
     const { section } = mountWith(OFF);
     await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));

@@ -17,10 +17,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
 
-from scripts.gates.testsupport.fault_gate import child, oracle, schedule
+from scripts.gates.testsupport.fault_gate import child, cold_reads, oracle, schedule
 from scripts.gates.testsupport.fault_gate.deployment import (
     CH_PORTS,
     ROOT,
+    ContentDeployment,
     Deployment,
     GateError,
     PostgresDeployment,
@@ -52,6 +53,8 @@ class Runner:
         self.deleted: set[str] = set()
         self.background: list[asyncio.Task[Any]] = []
         self.violations: list[oracle.Violation] = []
+        # I4's spans in which a content shard's search service may read a scanned part cold.
+        self.windows: list[cold_reads.Window] = []
         self.sender: Any = None
         self.phase = ""
         # The ledger's erasures before this phase's.
@@ -128,10 +131,10 @@ class Runner:
     # -- events -----------------------------------------------------------------------------
 
     async def until_held(self) -> None:
-        end = time.monotonic() + 120
+        end = time.monotonic() + schedule.HELD_S
         while not any(s.ch and s.ch.held.is_set() for s in self.d.servers.values()):
             if time.monotonic() > end:
-                raise GateError("F3: no publication insert was held in 120 s")
+                raise GateError(f"F3: no publication insert was held in {schedule.HELD_S:.0f} s")
             await asyncio.sleep(0.05)
 
     async def until_delivery_pass(self) -> None:
@@ -535,6 +538,20 @@ class Runner:
                 )
             )
 
+    # -- content cases ----------------------------------------------------------------------
+
+    async def child_case(self, command: str, case: str) -> None:
+        """A content case run in a child on the run's shards (child.py `command`); each
+        problem it finds is a violation of the invariant it judges."""
+        d = self.d
+        assert isinstance(d, ContentDeployment), d.profile
+        found = await self.blocking(
+            lambda: d.child(command, {"case": case, "shards": d.shard_ports})
+        )
+        self.fact(case, found["problems"])
+        for problem in found["problems"]:
+            self.violations.append(oracle.Violation(found["invariant"], case, problem))
+
     # -- F4: concurrent erasure, last -------------------------------------------------------
 
     async def registry_required(self) -> None:
@@ -714,6 +731,8 @@ class Runner:
             self.deleted,
             two_stores=self.d.two_stores,
         )
+        statements, reads = await self.blocking(self.d.search_reads)
+        cold_reads.judge(statements, reads, self.windows, report)
         marks = [t for _, _, t in self.marks]
         for line in await wl.visibility(marks, self.deleted):
             report.add("I1", "search", line)
@@ -724,6 +743,7 @@ class Runner:
                 "phase": self.phase,
                 "violations": [str(v) for v in report.violations],
                 "derived": report.derived,
+                "notes": report.notes,
                 "markers": snap.markers,
             }
         )

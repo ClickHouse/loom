@@ -68,6 +68,7 @@ from loom.errors import (
     RateLimited,
     _busy,
     _set_sdk_class,
+    delegation_required,
     from_response,
 )
 
@@ -1313,7 +1314,7 @@ class StoredLogin(httpx.Auth):
         token = self._token(request)
         request.headers["Authorization"] = _bearer(token, source)
         response = yield request
-        if response.status_code == 401:
+        if response.status_code == 401 and not delegation_required(response.read()):
             request.headers["Authorization"] = _bearer(self._token(request, token), source)
             yield request
 
@@ -1325,7 +1326,7 @@ class StoredLogin(httpx.Auth):
         token = await asyncio.to_thread(self._token, request)
         request.headers["Authorization"] = _bearer(token, source)
         response = yield request
-        if response.status_code == 401:
+        if response.status_code == 401 and not delegation_required(await response.aread()):
             token = await asyncio.to_thread(self._token, request, token)
             request.headers["Authorization"] = _bearer(token, source)
             yield request

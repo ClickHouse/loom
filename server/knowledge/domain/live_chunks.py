@@ -2,7 +2,16 @@
 
 from __future__ import annotations
 
+from typing import Final
+
 SUPERSESSIONS_TABLE = "loom.chunk_supersessions"
+# The migration from which an embedding rebuild carries every retirement to its target's
+# label (`chunks.carry_retirements`;
+# schemas/migrations/520_chunk_retirements_under_chunk_labels.sql): this build takes part
+# in a rebuild only once every live replica runs it
+# (`provider_coordinator.coordinate_once`). Tied to the file by
+# tests/unit/test_schema_baseline.py.
+RETIREMENTS_CARRIED_MIGRATION: Final = 520
 # The key of a retired ingestion, in the side table's sort order.
 _INGESTION = ("org", "namespace", "embedding_model", "source_uri", "doc_version")
 
@@ -125,6 +134,19 @@ def live_chunk_at_sql(
     says so, and the subquery then reads those documents' retirements, not the
     namespace's: `source_uri` names the bound address (a String) and `source_uris` the
     bound addresses (an Array(String)). The tuple compares the address either way."""
+    return _live_at_sql(namespace, model, not_model, source_uri, source_uris, stamped=True)
+
+
+def live_copy_at_sql(*, namespace: str, model: str) -> str:
+    """`live_chunk_at_sql` for a statement on loom.chunk_ivf in one namespace and model:
+    the copy rows of the ingestions written by the stamp and not retired by the second.
+    A copy has no erasure stamp (`live_copy_sql`)."""
+    return _live_at_sql(namespace, model, "", "", "", stamped=False)
+
+
+def _live_at_sql(
+    namespace: str, model: str, not_model: str, source_uri: str, source_uris: str, *, stamped: bool
+) -> str:
     if model and not_model:
         raise ValueError("live_chunk_at_sql takes at most one of model and not_model")
     if source_uri and source_uris:
@@ -141,7 +163,7 @@ def live_chunk_at_sql(
     if source_uris:
         scope += f" AND source_uri IN {{{source_uris}:Array(String)}}"
     return "doc_version <= {k:UInt64} AND " + _live_chunk_sql(
-        f"{scope} AND superseded_at <= {{k_s:DateTime}}", fixed=tuple(fixed)
+        f"{scope} AND superseded_at <= {{k_s:DateTime}}", fixed=tuple(fixed), stamped=stamped
     )
 
 

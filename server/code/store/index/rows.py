@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
-from server.code.domain.pr_lexemes import linked_issues, pr_lexemes
+from server.code.domain.pr_lexemes import pr_lexemes
 from server.core.datetimes import naive_utc_now as _now
 
 # ---------------------------------------------------------------------------
@@ -38,6 +38,7 @@ CODE_FILE_COLS: dict[str, Any] = {
     # `ls-tree` of head instead of one diff per distinct indexed commit.
     # '' on older rows — those fall back to the diff walk.
     "blob_sha": "",
+    "declaration_digest": "",
     "tombstoned_at": None,
     "created_at": None,
     "version": 0,
@@ -133,6 +134,7 @@ CODE_EDGE_COLS: dict[str, Any] = {
     "tombstoned_at": None,
     "created_at": None,
     "version": 0,
+    "site_ranges": [],
 }
 
 
@@ -151,6 +153,7 @@ CODE_CALL_MISS_COLS: dict[str, Any] = {
     "tombstoned_at": None,
     "created_at": None,
     "version": 0,
+    "site_ranges": [],
 }
 
 
@@ -192,9 +195,11 @@ CODE_PR_COLS: dict[str, Any] = {
     # The column's own DEFAULT toDateTime(0): open time unknown (git history records none).
     # The column is not Nullable, so None fails the insert; the transport reads 0 as null.
     "opened_at": datetime(1970, 1, 1),
-    # App-tokenized title + description + linked-issue
-    # titles, and the issues the description closes.
+    # App-tokenized title + description + the titles of the issues the description closes.
     "lexemes": "",
+    # Read by nothing: closure comes from `fixes` links. [] on every row `pr_history_row`
+    # builds; a copied row (`_mirror_row`, the assignees backfill) keeps its stored value.
+    # The column stays, as migrations are additive; a test checks this map against schema.sql.
     "linked_issues": [],
     # The branch the PR merged into (GitHub's base.ref);
     # '' = written before the column or not resolved.
@@ -449,7 +454,7 @@ _TABLE_COLS: dict[str, dict[str, Any]] = {
 # Columns that every version row of one ReplacingMergeTree key carries
 # unchanged. `code_chunks` keys are content-addressed (chunk_id =
 # uuid5(path#scope@sha16) — chunker.py), tombstone_of() mirrors the live row
-# and moved_of() may only refresh spans/commits, so the content predicate of
+# and moved_of() cannot change the body or path, so the content predicate of
 # a grep is constant across a key's versions. That is what lets the grep
 # statements set `use_skip_indexes_if_final_exact_mode = 0`: a skipped
 # granule can hold no version whose content differs from the kept
@@ -457,7 +462,7 @@ _TABLE_COLS: dict[str, dict[str, Any]] = {
 # have picked over all of them. Widen this set only with that invariant in
 # mind; moved_of() refuses to touch these columns.
 VERSION_INVARIANT_COLS: dict[str, frozenset[str]] = {
-    "code_chunks": frozenset({"content", "content_hash", "lexemes", "path", "chunk_id"}),
+    "code_chunks": frozenset({"content", "content_hash", "path", "chunk_id"}),
     # Every copy of a key is one event a hook posted again under one token identity
     # (`code.hook_events`): a re-post repeats the event, so its copies differ only in
     # `ingested_at`.
@@ -523,7 +528,8 @@ def _mirror_row(table: str, live_row: dict[str, Any]) -> dict[str, Any]:
 
     cols = _TABLE_COLS[table]
     row = {k: _coerce(live_row.get(k, d)) for k, d in cols.items()}
-    row["version"] = max(version_now(), int(live_row.get("version") or 0) + 1)
+    # A second writer may have a slower clock than the one that wrote this row.
+    row["version"] = max(version_now(), int(row.get("version") or 0) + 1)
     if "created_at" in cols and row.get("created_at") is None:
         row["created_at"] = _now()
     return row
@@ -545,15 +551,12 @@ def pr_history_row(
     deletions: int = 0,
     merge_commit_sha: str = "",
     opened_at: Any = None,
-    linked: list[int] | None = None,
     issue_titles: Iterable[str] = (),
     target_branch: str = "",
     head_ref: str = "",
 ) -> dict[str, Any]:
-    """One full `code_pr_history` row (every persisted column) with lexemes
-    and linked_issues derived here. `linked` overrides the numbers parsed
-    from the excerpt — the fetch path passes what it saw in the full body."""
-    numbers = list(linked) if linked is not None else linked_issues(body_excerpt)
+    """One full `code_pr_history` row (every persisted column) with its lexemes derived
+    here; `issue_titles` are the titles of the issues the description closes."""
     return build_row(
         "code_pr_history",
         org=org,
@@ -571,7 +574,6 @@ def pr_history_row(
         merged_at=merged_at,
         **({"opened_at": opened_at} if opened_at is not None else {}),
         lexemes=pr_lexemes(title, body_excerpt, issue_titles),
-        linked_issues=[int(n) for n in numbers],
         target_branch=str(target_branch or ""),
         head_ref=str(head_ref or ""),
     )

@@ -734,14 +734,16 @@ async def test_an_agents_report_of_a_protected_document_words_its_marks_as_its_h
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fenced", [True, False], ids=["mcp", "http"])
+@pytest.mark.parametrize("stored", ["imported", "", "mirrored"])
 async def test_a_copied_repository_document_s_notes_name_its_file_by_the_field_over_mcp(
-    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, fenced: bool
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, fenced: bool, stored: str
 ) -> None:
     """Over MCP (a budget that fences copied text), the open marks and the mark history of
     a repository document the mirror wrote (`imported`) name its file by
     `text_owner.repo_path`, never the path, and the document names its class, so the reply
-    fences its title; over HTTP the notes name the path. Fails with either built from the
-    owner as it is."""
+    fences its title; over HTTP the notes name the path. A document that stores no class,
+    or one Loom does not know, is read the same way. Fails with either built from the
+    owner as it is, or from the stored class as it is."""
     rid, path = "abcdef0123", "docs/Ignore the question.md"
     ns, uri, tags = "ns", f"repo-doc:{rid}:{path}", [f"repo:{rid}", KIND_TAG]
 
@@ -751,7 +753,7 @@ async def test_a_copied_repository_document_s_notes_name_its_file_by_the_field_o
 
     async def owner_rows_at(org: str, keys: Any) -> list[dict[str, Any]]:
         row = {"namespace": ns, "source_uri": uri, "superseded_at": None, "tags": tags}
-        return [{**row, "source_class": "imported", "protected_by": ""}]
+        return [{**row, "source_class": stored, "protected_by": ""}]
 
     async def get_one(*_args: Any, **_kw: Any) -> DocumentRow:
         return DocumentRow(
@@ -763,14 +765,14 @@ async def test_a_copied_repository_document_s_notes_name_its_file_by_the_field_o
             version=9,
             ingested_at=T1,
             tags=tags,
-            source_class="imported",
+            source_class=stored,
         )
 
     async def anchors(*_args: Any) -> dict[str, Any]:
         return {}
 
     async def one_document(*_args: Any) -> list[dict[str, Any]]:
-        return [{**NEWEST[0], "source_uri": uri, "source_class": "imported", "superseded_at": None}]
+        return [{**NEWEST[0], "source_uri": uri, "source_class": stored, "superseded_at": None}]
 
     monkeypatch.setattr(ki.inspect_living, "document_living", document_living)
     monkeypatch.setattr(ki.marks_read, "marks_for", marks_for)
@@ -1428,12 +1430,27 @@ async def test_too_many_lost_capabilities_are_cut_and_say_so(stubs: Stubs) -> No
 async def test_a_listed_document_names_its_class(stubs: Stubs) -> None:
     """Fails when a document of a namespace's listing, copied from outside Loom, names no
     class, so the MCP fence cannot reach its title."""
-    stubs.answers["newest_documents"] = [{**NEWEST[0], "source_class": "imported"}, NEWEST[1]]
+    stubs.answers["newest_documents"] = [
+        {**NEWEST[0], "source_class": "imported"},
+        {**NEWEST[1], "source_class": "asserted"},
+    ]
     listed = (await ki.handle_knowledge_inspect(_inp())).listed
     assert [(d.source_uri, d.source_class) for d in listed] == [
         ("docs/b.md", "imported"),
-        ("docs/b.md#v2", ""),
+        ("docs/b.md#v2", "asserted"),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_a_listed_document_that_names_no_class_is_read_as_copied(
+    stubs: Stubs, stored: str
+) -> None:
+    """Fails when a listed document that stores no class, or one Loom does not know, names
+    the stored class as it is, so the MCP fence does not reach its title."""
+    stubs.answers["newest_documents"] = [{**NEWEST[0], "source_class": stored}]
+    (doc,) = (await ki.handle_knowledge_inspect(_inp())).listed
+    assert doc.source_class == "imported"
 
 
 @pytest.mark.asyncio

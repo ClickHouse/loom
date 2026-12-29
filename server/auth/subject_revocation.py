@@ -44,23 +44,27 @@ def cutoff(issued_before: datetime) -> datetime:
 
 
 async def unknown_org_refusal(org: str, subject: str) -> str:
-    """Why a revocation of `subject` in `org` would refuse no token ('' when the org is
-    known), so that it is refused rather than answered as done: `-` names no tenant, and a
-    misspelt org holds no account. An org is known when the configuration names it or a
-    namespace of it is registered, on a cell too. An `sa:` name and an end user's key are not
-    keyed by `org` (`revocation.subject_key`), so they are never refused here. Raises 503
-    when the org cannot be looked up."""
-    from server.auth import identity_index
-    from server.core import cell
+    """'' when a revocation of `subject` in `org` can end tokens, else why it cannot, so
+    that it is refused rather than answered as done. An `sa:` name and an end user's key
+    keep their own key in any org (`revocation.keeps_own_key`), so they get ''. A blank,
+    `-` or `*` org names no one org, and an org this deployment does not know holds no
+    account. An org is known when the configuration names it, a namespace of it is
+    registered (on a cell too), or the org directory of a deployment with no router holds
+    it in any state (`org_admins.local`), since a deleted org's erasure took its
+    namespaces but not its tokens. Raises 503 when the org cannot be looked up."""
+    from server.auth import identity_index, local_orgs
+    from server.core import cell, org_admins
 
-    if revocation.subject_key(org, subject) == subject:
+    if revocation.keeps_own_key(subject):
         return ""
     if org in cell.ORG_FREE:
-        return (
-            f"org {quoted_name(org)} names no tenant, so a revocation there would refuse no token"
-        )
+        return f"org {quoted_name(org)} names no one org: pass the subject's org"
     try:
-        if org in cell.configured_orgs_here() or await identity_index.holds_registry_rows(org):
+        if (
+            org in cell.configured_orgs_here()
+            or await identity_index.holds_registry_rows(org)
+            or (org_admins.local() and await local_orgs.recorded(org))
+        ):
             return ""
     except LoomServerError:
         raise
@@ -226,12 +230,39 @@ async def revoke_in_org(
     """`revoke_subject` in `org` for `subject` and every spelling `org`'s directory
     pairs with it, its email verified or not (`aliases.spellings`): an email
     (and its lower case) reaches the login handle of the account naming it, a
-    handle its email. Raises, revoking nothing, when the directory cannot be read."""
-    from server.auth.aliases import spellings
+    handle its email. Raises, revoking nothing, when the directory cannot be read.
+    A subject that more pairs name than that read takes is revoked as written, an
+    email under its lower case too, under each spelling, as stored, of the accounts
+    that hold it as their handle or verified email (the same read of the verified
+    pairs alone; past its bound too, under none of them) and under each stored
+    handle that is the subject in another case (`aliases.account_handles`), as any
+    spelling is, and under no other spelling the directory pairs with it: the call
+    then raises `aliases.TooManySpellings`, which names what it revoked."""
+    from server.auth.aliases import (
+        TooManySpellings,
+        account_handles,
+        spellings,
+        written_spellings,
+    )
+    from server.core.ch import decision_reads
 
+    subject = subject.strip()
+    over: TooManySpellings | None = None
+    try:
+        reached = await spellings(org, subject)
+    except TooManySpellings as e:
+        over = e
+        try:
+            reached = await spellings(org, subject, verified_only=True)
+        except TooManySpellings:
+            reached = written_spellings(subject)
+        # The verified pairs leave out a handle whose every pair is unverified.
+        with decision_reads():
+            handles = await account_handles(org, subject)
+        reached += [h for h in handles if h not in reached]
     recorded = []
     errors = []
-    for s in await spellings(org, subject.strip()):
+    for s in reached:
         try:
             recorded.append((s, await record(s, org=org, by=by, reason=reason, at=at)))
         except Exception as e:  # noqa: BLE001 — finish every revocation that was recorded
@@ -244,4 +275,7 @@ async def revoke_in_org(
             errors.append(e)
     if errors:
         raise errors[0]
+    if over is not None:
+        over.revoked = tuple(s for s, _ in completed)
+        raise over
     return completed

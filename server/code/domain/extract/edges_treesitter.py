@@ -55,10 +55,11 @@ from __future__ import annotations
 import bisect
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
-from typing import Any, cast
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from server.code.domain.extract.spans import last_span_at
+from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.extract.treesitter import (
     ParsedFile,
     Symbol,
@@ -68,6 +69,9 @@ from server.code.domain.extract.treesitter import (
     file_unit,
     node_text,
 )
+
+if TYPE_CHECKING:
+    from server.code.domain.extract.py_member_reads import CallBindings
 
 # Call names that are language noise, never useful edges.
 _NOISE_CPP = {
@@ -183,24 +187,22 @@ _NOISE_JAVA: frozenset[str] = frozenset({
     "error", "close", "next", "getString", "getInt", "getLong", "setString", "setInt",
     "setLong", "setObject",
 })
-def _import_keys(pf: ParsedFile) -> frozenset[str]:
-    """The local names a TypeScript / JavaScript file imports.
-    A noise-named call (`parse`, `get`) whose bare name or receiver is one of
-    them is a call about the repository's own `parse` — it stays a site and
-    climbs the import rung instead of being dropped as a builtin."""
-    if pf.tree is None:
-        return frozenset()
+def _call_imports(pf: ParsedFile) -> tuple[frozenset[str], dict[str, tuple[str, str]]]:
+    """Imported keys that keep a call out of the noise filter and Python alias targets."""
     if pf.lang == "python":
-        # Every imported name may be the repository's; the
-        # rung itself tells a library's (no present path) from the repo's
         from server.code.domain.extract.lang_python import py_import_bindings
 
-        return frozenset(py_import_bindings(pf))
+        bindings = py_import_bindings(pf)
+        renamed = {
+            local: (spec, member) for local, (spec, member) in bindings.items()
+            if member and member != local
+        }
+        return frozenset(bindings), renamed
     if pf.lang not in ("typescript", "javascript"):
-        return frozenset()
+        return frozenset(), {}
     from server.code.domain.extract.lang_typescript_imports import import_bindings
 
-    return frozenset(k for k, v in import_bindings(pf).items() if _repo_shaped(v))
+    return frozenset(k for k, v in import_bindings(pf).items() if _repo_shaped(v)), {}
 
 
 def _repo_shaped(spec: str) -> bool:
@@ -222,7 +224,7 @@ def _imported_noise(
         key = bare if receiver == "" else receiver.split(".", 1)[0]
         return bool(
             key in resolver.py_bindings
-            and isinstance(resolver.import_bound(receiver, bare, rows), tuple)
+            and isinstance(resolver.imported_call(receiver, bare, rows), tuple)
         )
     keys = resolver.repo_import_keys()
     return bool(
@@ -1283,6 +1285,8 @@ class Edge:
     path: str
     line: int  # 1-indexed call-site line
     confidence: float
+    # Half-open byte ranges of call expressions in the parsed buffer. Empty means unknown.
+    site_ranges: tuple[tuple[int, int], ...] = ()
 
 
 def _call_name(node: Any, source: bytes) -> str:
@@ -1508,21 +1512,17 @@ def call_sites(pf: ParsedFile) -> list[tuple[int, str]]:
         return out
     go_aliases = _go_aliases_of(pf)
 
-    def walk(node: Any) -> None:
-        for child in node.named_children:
-            if _is_call(child, call_node, pf.lang):
-                name = _call_name(child, source)
-                bare = name.split("::")[-1].split(".")[-1]
-                if bare and (bare not in noise or _go_package_call(child, source, go_aliases)):
-                    out.append((child.start_point[0] + 1, name))  # outline: chain verbs stay noise
-            walk(child)
-
-    walk(pf.tree.root_node)
+    for child in named_descendants(pf.tree.root_node):
+        if _is_call(child, call_node, pf.lang):
+            name = _call_name(child, source)
+            bare = name.split("::")[-1].split(".")[-1]
+            if bare and (bare not in noise or _go_package_call(child, source, go_aliases)):
+                out.append((child.start_point[0] + 1, name))  # outline: chain verbs stay noise
     return out
 
 
 def collect_call_names(pf: ParsedFile, header: HeaderDecls | None = None) -> set[str]:
-    """Bare callee names referenced in this file — the exact set the caller
+    """Names of callees and their renamed imports — the set the caller
     should look up via CodeRepo.name_candidates() before extract_edges(),
     so per-merge ingest never loads the whole symbol table. `header`: the
     declarations the ingest resolved for this file, so the
@@ -1536,21 +1536,28 @@ def collect_call_names(pf: ParsedFile, header: HeaderDecls | None = None) -> set
     if call_node is None:
         return names
     go_aliases = _go_aliases_of(pf)
-    import_keys = _import_keys(pf)
+    import_keys, renamed = _call_imports(pf)
+    aliases: dict[str, tuple[str, str]] = {}
+    for child in named_descendants(pf.tree.root_node):
+        if _is_call(child, call_node, pf.lang):
+            name = _call_name(child, source)
+            bare = name.split("::")[-1].split(".")[-1]
+            if bare and (
+                bare not in noise or _go_package_call(child, source, go_aliases)
+                or _import_exempt(_receiver_text(child, source), bare, import_keys)
+            ):
+                names.add(bare)
+                if bare in renamed:
+                    fn = _unwrapped_callee(child.child_by_field_name("function"))
+                    if fn.type == "identifier":
+                        aliases[bare] = renamed[bare]
+    if aliases:
+        # The import rung resolves a renamed call by its declared name. Keep the
+        # written name too, since a file can call a method with the same name.
+        from server.code.domain.extract.py_member_reads import call_bindings
 
-    def walk(node: Any) -> None:
-        for child in node.named_children:
-            if _is_call(child, call_node, pf.lang):
-                name = _call_name(child, source)
-                bare = name.split("::")[-1].split(".")[-1]
-                if bare and (
-                    bare not in noise or _go_package_call(child, source, go_aliases)
-                    or _import_exempt(_receiver_text(child, source), bare, import_keys)
-                ):
-                    names.add(bare)
-            walk(child)
-
-    walk(pf.tree.root_node)
+        imports = call_bindings(pf.path, pf.source).imports
+        names.update(pair[1] for local, pair in aliases.items() if imports.get(local) == pair)
     if pf.inherits:
         # A derived class's method names, so the base's rows
         # are in the table for the `overrides` edges and `super.m()` calls
@@ -1635,7 +1642,9 @@ def _resolve_fixtures(
     mod = ""
     if pf.symbols:
         mod = pf.symbols[0].qualified_name.split("::", 1)[0]
-    mod_dir = mod.rsplit(".", 1)[0] if "." in mod else ""
+    from server.code.domain.extract.name_scope import root_python_path
+
+    mod_dir = mod.rsplit(".", 1)[0] if "." in mod and not root_python_path(mod) else ""
 
     local_fixtures: dict[str, list[Symbol]] = {}
     for s in pf.symbols:
@@ -1687,6 +1696,8 @@ def _nearest_fixture(
         c_mod = c[1].split("::", 1)[0]
         if c_mod == mod:
             return (0, 0)
+        if c_mod == "/conftest.py":
+            return (2, 0) if mod_dir else (1, 0)
         if c_mod == f"{mod_dir}.conftest" and mod_dir:
             return (1, 0)
         if c_mod.endswith(".conftest") or c_mod == "conftest":
@@ -1722,6 +1733,7 @@ class CallMiss:
     line: int
     disposition: str  # unresolved | ambiguous
     candidates: int = 0
+    site_ranges: tuple[tuple[int, int], ...] = ()
 
 
 REPO_WIDE_CONFIDENCE = 0.6  # grade of a unique repo-wide name match (rule 3)
@@ -2262,6 +2274,7 @@ class _CallResolver:
         )
 
         self.python = True
+        self._py_source = pf.source
         self.py_bindings = py_import_bindings(pf)
         self.py_star = py_star_imports(pf)
         present = (lane_context or {}).get("py_present")
@@ -2270,6 +2283,7 @@ class _CallResolver:
             self.present = set(self.py_present)
         # The texts of the packages this file imports from,
         # for the re-export chain (`from fastapi import Depends`)
+        self._py_inexact = set((lane_context or {}).get("py_inexact", ()))
         self.py_init_texts = dict((lane_context or {}).get("py_init_texts", {}))
         # The roots the checkout's manifests declare for this importer
         self.py_roots = tuple((lane_context or {}).get("py_roots") or ())
@@ -2700,16 +2714,36 @@ class _CallResolver:
             k for k, v in self.bindings.items() if _repo_shaped(v)
         ))
 
+    def _visible_modules(
+        self, rows: list[tuple[str, str, str]],
+    ) -> list[tuple[str, str, str]]:
+        """A sibling package hides the root script even when it exports no such name."""
+        if not self.python or not self.py_resolved or not rows:
+            return rows
+        from server.code.domain.extract.name_scope import root_python_path
+
+        def visible(qualified: str) -> bool:
+            if not qualified.startswith("/"):
+                return True
+            path = root_python_path(qualified.partition("::")[0])
+            return (
+                not path or self.path == path or f"{path[:-3]}/__init__.py" not in self.py_resolved
+            )
+
+        return [row for row in rows if visible(row[1])]
+
     def base_rows(self, bare: str) -> list[tuple[str, str, str]]:
         """`_base_rows`, once per name: the rungs index a list once and keep it."""
-        return self._once(("bases", bare), lambda: _base_rows(self.name_table, bare))
+        return self._once(
+            ("bases", bare), lambda: self._visible_modules(_base_rows(self.name_table, bare))
+        )
 
     def candidates(self, name: str, bare: str) -> list[tuple[str, str, str]]:
         """`candidates_for_call`, once per bare name, or per call text for one written with
         a scope (the only text it reads); callers never change the list."""
         return self._once(
             ("table", _scoped_text(name), bare),
-            lambda: candidates_for_call(self.name_table, name, bare),
+            lambda: self._visible_modules(candidates_for_call(self.name_table, name, bare)),
         )
 
     def _of[T](self, rows: list[Any], key: tuple[Any, ...], build: Callable[[], T]) -> T:
@@ -2881,6 +2915,78 @@ class _CallResolver:
             for s in pf.symbols if s.kind == "type" and type_alias_target(s.signature)
         }
         self.go_type_aliases.update((lane_context or {}).get("go_type_aliases", {}))
+
+    def _py_renamed_call(
+        self, bare: str, binding: tuple[str, str],
+    ) -> tuple[str, str, float] | Literal[False]:
+        """Require an exact declaration for a bare call to a renamed import."""
+        from server.code.domain.extract.lang_python import first_present_candidate
+        from server.code.domain.extract.py_member_reads import call_bindings
+
+        # Other calls can supply the same declaration. Recheck the local
+        # binding even if the per-file candidate table contains the name.
+        imports = self._once(("py unshadowed",), lambda: call_bindings(
+            self.path, self._py_source
+        )).imports
+        if imports.get(bare) != binding:
+            return False
+        spec, name = binding
+        path = self._py_path_of(spec)
+        # Ingest caps the read. Missing text is not evidence of an
+        # unshadowed definition, even when the name table has a hit.
+        if not path or path not in self.py_init_texts or path in self._py_inexact:
+            return False
+        hits = self._py_call_pairs(name, path)
+        if not hits:
+            # A second import can supply the destination's text. Without
+            # it a name match cannot rule out a replaced declaration.
+            target = self._py_exports(path).imports.get(name)
+            if not target:
+                return False
+            dest = first_present_candidate(path, target[0], self.py_resolved, self.py_roots)
+            if dest not in self.py_init_texts or dest in self._py_inexact:
+                return False
+            hits = self._py_call_pairs(target[1], dest)
+        if len(hits) != 1:
+            return False
+        cid, qualified = next(iter(hits))
+        return cid, qualified, IMPORT_BOUND_CONFIDENCE
+
+    def _py_exports(self, path: str) -> CallBindings:
+        from server.code.domain.extract.py_member_reads import call_bindings
+
+        return self._once(("py exports", path), lambda: call_bindings(
+            path, self.py_init_texts[path]
+        ))
+
+    def _py_call_pairs(self, name: str, path: str) -> set[tuple[str, str]]:
+        from server.code.domain.extract.lang_python import module_scope
+
+        if name not in self._py_exports(path).definitions:
+            return set()
+        scope = module_scope(path)
+        rows = self._once(("py callable", name), lambda: [
+            row for row in self.candidates(name, name)
+            if row[2] not in _PY_NOT_CALLABLE and row[2] not in _NEVER_CALLABLE
+        ])
+        return self._pairs(rows, f"{scope}::{name}")
+
+    def renamed_import(self, receiver: str, bare: str) -> tuple[str, str] | None:
+        if self.python and not receiver:
+            binding = self.py_bindings.get(bare)
+            if binding and binding[1] and binding[1] != bare:
+                return binding
+        return None
+
+    def imported_call(
+        self, receiver: str, bare: str, candidates: list[tuple[str, str, str]],
+    ) -> tuple[str, str, float] | None | bool:
+        """Resolve calls separately from import reads and base types."""
+        if binding := self.renamed_import(receiver, bare):
+            return self._once(
+                ("py renamed", bare), lambda: self._py_renamed_call(bare, binding)
+            )
+        return self.import_bound(receiver, bare, candidates)
 
     def import_bound(
         self, receiver: str, bare: str, candidates: list[tuple[str, str, str]],
@@ -3408,7 +3514,7 @@ class _CallResolver:
         if bound is None:
             bound = self.go_clause_bound(receiver, bare, candidates)
         if bound is None:
-            bound = self.import_bound(receiver, bare, candidates)
+            bound = self.imported_call(receiver, bare, candidates)
         if bound is False:
             return None
         if isinstance(bound, tuple):
@@ -3500,7 +3606,7 @@ def callee_targets(
         if bound is None:
             bound = resolver.go_clause_bound(receiver, bare, candidates)
         if bound is None:
-            bound = resolver.import_bound(receiver, bare, candidates)
+            bound = resolver.imported_call(receiver, bare, candidates)
         if bound is False:
             continue
         if isinstance(bound, tuple):
@@ -3660,7 +3766,7 @@ def extract_edges_and_misses(
         return False
 
     def walk_calls(node: Any) -> None:
-        for child in node.named_children:
+        for child in named_descendants(node):
             if _is_call(child, call_node, pf.lang):
                 line = child.start_point[0] + 1
                 # Additive by design: constructions are recorded ON TOP of
@@ -3675,7 +3781,6 @@ def extract_edges_and_misses(
                 if child.type == "type_conversion_expression" and "function" not in _table_kinds(
                     bare
                 ):
-                    walk_calls(child)
                     continue  # a conversion to a generic type, not a call
                 caller = enclosing(line) or fallback(line)
                 receiver = _receiver_text(child, source)
@@ -3690,20 +3795,24 @@ def extract_edges_and_misses(
                         and bool(resolver.go_packages.get(receiver)))
                 ):
                     edge = _resolve_call(caller, name, bare, line, receiver)
+                    ranges = ((child.start_byte, child.end_byte),)
                     if edge is not None:
-                        edges.append(edge)
-                    elif not (
+                        edges.append(replace(edge, site_ranges=ranges))
+                    # A local alias is not a missing repository name. Direct
+                    # closure repair would attach an unrelated namesake.
+                    elif not resolver.renamed_import(receiver, bare) and not (
                         # `Widget(5)` / `DB::Widget(5)`, the temporary form: a
                         # name the ladder could not bind as a function but
                         # that names a class is a construction
                         cpp and factory is None and "." not in name and _names_a_class(bare)
                         and _ctor_site(line, name, _argc(child.child_by_field_name("arguments")))
                     ):
-                        misses.append(resolver.miss(caller, name, bare, line))
+                        miss = resolver.miss(caller, name, bare, line)
+                        miss.site_ranges = ranges
+                        misses.append(miss)
             elif cpp and child.type in _CTOR_NODE_TYPES:
                 for line, written, argc in _ctor_sites_of_node(child, source):
                     _ctor_site(line, written, argc)
-            walk_calls(child)
 
     def _resolve_ctor(
         caller: Symbol, written: str, bare: str, argc: int, line: int, declared: int = 0,
@@ -3736,7 +3845,7 @@ def extract_edges_and_misses(
                 declared = header.declared_ctors(site.written) if header is not None else 0
                 _ctor_site(site.line, site.written, site.argc, declared)
         edges.extend(_registration_edges(pf, name_table, header, enclosing))
-    return _dedupe(edges, misses)
+    return dedupe_edges(edges), _dedupe_misses(misses)
 
 
 def _registration_edges(
@@ -3761,23 +3870,38 @@ def _registration_edges(
     ]
 
 
-def _dedupe(edges: list[Edge], misses: list[CallMiss]) -> tuple[list[Edge], list[CallMiss]]:
-    """Identical (kind, from, to, path, line) edges and (callee, path, line,
-    from) misses collapse — macro expansion repeats a site."""
-    seen: set[tuple[str, str, str, str, int]] = set()
+def dedupe_edges(edges: list[Edge]) -> list[Edge]:
+    """Keep one row per edge key with the union of its observed sites."""
+    seen: dict[tuple[str, str, str, str, int], int] = {}
     out: list[Edge] = []
+    more: dict[int, set[tuple[int, int]]] = {}
     for e in edges:
         k = (e.edge_kind, e.from_symbol_id, e.to_symbol_id, e.path, e.line)
         if k in seen:
+            if e.site_ranges:
+                more.setdefault(seen[k], set()).update(e.site_ranges)
             continue
-        seen.add(k)
+        seen[k] = len(out)
         out.append(e)
-    seen_m: set[tuple[str, str, int, str]] = set()
+    for i, spans in more.items():
+        spans.update(out[i].site_ranges)
+        out[i] = replace(out[i], site_ranges=tuple(sorted(spans)))
+    return out
+
+
+def _dedupe_misses(misses: list[CallMiss]) -> list[CallMiss]:
+    seen_m: dict[tuple[str, str, int, str], int] = {}
     out_m: list[CallMiss] = []
+    more: dict[int, set[tuple[int, int]]] = {}
     for m in misses:
         km = (m.callee_name, m.path, m.line, m.from_symbol_id)
         if km in seen_m:
+            if m.site_ranges:
+                more.setdefault(seen_m[km], set()).update(m.site_ranges)
             continue
-        seen_m.add(km)
+        seen_m[km] = len(out_m)
         out_m.append(m)
-    return out, out_m
+    for i, spans in more.items():
+        spans.update(out_m[i].site_ranges)
+        out_m[i] = replace(out_m[i], site_ranges=tuple(sorted(spans)))
+    return out_m

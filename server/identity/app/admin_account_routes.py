@@ -12,10 +12,20 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from pydantic import Field
 
-from server.auth import agents, bot_flags, machines, oauth, revocation, subject_revocation
+from server.auth import (
+    agents,
+    aliases,
+    bot_flags,
+    client_metadata,
+    machines,
+    oauth,
+    revocation,
+    subject_revocation,
+)
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag
+from server.core.errors import PreconditionFailedError
 from server.core.input_bounds import ClosedModel
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
@@ -281,6 +291,11 @@ class BotInput(_Input):
     delegation: bot_flags.Delegation = ""
     # Where a person who answers its consent link is sent back; https, matched exactly.
     redirect_uris: list[str] = Field([], max_length=oauth.MAX_REDIRECT_URIS)
+    # A client on a person's device that holds no key and reads as each person who signs in
+    # and approves it; it needs client_id_url.
+    public_client: bool = False
+    # The public client's client ID: the https URL of its metadata document, compared as given.
+    client_id_url: str = Field("", max_length=client_metadata.URL_MAX)
     # Identity labels a namespace admin may map, on a mirrored source, to principals its
     # lists name; read from the bot's row, never its token.
     reads_as: list[str] = Field([], max_length=READS_AS_MAX_LABELS)
@@ -292,6 +307,9 @@ class BotInput(_Input):
     companion_writer: str = Field("", max_length=128)
     # The bot declares what each of its writes derives from.
     declares_derivation: bool = False
+    # Its host keeps the people and audiences it reads for apart: a write is attributed to
+    # the per-item reads made for its own delegating person and audience alone.
+    isolates_contexts: bool = False
     replace: bool = False
     # Over a saved bot (replace, or a disabled one of the name): drop the flags and
     # attributes it carries that this body leaves out, which a save over it otherwise
@@ -330,14 +348,26 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     `delegation: consented` with `redirect_uris` registers a bot that asks people for
     consent to read as them; it needs a key, and a platform-admin or grants-only bot
     answers 422. A save answers 422 while people's consents to the bot are not ended in
-    an org it changes: the org of a delegating bot it moves, creates again after a
-    disable or saves without delegation, and the org it turns delegation on in. A
-    disable there revokes them.
+    an org it changes: the org of a bot that reads as people, delegating or a public
+    client, it moves, creates again after a disable or saves reading as people another
+    way or not at all, and the org it starts reading as people in. A disable there
+    revokes them.
+
+    `public_client` with `client_id_url` registers a client on a person's device that
+    holds no key: a key, a CI trust, an agent claim, platform_admin or grants-only answers
+    422. Its client ID metadata document is fetched, only from a host in
+    `outbound_hosts_allowlist`, and verified first: a refusal answers 422
+    `CLIENT_METADATA_REFUSED` with its `reason`, and another active bot of the org that
+    registers the URL answers 409 `CLIENT_ID_URL_TAKEN` naming it; nothing is saved.
 
     A bot with `companion_writer` or `declares_derivation` is registered once every
     replica records a run's reads, and answers 503 `OVERLOADED`, reason
     `rollout_incomplete`, before; a `companion_writer` that names no other active bot of
-    the org answers 422.
+    the org answers 422. A bot with `isolates_contexts` is registered by a platform admin
+    signed in as a person (403 `AUTH_INSUFFICIENT` for a service account's token) once
+    every replica records per-item reads, and answers 503 `rollout_incomplete` before:
+    its writes are then attributed to the per-item reads made for their own delegating
+    person and audience alone, which lets more readers read them.
 
     With `dry_run` nothing is saved and no other field is checked: the answer is what the
     `reads_as` labels would read as (`_reads_as_dry_run`)."""
@@ -350,6 +380,9 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
         # successor: a leaked token would become a permanent one.
         _only_a_person(info, "a platform-admin bot is registered", "loom bot create")
         await _in_every_org(info, _BOT_ACTS_IN_EVERY_ORG)
+    if input.isolates_contexts:
+        # It narrows which reads label the bot's writes, so more readers read them.
+        _only_a_person(info, "a bot that keeps contexts apart is registered", "loom bot create")
     if input.generate_key and input.public_key_pem:
         raise _invalid(ValueError("give a public key or ask for one to be generated, not both"))
     private, public = machines.generate_key() if input.generate_key else (b"", b"")
@@ -379,6 +412,9 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             audience_groups=input.audience_groups,
             companion_writer=input.companion_writer,
             declares_derivation=input.declares_derivation,
+            isolates_contexts=input.isolates_contexts,
+            public_client=input.public_client,
+            client_id_url=input.client_id_url,
         )
     except ValueError as e:
         raise _invalid(e) from None
@@ -386,7 +422,8 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     admitted = await account_admin.admit_bot_move(input.name, input.org, _admit(info))
     flags = bot_flags.from_row(bot)
     answer: dict[str, Any] = {
-        "client_id": input.name,
+        # A public client's OAuth client_id is its URL: its tokens read as each person.
+        "client_id": input.client_id_url if input.public_client else input.name,
         "subject": machines.subject(input.name),
         "flags": bot_flags.flags_out(flags, row=True),
         "label": bot_flags.label(flags),
@@ -463,7 +500,8 @@ async def bots_list(
     roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience
     groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`),
     its use over the last day (`use`) and whether it answered people it could not match to
-    a Loom account over the last 30 days (`answers_unmapped`).
+    a Loom account over the last 30 days (`answers_unmapped`). A public client also says so
+    (`public_client`) and names its `client_id_url`.
 
     Org admins list their own org's bots, platform admins every org they are admitted
     in, or the one org the body names (403 `AUTH_INSUFFICIENT` for an org admin naming
@@ -572,10 +610,18 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     revocation already there is never weakened: a cutoff is recorded beside the
     subject's own revocation and only ever moves later. The spellings `org`'s
     directory pairs with the subject, its email verified or not, are revoked with
-    it: a person's email and the login handle of each account naming it. `org` is
-    also where the audit rows land; an end user's subject, `<org>/user:<id>`, must
-    name it. `sessions` and `tokens` count the sign-in sessions and the tokens made
-    by those subjects that the revocation ends, so a repeat answers the same.
+    it: a person's email and the login handle of each account naming it. A subject
+    that more than 1,000 pairs of handle and address name there is revoked as
+    written, an email under its lower case too, under each stored handle that is
+    the subject in another case and, unless more than 1,000 pairs with a verified
+    email name it, under each spelling of the accounts that hold it as their
+    handle or verified email, and under no other spelling: the request answers 409
+    `PRECONDITION_FAILED` with the `subjects` it revoked, to be followed by one
+    request for each other handle and address the directory pairs with the
+    subject. `org` is also where the audit rows land; an end user's subject,
+    `<org>/user:<id>`, must name it. `sessions` and `tokens` count the sign-in
+    sessions and the tokens made by those subjects that the revocation ends, so a
+    repeat answers the same.
 
     A subject is revoked with auth off, or for a caller every org admits
     (`every_org_admits`); any other caller answers 403 `AUTH_INSUFFICIENT`, the same for
@@ -611,9 +657,19 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
         )
         done = [(subject, revoked)]
     else:
-        done = await subject_revocation.revoke_in_org(
-            org, subject, by=_by(info), reason=input.reason, at=at
-        )
+        try:
+            done = await subject_revocation.revoke_in_org(
+                org, subject, by=_by(info), reason=input.reason, at=at
+            )
+        except aliases.TooManySpellings as e:
+            raise PreconditionFailedError(
+                f"more than {aliases.WHOLE_TIE_ROWS:,} pairs of handle and address name this "
+                "subject, more than a revocation reads: it is revoked under the spellings in "
+                "`subjects` and under no other handle or address the directory pairs with "
+                "it; revoke each of those by its exact spelling",
+                reason="too_many_spellings",
+                subjects=list(e.revoked),
+            ) from e
     return {
         "subjects": [s for s, _ in done],
         "org": org,

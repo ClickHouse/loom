@@ -6,10 +6,11 @@
 // Wire shapes mirror server/identity/api/models_grants.py.
 import { post } from "../api";
 import type { GrantRole, Identity } from "../api";
+import { type RenewalAnswer, type RenewOpts, renewFields } from "./grants";
 
 type Scope = Pick<Identity, "org" | "namespace">;
 
-export interface InviteResult {
+export interface InviteResult extends RenewalAnswer {
   outcome: "granted" | "invited";
   role: GrantRole;
   /** The subject granted, for `granted`. */
@@ -19,6 +20,7 @@ export interface InviteResult {
   link_path: string;
   /** The whole link, when the server knows its public address. */
   url: string;
+  /** When the link stops working, for `invited`; when the grant ends, for `granted`. */
   expires_at: string | null;
   emailed: boolean;
 }
@@ -36,8 +38,24 @@ export interface OpenInvite {
   stopped: boolean;
 }
 
-export function invite(id: Scope, to: string, role: GrantRole): Promise<InviteResult> {
-  return post("/v1/grants.invite", { org: id.org, namespace: id.namespace, to, role });
+/** `expiresAt` (an ISO time) ends a grant made at once, and `reason` says why it is given;
+ *  the server refuses either where the answer would be a link, which carries neither. */
+export function invite(
+  id: Scope,
+  to: string,
+  role: GrantRole,
+  /** A grant made at once that widens an acknowledged source takes the pair (`RenewOpts`). */
+  opts: { expiresAt?: string | null; reason?: string } & RenewOpts = {},
+): Promise<InviteResult> {
+  return post("/v1/grants.invite", {
+    org: id.org,
+    namespace: id.namespace,
+    to,
+    role,
+    ...(opts.expiresAt ? { expires_at: opts.expiresAt } : {}),
+    ...(opts.reason ? { reason: opts.reason } : {}),
+    ...renewFields(opts),
+  });
 }
 
 /** How many open invitations the server reads, newest first. */

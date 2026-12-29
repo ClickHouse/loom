@@ -598,6 +598,8 @@ async def test_a_request_under_the_callers_verified_email_is_listed_and_joined_a
             "status": "pending",
             "pending_role": None,
             "field_classes": [],
+            "expires_at": None,
+            "reason": "",
         },
         {
             "org": ORG,
@@ -610,6 +612,8 @@ async def test_a_request_under_the_callers_verified_email_is_listed_and_joined_a
             "pending_role": None,
             "pending_since": None,
             "field_classes": [],
+            "expires_at": None,
+            "reason": "",
         },
     )
 

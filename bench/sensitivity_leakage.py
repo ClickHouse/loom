@@ -220,6 +220,7 @@ async def seed(
                     "value": r["value"],
                     "memory_type": "semantic",
                     "tags": ["leak-bench"],
+                    "wait_for_verdict": True,  # a search finds the row at once
                 },
                 token,
             )

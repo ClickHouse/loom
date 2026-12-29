@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt, model_validator
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, SparseEnvelope
 from server.knowledge.api.models_facets import FacetField
 from server.knowledge.domain.extract.artifact import MAX_COLUMN_CHARS
 from server.operations.arguments import PerItemInput
@@ -82,7 +82,9 @@ class QueryDataset(BaseModel):
     # `dataset`: an ingested source's table, named by `source_uri` and `dataset_id`.
     # `facets`: the namespace's live readable items, one row per item and a column per
     # named facet field, read alone with group_by and aggregates.
-    kind: Literal["dataset", "facets"] = "dataset"
+    # `documents`: count readable documents, optionally filtering text with contains
+    # and source_uri with starts_with. Use one count aggregate without a column.
+    kind: Literal["dataset", "facets", "documents"] = "dataset"
     # The ingested source the dataset belongs to; a `dataset` names it.
     source_uri: str | None = Field(default=None, min_length=1)
     # The dataset, as knowledge.dataset_get names it; its live snapshot is read. A
@@ -103,6 +105,11 @@ class QueryDataset(BaseModel):
 
     @model_validator(mode="after")
     def _kind_fields(self) -> QueryDataset:
+        if self.kind == "documents" and any(
+            v is not None
+            for v in (self.source_uri, self.dataset_id, self.sources, self.kinds, self.fields)
+        ):
+            raise ValueError("a documents dataset takes only kind and alias, with filters in where")
         if self.kind == "dataset" and (not self.source_uri or not self.dataset_id):
             raise ValueError("a dataset names source_uri and dataset_id")
         if self.kind == "dataset" and (self.sources or self.kinds or self.fields):
@@ -124,8 +131,8 @@ class QueryColumn(BaseModel):
 class QueryFilter(BaseModel):
     # The column compared; every filter must hold for a row to count (AND).
     column: QueryColumn
-    # The comparison: contains and starts_with (case-sensitive) apply to text; lt, le, gt
-    # and ge to ordered types; a null meets none but is_null (ne and not_in skip it too).
+    # Text comparisons are case-sensitive except for contains on a documents dataset.
+    # lt, le, gt and ge apply to ordered types. Only is_null matches a null.
     op: FilterOp
     # The value compared with, read as the column's type: a date or date-time as ISO text (an
     # offset read as UTC), a duration as seconds or H:MM:SS, a number to at most nine decimal
@@ -184,13 +191,14 @@ class QueryOrder(BaseModel):
 
 
 class KnowledgeQueryInput(ReplyResume, PerItemInput, AudienceInput):
-    """Calculate over the live snapshots of ingested datasets with a typed
-    plan: filters, inner joins, groups and aggregates, or the rows themselves.
-    Every row of the datasets is read, never a sample, and the receipt names
-    the snapshots. A facets dataset ({kind: "facets", fields}) reads one row per
+    """Use a typed plan to count indexed documents, group items by facet or
+    calculate over ingested datasets. For ingested datasets the plan filters,
+    joins, groups or selects rows from live snapshots. The receipt names each
+    snapshot. A facets dataset ({kind: "facets", fields}) reads one row per
     live readable item, with group_by over facet values, count and count_distinct
     over any field, sum over number and duration, and avg, min, max, p50 or p95
-    over number, duration and datetime facets."""
+    over number, duration and datetime facets. A documents dataset counts each
+    readable document once, with optional text and address filters."""
 
     org: str
     namespace: str
@@ -249,7 +257,7 @@ class QuerySnapshot(BaseModel):
 
 
 class QueryReceipt(BaseModel):
-    # The snapshots read, one per dataset of the plan; empty for a facets dataset.
+    # The snapshots read, one per ingested dataset. Empty for facets and documents.
     snapshots: list[QuerySnapshot]
     # The plan as validated, without org and namespace.
     plan: Annotated[dict[str, Any], CONTENT]
@@ -259,11 +267,11 @@ class QueryReceipt(BaseModel):
     params: Annotated[dict[str, str], CONTENT]
     # A facets dataset: the share of the items read holding each named field, 0 to 1.
     coverage: dict[str, float] | None = None
-    # A facets dataset: the live readable items read, the rows before any group.
+    # For facets and documents, the live readable items counted before any grouping.
     items: int | None = None
 
 
-class KnowledgeQueryOutput(AudienceEcho):
+class KnowledgeQueryOutput(SparseEnvelope, AudienceEcho):
     # The result's columns, in order.
     columns: list[QueryResultColumn]
     # The result's rows; a decimal or an integer JSON cannot hold exactly is its text, and
@@ -274,8 +282,8 @@ class KnowledgeQueryOutput(AudienceEcho):
     row_ids: list[list[int]] = Field(default_factory=list)
     # True when more rows matched than `limit` returned.
     truncated: bool = False
-    # False when a dataset read is incomplete or rejected rows, or a facets dataset's count
-    # set left readable items out: the result may not cover the source.
+    # False when an ingested dataset is incomplete or rejected rows, or when a document
+    # or facet count left readable indexed items out.
     complete: bool
     # Why the result is not complete, one reason per dataset.
     incomplete: list[str] = Field(default_factory=list)

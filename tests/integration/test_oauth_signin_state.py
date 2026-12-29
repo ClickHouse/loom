@@ -669,14 +669,15 @@ async def test_the_migrated_table_carries_the_raised_key_limit(store: Any) -> No
 async def test_a_grant_put_back_wins_over_one_a_replica_ahead_wrote(store: Any) -> None:
     # A faster replica wrote the grant; this one puts it back with the IdP
     # token it rotated, and that one must be what FINAL serves.
-    from server.auth.oauth_store import _REFRESH_TYPE, UPSTREAM_PURPOSE
+    from server.auth.oauth_store import UPSTREAM_PURPOSE
+    from server.auth.pg_oauth_store import SESSION_REFRESH
     from server.core.ch import get_client
     from server.core.secrets_at_rest import seal
 
     rid, grant = token_id(secrets.token_urlsafe(32)), _grant("loom-mcp")
     ahead = time.time_ns() + 4 * 10**9
     row = {
-        "record_type": _REFRESH_TYPE,
+        "record_type": SESSION_REFRESH,
         "id": rid,
         "client_id": grant["client_id"],
         "subject": grant["subject"],

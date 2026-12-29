@@ -481,7 +481,8 @@ async def test_a_report_is_resolved_only_after_its_correction_is_promoted(
     org = unique_org("reportsp")
     monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
     key = {"org": org, "namespace": NS, "agent": "cli", "memory_key": "pricing/plan"}
-    await handle_memory_set(MemorySetInput(**key, value="The plan is $20 a month."))
+    first = MemorySetInput(**key, value="The plan is $20 a month.", wait_for_verdict=True)
+    await handle_memory_set(first)
     await handle_memory_promote(MemoryPromoteInput(**key))
     report_id = await _report_on(key, await _served(key))
     await handle_memory_set(MemorySetInput(**key, value="The plan is $25 a month."))

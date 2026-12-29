@@ -44,6 +44,7 @@ from server.core import (
     ch_params,
     grant_cache,
     mode_steps,
+    namespace_creation,
     pg,
     pg_generations,
     pg_lease,
@@ -120,6 +121,11 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("clean_up_auto", "LowCardinality(String)"),
     ("facet_person_grouping", "LowCardinality(String)"),
     ("writer_proposals", "LowCardinality(String)"),
+    ("assistant_default_namespaces", "Array(String)"),
+    ("decision_categories", "Array(String)"),
+    ("recall_per_item", "LowCardinality(String)"),
+    ("bulk_per_item", "LowCardinality(String)"),
+    ("mine_uploads", "Bool"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -330,6 +336,13 @@ async def orgs() -> list[str]:
     return [str(r["org"]) for r in await pg.fetch(pg.skip_scan_sql(TABLE))]
 
 
+async def orgs_holding(conn: Any, namespace: str, *, limit: int) -> list[str]:
+    """The orgs whose head holds a row of `namespace`, whatever its state, in order, at
+    most `limit` of them, on `conn`: a diagnostic's read across every org."""
+    sql = f"SELECT org FROM {TABLE} WHERE namespace = $1 ORDER BY org LIMIT $2"
+    return [str(r["org"]) for r in await conn.fetch(sql, namespace, limit)]
+
+
 async def count(where: str, *args: Any) -> int:
     """How many head rows match `where`, its arguments read as `select` reads them."""
     bound = _storable(args)
@@ -420,6 +433,12 @@ def folded(expr: str) -> str:
     return f'lower({expr} COLLATE "C")'
 
 
+def c_collated(expr: str) -> str:
+    """`expr` read under the "C" collation, whatever the database's locale: a regular
+    expression's `(?i)` then folds ASCII letters alone."""
+    return f'({expr}) COLLATE "C"'
+
+
 def folded_or_wide(column: str, param: str) -> str:
     """Whether `column`, lower-cased as `str.lower()` lowers it, may be `= param` (`$2` or
     `ANY($2::text[])`). `folded` lowers ASCII letters alone, so a text longer in bytes than
@@ -449,6 +468,18 @@ def equals(expr: str, value: str) -> str:
 def equals_any(expr: str, values: str) -> str:
     """`expr = ANY(values)` (a text array), with their keys compared too, as `equals`."""
     return f"({index_key(expr)} = ANY({index_keys(values)}) AND {expr} = ANY({values}))"
+
+
+def each_spelling(spellings: str) -> str:
+    """A subquery of one row per distinct element of `spellings`, a text array, as
+    `spelling`. A read of one person's rows in one org names it and joins it to a LATERAL
+    subquery that probes a person index with `org = $1` and the spelling in one condition,
+    with `OFFSET 0` where nothing else keeps the planner from joining the org's rows to the
+    spellings instead. Beside `org = $1`, a `col = ANY(spellings)` lets a cached generic
+    plan, which takes `org = $1` for an average org's few rows, read the whole org on an
+    index led by `org` (docs/architecture/storage-layout.md). A read of the grants takes its
+    probe from `pg_grants.person_grants`."""
+    return f"(SELECT DISTINCT unnest({spellings}) AS spelling)"
 
 
 def exactly(column: str, param: str) -> str:
@@ -610,9 +641,12 @@ async def put(
     every grant map of each org written; the deliveries' seqs by org. With `keep_date` (an
     erasure's rewrite) each takes a second above the row it replaces whatever the clock
     says, so `updated_at` still dates the row's last write by a writer, which the check
-    after a Postgres failover reads (`steps_pg._ACCESS_WRITES`)."""
+    after a Postgres failover reads (`steps_pg._ACCESS_WRITES`). The namespaces written go
+    to the creation hooks (`namespace_creation`), whose steps run once `w` commits
+    (`grant_cache.Writing.after`)."""
     heads = sorted((head_values(r) for r in rows), key=lambda h: (h["org"], h["namespace"]))
     owed: dict[str, list[int]] = {}
+    written: dict[str, list[str]] = {}
     for head in heads:
         head.pop(_VERSION, None)
         columns = list(head)
@@ -621,6 +655,9 @@ async def put(
         org, namespace = head["org"], head["namespace"]
         owed.setdefault(org, []).append(await pg_mirrors.owe(w.conn, org, TABLE, [namespace]))
         w.changing(org, kind=grant_cache.NAMESPACES, namespace=namespace)
+        written.setdefault(org, []).append(namespace)
+    for org, namespaces in written.items():
+        w.after += await namespace_creation.created(w.conn, org, namespaces)
     if grants:
         for org in owed:
             w.changing(org)
@@ -709,6 +746,8 @@ async def autoregister(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     heads = sorted((head_values(r) for r in rows), key=lambda h: (h["org"], h["namespace"]))
     written: list[str] = []
     named: list[str] = []
+    by_org: dict[str, list[str]] = {}
+    after: list[namespace_creation.After] = []
     async with pg.transaction() as conn:
         for head in heads:
             columns = list(head)
@@ -718,8 +757,12 @@ async def autoregister(rows: Sequence[Mapping[str, Any]]) -> list[str]:
             org, namespace = head["org"], head["namespace"]
             await pg_mirrors.owe(conn, org, TABLE, [namespace])
             written.append(namespace)
+            by_org.setdefault(org, []).append(namespace)
             if head.get("kind") == "bench":
                 named.append(pg_generations.notice(grant_cache.NAMESPACES, 0, org, namespace))
+        for org, namespaces in by_org.items():
+            after += await namespace_creation.created(conn, org, namespaces)
+    await namespace_creation.committed(after)
     await pg_generations.notify(named)
     return written
 

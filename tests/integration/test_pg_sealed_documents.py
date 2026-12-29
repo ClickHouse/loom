@@ -15,14 +15,16 @@ from datetime import datetime
 from typing import Any
 
 import pytest
+from cryptography.exceptions import InvalidTag
 
 from server import boot
 from server.core import content_keys, idempotency, pg, write_deadline
 from server.core.errors import RequestDeadlineError
 from server.core.seal import SEALED, unseal_content
 from server.erasure.store import key_tables, mutations, pg_ledger, steps_pg
+from server.knowledge.app import pg_delivery
 from server.knowledge.domain import document_heads
-from server.knowledge.domain.sealed_documents import CONTENT_BYTES, name_key_id
+from server.knowledge.domain.sealed_documents import CONTENT_BYTES, name_key_id, source_key_ref
 from server.knowledge.store import document_text, pg_documents, source_documents
 from server.settings import settings
 from tests.integration._pg_database import own_database
@@ -410,6 +412,131 @@ async def test_a_purge_of_a_sources_last_rows_marks_its_org_owed_a_retirement(
     assert [marked[s] for s in sagas] == [1, 1, None]
 
 
+# The source whose versions a purge of older versions purges below its head.
+_V = "kb://v"
+
+
+def _text_of(version: int) -> str:
+    return f"the text of {_V} at version {version}"
+
+
+def _version(version: int) -> dict[str, Any]:
+    return {**_row("n", _V, "u1", content=_text_of(version), version=version), "revision": version}
+
+
+async def _versions(conn: Any, last: int) -> None:
+    """Versions 1 to `last` of `_V`, each committed over the one before, their leases ended
+    so a purge waits for no publisher."""
+    for version in range(1, last + 1):
+        over = {_V: version - 1} if version > 1 else {}
+        targets = {_V: pg_documents.DOCUMENT_ROW}
+        await pg_documents.commit([_version(version)], over=over, targets=targets)
+    await conn.execute(
+        "UPDATE loom.knowledge_deliveries SET lease_until = now() - interval '1 hour' "
+        "WHERE source_uri = $1",
+        _V,
+    )
+
+
+async def _key_of_v(conn: Any) -> bytes:
+    ref = source_key_ref("o", "n", _V)
+    return (await content_keys.stored_keys(conn, [ref]))[ref]
+
+
+async def _purge_below_v(conn: Any, floor: int, sagas: list[str]) -> None:
+    await pg_documents.delete_pg_knowledge_by_uris(
+        "o",
+        "n",
+        [_V],
+        doc_ids=[],
+        floors=[floor],
+        floor_versions=[floor],
+        whole=[False],
+        removed_at=[None],
+        sagas=sagas,
+    )
+
+
+async def test_a_purge_below_a_head_rotates_its_sources_key(conn: Any) -> None:
+    """Versions 1 to 3 of a source, version 3 published (its delivery settled, its copy
+    kept). The purge below the head deletes versions 1 and 2 and rotates the source's key
+    under the same id: version 3's delivery and copy open under the new key, version 1's
+    sealed text, as freed pages, the WAL and base backups keep it, opens under the old key
+    alone, and the org is owed the retirement that deletes the old key's wrap, which the
+    purge's saga waits for. Fails when the purge keeps the source's key, which opens the
+    purged versions for as long as the source lives."""
+    await _versions(conn, 3)
+    await pg_documents.complete("o", "n", _V, 3, token=pg_documents.COMMIT_TOKEN)
+    first = await conn.fetchval(
+        "SELECT row FROM loom.knowledge_deliveries WHERE source_uri = $1 AND version = 1", _V
+    )
+    old = await _key_of_v(conn)
+    assert unseal_content(first[SEALED], old)["content"] == _text_of(1)
+    saga = await _saga(conn)
+    assert not await _owed(conn)
+
+    await _purge_below_v(conn, 3, [saga])
+    new = await _key_of_v(conn)
+    assert new != old
+    assert ("n", name_key_id(_V)) in await _keys(conn)
+    left = await conn.fetch(
+        "SELECT version FROM loom.knowledge_deliveries WHERE source_uri = $1", _V
+    )
+    assert [r["version"] for r in left] == [3]
+    got = await document_text.text_at("o", "n", {_V: (3, True)}, columns=("content",))
+    assert got == {_V: {"content": _text_of(3)}}
+    copy = await conn.fetchval("SELECT row FROM loom.knowledge_published WHERE source_uri = $1", _V)
+    assert unseal_content(copy[SEALED], new)["content"] == _text_of(3)
+    with pytest.raises(InvalidTag):
+        unseal_content(first[SEALED], new)
+    assert await _owed(conn)
+    assert await conn.fetchval("SELECT key_generation FROM loom.erasure_ledger") == 1
+
+
+async def test_a_purge_of_named_revisions_rotates_their_sources_key(conn: Any) -> None:
+    """An erasure's purge of a named revision below the head (`purge_revisions`) deletes its
+    delivery and rotates the source's key, as a purge below a floor does."""
+    await _versions(conn, 3)
+    first = await conn.fetchval(
+        "SELECT row FROM loom.knowledge_deliveries WHERE source_uri = $1 AND version = 1", _V
+    )
+    old = await _key_of_v(conn)
+    saga = await _saga(conn)
+
+    assert await pg_documents.delete_revisions("o", "n", [(_V, 1)], sagas=[saga])
+    new = await _key_of_v(conn)
+    assert new != old
+    left = await conn.fetch(
+        "SELECT version FROM loom.knowledge_deliveries WHERE source_uri = $1", _V
+    )
+    assert [r["version"] for r in left] == [2, 3]
+    got = await document_text.text_at("o", "n", {_V: (2, True)}, columns=("content",))
+    assert got == {_V: {"content": _text_of(2)}}
+    with pytest.raises(InvalidTag):
+        unseal_content(first[SEALED], new)
+    assert await _owed(conn)
+    assert await conn.fetchval("SELECT key_generation FROM loom.erasure_ledger") == 1
+
+
+async def test_a_claim_that_read_the_old_key_opens_the_rotated_row_under_the_key_read_again(
+    conn: Any,
+) -> None:
+    """A delivery claim whose statement began before a rotation committed, and that locked
+    the row once it had, holds the row sealed under the new key beside the old key. Its
+    publish reads the key again in a statement of its own, which opens the row. Fails when
+    the claim's publish fails on the old key and counts an attempt."""
+    await _versions(conn, 3)
+    old = await _key_of_v(conn)
+    assert await pg_documents.delete_revisions("o", "n", [(_V, 1)])
+    row = await conn.fetchval(
+        "SELECT row FROM loom.knowledge_deliveries WHERE source_uri = $1 AND version = 3", _V
+    )
+    claim = pg_documents.Delivery("o", "n", _V, 3, row, pg_documents.DOCUMENT_ROW, 1, 0, old)
+    with pytest.raises(InvalidTag):
+        claim.document()
+    assert (await pg_delivery._opened(claim))["content"] == _text_of(3)
+
+
 @pytest.fixture
 async def loom_sessions(
     conn: Any, dsn: str, monkeypatch: pytest.MonkeyPatch
@@ -540,6 +667,48 @@ async def _until_a_lock_wait(conn: Any) -> None:
             return
         await asyncio.sleep(0.1)
     pytest.fail("no take-back came to wait for the namespace's document lock")
+
+
+async def test_a_commit_racing_a_purge_waits_for_its_lock_and_seals_under_the_new_key(
+    conn: Any, loom_sessions: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A commit of version 4 sent while the purge below version 3 holds the namespace's
+    document lock, having rotated the source's key, waits for the lock and seals under the
+    key the purge made. Fails when a commit can make or read the source's key while the
+    purge holds it, which seals a version under a key the purge deleted."""
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 10_000)
+    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 10_000)
+    await _versions(conn, 3)
+    old = await _key_of_v(conn)
+    made: list[bytes] = []
+    marked, finish = asyncio.Event(), asyncio.Event()
+    mark = content_keys.mark_deleted
+
+    async def held_mark(c: Any, org: str, *sagas: str) -> None:
+        await mark(c, org, *sagas)
+        made.append(await _key_of_v(c))
+        marked.set()
+        await finish.wait()
+
+    monkeypatch.setattr(content_keys, "mark_deleted", held_mark)
+    purge = asyncio.create_task(_purge_below_v(conn, 3, []))
+    try:
+        await asyncio.wait_for(marked.wait(), 5)
+        targets = {_V: pg_documents.DOCUMENT_ROW}
+        commit = asyncio.create_task(
+            pg_documents.commit([_version(4)], over={_V: 3}, targets=targets)
+        )
+        await _until_a_lock_wait(conn)
+        assert not commit.done()
+    finally:
+        finish.set()
+        await asyncio.wait_for(purge, 5)
+    await asyncio.wait_for(commit, 5)
+    (new,) = made
+    assert new != old
+    assert await _key_of_v(conn) == new
+    got = await document_text.text_at("o", "n", {_V: (4, True)}, columns=("content",))
+    assert got == {_V: {"content": _text_of(4)}}
 
 
 async def test_a_take_back_stops_waiting_for_its_turn_at_its_write_deadline(
@@ -683,19 +852,23 @@ async def test_an_answer_is_stored_sealed_under_its_orgs_key_of_the_day_and_repl
     conn: Any,
 ) -> None:
     await _claim(conn, "k")
-    await idempotency._pg_store("o", "k", "memory.set", 200, ANSWER, {"X-Loom-H": "1"}, "", {}, ())
+    await idempotency._pg_store(
+        "o", "k", "memory.set", 200, ANSWER, {"X-Loom-H": "1"}, "", {}, (), (), False
+    )
     stored = await _stored(conn, "k")
     assert set(stored) == {SEALED} and "the answer's value" not in json.dumps(stored)
     assert unseal_content(stored[SEALED], await _answer_key(conn)) == ANSWER
     assert await _replayed("k") == ANSWER
     # The org's other answers of the day share its key.
     await _claim(conn, "k2")
-    await idempotency._pg_store("o", "k2", "memory.set", 200, ANSWER, None, "", {}, ())
+    await idempotency._pg_store("o", "k2", "memory.set", 200, ANSWER, None, "", {}, (), (), False)
     assert await conn.fetchval("SELECT count(*) FROM loom.answer_keys") == 1
     assert await _replayed("k2") == ANSWER
     # One claimed the day before is sealed under that day's key.
     await _claim(conn, "yesterday", days_ago=1)
-    await idempotency._pg_store("o", "yesterday", "memory.set", 200, ANSWER, None, "", {}, ())
+    await idempotency._pg_store(
+        "o", "yesterday", "memory.set", 200, ANSWER, None, "", {}, (), (), False
+    )
     assert await _answer_key(conn, 1) not in (None, await _answer_key(conn))
     sealed = (await _stored(conn, "yesterday"))[SEALED]
     assert unseal_content(sealed, await _answer_key(conn, 1)) == ANSWER
@@ -710,7 +883,7 @@ async def test_the_expiry_sweep_deletes_the_key_of_a_day_whose_answers_all_expir
     for days_ago in (2, 1, 0):
         await _claim(conn, f"k{days_ago}", days_ago=days_ago, expires=f"{1 - days_ago} days")
         await idempotency._pg_store(
-            "o", f"k{days_ago}", "memory.set", 200, ANSWER, None, "", {}, ()
+            "o", f"k{days_ago}", "memory.set", 200, ANSWER, None, "", {}, (), (), False
         )
     assert await conn.fetchval("SELECT count(*) FROM loom.answer_keys") == 3
     assert (await idempotency.sweep_expired(10))[0] == 2
@@ -738,7 +911,7 @@ async def test_an_answers_erasure_deletes_its_orgs_key_and_owes_the_tables_rewri
     no page holding the key; a claim made after the erasure stores its answer under a key of
     its own, which replays."""
     await _claim(conn, "k")
-    await idempotency._pg_store("o", "k", "memory.set", 200, ANSWER, None, "", {}, ())
+    await idempotency._pg_store("o", "k", "memory.set", 200, ANSWER, None, "", {}, (), (), False)
     await _seal(conn)  # the plain answer too, under the same key
     key = await _answer_key(conn)
     assert key is not None
@@ -763,7 +936,9 @@ async def test_an_answers_erasure_deletes_its_orgs_key_and_owes_the_tables_rewri
     assert await _answer_key_counts(conn) == (1, 1, False)
     assert await key_tables.owed() == []
     await _claim(conn, "after")
-    await idempotency._pg_store("o", "after", "memory.set", 200, ANSWER, None, "", {}, ())
+    await idempotency._pg_store(
+        "o", "after", "memory.set", 200, ANSWER, None, "", {}, (), (), False
+    )
     assert await _answer_key(conn) not in (None, key)
     assert await _replayed("after") == ANSWER
 
@@ -776,7 +951,9 @@ async def test_an_answer_whose_key_a_fence_deleted_is_claimed_afresh(conn: Any) 
     await conn.execute("DELETE FROM loom.answer_keys")  # as the fence does
     await _claim(conn, "later")
     # Under a new key.
-    await idempotency._pg_store("o", "later", "memory.set", 200, ANSWER, None, "", {}, ())
+    await idempotency._pg_store(
+        "o", "later", "memory.set", 200, ANSWER, None, "", {}, (), (), False
+    )
     owner = idempotency.Scope(key="plain", org="o", subject="s")
     got = await idempotency.check_owned(owner, "memory.set", "d")
     assert got.hit is None and not got.conflict
@@ -795,10 +972,11 @@ async def test_a_marker_written_over_a_reused_row_keeps_none_of_its_columns(
     await conn.execute(
         "INSERT INTO loom.idempotency (org, key_hash, subject, operation, request_digest, "
         "state, lease_until, status_code, response_body, response_headers, row_namespace, "
-        "handler_checks, served_namespaces, created_at, expires_at) VALUES ('o', 'turn', "
-        "'old', 'memory.set', 'd', 'running', now() + interval '1 min', 200, $1, "
-        "'{\"X-Loom-H\": \"1\"}', 'n', '{\"o|n\": \"writer\"}', '{n}', "
-        "now() - interval '2 days', now() - interval '1 s')",
+        "handler_checks, served_namespaces, served_items, created_at, expires_at) VALUES "
+        "('o', 'turn', 'old', 'memory.set', 'd', 'running', now() + interval '1 min', 200, "
+        "$1, '{\"X-Loom-H\": \"1\"}', 'n', '{\"o|n\": \"writer\"}', '{n}', "
+        "'[[\"n\", \"https://docs.example.com/a\"]]', now() - interval '2 days', "
+        "now() - interval '1 s')",
         ANSWER,
     )
 
@@ -830,6 +1008,8 @@ async def test_a_marker_written_over_a_reused_row_keeps_none_of_its_columns(
         "row_namespace": None,
         "handler_checks": None,
         "served_namespaces": None,
+        "served_items": None,
+        "touched_labelled": None,
     }
     assert 0 < lived <= 60
     assert await idempotency.read_marker(owner) == marker
@@ -848,7 +1028,9 @@ async def test_a_claim_from_before_the_orgs_fence_stores_no_answer(conn: Any) ->
         "INSERT INTO loom.idempotency_fences (org, fenced_at) VALUES ('o', clock_timestamp())"
     )
     idempotency._bound.set(("o", "committed", 1))
-    await idempotency._pg_store("o", "committed", "memory.set", 200, ANSWER, None, "", {}, ())
+    await idempotency._pg_store(
+        "o", "committed", "memory.set", 200, ANSWER, None, "", {}, (), (), False
+    )
     row = await conn.fetchrow(
         "SELECT state, response_body FROM loom.idempotency WHERE key_hash = 'committed'"
     )

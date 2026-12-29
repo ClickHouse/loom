@@ -11,9 +11,11 @@ import pytest
 from server.code.app import context as ctx_mod
 from server.code.app import index_status, repos
 from server.code.app import ingest as refresh_mod
+from server.code.app.index import packs, risk_fit
 from server.code.app.index import registry as reg_mod
 from server.code.domain.index.repos import RepoConfig
 from server.code.store import index as cr
+from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 
@@ -255,6 +257,147 @@ async def test_index_status_reads_the_namespace_state_once_a_call(
     assert cold.git_head == "a" * 40 and reads == ["code-clickhouse"]
     await index_status.handle_code_index_status(CodeIndexStatusInput())
     assert reads == ["code-clickhouse"] * 2
+
+
+# A stored risk fit's state row: the fit counts 40 merged changes of the author `u1`.
+_FIT_ROW = {
+    "value": json.dumps({"authors": {"u1": [40, 4]}, "coef": {"churn": 0.1}, "n": 400}),
+    "detail": "n=400 positives=16 base_rate=0.04",
+    "updated_at": "2026-09-08 08:00:00",
+}
+
+
+class _FitRepo(_FakeRepo):
+    """A namespace whose state holds a stored risk fit beside the rows of `_STATE`."""
+
+    async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+        return {**_STATE, risk_fit.STATE_KEY: dict(_FIT_ROW)}
+
+
+class _StoreCheck:
+    """In place of `packs.tracker_on_loom_store`: it answers `on_loom`, or raises `error`
+    when one is set; `asked` keeps the `(org, ns)` of each call."""
+
+    def __init__(self) -> None:
+        self.on_loom = True
+        self.error: Exception | None = None
+        self.asked: list[tuple[str, str]] = []
+
+    async def __call__(self, org: str, ns: str) -> bool:
+        self.asked.append((org, ns))
+        if self.error is not None:
+            raise self.error
+        return self.on_loom
+
+
+def _store_check(monkeypatch: pytest.MonkeyPatch) -> _StoreCheck:
+    check = _StoreCheck()
+    monkeypatch.setattr(packs, "tracker_on_loom_store", check)
+    return check
+
+
+@pytest.mark.asyncio
+async def test_index_status_answers_no_risk_fit_row_over_a_tracker_on_loom_s_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over a tracker binding on Loom's store the `state` map holds every row but the risk
+    fit's, and the store check is asked once a call. The kept status holds the row: once
+    the check answers an external binding, a call served from the same kept status answers
+    it as stored."""
+    from types import SimpleNamespace
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.core import ttl_cache
+    from tests.unit.clock_fake import ManualClock
+
+    seam = SimpleNamespace(monotonic=ManualClock(t=1000.0).monotonic)  # one instant: one status
+    monkeypatch.setattr(index_status, "time", seam)
+    monkeypatch.setattr(ttl_cache, "time", seam)
+    computed: list[str] = []
+    compute = index_status._repo_status
+
+    async def counted(cfg: Any, **read: Any) -> Any:
+        computed.append(cfg.namespace)
+        return await compute(cfg, **read)
+
+    monkeypatch.setattr(index_status, "CodeRepo", _FitRepo)
+    monkeypatch.setattr(index_status, "_repo_status", counted)
+    check = _store_check(monkeypatch)
+    ask = CodeIndexStatusInput()
+    for calls in (1, 2):
+        out = await index_status.handle_code_index_status(ask)
+        assert risk_fit.STATE_KEY not in out.state
+        assert out.state["git_head"] == _STATE["git_head"]
+        assert check.asked == [("clickhouse", "code-clickhouse")] * calls
+    check.on_loom = False
+    out = await index_status.handle_code_index_status(ask)
+    assert out.state[risk_fit.STATE_KEY] == _FIT_ROW
+    assert check.asked == [("clickhouse", "code-clickhouse")] * 3
+    assert computed == ["code-clickhouse"]
+
+
+@pytest.mark.asyncio
+async def test_index_status_answers_no_risk_fit_row_for_an_entry_another_instance_indexes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The status of an entry another Loom instance indexes is built from the call's own
+    state read, not from the kept status: over a tracker binding on Loom's store its
+    `state` map holds every row but the risk fit's, and the store check is asked once."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    async def kept(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the kept status was asked for an entry indexed elsewhere")
+
+    monkeypatch.setattr(
+        settings, "code_repos_json", '[{"namespace": "code-clickhouse", "indexer": "external"}]'
+    )
+    monkeypatch.setattr(index_status, "CodeRepo", _FitRepo)
+    monkeypatch.setattr(index_status, "_repo_status_cached", kept)
+    check = _store_check(monkeypatch)
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert risk_fit.STATE_KEY not in out.state
+    assert out.state["git_head"] == _STATE["git_head"]
+    assert check.asked == [("clickhouse", "code-clickhouse")]
+
+
+@pytest.mark.asyncio
+async def test_a_store_check_that_fails_leaves_the_risk_fit_row_out_of_the_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A store check that raises is answered as a binding on Loom's store: the `state` map
+    holds no risk fit row and the call carries the note of the failed check."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    monkeypatch.setattr(index_status, "CodeRepo", _FitRepo)
+    check = _store_check(monkeypatch)
+    check.error = RuntimeError("the binding was not read")
+    with degradations.unit():
+        out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+        notes = degradations.current()
+    assert risk_fit.STATE_KEY not in out.state
+    assert out.state["git_head"] == _STATE["git_head"]
+    assert "tracker: store_unread (RuntimeError)" in notes
+    assert check.asked == [("clickhouse", "code-clickhouse")]
+
+
+@pytest.mark.asyncio
+async def test_a_brief_status_and_a_status_with_no_risk_fit_row_ask_no_store_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store check is asked only for a `state` map that holds the risk fit's row: a
+    brief answer, whose map is empty, and the full answer of a namespace with no stored
+    fit ask none."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    check = _store_check(monkeypatch)
+    monkeypatch.setattr(index_status, "CodeRepo", _FitRepo)
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(brief=True))
+    assert out.state == {} and check.asked == []
+    index_status.reset_repo_status_cache()  # the next status is computed over the other state
+    monkeypatch.setattr(index_status, "CodeRepo", _FakeRepo)
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert out.state["git_head"] == _STATE["git_head"]
+    assert risk_fit.STATE_KEY not in out.state and check.asked == []
 
 
 @pytest.mark.asyncio
@@ -592,7 +735,7 @@ def test_lite_names_both_switches_of_the_cpp_tier(monkeypatch: pytest.MonkeyPatc
 
 
 def test_an_unselected_tier_of_a_dashboard_repository_names_its_producer() -> None:
-    # A repository added from the dashboard has no scip_extra_producers to set.
+    # The tiers of a repository added from the dashboard are set when it is added.
     from tests.unit.code_fixtures import repo_config
 
     cfg = repo_config(scip_producer="typescript", source="registry")
@@ -600,7 +743,7 @@ def test_an_unselected_tier_of_a_dashboard_repository_names_its_producer() -> No
         "scip-go is detected for this tree but not selected; a repository added from the "
         "dashboard keeps the compiler producer it was added with (typescript). Selecting "
         "the tree's tiers means removing the repository, which purges its index, and "
-        "adding it again with no producer."
+        "adding it again with no producer, or with go in scip_extra_producers."
     )
 
 
@@ -713,6 +856,7 @@ async def test_code_repos_refuses_the_whole_listing_before_it_builds_a_row(
     from server.code.api.models_status import CodeIndexStatusInput
     from server.core import ttl_cache
     from server.core.errors import OverloadedError
+    from server.core.tenant_pool import TenantPool
     from tests.unit.clock_fake import ManualClock, idle_time
 
     clock = ManualClock(t=1000.0)
@@ -734,7 +878,9 @@ async def test_code_repos_refuses_the_whole_listing_before_it_builds_a_row(
     monkeypatch.setattr(actx, "current_auth", lambda: None)
     # the first entry's status is kept, so only the second one's is computed
     await index_status.handle_code_index_status(CodeIndexStatusInput())
-    monkeypatch.setattr(index_status, "_status_sem", asyncio.Semaphore(0))  # no free slot
+    busy = TenantPool(lambda: 1)
+    assert busy.take("held")  # no free slot
+    monkeypatch.setattr(index_status, "_status_slots", busy)
     ask = CodeReposInput(org="clickhouse")
     with idle_time(asyncio.get_running_loop(), clock):
         with pytest.raises(OverloadedError) as refused:
@@ -742,7 +888,7 @@ async def test_code_repos_refuses_the_whole_listing_before_it_builds_a_row(
     assert refused.value.status_code == 503
     assert refused.value.extra == {"retry_after_s": 1, "reason": "status_busy"}
     assert rows == []
-    monkeypatch.setattr(index_status, "_status_sem", asyncio.Semaphore(2))
+    monkeypatch.setattr(index_status, "_status_slots", TenantPool(lambda: 2))
     await repos.handle_code_repos(ask)
     assert rows == ["code-clickhouse", "code-clickhouse-25-8"]
     index_status.reset_repo_status_cache()  # statuses dated on this test's clock
@@ -1191,6 +1337,7 @@ async def test_refresh_writes_last_refresh_breadcrumb(monkeypatch: pytest.Monkey
     from server.code.api.models_ingest import CodeRefreshInput
     from server.code.app.index import ingest_pass as worker_mod
     from server.code.app.index.pass_budget import CodeIngestResult
+    from tests.unit.claims_fake import held_leases
 
     written: list[tuple[str, str, str]] = []
 
@@ -1204,15 +1351,12 @@ async def test_refresh_writes_last_refresh_breadcrumb(monkeypatch: pytest.Monkey
     async def _pass(org: str = "", namespace: str = "") -> CodeIngestResult:
         return CodeIngestResult()
 
-    async def _no_lease(org: str, ns: str) -> None:
-        return None
-
     async def _no_links(org: str, ns: str, by: float) -> None:
         return None
 
     monkeypatch.setattr(refresh_mod, "CodeRepo", _R)
     monkeypatch.setattr(refresh_mod, "_settle_links", _no_links)
-    monkeypatch.setattr(refresh_mod, "_take_lease", _no_lease)
+    held_leases(monkeypatch)
     monkeypatch.setattr(worker_mod, "run_pass", _pass)
     out = await refresh_mod.handle_code_refresh(
         CodeRefreshInput(agent="ci-bot", expected_head="d" * 40, wait=True)
@@ -1481,3 +1625,137 @@ async def test_a_commit_question_gets_the_compact_answer_by_default(
     assert full.state and full.ops
     plain = await index_status.handle_code_index_status(CodeIndexStatusInput())
     assert plain.commit_coverage is None and plain.state and plain.ops
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key", ["dependents_owed", "dependents_pending", "dependents_scans", "dependents_rederive"]
+)
+async def test_status_warns_until_dependent_repairs_finish(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    detail = json.dumps({"since": 12, "scans": [["imports", ["target"], "last.ts"]]})
+    monkeypatch.setitem(_STATE, key, {"value": "1", "detail": detail})
+    pending = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert any("Dependent files" in warning for warning in pending.quality_warnings)
+    if key == "dependents_scans":
+        assert json.loads(pending.state[key]["detail"]) == {"since": 12}
+    index_status.reset_repo_status_cache()
+    monkeypatch.setitem(_STATE, key, {"value": "0", "detail": ""})
+    settled = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert not any("Dependent files" in warning for warning in settled.quality_warnings)
+
+
+@pytest.mark.asyncio
+async def test_status_names_a_full_repair_queue_the_commits_wait_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker of the previous version records a full scan record by its error's class,
+    `ScanQueueFull`, which this version reads as `dependents_backlog`."""
+    from datetime import UTC, datetime
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.domain.index import tier_health
+
+    at = datetime(2026, 9, 8, 10, tzinfo=UTC)
+    full = tier_health.failed(None, "ingest", f"commit {'c' * 12}: ScanQueueFull", at)
+    key = tier_health.state_key("ingest")
+    monkeypatch.setitem(_STATE, key, {"value": full.to_json(), "detail": full.kind})
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    (row,) = [t for t in out.tier_health if t.tier == "ingest"]
+    assert row.kind == "dependents_backlog"
+    assert row.error_line == f"commit {'c' * 12}: ScanQueueFull"
+    assert "LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS" in row.fix
+    assert "dependents_rederive" in row.fix
+    assert any(
+        w.startswith("A dependents step of the previous version found the repair queue full")
+        for w in out.quality_warnings
+    )
+
+    index_status.reset_repo_status_cache()
+    other = tier_health.failed(None, "ingest", f"commit {'c' * 12}: ValueError", at)
+    monkeypatch.setitem(_STATE, key, {"value": other.to_json(), "detail": other.kind})
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert not any("repair queue full" in w for w in out.quality_warnings)
+
+
+@pytest.mark.asyncio
+async def test_status_says_where_a_lap_that_re_derives_every_file_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lap's warning names the step that started it and how far it has read: before it
+    wraps, past it and to where it ends. A cleared row says nothing."""
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index.dependents import REDERIVE_KEY
+
+    async def lap(**fields: Any) -> list[str]:
+        detail = {"head": "a" * 40, "since": 12} | fields
+        monkeypatch.setitem(_STATE, REDERIVE_KEY, {"value": "1", "detail": json.dumps(detail)})
+        index_status.reset_repo_status_cache()
+        out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+        return [w for w in out.quality_warnings if w.startswith("Every file's links")]
+
+    (fresh,) = await lap()
+    assert fresh == (
+        f"Every file's links are being re-derived at the head, since a dependents step at "
+        f"{'a' * 12} had more lookups than their record holds: the lap has read no path yet "
+        "and reads on to the last path. The drain moves it on every pass, a page of live "
+        "paths at a time, in turn with saved lookups."
+    )
+    (widened,) = await lap(after="src/m.cpp", until="src/m.cpp")
+    assert (
+        "the lap has read up to src/m.cpp and reads on to the last path, then from the first "
+        "path to src/m.cpp." in widened
+    )
+    (wrapped,) = await lap(after="src/c.cpp", until="src/m.cpp", wrapped=True)
+    assert (
+        "the lap has started again from the first path and read up to src/c.cpp, and ends at "
+        "src/m.cpp." in wrapped
+    )
+    monkeypatch.setitem(_STATE, REDERIVE_KEY, {"value": "", "detail": ""})
+    index_status.reset_repo_status_cache()
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert not any(w.startswith("Every file's links") for w in out.quality_warnings)
+
+
+@pytest.mark.asyncio
+async def test_status_says_the_rechunk_waits_behind_an_owed_dependents_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While the entry's rows are at a moved extractor stamp and a dependents step is owed,
+    the status says the re-chunk is paused behind the step, whatever checkpoint a worker of
+    the previous version left in the scan record. Once the step is done, or with the rows at
+    this build's stamps, the status says nothing."""
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index.dependents import DEPENDENTS_SCANS_KEY, OWED_KEY
+    from server.code.domain.extract.extractor_stamp import language_stamps, stage_stamps
+    from server.code.domain.index.state import language_stamp_key, stage_stamp_key
+
+    async def paused() -> list[str]:
+        index_status.reset_repo_status_cache()
+        out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+        return [w for w in out.quality_warnings if "re-chunk is paused" in w]
+
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    paths = {"src/a.cpp": [["f", "id"]]}
+    owed = {"value": "1", "detail": json.dumps({"paths": paths})}
+    monkeypatch.setitem(_STATE, OWED_KEY, owed)
+    note = (
+        "The extractor re-chunk is paused behind the owed dependents step: files keep the "
+        "previous extractor's rows until the step completes, and the re-chunk then goes on "
+        "from where it stopped."
+    )
+    assert await paused() == [note]
+    checkpoint = json.dumps({"since": 12, "scans": [], "resume": ["s" * 64, ["0" * 32], 47]})
+    monkeypatch.setitem(_STATE, DEPENDENTS_SCANS_KEY, {"value": "1", "detail": checkpoint})
+    assert await paused() == [note]
+    monkeypatch.delitem(_STATE, OWED_KEY)
+    assert await paused() == []
+    monkeypatch.setitem(_STATE, OWED_KEY, owed)
+    for stage, stamp in stage_stamps().items():
+        monkeypatch.setitem(_STATE, stage_stamp_key(stage), {"value": stamp, "detail": ""})
+    for family, stamp in language_stamps().items():
+        monkeypatch.setitem(_STATE, language_stamp_key(family), {"value": stamp, "detail": ""})
+    assert await paused() == []

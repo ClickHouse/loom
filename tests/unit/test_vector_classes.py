@@ -6,8 +6,9 @@ method ever applies to it; a mapped column the schema no longer holds; a coded c
 excluded from every class; a code label's own table read as having no class; an unmapped
 or excluded column given a class instead of refused; a class that leaves out a table of
 its columns, or lists another class's; a class whose state table differs from the
-spec its plane reads the class's slots through, or whose graph is another index's table;
-and a class holding a request trace, whose rows record only that a call ran.
+spec its plane reads the class's slots through, or whose graph is another index's table
+or is read as another class's; and a class holding a request trace, whose rows record
+only that a call ran.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from server.core.vectors import code_tables
 from server.core.vectors.index import classes
 from server.identity.store import namespace_census
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.domain.vector_index import MEMORY_INDEX, state_spec
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX, state_spec
 from server.settings import settings
 from tests.unit import schema_ddl
 
@@ -119,19 +120,53 @@ def test_each_class_lists_the_table_of_every_column_it_maps_as_a_base_or_a_copy(
         mapped = [t for t, _ in classes.columns_of(cls) if f"loom.{t}" not in copies]
         assert bases == list(dict.fromkeys(mapped)), cls
     assert {t.base: t.copy for ts in classes.CLASS_TABLES.values() for t in ts if t.copy} == {
-        "loom.chunks": "loom.chunk_ivf"
+        "loom.chunks": "loom.chunk_ivf",
+        "loom.memory_embeddings": "loom.memory_ivf",
+        "loom.memory_chunks": "loom.memory_chunk_ivf",
     }
     assert classes.class_of("loom.chunk_ivf") == "documents"
+    assert classes.class_of("loom.memory_ivf") == "memory"
+    assert classes.class_of("loom.memory_chunk_ivf") == "memory"
 
 
 def test_each_class_reads_its_slots_through_the_spec_of_its_state_table() -> None:
     for cls in classes.VECTOR_CLASSES:
         assert {t.state for t in classes.CLASS_TABLES[cls]} == {state_spec(cls).state_table}, cls
     graphs = {t.base: t.graph for ts in classes.CLASS_TABLES.values() for t in ts if t.graph}
+    assert DOCUMENT_INDEX.tables == (
+        "loom.chunk_vectors",
+        "loom.chunk_vectors_2",
+        "loom.chunk_vectors_3",
+        "loom.chunk_vectors_4",
+    )
     assert graphs == {
-        "loom.chunks": (DOCUMENT_INDEX.index_table,),
+        "loom.chunks": DOCUMENT_INDEX.tables,
         "loom.memory_embeddings": (MEMORY_INDEX.index_table,),
+        **{
+            f"loom.{spec.table}": (classes.CLASS_INDEXES[spec.cls].index_table,)
+            for spec in classes.BASES.values()
+        },
+        "loom.memory_chunks": (MEMORY_CHUNK_INDEX.index_table,),
     }
+    assert {cls: classes.graph_tables(cls) for cls in classes.VECTOR_CLASSES} == {
+        "documents": DOCUMENT_INDEX.tables,
+        "memory": (MEMORY_INDEX.index_table, MEMORY_CHUNK_INDEX.index_table),
+        **{cls: (spec.index_table,) for cls, spec in classes.CLASS_INDEXES.items()},
+    }
+    # An index is placed in one of the graph tables of the base table it indexes.
+    assert MEMORY_INDEX.tables == (MEMORY_INDEX.index_table,)
+    assert MEMORY_CHUNK_INDEX.tables == (MEMORY_CHUNK_INDEX.index_table,)
+    assert classes.index_graphs(DOCUMENT_INDEX.index_table) == DOCUMENT_INDEX.tables
+    with pytest.raises(ValueError, match="leads no graph tables"):
+        classes.index_graphs(DOCUMENT_INDEX.tables[1])
+    # A build names the class of its graph table, whose scan serves while it fails.
+    assert classes.graph_class(DOCUMENT_INDEX.tables[3]) == "documents"
+    assert classes.graph_class(DOCUMENT_INDEX.index_table) == "documents"
+    assert classes.graph_class(MEMORY_INDEX.index_table) == "memory"
+    assert classes.graph_class(MEMORY_CHUNK_INDEX.index_table) == "memory"
+    assert classes.graph_class(classes.CLASS_INDEXES["code"].index_table) == "code"
+    with pytest.raises(ValueError, match="is no graph table"):
+        classes.graph_class(DOCUMENT_INDEX.staging_table)
 
 
 def test_no_class_holds_a_table_whose_rows_record_only_that_a_call_ran() -> None:

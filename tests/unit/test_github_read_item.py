@@ -14,13 +14,15 @@ import sys
 import time
 from collections.abc import Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 
-from server.clients import upstream_draw
+from server.clients import github_issues, upstream_draw
 from server.clients.upstream_draw import DrawScope
+from server.core import github_values, ttl_cache
 from server.core.datetimes import parse_iso_aware
 from server.core.fresh import FreshItem, FreshUnavailable
 from server.core.secrets_at_rest import seal
@@ -28,10 +30,12 @@ from server.knowledge.app import read_item, read_item_github, source_sync
 from server.knowledge.app.read_item import ItemRead, ReadOptions, ReadUnavailable
 from server.knowledge.app.read_item_github import item_read, read_github_item
 from server.knowledge.domain.kinds import github
+from server.knowledge.domain.kinds.issues import default_event_fields
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as source_store
 from server.live.app import fresh
 from tests.fixtures.live.registrations import reach
+from tests.unit.clock_fake import ManualClock
 from tests.unit.github_issues_fake import FakeGitHub, at, credential, pem
 from tests.unit.test_knowledge_source_sync import _source as _sync_source
 from tests.unit.test_knowledge_source_sync import _World
@@ -40,6 +44,7 @@ from tests.unit.upstream_budget_fake import FakeBudgets
 
 API, WEB = "acme/api", "acme/web"
 ISSUE = github.address(API, 1)
+DEFAULT_FIELDS = default_event_fields("github")
 LOOKUP = f"/repos/{API}/issues/1"
 MOVED = "https://api.github.com/repositories/{}/issues/9"
 
@@ -146,7 +151,7 @@ async def test_an_ignore_list_moves_the_revision_as_the_turn_stamps_it(
     item = _item(API, ignore_labels=["wontfix"])
     got = await _read(key, src=_source(items=[item]))
     assert isinstance(got, ItemRead)
-    assert got.revision == f"{at(10)}#{github.ignore_digest(item)}"
+    assert got.revision == f"{at(10)}#{github.revision_digest(item, DEFAULT_FIELDS)}"
 
 
 def _turned(world: _World, key: tuple[str, Any], item: dict[str, Any]) -> KnowledgeSource:
@@ -252,7 +257,7 @@ async def test_a_pull_request_s_address_reads_unknown_unsent(
     hub.issue(API, 1, updated=10, pull_request=True)
     assert await _read(key, "github://acme/api/pull/1") == ItemRead(state="unknown")
     assert hub.requests == [] and _draws(upstream_budgets) == {}
-    assert states.reads == 0
+    assert states.reads == 1
 
 
 async def test_an_issue_of_a_repository_named_pull_reads_present(
@@ -326,6 +331,18 @@ async def test_a_credential_that_does_not_parse_reads_refused_with_nothing_sent(
     assert hub.requests == []
 
 
+# Fails when a lookup's own ValueError is read as a credential that no longer parses.
+async def test_a_lookup_s_input_error_is_no_refused_credential(
+    hub: FakeGitHub, states: _States, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def lookup(*_: Any, **__: Any) -> Any:
+        raise github_values.FeedInputError("repository must be owner/name")
+
+    monkeypatch.setattr(github_issues, "lookup", lookup)
+    with pytest.raises(github_values.FeedInputError):
+        await _read(key)
+
+
 @pytest.mark.parametrize(
     "response",
     [
@@ -391,6 +408,8 @@ async def test_a_repository_no_turn_listed_reads_no_access_unsent(
     rename, so nothing is asked."""
     states.repositories = {API: {"phase": "first_listing"}}
     assert await _read(key) == ItemRead(state="no_access")
+    # A pull request's address there reads as its issues' do: no turn reads it again.
+    assert await _read(key, "github://acme/api/pull/1") == ItemRead(state="no_access")
     assert hub.requests == [] and _draws(upstream_budgets) == {}
 
 
@@ -503,6 +522,29 @@ async def test_the_text_is_composed_when_asked_and_kept_out_when_comments_fail(
     assert (failed.state, failed.revision, failed.text) == ("present", at(10), None)
 
 
+@pytest.mark.parametrize(
+    ("issue", "ignore"),
+    [
+        ({"labels": ("Wontfix",)}, {"ignore_labels": ["wontfix"]}),
+        ({"login": "Release-Helper"}, {"ignore_issue_authors": ["release-helper"]}),
+    ],
+    ids=["label", "issue-author"],
+)
+async def test_an_issue_an_ignore_list_leaves_out_reads_present_with_no_text(
+    hub: FakeGitHub,
+    states: _States,
+    key: tuple[str, Any],
+    issue: dict[str, Any],
+    ignore: dict[str, Any],
+) -> None:
+    """Fails when a fresh read hands back the text of an issue its sync never stores, by
+    an ignored label or issue author."""
+    hub.issue(API, 1, updated=10, body="Sign-in loops back to the form.", **issue)
+    got = await _read(key, src=_source(items=[_item(API, **ignore)]), text=True)
+    assert isinstance(got, ItemRead)
+    assert (got.state, got.text) == ("present", None)
+
+
 async def test_one_token_serves_the_reads_of_one_org_and_credential(
     hub: FakeGitHub, states: _States, key: tuple[str, Any], upstream_budgets: FakeBudgets
 ) -> None:
@@ -522,6 +564,66 @@ async def test_one_token_serves_the_reads_of_one_org_and_credential(
     rotated, public = pem()
     hub.public_key = public
     assert isinstance(await _read((rotated, public)), ItemRead) and mints() == 4
+
+
+# Fails when concurrent reads that find no token each mint their own.
+async def test_concurrent_reads_join_one_mint(
+    hub: FakeGitHub, states: _States, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub.issue(API, 1, updated=10)
+    minting = github_issues.installation
+
+    async def installation(app: Any) -> Any:
+        await asyncio.sleep(0)  # the mint in flight: the other reads start meanwhile
+        return await minting(app)
+
+    monkeypatch.setattr(github_issues, "installation", installation)
+    reads = await asyncio.gather(*(_read(key) for _ in range(3)))
+    assert all(isinstance(r, ItemRead) for r in reads)
+    assert sum(r.method == "POST" for r in hub.requests) == 1
+
+
+# Fails when the token's life runs from the mint's end, so a slow mint is kept past it.
+async def test_a_mint_that_outlasts_the_token_s_life_keeps_nothing(
+    hub: FakeGitHub, states: _States, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub.issue(API, 1, updated=10)
+    clock = ManualClock(t=1000.0)
+    seam = SimpleNamespace(monotonic=clock.monotonic)
+    monkeypatch.setattr(read_item_github, "time", seam)
+    monkeypatch.setattr(ttl_cache, "time", seam)
+    minting = github_issues.installation
+
+    async def slow(app: Any) -> Any:
+        clock.advance(read_item_github.TOKEN_TTL_S + 1)
+        return await minting(app)
+
+    monkeypatch.setattr(github_issues, "installation", slow)
+    assert isinstance(await _read(key), ItemRead)
+    assert read_item_github._INSTALLATIONS.keys_where(lambda _: True) == []
+    assert isinstance(await _read(key), ItemRead)
+    assert sum(r.method == "POST" for r in hub.requests) == 2
+
+
+# Fails when a refusal of one token drops the newer token another read minted meanwhile.
+async def test_a_refused_token_drops_itself_never_a_newer_one(
+    hub: FakeGitHub, states: _States, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub.issue(API, 1, updated=10)
+    await _read(key)
+    cache = read_item_github._INSTALLATIONS
+    (cache_key,) = cache.keys_where(lambda _: True)
+    held = cache.get(cache_key)
+    assert held is not None
+    newer = dataclasses.replace(held, token="newer")
+
+    async def lookup(*_: Any, **__: Any) -> Any:
+        cache.put(cache_key, newer)  # another read minted while this lookup ran
+        raise github_issues.CredentialRefused("github issue: http_401", status=401)
+
+    monkeypatch.setattr(github_issues, "lookup", lookup)
+    assert await _read(key) == ReadUnavailable("credential")
+    assert cache.get(cache_key) is newer
 
 
 # --- registration, scope and older replicas -----------------------------------------------

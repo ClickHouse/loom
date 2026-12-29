@@ -86,6 +86,61 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   failing, look for a writer inserting one row per statement (`system.query_log` grouped
   by `log_comment`, [query attribution](./monitoring.md#logs-traces-and-query-attribution)).
 
+### Reads fail with code 289, REPLICA_IS_NOT_IN_QUORUM
+
+- **Symptom:** on self-hosted ClickHouse replicas, every sequentially consistent read of one
+  table fails on every replica with
+  `Replica doesn't have part '<part>' which was successfully written to quorum`. An org's
+  deletion can end `stuck`, and the workers that read the table fail each pass.
+- **Cause:** a delete emptied the last part that a quorum insert wrote to a partition, and
+  ClickHouse removed the part while Keeper still named it. `loom migrate` prevents this by
+  setting `remove_empty_parts = 0` on the replicated tables that take sequential quorum
+  inserts (`TABLES` in `server/core/schema/quorum_parts.py`). It leaves out one partitioned
+  by org: `loom.namespaces` of a deployment that changed from the ClickHouse authority to
+  Postgres, where each deletion of an org with rows written since the change causes the
+  error. It repairs no table already in that state.
+- **Check:** the partition's id is the part's name up to the first `_` (`all` for a table with
+  no partition key). Count the rows it still holds on each replica, without
+  `select_sequential_consistency`:
+
+  ```sql
+  SELECT count() FROM loom.<table> WHERE _partition_id = '<id>';
+  ```
+
+- **Fix:** the next quorum insert into the partition repairs it. To repair it now, stop every
+  Loom server and worker first: a row written between the count and the drop would be dropped
+  with the partition, and a row deleted while it is inserted again would come back. Then run a
+  sequential read and the count again on each replica:
+
+  ```sql
+  SELECT count() FROM loom.<table> SETTINGS select_sequential_consistency = 1;
+  SELECT count() FROM loom.<table> WHERE _partition_id = '<id>';
+  ```
+
+  Go on only when every read still answers 289. Drop the partition when every count is 0:
+
+  ```sql
+  ALTER TABLE loom.<table> DROP PARTITION ID '<id>';
+  ```
+
+  When it holds rows, insert one of them again. A `ReplacingMergeTree` table merges the copy
+  away; `run_reads` and `security_canaries` keep it until its TTL, and `authority_copy` until
+  its marker is deleted:
+
+  ```sql
+  INSERT INTO loom.<table> SELECT * FROM loom.<table> WHERE _partition_id = '<id>' LIMIT 1
+  SETTINGS insert_quorum = 'auto', insert_quorum_parallel = 0, async_insert = 0,
+           insert_deduplicate = 0;
+  ```
+
+  Then run `loom migrate` and start the servers and workers again. Without it the next
+  delete can bring the error back: a boot with no pending migration file does not set
+  `remove_empty_parts`. A boot that applied its files and stopped at a table setting
+  (`setting:<name>` in its error) has none pending when it starts again, so it needs
+  `loom migrate` too. `loom doctor` names each table that `loom migrate` has still to set
+  on its `remove_empty_parts` line. Neither covers a `loom.namespaces` partitioned by org,
+  so the deletion of an org can bring the error back there: repeat the repair then.
+
 ### Writes take seconds after a ClickHouse Cloud replica restart
 
 - **Symptom:** write-heavy operations (`memory.set`, `run.*`, `conversation.append`)
@@ -114,7 +169,9 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   512), `held` (`LOOM_MAX_IN_FLIGHT_HELD`, 1024: `task.watch` streams, assistant answers,
   downloads and long-polls), `body_bytes` (`LOOM_MAX_IN_FLIGHT_BODY_BYTES`, 192 MiB of JSON
   bodies counted at their parsed size), `upload_bytes` or `uploads`
-  (`LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES`, `LOOM_MAX_IN_FLIGHT_UPLOADS`). A body that needs more
+  (`LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES`, `LOOM_MAX_IN_FLIGHT_UPLOADS`), `claim_upload_bytes`
+  (a source worker's originals, five times
+  `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES`). A body that needs more
   than its whole pool gets 413 `PAYLOAD_TOO_LARGE` instead: send it in parts. A refused
   request's `detail.criticality` names its op's class: bulk writes, imports and re-embeds
   (`batch`) are refused once `LOOM_ADMISSION_SHARE_BATCH` (0.5) of the request pool is in
@@ -161,6 +218,20 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   `loom.ch.pool.share_in_use` and `share_waiters` gauges and its request's
   `out_ch_share_wait_ms` and `out_ch_share_peak`
   ([the pool's share](../architecture/clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
+  A typed 5xx refusal (`OVERLOADED`, `BACKEND_UNAVAILABLE` and the like) of an op's handler,
+  of the idempotency store before it or of the read receipts after it writes a server log
+  line on the transport's logger (`server.transport.http` or `server.transport.mcp`) that
+  starts `op.refused <op> ns=<namespace> request_id=<id>` and names `code=`, `status=`,
+  `elapsed_ms=` and `since=`, `reason=` when the refusal has one, and the message. One op
+  and code write their first line at once, then at most one per 5 s, where `since=` counts
+  the op's refusals of that code in every namespace since the last line, while `ns=` names
+  only the namespace of the refusal that wrote it. Refusals a busy lease caused are counted
+  apart, across every lease, so one op and code can write two lines per 5 s. Their lines
+  also name `lease=` and `holder=`, the process that held the lease (host, process id and a
+  random tag), or `-` when the lease read did not name one, as for the fences of
+  `memory.set` and `memory.delete`. A holder that names no running process died holding the
+  lease, which then frees at its TTL. A handler's own 5xx HTTPException writes no
+  `op.refused` line; MCP logs it as `mcp.failed`.
 - **Fix:** the query or worker that dominates; for memory, that statement, or more
   memory for the ClickHouse service. A Loom far from its ClickHouse (a WAN)
   needs `LOOM_LATENCY_BUDGET_MULTIPLIER` near 20 so its latency budgets do not fire on

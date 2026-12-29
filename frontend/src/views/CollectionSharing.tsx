@@ -6,15 +6,15 @@ import { type CollectionEntry, isAuthDisabled } from "../api";
 import { distinctTitle } from "../lib/collections";
 import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
-import { andList, fmtInt } from "../lib/format";
+import { andList, fmtCount, fmtInt } from "../lib/format";
 import { grantSpellings, mySpellings, namesMe } from "../lib/grantSubject";
 import { isAgentSubject, subjectLabel } from "../lib/subjectLabel";
 import { allGrants, type GrantsAt } from "../lib/grantPages";
+import { PUBLIC_LABEL, PUBLIC_SUBJECT } from "../lib/publicGrantWords";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useAbortableEffect } from "../lib/hooks";
 import { useStore } from "../lib/state";
 import { Skeleton } from "../components/Skeleton";
-import { IconButton } from "../components/IconButton";
 import { LoadingSkeleton } from "../components/ui";
 import { type InheritedAccess, MembersDialog } from "../flows/MembersDialog";
 import { collectionPath, type HiddenPart, hiddenWhat } from "./LibraryHierarchy";
@@ -35,10 +35,6 @@ export interface WhoCanSee {
   how: string;
   /** No one but the person: drawn with a lock. */
   onlyYou: boolean;
-}
-
-function plural(n: number, one: string, many: string): string {
-  return `${fmtInt(n)} ${n === 1 ? one : many}`;
 }
 
 /** Who can see a collection, in words, from the active grants on it and on the parents the
@@ -98,12 +94,15 @@ export function whoCanSee({
     ...(above ? [{ who: above, text: `Also everyone who can see ${above}` }] : []),
   ];
   const ownNs = grants[0]?.namespace ?? "";
+  // A grant to the public opens its own collection alone, never one under it.
+  if (from.get(PUBLIC_SUBJECT) !== ownNs) from.delete(PUBLIC_SUBJECT);
   const fromTitles = [...new Set([...from.values()].filter((ns) => ns !== ownNs))].map(titleOf);
   const subjects = [...from.keys()];
   const others = subjects.filter((s) => s !== "");
   const inheritedFrom = fromTitles.length > 0 ? `Inherited from ${andList(fromTitles)}` : "";
   const tail = [inheritedFrom, ...unseen.map((u) => u.text)];
   const shared = empty ? "Anything added here is shared with them" : "";
+  if (others.includes(PUBLIC_SUBJECT)) return { who: PUBLIC_LABEL, how: shared, onlyYou: false };
   if (others.includes("everyone")) {
     // Only where the grant to everyone comes from: nothing when it is on the collection itself.
     const at = from.get("everyone");
@@ -112,7 +111,7 @@ export function whoCanSee({
   }
   if (others.length === 0 && unseen.length === 0 && !cut) {
     return {
-      who: subjects.length > 0 ? "Only you" : "No one is named on it",
+      who: subjects.length > 0 ? "Only you" : "No members listed",
       how: subjects.length > 0 ? "Not shared with anyone" : "",
       onlyYou: subjects.length > 0,
     };
@@ -152,9 +151,9 @@ export function whoCanSee({
   const herePeople = hereSubjects.length - hereGroups - hereAgents;
   const counts = andList(
     [
-      herePeople > 0 ? plural(herePeople, "person", "people") : "",
-      hereGroups > 0 ? plural(hereGroups, "group", "groups") : "",
-      hereAgents > 0 ? plural(hereAgents, "agent", "agents") : "",
+      herePeople > 0 ? fmtCount(herePeople, "person", "people") : "",
+      hereGroups > 0 ? fmtCount(hereGroups, "group") : "",
+      hereAgents > 0 ? fmtCount(hereAgents, "agent") : "",
     ].filter(Boolean),
   );
   const counted = counts ? `${counts} granted here${grants[0]?.cut ? ", or more" : ""}` : "";
@@ -208,6 +207,7 @@ export function useAudience({
   byName,
   repeated,
   truncated = false,
+  inheritedOnly = false,
   empty = false,
   retryFocus = focusViewHeading,
 }: {
@@ -221,6 +221,8 @@ export function useAudience({
   repeated: Set<string>;
   /** The list of collections was cut short: a parent missing from it may be past its end. */
   truncated?: boolean;
+  /** Preview the grants a new child would inherit. */
+  inheritedOnly?: boolean;
   /** It holds no documents yet. */
   empty?: boolean;
   /** Where Retry sends the focus: the page's heading, as a list's Retry does. */
@@ -290,7 +292,16 @@ export function useAudience({
   const hiddenWords = above ? hiddenWhat(truncated) : null;
   const words =
     collection && !readsNoGrants && read
-      ? whoCanSee({ grants: read, me: whoami?.subject ?? "", org, titleOf, above: hiddenWords, empty })
+      ? whoCanSee({
+          grants: inheritedOnly
+            ? read.map((at) => ({ ...at, rows: at.rows.filter((r) => r.subject !== PUBLIC_SUBJECT) }))
+            : read,
+          me: whoami?.subject ?? "",
+          org,
+          titleOf,
+          above: hiddenWords,
+          empty,
+        })
       : null;
 
   let line: ReactNode = null;
@@ -428,7 +439,8 @@ export function useCollectionSharing({
       inherited.push({
         namespace: at.namespace,
         title: titleOf(at.namespace),
-        rows: at.failed ? null : at.rows,
+        // A parent's grant to the public opens that parent alone.
+        rows: at.failed ? null : at.rows.filter((r) => r.subject !== PUBLIC_SUBJECT),
         note: at.refused ? `Who can see ${titleOf(at.namespace)} isn't shown to you.` : undefined,
         cut: at.cut,
         onOpen: () => {
@@ -490,14 +502,13 @@ export function useCollectionSharing({
 
 function Line({ children, busy = false }: { children: ReactNode; busy?: boolean }) {
   return (
-    // Its words wrap in its own column, so the figures beside it keep their line. A read
-    // again keeps them, marked busy.
+    // Reserve room for the audience so the session invitation wraps before it crowds out the names.
     // biome-ignore lint/a11y/useSemanticElements: a named group of words, not form controls, so not a fieldset
     <div
       role="group"
       aria-label="Who can see it"
       aria-busy={busy || undefined}
-      className="flex min-w-0 flex-1 basis-64 items-center gap-1.5"
+      className="flex min-w-0 flex-1 basis-40 sm:basis-64 items-center gap-1.5"
     >
       {children}
     </div>
@@ -517,14 +528,17 @@ function Words({ icon, who, how, busy }: { icon: "lock" | "users"; who: string; 
 }
 
 /** **Share** for an admin of the collection shown, **See who** for anyone else: both open
- *  the members dialog, which gives a non-admin its list with its controls unavailable. On a phone,
- *  where the header has no room for another label, its icon alone with a tooltip. */
+ *  the members dialog, which gives a non-admin its list with its controls unavailable. */
 export function ShareButton({ collection, onOpen }: { collection: CollectionEntry; onOpen: () => void }) {
   const phone = useMedia(PHONE_QUERY);
   const label = collection.role === "admin" ? "Share" : "See who";
-  if (phone) return <IconButton icon="users" label={label} onClick={onOpen} />;
   return (
-    <Button type="secondary" htmlType="button" iconLeft="users" onClick={onOpen}>
+    <Button
+      type={phone ? "empty" : "secondary"}
+      htmlType="button"
+      iconLeft={phone ? undefined : "users"}
+      onClick={onOpen}
+    >
       {label}
     </Button>
   );

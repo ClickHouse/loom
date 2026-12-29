@@ -9,6 +9,20 @@ from uuid import uuid4
 
 from tests.integration import _mirrored_copy
 
+# The options of a `memory.ask` with every answer path but the synthesis off.
+SYNTHESIS_ONLY = {
+    "namespace_scope": "this",
+    "search_mode": "hybrid",
+    "reinforce": False,
+    "depth": "excerpt",
+    "precedents": False,
+    "llm_cache": False,
+    "decompose": "off",
+    "personalization": "none",
+    "personalize": False,
+    "world_knowledge": "forbid",
+}
+
 
 class _Scenario:
     def __init__(self, client, ch, org):
@@ -46,23 +60,7 @@ class _Scenario:
         return response.json()
 
     async def ask(self, token):
-        return await self.rpc(
-            "memory.ask",
-            token,
-            {
-                "query": self.query,
-                "namespace_scope": "this",
-                "search_mode": "hybrid",
-                "reinforce": False,
-                "depth": "excerpt",
-                "precedents": False,
-                "llm_cache": False,
-                "decompose": "off",
-                "personalization": "none",
-                "personalize": False,
-                "world_knowledge": "forbid",
-            },
-        )
+        return await self.rpc("memory.ask", token, {"query": self.query, **SYNTHESIS_ONLY})
 
     async def seed(self, writer):
         from server.knowledge.domain.access_list import AccessList
@@ -76,6 +74,10 @@ class _Scenario:
                 "agent": "checked-ask",
                 "user_id": "source-owner",
                 "session_id": "ordinary-session",
+                "wait_for_verdict": True,
+                # The scenario's own words, which the writer's token declares as from
+                # outside Loom.
+                "labels": [],
             },
         )
         # Both documents are embedded as the question, so the ask finds them.

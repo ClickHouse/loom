@@ -23,9 +23,13 @@ read stays inside the request's read scope, like `served_duplicates`.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Mapping, Sequence
+from types import SimpleNamespace
 from typing import Any, TypedDict
 
+from server.core.naming import named
 from server.identity.app.request_scope import request_scope
+from server.memory.domain import code_change
 from server.memory.domain.search_types import hit_row_key, names_row, record_row_key
 from server.observability import degradations
 
@@ -68,18 +72,109 @@ def _is_superseded_fact(h: Any) -> bool:
     )
 
 
-def superseded_label(m: Any) -> str:
+def superseded_label(m: Any, *, label: Callable[[str], str] = str) -> str:
     """The inline note a superseded memory line carries so a reader states
     the value as history, never as current: `[superseded <date>; replaced by
-    <key>]` — the date and the successor only when the row knows them."""
+    <key>]` — the date and the successor only when the row knows them. A hit of a search
+    at another time (`matched_on`) shows no date: its `superseded_at` is when the key's
+    next version was committed, not when the fact was replaced. `m` is a hit or its dump.
+    `label` is how the successor's key prints: as stored for a reader that reads the
+    successor by it, and by the fence's label rule (`prompt_fence.printed_key`) on a
+    line of a prompt, where a key is its writer's text outside every fence."""
+    if isinstance(m, Mapping):
+        m = SimpleNamespace(**m)
     if str(getattr(m, "status", "") or "") != "superseded":
         return ""
-    at = str(getattr(m, "superseded_at", "") or "")[:10]
+    at = "" if getattr(m, "matched_on", None) else str(getattr(m, "superseded_at", "") or "")[:10]
     by = str(getattr(m, "superseded_by", "") or "")
     parts = ["superseded" + (f" {at}" if at else "")]
     if by:
-        parts.append(f"replaced by {by}")
+        parts.append(f"replaced by {label(by)}")
     return "[" + "; ".join(parts) + "]"
+
+
+def supports_history(
+    hit: Any, check: Callable[[Any, float, bool], bool], *, explain: bool | None
+) -> bool:
+    """A predecessor kept only for its link still needs a current answer.
+    Explain keeps low scores. A section of weak evidence keeps its warnings."""
+    warned = hit.below_threshold and not hit._kept_warning
+    if hit.governed or (explain and (hit.status == "active" or not warned)):
+        return True
+    named = bool(hit.score_components.get("named_match")) and not (
+        hit._code_settled or code_change.moved_for_stale_code(hit)
+    )
+    return check(hit, 1.0 if warned else 0.0, named)
+
+
+def replaced_facts[RowT](
+    rows: Sequence[RowT], kept: Sequence[RowT], beside: Sequence[Any] = ()
+) -> list[RowT]:
+    """The replaced facts of `rows` a similarity step serves although it does not pass them,
+    in their order: each whose successor is in `kept`, the rows the step passes, or in
+    `beside`, the page's rows it does not judge. A question that names only the new value is
+    far from the old one, and the stored link says the old one is about it. A fact found
+    this way speaks for the one it replaced in turn. The successor is a row of the key
+    `superseded_by` names, in the fact's namespace and, for a fact of one user, of that
+    user. Rows are hits or their dumps. A step puts these after `kept`, so that a later cut
+    to the first rows (`verdict_leads`) takes them before a current fact."""
+    found = _replaced_by(rows, kept, beside)
+    return [h for h in rows if id(h) in found]
+
+
+def after_successors[RowT](
+    rows: list[RowT], kept: Sequence[RowT], beside: Sequence[Any]
+) -> list[RowT]:
+    """A weak fact may rank above the decision that qualifies it. Delay
+    just that fact until the reader has seen its successor, even on a page
+    of one. Independent matches and unrelated rows keep their order."""
+    links = _replaced_by(rows, kept, beside)
+    if not links:
+        return rows
+    order = {id(row): (i, 0) for i, row in enumerate(rows)}
+    # Parents enter the walk before their children, including in a chain.
+    for old, newer in links.items():
+        if newer in order and order[old] < order[newer]:
+            position, depth = order[newer]
+            order[old] = (position, depth + 1)
+    return sorted(rows, key=lambda row: order[id(row)])
+
+
+def _replaced_by[RowT](
+    rows: Sequence[RowT], kept: Sequence[RowT], beside: Sequence[Any]
+) -> dict[int, int]:
+    """The identity of the first qualifying successor of each weak hit."""
+    passed = {id(h) for h in kept}
+    behind: dict[tuple[str, str], list[RowT]] = {}
+    for h in rows:
+        if id(h) not in passed and (successor := _text(h, "superseded_by")):
+            behind.setdefault((_text(h, "namespace"), successor), []).append(h)
+    if not behind:
+        return {}
+    found: dict[int, int] = {}
+    staying: list[Any] = [*beside, *kept]
+    for h in staying:  # grows as it is read: a fact found below may have replaced another
+        for old in behind.get((_text(h, "namespace"), _text(h, "memory_key")), ()):
+            if id(old) not in found and speaks_for(h, old):
+                found[id(old)] = id(h)
+                staying.append(old)
+    return found
+
+
+def speaks_for(successor: Any, old: Any) -> bool:
+    """Whether `old` may be served because `successor`, the fact that replaced it, was found:
+    a fact kept for one user, only for a fact of that user."""
+    return named(_user(old)) in (None, _user(successor))
+
+
+def _text(row: Any, name: str) -> str:
+    value = row.get(name) if isinstance(row, Mapping) else getattr(row, name, None)
+    return str(value or "")
+
+
+def _user(row: Any) -> str:
+    """The user a hit's row, or its dump's, is kept for; '' when it was not read."""
+    return hit_row_key(row).user_id or _text(row, "user_id")
 
 
 async def annotate_pool_superseded(ctx: Any) -> None:

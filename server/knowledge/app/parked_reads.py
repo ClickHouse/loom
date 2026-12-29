@@ -5,7 +5,8 @@ read with now.
 A ref's namespace must still be one the caller reads. A chunk of the namespace's own
 documents is read through the fresh search's statement scope (`search._where`), its filters
 and the copy freshness check included, so a predicate that scope gains holds on a page too:
-the link filters are compiled again, `not_linked` over the documents of those chunks alone.
+the link filters and the facet conditions are compiled again, `not_linked` over the
+documents of those chunks alone, so an item whose facet values no longer pass fails.
 A chunk of the repository a code scope added is read under that leg's filters, and a
 passage the glossary added, with the copies it lists, under its pass's `match`. A mirrored
 copy is admitted to the reader as a search admits one (`ReadPlan.check`), under the
@@ -60,10 +61,14 @@ from server.knowledge.app import (
 from server.knowledge.app.knowledge_search import (
     SearchRequest,
     _as_search_hits,
+    compile_facets,
     compile_links,
+    docset_of,
     dressed_hits,
+    follow_link_plans,
     link_filtered,
     query_words,
+    resolve_scope,
     scoped_query,
 )
 from server.knowledge.app.readable import readable_subset
@@ -103,9 +108,12 @@ async def serve_parked_chunks(
     # Each hit's alternates are read with it, each under its own index below 0.
     copies = [(alt, ref) for _, ref in refs for alt in ref.get("alternates") or ()]
     every = [*refs, *((-1 - k, alt) for k, (alt, _) in enumerate(copies))]
-    # A copy is read as the hit that lists it: a glossary passage's copies came from its pass.
-    named = {i for i, ref in refs if _named(ref)}
-    named |= {-1 - k for k, (_, owner) in enumerate(copies) if _named(owner)}
+    extra = {i for i, ref in refs if _extra_pass(ref)}
+    # A direct hit can list a linked copy. Read copies at their parked versions
+    # under the same access and document filters, without requiring the query words.
+    extra |= {
+        -1 - k for k, (_, owner) in enumerate(copies) if input.link_graph or _extra_pass(owner)
+    }
     readable = await readable_subset(
         input.org, input.namespace, sorted({str(ref.get("ns") or "") for _, ref in every})
     )
@@ -116,14 +124,10 @@ async def serve_parked_chunks(
     own = [(i, r) for i, r in held if not r.get("stored")]
     repo = [(i, r) for i, r in own if repo_namespace and r["ns"] == repo_namespace]
     searched = [(i, r) for i, r in own if r["ns"] != repo_namespace]
-    if searched and link_filtered(input) and input._links is None:
-        # A page rebuilt from the call's arguments carries the filters uncompiled: this
-        # read's copy compiles them, `not_linked` over the documents of its own refs.
-        input = input.model_copy()
-        await compile_links(input, among={(str(r["ns"]), str(r["uri"])) for _, r in searched})
-    reads = [_own_chunks(input, model, [(i, r) for i, r in searched if i not in named])]
-    if passed := [(i, r) for i, r in searched if i in named]:
-        # The glossary's pass wants any of the names' words, not every word of the query.
+    if searched:
+        input = await _compiled(input, searched)
+    reads = [_own_chunks(input, model, [(i, r) for i, r in searched if i not in extra])]
+    if passed := [(i, r) for i, r in searched if i in extra]:
         reads.append(_own_chunks(input.model_copy(update={"match": "any"}), model, passed))
     if repo:
         reads.append(_own_chunks(repo_input(input, repo_namespace), model, repo))
@@ -214,9 +218,9 @@ def _matched(ref: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(str(m) for m in ref.get("matched_by") or ())
 
 
-def _named(ref: Mapping[str, Any]) -> bool:
-    """Whether the parked chunk is a passage the glossary added to its search."""
-    return bool(ref.get("glossary_name"))
+def _extra_pass(ref: Mapping[str, Any]) -> bool:
+    """Neither glossary nor linked passages need every word of the query."""
+    return bool(ref.get("glossary_name")) or ref.get("link_score") is not None
 
 
 def _as_served(hit: _SearchHit, ref: Mapping[str, Any], *, recent: bool) -> None:
@@ -227,6 +231,7 @@ def _as_served(hit: _SearchHit, ref: Mapping[str, Any], *, recent: bool) -> None
     of a hit a search ordered by date served unscored."""
     hit.ranked_by = ref.get("ranked_by")
     hit.siblings_folded = int(ref.get("siblings_folded") or 0)
+    hit.link_score = ref.get("link_score")
     hit.glossary_name = str(ref.get("glossary_name") or "")
     if recent:
         hit.source = UNSCORED_SOURCE
@@ -236,11 +241,32 @@ def _as_served(hit: _SearchHit, ref: Mapping[str, Any], *, recent: bool) -> None
         hit.span_similarity = float(span[2])
 
 
+async def _compiled(input: KnowledgeSearchInput, searched: Sequence[Ref]) -> KnowledgeSearchInput:
+    """`input`, or for a page rebuilt from the call's arguments, which carries its filters
+    uncompiled, a copy with them compiled over the scope it reads now, where a source gone
+    since refuses none: `not_linked` over the documents of the page's own refs
+    `searched`, and the facet conditions without the fields the first page counted. A
+    facet field no source declares any longer still refuses (`unknown_facet`), and the
+    page's knowledge section then reads `unavailable`."""
+    links = link_filtered(input) and input._links is None
+    facets = bool(input.facets) and input._facets is None
+    if not (links or facets):
+        return input
+    input = input.model_copy()
+    scope = await resolve_scope(input, refuse=False)
+    if links:
+        among = {(str(r["ns"]), str(r["uri"])) for _, r in searched}
+        await compile_links(input, scope=scope, among=among)
+    if facets:
+        await compile_facets(input, scope=scope, counts=False)
+    return input
+
+
 async def _own_chunks(
     input: KnowledgeSearchInput, model: str, refs: Sequence[Ref]
 ) -> dict[int, ChunkHit]:
     """The chunks of namespaces' own documents among `refs`, read at their keys under the
-    fresh search's scope, by ref index."""
+    fresh search's scope, its compiled facet conditions included, by ref index."""
     if not refs:
         return {}
     ch = get_client()
@@ -251,6 +277,7 @@ async def _own_chunks(
         query_vec=[],
         top_k=len(refs),
         words=query_words(input),
+        docset=docset_of(input, input._facets.filters if input._facets is not None else ()),
     )
     # A chunk at its parked version keeps its write time, which met `since_seconds` when
     # the search ran: counted back from now again, the window could leave out only hits
@@ -373,6 +400,7 @@ async def written_since(
     input = request.input
     if request.selects_nothing() or not request.namespaces:
         return False
+    follow_link_plans(input, plan)
     words = query_words(input)
     query = scoped_query(
         input,

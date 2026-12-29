@@ -157,6 +157,12 @@ class AdminRoutes:
             "POST", "/v1/admin/consumers", json=body or {}
         )
 
+    async def content_embedding_set(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/content_embedding.set` (platform_admin). Set or clear an org's content embedding controls on every server process."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/content_embedding.set", json=body or {}
+        )
+
     async def events_tail(self, body: dict[str, Any] | None = None) -> Any:
         """`POST /v1/admin/events.tail` (platform_admin). Recent rows from `loom.agent_events` for live debugging, of the orgs and namespaces the caller may read."""
         return await self._agent.transport.request_json(
@@ -202,7 +208,7 @@ class AdminRoutes:
         )
 
     async def namespace_adopt(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/namespace.adopt` (org_admin). Install a new admin on a standard namespace that has no remaining active admin grant: the recovery path for an orphaned one."""
+        """`POST /v1/admin/namespace.adopt` (org_admin). Install a new admin on a namespace that has no remaining active admin grant: the recovery path for an orphaned one, a restricted one included, which an org admin of the org may adopt."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/namespace.adopt", json=body or {}
         )
@@ -268,7 +274,7 @@ class AdminRoutes:
         )
 
     async def settings_list(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/settings.list` (platform_admin). Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; the oldest ClickHouse replica's version against Loom's floor; and the notices that hold while a value is in force."""
+        """`POST /v1/admin/settings.list` (platform_admin). Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; the oldest ClickHouse replica's version against Loom's floor; the notices that hold while a value is in force; and mirror readiness, in the words `loom doctor` prints."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/settings.list", json=body or {}
         )

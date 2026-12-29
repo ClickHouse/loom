@@ -5,6 +5,7 @@ pinned row of the same key and scope (`fact_scope.scope_id`), the user's own or 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
@@ -16,7 +17,7 @@ from server.memory.domain import fact_scope, protection
 from server.memory.domain.conflicts import pinned_key_text
 from server.memory.domain.protection import AGENT, MemoryProtectedError, RefusedChange
 from server.memory.domain.sensitivity import HIGH
-from server.memory.domain.temporal_sql import LIVE_STATUSES
+from server.memory.domain.temporal_sql import LIVE_STATUSES, past_end
 from server.memory.store import conflict_candidates, protection_gate
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.rows import Identity, MemoryRow, row_field, served_now
@@ -65,6 +66,8 @@ def held_change(holder: PinnedHolder, written: Any, value: Any) -> RefusedChange
         value=value,
         users=frozenset({holder.user_id, str(row_field(written, "user_id"))}),
         high=holder.high or row_field(written, "sensitivity") == HIGH,
+        # What `holder` is labelled with is not read: a labelled text is asked of nobody.
+        apart=bool(row_field(written, "input_namespaces")),
     )
 
 
@@ -74,13 +77,21 @@ def blocker_id(holder: PinnedHolder) -> str:
 
 
 def refuses(
-    holder: PinnedHolder, sha: str, head: MemoryRow | Mapping[str, Any] | None = None
+    holder: PinnedHolder,
+    sha: str,
+    head: MemoryRow | Mapping[str, Any] | None = None,
+    *,
+    valid_to: datetime | None,
 ) -> bool:
     """Whether `holder` refuses an unpinned row of the text `sha` in its key and scope.
+    One whose own `valid_to` has passed is refused over the holder itself alone, whose text
+    it would replace: beside another identity's pin it says what held until then.
     `head` is the live row the write replaces, None for one the writer may not read: a text
     it serves in that scope already stays.
     The holder's own text passes, except over the holder itself, which would lose its pin,
     and for a writer who may not read it, whom it would tell the text."""
+    if not holder.own and past_end(None, valid_to):
+        return False
     return not _keeps_text(head, sha, holder.scope_id) and (
         holder.own or holder.content_sha256 != sha or not _readable(holder)
     )
@@ -153,7 +164,7 @@ async def refuse_beside_pin(
         if over := await pin_refusal(holder, row, text):
             await change_requests.explain(over)
             raise over
-    elif holder is not None and refuses(holder, sha):
+    elif holder is not None and refuses(holder, sha, valid_to=row["valid_to"]):
         raise await offered_refusal(key, blocker_id(holder), held_change(holder, row, text))
 
 

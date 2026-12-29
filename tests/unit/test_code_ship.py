@@ -267,7 +267,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     )
 
     @contextlib.asynccontextmanager
-    async def lease(name: str, *, ttl_s: float) -> AsyncIterator[None]:
+    async def lease(name: str, *, ttl_s: float, **_: Any) -> AsyncIterator[None]:
         assert name.startswith("code_refresh:")
         yield None
 
@@ -382,8 +382,10 @@ async def test_each_reason_for_a_complete_snapshot_gives_one(
     live = ["src/a.py", "src/b.py", "src/side.py"]
     assert [r["path"] for r in body if "path" in r] == live
     assert _live_paths(body) == live
-    # the records are the rows this instance holds, doc lines and contract facets included
-    record = fmt.PathSnapshot.model_validate(body[0])
+    # the records are the rows this instance holds, doc lines and contract facets included,
+    # read from the line as the serving deployment reads it
+    record, problem = fmt.parse_line(json.dumps(body[0]).encode())
+    assert problem == "" and isinstance(record, fmt.PathSnapshot)
     assert record.chunks[0].doc_lines == [1] and record.contracts
 
 
@@ -421,7 +423,10 @@ async def test_a_shape_or_format_that_differs_is_refused_before_a_part_is_cut(
     world.serving.entry.update(shape=shape, format_version=1)
     assert await code_ship.ship(world.run) == code_ship.REFUSED
     err = capsys.readouterr().err
-    assert "format_version: this instance writes 2 and the serving deployment reads 1" in err
+    assert (
+        f"format_version: this instance writes {fmt.FORMAT_VERSION} "
+        "and the serving deployment reads 1"
+    ) in err
     assert (
         "shape.embed_exclude: this instance's entry has [] (embed_exclude, else "
         'LOOM_CODE_EMBED_EXCLUDE), the serving entry has ["tests/**"] '
@@ -440,7 +445,7 @@ async def test_an_entry_that_is_not_settled_here_waits(
     if why == "lease held":
 
         @contextlib.asynccontextmanager
-        async def held(name: str, *, ttl_s: float) -> AsyncIterator[None]:
+        async def held(name: str, *, ttl_s: float, **_: Any) -> AsyncIterator[None]:
             raise leases.LeaseBusy(name)
             yield None
 
@@ -454,6 +459,47 @@ async def test_an_entry_that_is_not_settled_here_waits(
     assert await code_ship.ship(world.run) == code_ship.RETRY
     assert world.serving.batches == {}
     assert "loom code ship:" in capsys.readouterr().err
+
+
+async def test_the_read_waits_for_the_refresh_lease_as_long_as_an_ingest_pass_may_hold_it(
+    world: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The ingest pass holds an entry's refresh lease until its last leg: the read waits for
+    it, says so with the holder, and names the holder when the lease stays held. The run
+    holds the lease as `loom code ship`, so a writer that waits on it can say so."""
+    from server.code.app.ingest import refresh_lease_name
+    from server.workers.registry import pass_deadline_seconds
+
+    waits: list[float] = []
+    holders: list[str] = []
+    stays_held = False
+
+    @contextlib.asynccontextmanager
+    async def lease(
+        name: str, *, ttl_s: float, wait_s: float, holder: str, on_wait: Any
+    ) -> AsyncIterator[None]:
+        waits.append(wait_s)
+        holders.append(holder)
+        on_wait("the code_ingest pass on workers-1")
+        if stays_held:
+            raise leases.LeaseBusy(name, "the code_ingest pass on workers-1")
+        yield None
+
+    monkeypatch.setattr(leases, "cluster_lease", lease)
+    world.serving.entry["git_head"] = world.commits.third
+    assert await code_ship.ship(world.run) == code_ship.SENT
+    events = _events(capsys.readouterr().out)
+    assert events[0] == {
+        "event": "waiting",
+        "lease": refresh_lease_name(world.run.cfg.org, world.run.cfg.namespace),
+        "holder": "the code_ingest pass on workers-1",
+    }
+    assert waits == [pass_deadline_seconds("code_ingest")]
+    assert [h.partition(" on ")[0] for h in holders] == ["loom code ship"]
+    stays_held = True
+    assert await code_ship.ship(world.run) == code_ship.RETRY
+    err = capsys.readouterr().err
+    assert "stayed held by the code_ingest pass on workers-1" in err
 
 
 async def test_a_head_that_moves_while_it_is_read_is_read_again_once(
@@ -616,10 +662,10 @@ async def test_a_delta_sends_the_paths_rewritten_since_the_last_applied_batch(
 async def test_under_clickhouse_alone_a_path_written_before_a_read_is_sent_again(
     world: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A row's version is taken when the pass builds it, and under ClickHouse alone its
-    round may insert it after a read, up to two ingest pass caps after the build: what was
-    written that long before a read may not have been read, so the next delta sends it
-    again."""
+    """A row's version is taken when a pass builds it, and under ClickHouse alone a pass of
+    an earlier build, which takes no lease, may insert it after a read, up to two ingest
+    pass caps after the build: what was written that long before a read may not have been
+    read, so the next delta sends it again."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     world.serving.entry["git_head"] = world.commits.third
     world.indexer.written["src/a.py"] = time.time_ns() - 400 * 10**9
@@ -635,11 +681,31 @@ async def test_under_clickhouse_alone_a_path_written_before_a_read_is_sent_again
     assert [e["event"] for e in _events(capsys.readouterr().out)] == ["current"]
 
 
+@pytest.mark.parametrize(("seconds", "accepted"), [(0, False), (59, False), (60, True)])
+def test_the_ingest_pass_deadline_that_sizes_the_read_slack_is_at_least_a_minute(
+    seconds: int, accepted: bool
+) -> None:
+    """At 0 the supervisor would cap the pass at its own default while the read slack under
+    ClickHouse alone, two of these deadlines, would be 0. Fails while the field takes any
+    value."""
+    from pydantic import ValidationError
+
+    from server.settings.catalog import CodeSettings
+
+    if accepted:
+        loaded = CodeSettings(code_ingest_max_pass_seconds=seconds)
+        assert loaded.code_ingest_max_pass_seconds == seconds
+    else:
+        with pytest.raises(ValidationError, match="code_ingest_max_pass_seconds"):
+            CodeSettings(code_ingest_max_pass_seconds=seconds)
+
+
 async def test_in_postgres_mode_a_path_is_sent_again_only_within_the_clock_slack(
     world: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """In Postgres mode the read takes the refresh lease the pass holds from a row's build
-    to its insert, so a path written before the clock slack is sent once."""
+    """The read takes the refresh lease every pass of this build holds from a row's build
+    to its insert, and in Postgres mode a pass of an earlier build does too, so a path
+    written before the clock slack is sent once."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
     world.serving.entry["git_head"] = world.commits.third
     world.indexer.written["src/a.py"] = time.time_ns() - 400 * 10**9
@@ -749,6 +815,66 @@ async def test_a_ship_whose_connect_refuses_its_org_exits_2(
     args = SimpleNamespace(to="https://serving.example", paths_file="")
     assert await code_ship._ship_command(args) == code_ship.REFUSED
     assert "loom code ship: refusing: this cell does not hold org o" in capsys.readouterr().err
+
+
+def _denied() -> Exception:
+    e = Exception("permission denied for table cell_first")
+    e.sqlstate = "42501"  # type: ignore[attr-defined]
+    return e
+
+
+async def _ship_reading_cell_state(monkeypatch: pytest.MonkeyPatch, read: Any) -> int:
+    """A ship under the Postgres authority with LOOM_CELL unset whose cell state read, made
+    as it connects, answers `read`, or raises it."""
+
+    async def state() -> tuple[str, str]:
+        if isinstance(read, BaseException):
+            raise read
+        return read
+
+    async def connect(ch: Any, args: Any) -> None:
+        await _ch.check_unset_cell()
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(_ch, "_read_state", state)
+    monkeypatch.setenv(code_ship.SHIP_TOKEN_ENV, "token")
+    monkeypatch.setattr(code_ship, "_repo_cfg", lambda args: SimpleNamespace(label="o/repo"))
+    monkeypatch.setattr(code_ship, "_local_entry", lambda entry: entry)
+    monkeypatch.setattr(_ch, "connect_code_plane", connect)
+    return await code_ship._ship_command(
+        SimpleNamespace(to="https://serving.example", paths_file="")
+    )
+
+
+@pytest.mark.parametrize(
+    "read",
+    [TimeoutError(), pg.PostgresUnavailableError("Postgres is unavailable")],
+    ids=["timeout", "unavailable"],
+)
+async def test_a_ship_whose_postgres_does_not_answer_at_its_start_exits_75(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], read: Exception
+) -> None:
+    """The cell state read is retried when Postgres does not answer, as a Postgres failure
+    later in the run is, and the line says so without refusing. Fails while every failed
+    read exits 2."""
+    assert await _ship_reading_cell_state(monkeypatch, read) == code_ship.RETRY
+    err = capsys.readouterr().err
+    assert "loom code ship: this deployment's cell state could not be read" in err
+    assert "try again" in err and "refusing" not in err
+
+
+@pytest.mark.parametrize(
+    "read",
+    [_denied(), ("partial", ""), ("enforced", "eu-1")],
+    ids=["denied", "partial", "enforced"],
+)
+async def test_a_ship_whose_cell_state_refuses_it_exits_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], read: Any
+) -> None:
+    """A missing grant, or a cell state that refuses the command, is refused."""
+    assert await _ship_reading_cell_state(monkeypatch, read) == code_ship.REFUSED
+    assert "loom code ship: refusing: this deployment" in capsys.readouterr().err
 
 
 async def test_a_ship_takes_the_served_models_label_without_building_its_embedder(

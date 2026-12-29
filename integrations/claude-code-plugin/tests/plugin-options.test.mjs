@@ -14,6 +14,7 @@ import {
   captureReviewEnv,
   helperEnvHidden,
   endpointModeNotice,
+  endpointPerItemNotice,
   useHooksServer,
   hooksServerUrl,
   installContext,
@@ -880,6 +881,50 @@ test("the primer says when LOOM_MODE does not change a Claude Code install's pla
       CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://loom.test",
       LOOM_MODE: "code",
     }),
+    "",
+  );
+});
+
+test("the primer says when the MCP endpoint asks other per-item content than automatic_per_item", () => {
+  const at = (query, env = {}, config = {}) =>
+    endpointPerItemNotice(
+      {
+        CLAUDE_PLUGIN_ROOT: "/plugin",
+        CLAUDE_PLUGIN_OPTION_SERVER_URL: `https://loom.test/mcp?toolset=coding&schema_profile=plugin${query}`,
+        ...env,
+      },
+      config,
+    );
+  // A URL that names none asks own, the default.
+  assert.equal(at(""), "");
+  assert.equal(at("&include_per_item=false", { CLAUDE_PLUGIN_OPTION_AUTOMATIC_PER_ITEM: "false" }), "");
+  // The words the server reads as a value agree with it.
+  assert.equal(at("&include_per_item=Off", { CLAUDE_PLUGIN_OPTION_AUTOMATIC_PER_ITEM: "false" }), "");
+  assert.equal(at("&include_per_item=1", { CLAUDE_PLUGIN_OPTION_AUTOMATIC_PER_ITEM: "true" }), "");
+  assert.equal(
+    at("", { CLAUDE_PLUGIN_OPTION_AUTOMATIC_PER_ITEM: "false" }),
+    "Loom: automatic_per_item is false, but this install's MCP endpoint asks own; set include_per_item=false in server_url so the MCP connection asks the same.",
+  );
+  assert.match(
+    at("&include_per_item=true", {}, { automatic_per_item: "own" }),
+    /is own, but .* asks true; set include_per_item=own in server_url/,
+  );
+  // A value the server takes as none of its three is named, also beside the default.
+  assert.equal(
+    at("&include_per_item=all"),
+    "Loom: this install's MCP endpoint names an include_per_item that is not own, false or true (on, yes or 1 for true; off, no or 0 for false); set include_per_item=own in server_url, as automatic_per_item asks.",
+  );
+  // Not the plugin's entry, or an invalid endpoint: nothing.
+  assert.equal(endpointPerItemNotice({ LOOM_AUTOMATIC_PER_ITEM: "false" }, {}), "");
+  assert.equal(
+    endpointPerItemNotice(
+      {
+        CLAUDE_PLUGIN_ROOT: "/plugin",
+        CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://loom.test",
+        LOOM_AUTOMATIC_PER_ITEM: "false",
+      },
+      {},
+    ),
     "",
   );
 });

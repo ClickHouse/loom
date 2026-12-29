@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- writes a decision's record and field rows with the removals its row carries
+-- (DECISION_REMOVALS_MIGRATION in server/memory/domain/decision_schema.py). A decision is
+-- mined with the removals its document passes on only once every live process runs this
+-- version (machines.fleet_at): an older build's rewrite of such a decision (an outcome, a
+-- review, a new record) keeps the removals on the row but writes the record without them,
+-- which a reader the removals leave out would then read.

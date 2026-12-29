@@ -8,11 +8,21 @@ source."""
 
 from __future__ import annotations
 
+from server.knowledge.api.models_presenters import (
+    KnowledgeSourcePresenterSetInput,
+    KnowledgeSourcePresenterSetOutput,
+)
+from server.knowledge.api.models_source_locate import (
+    KnowledgeSourceLocateInput,
+    KnowledgeSourceLocateOutput,
+)
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
     KnowledgeSourceCheckInput,
     KnowledgeSourceCheckOutput,
+    KnowledgeSourceConsolidateInput,
+    KnowledgeSourceConsolidateOutput,
     KnowledgeSourceExcludeInput,
     KnowledgeSourceExcludeOutput,
     KnowledgeSourceInspectInput,
@@ -39,9 +49,20 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignPreviewOutput,
 )
 from server.knowledge.app.assigned_sources import (
+    assign_person_fields,
     handle_knowledge_source_worker_assign,
     handle_knowledge_source_worker_assign_preview,
     worker_assign_audit_subject,
+)
+from server.knowledge.app.consolidate import (
+    consolidate_audit_namespace,
+    consolidate_audit_subject,
+    handle_knowledge_source_consolidate,
+)
+from server.knowledge.app.presenters import (
+    handle_knowledge_source_presenter_set,
+    presenter_set_audit_namespace,
+    presenter_set_audit_subject,
 )
 from server.knowledge.app.source_controls import (
     handle_knowledge_source_set_retention,
@@ -51,6 +72,7 @@ from server.knowledge.app.source_exclusions import (
     exclude_audit_subject,
     handle_knowledge_source_exclude,
 )
+from server.knowledge.app.source_locate import handle_knowledge_source_locate
 from server.knowledge.app.source_set_rules import (
     handle_knowledge_source_set_rules,
     set_rules_audit_subject,
@@ -72,7 +94,7 @@ from server.knowledge.app.sources import (
     source_update_audit_subject,
 )
 from server.knowledge.domain import kinds
-from server.operations.base import Operation, Role
+from server.operations.base import Operation, Role, no_dry_run
 
 
 def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
@@ -91,15 +113,32 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
         named.append("secret_policy")
     if input.secret_allow_patterns is not None:
         named.append("secret_allow_patterns")
-    # Whose messages a chat source keeps out of its copies is an admin's choice too.
+    # Whose messages and which threads a chat source keeps out of its copies is an admin's
+    # choice too.
     if input.exclude_authors is not None:
         named.append("exclude_authors")
+    if input.bot_threads is not None:
+        named.append("bot_threads")
     # Which bots read a mirrored source's documents is a namespace admin's choice.
     if input.reads_as is not None:
         named.append("reads_as")
     # Trusting the org's directory for a source's groups widens who reads its copies.
     if input.group_evidence is not None:
         named.append("group_evidence")
+    # Which bots read a source's per-item copies under a group audience, and who answers
+    # for each binding, is a namespace admin's own act.
+    if input.audience_admission is not None:
+        named.append("audience_admission")
+    # Why a source of another tier than the deployment's belongs here is an admin's word.
+    if input.tier_override_reason is not None:
+        named.append("tier_override_reason")
+    # Which hosts a source's writes fetch pages from is an admin's choice; turning it off
+    # is not.
+    if input.unfurl is not None and input.unfurl.hosts:
+        named.append("unfurl")
+    # Who may publish rows drawn from the source's items is an admin's choice.
+    if input.disclosure is not None:
+        named.append("disclosure")
     return tuple(named)
 
 
@@ -155,7 +194,7 @@ knowledge_source_update = Operation(
     person_fields=_update_person_fields,
     # A dry run previews a `reads_as` mapping or a profile from what the caller may read
     # now and changes nothing: a retry sent with its key runs it again.
-    dry_run_replays=False,
+    keeps_answer=no_dry_run,
 )
 # No store request and nothing written: a reader may preview what links name.
 knowledge_source_parse_links = Operation(
@@ -166,6 +205,19 @@ knowledge_source_parse_links = Operation(
     handler=handle_knowledge_source_parse_links,
     idempotent=True,
     required_role=Role.VIEWER,
+)
+# Nothing written and no upstream call: it answers from stored state what a namespace
+# admin may see of each document a link names. Above the viewer floor, so not read-only.
+knowledge_source_locate = Operation(
+    name="knowledge.source.locate",
+    maturity="experimental",
+    input_model=KnowledgeSourceLocateInput,
+    output_model=KnowledgeSourceLocateOutput,
+    handler=handle_knowledge_source_locate,
+    idempotent=True,
+    required_role=Role.ADMIN,
+    # An answer names what the caller is admitted to now; a retry reads again.
+    replays=False,
 )
 # The owner may probe their connection; other callers need namespace administration.
 knowledge_source_check = Operation(
@@ -237,6 +289,9 @@ knowledge_source_worker_assign = Operation(
     required_role=Role.ADMIN,
     audit=True,
     audit_subject=worker_assign_audit_subject,
+    # Binding a worker profile by its digest is a person's act: MCP serves a call that
+    # keeps the digest the source is assigned and refuses one that binds another.
+    person_fields=assign_person_fields,
 )
 # The assignment's checks with no write, no lease and no audit row: a resend only reads
 # again. `replays=False`: the answer is a read under the caller's access now.
@@ -279,6 +334,47 @@ knowledge_source_set_rules = Operation(
     audit=True,
     audit_subject=set_rules_audit_subject,
 )
+# A person presents their own connected account to an observed source, or stops: only
+# from their own sign-in session over HTTP, never over MCP. Addressed by the source's id;
+# the handler checks the session's reach and the person's own role on the source's
+# collection and answers a source they may not present to as missing. Not idempotent: each
+# call writes a new version of the person's row; no stored answer, since a present is
+# decided under the person's access now.
+knowledge_source_presenter_set = Operation(
+    name="knowledge.source.presenter_set",
+    maturity="experimental",
+    input_model=KnowledgeSourcePresenterSetInput,
+    output_model=KnowledgeSourcePresenterSetOutput,
+    handler=handle_knowledge_source_presenter_set,
+    idempotent=False,
+    required_role=Role.VIEWER,
+    row_scoped=True,
+    audit=True,
+    audit_subject=presenter_set_audit_subject,
+    audit_namespace=presenter_set_audit_namespace,
+    replays=False,
+)
+
+# An org admin's own act over HTTP, hidden from MCP: the handler admits an org admin who
+# administers every namespace named, so the gate checks the org role alone. Not
+# idempotent: a confirm retires registrations. No stored answer: a dry run reads who
+# loses reach under the grants now, and a confirm sent again repeats no finished step.
+knowledge_source_consolidate = Operation(
+    name="knowledge.source.consolidate",
+    maturity="experimental",
+    input_model=KnowledgeSourceConsolidateInput,
+    output_model=KnowledgeSourceConsolidateOutput,
+    handler=handle_knowledge_source_consolidate,
+    idempotent=False,
+    required_role=Role.ORG_ADMIN,
+    skip_namespace_authz=True,
+    destructive=True,
+    audit=True,
+    audit_subject=consolidate_audit_subject,
+    audit_namespace=consolidate_audit_namespace,
+    replays=False,
+    client_timeout_s=300,
+)
 
 OPERATIONS: list[Operation] = [
     knowledge_source_list,
@@ -286,6 +382,7 @@ OPERATIONS: list[Operation] = [
     knowledge_source_add,
     knowledge_source_update,
     knowledge_source_parse_links,
+    knowledge_source_locate,
     knowledge_source_check,
     knowledge_source_rotate,
     knowledge_source_remove,
@@ -295,4 +392,6 @@ OPERATIONS: list[Operation] = [
     knowledge_source_worker_assign_preview,
     knowledge_source_set_retention,
     knowledge_source_set_rules,
+    knowledge_source_presenter_set,
+    knowledge_source_consolidate,
 ]

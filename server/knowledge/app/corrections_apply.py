@@ -7,8 +7,8 @@ they read. Under the correction's claim each item is published through its recor
 own path as the reviewer's own write, under the target row's identity, with the
 correction and the item as its trace, and its outcome is stored before the next item
 begins: a memory item through `memory.set`; a definition item through `memory.set` and
-then the promotion that names the written hash; a procedure item through
-`procedure.revise`.
+then the promotion that names the hash a read of the written row serves; a procedure
+item through `procedure.revise`.
 
 Nothing is published twice. Before any judgment the head of every item that has no
 `applied` outcome is read: one that carries the item's trace and the hash of its value
@@ -75,9 +75,11 @@ from server.observability import audit
 log = logging.getLogger(__name__)
 
 # One accept holds the correction's claim for the resume read, the recheck, every item's
-# write and outcome and the reports' lines: ten items, each one memory write and one row
-# version, with one promotion for a definition; then ten reports, each one read of what
-# its item published and one report write, and one row version for their lines.
+# write and outcome and the reports' lines: ten items, each one memory write, one point
+# read of the written row and one row version, and for a definition one preflight (a read
+# of the shared definitions and a sensitivity grade) and one promotion; then ten reports,
+# each one read of what its item published and one report write, and one row version for
+# their lines.
 CLAIM_TTL_S = 120.0  # not a setting: one accept's bound, not a capacity
 CLAIM_WAIT_S = 5.0  # not a setting: how long a second reviewer waits their turn
 
@@ -190,16 +192,17 @@ async def _found_again(
     published it, whether its row is written and only its promotion is left). A
     definition's row is published once the shared layer holds its content."""
     from server.memory.app import definition_review
+    from server.memory.app.procedure import served_revision
     from server.memory.app.procedure_evolve import pending_revision
 
-    if head is None or not plans.own_write(row["correction_id"], item, head):
+    if head is None or not await plans.own_row(row, item, head):
         return None, False
     if item["action"] == plan_rules.PROCEDURE:
         value: dict[str, Any] = dict(head.value)  # type: ignore[arg-type]
         return _revised(
             item,
             version=int(head.version or 0),
-            revision=int(value.get("revision") or 1),
+            revision=served_revision(value),
             digest=graph_digest(plans.proposed_graph(item)),
             under_test=pending_revision(value) is not None,
         ), False
@@ -320,8 +323,8 @@ def _refusals(item: dict[str, Any]) -> Iterator[None]:
 
 
 async def _promote(row: dict[str, Any], item: dict[str, Any], written: Any) -> dict[str, Any]:
-    """Promote the definition row `written` for `item`, naming the hash of the written
-    content, as the review of a definition draft promotes one, and answer the item's
+    """Promote the definition row `written` for `item`, naming the hash `written`
+    carries, as the review of a definition draft promotes one, and answer the item's
     outcome: `applied` once the promotion answered, `refused` with its code when it
     refused. The row stays either way, carrying the trace: the next accept promotes it."""
     from server.memory.app import promote
@@ -398,21 +401,44 @@ async def _publish(
     """Publish one item through its record's own path and answer its outcome: a
     procedure item as a revision; a definition item as the memory write and then its
     promotion, once the refusals a promotion makes before it writes have passed again;
-    any other item as the memory write."""
+    any other item as the memory write. The outcome of a memory write holds the hash a
+    read of the written row serves (`_as_served`)."""
     from server.memory.app import definition_review
 
     try:
         if item["action"] == plan_rules.PROCEDURE:
             return await _revise(row, item)
         if not plan_rules.is_definition(item["target"]):
-            return _applied(item, await _write(row, item, head))
+            return _applied(item, await _as_served(row, item, await _write(row, item, head)))
         with _refusals(item):
             await definition_review.preflight(
                 row["org"], row["namespace"], item["target"]["memory_key"], item["value"]
             )
-        return await _promote(row, item, await _write(row, item, head))
+        written = await _write(row, item, head)
+        return await _promote(row, item, await _as_served(row, item, written))
     except _Refused as refused:
         return refused.outcome
+
+
+async def _as_served(row: dict[str, Any], item: dict[str, Any], written: Any) -> Any:
+    """The memory row `written`, the answer of an item's `memory.set`, with the content
+    hash a read of it serves. A ClickHouse read serves an object as its JSON column
+    renders it, so a value with a null member, an empty object, a whole float or a
+    dotted key is served under another hash than the write answered. The outcome holds
+    the served hash, as the resume read records it, and a definition's promotion names
+    it: the promotion compares the hash it approves with the hash of the value its own
+    read serves. The version stays the one the write answered: a write that finds a
+    conflicting peer stores its own row a second time, flagged, before it answers
+    (`set_commit._set_dual_write`), so the head's version may be a copy's. The head is
+    read once, by the row's own read (`plans.own_head`), which serves nothing. A key
+    that holds no row by that read, and a head that is not this plan's own write, leave
+    `written`, so the promotion refuses the text another writer left at the key."""
+    head = await plans.own_head(row, item)
+    if head is None:
+        return written
+    return SimpleNamespace(
+        memory_id=written.memory_id, version=written.version, content_sha256=head.content_sha256
+    )
 
 
 async def _write(row: dict[str, Any], item: dict[str, Any], head: MemoryGetOutput | None) -> Any:
@@ -519,9 +545,10 @@ async def _report_line(
     report as stored now, None when the reviewer reads none. One that is resolved or
     dismissed is settled as it is. Otherwise the item that fixes it must be applied and
     still be what readers are served: a procedure serves the item's graph with no
-    revision under test, and is named at the row version read here, since each
-    evaluation rewrites the row; a row added for a report with no target is still the
-    head its outcome names. Then the report record resolves it."""
+    revision under test, from a row a procedure write goes over (`plans.in_loom_shape`),
+    and is named at the row version read here, since each evaluation rewrites the row; a
+    row added for a report with no target is still the head its outcome names. Then the
+    report record resolves it."""
     from server.memory.app.procedure_evolve import pending_revision
 
     if report is None:
@@ -545,12 +572,14 @@ async def _report_line(
     if item["action"] == plan_rules.PROCEDURE:
         head = await plans.exact_row(row, item["target"])
         serving = plans.serving_digest(head)
-        under_test = (
-            head is not None
-            and serving is not None
-            and pending_revision(dict(head.value)) is not None  # type: ignore[arg-type]
+        unreadable = under_test = False
+        if head is not None and serving is not None:
+            # The digest alone does not say the row serves the item's graph.
+            unreadable = not plans.in_loom_shape(head)
+            under_test = pending_revision(dict(head.value)) is not None  # type: ignore[arg-type]
+        why = plan_rules.revision_reason(
+            serving, published["digest"], unreadable=unreadable, under_test=under_test
         )
-        why = plan_rules.revision_reason(serving, published["digest"], under_test=under_test)
         if why or head is None:
             return _open(ident, why)
         revision = int(head.version or 0)

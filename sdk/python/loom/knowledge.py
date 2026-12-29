@@ -15,12 +15,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from loom._not_applied import DOWNLOAD_ROUTE
+from loom._not_applied import DOWNLOAD_ROUTE, not_applied, not_applied_error
 from loom.errors import LoomError
 from loom.ops import (
     CodeLink,
+    CollectionListBody,
+    CollectionListOutput,
     DecisionChangeOut,
     DerivedFromOut,
+    KnowledgeSourceListOutput,
+    LinkAlert,
     PartOut,
     TextOwner,
     UseGuidance,
@@ -106,9 +110,12 @@ class SearchHit:
     # True when a program wrote a passage the hit cites; False when none did, or none is
     # known.
     machine_authored: bool = False
-    # How the writer came by the text: `asserted`, `derived`, `external` or `imported`;
-    # '' for a document stored before its class was kept.
+    # How the writer came by the text: `asserted`, `derived`, `external` or `imported`,
+    # which a document that stores no class also names.
     source_class: str = ""
+    ref: str = ""
+    link_score: float | None = None
+    link_alerts: list[LinkAlert] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -180,6 +187,9 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         audience_label=str(payload.get("audience_label") or "unknown"),
         machine_authored=bool(payload.get("machine_authored")),
         source_class=str(payload.get("source_class") or ""),
+        ref=str(payload.get("ref") or ""),
+        link_score=payload.get("link_score"),
+        link_alerts=list(payload.get("link_alerts") or []),
     )
 
 
@@ -379,12 +389,98 @@ def _date_range(since: datetime | str | None, until: datetime | str | None) -> d
     }
 
 
+def search_body(
+    query: str,
+    *,
+    tags: list[str] | None = None,
+    since_seconds: int | None = None,
+    top_k: int = 5,
+    uri_prefix: list[str] | None = None,
+    tags_every: bool = False,
+    exclude_tags: list[str] | None = None,
+    since: datetime | str | None = None,
+    until: datetime | str | None = None,
+    order: Literal["relevance", "recent"] = "relevance",
+    cursor: str | None = None,
+    match: Literal["any", "all"] = "any",
+    contains: str | None = None,
+    contains_whole: bool = False,
+    include_hidden: bool = False,
+    include_turns: bool = False,
+    coverage: Literal["summary", "full"] | None = None,
+    machine_authored: MachineAuthored = "demote",
+    recheck_permissions: int = 0,
+    **extra: Any,
+) -> dict[str, Any]:
+    """The `knowledge.search` body `KnowledgeClient.search` sends for these arguments, less
+    the scope, which `Agent.automatic_read` fills in when a framework adapter's knowledge
+    reader sends it. `extra` rides as it is; raise ValueError for `fields` or a `format`
+    other than `objects` in it, which the answer's `SearchHit`s cannot hold."""
+    _typed_hits_only(extra)
+    payload: dict[str, Any] = {"query": query, "tags": tags or [], "top_k": top_k}
+    if since_seconds is not None:
+        payload["since_seconds"] = since_seconds
+    if uri_prefix:
+        payload["uri_prefix"] = list(uri_prefix)
+    if tags_every:
+        payload["tags_every"] = True
+    if exclude_tags:
+        payload["exclude_tags"] = list(exclude_tags)
+    payload.update(_date_range(since, until))
+    if order != "relevance":
+        payload["order"] = order
+    if cursor is not None:
+        payload["cursor"] = cursor
+    if match != "any":
+        payload["match"] = match
+    if contains is not None:
+        payload["contains"] = contains
+    if contains_whole:
+        payload["contains_whole"] = True
+    if include_hidden:
+        payload["include_hidden"] = True
+    if include_turns:
+        payload["include_turns"] = True
+    if coverage is not None:
+        payload["coverage"] = coverage
+    if machine_authored != "demote":
+        payload["machine_authored"] = machine_authored
+    if recheck_permissions > 0:
+        payload["recheck_permissions"] = recheck_permissions
+    payload.update(extra)
+    if order == "recent":
+        # The one mode an order by date is served in; the server's default is hybrid.
+        payload.setdefault("search_mode", "lexical")
+    return payload
+
+
+def search_hits(sent: Mapping[str, Any], answer: Mapping[str, Any]) -> list[SearchHit]:
+    """The hits of `answer` to the `knowledge.search` body `sent`. Raise `LoomError` when
+    the server does not know `cursor`, which it answered with the first page again, or
+    `match` or `contains`, which it did not filter its answer by."""
+    ignored = answer.get("ignored_args") or ()
+    if "cursor" in sent and "cursor" in ignored:
+        raise LoomError(
+            "this server does not page knowledge.search: it answered the first page again"
+        )
+    unfiltered = [name for name in ("match", "contains") if name in sent and name in ignored]
+    if unfiltered:
+        raise LoomError(
+            f"this server does not filter knowledge.search by {' or '.join(unfiltered)}: "
+            "its answer holds chunks the request left out"
+        )
+    return [_hit(r) for r in answer.get("results", [])]
+
+
 class KnowledgeClient:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
-    def _scope(self) -> dict[str, Any]:
-        return {"org": self._agent.org, "namespace": self._agent.namespace}
+    def _scope(self, namespace: str | None = None) -> dict[str, Any]:
+        return {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace if namespace is None else namespace,
+        }
 
     def _file_scope(self) -> dict[str, Any]:
         """The scope of an upload or a download, which run outside the op routes
@@ -549,9 +645,8 @@ class KnowledgeClient:
         `labels` names the namespaces the text came from beyond what the run read,
         `[]` for content from outside Loom; `derived_from_run` names a run whose reads
         it derives from. A bot's upsert that read nothing and sends neither, nor
-        `derived_from`, is refused 422 `derivation_required` once every live replica
-        records runs' reads. A server a release behind ignores them and the SDK raises
-        `NotAppliedError`."""
+        `derived_from`, is refused 422 `derivation_required`. A server a release
+        behind ignores them and the SDK raises `NotAppliedError`."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -629,6 +724,7 @@ class KnowledgeClient:
         self,
         source_uri: str,
         *,
+        namespace: str | None = None,
         include_superseded: bool = False,
         lines: tuple[int, int] | None = None,
         chars: CharSpan | None = None,
@@ -646,7 +742,10 @@ class KnowledgeClient:
         links: Mapping[str, Any] | None = None,
         explain: Literal["facets"] | None = None,
     ) -> dict[str, Any] | None:
-        """Fetch a single document by source_uri. Returns None when missing, unless a
+        """Fetch a single document by source_uri. Pass the namespace from list() when
+        reading a collection outside the agent's default namespace.
+
+        Returns None when missing, unless a
         live document replaces the address (a rename) or you hold an open draft there (a
         new document held for review): then the answer, with `found: False` and
         `replaced_by` naming that document as you may know of it, or `your_draft`.
@@ -679,7 +778,7 @@ class KnowledgeClient:
         token over HTTP only; anyone else gets a 403).
 
         A meeting or chat document answers `discussion`: its kind, item time, time
-        precision and participants. `include_turns=True` adds a page of 200 turns to
+        precision and participants. `include_turns=True` adds a page of at most 200 turns to
         `discussion.turns` with `discussion.next_turns_cursor`; pass it back as
         `turns_cursor`. The server refuses `include_turns` or `turns_cursor` with
         `known_as_of` or `revision` (`PAST_TIME_UNSUPPORTED`: turns are read as the
@@ -702,15 +801,20 @@ class KnowledgeClient:
         `machine_authored`.
 
         `fields` keeps only those answer fields, beside `found`, `source_uri`,
-        `namespace`, `source_class`, the fields that say which answer it is
-        (`replaced_by`, `your_draft`, `draft`, and with `known_as_of` or `revision`
+        `namespace`, `source_class` and the rest of the document's information-flow label
+        (`audience_label`, `machine_authored`, `_meta`), the fields that say which answer
+        it is (`replaced_by`, `your_draft`, `draft`, and with `known_as_of` or `revision`
         `as_recorded`, `since` and `history_coverage`), so a rename or a draft is still
-        told from a miss, and the fields that say which span the answer holds and how it
+        told from a miss, the fields that say which span the answer holds and how it
         continues (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`,
-        `set_changed`), and with `links` its `graph`. An unknown name is refused
+        `set_changed`), a labelled document's `label`, with `fresh` what the source read
+        now or why it was not read (`fresh`, `fresh_unavailable`), with `links` its
+        `graph` and how it was read (`applied`, `ignored_args`, `namespaces_unread_count`;
+        a read at another time names in `ignored_args` what it does not read), and the
+        `audience` the answer was served for. An unknown name is refused
         (`ValidationError`, reason `unknown_field`); without `content` the answer covers
         the whole span. A server a release behind names `fields` in `ignored_args` and
-        answers every field.
+        answers every field, which this method raises as `NotAppliedError`.
 
         `fresh=True` also reads the document from its source now, through the source's
         own credential: the answer's `fresh` holds what the source holds now (`read_at`,
@@ -719,8 +823,12 @@ class KnowledgeClient:
         source sync wrote, `rate_limited`, ...); the stored copy is served either way, and
         nothing the source returns is stored. A page's `cut.next` does not read the
         source again. A mirrored copy you can no longer open at its source answers as a
-        missing document. The server refuses `fresh` with `known_as_of` or `revision`.
-        Raises `NotAppliedError` when the server that answered does not know `fresh`.
+        missing document. On an `entity:<kind>/<key>` address, `fresh=True` runs the
+        live operation the entity's kind binds, under your own access, and `fresh.rows`
+        holds the rows it read (`rows_cut` when some were left out); `no_binding` there
+        means the kind binds none, or its source or operation is gone or refuses the key.
+        The server refuses `fresh` with `known_as_of` or `revision`. Raises
+        `NotAppliedError` when the server that answered does not know `fresh`.
 
         `links` also returns the document's links in the answer's `graph`: the linked
         items as `nodes` and each link once as an `edge`, strong links unless
@@ -740,7 +848,7 @@ class KnowledgeClient:
         its rule, input, and, for a value read from the revision served, its span and an
         excerpt of the text there. A read with `known_as_of` or `revision`, or a server
         that does not know `explain`, raises `NotAppliedError`."""
-        payload = self._scope()
+        payload = self._scope(namespace)
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
         payload.update(_span(chars, lines, reply_chars))
@@ -782,6 +890,7 @@ class KnowledgeClient:
         self,
         source_uri: str,
         *,
+        namespace: str | None = None,
         chars: CharSpan | None = None,
         lines: tuple[int, int] | None = None,
         reply_chars: int | None = None,
@@ -809,7 +918,7 @@ class KnowledgeClient:
         its first page again. `fields` projects every page as `get` does, and each
         `cut.next` carries it on. `fresh=True` reads the document from its source with the
         first page, as `get` does; a later page does not read it again."""
-        payload = self._scope()
+        payload = self._scope(namespace)
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
         payload.update(_span(chars, lines, reply_chars))
@@ -852,8 +961,8 @@ class KnowledgeClient:
         `truncated: True` with that answer's `cut`. The answer's `degraded` and
         `ignored_args` gather those of every answer the server sent. `reply_chars` bounds
         each answer the server sends; without it an answer over HTTP holds every item
-        whole. `fields` keeps only those fields of each item, as `get` does, and
-        `include_hidden` and `include_superseded` apply to every item.
+        whole. `fields` keeps only those fields of each item, beside `deferred` and what
+        `get` keeps, and `include_hidden` and `include_superseded` apply to every item.
 
         `links` (as `get` takes it) also returns one `graph` walked from every item you
         may read. A server that does not walk from several items names `links` in
@@ -1154,9 +1263,37 @@ class KnowledgeClient:
         )
         return resp.content
 
+    async def collections(
+        self, *, cursor: str | None = None, include_document_counts: bool = True
+    ) -> CollectionListOutput:
+        """Find readable document collections in this org, including My files.
+
+        Use a row's namespace for list, get or sources. Titles can repeat.
+        Counts exclude child collections and mirrored copies. Even when the
+        count is zero, list(namespace=...) can return documents this caller
+        can read. Pass next_cursor for the next page.
+        """
+        body: CollectionListBody = {"include_document_counts": include_document_counts}
+        if cursor is not None:
+            body["cursor"] = cursor
+        page = await self._agent.client.collection.list(body)
+        if fields := not_applied(page, body):
+            raise not_applied_error("collection.list", fields, False, answer=page)
+        return page
+
+    async def sources(self, *, namespace: str | None = None) -> KnowledgeSourceListOutput:
+        """List document connections and sync status in one namespace or collection.
+
+        Defaults to the agent's namespace. Use list to browse the documents themselves.
+        """
+        return await self._agent.client.knowledge.source_list(
+            {} if namespace is None else {"namespace": namespace}
+        )
+
     async def list(
         self,
         *,
+        namespace: str | None = None,
         tags: list[str] | None = None,
         tags_every: bool = False,
         include_superseded: bool = False,
@@ -1184,7 +1321,10 @@ class KnowledgeClient:
         protected: bool = False,
         deleted_only: bool = False,
     ) -> dict[str, Any]:
-        """Paginated listing of this namespace's documents, or several namespaces' as one.
+        """List documents in one namespace or collection, or several as one.
+
+        Set `namespace` to a row's namespace from collections() to browse just that
+        collection. It defaults to the agent's namespace.
 
         Returns {"rows": [...], "next_cursor": str | None, "checked": [...],
         "mine_note": str}; each row names its namespace. Walk pages by threading
@@ -1253,7 +1393,7 @@ class KnowledgeClient:
         `stale`, `repo`, `cause`, `rests_on`, `mine`, `holds_hidden_text`,
         `hidden_not_checked`, `exclude_replaced`, `has_open_draft`, `my_drafts`,
         `protected` or `deleted_only`."""
-        payload = self._scope()
+        payload = self._scope(namespace)
         payload.update(
             {
                 "tags": tags or [],
@@ -1464,6 +1604,9 @@ class KnowledgeClient:
         synced; `search_page(...).coverage["recheck_unavailable"]` names those by `ref`.
         It raises `NotAppliedError` when the server that answered does not know it.
 
+        With `link_graph=True`, a linked passage carries its `link_score`. An entry
+        in a hit's `link_alerts` points to another result by its `ref`.
+
         Returns the stored hits only: `search_page(..., order="relevance")` with
         the same arguments returns the rest of the answer, its `coverage` among it
         (`coverage="full"` asks for the full view)."""
@@ -1531,59 +1674,34 @@ class KnowledgeClient:
         the hits served as last synced are in `coverage["recheck_unavailable"]`. Raise
         ValueError, before anything is sent, for `fields` or a `format` other than
         `objects` in `**extra`, as `search` does."""
-        _typed_hits_only(extra)
-        payload: dict[str, Any] = self._scope()
-        payload.update({"query": query, "tags": tags or [], "top_k": top_k})
-        if since_seconds is not None:
-            payload["since_seconds"] = since_seconds
-        if uri_prefix:
-            payload["uri_prefix"] = list(uri_prefix)
-        if tags_every:
-            payload["tags_every"] = True
-        if exclude_tags:
-            payload["exclude_tags"] = list(exclude_tags)
-        payload.update(_date_range(since, until))
-        if order != "relevance":
-            payload["order"] = order
-        if cursor is not None:
-            payload["cursor"] = cursor
-        if match != "any":
-            payload["match"] = match
-        if contains is not None:
-            payload["contains"] = contains
-        if contains_whole:
-            payload["contains_whole"] = True
-        if include_hidden:
-            payload["include_hidden"] = True
-        if include_turns:
-            payload["include_turns"] = True
-        if coverage is not None:
-            payload["coverage"] = coverage
-        if machine_authored != "demote":
-            payload["machine_authored"] = machine_authored
-        if recheck_permissions > 0:
-            payload["recheck_permissions"] = recheck_permissions
-        payload.update(extra)
-        if order == "recent":
-            # The one mode an order by date is served in; the server's default is hybrid.
-            payload.setdefault("search_mode", "lexical")
+        payload = {
+            **self._scope(),
+            **search_body(
+                query,
+                tags=tags,
+                since_seconds=since_seconds,
+                top_k=top_k,
+                uri_prefix=uri_prefix,
+                tags_every=tags_every,
+                exclude_tags=exclude_tags,
+                since=since,
+                until=until,
+                order=order,
+                cursor=cursor,
+                match=match,
+                contains=contains,
+                contains_whole=contains_whole,
+                include_hidden=include_hidden,
+                include_turns=include_turns,
+                coverage=coverage,
+                machine_authored=machine_authored,
+                recheck_permissions=recheck_permissions,
+                **extra,
+            ),
+        }
         result = await self._agent.transport.post("/v1/knowledge.search", payload)
-        if "cursor" in payload and "cursor" in (result.get("ignored_args") or ()):
-            raise LoomError(
-                "this server does not page knowledge.search: it answered the first page again"
-            )
-        unfiltered = [
-            name
-            for name in ("match", "contains")
-            if name in payload and name in (result.get("ignored_args") or ())
-        ]
-        if unfiltered:
-            raise LoomError(
-                f"this server does not filter knowledge.search by {' or '.join(unfiltered)}: "
-                "its answer holds chunks the request left out"
-            )
         return SearchPage(
-            hits=[_hit(r) for r in result.get("results", [])],
+            hits=search_hits(payload, result),
             next_cursor=result.get("next_cursor"),
             live=result.get("live"),
             coverage=result.get("coverage"),

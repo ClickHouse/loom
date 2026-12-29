@@ -65,10 +65,19 @@ async def should_ask(state: WorkflowState) -> bool:
     """Whether the capture is asked for user corrections (its served heads,
     `find_corrections` and `record`): it declared that it counts them, it is a coding
     plugin's session capture, and its namespace counts them now (`counts_now`). A declared
-    capture that only an older live replica holds back notes `user_corrections_unrecorded`."""
+    capture that only an older live replica holds back notes `user_corrections_unrecorded`.
+    One that per-item reads attribute (`state.attributed`) records none and notes
+    `user_corrections: projection_skipped`: the table has no label to keep the items' text
+    from the namespace's admins, who read every author's corrections, and an offer's
+    accept stores its text for every reader of the namespace."""
     if not (state.count_user_corrections and memory_stage.is_coding_capture(state.extra_tags)):
         return False
     if not await _switched_on(state.org, state.namespace):
+        return False
+    if state.attributed:
+        degradations.partial(
+            "user_corrections", "projection_skipped", "capture stored apart for its label"
+        )
         return False
     if every_live_replica_at(uc.MIGRATION):
         return True

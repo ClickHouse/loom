@@ -80,6 +80,7 @@ KEPT_WHILE: Final[Mapping[str, str]] = MappingProxyType(
         "notion": "while Notion has them",
         "linear": "while Linear has them",
         "github": "while GitHub has them",
+        "mcp": "until its worker reports them gone",
     }
 )
 # What a recording source that follows the store keeps, after "kept".
@@ -101,7 +102,9 @@ first: at a terminal without --preview-sha256 the command previews, prints the c
 asks for the source's name; elsewhere --dry-run prints the counts and the exact command that
 applies them, with the full hash. A confirmed deletion waits one hour; stop it with
 --cancel-pending and the id it printed. --follow-store deletes the transcripts Zoom has
-deleted, once a Zoom check (--check-store) has finished. Needs a namespace admin. Exit 0
+deleted, once a Zoom check (--check-store) has finished. On a source assigned to a worker,
+--backfill-days and --backfill-all set how far back its first run reads, at once: the
+window deletes nothing stored. Needs a namespace admin. Exit 0
 when the change was applied, made pending, cancelled or previewed, or the check started; 1
 when the server refused it (the counts changed since the preview, a change already waits, a
 missing confirm, no finished check), does not support it yet, or did not answer; 2 for flags
@@ -114,6 +117,7 @@ that do not go together.
   loom sources retention --namespace legal --name board-calls --no-retention
   loom sources retention --namespace legal --name board-calls --check-store
   loom sources retention --namespace legal --name board-calls --follow-store --dry-run
+  loom sources retention --namespace eng --name tickets --backfill-days 730
 """
 _SHOW_HELP: Final = (
     "Print one source's retention, its pending deletions with the commands that stop them, "
@@ -235,6 +239,19 @@ def add_parser(sub: Any) -> None:
         action="store_true",
         help="Zoom sources: start a Zoom check of every stored transcript; send it alone",
     )
+    window = retention.add_mutually_exclusive_group()
+    window.add_argument(
+        "--backfill-days",
+        type=int,
+        metavar="M",
+        help="on the first run, also read items from up to M days before the source was "
+        "added; 0 reads only items from after it was added; deletes nothing stored",
+    )
+    window.add_argument(
+        "--backfill-all",
+        action="store_true",
+        help="read every item on the first run, the default for a source never given a window",
+    )
 
     show = cmds.add_parser("show", help="print one source's retention", description=_SHOW_HELP)
     _common(show)
@@ -312,6 +329,16 @@ def _change_counts(change: Mapping[str, Any], kind: str) -> str:
     if kind == "slack" and change.get("cause") == "retention" and not change.get("documents"):
         return "older messages of chat threads past retention"
     return typed_counts(change.get("by_type"))
+
+
+def window_words(days: object) -> str:
+    """How far back an assigned source's first run reads, after "First run reads": a
+    number of days, none from before it was added (0), or every item (null)."""
+    if isinstance(days, bool) or not isinstance(days, int):
+        return "every item"
+    if days == 0:
+        return "only items from after the source was added"
+    return f"back {_plural(days, 'day')}"
 
 
 def retention_clause(days: object, scope: object, kind: str) -> str:
@@ -520,6 +547,10 @@ def _body(args: argparse.Namespace) -> dict[str, Any]:
         body["retention_days"] = args.retention_days
     if args.retention_scope:
         body["retention_scope"] = args.retention_scope
+    if args.backfill_all:
+        body["backfill_all"] = True
+    elif args.backfill_days is not None:
+        body["backfill_days"] = args.backfill_days
     if args.dry_run:
         body["dry_run"] = True
     if args.confirm:
@@ -540,7 +571,15 @@ def _value_flags(args: argparse.Namespace) -> list[str]:
         flags += ["--retention-days", str(args.retention_days)]
     if args.retention_scope:
         flags += ["--retention-scope", args.retention_scope]
+    if args.backfill_all:
+        flags.append("--backfill-all")
+    elif args.backfill_days is not None:
+        flags += ["--backfill-days", str(args.backfill_days)]
     return flags
+
+
+def _window_asked(args: argparse.Namespace) -> bool:
+    return args.backfill_all or args.backfill_days is not None
 
 
 def _say(out: TextIO, lines: Sequence[str]) -> None:
@@ -612,6 +651,12 @@ def preview_lines(
     )
     now = retention_clause(answer.get("retention_days"), answer.get("retention_scope"), kind)
     lines = [f"Retention of {_line(name)}: {asked} (now: {now})."]
+    if _window_asked(args):
+        window = None if args.backfill_all else args.backfill_days
+        lines.append(
+            f"First run reads {window_words(window)} "
+            f"(now: {window_words(answer.get('backfill_days'))})."
+        )
     would = answer.get("would_delete") or {}
     lines += would_delete_lines(would)
     if answer.get("retention_unreadable"):
@@ -671,6 +716,8 @@ def answer_lines(
     else:
         clause = retention_clause(answer.get("retention_days"), answer.get("retention_scope"), kind)
         lines.append(f"Retention of {_line(name)} already reads {clause}; nothing was changed.")
+    if _window_asked(args) and answer.get("changed"):
+        lines.append(f"First run reads {window_words(answer.get('backfill_days'))}.")
     if answer.get("retention_unreadable"):
         lines.append(UNREADABLE)
     return lines
@@ -793,6 +840,9 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         lines.append(f"{no_retention_label(kind, following=following)}.")
     if kind == "recording" and "follow_store" in answer:
         lines += _follow_lines(answer, namespace, name, args)
+    # A source assigned to a worker: the only `mcp` source whose retention is read back.
+    if kind == "mcp" and answer.get("retention_scope") and not answer.get("retention_unreadable"):
+        lines.append(f"First run reads {window_words(answer.get('backfill_days'))}.")
     for change in answer.get("pending_changes") or []:
         if not isinstance(change, Mapping):
             continue
@@ -856,14 +906,14 @@ def _follow_lines(
 
 
 def held_lines(held: int, namespace: str, name: str, args: argparse.Namespace) -> list[str]:
-    """The copies Zoom deleted that Loom holds, more than it removes at once, and the
-    three commands out of the hold."""
+    """The copies (transcripts and summaries) of meetings Zoom deleted or trashed that Loom
+    holds, more than it removes at once, and the three commands out of the hold."""
     off = command(namespace, name, args, "--no-follow-store")
     check = command(namespace, name, args, "--check-store")
     on = command(namespace, name, args, "--follow-store", "--dry-run")
     return [
-        f"  Zoom deleted {_plural(held, 'copy', 'copies')} at once, more than Loom removes "
-        "on its own: none was removed.",
+        f"  Loom holds {_plural(held, 'copy', 'copies')} of meetings Zoom deleted or trashed, "
+        "more than it removes on its own: none was removed.",
         f"  To remove them, turn it off: {off}",
         f"  then check Zoom: {check}",
         f"  then turn it on again and confirm what the check found: {on}",
@@ -1107,6 +1157,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         or args.dry_run
         or args.confirm
         or args.preview_sha256
+        or _window_asked(args)
     )
     if args.cancel_pending and (values or args.check_store):
         print("loom sources retention: --cancel-pending goes alone", file=sys.stderr)
@@ -1118,6 +1169,13 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         print(
             "loom sources retention: --retention-days takes 1 to 36500; clear it with "
             "--no-retention",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if args.backfill_days is not None and not 0 <= args.backfill_days <= 36500:
+        print(
+            "loom sources retention: --backfill-days takes 0 to 36500; read every item with "
+            "--backfill-all",
             file=sys.stderr,
         )
         return EXIT_USAGE

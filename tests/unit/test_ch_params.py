@@ -17,6 +17,7 @@ from server.core import ch_params
 from server.core.ch import driver_params
 from server.core.ch_params import (
     FIELD_BYTES,
+    any_one_of,
     chunks,
     encodes,
     fits,
@@ -250,6 +251,22 @@ def test_the_array_form_is_one_hasany_term_or_a_disjunction_over_the_same_parame
         "(hasAny(names, {hidden:Array(String)}) OR hasAny(names, {hidden_1:Array(String)}))"
     )
     assert params == one_of("x", _LONG, "hidden")[1]
+
+
+def test_the_set_form_tests_each_element_against_one_in_list_per_parameter() -> None:
+    """Fails when a long list is bound in a `hasAny` term, which compares an element with
+    each value in turn, or when it is cut differently from the array form."""
+    assert any_one_of("e.entities", ["a"], "etype") == (
+        "arrayExists(v -> v IN {etype:Array(String)}, e.entities)",
+        {"etype": ["a"]},
+    )
+    assert any_one_of("e.entities", [], "etype")[1] == {"etype": []}
+    sql, params = any_one_of("names", _LONG, "hidden")
+    assert sql == (
+        "(arrayExists(v -> v IN {hidden:Array(String)}, names) OR "
+        "arrayExists(v -> v IN {hidden_1:Array(String)}, names))"
+    )
+    assert params == has_one_of("names", _LONG, "hidden")[1]
 
 
 def test_pairs_are_bound_as_tuples_in_parameters_that_each_fit() -> None:

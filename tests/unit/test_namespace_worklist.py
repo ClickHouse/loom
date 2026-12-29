@@ -22,13 +22,16 @@ import time
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, cast, get_args
 
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 from pydantic import ValidationError
 
-from server.auth import agents
+from server.assistant.app import feedback as feedback_app
+from server.assistant.store import feedback as feedback_store
+from server.auth import agents, namespace_labels
 from server.core import ch_params
 from server.core.ch import sequential_reads, sequential_reads_var, statement_timeout_var
 from server.core.errors import BackendUnavailableError, OverloadedError
@@ -70,12 +73,16 @@ from server.memory.api.models_trust import CheckFlagOut, Confirmation, Origin
 from server.memory.app import (
     clean_up,
     curator_citing,
+    items_gone,
+    labelled_list,
     link_suggestions,
     names_replaced,
     names_replaced_worklist,
+    publish_requests,
     upstream_worklist,
     user_corrections_worklist,
 )
+from server.memory.app import decision_owners as decision_owners_app
 from server.memory.app import definition_disputes as disputes_app
 from server.memory.app import entity_suggestions as entity_suggestions_app
 from server.memory.app import stewardship as stewardship_app
@@ -87,11 +94,19 @@ from server.memory.domain import replaced_names, trust
 from server.memory.domain import stewardship as stewardship_rules
 from server.memory.domain import worklist as worklist_rules
 from server.memory.domain.clean_up import Group
+from server.memory.domain.decision_schema import Basis
 from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND, State
-from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
+from server.memory.domain.definitions import (
+    CURATOR_DRAFT_KIND,
+    LIVE_OPERATION_DRAFT_KIND,
+    OPEN_DRAFT_COLUMNS,
+    PRIVATE_CANDIDATE_KINDS,
+)
 from server.memory.domain.finding_history import shown_worklist
 from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.review_state import DEFAULT_KINDS, MINED_ORIGINS
 from server.memory.domain.worklist import (
+    ENTITY_SUGGESTION,
     EVIDENCE_CHANGED,
     GRADED_COVERS,
     KINDS,
@@ -106,6 +121,7 @@ from server.memory.domain.worklist import (
 )
 from server.memory.store import change_requests as change_requests_store
 from server.memory.store import curator as curator_store
+from server.memory.store import decision_owners as decision_owners_store
 from server.memory.store import learnings as learnings_store
 from server.memory.store import lifecycle, receipt_reads
 from server.memory.store import link_suggestions as suggestions_store
@@ -123,6 +139,11 @@ from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
 from server.tasks.store import questions as questions_store
 from server.transport import mcp_op
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
+    _classed_record,
+    records,
+)
+from tests.unit.test_decision_trust import reads as trust_reads  # noqa: F401 — the fixture
 
 AT = datetime(2026, 1, 2, 3, 4, 5)
 RANKING = "LIMIT {lim:UInt32} BY kind"
@@ -133,8 +154,8 @@ DRAFTS = "FROM loom.learnings_queue FINAL"
 # The citing rule and the two draft reads as the worklist imports them: every test runs
 # with stand-ins in their place.
 STALE_CITING = worklist_app.stale_citing
-DRAFT_COUNT = learnings_store.open_curator_drafts
-DRAFT_ROWS = learnings_store.open_curator_draft_rows
+DRAFT_COUNT = learnings_store.open_drafts
+DRAFT_ROWS = learnings_store.open_draft_rows
 LEARNING_COUNT = learnings_store.open_learnings
 LEARNING_ROWS = learnings_store.open_learning_rows
 # The statement of the corrections that wait, which every test runs with a stand-in for.
@@ -216,23 +237,36 @@ FIXED_ORDER = [
     "stale_section",
     "stale_term",
     "report",
+    "answer_report",
     "stale_verification",
     "review",
     "discussion_decision",
+    "decision_owner_inactive",
+    "decision_orphaned",
     "proposal",
     "link_suggestion",
     "change_request",
     "duplicate",
     "learning",
     "curator_draft",
+    "live_operation",
     "skill_draft",
     "document_draft",
     "suite_draft",
     "extractor_audit_due",
     "channel_pending_notice",
     "channel_proposed",
+    "observed_waiting",
+    "accountable_person_needed",
+    "acknowledgement_due",
+    "declaration_due",
     "question",
     "correction",
+    "labelled_output",
+    "publication_requested",
+    "publication_declined",
+    "label_item_gone",
+    "kept_person_inactive",
     "names_replaced",
 ]
 
@@ -289,7 +323,7 @@ class _Lister:
         self.sequential.append(sequential_reads_var.get())
         self.limits.append(limit)
         self.callers.append(caller)
-        self.inside.append(pg_validation._published.get())
+        self.inside.append(pg_validation._published.get() is not None)
         if self.error is not None:
             raise self.error
         return self.total, True, [_entry(self.kind, n) for n in range(min(limit, self.total))]
@@ -367,6 +401,32 @@ class _DisputeRead:
 
 
 @pytest.fixture(autouse=True)
+def no_labelled_outputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An org with no label set and no namespace that asks for review: the labelled
+    outputs' lister reads nothing."""
+
+    async def names(org: str) -> namespace_labels.ReviewNames:
+        return namespace_labels.ReviewNames()
+
+    monkeypatch.setattr(namespace_labels, "review_names", names)
+
+
+@pytest.fixture(autouse=True)
+def no_items_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No label set of the org lost an item and nobody left its directory: the listers of
+    the memories that read for nobody read nothing."""
+
+    async def gone_in(org: str, shadow: str, limit: int) -> dict[int, datetime]:
+        return {}
+
+    async def departed_people(org: str) -> tuple[dict[str, datetime], bool]:
+        return {}, False
+
+    monkeypatch.setattr(items_gone.store, "gone_in", gone_in)
+    monkeypatch.setattr(decision_owners_app, "departed_people", departed_people)
+
+
+@pytest.fixture(autouse=True)
 def disputed(monkeypatch: pytest.MonkeyPatch) -> _DisputeRead:
     """The namespace's disputed names: none until a test adds one."""
     read = _DisputeRead()
@@ -389,7 +449,7 @@ class _CitingRead:
         self, org: str, namespace: str, cap: int
     ) -> tuple[list[curator_citing.CitingFinding], bool]:
         self.asked.append((org, namespace, cap))
-        self.inside.append(pg_validation._published.get())
+        self.inside.append(pg_validation._published.get() is not None)
         if self.error is not None:
             raise self.error
         return list(self.findings), self.cut
@@ -401,10 +461,28 @@ class _CitingRead:
 
 class _StaleMarks:
     """The namespace's open marks that alarm, oldest first, as the open-mark table
-    answers them: none until a test adds one."""
+    answers them: none until a test adds one. `classes`: the class each live document
+    stores, as the head read of a listed section's document answers it, beside the
+    version and hash of its text."""
 
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
+        self.classes: dict[str, str] = {}
+
+    async def head_columns(
+        self, org: str, namespace: str, uris: list[str], columns: tuple[str, ...], **_: Any
+    ) -> dict[str, dict[str, Any]]:
+        return {
+            u: {
+                "source_uri": u,
+                "version": 6,
+                "superseded_at": None,
+                "source_class": self.classes[u],
+                "content_sha256": "5f" * 32,
+            }
+            for u in uris
+            if u in self.classes
+        }
 
     async def open_count(self, org: str, namespace: str, cap: int, **_: Any) -> int:
         return min(len(self.rows), cap)
@@ -421,6 +499,7 @@ def stale_marks(monkeypatch: pytest.MonkeyPatch) -> _StaleMarks:
     read = _StaleMarks()
     monkeypatch.setattr(knowledge_worklist.document_marks, "open_count", read.open_count)
     monkeypatch.setattr(knowledge_worklist.document_marks, "open_oldest", read.open_oldest)
+    monkeypatch.setattr(knowledge_worklist.documents_repo, "head_columns", read.head_columns)
     return read
 
 
@@ -506,6 +585,23 @@ def no_change_requests(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def answer_reports(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The labels of the namespace's assistant answers that wait as answer reports, as the
+    feedback store counts and pages them: none until a test adds one."""
+    rows: list[dict[str, Any]] = []
+
+    async def count(org: str, namespace: str, **_: Any) -> int:
+        return len(rows)
+
+    async def page(org: str, namespace: str, *, limit: int, **_: Any) -> list[dict[str, Any]]:
+        return rows[:limit]
+
+    monkeypatch.setattr(feedback_store, "count_open_answer_reports", count)
+    monkeypatch.setattr(feedback_store, "open_answer_reports", page)
+    return rows
+
+
+@pytest.fixture(autouse=True)
 def contradicted(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The namespace's user corrections that name a memory, as Q8 answers them: none
     until a test adds one."""
@@ -579,6 +675,25 @@ def _draft(n: int, **over: Any) -> dict[str, Any]:
     return {**row, **over}
 
 
+def _operation_draft(n: int, namespace: str = "n") -> dict[str, Any]:
+    """One pending proposed live operation as the queue holds it, proposed `n` seconds
+    after `AT`: its value names the live source and the operation, beside a statement no
+    worklist answer may carry."""
+    value = {
+        "registration": f"{namespace}/events",
+        "source_id": "src-1",
+        "operation": {"id": f"proven_{n:012x}", "sql": "SELECT count() FROM db.events"},
+        "runs": 12,
+        "principals": 4,
+        "window_days": 14,
+    }
+    return {
+        "candidate_id": _id(n),
+        "proposed_value": json.dumps(value),
+        "proposed_at": AT + timedelta(seconds=n),
+    }
+
+
 def _learning(n: int, **over: Any) -> dict[str, Any]:
     """One pending candidate as the queue holds it, proposed `n` seconds after `AT`."""
     row = {
@@ -606,39 +721,62 @@ def _decision_key(n: int, origin: str = "meeting") -> review_queue_store.QueueKe
         item_time=(AT + timedelta(minutes=n)).replace(tzinfo=UTC),
         has_flags=False,
         caller_item=False,
+        kinds=("unconfirmed",),
+        agent=EXTRACTOR_AGENT,
     )
 
 
 class _DraftReads:
-    """The namespace's open drafted answers as the two store reads answer them, the
-    oldest proposed first: the rows a test sets. `counts` and `lists` hold the limit of
-    each read."""
+    """The namespace's open drafts of `kind` as the two store reads answer them, the oldest
+    proposed first: the rows a test sets, with the columns the statement selects for the
+    kind. `counts` and `lists` hold the limit of each read."""
 
-    def __init__(self) -> None:
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
         self.rows: list[dict[str, Any]] = []
         self.counts: list[int] = []
         self.lists: list[int] = []
 
-    async def count(self, org: str, namespace: str, *, limit: int) -> int:
-        assert (org, namespace) == ("o", "n")
+    async def count(self, limit: int) -> int:
         self.counts.append(limit)
         return min(len(self.rows), limit)
 
-    async def listed(self, org: str, namespace: str, *, limit: int) -> list[dict[str, Any]]:
-        assert (org, namespace) == ("o", "n")
+    async def listed(self, limit: int) -> list[dict[str, Any]]:
         self.lists.append(limit)
-        # The statement selects these four columns and no text.
-        names = ("candidate_id", "memory_key", "agent", "proposed_at")
+        columns = OPEN_DRAFT_COLUMNS[self.kind].split(", ")
+        names = ("candidate_id", *columns, "proposed_at")
         return [{name: row[name] for name in names} for row in self.rows[:limit]]
 
 
 @pytest.fixture(autouse=True)
-def drafts(monkeypatch: pytest.MonkeyPatch) -> _DraftReads:
+def drafts() -> _DraftReads:
     """The curator's drafted answers that wait for review: none until a test adds one."""
-    reads = _DraftReads()
-    monkeypatch.setattr(learnings_store, "open_curator_drafts", reads.count)
-    monkeypatch.setattr(learnings_store, "open_curator_draft_rows", reads.listed)
-    return reads
+    return _DraftReads(CURATOR_DRAFT_KIND)
+
+
+@pytest.fixture(autouse=True)
+def operation_drafts() -> _DraftReads:
+    """The proposed live operations that wait for review: none until a test adds one."""
+    return _DraftReads(LIVE_OPERATION_DRAFT_KIND)
+
+
+@pytest.fixture(autouse=True)
+def open_draft_reads(
+    monkeypatch: pytest.MonkeyPatch, drafts: _DraftReads, operation_drafts: _DraftReads
+) -> None:
+    """The store's two reads of the open drafts, each kind's answered by its own reads."""
+    by_kind = {reads.kind: reads for reads in (drafts, operation_drafts)}
+
+    async def count(org: str, namespace: str, kind: str, *, limit: int) -> int:
+        assert (org, namespace) == ("o", "n")
+        return await by_kind[kind].count(limit)
+
+    async def listed(org: str, namespace: str, kind: str, *, limit: int) -> list[dict[str, Any]]:
+        assert (org, namespace) == ("o", "n")
+        return await by_kind[kind].listed(limit)
+
+    monkeypatch.setattr(learnings_store, "open_drafts", count)
+    monkeypatch.setattr(learnings_store, "open_draft_rows", listed)
 
 
 class _LearningReads:
@@ -681,7 +819,7 @@ def pending_learnings(monkeypatch: pytest.MonkeyPatch) -> _LearningReads:
 
 
 class _DecisionQueue:
-    """The meeting and chat decisions that wait, as the review queue's key page answers
+    """The discussion decisions that wait, as the review queue's key page answers
     them, newest first: the keys a test sets. `filters` and `limits` hold each read's."""
 
     def __init__(self) -> None:
@@ -718,6 +856,66 @@ def decision_queue(monkeypatch: pytest.MonkeyPatch) -> _DecisionQueue:
     monkeypatch.setattr(worklist_app, "review_fleet_ready", queue.fleet_ready)
     monkeypatch.setattr(review_queue_store, "queue_keys", queue.queue_keys)
     return queue
+
+
+class _OwnersWhoLeft:
+    """The open decisions of the namespace's owners who left, as the directory and the
+    decision rows answer them: none until a test adds a count."""
+
+    def __init__(self) -> None:
+        self.counts: list[decision_owners_store.OwnerCount] = []
+        self.names: dict[str, str] = {}
+        # The class each named owner is read by; none for one a writer gave of a decision
+        # written in Loom.
+        self.classes: dict[str, str] = {}
+        self.error: Exception | None = None
+
+    async def inactive_keys(self, org: str) -> decision_owners_app.InactiveOwners:
+        assert org == "o"
+        if self.error is not None:
+            raise self.error
+        return decision_owners_app.InactiveOwners()
+
+    async def count_by_owner(
+        self, org: str, namespace: str | None, owners: Any, **_: Any
+    ) -> list[decision_owners_store.OwnerCount]:
+        assert (org, namespace) == ("o", "n")
+        return self.counts
+
+    async def quoted(
+        self, org: str, namespace: str, counts: list[decision_owners_store.OwnerCount]
+    ) -> dict[tuple[str, tuple[str, str, str]], decision_owners_app.QuotedOwner]:
+        return {
+            (c.oldest_key, c.oldest_writer): decision_owners_app.QuotedOwner(
+                self.names[c.oldest_key], self.classes.get(c.oldest_key, "")
+            )
+            for c in counts
+            if c.oldest_key in self.names
+        }
+
+
+def _left(person: int, open_count: int) -> decision_owners_store.OwnerCount:
+    """The open decisions of the `person`th owner who left, the oldest said at `AT`."""
+    return decision_owners_store.OwnerCount(
+        "n",
+        person,
+        open_count,
+        AT,
+        f"decision:topic-{person}",
+        f"id-{person}",
+        ("bot", "-", "-"),
+        "asserted",
+    )
+
+
+@pytest.fixture(autouse=True)
+def owners_who_left(monkeypatch: pytest.MonkeyPatch) -> _OwnersWhoLeft:
+    """No owner of an open decision left, until a test says one did."""
+    held = _OwnersWhoLeft()
+    monkeypatch.setattr(decision_owners_app, "inactive_keys", held.inactive_keys)
+    monkeypatch.setattr(decision_owners_app.store, "count_by_owner", held.count_by_owner)
+    monkeypatch.setattr(decision_owners_app, "_quoted_owners", held.quoted)
+    return held
 
 
 # The read the `captures` fixture stands in for, kept for a test that runs it.
@@ -1023,7 +1221,7 @@ def open_questions(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         return ["human:ann"]
 
     async def listed(
-        org: str, namespace: str, me: list[str], *, limit: int
+        org: str, namespace: str, me: list[str], *, limit: int, left: Any
     ) -> list[dict[str, Any]]:
         assert (org, namespace) == ("o", "n")
         return rows[:limit]
@@ -1173,22 +1371,35 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "stale_section",
         "stale_term",
         "report",
+        "answer_report",
         "stale_verification",
         "discussion_decision",
+        "decision_owner_inactive",
+        "decision_orphaned",
         "proposal",
         "link_suggestion",
         "change_request",
         "duplicate",
         "learning",
         "curator_draft",
+        "live_operation",
         "skill_draft",
         "document_draft",
         "suite_draft",
         "extractor_audit_due",
         "channel_pending_notice",
         "channel_proposed",
+        "observed_waiting",
+        "accountable_person_needed",
+        "acknowledgement_due",
+        "declaration_due",
         "question",
         "correction",
+        "labelled_output",
+        "publication_requested",
+        "publication_declined",
+        "label_item_gone",
+        "kept_person_inactive",
         "names_replaced",
     ]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -1283,22 +1494,35 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("stale_section", 0),
         ("stale_term", 0),
         ("report", 0),
+        ("answer_report", 0),
         ("stale_verification", 0),
         ("discussion_decision", 0),
+        ("decision_owner_inactive", 0),
+        ("decision_orphaned", 0),
         ("proposal", 1),
         ("link_suggestion", 0),
         ("change_request", 0),
         ("duplicate", 0),
         ("learning", 0),
         ("curator_draft", 0),
+        ("live_operation", 0),
         ("skill_draft", 0),
         ("document_draft", 0),
         ("suite_draft", 0),
         ("extractor_audit_due", 0),
         ("channel_pending_notice", 0),
         ("channel_proposed", 0),
+        ("observed_waiting", 0),
+        ("accountable_person_needed", 0),
+        ("acknowledgement_due", 0),
+        ("declaration_due", 0),
         ("question", 0),
         ("correction", 0),
+        ("labelled_output", 0),
+        ("publication_requested", 0),
+        ("publication_declined", 0),
+        ("label_item_gone", 0),
+        ("kept_person_inactive", 0),
         ("names_replaced", 0),
     ]
     assert [i.kind for i in out.items] == ["conflict", "proposal"]
@@ -1315,7 +1539,7 @@ WRITTEN = int((AT - datetime(1970, 1, 1)).total_seconds()) * 10**9
 CLAIM_TEXT = ("definition/held-", "claim-id-", "sha-of-", "Written Term ", "Alias Of ", "Body of ")
 
 
-def _claim(n: int, version: int = WRITTEN) -> DefinitionClaim:
+def _claim(n: int, version: int = WRITTEN, source_class: str = "asserted") -> DefinitionClaim:
     return DefinitionClaim(
         memory_key=f"definition/held-{n}",
         memory_id=f"claim-id-{n}",
@@ -1325,13 +1549,22 @@ def _claim(n: int, version: int = WRITTEN) -> DefinitionClaim:
         aliases=[f"Alias Of {n}"],
         body=f"Body of {n}",
         applies_to={"team": f"team-{n}"},
+        source_class=source_class,
     )
 
 
-def _dispute(*names: str, state: str = "suspected", versions: tuple[int, ...] = ()) -> Any:
-    """A dispute as the read serves it. Built without validation, so a state a later
-    build adds can be served."""
-    claims = [_claim(n, v) for n, v in enumerate(versions or (WRITTEN, WRITTEN))]
+def _dispute(
+    *names: str,
+    state: str = "suspected",
+    versions: tuple[int, ...] = (),
+    classes: tuple[str, ...] = (),
+) -> Any:
+    """A dispute as the read serves it, its definitions written in Loom unless `classes`
+    names the class of each. Built without validation, so a state a later build adds can
+    be served."""
+    stamps = versions or (WRITTEN,) * (len(classes) or 2)
+    held = classes or ("asserted",) * len(stamps)
+    claims = [_claim(n, v, c) for n, (v, c) in enumerate(zip(stamps, held, strict=True))]
     return DefinitionDispute.model_construct(
         names=list(names), claims=claims, state=state, exceptions=[]
     )
@@ -1410,6 +1643,53 @@ def test_a_dispute_entry_names_the_names_and_state_and_holds_no_claim(
     assert not [text for text in (*CLAIM_TEXT, "team-") if text in served]
 
 
+@pytest.mark.parametrize(
+    ("classes", "named"),
+    [
+        (("asserted", "derived"), None),
+        (("asserted", "external"), "external"),
+        (("external", "asserted", "imported"), "imported"),
+        # A class this build does not know is read as copied text.
+        (("asserted", "mirrored"), "imported"),
+    ],
+)
+def test_a_dispute_over_a_copied_definition_names_its_class_and_is_fenced_over_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+    disputed: _DisputeRead,
+    classes: tuple[str, ...],
+    named: str | None,
+) -> None:
+    """The label joins the names the dispute's definitions hold. Fails when the entry of
+    a dispute that holds a definition copied from outside Loom names no class or a weaker
+    one than its strictest, when the fence an MCP answer passes through leaves that label
+    as it is or changes the name `memory.definitions.disputes` takes (`target_key`), or
+    when a dispute whose definitions were all written in Loom names a class or is fenced."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    disputed.disputes = [_dispute("arr", "revenue", classes=classes)]
+    _ch([]).install(monkeypatch)
+    out = _run()
+    (entry,) = out.entries
+    assert (entry.kind, entry.label, entry.source_class) == (
+        "definition_dispute",
+        "arr, revenue",
+        named,
+    )
+    served = out.model_dump(mode="json")
+    fenced, count = fence_untrusted(served, "0a1b2c3d")
+    if named is None:
+        assert "source_class" not in served["entries"][0]
+        assert (fenced, count) == (served, 0)
+        return
+    assert count == 1
+    assert fenced["entries"] == [
+        served["entries"][0]
+        | {"label": "<<data label 0a1b2c3d>>\narr, revenue\n<</data 0a1b2c3d>>"}
+    ]
+    # The address is served exactly as stored: the dispute's first name, and no id.
+    assert (fenced["entries"][0]["target_key"], fenced["entries"][0]["ref"]) == ("arr", "")
+
+
 def test_a_dispute_label_is_cut_at_120_characters(
     monkeypatch: pytest.MonkeyPatch, disputed: _DisputeRead
 ) -> None:
@@ -1465,23 +1745,36 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("stale_section", 0),
         ("stale_term", 0),
         ("report", 0),
+        ("answer_report", 0),
         ("stale_verification", 0),
         ("review", 0),
         ("discussion_decision", 0),
+        ("decision_owner_inactive", 0),
+        ("decision_orphaned", 0),
         ("proposal", 0),
         ("link_suggestion", 0),
         ("change_request", 0),
         ("duplicate", 0),
         ("learning", 0),
         ("curator_draft", 0),
+        ("live_operation", 0),
         ("skill_draft", 0),
         ("document_draft", 0),
         ("suite_draft", 0),
         ("extractor_audit_due", 0),
         ("channel_pending_notice", 0),
         ("channel_proposed", 0),
+        ("observed_waiting", 0),
+        ("accountable_person_needed", 0),
+        ("acknowledgement_due", 0),
+        ("declaration_due", 0),
         ("question", 0),
         ("correction", 0),
+        ("labelled_output", 0),
+        ("publication_requested", 0),
+        ("publication_declined", 0),
+        ("label_item_gone", 0),
+        ("kept_person_inactive", 0),
         ("names_replaced", 0),
     ]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -1678,7 +1971,8 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
 ) -> None:
     """Fails when a writer's stale section does not carry the open drafts of its
     document with the sections each clears, another reader's carries any, or an entry
-    of another kind carries the field at all."""
+    of another kind carries the field at all; or when the entry, whose label spells the
+    path its mark stored, does not name `imported` to either reader."""
     stale_marks.rows = [
         {
             "source_uri": "guides/1.md",
@@ -1703,10 +1997,12 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
         clears=(("m-1", "Retries"),),
     )
     waiting_drafts.open_drafts = {("n", "guides/1.md"): [waiting]}
+    stale_marks.classes = {"guides/1.md": "external"}
     monkeypatch.setattr(knowledge_worklist.document_parses, "section_index", _no_index)
     _ch([]).install(monkeypatch)
     _as(monkeypatch, "writer")
     (stale,) = [e for e in _run().entries if e.kind == "stale_section"]
+    assert (stale.label, stale.source_class) == ("Retries", "imported")
     assert [d.model_dump() for d in stale.open_drafts or []] == [
         {
             "draft_id": str(uuid.UUID(int=1)),
@@ -1724,6 +2020,7 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
     _as(monkeypatch, "viewer")
     (stale,) = [e for e in _run().entries if e.kind == "stale_section"]
     assert stale.model_dump()["open_drafts"] is None
+    assert (stale.label, stale.source_class) == ("Retries", "imported")
     assert waiting_drafts.asked == [[("n", "guides/1.md")]]
     # Another kind's entry pays no tokens for the field.
     entry = stale.model_copy(update={"kind": "report"})
@@ -1821,6 +2118,42 @@ def test_a_channel_a_propose_item_offered_is_listed_to_an_admin_alone(
     assert [(e.kind, e.target_key, e.ref, e.state, e.label) for e in out.entries] == [
         ("channel_proposed", "eng-slack", "C0API", "proposed", "#c0api"),
         ("channel_proposed", "eng-slack", "C0WEB", "proposed", "#c0web"),
+    ]
+
+
+def test_a_channel_entry_names_the_class_of_its_label_and_is_fenced_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, slack_sources: _SlackSources
+) -> None:
+    """A channel entry's label is the channel's name, or its id while no name was read,
+    as the workspace gave them: text the sync stores `imported` on every copy it writes.
+    Fails when an entry of either channel kind names no class, or when the fence an MCP
+    answer passes through leaves its label as it is or changes the source's name
+    (`target_key`) or the channel's id (`ref`), which the confirmation takes."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    slack_sources.waiting("eng-slack", "C0API", "C0WEB")
+    slack_sources.proposed("ops-slack", "C0OPS")
+    slack_sources.details["eng-slack"]["slack_channels"]["C0WEB"]["name"] = ""
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "admin")
+    out = _run(kinds=["channel_pending_notice", "channel_proposed"])
+    assert sorted((e.kind, e.label, e.source_class) for e in out.entries) == [
+        ("channel_pending_notice", "#C0WEB", "imported"),
+        ("channel_pending_notice", "#c0api", "imported"),
+        ("channel_proposed", "#c0ops", "imported"),
+    ]
+    served = out.model_dump(mode="json")
+    fenced, count = fence_untrusted(served, "0a1b2c3d")
+    assert count == 3
+    assert fenced["entries"] == [
+        e | {"label": f"<<data label 0a1b2c3d>>\n{e['label']}\n<</data 0a1b2c3d>>"}
+        for e in served["entries"]
+    ]
+    # Each address is served exactly as stored.
+    assert sorted((e["target_key"], e["ref"]) for e in fenced["entries"]) == [
+        ("eng-slack", "C0API"),
+        ("eng-slack", "C0WEB"),
+        ("ops-slack", "C0OPS"),
     ]
 
 
@@ -1934,8 +2267,17 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
             {"kind": "entity_suggestion", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "stale_term", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "report", "cause": "role", "listing_role": "admin", "code": ""},
+            {"kind": "answer_report", "cause": "role", "listing_role": "admin", "code": ""},
+            {
+                "kind": "decision_owner_inactive",
+                "cause": "role",
+                "listing_role": "writer",
+                "code": "",
+            },
+            {"kind": "decision_orphaned", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "duplicate", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "curator_draft", "cause": "role", "listing_role": "admin", "code": ""},
+            {"kind": "live_operation", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "skill_draft", "cause": "role", "listing_role": "writer", "code": ""},
             {"kind": "document_draft", "cause": "role", "listing_role": "writer", "code": ""},
             {"kind": "suite_draft", "cause": "role", "listing_role": "admin", "code": ""},
@@ -1947,23 +2289,47 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
                 "code": "",
             },
             {"kind": "channel_proposed", "cause": "role", "listing_role": "admin", "code": ""},
+            {"kind": "observed_waiting", "cause": "role", "listing_role": "admin", "code": ""},
+            {
+                "kind": "accountable_person_needed",
+                "cause": "role",
+                "listing_role": "admin",
+                "code": "",
+            },
+            {"kind": "acknowledgement_due", "cause": "role", "listing_role": "admin", "code": ""},
+            {"kind": "declaration_due", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "correction", "cause": "role", "listing_role": "writer", "code": ""},
+            {
+                "kind": "kept_person_inactive",
+                "cause": "role",
+                "listing_role": "admin",
+                "code": "",
+            },
         ]
         assert out.entries == []
     assert reads == []
     # A writer is listed the skill drafts and not the entity suggestions, the possibly
-    # stale terms, the reports, the duplicates, the curator's drafted answers or the suites
-    # whose draft cases wait, which an admin lists.
+    # stale terms, the reports, the orphaned decisions, the duplicates, the curator's
+    # drafted answers or the suites whose draft cases wait, or the people who left with kept
+    # memories, which an admin lists.
     withheld_below_admin = [
         "entity_suggestion",
         "stale_term",
         "report",
+        "answer_report",
+        "decision_orphaned",
         "duplicate",
         "curator_draft",
+        "live_operation",
         "suite_draft",
         "extractor_audit_due",
         "channel_pending_notice",
         "channel_proposed",
+        "observed_waiting",
+        "accountable_person_needed",
+        "acknowledgement_due",
+        "declaration_due",
+        "kept_person_inactive",
     ]
     for role, withheld in (("writer", withheld_below_admin), ("admin", [])):
         _as(monkeypatch, role)
@@ -1995,14 +2361,22 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         assert k.listing_role in LISTING_ROLES == ("viewer", "writer", "admin")
         assert k.rule_version >= 1
     # decision.review admits a participant with read access for a meeting it was in, and a
-    # writer for any decision. memory.proposal_decide admits a writer for the session
+    # writer for any decision, the decisions of an owner who left included.
+    # memory.proposal_decide admits a writer for the session
     # memories it wrote in its own namespace; an accept takes an admin who did not propose
     # the row. knowledge.source.update changes a source only for an admin of its namespace.
+    # memory.delete_unreadable deletes a memory kept for another person only for an admin.
     assert above_op == [
         "discussion_decision",
+        "decision_owner_inactive",
         "proposal",
         "channel_pending_notice",
         "channel_proposed",
+        "observed_waiting",
+        "accountable_person_needed",
+        "acknowledgement_due",
+        "declaration_due",
+        "kept_person_inactive",
     ]
     # The kinds of memory rows are listed to every reader of the namespace, but the
     # duplicates, which only an admin lists, as memory.dedup_list. The proposals leave out
@@ -2031,12 +2405,17 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "correction": ("writer", "knowledge.corrections.apply", "admin", 1),
         # A drafted answer is its admins' to read and to decide.
         "curator_draft": ("admin", "learnings.review", "admin", 1),
+        # A proposed live operation is its admins' to read and to approve into the spec.
+        "live_operation": ("admin", "learnings.review", "admin", 1),
         # A writer revises a disputed definition; an admin's record that both apply is in
         # the reason's words.
         "definition_dispute": ("viewer", "memory.update_by_id", "writer", 1),
         # A meeting or chat decision is every reader's to see, a writer's to review and a
         # participant's to confirm.
         "discussion_decision": ("viewer", "decision.review", "writer", 1),
+        # The open decisions of an owner who left are a writer's to see and to review.
+        "decision_owner_inactive": ("writer", "decision.review", "writer", 1),
+        "decision_orphaned": ("admin", "decision.purge_orphaned", "admin", 1),
         # A seeder's candidate is every reader's to see, as learnings.list shows it, and
         # its admins' to decide.
         "learning": ("viewer", "learnings.review", "admin", 1),
@@ -2051,6 +2430,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "misleading_memory": ("viewer", "memory.update_by_id", "writer", 1),
         # The report queue is its admins' to list and to settle.
         "report": ("admin", "knowledge.reports.update", "admin", 1),
+        # An answer report is its namespace's admins' to list and to close.
+        "answer_report": ("admin", "assistant.feedback.close", "admin", 1),
         "review": ("viewer", "stewardship.review", "writer", 1),
         # A draft is its writers' to read and an admin's to decide.
         "skill_draft": ("writer", "skill.decide", "admin", 1),
@@ -2064,6 +2445,15 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "channel_pending_notice": ("admin", "knowledge.source.update", "admin", 1),
         # A channel a propose item offered is its admins' to list and to confirm.
         "channel_proposed": ("admin", "knowledge.source.update", "admin", 1),
+        # An observed source's waiting presenters are its admins' to list, and a
+        # cadence an admin sets admits them.
+        "observed_waiting": ("admin", "knowledge.source.update", "admin", 1),
+        # A binding whose accountable person left is its admins' to list and to rebind.
+        "accountable_person_needed": ("admin", "knowledge.source.update", "admin", 1),
+        # A source due an acknowledgement or a declaration is its admins' to list, and a
+        # person admin's acknowledgement or declaration settles it.
+        "acknowledgement_due": ("admin", "knowledge.source.update", "admin", 1),
+        "declaration_due": ("admin", "knowledge.source.update", "admin", 1),
         # A stale section is every reader's to see and a writer's to fix or confirm.
         "stale_section": ("viewer", "knowledge.update_metadata", "writer", 1),
         # A possibly stale vocabulary term is its admins' to read and to confirm, as only
@@ -2075,6 +2465,14 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A memory that names something of a replaced decision is every reader's to see and
         # a writer's to confirm once a person says it holds.
         "names_replaced": ("viewer", "memory.verify", "writer", 1),
+        "publication_declined": ("viewer", "memory.publish_request", "viewer", 1),
+        "publication_requested": ("viewer", "memory.publish_decline", "viewer", 1),
+        # A memory that reads for nobody as an item of its label left is every reader's
+        # to list, each shown the rows it may delete, and deleted by id.
+        "label_item_gone": ("viewer", "memory.delete_unreadable", "viewer", 1),
+        # The memories kept for a person who left are the namespace's admins' to list and
+        # to delete.
+        "kept_person_inactive": ("admin", "memory.delete_unreadable", "admin", 1),
         # An entity kind's suggestions are its admins' to list and to decide.
         "entity_suggestion": ("admin", "entity.decide", "admin", 1),
         # A suggestion is every reader's to see and a writer's to accept or reject.
@@ -2084,6 +2482,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A question is every reader's to see, for them or for anyone, and a writer's to
         # answer.
         "question": ("viewer", "question.answer", "writer", 1),
+        # A labelled output is every reader's to list, counted only to a holder of the
+        # label's declassify role or the target's admin, and a person's to declassify.
+        "labelled_output": ("viewer", "governance.declassify", "viewer", 1),
     }
     assert worklist_app.LISTERS["upstream_changed"] is upstream_worklist.list_upstream_changed
     assert worklist_app.LISTERS["stale_section"] is knowledge_worklist.stale_sections
@@ -2099,6 +2500,16 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert "channel_pending_notice" in worklist_app.ANY_CALLER
     assert worklist_app.LISTERS["channel_proposed"] is knowledge_worklist.channels_proposed
     assert "channel_proposed" in worklist_app.ANY_CALLER
+    assert worklist_app.LISTERS["observed_waiting"] is knowledge_worklist.observed_waiting
+    assert "observed_waiting" in worklist_app.ANY_CALLER
+    assert (
+        worklist_app.LISTERS["accountable_person_needed"]
+        is knowledge_worklist.accountable_people_needed
+    )
+    assert "accountable_person_needed" in worklist_app.ANY_CALLER
+    assert worklist_app.LISTERS["acknowledgement_due"] is knowledge_worklist.acknowledgements_due
+    assert worklist_app.LISTERS["declaration_due"] is knowledge_worklist.declarations_due
+    assert {"acknowledgement_due", "declaration_due"} <= worklist_app.ANY_CALLER
     # Nor the entity suggestions' read.
     assert (
         worklist_app.LISTERS["entity_suggestion"]
@@ -2106,10 +2517,27 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     )
     assert "entity_suggestion" in worklist_app.ANY_CALLER
     assert worklist_app.LISTERS["report"] is knowledge_worklist.open_reports
+    # The answer reports' read names no caller: every admin of the namespace reads the same.
+    assert worklist_app.LISTERS["answer_report"] is feedback_app.answer_reports_waiting
+    assert "answer_report" in worklist_app.ANY_CALLER
     assert worklist_app.LISTERS["curator_draft"] is worklist_app._curator_drafts
+    assert worklist_app.LISTERS["live_operation"] is worklist_app._operation_drafts
     assert worklist_app.LISTERS["correction"] is knowledge_worklist.corrections_waiting
     assert worklist_app.LISTERS["document_draft"] is knowledge_worklist.document_drafts_waiting
     assert "correction" not in worklist_app.ANY_CALLER
+    # The labelled outputs come after the corrections, and their lister reads its caller.
+    assert KINDS[-6].kind == "labelled_output"
+    # Then the publication requests naming the caller and the caller's declined ones.
+    assert [k.kind for k in KINDS[-5:-3]] == ["publication_requested", "publication_declined"]
+    assert worklist_app.LISTERS["publication_requested"] is publish_requests.requested_waiting
+    assert worklist_app.LISTERS["publication_declined"] is publish_requests.declined_waiting
+    # Then the memories that read for nobody: those whose items left, and those kept for
+    # people who left.
+    assert [k.kind for k in KINDS[-3:-1]] == ["label_item_gone", "kept_person_inactive"]
+    assert worklist_app.LISTERS["label_item_gone"] is items_gone.gone_waiting
+    assert worklist_app.LISTERS["kept_person_inactive"] is items_gone.kept_inactive_waiting
+    assert worklist_app.LISTERS["labelled_output"] is labelled_list.labelled_outputs_waiting
+    assert "labelled_output" not in worklist_app.ANY_CALLER
     # The kind is the table's last, so its read takes the time the others left.
     assert KINDS[-1].kind == "names_replaced"
     assert worklist_app.LISTERS["names_replaced"] is names_replaced_worklist.list_names_replaced
@@ -2118,13 +2546,21 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     # caller for an entry's count of other writers' rows alone: its total is the
     # namespace's whoever reads. The suggestion kind reads its caller for the held rows it
     # sees, as the proposals do, whatever its role, the misleading kind for its read scope,
-    # and the kinds of the change requests and of the replaced decisions for its label scope.
+    # the kinds of the change requests and of the replaced decisions for its label scope,
+    # the kind of owners who left counts and names the decisions the caller's label
+    # condition admits, whatever its role, the publication kinds list the requests
+    # naming the caller, or the caller's own, whatever its role, and the kind of people
+    # who left with kept memories answers a bot's token nothing.
     by_reach = {
         "upstream_changed",
         LINK_SUGGESTION,
         "change_request",
         "misleading_memory",
         "names_replaced",
+        "decision_owner_inactive",
+        "publication_requested",
+        "publication_declined",
+        "kept_person_inactive",
     }
     assert by_reach.isdisjoint(worklist_app.ANY_CALLER)
     assert worklist_app.LISTERS["misleading_memory"] is clean_up.misleading_memories
@@ -2500,6 +2936,51 @@ def test_every_caller_shares_the_read_of_a_kind_that_answers_them_all_the_same(
     assert [_read_number(out) for out in (first, *later)] == [1] + [2] * 39
 
 
+@pytest.mark.parametrize("any_caller", [True, False], ids=["any-caller", "per-caller"])
+def test_calls_under_two_label_scopes_share_no_read(
+    monkeypatch: pytest.MonkeyPatch, any_caller: bool
+) -> None:
+    """Fails when a call is answered by a read made under another label scope: one caller's
+    call for `group:x`, whose scope leaves out rows the caller alone reads, would be served
+    the rows read for the caller alone, whether the kind's read is shared by every caller
+    or by the calls of one."""
+    from server.auth import reach
+    from server.core import label_scope
+
+    _ch([]).install(monkeypatch)
+    entry = "finance#0:default_label"
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        bound = reach.current()
+        hides = bound is not None and bound.audience.kind == "group"
+        return LabelScope(
+            targets=targets, unheld={t: (entry,) for t in targets or ()} if hides else {}
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(worklist_app, "ANY_CALLER", frozenset({"report"} if any_caller else ()))
+    alone = reach.Reach(org="o")
+    group = reach.Reach(org="o", audience=reach.Audience("group", "x", "group:x"))
+
+    async def scenario() -> list[NamespaceWorklistOutput]:
+        (lister,) = _table(monkeypatch, _kind("report"), report=_Numbered("report")).values()
+        with reach.bound(alone):
+            first = asyncio.create_task(_call())
+        await lister.reading.wait()
+        with reach.bound(group):
+            shared = asyncio.create_task(_call())
+        with reach.bound(alone):
+            again = asyncio.create_task(_call())
+        await _asked()
+        # The group's call reads at once; the second call for the caller alone waits for
+        # the read after the first.
+        assert (lister.reads, lister.running) == (2, 1)
+        lister.gate.set()
+        return await asyncio.gather(first, shared, again)
+
+    assert [_read_number(out) for out in asyncio.run(scenario())] == [1, 2, 3]
+
+
 class _Unread:
     """A caller whose role and subject no lister may read."""
 
@@ -2514,21 +2995,27 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     skill_acts: list[dict[str, Any]],
     open_reports: list[dict[str, Any]],
     drafts: _DraftReads,
+    operation_drafts: _DraftReads,
     contradicted: list[dict[str, Any]],
     suites_with_drafts: list[dict[str, Any]],
     decision_queue: _DecisionQueue,
     slack_sources: _SlackSources,
     stale_terms: _StaleTerms,
     entity_suggestions: list[tuple[str, int, datetime]],
+    answer_reports: list[dict[str, Any]],
 ) -> None:
     """Fails when a kind is named in `ANY_CALLER` and its lister reads the caller: the
     answer made for one caller would be served to another."""
     assert set(worklist_app.LISTERS) >= worklist_app.ANY_CALLER
+    answer_reports.append(
+        {"run_id": "assistant-" + "a" * 32, "labeler": "ada", "label": "wrong", "ts": AT}
+    )
     slack_sources.waiting("eng-slack", "C0API")
     slack_sources.proposed("ops-slack", "C0OPS")
     entity_suggestions.append(("person", 4, AT))
     stale_terms.flag("customer", "changed")
     drafts.rows.append(_draft(1))
+    operation_drafts.rows.append(_operation_draft(1))
     decision_queue.keys.append(_decision_key(1))
     suites_with_drafts.append({"suite": "billing", "pending": 2, "oldest_at": AT})
     contradicted.extend(_contradiction(who) for who in ("human:ann", "human:bo"))
@@ -2555,14 +3042,21 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         }
 
     assert asyncio.run(scenario()) == {
+        "accountable_person_needed": 0,
+        "answer_report": 1,
         "channel_pending_notice": 1,
         "channel_proposed": 1,
+        "observed_waiting": 0,
+        "acknowledgement_due": 0,
+        "declaration_due": 0,
         "curator_draft": 1,
+        "decision_orphaned": 0,
         "definition_dispute": 1,
         "discussion_decision": 1,
         "document_draft": 0,
         "entity_suggestion": 1,
         "extractor_audit_due": 0,
+        "live_operation": 1,
         "report": 1,
         "review": 1,
         "skill_draft": 1,
@@ -2874,23 +3368,36 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("stale_section", 0),
         ("stale_term", 0),
         ("report", 0),
+        ("answer_report", 0),
         ("stale_verification", 0),
         ("review", 0),
         ("discussion_decision", 0),
+        ("decision_owner_inactive", 0),
+        ("decision_orphaned", 0),
         ("proposal", 1),
         ("link_suggestion", 0),
         ("change_request", 0),
         ("duplicate", 0),
         ("learning", 0),
         ("curator_draft", 0),
+        ("live_operation", 0),
         ("skill_draft", 0),
         ("document_draft", 0),
         ("suite_draft", 0),
         ("extractor_audit_due", 0),
         ("channel_pending_notice", 0),
         ("channel_proposed", 0),
+        ("observed_waiting", 0),
+        ("accountable_person_needed", 0),
+        ("acknowledgement_due", 0),
+        ("declaration_due", 0),
         ("question", 0),
         ("correction", 0),
+        ("labelled_output", 0),
+        ("publication_requested", 0),
+        ("publication_declined", 0),
+        ("label_item_gone", 0),
+        ("kept_person_inactive", 0),
         ("names_replaced", 0),
     ]
     assert ch.statements(RANKING)[1].params["lim"] == 1
@@ -2932,6 +3439,12 @@ def test_a_row_item_keeps_every_field_it_had_and_none_is_null() -> None:
         "origin": (Origin | None, None),
         "check_flags": (list[CheckFlagOut] | None, None),
         "confirmation": (Confirmation | None, None),
+        "decision_maker": (str | None, None),
+        "decision_maker_basis": (Basis | None, None),
+        "owner": (str | None, None),
+        "owner_basis": (Basis | None, None),
+        "due": (date | None, None),
+        "due_basis": (Basis | None, None),
         "kind_state": (KindState | None, None),
     }
     fields = WorklistItem.model_fields
@@ -3039,23 +3552,36 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "stale_section",
         "stale_term",
         "report",
+        "answer_report",
         "stale_verification",
         "review",
         "discussion_decision",
+        "decision_owner_inactive",
+        "decision_orphaned",
         "proposal",
         "link_suggestion",
         "change_request",
         "duplicate",
         "learning",
         "curator_draft",
+        "live_operation",
         "skill_draft",
         "document_draft",
         "suite_draft",
         "extractor_audit_due",
         "channel_pending_notice",
         "channel_proposed",
+        "observed_waiting",
+        "accountable_person_needed",
+        "acknowledgement_due",
+        "declaration_due",
         "question",
         "correction",
+        "labelled_output",
+        "publication_requested",
+        "publication_declined",
+        "label_item_gone",
+        "kept_person_inactive",
         "names_replaced",
     ]
     assert [(i.kind, i.memory_id) for i in out.items] == [
@@ -3279,7 +3805,7 @@ def test_every_statement_runs_inside_the_published_barrier(
 
     def read(rows: list[dict[str, Any]]) -> Any:
         def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            inside.append(pg_validation._published.get())
+            inside.append(pg_validation._published.get() is not None)
             return rows
 
         return answer
@@ -3292,7 +3818,7 @@ def test_every_statement_runs_inside_the_published_barrier(
     _run()
     assert admitted == [("o", ["n"])]
     assert inside == [True, True, True, True]
-    assert pg_validation._published.get() is False
+    assert pg_validation._published.get() is None
 
 
 def test_every_lister_runs_inside_the_read_barrier(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3315,7 +3841,7 @@ def test_every_lister_runs_inside_the_read_barrier(monkeypatch: pytest.MonkeyPat
     # One barrier for the call; a listed kind, a counted kind and a failing one read in it.
     assert admitted == [("o", ["n"])]
     assert (listers["report"].inside, listers["review"].inside) == ([True], [True])
-    assert pg_validation._published.get() is False
+    assert pg_validation._published.get() is None
 
 
 def test_the_barriers_refusal_fails_the_call_before_any_read(
@@ -3360,11 +3886,14 @@ def test_window_and_limit_bounds() -> None:
         NamespaceWorklistInput(org="o", namespace="n", **good)
     default = NamespaceWorklistInput(org="o", namespace="n")
     assert (default.window_days, default.limit, default.kinds) == (30, 10, None)
-    # At most 20 names of at most 64 characters, so an echoed unknown name stays small.
-    for bad in (["k"] * 21, ["k" * 65]):
+    # At most 64 names of at most 64 characters, so an echoed unknown name stays small and
+    # a call may name every kind the table holds.
+    assert len(KINDS) <= 64
+    for bad in (["k"] * 65, ["k" * 65]):
         with pytest.raises(ValidationError):
             NamespaceWorklistInput(org="o", namespace="n", kinds=bad)
-    NamespaceWorklistInput(org="o", namespace="n", kinds=["k" * 64] * 20)
+    NamespaceWorklistInput(org="o", namespace="n", kinds=["k"] * 21)
+    NamespaceWorklistInput(org="o", namespace="n", kinds=["k" * 64] * 64)
 
 
 def test_the_wire_text_names_no_op() -> None:
@@ -4042,21 +4571,20 @@ def _where(sql: str) -> str:
     return re.split(r" (?:ORDER BY|LIMIT) ", after, maxsplit=1)[0]
 
 
-def _draft_statements() -> tuple[Any, Any]:
-    """The count and the list as the store issues them, read sequentially."""
+def _draft_statements(source_kind: str = CURATOR_DRAFT_KIND) -> tuple[Any, Any]:
+    """The count and the list of the open drafts of `source_kind` as the store issues
+    them, read sequentially."""
     ch = RecordingCH().on("count() AS n", [{"n": 0}]).on(DRAFTS, [])
     sequential: list[bool] = []
 
     class _Reads(RecordingCH):
-        def _read(
-            self, kind: str, sql: str, params: dict[str, Any] | None, external_data: Any = None
-        ) -> Any:
+        def _read(self, *args: Any, **kwargs: Any) -> Any:
             sequential.append(sequential_reads_var.get())
-            return ch._read(kind, sql, params, external_data)
+            return ch._read(*args, **kwargs)
 
     reads = _Reads()
-    asyncio.run(DRAFT_COUNT("o", "n", limit=1001, ch=reads))
-    asyncio.run(DRAFT_ROWS("o", "n", limit=10, ch=reads))
+    asyncio.run(DRAFT_COUNT("o", "n", source_kind, limit=1001, ch=reads))
+    asyncio.run(DRAFT_ROWS("o", "n", source_kind, limit=10, ch=reads))
     # Both read what every landed write left: a draft just written or decided is seen.
     assert sequential == [True, True]
     count, rows = ch.calls
@@ -4096,6 +4624,21 @@ def test_the_draft_list_and_the_count_share_one_predicate() -> None:
         "AND status = 'pending' AND proposed_value != ''"
     )
     assert count.params == {"org": "o", "ns": "n", "kind": CURATOR_DRAFT_KIND, "lim": 1001}
+
+
+def test_the_proposed_operation_reads_share_the_open_draft_predicate() -> None:
+    """Fails when the count and the list of the proposed live operations filter apart,
+    read another kind, read a replica behind the last decision, or the list leaves out
+    the value its entry is named from."""
+    count, rows = _draft_statements(LIVE_OPERATION_DRAFT_KIND)
+    assert _where(count.sql) == _where(rows.sql) == _where(_draft_statements()[1].sql)
+    sql = " ".join(rows.sql.split())
+    assert sql.split(" FROM loom.learnings_queue", 1)[0] == (
+        "SELECT toString(candidate_id) AS candidate_id, proposed_value, proposed_at"
+    )
+    assert sql.endswith("ORDER BY proposed_at ASC, candidate_id ASC LIMIT {lim:UInt32}")
+    assert count.params == {"org": "o", "ns": "n", "kind": LIVE_OPERATION_DRAFT_KIND, "lim": 1001}
+    assert rows.params == {"org": "o", "ns": "n", "kind": LIVE_OPERATION_DRAFT_KIND, "lim": 10}
 
 
 def test_the_draft_count_past_its_cap_marks_the_kind_capped(
@@ -4191,6 +4734,49 @@ def test_a_caller_below_admin_never_reaches_the_draft_lister(
     _as(monkeypatch, "admin")
     assert [e.ref for e in _run().entries if e.kind == "curator_draft"] == [_id(1)]
     assert (drafts.counts, drafts.lists) == ([1001], [10])
+
+
+def test_a_proposed_operation_is_counted_under_its_own_kind_and_names_its_source(
+    monkeypatch: pytest.MonkeyPatch,
+    operation_drafts: _DraftReads,
+    pending_learnings: _LearningReads,
+) -> None:
+    """Fails when a proposed live operation is counted among an admin's learnings, whose
+    tab does not review it, when its entry carries its statement or does not name the
+    candidate, its live source and its operation, or when a caller below admin reaches
+    its reads. A namespace's name may hold `/`, a live source's never does."""
+    operation_drafts.rows = [_operation_draft(1, "team/a"), _operation_draft(2)]
+    pending_learnings.rows = [
+        _learning(3, source_kind=LIVE_OPERATION_DRAFT_KIND),
+        _learning(4),
+    ]
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "admin")
+    out = _run()
+    kind = next(k for k in out.kinds if k.kind == LIVE_OPERATION_DRAFT_KIND)
+    assert (kind.total, kind.capped, kind.listing_role) == (2, False, "admin")
+    assert (kind.settle_op, kind.settle_role) == ("learnings.review", "admin")
+    assert next(k for k in out.kinds if k.kind == "learning").total == 1
+    entries = [e for e in out.entries if e.kind == LIVE_OPERATION_DRAFT_KIND]
+    assert [(e.target_kind, e.target_key, e.ref, e.label, e.state) for e in entries] == [
+        ("live_source", "events", _id(1), f"events/proven_{1:012x}", "pending"),
+        ("live_source", "events", _id(2), f"events/proven_{2:012x}", "pending"),
+    ]
+    assert [e.waiting_since for e in entries] == [AT + timedelta(seconds=n) for n in (1, 2)]
+    assert "SELECT count()" not in out.model_dump_json()
+    assert (operation_drafts.counts, operation_drafts.lists) == ([1001], [10])
+    for role in ("writer", "viewer"):
+        _as(monkeypatch, role)
+        out = _run()
+        assert [n.model_dump() for n in out.not_listed if n.kind == LIVE_OPERATION_DRAFT_KIND] == [
+            {
+                "kind": LIVE_OPERATION_DRAFT_KIND,
+                "cause": "role",
+                "listing_role": "admin",
+                "code": "",
+            }
+        ]
+    assert (operation_drafts.counts, operation_drafts.lists) == ([1001], [10])
 
 
 def _correction_kind(out: NamespaceWorklistOutput) -> Any:
@@ -4594,8 +5180,9 @@ def test_a_learning_entry_names_the_candidate_and_its_seeder_and_no_text(
         ("team/fact-2", _id(2), "assistant_turn", "bot"),
         ("team/fact-1", _id(1), "memory_supporters", SENTINEL),
     ]
-    # An admin is counted every seeder's candidates but the drafted answers.
-    assert set(pending_learnings.excluded) == {(CURATOR_DRAFT_KIND,)}
+    # An admin is counted every seeder's candidates but the drafted answers and the
+    # proposed operations, kinds of their own.
+    assert set(pending_learnings.excluded) == {(CURATOR_DRAFT_KIND, LIVE_OPERATION_DRAFT_KIND)}
     dumped = out.model_dump_json()
     assert "Proposed fact text" not in dumped and "Proposed rationale" not in dumped
     # The count stops one past the cap.
@@ -4661,9 +5248,9 @@ def test_the_learning_statements_share_a_predicate_and_list_the_newest_first() -
 def test_a_discussion_decision_is_listed_as_the_review_queue_lists_it_by_default(
     monkeypatch: pytest.MonkeyPatch, decision_queue: _DecisionQueue
 ) -> None:
-    """Fails when the meeting and chat decisions no person confirmed are not counted, when
-    the count is not the review queue's default view (both origins, the last 30 days), or
-    when it reads the caller's conversations."""
+    """Fails when the decisions that wait for a person are not counted, when the count is
+    not the review queue's default view (every mined origin and the recorded decisions,
+    its default kinds, the last 30 days), or when it reads the caller's items."""
     monkeypatch.setattr(worklist_app, "utc_now", lambda: datetime(2026, 3, 1, tzinfo=UTC))
     _as(monkeypatch, "viewer")
     _ch([]).install(monkeypatch)
@@ -4677,11 +5264,11 @@ def test_a_discussion_decision_is_listed_as_the_review_queue_lists_it_by_default
         "writer",
     )
     assert [(e.target_key, e.ref, e.state, e.target_kind, e.agent) for e in out.entries] == [
-        ("decision:topic-1", _id(1), "meeting", "memory", EXTRACTOR_AGENT)
+        ("decision:topic-1", _id(1), "unconfirmed", "memory", EXTRACTOR_AGENT)
     ]
     assert out.entries[0].waiting_since == AT + timedelta(minutes=1)
     (asked, *_) = decision_queue.filters
-    assert asked.origins == ("meeting", "chat")
+    assert asked.origins == (*MINED_ORIGINS, "recorded") and asked.kinds == DEFAULT_KINDS
     assert asked.since == datetime(2026, 1, 30, tzinfo=UTC)
     assert not asked.participant_mine
     assert decision_queue.aliases == [()]
@@ -4701,6 +5288,186 @@ def test_the_discussion_kind_is_unavailable_while_a_replica_reads_no_review_reco
         (n.kind, n.cause, n.code) for n in out.not_listed
     ]
     assert decision_queue.limits == []
+
+
+def test_an_owner_who_left_is_listed_to_a_writer_with_the_count_of_open_decisions(
+    monkeypatch: pytest.MonkeyPatch, owners_who_left: _OwnersWhoLeft
+) -> None:
+    """Fails when the open decisions of an owner who left are not one entry per person
+    with the count, when the entry is not named by the owner as the decision quotes them,
+    when the count is served on an entry of another kind, or when the count of people
+    is cut to the limit."""
+    _as(monkeypatch, "writer")
+    _ch([]).install(monkeypatch)
+    owners_who_left.counts.extend([_left(1, 3), _left(2, 1)])
+    owners_who_left.names = {"decision:topic-1": "Ann Lee"}
+    out = _run(kinds=["decision_owner_inactive"], limit=1)
+    kind = _kind_named(out, "decision_owner_inactive")
+    assert (kind.total, kind.truncated, kind.settle_op, kind.settle_role) == (
+        2,
+        True,
+        "decision.review",
+        "writer",
+    )
+    (entry,) = out.entries
+    assert (entry.label, entry.open_count, entry.target_kind, entry.target_key) == (
+        "Ann Lee",
+        3,
+        "memory",
+        "decision:topic-1",
+    )
+    # The oldest decision's id and writer: what decision.review and `loom review show` take.
+    assert (entry.ref, entry.agent) == ("id-1", "bot")
+    assert entry.waiting_since == AT
+    assert '"open_count":3' in entry.model_dump_json()
+    # The second person's oldest decision quotes no owner: the entry says who it is for.
+    out = _run(kinds=["decision_owner_inactive"], limit=5)
+    assert [(e.label, e.open_count) for e in out.entries] == [
+        ("Ann Lee", 3),
+        (decision_owners_app.UNNAMED, 1),
+    ]
+    # The count is sent whenever it is set, an entity kind's as before, and an entry of a
+    # kind that keeps none answers as before: no count key at all.
+    suggested = WorklistEntry(**{**vars(_entry(ENTITY_SUGGESTION, 1)), "open_count": 2})
+    assert suggested.model_dump()["open_count"] == 2
+    other = WorklistEntry(**vars(_entry("stale_section", 1)))
+    assert "open_count" not in other.model_dump()
+
+
+@pytest.mark.usefixtures("trust_reads")
+@pytest.mark.parametrize(
+    ("row_class", "record_class", "named"),
+    [
+        ("derived", "external", "external"),
+        ("asserted", "imported", "imported"),
+        # A row that stores no class is read as copied text, `imported` over `external`.
+        ("", "external", "imported"),
+        ("", "derived", "imported"),
+        # A record that stores no class, and no record: the class the row stores.
+        ("", "", ""),
+        ("", None, ""),
+        ("derived", None, "derived"),
+    ],
+)
+def test_a_listed_decision_names_the_class_its_record_is_read_by(
+    monkeypatch: pytest.MonkeyPatch,
+    records: SimpleNamespace,  # noqa: F811
+    row_class: str,
+    record_class: str | None,
+    named: str,
+) -> None:
+    """A decision row that waits under a kind, with the people of its writer's active
+    record. Fails when the item serves the people of a record a copy wrote under the
+    class its row stores, when a row that stores no class is named `external` under such
+    a record, or when a row with no record, or one whose record stores no class, names
+    another class than the one it stores."""
+    _as(monkeypatch, "writer")
+    waiting = _row("proposal", 1, memory_type="decision", source_class=row_class)
+    if record_class is not None:
+        records.by_ns = {"n": [_classed_record(waiting, record_class)]}
+    _ch([waiting]).install(monkeypatch)
+    (item,) = _run(kinds=["proposal"]).items
+    assert (item.kind, item.memory_type, item.source_class) == ("proposal", "decision", named)
+    assert item.owner == (None if record_class is None else "Ben Lee")
+    assert records.calls == [("n", ["k1"])]
+
+
+@pytest.mark.usefixtures("trust_reads")
+@pytest.mark.parametrize("recorded", [False, True], ids=["no_record", "a_record_with_no_class"])
+@pytest.mark.parametrize("explain", [False, True], ids=["lean", "whole"])
+def test_an_item_whose_row_stores_no_class_is_fenced_as_copied_text_over_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+    records: SimpleNamespace,  # noqa: F811
+    recorded: bool,
+    explain: bool,
+) -> None:
+    """A decision row that waits under a kind and stores no class, with no record and
+    under a record that stores none, read over MCP. The item names the class its row
+    stores, '', which a lean answer leaves out, and the fence reads it as copied text, as
+    `memory.get` names `imported` for the same row: its type and its record's people are
+    fenced as data in the text block and in `structuredContent`. Fails when either reaches
+    a model as written, or when the item names another class than the one stored."""
+    from server.memory.domain import prompt_fence
+    from server.transport import mcp_tools
+    from tests.unit.test_untrusted_fence import _claude_code
+
+    nonce = "0a1b2c3d"
+    _as(monkeypatch, "writer")
+    waiting = _row("proposal", 1, memory_type="decision", source_class="")
+    if recorded:
+        records.by_ns = {"team": [_classed_record(waiting, "")]}
+    _ch([waiting]).install(monkeypatch)
+    monkeypatch.setattr(prompt_fence, "new_nonce", lambda *parts: nonce)
+    call = _claude_code(monkeypatch)
+    try:
+        result = call("loom_namespace_worklist", {"kinds": ["proposal"], "explain": explain})
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+
+    fenced = {"memory_type": "decision"}
+    if recorded:
+        fenced |= {"decision_maker": "Ana Ruiz", "owner": "Ben Lee"}
+    note, _, text = result["content"][0]["text"].partition("\n")
+    assert note == prompt_fence.UNTRUSTED_NOTE
+    for sent in (result["structuredContent"], json.loads(text)):
+        (item,) = sent["items"]
+        assert (item["kind"], item["memory_key"]) == ("proposal", "k1")
+        assert {k: item.get(k) for k in fenced} == {
+            k: prompt_fence.fence_data(k, v, nonce) for k, v in fenced.items()
+        }
+        assert item.get("source_class", "") == "" and ("source_class" in item) is explain
+        assert item.get("owner_basis") == ("reviewed" if recorded else None)
+
+
+def test_an_owner_a_copied_decision_quotes_is_served_with_its_class_and_fenced_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, owners_who_left: _OwnersWhoLeft
+) -> None:
+    """Fails when the entry of an owner who left does not name the copied class of the
+    decision its label quotes, when the fence an MCP answer passes through leaves that
+    label as it is, or when an entry over a decision written in Loom names a class or is
+    fenced."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    _as(monkeypatch, "writer")
+    _ch([]).install(monkeypatch)
+    owners_who_left.counts.extend([_left(1, 3), _left(2, 1)])
+    owners_who_left.names = {"decision:topic-1": "Ann Lee", "decision:topic-2": "Bo Chen"}
+    owners_who_left.classes = {"decision:topic-1": "external"}
+    out = _run(kinds=["decision_owner_inactive"], limit=5)
+    copied, written = out.entries
+    assert (copied.label, copied.source_class) == ("Ann Lee", "external")
+    assert (written.label, written.source_class) == ("Bo Chen", None)
+    served = out.model_dump(mode="json")
+    assert [e.get("source_class") for e in served["entries"]] == ["external", None]
+    assert "source_class" not in served["entries"][1]
+    fenced, count = fence_untrusted(served, "0a1b2c3d")
+    assert count == 1
+    assert fenced["entries"][0] == served["entries"][0] | {
+        "label": "<<data label 0a1b2c3d>>\nAnn Lee\n<</data 0a1b2c3d>>"
+    }
+    assert fenced["entries"][1] == served["entries"][1]
+
+
+def test_an_owner_who_left_is_not_listed_to_a_viewer_and_a_directory_failure_fails_the_kind(
+    monkeypatch: pytest.MonkeyPatch, owners_who_left: _OwnersWhoLeft
+) -> None:
+    """Fails when a viewer learns who left or how many decisions they own, or when a
+    directory that cannot be read answers that nobody left, or fails the whole call."""
+    _ch([]).install(monkeypatch)
+    owners_who_left.counts.append(_left(1, 3))
+    _as(monkeypatch, "viewer")
+    out = _run()
+    assert all(k.kind != "decision_owner_inactive" for k in out.kinds)
+    assert ("decision_owner_inactive", "role", "writer") in [
+        (n.kind, n.cause, n.listing_role) for n in out.not_listed
+    ]
+    assert all(e.kind != "decision_owner_inactive" for e in out.entries)
+    _as(monkeypatch, "writer")
+    owners_who_left.error = BackendUnavailableError("the directory read failed")
+    out = _run()
+    assert all(k.kind != "decision_owner_inactive" for k in out.kinds)
+    assert ("decision_owner_inactive", "unavailable") in [(n.kind, n.cause) for n in out.not_listed]
+    assert any(k.kind == "conflict" for k in out.kinds)
 
 
 def test_the_suggestion_kind_says_why_no_suggestion_is_made(
@@ -4933,6 +5700,7 @@ def test_entity_suggestions_count_their_kinds_and_each_kinds_open_suggestions(
     assert {k["kind"] for k in served["kinds"] if k.get("open_total") is not None} == {
         "entity_suggestion"
     }
+    # An entry of a kind that keeps no count leaves the key out.
     other = WorklistEntry(
         kind="report",
         target_kind="document",
@@ -4943,6 +5711,5 @@ def test_entity_suggestions_count_their_kinds_and_each_kinds_open_suggestions(
         state="open",
         label="a",
         waiting_since=AT,
-        open_count=2,
     )
     assert "open_count" not in other.model_dump(mode="json")

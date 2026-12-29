@@ -149,7 +149,8 @@ class HeldScope:
     # Namespaces of the scope with an active hold, and in a replay after a ClickHouse
     # restore those of the heads its erasure covered (`steps_held.covered_heads`).
     namespaces: tuple[str, ...]
-    # (mirror, namespace) of each mirror of `namespaces`, which its namespace's holds keep
+    # (copy, namespace) of each mirror or derived shadow of `namespaces`, which its
+    # namespace's holds keep
     mirrors: tuple[tuple[str, str], ...] = ()
     # (namespace, source_uri, source_name) of the held documents of the scope: those with
     # a row in it, and for a user's scope also those that name an original of the user's

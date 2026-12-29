@@ -33,7 +33,7 @@ from server.knowledge.domain.discussion import (
 )
 from server.settings import settings
 
-AutomatedSenders = Literal["exclude", "include"]
+AutomatedSenders = Literal["include", "exclude"]
 # The headers a message keeps, by lower-cased name: the ones that mark automated mail.
 AUTOMATED_HEADERS: Final = ("auto-submitted", "precedence", "x-autoreply", "x-autorespond")
 # Local parts of the addresses only machines send from.
@@ -45,6 +45,10 @@ SIGNATURE_DELIMITER: Final = "-- "
 NO_NEW_TEXT: Final = "(no new text)"
 ENCRYPTED_TEXT: Final = "Body not stored: the message is encrypted."
 OMITTED_TEXT: Final = "Body not stored: the sender is outside the organization."
+# The item type of a thread part's turn map.
+ITEM_TYPE: Final = "email_thread"
+# The head line that names a part's participants.
+PARTICIPANTS_HEAD: Final = "Participants: "
 # `precedence` values of bulk mail: automated while nobody answers in the thread. Not
 # `list`, which a list manager stamps on every post it relays, a person's included.
 _BULK: Final = frozenset({"bulk", "junk"})
@@ -125,8 +129,9 @@ class EmailThreadRecord:
     # them, and their turns are a bot's.
     automated: frozenset[str] = frozenset()
     # For a continuation, the messages of the parts before that this part's messages
-    # answer, and the last message of the part before, oldest first: read only to strip
-    # the copies they quote, never shown.
+    # answer, and the last message of the part before, oldest first; and any message a
+    # source's sender rules leave out of the thread: read only to strip the copies they
+    # quote, never shown.
     context: tuple[EmailMessage, ...] = ()
 
 
@@ -154,7 +159,7 @@ class ComposedThread:
         """The document's turn map: a thread's turns are its messages, as a chat's are."""
         return TurnMap(
             "chat",
-            "email_thread",
+            ITEM_TYPE,
             self.item_time,
             "turn",
             None,
@@ -165,6 +170,11 @@ class ComposedThread:
             (),
             False,
         )
+
+
+def sent_order(m: EmailMessage) -> tuple[datetime, str]:
+    """The order messages are read in: by when they were sent, then by id."""
+    return (m.sent_at, m.message_id)
 
 
 def thread_records(
@@ -191,7 +201,7 @@ def thread_records(
         per_thread_max = settings.knowledge_mail_messages_per_thread_max
     window = timedelta(days=window_days)
     known: dict[str, EmailMessage] = {}  # by id, oldest first
-    for m in sorted(messages, key=lambda each: (each.sent_at, each.message_id)):
+    for m in sorted(messages, key=sent_order):
         known.setdefault(m.message_id, m)
     keys: dict[str, str] = {}
     threads: dict[str, list[EmailMessage]] = {}
@@ -277,7 +287,7 @@ def _context(
     and `last`, the part before's last message, oldest first, so `last` comes last."""
     found = {a.message_id: a for m in part if (a := _answered_message(m, earlier)) is not None}
     found[last.message_id] = last
-    return tuple(sorted(found.values(), key=lambda each: (each.sent_at, each.message_id)))
+    return tuple(sorted(found.values(), key=sent_order))
 
 
 def _parts(kept: Sequence[EmailMessage], window: timedelta, most: int) -> list[list[EmailMessage]]:
@@ -346,8 +356,9 @@ def compose_thread(
     The text is a head (`# <subject>`, the participants, and for a continuation the part it
     continues), then per message, oldest first, `<sender> wrote at <time>:` over its own
     text: the body without the history it quotes (`strip_quotes`, against the message it
-    answers, else the one before it, in this part or, for a continuation, the part before)
-    and without its signature, then its attachments' names and sizes. An encrypted body,
+    answers, else the one sent before it, in this part or among those the record reads
+    only to strip such copies, `EmailThreadRecord.context`) and without its signature,
+    then its attachments' names and sizes. An encrypted body,
     or one the source's terms leave out, keeps its turn with a line that says so. Past
     `max_bytes` the head and the first message stay, the oldest messages after it leave
     first and one line counts them; no block is cut. A message whose HTML body was not yet
@@ -357,14 +368,18 @@ def compose_thread(
     shown, index, participants = _participants(record)
     head = [f"# {record.subject}"]
     if shown:
-        head.append("Participants: " + ", ".join(who.shown() for who in shown))
+        head.append(PARTICIPANTS_HEAD + ", ".join(who.shown() for who in shown))
     if record.continues:
         head.append(f"Continues: {record.continues}")
     blocks: list[tuple[str, EmailMessage]] = []
     stripped = encrypted = omitted = 0
     known = {m.message_id: m for m in (*record.context, *record.messages)}
-    previous = record.context[-1] if record.context else None
-    for m in record.messages:
+    own = {m.message_id for m in record.messages}
+    previous: EmailMessage | None = None
+    for m in sorted(known.values(), key=sent_order):
+        if m.message_id not in own:
+            previous = m  # read only to strip the copy a later message quotes
+            continue
         if m.encrypted:
             encrypted += 1
             text = ENCRYPTED_TEXT
@@ -437,6 +452,15 @@ def _participants(
         {k: i for i, k in enumerate(order)},
         tuple(Participant(a.name or a.address, a.address, "", _machine_address(a)) for a in shown),
     )
+
+
+def participants_line(participants: Iterable[Participant]) -> str:
+    """The head's line naming `participants`, each as the head shows the address it was
+    built from (`EmailAddress.shown`); '' for none."""
+    shown = [
+        EmailAddress("" if p.name == p.email else p.name, p.email).shown() for p in participants
+    ]
+    return PARTICIPANTS_HEAD + ", ".join(shown) if shown else ""
 
 
 def _answered_message(m: EmailMessage, known: Mapping[str, EmailMessage]) -> EmailMessage | None:
@@ -667,9 +691,11 @@ __all__ = [
     "AUTOMATED_HEADERS",
     "AUTOMATED_LOCAL_PARTS",
     "ENCRYPTED_TEXT",
+    "ITEM_TYPE",
     "MAX_QUOTE_SCAN",
     "NO_NEW_TEXT",
     "OMITTED_TEXT",
+    "PARTICIPANTS_HEAD",
     "SIGNATURE_DELIMITER",
     "AutomatedSenders",
     "ComposedThread",
@@ -679,6 +705,8 @@ __all__ = [
     "MailThreads",
     "automated",
     "compose_thread",
+    "participants_line",
+    "sent_order",
     "strip_quotes",
     "strip_signature",
     "thread_records",

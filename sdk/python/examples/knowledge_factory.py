@@ -55,7 +55,7 @@ from types import ModuleType
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from loom import Agent, LoomError
+from loom import Agent, LoomError, NotAppliedError
 
 MODE = "deterministic"
 REVIEWER, CURATOR, REPORTER = "reviewer", "curator", "reporter"
@@ -240,6 +240,7 @@ NEEDS: dict[str, list[str]] = {
         "memory_type",
         "if_match_sha256",
         "proposed",
+        "labels",
     ],
     "memory.get": ["memory_key"],
     "memory.promote": ["memory_key", "approved_sha256", "rationale"],
@@ -549,29 +550,35 @@ class Stop(Exception):
 @dataclass(frozen=True)
 class Answer:
     """One call as it ended: the body of a 200, or the status and code of an error.
-    `status` is 0 when no response arrived or the client could not read the one that
-    did, and `code` then says which."""
+    `status` is 0 when no response arrived, the client could not read the one that
+    did, or the SDK refused a 2xx answer that did not apply a sent field
+    (`not_applied` names them), and `code` then says which."""
 
     data: dict[str, Any]
     status: int
     code: str = ""
     request_id: str = ""
     detail: dict[str, Any] = field(default_factory=dict)
+    # The fields a `NotAppliedError` names: sent fields the 2xx answer did not apply.
+    not_applied: tuple[str, ...] = ()
 
     @classmethod
     def of(cls, error: LoomError) -> Answer:
         """An SDK error, as `run` and `cleanup` both hold and print it. An error below
-        400 is an answer the SDK could not read, such as a proxy's page under a 200: the
-        server may have acted, as when no response arrives. The code is the server's
-        own: the SDK names a class for a status that carries none."""
+        400 is an answer the SDK could not read, such as a proxy's page under a 200, or
+        a 2xx it refused for a sent field the server did not apply: the server may have
+        acted, as when no response arrives. The code is the server's own: the SDK names
+        a class for a status that carries none."""
         status = error.status if error.status >= 400 else 0
         code = str(error.detail.get("code") or ("" if status else error.code))
-        return cls({}, status, code, error.request_id, dict(error.detail))
+        fields = error.fields if isinstance(error, NotAppliedError) else ()
+        return cls({}, status, code, error.request_id, dict(error.detail), fields)
 
     @property
     def refused(self) -> bool:
         """Whether the call ended in a refusal, a 4xx: the server did nothing for it.
-        After a 5xx, no response, or an answer the client could not read, it may have acted."""
+        After a 5xx, no response, or an answer the client could not read or refused, it
+        may have acted."""
         return 400 <= self.status < 500
 
     @property
@@ -1650,9 +1657,10 @@ class Factory:
         )
         self.check("procedure_added", added.get("memory_key") == PROCEDURE_KEY)
         personal = self.fixture["curation.json"]["personal_request"]
-        wrote = await self.call(
-            REPORTER, "memory.set", namespace=self.own, memory_key=PERSONAL_KEY, value=personal
-        )
+        # The reporter, a service account, has read nothing yet: its request is content from
+        # outside Loom (`labels: []`), which a bot's write that read nothing declares.
+        mine = {"namespace": self.own, "memory_key": PERSONAL_KEY, "labels": []}
+        wrote = await self.call(REPORTER, "memory.set", value=personal, **mine)
         self.check("personal_request_written", wrote.get("status") == "active")
         read = "memory.get before the first promotion"
         self.entry()["revision"] = revision(row, self.team, DEFINITION_KEY, read)

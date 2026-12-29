@@ -50,6 +50,7 @@ import {
   BackendUnavailable,
   classed,
   connectFailed,
+  DelegationRequired,
   errorFromResponse,
   INVALID_RESPONSE_CODE,
   LoomError,
@@ -75,6 +76,13 @@ import {
 } from "./logging.js";
 import type { TokenProvider } from "./machine.js";
 import { AUDIENCE_HEADER, checkApplied } from "./not-applied.js";
+import {
+  AUTOMATIC_READ,
+  type AutomaticPerItem,
+  asAutomaticPerItem,
+  DEFAULT_AUTOMATIC_PER_ITEM,
+  READ_HEADER,
+} from "./per-item.js";
 import { protectEventStream } from "./protected-stream.js";
 import {
   backoffDelayMs,
@@ -118,6 +126,13 @@ export interface TransportOptions {
    * and sends nothing. `enforced` is kept for the transport's life, `pending` for 30 s.
    */
   requireWriteLabels?: boolean;
+  /**
+   * What a read the client makes on its own sends as `include_per_item` (`Agent.automaticRead`,
+   * `per-item.ts`): `"own"` (the default) or `false`, which a document search answers with no
+   * per-item document, or `true`, with every one the caller's per-item check admits, within
+   * each collection's limit. Another value is refused when the transport is built.
+   */
+  automaticPerItem?: AutomaticPerItem;
   apiKey?: string;
   /** A credential fetched per request (a bot's `MachineLogin`, a `StoredLogin`); not with `apiKey`. */
   tokenProvider?: TokenProvider;
@@ -188,6 +203,9 @@ export interface CallOptions {
    *  (`agent.withAudience` sets it on each call of its block). A content read's answer must
    *  echo it. Blank sends the client's. */
   audience?: string;
+  /** Mark the call as a read the client makes on its own, sent as `X-Loom-Read: automatic`.
+   *  `Agent.automaticRead` sets it with the body's `include_per_item`. */
+  automaticRead?: boolean;
   signal?: AbortSignal;
   /** Per-call retry override; `{ maxAttempts: 1 }` disables retries for this call. */
   retry?: RetryOverride;
@@ -231,10 +249,9 @@ export const ASSISTANT_ROUTE = "/v1/assistant/chat/completions";
 /**
  * Whether `path`, its query aside, is a route outside the op endpoint that reads
  * `X-Loom-Audience`, so `stream` and `request` send the transport's audience to it: the
- * assistant's chat, which refuses one it cannot keep its answer to
- * (`assistant_audience_unsupported`). Every other route they reach refuses the header
- * (`audience_unsupported`): MCP, whose tool calls take an audience as an argument, and the
- * evidence pack, which answers no content.
+ * assistant's chat, which writes its answer for it. Every other route they reach refuses
+ * the header (`audience_unsupported`): MCP, whose tool calls take an audience as an
+ * argument, and the evidence pack, which answers no content.
  */
 function takesAudience(path: string): boolean {
   return path.split("?", 1)[0] === ASSISTANT_ROUTE;
@@ -412,6 +429,8 @@ export class Transport {
   readonly sessionProtection: SessionProtection | undefined;
   /** Send an op that stores content only once the server labels every write. */
   readonly requireWriteLabels: boolean;
+  /** What a read the client makes on its own sends as `include_per_item`. */
+  readonly automaticPerItem: AutomaticPerItem;
   /** The server's `write_labels` and until when (the transport's clock) it is kept. */
   #writeLabels: { value: WriteLabels; until: number } | undefined;
   /** Distinct `X-Loom-Hint` texts already logged by this transport. */
@@ -440,6 +459,11 @@ export class Transport {
   constructor(opts: TransportOptions) {
     this.sessionProtection = opts.sessionProtection;
     this.requireWriteLabels = opts.requireWriteLabels === true;
+    const automaticPerItem =
+      opts.automaticPerItem === undefined ? DEFAULT_AUTOMATIC_PER_ITEM : asAutomaticPerItem(opts.automaticPerItem);
+    if (automaticPerItem === undefined)
+      throw classed(new LoomError('Transport: automaticPerItem must be true, false or "own"'), "input", false);
+    this.automaticPerItem = automaticPerItem;
     this.baseUrl = trimTrailingSlashes(opts.baseUrl);
     // Every message, log line and string form of this transport names `baseUrl` as it is.
     checkBaseUrl(this.baseUrl);
@@ -766,13 +790,17 @@ export class Transport {
   }
 
   /**
-   * The headers a call carries beside the transport's own: the run its `runId` names.
-   * `postWithMeta` and the MCP session both use it, so a call is labelled alike over
-   * either transport.
+   * The headers a call carries beside the transport's own: the run its `runId` names, and
+   * the mark of a read the client makes on its own (`automaticRead`), which the server reads
+   * over HTTP alone. `postWithMeta` and the MCP session both use it, so a call is labelled
+   * with its run alike over either transport.
    */
-  callHeaders(opts: Pick<CallOptions, "runId"> = {}): Record<string, string> {
+  callHeaders(opts: Pick<CallOptions, "runId" | "automaticRead"> = {}): Record<string, string> {
+    const headers: Record<string, string> = {};
     const run = runLabel(opts.runId);
-    return run ? { "X-Loom-Run-Id": run } : {};
+    if (run) headers["X-Loom-Run-Id"] = run;
+    if (opts.automaticRead) headers[READ_HEADER] = AUTOMATIC_READ;
+    return headers;
   }
 
   /**
@@ -892,7 +920,8 @@ export class Transport {
         : parseBody(text);
       if (moved) throw redirectError(path, res, requestId);
       const err = errorFromResponse(path, res.status, observed, echoed, retryAfterS);
-      if (res.status !== 401 || !bearer || refusal) throw err;
+      // A consent only the person gives: no fresh token passes it.
+      if (res.status !== 401 || !bearer || refusal || err instanceof DelegationRequired) throw err;
       // The token may have been revoked or rotated: once more with a fresh one.
       refused = bearer;
       refusal = err;
@@ -1269,13 +1298,18 @@ export class Transport {
       // sent after it, and a policy that names the status does not ask again.
       if (redirected(res)) throw redirectError(op, res, requestId);
       this.recordRate(op, res);
-      if (res.status === 401 && this.#provider && ctx.bearer && !ctx.reauthed) {
+      const refusal =
+        res.status === 401
+          ? errorFromResponse(op, res.status, parseBody(text), res.headers.get("X-Request-Id") ?? requestId)
+          : undefined;
+      // A consent only the person gives (`DelegationRequired`): no fresh token passes it.
+      if (refusal && !(refusal instanceof DelegationRequired) && this.#provider && ctx.bearer && !ctx.reauthed) {
         // The token may have been revoked or rotated: once more with a fresh
         // one. The server refused before dispatch, and this is no policy retry.
         ctx.reauthed = true;
         ctx.resending = true;
         ctx.refused = ctx.bearer;
-        ctx.refusal = errorFromResponse(op, res.status, parseBody(text), res.headers.get("X-Request-Id") ?? requestId);
+        ctx.refusal = refusal;
         this.log.info(`${op} 401; retrying once with a fresh token (rid=${requestId})`);
         attempt--;
         continue;
@@ -1324,6 +1358,7 @@ export class Transport {
       if (err instanceof RateLimited) throw err;
       const retried =
         policy.statuses.has(res.status) &&
+        !(err instanceof DelegationRequired) &&
         !NEVER_RETRIED.has(err.code) &&
         // Only the server's `configuration` class stops a resend; `retryable: false`
         // alone does not (an INTERNAL_ERROR on an idempotent op is worth one).

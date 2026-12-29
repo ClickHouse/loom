@@ -7,12 +7,12 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from server.auth import namespace_labels, namespace_rows, sharing
+from server.auth import namespace_labels, namespace_rows, reach, sharing
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
 from server.auth.fail_closed import noting_failures
 from server.auth.grant_claims import account_change, collections_change
-from server.core import governance_journal, grant_cache, pg
+from server.core import collection_tree, governance_journal, grant_cache, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import (
@@ -23,6 +23,7 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import validate_namespace_name
+from server.core.per_item_scope import LIMIT_NAMES
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.api.models_attribution import OptOutEntryOut
@@ -39,11 +40,15 @@ from server.identity.api.models_collections import (
 )
 from server.identity.api.models_labels import LabelSettingsOut
 from server.identity.app import (
+    answer_defaults,
     attribution_settings,
+    decision_categories,
     facet_grouping,
     label_settings,
     namespace_lifecycle,
+    per_item_limits,
     registration,
+    upload_mining,
 )
 from server.identity.app.namespace import (
     delete_namespace,
@@ -83,8 +88,8 @@ def check_placement(tree: sharing.Tree, child: str, parent: str) -> None:
     lineage = tree.lineage(parent)
     if child in lineage:
         raise ValidationError(f"{parent!r} is inside {child!r}; a collection cannot hold itself")
-    if len(lineage) + tree.height(child) > sharing.MAX_DEPTH:
-        raise ValidationError(f"collections nest at most {sharing.MAX_DEPTH} deep")
+    if len(lineage) + tree.height(child) > collection_tree.MAX_DEPTH:
+        raise ValidationError(f"collections nest at most {collection_tree.MAX_DEPTH} deep")
 
 
 def _check_name(namespace: str) -> None:
@@ -269,7 +274,8 @@ async def _suggestion(org: str, namespace: str, parent: str, caller: str) -> str
 
 async def handle_collection_create(input: CollectionCreateInput) -> CollectionCreateOutput:
     org, parent = input.org, input.parent
-    caller = resolve_subject()
+    caller = resolve_subject(org)
+    registration.refuse_platform_creator(caller)
     if parent and not await _may(Role.WRITER, org, parent):
         raise AuthInsufficientError(
             f"{quoted_name(caller)} cannot add a collection to {quoted_scope(org, parent)}"
@@ -383,7 +389,7 @@ def create_audit_subject(input: CollectionCreateInput, response: Any) -> dict[st
 async def handle_collection_move(input: CollectionMoveInput) -> CollectionMoveOutput:
     """The transport checked admin on the collection; writer on the new parent here."""
     org, namespace, parent = input.org, input.namespace, input.parent
-    caller = resolve_subject()
+    caller = resolve_subject(org)
     if parent and not await _may(Role.WRITER, org, parent):
         raise AuthInsufficientError(
             f"{quoted_name(caller)} cannot add a collection to {quoted_scope(org, parent)}"
@@ -413,17 +419,24 @@ async def handle_collection_move(input: CollectionMoveInput) -> CollectionMoveOu
 async def _moved(
     org: str, current: dict[str, Any], row: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The stored and the moved row, each `parent` with the reach its lineage grants, for
-    the governance journal: a move under a parent fewer subjects reach restricts."""
+    """The stored and the moved row, each `parent` with the reach the collection's lineage
+    under it grants (`sharing.reach_map`), for the governance journal: a move under a
+    parent fewer subjects reach restricts. The public principal's grant counts on the
+    collection itself alone, the same on both sides, so a move never records one."""
     tree = await sharing.load_tree(org)
+    namespace = str(row["namespace"])
+    lineages = {
+        parent: {namespace, *(tree.lineage(parent) if parent else ())}
+        for parent in (current["parent"], row["parent"])
+    }
+    # One read of the grants on both sides' lineages, the collection's own once.
+    grants = await grants_repo.lineage_grants(org, sorted(set().union(*lineages.values())))
 
-    async def reach(parent: str) -> tuple[str, dict[str, int]]:
-        return parent, await grants_repo.lineage_reach(org, tree.lineage(parent) if parent else [])
+    def reach(parent: str) -> tuple[str, dict[str, int]]:
+        lineage = lineages[parent]
+        return parent, sharing.reach_map(namespace, (g for g in grants if g[0] in lineage))
 
-    return (
-        {**current, "parent": await reach(current["parent"])},
-        {**row, "parent": await reach(row["parent"])},
-    )
+    return {**current, "parent": reach(current["parent"])}, {**row, "parent": reach(row["parent"])}
 
 
 async def handle_collection_list(input: CollectionListInput) -> CollectionListOutput:
@@ -447,7 +460,13 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
     else:
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
-    administered = [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
+    # As `namespace.get` serves them: an audience that narrows the request holds no admin's
+    # role, so it reads no opt-out list and each default set filtered.
+    administered = (
+        []
+        if reach.narrowed()
+        else [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
+    )
     titles, counts, in_sessions, rules, page_settings, nested = await asyncio.gather(
         _titles(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
@@ -459,9 +478,10 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             _page_opt_outs(input.org, administered),
             _page_label_person_writes(input.org, authorized),
             _page_label_settings(input.org, authorized),
+            _page_answer_defaults(input.org, authorized, administered),
         ),
     )
-    opt_outs, person_writes, label_rules = nested
+    opt_outs, person_writes, label_rules, defaults = nested
     entries = [
         _CollectionEntry(
             namespace=ns,
@@ -476,6 +496,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             attribution_opt_out=opt_outs.get(ns),
             label_person_writes=person_writes.get(ns),
             label_settings=label_rules.get(ns),
+            assistant_default_namespaces=defaults.get(ns, []),
             **page_settings.get(ns, {}),
         )
         for ns in page
@@ -527,24 +548,37 @@ async def _page_rules(org: str, namespaces: list[str]) -> dict[str, DocumentRule
         return {}
 
 
-# The directory columns of a page's settings: the archive and the person grouping.
-_PAGE_SETTINGS = (*namespaces_repo.LIFECYCLE_COLUMNS, "facet_person_grouping")
+# The directory columns of a page's settings: the archive, the person grouping, the
+# decision categories, upload mining and the per-item limits.
+_PAGE_SETTINGS = (
+    *namespaces_repo.LIFECYCLE_COLUMNS,
+    "facet_person_grouping",
+    decision_categories.FIELD,
+    upload_mining.FIELD,
+    *LIMIT_NAMES,
+)
 
 
 async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str, Any]]:
-    """The archive and the person grouping of each of the page's collections, as the
-    caller is served them, from one directory read; none when the read fails, noted: a
-    list answers without them."""
+    """The archive, the person grouping, the decision categories, upload mining and the
+    per-item limits of each of the page's collections, as the caller is served them, from
+    one directory read; none when the read fails, noted: a list answers without them."""
     try:
         with own_write_reads():  # settings set on another replica a moment ago
             rows = await namespaces_repo.directory_columns(org, namespaces, _PAGE_SETTINGS)
             lifecycles = await namespace_lifecycle.served_rows(org, rows)
     except Exception as e:  # noqa: BLE001 — the list answers without the settings
-        # One read holds both, so the archive's reason names the grouping's loss too.
+        # One read holds them all, so the archive's reason names the others' loss too.
         degradations.partial("collection.list", "lifecycle_unread", e)
         return {}
     return {
-        ns: {**lifecycle, "facet_person_grouping": facet_grouping.policy_of(rows[ns])}
+        ns: {
+            **lifecycle,
+            "facet_person_grouping": facet_grouping.policy_of(rows[ns]),
+            **decision_categories.stored(rows[ns]),
+            **upload_mining.stored(rows[ns]),
+            **per_item_limits.stored_of(rows[ns]),
+        }
         for ns, lifecycle in lifecycles.items()
     }
 
@@ -557,6 +591,19 @@ async def _page_label_person_writes(org: str, namespaces: list[str]) -> dict[str
         return {ns: await namespace_labels.label_person_writes(org, ns) for ns in namespaces}
     except namespace_labels.LabelStateUnavailable as e:
         degradations.partial("collection.list", "label_settings_unread", e)
+        return {}
+
+
+async def _page_answer_defaults(
+    org: str, namespaces: list[str], administered: list[str]
+) -> dict[str, list[str]]:
+    """The default answer set of each of the page's collections, as the caller is served
+    it; none when the read fails, noted: a list answers without them."""
+    try:
+        with own_write_reads():  # a set saved on another replica a moment ago
+            return await answer_defaults.served_rows(org, namespaces, administered)
+    except Exception as e:  # noqa: BLE001 — the list answers without the default answer sets
+        degradations.partial("collection.list", "answer_defaults_unread", e)
         return {}
 
 
@@ -610,7 +657,7 @@ async def handle_collection_delete(input: CollectionDeleteInput) -> CollectionDe
         actor=writer_actor(),
     ):
         erasure = await erase_namespace(
-            input.org, input.namespace, requester=resolve_subject() or "collection.delete"
+            input.org, input.namespace, requester=resolve_subject(input.org) or "collection.delete"
         )
         out = await delete_namespace(input.org, input.namespace)
     return CollectionDeleteOutput(

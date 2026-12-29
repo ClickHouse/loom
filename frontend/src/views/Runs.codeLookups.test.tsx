@@ -152,7 +152,7 @@ describe("a run's session and memories", () => {
     const used = await section(dialog, "Memories the agent used");
     expect(used).toHaveTextContent("note/usedPrivate");
     // It reported on memories, so it is not said to have reported none.
-    expect(within(dialog).queryByText(/reported no memory activity/)).toBeNull();
+    expect(within(dialog).queryByText(/has no reported memory use or writes/)).toBeNull();
   });
 
   it("draws no list of a run that reported neither", async () => {

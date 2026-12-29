@@ -33,6 +33,10 @@ def _sync_state(ch_client: Any, org: str, namespace: str, name: str) -> list[tup
     )
 
 
+# The subject of the org admin `_push_app` mints, the owner of the namespace it registers.
+ADMIN = "push-admin"
+
+
 @dataclasses.dataclass
 class _Admin:
     """An org admin's client on the application in process."""
@@ -80,11 +84,16 @@ async def _push_app(
     monkeypatch.setattr(notion, "workspace_id", AsyncMock(return_value="workspace"))
     monkeypatch.setattr(linear, "organization_id", AsyncMock(return_value="organization"))
 
-    async def probe(kind: str, config: dict[str, Any], credential: str, *, items: Any = None):
+    async def probe(
+        kind: str, config: dict[str, Any], credential: str, *, items: Any = None, **_options: Any
+    ):
+        # `_options`: what else a handler hands the probe (`source_probes.probe`).
         return source_probes.Probe(documents=0, items=items or [])
 
     monkeypatch.setattr(source_probes, "probe", probe)
-    token = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    token = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"], subject=ADMIN
+    )
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=30
@@ -120,13 +129,14 @@ async def test_a_proven_delivery_of_a_denied_type_requests_no_sync(
             assert detail["requested_at"] and detail["full"] is False
             assert await requested_at(name) == detail["requested_at"]
 
-        await post("namespace.register", owner_email="test-suite")
+        await post("namespace.register", owner_email=ADMIN)
         await post(
             "knowledge.source.add",
             name="pages",
             kind="notion",
             items=[{"type": "page", "id": str(uuid.uuid4())}],
             credential="read-only-source-credential",
+            collection_wide_ack="0" * 64,  # its path: stored due for a service token
         )
         prepared = await post("knowledge.source.push_configure", name="pages")
         path = httpx.URL(prepared["callback_url"]).raw_path.decode()
@@ -193,7 +203,7 @@ async def test_twenty_deliveries_a_second_answer_inside_the_callback_budget(
     namespace = "push-burst"
     async with _push_app(mint_test_token, monkeypatch, org=org, namespace=namespace) as admin:
         client, post = admin.client, admin.post
-        await post("namespace.register", owner_email="test-suite")
+        await post("namespace.register", owner_email=ADMIN)
         await post(
             "knowledge.source.add",
             name="projects",
@@ -269,13 +279,14 @@ async def test_push_setup_provider_proofs_source_lifecycle_and_erasure(
         viewer = mint_test_token(
             org=org, namespaces=[namespace], roles=["viewer"], subject="push-viewer"
         )
-        await post("namespace.register", owner_email="test-suite")
+        await post("namespace.register", owner_email=ADMIN)
         await post(
             "knowledge.source.add",
             name="pages",
             kind="notion",
             items=[{"type": "page", "id": str(uuid.uuid4())}],
             credential="read-only-source-credential",
+            collection_wide_ack="0" * 64,  # its path: stored due for a service token
         )
         prepared = await post("knowledge.source.push_configure", name="pages")
         assert prepared["status"] == "pending" and prepared["callback_url"]

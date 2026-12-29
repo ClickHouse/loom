@@ -13,13 +13,21 @@
  *     // new MemoryManager({ stores: [store] })
  *
  * Identity (org, namespace, agent) comes from the loom `Agent`; the Strands
- * side never sees a partition key.
+ * side never sees a partition key. `search` is a read the client makes on its own
+ * (`Agent.automaticRead`), which sends the client's `automaticPerItem` (`per-item.ts`): a
+ * memory that carries per-item content, one Loom kept or labelled, comes back at `true`,
+ * and at `"own"` when the client's token wrote it. An `add` Loom kept where `search` does
+ * not read it back, outside the namespace, under another user than the scope's `userId`
+ * when it names one (`-` names none) or anywhere at `false`, warns with a
+ * `LoomKeptWriteWarning`.
  */
 
 import type { Agent, Scope } from "../agent.js";
 import { LoomError } from "../errors.js";
 import type { MemorySearchInput } from "../generated/ops.js";
+import { warnKept } from "../per-item.js";
 import { trimSlashes } from "../slashes.js";
+import { writeFromOutside } from "./outside.js";
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
@@ -82,7 +90,10 @@ export class LoomMemoryStore {
     this.scope = opts.scope ?? {};
   }
 
-  /** One `memory.set` under a content-derived key, so adding the same fact twice writes one row. */
+  /**
+   * One `memory.set` under a content-derived key, so adding the same fact twice writes one row;
+   * sent once more with `labels: []` when refused because the agent's run read nothing in Loom.
+   */
   async add(content: string, metadata?: Record<string, JsonValue>): Promise<void> {
     const text = content.trim();
     if (!text) return;
@@ -91,25 +102,39 @@ export class LoomMemoryStore {
       const v = metadata?.[k];
       if (typeof v === "string" && v && v.length <= 64) tags.push(`${k}:${v}`);
     }
-    await this.agent.remember(`${this.keyPrefix}/${await sha256Hex20(text)}`, text, {
+    const key = `${this.keyPrefix}/${await sha256Hex20(text)}`;
+    const opts = {
       ...this.scope,
       memory_type: this.memoryType,
+      wait_for_verdict: true, // a search right after the add finds the memory
       ...(tags.length ? { tags } : {}),
-    });
+    };
+    const out = await writeFromOutside(opts, (declared) => this.agent.remember(key, text, declared));
+    // `search` reads under the scope's user, and every user's rows under `-`, which names none.
+    const { userId } = this.scope;
+    const named = userId && userId !== "-" ? userId : undefined;
+    const { automaticPerItem, log } = this.agent.client.transport;
+    warnKept(this, out, this.agent.namespace, automaticPerItem, log, named);
   }
 
-  /** `memory.search` limited to this store's tags and type; empty when loom abstains, and without hits below the floor, unless `honourAbstain` is false. */
+  /** `memory.search` of this namespace limited to this store's tags and type; empty when loom abstains, and without hits below the floor, unless `honourAbstain` is false. */
   async search(query: string, options: SearchOptions = {}): Promise<MemoryEntry[]> {
     const topK = options.maxSearchResults ?? this.maxSearchResults;
-    const out = await this.agent.recall(query, {
-      ...this.scope,
-      top_k: topK,
-      // Pinned: the stored clip with no ranking terms, whatever the namespace's search defaults, and from a server a release behind too.
-      bodies: "full",
-      explain: false,
-      memory_type: this.memoryType,
-      ...(this.tags.length ? { tags: [...this.tags] } : {}),
-    });
+    const out = await this.agent.automaticRead(
+      "memory.search",
+      {
+        query,
+        top_k: topK,
+        // Pinned: the stored clip with no ranking terms, whatever the namespace's search defaults, and from a server a release behind too.
+        bodies: "full",
+        explain: false,
+        // Pinned: this namespace alone, the one `add` warns against keeping outside.
+        namespace_scope: "this",
+        memory_type: this.memoryType,
+        ...(this.tags.length ? { tags: [...this.tags] } : {}),
+      },
+      this.scope,
+    );
     if (this.honourAbstain && out.abstain) return [];
     // A response that does not abstain can still carry rows below the floor; honouring abstention
     // drops them. Derived rows may come back above the top_k slice, so cut after filtering.

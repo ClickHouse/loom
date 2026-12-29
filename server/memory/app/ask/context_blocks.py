@@ -6,52 +6,95 @@ from __future__ import annotations
 import logging
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_passages import CheckedPassages, collect
 from server.llm.cache import bypass
 from server.memory.app.ask.source_context import PreparedKnowledge, prepare_knowledge
+from server.memory.domain.prompt_fence import (
+    NO_NONCE,
+    fence,
+    fence_label,
+    new_nonce,
+    printed_key,
+    turn_role,
+)
 from server.observability import degradations
 from server.observability.genai import current_stage, llm_stage
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
+# A title names its passage and is not its text: the block prints this many characters of it.
+_TITLE_CHARS: Final = 200
+# What `knowledge_block` puts between two passages.
+_PASSAGE_BREAK: Final = "\n\n"
+
+
+def _passage(label: str, body: str, nonce: str) -> str:
+    """One passage of the knowledge block: its head, then its text between a memory's
+    markers (`prompt_fence.fence`), whose label is the head's, cut where a label ends."""
+    return f"[{label}] {fence(label, body, nonce)}"
+
 
 def knowledge_block(hits: list[Any]) -> tuple[str, list[Any]]:
     """Render knowledge.search hits as one labelled block, each passage
     bounded, the block bounded (lowest-ranked dropped first), with the hits whose
-    line the block holds, in order: a passage cut to its bound is held, a hit with
-    no content and one dropped at the block's bound are not. Empty when there are
-    no hits with content."""
+    passage the block holds, in order: a passage cut to its bound is held, a hit with
+    no content, one larger than the block's bound and one dropped at that bound are
+    not. Empty when there are no hits with content.
+
+    A passage's text, its title or section and its source address are text a document's
+    writer chose. The text is fenced under the passage's head as a memory's is in the
+    window, whatever class the passage names, the first `_TITLE_CHARS` characters of its
+    title or section on the first line inside the fence, and the head prints the address
+    by the fence's label rule (`prompt_fence.fence_label`) and the chunk index, an
+    integer. A passage is cut to its bound before it is fenced, and the block's bound,
+    which counts each passage with its head and markers and the break between two
+    passages, drops a passage whole, so no bound cuts a marker. A passage that alone is
+    larger than the block's bound fits beside no other: it is left out wherever it
+    ranks, so it cannot empty the block of the passages that fit. The nonce is drawn
+    from the passages the block keeps, so the same passages render the same block."""
     passage_max = settings.memory_ask_knowledge_passage_max_chars
     block_max = settings.memory_ask_knowledge_block_max_chars
     # A collection's search reads the collections inside it, where two documents can share
     # a uri: hits from several namespaces name theirs.
     spans = len({str(getattr(h, "namespace", "") or "") for h in hits}) > 1
-    lines: list[str] = []
+    passages: list[tuple[str, str]] = []
+    sizes: list[int] = []
     kept: list[Any] = []
     for h in hits:
         content = str(getattr(h, "content", "") or "").strip()
         if not content:
             continue
         if len(content) > passage_max:
-            content = content[: passage_max - 12].rstrip() + " …[truncated]"
+            content = content[: passage_max - 13].rstrip() + " …[truncated]"
         src = str(getattr(h, "source_uri", "") or "document")
         idx = getattr(h, "chunk_idx", 0)
         title = str(getattr(h, "title", "") or getattr(h, "section", "") or "").strip()
+        title = title[:_TITLE_CHARS]
         namespace = str(getattr(h, "namespace", "") or "")
         place = f"{namespace}/" if spans and namespace else ""
-        head = f"[knowledge:{place}{src}#{idx}]" + (f" ({title})" if title else "")
-        lines.append(f"{head} {content}")
+        label = f"knowledge:{fence_label(f'{place}{src}')}#{idx}"
+        body = f"{title}\n{content}" if title else content
+        # The markers are measured around no text and the text counts whole: the fence
+        # rewrites only text shaped like a marker in it, to a shorter one.
+        size = len(_passage(label, "", NO_NONCE)) + len(body)
+        if size > block_max:
+            continue  # it fits beside no other passage, and the ones after it may fit
+        passages.append((label, body))
+        sizes.append(size)
         kept.append(h)
-    while lines and sum(len(x) + 1 for x in lines) > block_max:
-        lines.pop()
-    if not lines:
+    # The block prints a break between two passages and none after the last.
+    while sum(sizes[: len(passages)]) + len(_PASSAGE_BREAK) * (len(passages) - 1) > block_max:
+        passages.pop()
+    if not passages:
         return "", []
-    text = "KNOWLEDGE PASSAGES (documents this namespace holds; not memories):\n" + "\n".join(lines)
-    return text, kept[: len(lines)]
+    nonce = new_nonce(*(f"{label}\x00{body}" for label, body in passages))
+    heading = "KNOWLEDGE PASSAGES (documents this namespace holds; not memories):\n"
+    text = heading + _PASSAGE_BREAK.join(_passage(label, body, nonce) for label, body in passages)
+    return text, kept[: len(passages)]
 
 
 @dataclass(frozen=True)
@@ -151,28 +194,54 @@ async def knowledge_passages(
         return AskKnowledge()
 
 
+# The label a recent turn's words are fenced under: a turn has no key. The label shares
+# the key space of memory keys: a memory's key is any string, so a memory keyed
+# `recent_turn` opens under the same label, and the block's heading over the turns says
+# what they are.
+_RECENT_TURN_LABEL: Final = "recent_turn"
+
+
+def _recent_turn(head: str, content: str, nonce: str) -> str:
+    """One turn of the recent-turns block: its head, then its words between a memory's
+    markers (`prompt_fence.fence`)."""
+    return f"{head} {fence(_RECENT_TURN_LABEL, content, nonce)}"
+
+
 def recent_turns_block(messages: list[dict[str, Any]]) -> str:
     """Render the caller's recent turns as one block, newest last, bounded
     per turn and in total (the oldest turns are dropped first). Empty when
-    there are no turns with content."""
+    there are no turns with content.
+
+    A turn's words, its role, its speaker's name and its time are text the request
+    carries of a conversation, where an assistant's or a tool's turn can repeat text
+    from anywhere. The words are fenced as a memory's text is in the window, and the head
+    stands outside the fence: the role is named from a closed set
+    (`prompt_fence.turn_role`), and the name and the time print by the fence's label rule
+    (`prompt_fence.printed_key`). A turn's words are cut to their bound before they are
+    fenced, and the block's bound, which counts each turn with its head, its markers and
+    its line break, drops a turn whole, so no bound cuts a marker. The nonce is drawn
+    from the turns the block keeps, so the same turns render the same block."""
     turn_max = settings.memory_ask_recent_turn_max_chars
     block_max = settings.memory_ask_recent_block_max_chars
-    turns: list[str] = []
+    turns: list[tuple[str, str]] = []
     for m in messages[-settings.memory_ask_recent_max_turns :]:
         content = str((m or {}).get("content") or "").strip()
         if not content:
             continue
         if len(content) > turn_max:
-            content = content[: turn_max - 12].rstrip() + " …[truncated]"
-        role = str(m.get("role") or "user").strip() or "user"
-        name = str(m.get("name") or "").strip()
-        ts = str(m.get("timestamp") or "").strip()
+            content = content[: turn_max - 13].rstrip() + " …[truncated]"
+        role = turn_role(str(m.get("role") or "user").strip() or "user")
+        name = printed_key(str(m.get("name") or "").strip())
+        ts = printed_key(str(m.get("timestamp") or "").strip())
         who = f"{role} {name}".strip()
-        head = f"[{who} @ {ts}]" if ts else f"[{who}]"
-        turns.append(f"{head} {content}")
-    while turns and sum(len(t) + 1 for t in turns) > block_max:
+        turns.append((f"[{who} @ {ts}]" if ts else f"[{who}]", content))
+    # The markers are measured around no words and the words count whole: the fence
+    # rewrites only text shaped like a marker in them, to a shorter one.
+    sizes = [len(_recent_turn(head, "", NO_NONCE)) + len(content) + 1 for head, content in turns]
+    while turns and sum(sizes[-len(turns) :]) > block_max:
         turns.pop(0)
     if not turns:
         return ""
-    head = "RECENT TURNS (the conversation this question is part of; not memories):"
-    return head + "\n" + "\n".join(turns)
+    nonce = new_nonce(*(f"{head}\x00{content}" for head, content in turns))
+    heading = "RECENT TURNS (the conversation this question is part of; not memories):"
+    return "\n".join([heading, *(_recent_turn(head, content, nonce) for head, content in turns)])

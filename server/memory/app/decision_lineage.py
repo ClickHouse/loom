@@ -22,13 +22,13 @@ from server.core.errors import ValidationError
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain.removals import PRIVACY_CAUSES
+from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
 from server.memory.api.models_crud import MemoryRestoreInput, MemoryRestoreOutput
 from server.memory.app import decision_causes
+from server.memory.app.decisions import has_outcome
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
-    DECIDABLE_STATUSES,
     ERASURE_CAUSE,
     EXTRACTOR_AGENT,
     FLAGS_MAX,
@@ -42,16 +42,18 @@ from server.memory.domain.lineage import (
     cut_quote,
     frozen_reason,
     is_pr_address,
+    is_served,
     item_time_of,
     item_type_of,
     origin_of,
     own_edges,
     parse_citation,
     pick_cited,
+    privacy_marked,
     quote_sha256,
     source_name_of,
 )
-from server.memory.domain.trust import row_content_sha256
+from server.memory.domain.trust import attests, row_content_sha256
 from server.memory.store import MemoryRow, memory_rows_by_identity_keys, records
 from server.memory.store import decision_sources as store
 from server.observability import audit, degradations
@@ -76,8 +78,8 @@ def memory_key_of(row: MemoryRow) -> MemoryKey:
 
 
 def served(row: MemoryRow) -> bool:
-    """Not tombstoned, and in a status the cascade judges."""
-    return row.tombstoned_at is None and row.status in DECIDABLE_STATUSES
+    """Not tombstoned, and in a status the cascade judges (`lineage.is_served`)."""
+    return is_served(row.tombstoned_at, row.status)
 
 
 def fresh_edge(
@@ -91,11 +93,13 @@ def fresh_edge(
     doc_metadata: Mapping[str, Any],
     quotes: Sequence[Quote],
     check_flags: Sequence[CheckFlag],
+    widened: bool = False,
 ) -> LineageEdge:
-    """The `live` edge of an extractor row just written from a document: origin, item type
-    and time from `doc_metadata`, the source name from its `_tags` and the uploader from
-    its `_user_id` ('' when absent), `judged_version` the row's version, at most
-    QUOTES_MAX quotes and FLAGS_MAX flags, each quote cut, and the outcome hash taken
+    """The `live` edge of an extractor row just written from a document: origin
+    (`origin_of`, `widened` once every live server serves the email and issue origins),
+    item type and time from `doc_metadata`, the source name from its `_tags` and the
+    uploader from its `_user_id` ('' when absent), `judged_version` the row's version, at
+    most QUOTES_MAX quotes and FLAGS_MAX flags, each quote cut, and the outcome hash taken
     from the first quote as cut. The caller passes it to `record_mined`."""
     cut = tuple(replace(q, text=cut_quote(q.text)) for q in quotes[:QUOTES_MAX])
     return LineageEdge(
@@ -106,7 +110,7 @@ def fresh_edge(
         memory_id=row.memory_id,
         section=section,
         doc_revision=doc_revision,
-        origin=origin_of(doc_metadata),
+        origin=origin_of(doc_metadata, widened=widened),
         item_type=item_type_of(doc_metadata),
         item_time=item_time_of(doc_metadata),
         quotes=cut,
@@ -122,33 +126,48 @@ def fresh_edge(
     )
 
 
-def differs(stored: LineageEdge, fresh: LineageEdge) -> bool:
+def differs(stored: LineageEdge, fresh: LineageEdge, *, placed: bool = False) -> bool:
     """A live edge of the row says other than what the extractor just mined; its check
-    flags too, so a re-mine gives an edge written before flags were found its flags."""
-    return (
+    flags too, so a re-mine gives an edge written before flags were found its flags. With
+    `placed` (a placement's edge), the versions it supports and its stance too."""
+    said = (
         stored.section,
         stored.doc_revision,
         stored.quotes,
         stored.source_name,
         stored.check_flags,
     ) != (fresh.section, fresh.doc_revision, fresh.quotes, fresh.source_name, fresh.check_flags)
+    return said or (
+        placed and (stored.record_ids, stored.stance) != (fresh.record_ids, fresh.stance)
+    )
 
 
-def edge_wanted(stored: LineageEdge | None, row: MemoryRow, fresh: LineageEdge) -> bool:
+def edge_wanted(
+    stored: LineageEdge | None, row: MemoryRow, fresh: LineageEdge, *, placed: bool = False
+) -> bool:
     """Whether the row's edge at this address is to be written as `fresh`: none is stored
     (None), or the stored one may be replaced and names another row (an earlier
     incarnation's), is retired while the row is served, or is live and says other than
-    what was just mined. A refused or erasure-marked edge stays, and so does the row's own
-    kept edge."""
+    what was just mined (`differs`, with `placed` for a placement's edge). A refused or
+    erasure-marked edge stays, and so does the row's own kept edge (`left_as_stored`)."""
     if stored is None:
         return True
-    if not replaceable(stored):
+    if left_as_stored(stored, row):
         return False
-    if stored.memory_id != row.memory_id:
+    if stored.memory_id != row.memory_id or stored.state == "retired":
         return True
-    if stored.state == "retired":
-        return served(row)
-    return stored.state == "live" and differs(stored, fresh)
+    return stored.state == "live" and differs(stored, fresh, placed=placed)
+
+
+def left_as_stored(stored: LineageEdge, row: MemoryRow) -> bool:
+    """Whether a fresh edge of `row` leaves the stored edge at its address as it is: a
+    refused or erasure-marked edge (`replaceable`), the row's own kept edge, and its
+    retired edge while the row is not served."""
+    if not replaceable(stored):
+        return True
+    if stored.memory_id != row.memory_id:
+        return False
+    return stored.state == "kept" or (stored.state == "retired" and not served(row))
 
 
 def stored_at(edges: Sequence[LineageEdge], ref: DocRef) -> LineageEdge | None:
@@ -163,15 +182,25 @@ def replaceable(stored: LineageEdge) -> bool:
 
 
 async def record_mined(
-    org: str, mined: Sequence[tuple[MemoryRow, LineageEdge]]
+    org: str,
+    mined: Sequence[tuple[MemoryRow, LineageEdge]],
+    *,
+    form: store.RewriteForm = "plain",
 ) -> list[LineageEdge]:
     """Write the `live` edge of each row the extractor just wrote from a document, paired
     with its `fresh_edge`: one read of the rows' edges, one insert of the edges where none
     is stored at the address, and one rewrite, read back, per slice of the stored edges
-    `edge_wanted` replaces, each over the version read. An edge at another address is
-    never touched. Answers the fresh edges whose rewrite did not land: the stored edge
-    moved since the read (an erasure stamp, which stays, or another writer's rewrite).
-    Raises what a read or a write raises."""
+    `edge_wanted` replaces, each over the version read. The `lineage` form (the fresh
+    edges carry their said time and speaker, once every live server keeps one record per
+    mined decision) rewrites a stored edge's lineage columns too, which it keeps
+    otherwise. The `placed` form (a placement's edges, which name the version they
+    support) rewrites those and a stored edge's versions and stance, so a document that
+    now states a decision otherwise supports its change alone; another form rewrites them
+    only on an earlier incarnation's edge, which supports none of the row's versions. An
+    edge at another address is never touched. Answers the fresh edges whose rewrite did
+    not land: the stored edge moved since the read (an erasure stamp, which stays, or
+    another writer's rewrite); a stored edge `edge_wanted` keeps is neither written nor
+    answered. Raises what a read or a write raises."""
     if not mined:
         return []
     stored = await store.edges_of_decisions(org, [fresh.key for _row, fresh in mined])
@@ -181,10 +210,10 @@ async def record_mined(
         at = stored_at(stored.get(fresh.key, ()), fresh.address)
         if at is None:
             new.append(fresh)
-        elif edge_wanted(at, row, fresh):
+        elif edge_wanted(at, row, fresh, placed=form == "placed"):
             rewrites.append((fresh, at.version))
     await store.write_edges(new)
-    return await store.rewrite_edges(rewrites)
+    return await store.rewrite_edges(rewrites, form=form)
 
 
 def frozen_by(
@@ -210,6 +239,31 @@ def frozen_by(
         content_author=content_author,
         edge_kept_by=kept_by,
     )
+
+
+def decision_frozen_reason(
+    row: MemoryRow,
+    record: dict[str, Any],
+    edge: LineageEdge | None,
+    *,
+    content_author: str | None,
+) -> str:
+    """Why a person or a process stands behind the extractor's decision `row` at its
+    current version, or '': pinned or attested first; `outcome` when its record `record`
+    holds one, read from the record rather than the row's tag, since recording the outcome
+    rewrote the row's text and the lineage rule would read its writer as an edit;
+    `unknown` when the author of its current content was not read, which leaves the
+    decision as it is; else the lineage frozen rule over the row and `edge` (edited,
+    restored)."""
+    if row.pinned:
+        return "pinned"
+    if attests(row.verified_by, row.verified_sha256, row_content_sha256(row)):
+        return "attested"
+    if has_outcome(record):
+        return "outcome"
+    if content_author is None:
+        return "unknown"
+    return frozen_by(row, edge, content_author=content_author, outcome_tag=False)
 
 
 async def cited_heads(
@@ -412,19 +466,74 @@ async def source_decisions(org: str, namespace: str, source_name: str) -> Source
     return SourceTally(unfrozen=unfrozen, frozen=frozen)
 
 
+async def repoint_edges(
+    org: str, mapping: Mapping[DocRef, DocRef], *, source_name: str, pass_id: str
+) -> int:
+    """For each served edge citing a document of `mapping`, an edge of the same decision
+    at the document it maps to, a copy of the same item another source keeps: its revision
+    that document's, its source `source_name`, and `pass_id` naming the change that moved
+    it, so the decision's provenance says why it cites the new copy. A decision already
+    citing the new copy keeps its edge there, so a call again writes nothing twice. The
+    old edge stays until its document goes, whose removal then keeps the decision as one
+    with a live document elsewhere (`_live_elsewhere`). Returns the edges written."""
+    by_ns: dict[str, list[str]] = defaultdict(list)
+    for doc_ns, uri in mapping:
+        by_ns[doc_ns].append(uri)
+    cited: list[LineageEdge] = []
+    for doc_ns, uris in sorted(by_ns.items()):
+        found = await store.edges_of_documents(org, doc_ns, uris)
+        cited += [e for e in found if e.state in _SERVED_EDGES]
+    if not cited:
+        return 0
+    held = await store.edges_of_decisions(org, list({e.key for e in cited}))
+    targets: dict[str, set[str]] = defaultdict(set)
+    for e in cited:
+        new_ns, new_uri = mapping[e.address]
+        targets[new_ns].add(new_uri)
+    heads: dict[DocRef, HeadFacts] = {}
+    for doc_ns, wanted in sorted(targets.items()):
+        found_heads = await document_state.head_facts(org, doc_ns, wanted)
+        heads.update(((doc_ns, uri), f) for uri, f in found_heads.items())
+    fresh: dict[tuple[MemoryKey, DocRef], LineageEdge] = {}
+    for e in cited:
+        ref = mapping[e.address]
+        head = heads.get(ref)
+        if head is None or head.deleted or stored_at(held.get(e.key, ()), ref) is not None:
+            continue
+        fresh.setdefault(
+            (e.key, ref),
+            replace(
+                e,
+                doc_namespace=ref[0],
+                source_uri=ref[1],
+                doc_revision=head.revision,
+                source_name=source_name,
+                pass_id=pass_id,
+                doc_user_id=head.user_id,
+                changed_at=None,
+                version=0,
+            ),
+        )
+    await store.write_edges(list(fresh.values()))
+    return len(fresh)
+
+
 MARK_PAGE: Final = 10_000  # not a setting: the edges one read of a source's edges answers
 
 
 @dataclass(slots=True)
 class Marked:
-    """What `mark_source` did: the edges it stamped, the addresses a hold left unstamped
-    (sorted), whether it stamped every edge (False when an edge was rewritten since its
-    read or `stop` ended the pages early), and the keyset position its pages reached: past
-    the last page whose every edge was written, where the next call resumes, so it reads
-    no page stamped whole again."""
+    """What `mark_source` did: the edges it stamped, the kept edges it turned live, the
+    addresses a hold left unstamped and those it left to the cascade (`pending`, both
+    sorted), whether it wrote every edge (False when an edge was rewritten since its read
+    or `stop` ended the pages early), and the keyset position its pages reached: past the
+    last page whose every edge was written, where the next call resumes, so it reads no
+    page written whole again."""
 
     marked: int = 0
+    restated: int = 0
     held: list[str] = field(default_factory=list)
+    pending: list[str] = field(default_factory=list)
     complete: bool = True
     after: tuple[str, str] = ("", "")
 
@@ -440,29 +549,57 @@ async def mark_source(
     uris: Sequence[str] | None = None,
     after: tuple[str, str] = ("", ""),
     stop: Callable[[], bool] | None = None,
+    due: Callable[[LineageEdge], bool] | None = None,
+    uri_suffix: str = "",
 ) -> Marked:
     """Stamp `cause`, a privacy cause, on the markable edges (`MARKABLE_STATES`) of the
     extractor's decisions in `namespace` citing `source_name`'s documents of the namespace
-    that carry no privacy cause yet and whose address `held` does not cover: every such
-    edge past the keyset position `after`, a page of `MARK_PAGE` at a time until a page
-    is written short or `stop` answers true between two pages, or with `uris` those of
-    these addresses alone.
+    whose address ends in `uri_suffix` (in a mirror, the source's `#<id>`: there a document
+    is its source's by that id, never by its name), that carry no privacy cause yet, that
+    are `due` when it is given, and whose address `held` does not cover: every such edge
+    past the keyset position `after`, a page of `MARK_PAGE` at a time until a page is
+    written short or `stop` answers true between two pages, or with `uris` those of these
+    addresses alone.
     The stamp is the decision cascade's own phase-1 mark: state, `kept_by`, `changed_at`
-    and the judged version stay, and the cascade then decides each decision by its rules,
-    purging an unfrozen one and keeping one a person stood behind. ValueError for a cause
-    that is no privacy cause."""
+    and the judged version stay, and the cascade then decides each decision by its rules.
+    With `due`, which needs a provider's terms (`TERMS_CAUSES`) as `cause`, a `kept` edge
+    under the same `held` test is written `live` too, with its own cause when that is a
+    terms cause, else once `due` with `cause`, so the cascade purges its decision; a due
+    edge that still carries another privacy cause's mark is left to the cascade, and its
+    address answered in `Marked.pending` (docs/architecture/decision-lineage.md#terms-causes).
+    ValueError for a cause that is no privacy cause, or `due` with another."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
+    if due is not None and cause not in TERMS_CAUSES:
+        raise ValueError(f"a due stamp needs a provider's terms: {cause!r}")
     out = Marked()
     kept: set[str] = set()
+    pending: set[str] = set()
+
+    def stamped(e: LineageEdge) -> bool:
+        return (
+            e.state in MARKABLE_STATES and e.cause not in PRIVACY_CAUSES and (due is None or due(e))
+        )
+
+    def restated(e: LineageEdge) -> bool:
+        return due is not None and e.state == "kept" and (e.cause in TERMS_CAUSES or due(e))
+
+    def awaited(e: LineageEdge) -> bool:
+        return due is not None and privacy_marked(e) and e.cause not in TERMS_CAUSES and due(e)
 
     async def stamp(edges: Sequence[LineageEdge]) -> None:
         groups: dict[tuple[str, str], list[LineageEdge]] = defaultdict(list)
+        turned: dict[str, list[LineageEdge]] = defaultdict(list)
         for e in edges:
-            if e.state not in MARKABLE_STATES or e.cause in PRIVACY_CAUSES:
+            if awaited(e):
+                pending.add(e.source_uri)
+                continue
+            if not (stamped(e) or restated(e)):
                 continue
             if held(e.source_uri):
                 kept.add(e.source_uri)
+            elif e.state == "kept":
+                turned[e.cause if e.cause in TERMS_CAUSES else cause].append(e)
             else:
                 groups[(e.state, e.kept_by)].append(e)
         for (state, kept_by), group in sorted(groups.items()):
@@ -471,14 +608,22 @@ async def mark_source(
             )
             out.marked += written
             out.complete = out.complete and written == len(group)
+        for kept_cause, group in sorted(turned.items()):
+            written = await store.set_edge_state(
+                group, state="live", cause=kept_cause, pass_id=pass_id
+            )
+            out.restated += written
+            out.complete = out.complete and written == len(group)
 
     if uris is not None:
         found = await store.edges_of_documents(org, namespace, uris, namespace=namespace)
-        await stamp([e for e in found if e.source_name == source_name])
+        await stamp(
+            [e for e in found if e.source_name == source_name and e.source_uri.endswith(uri_suffix)]
+        )
     else:
         out.after = after
         while page := await store.edges_of_source(
-            org, namespace, source_name, after=out.after, limit=MARK_PAGE
+            org, namespace, source_name, after=out.after, limit=MARK_PAGE, uri_suffix=uri_suffix
         ):
             await stamp(page)
             if not out.complete:
@@ -489,7 +634,7 @@ async def mark_source(
             if stop is not None and stop():
                 out.complete = False
                 break
-    out.held = sorted(kept)
+    out.held, out.pending = sorted(kept), sorted(pending)
     return out
 
 

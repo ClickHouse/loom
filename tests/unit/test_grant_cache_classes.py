@@ -62,6 +62,7 @@ async def test_postgres_splits_the_classes_each_namespace_lists(
                 "namespaces": ["support", "sales"],
                 "ranks": [1, 2],
                 "classes": ["contact,customer_id,contact", ""],
+                "expires_at": None,
             }
         ]
 

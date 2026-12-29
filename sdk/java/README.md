@@ -30,7 +30,8 @@ no token):
 ```java
 LoomClient loom = LoomClient.builder().baseUrl("http://localhost:7777")
     .org("dev").namespace("local").agent("java-demo").build();
-loom.set("seat_pref", "Prefers an aisle seat on long flights.");
+// wait_for_verdict: answers once a search finds the memory
+loom.set("seat_pref", "Prefers an aisle seat on long flights.", Map.of("wait_for_verdict", true));
 System.out.println(loom.get("seat_pref").value());
 loom.search("which seat should I book?", 5).hits().forEach(h -> System.out.println(h.memoryKey()));
 loom.delete("seat_pref");
@@ -76,6 +77,19 @@ name is two or more parts joined by a dot, each an ASCII letter followed by ASCI
 digits and underscores. Any other name is refused with an `IllegalArgumentException` and
 nothing is sent; the message repeats the name only when it is 1 to 64 characters of
 printable ASCII.
+
+`automaticRead(op, input)` is `call` for a read the client makes on its own rather than
+one a person asked for, such as a recall before each turn: the body carries
+`include_per_item` set to the client's `Builder.automaticPerItem` and the request
+`X-Loom-Read: automatic`. `AutomaticPerItem.OWN` sends `"own"` and is the default,
+`NONE` sends `false` and `ADMITTED` sends `true`. At `OWN` and `NONE` a document search
+serves no document read through its own access list; at `ADMITTED` it serves every one
+the caller's per-item check admits, within each collection's `recall_per_item` limit
+([which reads serve per-item
+content](../../docs/architecture/access-lists.md#which-reads-serve-per-item-content)).
+`ConversationWindow`, which the Spring AI and LangChain4j chat memories keep their turns
+in, reads its thread through it (`conversation.get`, `conversation.threads`), so a turn
+that carries per-item content comes back to a chat memory only at `ADMITTED`.
 
 Each method has an overload taking a `Map` of the op's other input fields (`tags`,
 `memory_type`, `user_id`, `session_id`, …), named as the operations reference

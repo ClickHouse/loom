@@ -21,6 +21,13 @@ reviews — memory changes, deletes included, become a diff. With `--own` the bu
 planned from the rows no import wrote, after the whole namespace was read: what this
 Loom wrote itself, for machines that exchange memory through a folder each.
 
+A bundle is a file its readers open without any item's access check, so every read of the
+export sends `include_per_item: false` (`_EXPORT_READ`): no row whose label carries a
+per-item item, no row kept for a person because it drew on one, and none of their raw
+chunks, session digests or typed edges, the caller's own rows included. The summary line
+ends with how many of the rows left out that way the caller's own check admits, as
+memory.list counts them (`_Fetched.restricted`); no bundle file holds the count.
+
 Typed edges travel: export pages the namespace's live
 `operator_edges` through `memory.export_evidence kind=edges` and writes them
 as `relates_to` frontmatter; import re-creates them with `memory.link`
@@ -53,11 +60,12 @@ import json
 import math
 import sys
 from collections import Counter
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from types import MappingProxyType
+from typing import Any, Final
 
 import yaml
 
@@ -66,14 +74,18 @@ from server.cli._client import (
     connect,
     count_notes,
     error_line,
+    json_headers,
     jwt_claims,
     not_signed_in,
     printed_command,
+    refusal_code,
+    refusal_detail,
     refused_for_agent,
     renewed,
     run_notes,
     sdk_words,
     shed_wait_s,
+    undeclared_hint,
 )
 from server.cli._proposed import stored_as_proposal, waiting_lines
 from server.core.datetimes import naive_utc_now as _now
@@ -81,6 +93,8 @@ from server.core.datetimes import to_naive_utc
 from server.core.hashing import sha256_value
 from server.core.http_redirects import drop_location
 from server.core.naming import SENTINEL, fits_rule, named
+from server.core.per_item_scope import FIELD as PER_ITEM_FIELD
+from server.core.principals import actor_for
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
@@ -99,13 +113,17 @@ from server.memory.domain.provenance import (
 from server.memory.domain.record_kinds import is_reserved
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX, is_high
 from server.memory.domain.set_chunk_session import SESSION_PREFIX
-from server.memory.domain.trust import actor_for
 
 _PAGE = 1000
 _BULK = 500
 _DIGESTS = 2000  # not a setting: the most digests memory.export_evidence serves in one call
 # Listings of a namespace that keeps changing before the export gives up calling it complete.
 _LIST_ATTEMPTS = 3  # not a setting: a CLI's consistency retry while a namespace changes
+# What every read of an export adds to its body: the bundle serves no per-item row, the
+# caller's own included (server.core.per_item_scope). An import's reads take the server's
+# default for a bulk read: what they read decides what the import writes in its target, and
+# none of it reaches a bundle.
+_EXPORT_READ: Final[Mapping[str, Any]] = MappingProxyType({PER_ITEM_FIELD: False})
 # The agent of a concept that names none, imported without --agent.
 _NO_AGENT = "okf-import"
 # A target row: (agent, user_id, session_id, memory_key).
@@ -164,17 +182,20 @@ def _resolve_org(args: argparse.Namespace, token: str) -> str:
     return org
 
 
+def _pinned_user(token: str) -> str:
+    """The end user `token` is pinned to (`read_user_id`), stripped; '' when unpinned or
+    without a token."""
+    raw = jwt_claims(token).get("read_user_id") if token else None
+    return named(raw.strip()) or "" if isinstance(raw, str) else ""
+
+
 class _OpRefused(RuntimeError):
     """A non-200 answer: its printed line, with the error envelope's `code` and `detail`
     for a caller that counts one refusal apart or reads a field the line cuts."""
 
     def __init__(self, line: str, raw: bytes) -> None:
         super().__init__(line)
-        try:
-            detail = json.loads(raw or b"{}").get("detail")
-        except (ValueError, AttributeError):
-            detail = None
-        self.detail: dict[str, Any] = detail if isinstance(detail, dict) else {}
+        self.detail = refusal_detail(raw)
         self.code = str(self.detail.get("code") or "")
 
 
@@ -203,13 +224,11 @@ class _Client:
         self._base, self._token = args.server_url.rstrip("/"), token
         # What a 401 to a call sent without a token adds to its line.
         self._signed_out = "" if token else not_signed_in(args)
-        headers = {"Content-Type": "application/json"}
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
+        self._hinted = False
         self._c = httpx.AsyncClient(
             base_url=self._base,
             timeout=60.0,
-            headers=headers,
+            headers=json_headers(token),
             event_hooks={"response": [drop_location]},
         )
 
@@ -221,7 +240,8 @@ class _Client:
         a `loom login` session's token is answered by one refresh and one resend, and a
         call the server's request pool refused before it ran (`shed_wait_s`) by one
         resend after the wait it names: `memory.import_evidence` is a batch op, which
-        the pool refuses before it is full."""
+        the pool refuses before it is full. The client's first refusal for a missing
+        session protection says how a call declares it."""
         import httpx
 
         try:
@@ -242,6 +262,9 @@ class _Client:
             line = f"{op} → {error_line(r.status_code, r.reason_phrase, r.content)}"
             if r.status_code == 401 and self._signed_out:
                 line += f"; {self._signed_out}"
+            if not self._hinted and (hint := undeclared_hint(refusal_code(r.content))):
+                self._hinted = True
+                line += f"; {hint}"
             raise _OpRefused(line, r.content)
         try:
             data = r.json()
@@ -265,6 +288,24 @@ class _Client:
 # ------------------------------------------------------------------
 
 
+@dataclass(frozen=True, slots=True)
+class _Fetched:
+    """What an export read of a namespace (`_fetch_namespace`)."""
+
+    # Every live row (all agents, users and sessions), full values, as memory_to_concept
+    # dicts.
+    rows: list[dict[str, Any]]
+    # The keys left out because memory.bulk_get did not answer them.
+    unreadable: list[str]
+    # Why the rows are not known to be every row, '' when they are.
+    why: str
+    # The listing stopped at `limit`, which caps the rows for smoke runs.
+    capped: bool
+    # The rows the listing left out for carrying per-item items, of those the caller's check
+    # admits (`_per_item_count`); None when the server answered no count.
+    restricted: int | None
+
+
 async def _fetch_namespace(
     client: _Client,
     org: str,
@@ -273,16 +314,14 @@ async def _fetch_namespace(
     include_tombstoned: bool,
     include_high: bool = False,
     limit: int | None = None,
-) -> tuple[list[dict[str, Any]], list[str], str, bool]:
-    """Every live row of `namespace` (all agents, users and sessions), full
-    values, as memory_to_concept dicts; the keys left out because bulk_get did not
-    answer them; why the rows are not known to be every row ('' when they are); and
-    whether the listing stopped at `limit`, which caps the rows for smoke runs."""
+) -> _Fetched:
+    """Every live row of `namespace`, with what the read knows of the rows it left out
+    (`_Fetched`)."""
     # Offset pages shift when the namespace changes mid-listing, which can skip a live row;
     # a bundle that says complete without it would let --prune delete its copy. An export
     # that stopped at --limit, or keeps deleted rows, is never complete, so it is listed once.
     for _ in range(_LIST_ATTEMPTS):
-        entries, capped = await _list_namespace(
+        entries, capped, restricted = await _list_namespace(
             client, org, namespace, include_tombstoned=include_tombstoned, limit=limit
         )
         if capped or include_tombstoned:
@@ -302,7 +341,7 @@ async def _fetch_namespace(
     if unreadable and not why:
         # Its absence says nothing about the rows around it.
         why = "a listed row was deleted before its full read"
-    return rows, unreadable, why, capped
+    return _Fetched(rows, unreadable, why, capped, restricted)
 
 
 _SHIFTED = "the source changed while it was read (a row was written while it was listed)"
@@ -315,8 +354,10 @@ async def _list_namespace(
     *,
     include_tombstoned: bool,
     limit: int | None = None,
-) -> tuple[list[dict[str, Any]], bool]:
-    """The `memory.list` entries of every row, and whether the listing stopped at `limit`."""
+) -> tuple[list[dict[str, Any]], bool, int | None]:
+    """The `memory.list` entries of every row, whether the listing stopped at `limit`, and
+    the per-item rows it left out as its last page counts them (`_per_item_count`): every
+    page counts them over the whole listing, never over the page."""
     query: dict[str, Any] = {
         "org": org,
         "namespace": namespace,
@@ -332,6 +373,7 @@ async def _list_namespace(
         # them would let --prune delete their copies.
         "include_superseded": True,
         "include_duplicates": True,
+        **_EXPORT_READ,
     }
     # A row a shifted page served twice counts once, as the pages arrive: a repeat must not
     # count toward --limit.
@@ -344,12 +386,26 @@ async def _list_namespace(
         for r in rows:
             seen.setdefault(_entry_id(r), r)
         if not page.get("truncated") or not rows:
-            return list(seen.values()), False
+            return list(seen.values()), False, _per_item_count(page)
         # Stopped at the limit only when the server said more rows remain: a namespace of
         # exactly `limit` rows was read whole.
         if limit is not None and len(seen) >= limit:
-            return list(seen.values())[:limit], True
+            return list(seen.values())[:limit], True, _per_item_count(page)
         offset += len(rows)
+
+
+def _per_item_count(answer: dict[str, Any]) -> int | None:
+    """The count an answer's `include_per_item` entry of `applied` carries: the rows the
+    read left out for carrying per-item items, of those the caller's own check admits.
+    None with no such entry (a server that counts none, or a namespace whose label scope
+    reads no set that carries an item the caller may open) or a count that failed, since a
+    partial count would read as exact."""
+    applied = answer.get("applied")
+    for entry in applied if isinstance(applied, list) else ():
+        if isinstance(entry, dict) and entry.get("field") == PER_ITEM_FIELD:
+            n = entry.get("left_out")
+            return n if isinstance(n, int) and not isinstance(n, bool) else None
+    return None
 
 
 async def _not_listed(
@@ -359,7 +415,7 @@ async def _not_listed(
     statement, so the namespace at one moment) is among them. A row written after that
     moment is a later change, which the next export carries."""
     try:
-        got = await client.post("memory.keys", {"org": org, "namespace": namespace})
+        got = await client.post("memory.keys", {"org": org, "namespace": namespace, **_EXPORT_READ})
     except RuntimeError as e:
         return f"the source did not answer memory.keys ({e})"
     keys = got.get("keys") or []
@@ -421,6 +477,7 @@ async def _with_full_values(
                     "user_id": user_id,
                     "session_id": session_id,
                     "memory_keys": keys[i : i + _BULK],
+                    **_EXPORT_READ,
                 },
             )
             full.update(got.get("results") or {})
@@ -498,6 +555,7 @@ async def _fetch_evidence(
     chunks: list[okf_ev.ChunkRecord] = []
     held = 0
     cursor = ""
+    seen: set[str] = set()
     while True:
         resp = await client.post(
             "memory.export_evidence",
@@ -508,8 +566,18 @@ async def _fetch_evidence(
                 "limit": page,
                 "cursor": cursor,
                 "include_high": include_high,
+                **_EXPORT_READ,
             },
         )
+        # A server that cannot read the cursor may answer page one again.
+        after = str(resp.get("next_cursor") or "")
+        reset = any("cursor_reset" in str(note) for note in resp.get("degraded") or [])
+        if reset or (resp.get("has_more") and (not after or after in seen)):
+            raise RuntimeError(
+                "Evidence export incomplete. The chunk cursor did not advance. "
+                "Please restart the export after the upgrade."
+            )
+        seen.add(after)
         held += int(resp.get("held_high") or 0)
         for c in resp.get("chunks") or []:
             chunks.append(
@@ -519,6 +587,7 @@ async def _fetch_evidence(
                     content=str(c.get("content") or ""),
                     content_sha256=str(c.get("content_sha256") or ""),
                     agent=str(c.get("agent") or ""),
+                    user_id=str(c.get("user_id") or "-"),
                     parent_memory_key=str(c.get("parent_memory_key") or ""),
                     memory_keys=[str(k) for k in (c.get("memory_keys") or [])],
                     line_start=int(c.get("line_start") or 0),
@@ -528,9 +597,9 @@ async def _fetch_evidence(
                     source_class=okf_ev.class_named(c),
                 )
             )
-        cursor = str(resp.get("next_cursor") or "")
-        if not resp.get("has_more") or not cursor:
+        if not resp.get("has_more"):
             break
+        cursor = after
     resp = await client.post(
         "memory.export_evidence",
         {
@@ -539,6 +608,7 @@ async def _fetch_evidence(
             "kind": "digests",
             "limit": _DIGESTS,
             "include_high": include_high,
+            **_EXPORT_READ,
         },
     )
     held += int(resp.get("held_high") or 0)
@@ -564,7 +634,13 @@ class _OwnNotListed(RuntimeError):
 
 
 async def _fetch_edges(
-    client: _Client, org: str, namespace: str, *, own: bool = False, page: int = 2000
+    client: _Client,
+    org: str,
+    namespace: str,
+    *,
+    own: bool = False,
+    fields: Mapping[str, Any] = MappingProxyType({}),
+    page: int = 2000,
 ) -> tuple[list[dict[str, Any]], str]:
     """Every live typed edge of the namespace, paged by edge
     `(from_key, to_key, relation)` through memory.export_evidence kind=edges, and why the
@@ -572,10 +648,12 @@ async def _fetch_edges(
     part, or a listing that ended before its last page. With `own`, the edges the caller
     holds a live row of, each with that row's explanation. A server that does not know
     `own` lists every author's edges and names the field in `ignored_args`; only an answer
-    that says `own` is taken as the caller's, and any other raises `_OwnNotListed`."""
+    that says `own` is taken as the caller's, and any other raises `_OwnNotListed`.
+    `fields` join every request's body (an export's `_EXPORT_READ`)."""
     edges: list[dict[str, Any]] = []
     cursor, why = "", ""
-    body = {"org": org, "namespace": namespace, "kind": "edges", "limit": page}
+    body: dict[str, Any] = {"org": org, "namespace": namespace, "kind": "edges", "limit": page}
+    body |= fields
     if own:
         body["own"] = True
     while True:
@@ -858,6 +936,17 @@ def _copies_note(args: argparse.Namespace, left_out: Counter[str]) -> str:
     return f", {left_out['rows']} rows left out as copies (--own)" if args.own else ""
 
 
+def _restricted_note(restricted: int | None) -> str:
+    """What an export's summary line ends with for the rows its reads left out because
+    they carry per-item items (`_Fetched.restricted`), naming no item; '' when memory.list
+    counted none or answered no count."""
+    if not restricted:
+        return ""
+    return (
+        f", {restricted} rows that drew on items only some readers may open left out as restricted"
+    )
+
+
 def _left_home_note(left_out: Counter[str]) -> str:
     """The line an export prints for the evidence and the links `--own` left out, '' for
     none."""
@@ -881,7 +970,7 @@ async def _export_namespace(
     held_evidence = 0
     all_digests = True
     async with _Client(args, token) as client:
-        entries, unreadable, why, capped = await _fetch_namespace(
+        fetched = await _fetch_namespace(
             client,
             org,
             namespace,
@@ -894,16 +983,16 @@ async def _export_namespace(
                 client, org, namespace, include_high=bool(args.include_high)
             )
         if not args.no_links:
-            edges, links_why = await _fetch_edges(client, org, namespace)
+            edges, links_why = await _fetch_edges(client, org, namespace, fields=_EXPORT_READ)
     # The listing and its comparison with memory.keys ran over every row, so `--own`
     # leaves the completeness of the bundle as it is: only what is planned narrows.
     plan, held_here, left_out = _travelling(
-        args, _Planned(entries, chunks, digests, edges), unreadable
+        args, _Planned(fetched.rows, chunks, digests, edges), fetched.unreadable
     )
     entries, chunks, digests = plan.entries, plan.chunks, plan.digests
     held_evidence += held_here
     # A bundle that keeps deleted rows says nothing about which keys left the source.
-    complete = not why and not capped and not args.include_tombstoned
+    complete = not fetched.why and not fetched.capped and not args.include_tombstoned
     files, orphans, skipped_high = _plan_export(
         entries,
         plan.edges,
@@ -932,10 +1021,11 @@ async def _export_namespace(
         else ""
     )
     edge_note = "" if args.no_links else f", {len(edges)} typed edges read"
+    left_note = _copies_note(args, left_out) + _restricted_note(fetched.restricted)
     if args.dry_run:
         print(
             f"would write {len(files)} files ({n_concepts} concepts{evidence_note}"
-            f"{edge_note}) to {out_dir}{_copies_note(args, left_out)}"
+            f"{edge_note}) to {out_dir}{left_note}"
         )
         for rel in sorted(files):
             print(f"  {rel}")
@@ -946,8 +1036,7 @@ async def _export_namespace(
         print(
             f"wrote {n_concepts} concepts{evidence_note}{edge_note} to {out_dir} "
             f"({created} new files, {updated} changed, "
-            f"{len(files) - created - updated} unchanged, {len(stale)} removed)"
-            f"{_copies_note(args, left_out)}"
+            f"{len(files) - created - updated} unchanged, {len(stale)} removed){left_note}"
         )
     if left_home := _left_home_note(left_out):
         print(left_home)
@@ -968,7 +1057,7 @@ async def _export_namespace(
             "linked to a row kept home, or holding a high shape "
             "(--include-high exports them)"
         )
-    if unreadable:
+    if unreadable := fetched.unreadable:
         print(
             f"  {len(unreadable)} row(s) left out: bulk_get did not answer them (deleted "
             "since the list, a high row past its retention window, or a deleted row whose "
@@ -976,7 +1065,7 @@ async def _export_namespace(
             + ", ".join(unreadable[:5])
             + (" …" if len(unreadable) > 5 else "")
         )
-    unmarked = _unmarked_note(args, capped=capped, why=why, links_why=links_why)
+    unmarked = _unmarked_note(args, capped=fetched.capped, why=fetched.why, links_why=links_why)
     if unmarked:
         print(unmarked)
     if orphans:
@@ -1192,18 +1281,37 @@ def _walk_evidence(root: Path) -> tuple[list[okf_ev.ChunkRecord], list[okf_ev.Di
     return okf_ev.parse_files(files)
 
 
-def _session_batches(chunks: list[okf_ev.ChunkRecord]) -> list[list[okf_ev.ChunkRecord]]:
-    """The chunks in calls of at most `okf_ev.IMPORT_MAX_ITEMS`, each session's chunks
-    whole and in `chunk_index` order. The server finds a key cut at a chunk boundary
-    only when both chunks arrive in one call, so only a session longer than the cap is
-    split."""
+def _session_streams(chunks: list[okf_ev.ChunkRecord]) -> Iterable[list[okf_ev.ChunkRecord]]:
+    """Keep neighbouring positions together across file users a pin can combine.
+    Split by user only for complete, identical copies that each fit in one call.
+    Different texts at neighbouring positions can share a hold across users."""
     sessions: dict[str, list[okf_ev.ChunkRecord]] = {}
     for c in chunks:
         sessions.setdefault(c.session_id, []).append(c)
-    batches: list[list[okf_ev.ChunkRecord]] = []
-    current: list[okf_ev.ChunkRecord] = []
     for session in sessions.values():
         session.sort(key=lambda c: c.chunk_index)
+        if len(session) <= okf_ev.IMPORT_MAX_ITEMS:
+            yield session
+            continue
+        copies: dict[str, list[okf_ev.ChunkRecord]] = {}
+        for c in session:
+            copies.setdefault(c.user_id, []).append(c)
+        positions = {c.chunk_index: c.content for c in session}
+        if len(positions) <= okf_ev.IMPORT_MAX_ITEMS and all(
+            len(copy) == len(positions) and {c.chunk_index: c.content for c in copy} == positions
+            for copy in copies.values()
+        ):
+            yield from copies.values()
+        else:
+            yield session
+
+
+def _session_batches(chunks: list[okf_ev.ChunkRecord]) -> list[list[okf_ev.ChunkRecord]]:
+    """The server finds a key cut at a chunk boundary only when both chunks arrive
+    in one call. Split a stream only when it cannot fit in one call."""
+    batches: list[list[okf_ev.ChunkRecord]] = []
+    current: list[okf_ev.ChunkRecord] = []
+    for session in _session_streams(chunks):
         if current and len(current) + len(session) > okf_ev.IMPORT_MAX_ITEMS:
             batches.append(current)
             current = []
@@ -1216,16 +1324,18 @@ def _session_batches(chunks: list[okf_ev.ChunkRecord]) -> list[list[okf_ev.Chunk
     return batches
 
 
-def _stored_under(d: okf_ev.DigestRecord, args: argparse.Namespace) -> tuple[str, str, str]:
+def _stored_under(
+    d: okf_ev.DigestRecord, args: argparse.Namespace, *, pinned: str = ""
+) -> tuple[str, str, str]:
     """The (agent, user_id, session_id) the target stores a digest of this import under,
     as memory.import_evidence builds it: the agent of the call, the user the import names
-    or else the digest's own, and the digest's session. The agent is `--agent`, or else
-    the one the digest's file names, `-` included, and `_NO_AGENT` for a file that names
-    none: the agent an import with no `--agent` writes a concept under. The target
-    refuses the op to a token pinned to a user (`read_scope.honours_read_scope`), so the
-    pin never sets the user."""
+    or the token's pin or else the digest's own, and the digest's session. The agent is
+    `--agent`, or else the one the digest's file names, `-` included, and `_NO_AGENT` for
+    a file that names none: the agent an import with no `--agent` writes a concept under.
+    Under a token pinned to a user, the target stores both the concepts and the digest
+    under the pinned user."""
     agent = args.agent or d.agent or _NO_AGENT
-    return agent, named(args.user_id) or d.user_id or SENTINEL, d.session_id
+    return agent, named(args.user_id) or pinned or d.user_id or SENTINEL, d.session_id
 
 
 def _split_digests(
@@ -1233,6 +1343,8 @@ def _split_digests(
     args: argparse.Namespace,
     live: dict[Row, dict[str, Any]],
     keep: set[Row],
+    *,
+    pinned: str = "",
 ) -> tuple[list[okf_ev.DigestRecord], list[okf_ev.DigestRecord]]:
     """The digests the import sends, then those it does not. A digest travels with its
     rows, into a session the target did not write in: it is sent when it names a row,
@@ -1247,7 +1359,7 @@ def _split_digests(
     sent: list[okf_ev.DigestRecord] = []
     not_sent: list[okf_ev.DigestRecord] = []
     for d in digests:
-        identity = _stored_under(d, args)
+        identity = _stored_under(d, args, pinned=pinned)
         keys = d.derived_from
         planned = bool(keys) and all((*identity, key) in keep for key in keys)
         (sent if planned and identity not in own else not_sent).append(d)
@@ -1311,6 +1423,7 @@ async def _import_evidence(
             "content": c.content,
             "content_sha256": c.content_sha256,
             "agent": c.agent,
+            "user_id": c.user_id,
             "parent_memory_key": c.parent_memory_key,
             "memory_keys": c.memory_keys,
             "line_start": c.line_start,
@@ -1426,7 +1539,9 @@ def _lint_before_import(root: Path, args: argparse.Namespace) -> int | None:
     return None
 
 
-def _concept_payload(c: okf.Concept, org: str, args: argparse.Namespace) -> dict[str, Any]:
+def _concept_payload(
+    c: okf.Concept, org: str, args: argparse.Namespace, *, pinned: str = ""
+) -> dict[str, Any]:
     """The memory.set body for one concept, identity included."""
     # A blank org (no token) is the one the server fills: unknown here, not a name.
     payload = okf.concept_to_memory(c, target_org=org or None, target_namespace=args.namespace)
@@ -1440,13 +1555,13 @@ def _concept_payload(c: okf.Concept, org: str, args: argparse.Namespace) -> dict
     if bundle_actor:
         payload["tags"] = [*payload["tags"], f"okf:verified_by:{bundle_actor}"]
     if args.agent:
-        agent, user_id = args.agent, args.user_id or SENTINEL
+        agent, user_id = args.agent, named(args.user_id) or pinned or SENTINEL
         session_id = (okf.concept_session_id(c) if args.keep_sessions else "") or (
             args.session_id or SENTINEL
         )
-    else:  # each row comes back under the identity it was exported with
+    else:  # keep the file identity within the target user scope
         agent = str(c.loom.get("agent") or _NO_AGENT)
-        user_id = str(c.loom.get("user_id") or SENTINEL)
+        user_id = pinned or named(str(c.loom.get("user_id") or "")) or SENTINEL
         session_id = okf.concept_session_id(c) or SENTINEL
     payload.update(
         {
@@ -1469,7 +1584,13 @@ def _row_of(payload: dict[str, Any]) -> Row:
 
 
 async def _live_rows(
-    client: _Client, org: str, args: argparse.Namespace, planned: set[Row], *, with_files: bool
+    client: _Client,
+    org: str,
+    args: argparse.Namespace,
+    planned: set[Row],
+    *,
+    with_files: bool,
+    pinned: str = "",
 ) -> tuple[dict[Row, dict[str, Any]], dict[Row, dict[str, Any]]]:
     """The live rows and pending proposals the import may write in the target namespace, by
     (agent, user_id, session_id, memory_key): under `--agent`, that agent's; without it,
@@ -1479,7 +1600,7 @@ async def _live_rows(
     `_REJECTED_FIELDS` alone: no listing returns one and the read by key does. They are
     kept apart, so nothing reads one as a live row."""
     agent = args.agent or "*"
-    user_id = (args.user_id or SENTINEL) if args.agent else "*"
+    user_id = (named(args.user_id) or pinned or SENTINEL) if args.agent else (pinned or "*")
     sessions = "*" if args.keep_sessions or not args.agent else (args.session_id or SENTINEL)
     rows: dict[Row, dict[str, Any]] = {}
     now = _now()
@@ -1513,7 +1634,7 @@ async def _live_rows(
             # user is the '-' the plan writes.
             who = (
                 r.get("agent") or agent,
-                r.get("user_id") or args.user_id or SENTINEL,
+                r.get("user_id") or named(args.user_id) or pinned or SENTINEL,
             )
             rows[(*who, str(r.get("session_id") or SENTINEL), str(r["memory_key"]))] = r
         if not page.get("truncated") or not entries:
@@ -1572,14 +1693,14 @@ def _when(v: Any) -> datetime | str | None:
 
 
 def _one_per_row(
-    concepts: list[okf.Concept], org: str, args: argparse.Namespace
+    concepts: list[okf.Concept], org: str, args: argparse.Namespace, *, pinned: str = ""
 ) -> list[tuple[okf.Concept, dict[str, Any]]]:
     """The concepts with their payloads, one per target row. An export holds a key once
     per writer; under `--agent` every concept of a key lands on one row, and of those the
     most recently updated is written, so a run does not alternate between them."""
     newest: dict[Row, tuple[okf.Concept, dict[str, Any]]] = {}
     for c in concepts:
-        p = _concept_payload(c, org, args)
+        p = _concept_payload(c, org, args, pinned=pinned)
         k = _row_of(p)
         if k not in newest or _updated_at(c) > _updated_at(newest[k][0]):
             newest[k] = (c, p)
@@ -1945,7 +2066,8 @@ async def _send(client: _Client, body: dict[str, Any], *, over_rejected: bool) -
     caller its review rule covers. Over the proposal, whose row still requires a review,
     it stores that caller's write as a proposal too and refuses any other caller's (403).
     The concept, which changed since the rejection, is then sent as a proposal: a new
-    review of new content."""
+    review of new content. The run counts a merge by its verdict, so it waits for it."""
+    body = {**body, "wait_for_verdict": True}
     try:
         return await client.post("memory.set", body)
     except _OpRefused as e:
@@ -2441,14 +2563,14 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
         print(_PRUNE_SKIPPED, file=sys.stderr)
     prunes = bool(args.prune) and not prune_skipped
     token = _resolve_token(args)
-    org = _resolve_org(args, token)
+    org, pinned = _resolve_org(args, token), _pinned_user(token)
     ev_chunks, ev_digests = ([], []) if args.no_evidence else _walk_evidence(root)
     if not concepts and not ev_chunks and not ev_digests and not prunes:
         print("no concepts found")
         return 0
 
     async def _go() -> int:
-        planned = _one_per_row(concepts, org, args)
+        planned = _one_per_row(concepts, org, args, pinned=pinned)
         keep = {_row_of(p) for _, p in planned}
         links, unresolved = okf.resolve_relates_to(concepts)
         n: Counter[str] = Counter()
@@ -2457,7 +2579,12 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
             live_edges: set[tuple[str, str, str]] = set()
             try:
                 live, rejected = await _live_rows(
-                    client, org, args, keep, with_files=any("files" in p for _, p in planned)
+                    client,
+                    org,
+                    args,
+                    keep,
+                    with_files=any("files" in p for _, p in planned),
+                    pinned=pinned,
                 )
                 if links and not args.no_links:
                     edges, _ = await _fetch_edges(client, org, args.namespace)
@@ -2480,7 +2607,7 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
             n.update(await _import_concepts(client, org, args, planned, live, rejected, waiting))
             if not args.no_links:
                 n.update(await _import_links(client, org, args, links, unresolved, live_edges))
-            sent, not_sent = _split_digests(ev_digests, args, live, keep)
+            sent, not_sent = _split_digests(ev_digests, args, live, keep, pinned=pinned)
             n["digests_not_sent"] = len(not_sent)
             if (ev_chunks or ev_digests) and not args.dry_run:
                 n["evidence_failed"] = await _send_evidence(

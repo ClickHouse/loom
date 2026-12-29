@@ -50,6 +50,12 @@ def version_number(v: int | str) -> int:
     return v
 
 
+# A decision on a precise revision must not round a JSON number or coerce a boolean.
+ReviewedVersion = Annotated[
+    Annotated[int, Field(strict=True)] | str, AfterValidator(version_number)
+]
+
+
 # The repo files a row is about, as memory.set and decision.record take them.
 FileRefs = Annotated[
     list[Annotated[str, Field(max_length=MAX_FILE_CHARS)]], Field(max_length=MAX_FILES)
@@ -148,6 +154,21 @@ class MemorySetPeer(BaseModel):
     # The row's class when it was copied from outside Loom (`imported` or `external`), so
     # over MCP its excerpt is fenced as data; '' otherwise.
     source_class: str = ""
+
+
+class OlderNote(BaseModel):
+    """An earlier note near a new one, which the new one may have made untrue."""
+
+    # The handle for memory.get and memory.update.
+    memory_key: str
+    # The start of its text on one line, at most 160 characters.
+    excerpt: str
+    # The day it is dated (YYYY-MM-DD): its `valid_at`, else its last write.
+    stated: str
+    # Who wrote it, when that is not the caller; left out otherwise.
+    by: str = Field(default="", exclude_if=operator.not_)
+    # As `MemorySetPeer.source_class`; left out when empty.
+    source_class: str = Field(default="", exclude_if=operator.not_)
 
 
 # Chars of a peer's value that ride the write response. Long enough to tell

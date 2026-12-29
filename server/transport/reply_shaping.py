@@ -8,12 +8,13 @@ budget bounds what is sent.
 
 A projection keeps the named fields of each hit, the ones that address it, per section,
 the class the prompt fence reads, its audience label, the linked items `expand` adds and
-the rest of a document hit's label (`PROJECTION_ALWAYS`). A table puts, beside each list
-of hits, `columns` (the hits' fields in first-seen order, an object of scalars split into
-one `<field>.<key>` column per key unless its writer chose its keys), `rows` (one array
-per hit, null where the hit lacks the field) and `constants` (the columns present and
-equal on every hit of a list of several, left out of `rows`), and drops the list itself,
-so no empty list beside `rows` reads as no hits. An empty list stays `[]`.
+the rest of a document hit's label (`PROJECTION_ALWAYS`), and beside a decision's maker or
+owner the basis the fence reads too (`read_projection.with_bases`). A table puts, beside
+each list of hits, `columns` (the hits' fields in first-seen order, an object of scalars
+split into one `<field>.<key>` column per key unless its writer chose its keys), `rows`
+(one array per hit, null where the hit lacks the field) and `constants` (the columns
+present and equal on every hit of a list of several, left out of `rows`), and drops the
+list itself, so no empty list beside `rows` reads as no hits. An empty list stays `[]`.
 Every other field of the reply, coverage and the cut among them, stays as it is. It is
 `live.query`'s table form (`server.live.domain.formats`), with a value equal only to
 another of its own type, so `1`, `1.0` and `true` stay apart; its `columns` are names
@@ -30,7 +31,7 @@ from typing import Any, Final
 
 from server.core.read_envelope import lists_at, with_values
 from server.memory.domain import prompt_fence
-from server.operations.read_projection import project
+from server.operations.read_projection import project, with_bases
 from server.transport.reply_budget import Measure, without
 
 # The fields every hit of a section keeps under `fields`: its address, the namespace that
@@ -76,9 +77,10 @@ PROJECTED_ONLY: Final[Mapping[str, Mapping[str, str]]] = MappingProxyType(
 def project_items(
     payload: dict[str, Any], lists: Mapping[str, str], fields: Collection[str]
 ) -> dict[str, Any]:
-    """`payload` with each hit of the list at each path of `lists` holding only `fields`
-    and its section's `PROJECTION_ALWAYS`, in its own order; dicts are copied on the way."""
-    named = frozenset(fields)
+    """`payload` with each hit of the list at each path of `lists` holding only `fields`,
+    with the basis of a decision person among them (`with_bases`), and its section's
+    `PROJECTION_ALWAYS`, in its own order; dicts are copied on the way."""
+    named = with_bases(fields)
     return with_values(
         payload,
         {
@@ -146,7 +148,7 @@ def list_form(
     lists, fields, table = _asked(op, input_obj)
     if lists is None or not (table or (fields and not whole_hits)):
         return None
-    named = frozenset(fields or ())
+    named = with_bases(fields or ())
     beside = PROJECTED_ONLY.get(op, {})
 
     def form(path: str, items: list[Any]) -> tuple[Any, list[Any]]:
@@ -154,7 +156,8 @@ def list_form(
         section = lists.get(path) or beside.get(path)
         if fields and section is not None:
             sent = _projected(items, named | PROJECTION_ALWAYS[section])
-        tabled = table and path not in beside
+        # `shaped` makes a table of the op's hit lists alone (`tabulate_items`).
+        tabled = table and path in lists
         if not (tabled and sent and all(isinstance(item, dict) for item in sent)):
             return None, items if whole_hits else sent
         cells = _table(sent)

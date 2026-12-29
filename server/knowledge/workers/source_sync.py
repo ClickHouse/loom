@@ -1,5 +1,8 @@
 """Pulls each registered document source's changed files into its namespace's
-documents (`server.knowledge.app.source_sync`)."""
+documents (`server.knowledge.app.source_sync`).
+
+A content namespace's sources wait on their org's backlog and turn slots
+(`server.knowledge.app.content_sync`)."""
 
 from __future__ import annotations
 
@@ -7,6 +10,7 @@ import logging
 from typing import Any
 
 from server.core import pg
+from server.knowledge.app import content_sync
 from server.knowledge.app.source_sync import WORKER, PassResult, run_sync
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import sources
@@ -18,18 +22,15 @@ logger = logging.getLogger("loom.workers.knowledge_source_sync")
 
 async def run_pass() -> PassResult:
     with record_pass(WORKER, trace_pass=False) as rec:
-        result = await run_sync()
+        result = await run_sync(content_gate=content_sync)
         if result.private_work:
             if result.errors:
                 logger.warning("%s: SYNC_FAILED", WORKER)
         else:
             log_pass_errors(logger, WORKER, result.errors)
         rec.outcome = outcome(result)
-    if result.held is None:
-        # A pass a dependency held stopped before the extraction leg: the last count stands.
-        metrics.set_mining_held(
-            notice=result.mining_held_notice, no_entry=result.mining_held_no_entry
-        )
+    if result.tier_held is not None:
+        metrics.set_tier_held(result.tier_held)
     if pg.enabled():
         await _read_slack_follow()
         await _read_unshare()
@@ -79,7 +80,8 @@ def _follow_times(detail: dict[str, Any]) -> tuple[str, str, str]:
 
 
 def outcome(result: PassResult) -> dict[str, int | bool | str]:
-    """The pass's counts as `loom.worker_status` reads them, beside `cut` which of the
+    """The pass's counts as `loom.worker_status` reads them, `paused` the sources in content
+    namespaces their org's backlog kept from turning, beside `cut` which of the
     pass's bounds stopped it first, and the dependency whose outage held the pass with
     when the hold ends ('' for a pass none held)."""
     held = result.held or {}
@@ -93,12 +95,7 @@ def outcome(result: PassResult) -> dict[str, int | bool | str]:
         "unconverted": result.unconverted,
         "skipped": result.skipped,
         "failed": result.failed,
-        "extracted": result.extracted,
-        "flagged_pinned": result.flagged_pinned,
-        "unextracted": result.unextracted,
-        "extract_deferred": result.extract_deferred,
-        "mining_held_notice": result.mining_held_notice,
-        "mining_held_no_entry": result.mining_held_no_entry,
+        "paused": result.paused,
         "cut": result.cut,
         "cut_reason": result.cut_reason,
         "held": held.get("dependency", ""),

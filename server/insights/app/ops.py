@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from dataclasses import asdict
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from server.core import capacity_class
 from server.core.errors import caller_text
 from server.core.paths import SCHEMA_SQL
 from server.core.read_envelope import NextCall
@@ -28,8 +31,10 @@ from server.insights.api.models_ops import (
     ProjectionFailureRetryRow,
     ProjectionFailureRow,
 )
+from server.insights.app import capacity_class as capacity_class_app
 from server.insights.app.incidents import org_whole_read
 from server.insights.store import ops as ops_store
+from server.knowledge.app import mirror_readiness
 from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF
 from server.memory.app.projection_failures import ABANDONED_SEP, TEXT_REASON
 
@@ -450,6 +455,32 @@ async def _backups_check(ch: Any) -> OpsHealthCheck:
     return OpsHealthCheck(name="backups", status=status, detail=detail, data=data, repair=repair)
 
 
+async def _capacity_class_check(ch: Any) -> OpsHealthCheck:
+    """The deployment's size against `capacity_class`: `warn` past 80% of the admitted
+    class's bound, naming the run the next class needs; `ok` within it and with no class
+    admitted. Every count in it is the deployment's: no org's name or row."""
+    try:
+        j = await capacity_class_app.judge_now(ch)
+    except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
+        return OpsHealthCheck(
+            name="capacity_class",
+            status="fail",
+            detail=_probe_error("capacity class", e),
+            repair=(
+                "check SELECT on system.parts and loom.namespaces, and under the Postgres "
+                "authority that Postgres answers"
+            ),
+        )
+    warn = capacity_class.warns(j)
+    return OpsHealthCheck(
+        name="capacity_class",
+        status="warn" if warn else "ok",
+        detail=capacity_class.detail(j),
+        data=capacity_class.summary(j),
+        repair=capacity_class.next_run(j) if warn else "",
+    )
+
+
 # Memory search's text indexes (migration 275). Parts written before it lack them until
 # scripts/ops/materialize_partitions.py builds them.
 MEMORY_TEXT_INDEXES = {
@@ -464,30 +495,80 @@ MEMORY_TEXT_BUILD_COMMAND = (
 )
 
 
-async def _memory_text_index_check(ch: Any) -> OpsHealthCheck:
-    """`warn` while an active part of loom.memory_embeddings lacks one of memory search's
-    text indexes: memory.search's lexical pool reads such a part whole."""
+async def _text_index_check(
+    ch: Any,
+    name: str,
+    table: str,
+    indexes: dict[str, str],
+    *,
+    migration: int,
+    impact: str,
+    covered: str,
+    build: str,
+) -> OpsHealthCheck:
+    """`warn` while an active part of loom.<table> lacks one of `indexes` (name -> the
+    expression it indexes): the search that reads them reads such a part's indexed columns
+    instead of the index. `impact` heads the warning, `covered` is the detail when every
+    part carries them, `build` the command that builds them out of band."""
     try:
-        lacking = await ops_store.parts_lacking("memory_embeddings", MEMORY_TEXT_INDEXES, ch=ch)
+        lacking = await ops_store.parts_lacking(table, indexes, ch=ch)
     except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
         return OpsHealthCheck(
-            name="memory_text_indexes",
+            name=name,
             status="fail",
-            detail=_probe_error("memory_text_indexes", e),
-            repair="check SELECT on loom.memory_embeddings and migration 275",
+            detail=_probe_error(name, e),
+            repair=f"check SELECT on loom.{table} and migration {migration}",
         )
-    gaps = {name: n for name, n in lacking.items() if n}
+    gaps = {index: n for index, n in lacking.items() if n}
     return OpsHealthCheck(
-        name="memory_text_indexes",
+        name=name,
         status="warn" if gaps else "ok",
         detail=(
-            "partial: memory word search — old parts of loom.memory_embeddings lack "
-            + ", ".join(f"{name} ({n})" for name, n in gaps.items())
+            f"{impact} — old parts of loom.{table} lack "
+            + ", ".join(f"{index} ({n})" for index, n in gaps.items())
             if gaps
-            else "every part of loom.memory_embeddings carries memory search's text indexes"
+            else covered
         ),
         data={"parts_lacking": lacking},
-        repair=f"build them out of band: {MEMORY_TEXT_BUILD_COMMAND}" if gaps else "",
+        repair=f"build them out of band: {build}" if gaps else "",
+    )
+
+
+async def _memory_text_index_check(ch: Any) -> OpsHealthCheck:
+    """memory.search's lexical pool reads a part without its text indexes whole."""
+    return await _text_index_check(
+        ch,
+        "memory_text_indexes",
+        "memory_embeddings",
+        MEMORY_TEXT_INDEXES,
+        migration=275,
+        impact="partial: memory word search",
+        covered="every part of loom.memory_embeddings carries memory search's text indexes",
+        build=MEMORY_TEXT_BUILD_COMMAND,
+    )
+
+
+# code.search's lexical leg answers its token lookups from this index (migration 413). Parts
+# written before it lack it until scripts/ops/materialize_partitions.py builds it.
+CODE_TEXT_INDEXES = {"idx_code_chunks_lexeme_tokens": "lexemes"}
+CODE_TEXT_BUILD_COMMAND = (
+    "python -P -m scripts.ops.materialize_partitions --table code_chunks"
+    " --index idx_code_chunks_lexeme_tokens --yes"
+)
+
+
+async def _code_text_index_check(ch: Any) -> OpsHealthCheck:
+    """code.search's lexical leg reads the lexemes of a part without its text index, several
+    times slower."""
+    return await _text_index_check(
+        ch,
+        "code_text_indexes",
+        "code_chunks",
+        CODE_TEXT_INDEXES,
+        migration=413,
+        impact="slow: code lexical search",
+        covered="every part of loom.code_chunks carries code search's text index",
+        build=CODE_TEXT_BUILD_COMMAND,
     )
 
 
@@ -758,36 +839,14 @@ def _not_counted(name: str, read: OrgRead) -> OpsHealthCheck:
     )
 
 
-async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
-    """Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts,
-    op mix, procedure plane, workers) and report each as ok, warn or fail. With a
-    `namespace`, its counts are that namespace's: read only where the gate admits the
-    caller there, so a restricted namespace or a repository needs its own grant. With
-    none, they are the whole org's, counted only for a caller that reads the org whole
-    (`incidents.org_whole_read`): one that reads part of it could subtract the namespaces
-    it reads. Any other caller gets each as not counted (`_not_counted`), which `overall`
-    leaves out when the caller may not read the org (`not_permitted`), since its own reach
-    is no health problem, and counts as a warning when its reach could not be told
-    (`unread`), a read that failed."""
+async def _schema_checks() -> list[OpsHealthCheck]:
+    """The schema dump against the memory mirror's persisted columns and the high-risk
+    tables' columns."""
     import asyncio
 
-    from server.auth.authz import check_authorized, is_platform_admin
-    from server.auth.context import current_auth
-    from server.core.ch import get_client
-    from server.core.errors import AuthInsufficientError
     from server.memory.app.snapshot_rows import persisted_columns
-    from server.operations.base import Role
-    from server.workers.status import get_registry, shown_worker_row
 
-    if input.namespace:
-        try:
-            await check_authorized(current_auth(), Role.VIEWER, input.org, input.namespace)
-        except PermissionError as e:
-            raise AuthInsufficientError(str(e)) from e
-    counted: OrgRead = "read" if input.namespace else (await org_whole_read(input.org))[0]
-    ch = get_client()
     checks: list[OpsHealthCheck] = []
-
     # Schema contract: canonical dump must include every RMT mirror column.
     schema = await asyncio.to_thread(_read_schema_sql)
     memory_columns = _schema_columns(schema, "memory")
@@ -826,6 +885,35 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
             else "",
         )
     )
+    return checks
+
+
+async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
+    """Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts,
+    capacity class, op mix, procedure plane, workers) and report each as ok, warn or fail.
+    With a `namespace`, its counts are that namespace's: read only where the gate admits
+    the caller there, so a restricted namespace or a repository needs its own grant. With
+    none, they are the whole org's, counted only for a caller that reads the org whole
+    (`incidents.org_whole_read`): one that reads part of it could subtract the namespaces
+    it reads. Any other caller gets each as not counted (`_not_counted`), which `overall`
+    leaves out when the caller may not read the org (`not_permitted`), since its own reach
+    is no health problem, and counts as a warning when its reach could not be told
+    (`unread`), a read that failed."""
+    from server.auth.authz import check_authorized, is_platform_admin
+    from server.auth.context import current_auth
+    from server.core.ch import get_client
+    from server.core.errors import AuthInsufficientError
+    from server.operations.base import Role
+    from server.workers.status import get_registry, shown_worker_row
+
+    if input.namespace:
+        try:
+            await check_authorized(current_auth(), Role.VIEWER, input.org, input.namespace)
+        except PermissionError as e:
+            raise AuthInsufficientError(str(e)) from e
+    counted: OrgRead = "read" if input.namespace else (await org_whole_read(input.org))[0]
+    ch = get_client()
+    checks: list[OpsHealthCheck] = await _schema_checks()
 
     if counted != "read":
         checks.append(_not_counted("embedding_stubs", counted))
@@ -853,8 +941,13 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
                 )
             )
 
-    checks += [await _clickhouse_parts_check(ch), await _backups_check(ch)]
+    checks += [
+        await _clickhouse_parts_check(ch),
+        await _backups_check(ch),
+        await _capacity_class_check(ch),
+    ]
     checks.append(await _memory_text_index_check(ch))
+    checks.append(await _code_text_index_check(ch))
     checks.extend(await _served_session_search_checks(ch))
 
     if counted != "read":
@@ -1000,9 +1093,6 @@ def _governance_bypass_check() -> OpsHealthCheck:
 async def _governance_journal_check() -> OpsHealthCheck:
     """The governance journal's store, drain and recovery target: deployment-wide, so a
     platform admin's alone."""
-    from dataclasses import asdict
-    from datetime import datetime
-
     from server.workers import governance_journal_health
 
     h = await governance_journal_health.health()
@@ -1176,8 +1266,10 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
         ),
         egress=await egress.egress_state(),
         access_lists="enforced" if await assigned_sources.access_lists_stored() else "pending",
+        mirrored_sources=await mirror_readiness.serving(),
         bot_flags=await bot_flags.state(),
         audience=await reach.state(),
+        assistant_audience="enforced",
         write_labels=await namespace_labels.capability(),
         audit_reads_required=settings.audit_reads_required,
     )

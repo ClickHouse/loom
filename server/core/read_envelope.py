@@ -37,6 +37,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import operator
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -61,13 +62,29 @@ LegState = Literal[
 # selected and never makes the answer incomplete. A corpus the request did not ask for
 # is not listed at all.
 NARROWING_REASONS: Final[frozenset[str]] = frozenset(
-    {"filtered_out", "no_query", "not_at_record_time", "identity", "owner", "order_recent"}
+    {
+        "filtered_out",
+        "no_query",
+        "not_at_record_time",
+        "identity",
+        "owner",
+        "order_recent",
+        # A part of a composite read that the part it reads from found nothing for.
+        "input_empty",
+    }
 )
 # A leg in one of these states served its read, `partial` with a part left unread.
 SERVED_STATES: Final[frozenset[str]] = frozenset({"searched", "partial"})
+# The reasons of a leg a namespace limit left readable namespaces out of: its section
+# did not read them.
+LIMIT_REASONS: Final[frozenset[str]] = frozenset({"fanout_limit", "scope_ceiling"})
+# The reason of a leg whose question's vector search ended at a tier of a scoped token's
+# order, before the namespaces it names. The search's other legs may have read them.
+TIER_STOP: Final = "tier_stop"
 # A leg partly searched for one of these reasons names, in `namespaces`, the readable
-# namespaces a limit left unread.
-UNREAD_REASONS: Final[frozenset[str]] = frozenset({"fanout_limit", "scope_ceiling"})
+# namespaces a limit left unread or, for `TIER_STOP`, the ones the vector search of the
+# question ended before.
+UNREAD_REASONS: Final[frozenset[str]] = LIMIT_REASONS | {TIER_STOP}
 # A coverage leg's name, at most.
 LEG_CHARS: Final = 80
 SourceState = Literal["current", "behind", "not_syncing", "paused", "unknown"]
@@ -81,6 +98,7 @@ WithheldReason = Literal[
     "changed_since_page",
     "unplaceable",
     "recheck_unavailable",
+    "screen",
 ]
 TrimmedReason = Literal["answer_first", "below_floor", "no_created_at", "archived"]
 HeldBackReason = Literal[
@@ -136,6 +154,7 @@ REASON_WORDS: Final = {
     "audience": "not readable by the audience",
     "not_permitted": "not permitted",
     "deadline": "ran out of time",
+    "not_ready": "not ready yet",
     "timeout": "timed out",
     "hits": "result cap reached",
     "bytes": "size cap reached",
@@ -143,6 +162,7 @@ REASON_WORDS: Final = {
     "breaker_open": "paused after repeated failures",
     "fanout_limit": "too many namespaces",
     "scope_ceiling": "past the scope limit",
+    "tier_stop": "vector search of the question ended before later namespaces",
     "namespace_bound": "namespaces past its bound left out",
     "not_configured": "not configured",
     "sources_unread": "source states could not be read",
@@ -152,6 +172,7 @@ REASON_WORDS: Final = {
     "lexical_capped": "very common words ranked over a sample",
     "budget": "too many live calls at once",
     "registration_refused": "its checks failed",
+    "tier_mismatch": "its environment tier does not match this deployment",
     "reach_unverified": "access could not be verified",
     "credential": "its stored key could not be read",
     "upstream_error": "the source answered with an error",
@@ -160,6 +181,15 @@ REASON_WORDS: Final = {
     "kind": "its kind is not searched live",
     "source_limit": "past the live source limit",
     "access_lists": "too many access lists to check",
+    "namespace_unavailable": "namespaces being restored or erased left out",
+    # A part of a composite read.
+    "input_unavailable": "a part it reads from did not return",
+    "input_empty": "a part it reads from found nothing",
+    # A page whose head check refused more candidates than its refills replaced.
+    "page_short": "page filled only in part",
+    # Documents whose text has no vector yet, or is outside its org's embedding cap.
+    "unembedded": "some text searched by its words alone",
+    "policy": "an access rule denies it",
 }
 # The leg reasons: a new one is a new entry of `REASON_WORDS`, so every reason has words.
 LEG_REASONS: Final[frozenset[str]] = frozenset(REASON_WORDS)
@@ -189,6 +219,7 @@ _WITHHELD_WORDS: Final = {
     "changed_since_page": "changed since the page was made",
     "unplaceable": "outside their source's scope",
     "recheck_unavailable": "whose access could not be rechecked live",
+    "screen": "held back by the outbound screen",
 }
 _TRIMMED_WORDS: Final = {
     "answer_first": "held back by a leading answer",
@@ -196,6 +227,10 @@ _TRIMMED_WORDS: Final = {
     "no_created_at": "without a creation date",
     "archived": "archived",
 }
+# The counts of what a read withheld for its audience, which the summary of a read cut to
+# that audience never states (`summary_sentence`): the candidates of the namespaces it cut,
+# and the rows it withheld for their label.
+_AUDIENCE_COUNTS: Final[frozenset[WithheldReason]] = frozenset({"audience", "label"})
 _ONE_WORDS: Final = {
     "unverified_copy": "unverified copy",
     "stale_copy": "stale copy",
@@ -224,7 +259,7 @@ class NextCall(BaseModel):
 
 
 class Applied(BaseModel):
-    """A request option the read served differently from how it was asked."""
+    """A request option served otherwise than asked, or whose default a write took."""
 
     # The input field, or the read parameter derived from the request, that was limited.
     field: str
@@ -234,7 +269,8 @@ class Applied(BaseModel):
     served: Any
     # The setting that bounded it, when one did, by its settings field name.
     setting: str | None = None
-    # Why it was served differently, as a code (`no_query`).
+    # Why it was served differently, as a code (`no_query`); `default` for a default a
+    # write took, whose `requested` equals `served` when the request sent its value.
     reason: str | None = None
     # The `include_per_item` entry's count of what the read left out that the caller may
     # read: 0 when none, None when the count failed; None on every other entry.
@@ -349,7 +385,8 @@ class LegCoverage(_NullsLeftOut):
     ms: int | None = Field(default=None, ge=0)
     # Seconds until a rate-limited or broken upstream takes the leg's next call.
     retry_after_s: float | None = Field(default=None, ge=0)
-    # Namespaces the reason concerns, readable ones only (a fan-out or scope limit).
+    # Namespaces the reason concerns, readable ones only (a fan-out or scope limit, a tier
+    # stop, a lexical read cut at a namespace's boundary).
     namespaces: list[str] | None = None
     # How many more names the summary view left out of `namespaces`.
     namespaces_more: int | None = Field(default=None, ge=1)
@@ -434,6 +471,10 @@ class SourceCoverage(_NullsLeftOut):
     last_synced_at: datetime | None = None
     # Seconds the source may lag before it reads `behind`.
     lag_bound_s: int | None = Field(default=None, ge=0)
+    # Documents of the source queued for its spent or paused daily mining budget: mined
+    # from a later UTC day once it is spent, or after a budget of 0 is raised, none
+    # dropped. Left out when none wait, and until the server first counts them.
+    mining_queued: int | None = Field(default=None, ge=1)
 
 
 # The keys a past-time block has always dumped, in their order; `as_of`,
@@ -490,7 +531,8 @@ class Coverage(BaseModel):
     sources: list[SourceCoverage] = Field(default_factory=list)
     # How many sources the summary view left out because they are current.
     sources_current: int | None = None
-    # How many more sources that are not current the summary view left out.
+    # How many more sources that are not current the summary view left out, or a page
+    # counts for the answer it continues.
     sources_more: int | None = None
     withheld: dict[WithheldReason, int] = Field(default_factory=dict)
     trimmed: dict[TrimmedReason, int] = Field(default_factory=dict)
@@ -505,7 +547,8 @@ class Coverage(BaseModel):
     rechecked: int | None = None
     # The refs of served hits whose access could not be rechecked live; no view cuts it.
     recheck_unavailable: list[str] = Field(default_factory=list)
-    # How many entries of `connect_to_read` and `source_withheld` the summary view left out.
+    # How many entries of `connect_to_read` and `source_withheld` the summary view left
+    # out, or a page counts for the answer it continues.
     source_notes_more: int | None = None
     # The block in words.
     summary: str
@@ -567,24 +610,63 @@ class AudienceEcho(BaseModel):
     audience: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class PerItemEcho(BaseModel):
+    """The reply field of a read that counts the per-item content it leaves out beside its
+    own answer (`per_item_scope.counted`): a code read's lessons, a check's samples, a
+    tracker's records."""
+
+    # The `include_per_item` entry when the request counts what it leaves out: `left_out`
+    # counts the documents of the rows carrying per-item entries that its label scopes
+    # leave out and the caller's per-item check admits, 0 when none. Left out otherwise.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
+
+
 class Envelope(BaseModel):
     """The reply fields every read op shares.
 
     An output mixes it in once it fills the fields.
     """
 
+    # What the read covered and what it may leave out.
     coverage: Coverage | None = None
     # Request options served differently from how they were asked.
     applied: list[Applied] = Field(default_factory=list)
+    # True when the answer was shortened.
     truncated: bool = False
+    # Where the answer was cut, and the call that reads the rest.
     cut: Cut | None = None
     # Request fields this server does not read.
     ignored_args: list[str] | None = None
     # How many namespaces the request named that the read left out because the caller
-    # cannot read them or they do not exist, counted alike and never named.
+    # cannot read them or they do not exist, counted alike and never named. On
+    # `knowledge.get` with `links`: the caller's namespaces past the fan-out cap, whose
+    # links the graph does not read.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
     # True when the set a continuation reads changed since its first page.
     set_changed: bool | None = None
+
+
+# Each envelope field's default: what it holds while the read leaves it unset.
+_ENVELOPE_UNSET: Final = {
+    name: field.get_default(call_default_factory=True)
+    for name, field in Envelope.model_fields.items()
+}
+
+
+def without_unset_envelope(data: dict[str, Any]) -> dict[str, Any]:
+    """`data`, an answer as dumped, without the envelope fields that hold their default: a
+    null, an empty `applied` or a false `truncated`."""
+    return {k: v for k, v in data.items() if k not in _ENVELOPE_UNSET or v != _ENVELOPE_UNSET[k]}
+
+
+class SparseEnvelope(Envelope):
+    """`Envelope` whose fields are left out of the answer while unset
+    (`without_unset_envelope`), so an answer that sets none is the size it was before it
+    carried them. A client reads a missing field as its default."""
+
+    @model_serializer(mode="wrap")
+    def _unset_left_out(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return without_unset_envelope(handler(self))
 
 
 def coverage_add_leg(cov: Coverage, leg: LegCoverage) -> None:
@@ -673,22 +755,45 @@ def finish_coverage(
     a leg, a ref of a failed recheck or the summary, so more legs, legs not searched or
     long source names can keep a block above the bound. `narrowed`: the read was cut to
     an audience, and the summary names no leg read partly or skipped for it and gives no
-    count of what it withheld for it (`withheld["audience"]` keeps the count)."""
+    count of what it withheld for it (`withheld["audience"]` and `withheld["label"]` keep
+    the counts)."""
     out = cov.model_copy(deep=True)
     out.withheld = {r: n for r, n in out.withheld.items() if n > 0}
     out.trimmed = {r: n for r, n in out.trimmed.items() if n > 0}
-    out.complete = (
-        all(leg.state == "searched" for leg in selected_legs(out.legs))
-        and all(s.state == "current" for s in out.sources)
-        and not out.connect_to_read
-        and not out.source_withheld
-        and not out.withheld
-        and past_complete is not False
-    )
+    out.complete = _complete(out) and past_complete is not False
     out.summary = summary_sentence(out, empty=empty, narrowed=narrowed)
     if view == "summary":
         _summary_view(out, vector_method)
     return out
+
+
+def _complete(cov: Coverage) -> bool:
+    """Whether what `cov` lists leaves its answer complete (`finish_coverage`)."""
+    return (
+        all(leg.state == "searched" for leg in selected_legs(cov.legs))
+        and all(s.state == "current" for s in cov.sources)
+        and not cov.connect_to_read
+        and not cov.source_withheld
+        and not cov.withheld
+    )
+
+
+def incomplete_for_audience_alone(cov: Coverage) -> bool:
+    """Whether the request's audience alone kept `cov`, a finished block, from complete:
+    the rule `finish_coverage` reads (`_complete`) fails on it and holds once the legs
+    read partly or skipped for the audience and the counts withheld for it
+    (`_AUDIENCE_COUNTS`) are left out. A count of the sources or notes the summary view or
+    a page left out (`sources_more`, `source_notes_more`) and a gap of a read at another
+    time (`finish_coverage`'s `past_complete`) are causes of their own."""
+    if cov.sources_more or cov.source_notes_more or cov.gaps:
+        return False
+    rest = cov.model_copy(
+        update={
+            "legs": [leg for leg in cov.legs if leg.reason != "audience"],
+            "withheld": {r: n for r, n in cov.withheld.items() if r not in _AUDIENCE_COUNTS},
+        }
+    )
+    return not _complete(cov) and _complete(rest)
 
 
 def present_coverage(
@@ -724,14 +829,34 @@ def present_coverage(
 
 
 def fanout_leg(
-    leg: str, unread: Sequence[str], *, reason: str = "fanout_limit", hits: int | None = None
+    leg: str,
+    unread: Sequence[str],
+    *,
+    reason: str = "fanout_limit",
+    hits: int | None = None,
+    ended_before: Sequence[str] = (),
 ) -> LegCoverage:
     """Leg `leg` of a read over the caller's namespaces: searched, or partly searched
-    when a limit (`reason`, one of `UNREAD_REASONS`) left the readable `unread` names
-    out. `hits` counts what the answer holds, when the leg reports it."""
-    if unread:
-        return LegCoverage(leg=leg, state="partial", reason=reason, hits=hits, namespaces=[*unread])
-    return LegCoverage(leg=leg, state="searched", hits=hits)
+    when a limit (`reason`, one of `LIMIT_REASONS`) left the readable `unread` names
+    out, or the vector search of the question ended before the readable `ended_before`
+    names at a tier (`TIER_STOP`). A leg carries one reason: the limit's when it left
+    names out, the one a caller can change, with its names first and the names the
+    vector search ended before after them, each once. `hits` counts what the answer
+    holds, when the leg reports it."""
+    names = list(dict.fromkeys([*unread, *ended_before]))
+    if not names:
+        return LegCoverage(leg=leg, state="searched", hits=hits)
+    why = reason if unread else TIER_STOP
+    return LegCoverage(leg=leg, state="partial", reason=why, hits=hits, namespaces=names)
+
+
+def live_leg_name(namespace: str, source: str, tag: str = "") -> str:
+    """`live:<namespace>/<source><tag>`, the leg name of live source `source` registered
+    in `namespace`: the namespace is cut from the left, then the name from the right
+    before `tag`, to fit `LEG_CHARS`."""
+    room = LEG_CHARS - len("live:/") - len(source) - len(tag)
+    name = f"live:{namespace[-room:] if room > 0 else ''}/{source}"
+    return name[: LEG_CHARS - len(tag)] + tag
 
 
 def fanout_coverage(
@@ -954,12 +1079,12 @@ def summary_sentence(cov: Coverage, *, empty: bool, narrowed: bool = False) -> s
     names only readable things; a live source searched is named only through the
     `live` leg (`_folded_live_sources`). `empty` says the answer holds no item.
     `narrowed`: the read was cut to an audience, and neither a leg read partly or skipped
-    for it nor the count it withheld for it is named, so the sentence says nothing of
-    what the audience may not read."""
+    for it nor the counts it withheld for it (`_AUDIENCE_COUNTS`) are named, so the
+    sentence says nothing of what the audience may not read."""
     withheld = {
         r: cov.withheld.get(r, 0)
         for r in get_args(WithheldReason)
-        if not (narrowed and r == "audience")
+        if not (narrowed and r in _AUDIENCE_COUNTS)
     }
     trimmed = {r: cov.trimmed.get(r, 0) for r in get_args(TrimmedReason)}
     legs = [leg for leg in cov.legs if not (narrowed and leg.reason == "audience")]
@@ -1037,7 +1162,7 @@ class ReplyBudget:
     # full output; None for an answer sent with every null (HTTP, `explain`).
     sent_form: Callable[[Any], Any] | None = None
     # What the transport adds to an answer from the request before it sends it (`as_sent`):
-    # MCP's notes beside the answer; None over HTTP, whose page margin holds them.
+    # MCP's notes or HTTP's when the handler counts them outside a page margin.
     sent_adds: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
     def as_sent(self, answer: Any) -> Any:
@@ -1130,10 +1255,13 @@ RESUME_ARGS: Final = ("reply_offset", "reply_item_offset", "reply_set")
 
 
 def continues(call: Any) -> bool:
-    """Whether `call`, an op's validated input, continues a cut answer: it names a position
-    earlier pages served, a `reply_offset` past 0 or characters of the item there
-    (`reply_item_offset`), as every `next` that replays a call does. A `reply_offset` of 0
-    alone names none: its call is served and counted as a first page."""
+    """Whether `call`, an op's validated input or its arguments as a mapping, continues a
+    cut answer: it names a position earlier pages served, a `reply_offset` past 0 or
+    characters of the item there (`reply_item_offset`), as every `next` that replays a
+    call does. A `reply_offset` of 0 alone names none: its call is served and counted as a
+    first page."""
+    if isinstance(call, Mapping):
+        return bool(call.get("reply_offset") or call.get("reply_item_offset"))
     return bool(getattr(call, "reply_offset", None) or getattr(call, "reply_item_offset", None))
 
 

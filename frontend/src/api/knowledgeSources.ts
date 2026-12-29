@@ -3,6 +3,7 @@
 // repository card's Sources facet and its dialogs call these.
 import { longSignal, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import type { AudienceAdmission, AudienceEnrolmentSent } from "../lib/audienceAdmission";
 import type {
   AccessRule,
   CapabilityKey,
@@ -20,6 +21,7 @@ import type {
   KnowledgeSourceList,
   KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
+  KnowledgeSourceProgress,
   KnowledgeSourceRate,
   KnowledgeSourceRateBudget,
   KnowledgeSourceRemoveResult,
@@ -27,9 +29,11 @@ import type {
   RemovalReason,
   KnowledgeSourceRotateResult,
   KnowledgeSourceSyncNowResult,
+  PathOffer,
   PendingChange,
   RuleOut,
   RulePreview,
+  SourceExposure,
   SourceForm,
   StoreCheck,
   SyncProbe,
@@ -38,11 +42,15 @@ import type {
 } from "../lib/knowledgeSources";
 import type { ImportArchiveBody, ImportArchiveResult } from "../lib/archiveImport";
 import type { RuleInput } from "../lib/sourceRules";
+import type { TierCheck } from "../lib/environmentTiers";
 import type { RungView, SourceCardSummary } from "./catalog";
+import type { LocateAnswer } from "../lib/sourceLocate";
+import type { GrantRenewalPreview } from "./grants";
 import { sourceAddBody } from "../lib/knowledgeSources";
 import { requireApplied } from "../lib/notApplied";
 import type { ProfileAnswer, ProfilePreview, SourceProfile } from "../lib/sourceProfile";
 import type { SourceDerivation } from "../lib/sourceDerivation";
+import type { MiningOptionsChange } from "../lib/decisionMining";
 
 // Namespace-scoped requests; the server authorizes each source-management action.
 
@@ -56,13 +64,22 @@ export interface KnowledgeSourceParsedLink {
 }
 
 export interface KnowledgeSourceUpdateChanges {
+  /** Sent alone: answer the acknowledgement the source takes now (`exposure`,
+   *  `reader_count`, `ack_hash`) and change nothing. */
+  dry_run?: boolean;
+  /** Sent alone: the `ack_hash` of the caller's own dry run, which renews the source's
+   *  acknowledgement at the reader count its collection has now. */
+  collection_wide_ack?: string;
   add_items?: Record<string, unknown>[];
   add_links?: string[];
   remove_items?: Record<string, unknown>[];
   remove_links?: string[];
   include?: string[];
-  /** A shared source only: turn decision mining on or off. */
+  /** A source shown to every reader of its namespace: turn decision mining on or off. */
   mine_decisions?: boolean;
+  /** The same source's mining options: only a field sent changes, and one named in `reset`
+   *  goes back to the deployment's default. */
+  mining?: MiningOptionsChange;
   /** A slack source adding channels or widening its backfill window: the person posted the
    *  notice in each channel. Without it the server checks the change and answers the notice
    *  and the channels to post it in, writing nothing. */
@@ -100,6 +117,9 @@ export interface KnowledgeSourceUpdateChanges {
    *  it; null removes a data set's choice. Refused on a rolling source, whose mode is its
    *  `kind_options.rolling_days`. */
   modes?: Record<string, RungView | null>;
+  /** A namespace admin's choice of what reads do once the deletion clock is past its
+   *  bound: `flag` shows the clock behind, `withhold` leaves the documents out. */
+  deletion_lag_action?: "flag" | "withhold";
   /** The card's description; "" clears it. A card field is sent apart from any other
    *  change, beside the other card fields. */
   description?: string;
@@ -134,7 +154,37 @@ export interface KnowledgeSourceUpdateChanges {
   /** A namespace admin's recheck age in seconds, sent with no other change, on a shared or
    *  connected source whose copies are read per item; 0 turns it off. */
   recheck_after_s?: number;
+  /** A namespace admin's own act, sent with no other change but `dry_run` and
+   *  `preview_sha256`: every bot enrolled on a source read per item, each with the teams it
+   *  answers; it replaces the stored list and [] clears it. */
+  audience_admission?: AudienceEnrolmentSent[];
+  /** With `audience_admission`: the hash its dry run answered, which a binding the source
+   *  does not hold needs. */
+  preview_sha256?: string;
+  /** A namespace admin's environment tier for the source, "" for the deployment's, and the
+   *  override reason that lets one of another tier sync; sent with no other change. */
+  tier?: string;
+  tier_override_reason?: string;
+  /** A namespace admin's unfurl option, whole, sent with no other change: the hosts whose
+   *  pages the links of the source's items are quoted from, each limit (null takes the
+   *  deployment's) and the key patterns; `{hosts: []}` turns it off. */
+  unfurl?: KnowledgeSourceUnfurlChange;
+  /** A namespace admin's disclosure setting, sent with no other change: whether a holder
+   *  of the declassify role may publish rows drawn from the source's items. */
+  disclosure?: SourceDisclosure;
 }
+
+export interface KnowledgeSourceUnfurlChange {
+  hosts: string[];
+  per_item?: number | null;
+  timeout_s?: number | null;
+  max_chars?: number | null;
+  key_patterns?: string[];
+}
+
+/** Who may publish rows drawn from a source's items past their lists: a holder of the
+ *  collection's declassify role, or nobody. */
+export type SourceDisclosure = "declassify_role" | "off";
 
 /** What a source's document writes do with a credential-shaped value; "" follows the
  *  deployment default. */
@@ -142,6 +192,11 @@ export type SecretPolicy = "" | "redact" | "hold" | "refuse";
 
 export interface KnowledgeSourceUpdateResult {
   name: string;
+  /** A dry run sent alone: what the source exposes, its readers and the hash that renews
+   *  its acknowledgement. */
+  exposure?: SourceExposure | null;
+  reader_count?: number | null;
+  ack_hash?: string;
   items: Record<string, unknown>[];
   include: string[];
   config: Record<string, unknown>;
@@ -166,6 +221,15 @@ export interface KnowledgeSourceUpdateResult {
   confirmed?: string[];
   /** A card change: the card as stored, and this call's advice in `card_lint`. */
   card?: Partial<SourceCardSummary> | null;
+  /** A tier change: the source's tier check as stored. */
+  tier_check?: TierCheck | null;
+  /** A github source: the boards (`<owner>/<number>`) this call added to or removed from
+   *  its repository items; absent from an older server. */
+  boards_added?: string[];
+  boards_removed?: string[];
+  /** A call that sent `audience_admission`: the list as stored, or with `dry_run` as it
+   *  would be stored with what each binding admits; absent otherwise. */
+  audience_admission?: AudienceAdmission;
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }
@@ -255,8 +319,18 @@ export function pauseSource(id: Ns, name: string, paused: boolean): Promise<Know
   return post("/v1/knowledge.source.update", { org: id.org, namespace: id.namespace, name, paused });
 }
 
-export async function listKnowledgeSources(id: Ns, opts: RequestOpts = {}): Promise<KnowledgeSourceList> {
-  return post<KnowledgeSourceList>("/v1/knowledge.source.list", { org: id.org, namespace: id.namespace }, opts.signal);
+/** `knowledge.source.list`. `unresolved` asks for each source's unresolved-reference
+ *  report, which a namespace admin is answered; it is sent only when true, so the body is
+ *  otherwise unchanged. */
+export async function listKnowledgeSources(
+  id: Ns,
+  opts: RequestOpts & { unresolved?: boolean } = {},
+): Promise<KnowledgeSourceList> {
+  return post<KnowledgeSourceList>(
+    "/v1/knowledge.source.list",
+    { org: id.org, namespace: id.namespace, ...(opts.unresolved ? { unresolved: true } : {}) },
+    opts.signal,
+  );
 }
 
 /** One document source of an org as Health → Sources lists it (`knowledge.source.list_org`). */
@@ -295,6 +369,17 @@ export interface OrgSourceRow {
   /** Seconds since its last successful pass, or since it was registered when none has
    *  succeeded; null when no time is known; absent from an older server. */
   last_success_age_s?: number | null;
+  /** When its first complete listing ended, as `knowledge.source.list` shows the caller in
+   *  its `sync`; "" until then and for a source whose sync it is not shown; absent from an
+   *  older server. */
+  first_full_at?: string;
+  /** How far its current listing has come, as `knowledge.source.list` shows it to the
+   *  caller; null or absent from a server that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
+  /** The channel, project, repository or board past the row's bound longest, as the source's
+   *  `sync.lagging_container` names it (a Linear project by its id); "" when none is, and
+   *  absent from an older server. */
+  lagging_container?: string;
 }
 
 /** The sources of every page of the caller's scope together, whatever the filters. */
@@ -319,9 +404,30 @@ export interface OrgLiveRow {
   org_cap: number;
 }
 
+/** A registration of an upstream tenant the org registers more than once, as Health →
+ *  Sources → Duplicates lists it (`rows: "duplicates"`). */
+export interface OrgDuplicateRow {
+  namespace: string;
+  name: string;
+  kind: string;
+  /** The upstream tenant, `<kind>:<tenant id>`. */
+  tenant: string;
+  /** How its copies are read: `namespace` (collection-wide), `mirrored` or `observed`. */
+  access: string;
+  /** Why it is kept beside the others; "" when no reason is recorded. */
+  duplicate_reason: string;
+  /** The other registrations of the tenant in namespaces the caller reads, each with why
+   *  it is kept ("" for no reason recorded). */
+  others: { namespace: string; name: string; duplicate_reason: string }[];
+  /** The other registrations of the tenant the caller does not see. */
+  hidden: number;
+}
+
 export interface OrgSourcePage {
   sources: OrgSourceRow[];
   live: OrgLiveRow[];
+  /** `rows: "duplicates"` alone; absent from an older server. */
+  duplicates?: OrgDuplicateRow[];
   /** The call that reads the next page, with the filters and the next cursor; null on the
    *  last. */
   next: { op: string; arguments: OrgSourcesRequest } | null;
@@ -340,7 +446,7 @@ export interface OrgSourcePage {
  *  a page may hold fewer rows than `page_size`, or none, and still carry `next`. */
 export interface OrgSourcesRequest {
   org: string;
-  rows: "synced" | "live";
+  rows: "synced" | "live" | "duplicates";
   page_size: number;
   cursor?: string;
   states?: string[];
@@ -352,6 +458,79 @@ export interface OrgSourcesRequest {
  *  `next.arguments`. */
 export function listOrgSources(body: OrgSourcesRequest, opts: RequestOpts = {}): Promise<OrgSourcePage> {
   return post<OrgSourcePage>("/v1/knowledge.source.list_org", body, opts.signal);
+}
+
+/** A registration a consolidation names. */
+export interface SourceAt {
+  namespace: string;
+  name: string;
+}
+
+/** A `knowledge.source.consolidate` request: a dry run unless `dry_run` is false, which
+ *  sends the dry run's `preview_sha256`. */
+export interface ConsolidateRequest {
+  org: string;
+  survivor: SourceAt;
+  retiring: SourceAt[];
+  dry_run: boolean;
+  preview_sha256?: string;
+  extend?: boolean;
+  keep_reason?: string;
+}
+
+/** A grant that keeps readers of a retiring copy reading, on the survivor's namespace. */
+export interface ConsolidateOffer {
+  namespace: string;
+  subject: string;
+  role: "viewer";
+  /** The people named in `losing_reach` it keeps reading. */
+  keeps: number;
+  opens: { namespace: string; name: string; items: number }[];
+  opens_truncated: boolean;
+  renewal: GrantRenewalPreview;
+}
+
+/** One retiring registration in a consolidation's answer. */
+export interface ConsolidateRetiring {
+  namespace: string;
+  name: string;
+  items: number;
+  shared: number;
+  only_here: number;
+  only_here_named: string[];
+  only_here_named_truncated: boolean;
+  labelled_rows: number;
+  labelled_rows_truncated: boolean;
+  decisions: number;
+  decisions_kept: number;
+  extendable: boolean;
+  outcome: "retire" | "extend" | "keep";
+  done: boolean;
+}
+
+export interface ConsolidateAnswer {
+  org: string;
+  survivor: SourceAt;
+  dry_run: boolean;
+  retiring: ConsolidateRetiring[];
+  /** A dry run: who loses reach, named where you may list a grant that admits them;
+   *  `everyone` and `public` stand for those grants. */
+  losing_reach: string[];
+  losing_reach_truncated: boolean;
+  /** A dry run: how many people lose reach, named or not. */
+  losing_reach_count: number;
+  offers: ConsolidateOffer[];
+  preview_sha256: string;
+  /** `<provider>: <effect>` notes of what the answer left out: a dry run that could not
+   *  check a namespace for the caller lists none of its sources under an offer and notes
+   *  `identity: source_opens_unverified`. */
+  degraded?: string[];
+}
+
+/** Consolidate registrations of one upstream into `survivor`: an org admin's act, a dry run
+ *  first, then its confirm with the dry run's hash. */
+export function consolidateSources(body: ConsolidateRequest, opts: RequestOpts = {}): Promise<ConsolidateAnswer> {
+  return post<ConsolidateAnswer>("/v1/knowledge.source.consolidate", body, opts.signal);
 }
 
 export async function inspectKnowledgeSource(
@@ -376,18 +555,42 @@ export async function explainAccess(
   id: Ns,
   item: string,
   principal: string,
-  opts: RequestOpts = {},
+  opts: RequestOpts & { audience?: string } = {},
 ): Promise<AccessExplanation> {
+  // A group audience is sent only when one was typed: the principal is then a bot.
+  const audience = opts.audience ? { audience: opts.audience } : {};
   return post<AccessExplanation>(
     "/v1/knowledge.access.explain",
-    { org: id.org, namespace: id.namespace, item, principal },
+    { org: id.org, namespace: id.namespace, item, principal, ...audience },
+    opts.signal,
+  );
+}
+
+/** Where Loom stands on `entries`, links or stored addresses, across the place's sources:
+ *  read from stored state, with no upstream call. Closing the dialog aborts the call
+ *  through `opts.signal`. */
+export async function locateLinks(id: Ns, entries: string[], opts: RequestOpts = {}): Promise<LocateAnswer> {
+  return post<LocateAnswer>(
+    "/v1/knowledge.source.locate",
+    { org: id.org, namespace: id.namespace, entries },
     opts.signal,
   );
 }
 
 /** `dryRun` probes the credential and stores nothing. */
-export async function addKnowledgeSource(id: Ns, form: SourceForm, dryRun: boolean): Promise<KnowledgeSourceAddResult> {
-  return post<KnowledgeSourceAddResult>("/v1/knowledge.source.add", sourceAddBody(id.org, id.namespace, form, dryRun));
+/** `collectionWideAck`: the check's `ack_hash`, sent with an add whose Who reads pick needs
+ *  the acknowledgement; a check never sends one. */
+export async function addKnowledgeSource(
+  id: Ns,
+  form: SourceForm,
+  dryRun: boolean,
+  collectionWideAck?: string,
+): Promise<KnowledgeSourceAddResult> {
+  const body = sourceAddBody(id.org, id.namespace, form, dryRun);
+  return post<KnowledgeSourceAddResult>(
+    "/v1/knowledge.source.add",
+    collectionWideAck ? { ...body, collection_wide_ack: collectionWideAck } : body,
+  );
 }
 
 /** Closing the Check dialog aborts the probe through `opts.signal`. */
@@ -454,6 +657,19 @@ export async function syncKnowledgeSourceNow(
   });
 }
 
+/** Ask the worker of a source assigned to a worker subject to qualify the source's spec at
+ *  its next claim, or, with `profileDigest`, the revision of that digest mounted beside it.
+ *  `qualify` runs alone; `profile_digest` is sent only for a revision. */
+export function requestQualification(id: Ns, name: string, profileDigest = ""): Promise<KnowledgeSourceSyncNowResult> {
+  return post<KnowledgeSourceSyncNowResult>("/v1/knowledge.source.sync_now", {
+    org: id.org,
+    namespace: id.namespace,
+    name,
+    qualify: true,
+    ...(profileDigest ? { profile_digest: profileDigest } : {}),
+  });
+}
+
 /** A partial update of a source's retention. A change that deletes stored documents sends
  *  a dry run first, then `confirm` (the source's name) with the dry run's
  *  `preview_sha256`; `cancel_pending` alone stops a pending change. */
@@ -464,6 +680,12 @@ export interface SetRetentionBody {
   follow_store?: boolean;
   /** A recording source: start a Zoom check, or answer the one running; sent alone. */
   start_store_check?: boolean;
+  /** A source assigned to a worker: how many days before it was added its first run reads;
+   *  0 reads nothing from before. It deletes nothing stored. */
+  backfill_days?: number;
+  /** A source assigned to a worker: its first run reads every item; not with
+   *  `backfill_days`. */
+  backfill_all?: boolean;
   cancel_pending?: string;
   dry_run?: boolean;
   confirm?: string;
@@ -478,7 +700,15 @@ export interface SetRetentionResult {
   changed: boolean;
   would_delete: WouldDelete | null;
   pending_change: PendingChange | null;
-  previous: { retention_days: number; retention_scope: string; follow_store?: boolean } | null;
+  previous: {
+    retention_days: number;
+    retention_scope: string;
+    follow_store?: boolean;
+    backfill_days?: number | null;
+  } | null;
+  /** A source assigned to a worker: its first-run window after the call; null when it
+   *  reads every item and on any other source, absent from an older server. */
+  backfill_days?: number | null;
   /** What a cancel kept, as a sentence. */
   restored: string;
   retention_unreadable: boolean;
@@ -682,13 +912,81 @@ export interface SourceAssignment {
   /** The `preview_sha256` of this assignment's preview: confirms a switch to
    *  `namespace`, which widens who reads the copies. */
   preview_sha256?: string;
+  /** Of a `table` or `push` source: the webhook_id of a namespace webhook that takes
+   *  `source.erasure_notice`, told when an erasure removes the source's documents; ""
+   *  clears it. Left out, the source keeps its own. */
+  owner_webhook?: string;
+  /** Of a `table` or `push` source: its documents are produced from Loom reads, so each
+   *  declares what it came from. Left out, the source keeps its own. */
+  derived?: boolean;
+  /** `email_thread`: a mail source, which reads the mailboxes `mailboxes` names. */
+  shape?: "email_thread";
+  /** A mail source's mailboxes or list archives, each an email address. */
+  mailboxes?: string[];
+  /** A person admin's attestation of a mailbox's purpose and owning team, by address, or
+   *  `{address, withdraw: true}`; addresses not sent keep theirs. */
+  mailbox_attestations?: MailboxAttestation[];
+  /** A person admin's acknowledgement that the credential's reach cannot be checked. */
+  mailbox_credential_ack?: boolean;
+  /** Of a source every reader of the namespace reads: whether its provider restricts items
+   *  per person (`per_item`) or not (`none`). Left out, a held source keeps its own; a
+   *  person's assignment that makes or widens such a source without one is refused. */
+  upstream_rights?: "per_item" | "none";
+  /** The review's `ack_hash`: acknowledges what the source exposes to every reader of the
+   *  namespace and how many read it. A review never sends one. */
+  collection_wide_ack?: string;
+  /** A mail source's senders outside the organization: `include`, `omit_bodies` (each
+   *  turn without its body) or `exclude`. Left out, the source keeps its own. */
+  external_senders?: ExternalSenders;
+  /** Addresses or `@domain`s whose messages a mail source leaves out; replaces the list. */
+  sender_exclusions?: string[];
+  /** Whether a mail source keeps automated mail; left out, the source keeps its own. */
+  automated_senders?: "include" | "exclude";
+  /** Whether each message's turn lists its attachments' names and sizes. */
+  attachment_names?: "on" | "off";
+}
+
+export type ExternalSenders = "include" | "omit_bodies" | "exclude";
+
+/** A mail source's terms as the server words them: `mail_terms_line`, the line its card
+ *  shows, and `external_senders_effective`, the rule its outside senders are kept under.
+ *  Absent for any other source and from an older server. */
+export interface MailTerms {
+  mail_terms_line?: string;
+  external_senders_effective?: ExternalSenders;
+}
+
+export type MailboxAttestation =
+  | { address: string; purpose: string; owner: string }
+  | { address: string; withdraw: true };
+
+/** One mailbox of a mail source with the personal-mailbox guard's verdict. The texts are
+ *  the server's: `text` the card's line, `scope_text` a second line, `refusal` a refused
+ *  mailbox's full refusal; never a person's name or address. */
+export interface MailboxVerdict {
+  address: string;
+  verdict: "ok" | "pending" | "refused";
+  rule: string;
+  text: string;
+  scope_text: string;
+  refusal: string;
+  credential_scope_verified: boolean;
+  purpose: string;
+  owner: string;
+}
+
+/** The decisions mined from a source's copies that a switch of its access concerns: those
+ *  people confirmed, pinned or edited (`move`) and the unreviewed ones (`retire`). */
+export interface DecisionSwitchPreview {
+  move: number;
+  retire: number;
 }
 
 /** What an assignment would do: whether it makes or changes the source, who reads the
  *  copies, whether a copy is stored, whether later matches are included and how many
  *  items it names. A mirrored plan also answers the deployment's limits on its bound,
  *  0 otherwise and from a server that does not send them. */
-export interface AssignmentPreview {
+export interface AssignmentPreview extends MailTerms {
   name: string;
   source_id: string;
   created: boolean;
@@ -702,21 +1000,46 @@ export interface AssignmentPreview {
   permission_lag_bound_default_s?: number;
   /** A switch of a held source's access: `narrow` (namespace to mirrored) or `widen`
    *  (mirrored to namespace), "" for none; then the copies the source holds now, of a
-   *  mirrored source's those whose list is past its bound, and for a widening the live
-   *  grants on the namespace and the `preview_sha256` that confirms it. Absent from an
-   *  older server. */
+   *  mirrored source's those whose list is past its bound, and the people who read them
+   *  through grants on the namespace and the collections above it. A widening answers the
+   *  `preview_sha256` that confirms it; a narrowing the grant subjects you can see who
+   *  lose reach and the decisions it keeps. Absent from an older server. */
   switch?: "" | "narrow" | "widen";
   copies?: number;
   access_stale?: number;
   readers?: number;
   preview_sha256?: string;
+  losing_reach?: string[];
+  /** More lose reach than `losing_reach` lists. */
+  losing_reach_truncated?: boolean;
+  /** With a switch: the decisions mined from the copies that people confirmed, pinned or
+   *  edited (`move`), which a widening moves and a narrowing keeps, and the unreviewed ones
+   *  (`retire`), which a widening mines again; outside the hash. Absent or null from an
+   *  older server. */
+  decisions?: DecisionSwitchPreview | null;
+  /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the
+   *  assignment would answer it. Absent from a server a release behind, which names the
+   *  mail fields in `ignored_args`. */
+  mailboxes?: MailboxVerdict[];
+  /** The Who reads offers and, when one needs the acknowledgement, what the source exposes,
+   *  its readers and the hash the save sends as `collection_wide_ack`. Absent from an
+   *  older server. */
+  paths?: PathOffer[];
+  exposure?: SourceExposure | null;
+  reader_count?: number | null;
+  ack_hash?: string;
+  ignored_args?: string[];
 }
 
-export interface AssignmentSaved {
+export interface AssignmentSaved extends MailTerms {
   name: string;
   source_id: string;
   created: boolean;
   changed: boolean;
+  /** Of a call that sends a mail field: each mailbox with the verdict decided now. Absent
+   *  from a server a release behind, which names the mail fields in `ignored_args`. */
+  mailboxes?: MailboxVerdict[];
+  ignored_args?: string[];
   /** How the call switched who reads the copies; "" for no switch. */
   switch?: "" | "narrow" | "widen";
 }
@@ -734,11 +1057,21 @@ export function previewAssignment(
   );
 }
 
-/** Whether every live process stores and checks a mirrored source's access lists
- *  (`ops.capabilities`' `access_lists`): until then no source is assigned as mirrored. */
-export async function accessListsEnforced(signal?: AbortSignal): Promise<boolean> {
-  const out = await post<{ access_lists?: string }>("/v1/ops.capabilities", {}, signal);
-  return out.access_lists === "enforced";
+/** Whether a source may be assigned as mirrored: `off`, `pending` or `enforced`. Only at
+ *  `enforced` is a source assigned as mirrored. */
+export type AccessLists = "off" | "pending" | "enforced";
+
+/** The deployment's `AccessLists`, from `ops.capabilities`: `off` while it has mirrored
+ *  sources off (`mirrored_sources: false`), `enforced` once every live process stores and
+ *  checks a mirrored source's access lists (`access_lists`), `pending` before. */
+export async function accessListsState(signal?: AbortSignal): Promise<AccessLists> {
+  const out = await post<{ access_lists?: string; mirrored_sources?: boolean | null }>(
+    "/v1/ops.capabilities",
+    {},
+    signal,
+  );
+  if (out.mirrored_sources === false) return "off";
+  return out.access_lists === "enforced" ? "enforced" : "pending";
 }
 
 /** Send a source's whole assignment; only the subject that assigned it is answered. */
@@ -880,6 +1213,22 @@ export interface WorkerProfileChoice {
   /** What the operator states the profile lets leave the worker: null when it states
    *  nothing, absent from a server that sends no statement. */
   fields?: { keep: string[]; redact: string[] } | null;
+  /** What the profile's spec is proven to do, from the newest qualification report of its
+   *  digest on a source of this collection: null when no source here holds one, absent
+   *  from a server that sends none. */
+  spec?: WorkerSpecSummary | null;
+}
+
+/** A worker profile's spec as its newest report proves it: the highest ceiling of its data
+ *  sets, and each data set's declared words and ceiling. */
+export interface WorkerSpecSummary {
+  /** The upstream API version the spec's mapping was reviewed against; "" for none. */
+  api_version: string;
+  /** `http` or `mcp`; a later server may send another. */
+  transport: string;
+  ceiling: string;
+  data_sets: { name: string; declared_words: string[]; ceiling: string }[];
+  qualified_at?: string | null;
 }
 
 export interface WorkerProfilesPage {

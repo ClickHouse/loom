@@ -32,6 +32,7 @@ from server.memory.domain.sealed_memory import seal_row
 from server.memory.store import pg_memory, pg_shared, rows
 from server.settings import settings
 from tests.integration._pg_database import own_database
+from tests.integration._review_rule import rules_off
 from tests.integration._stored_memory import store_content_key
 
 pytestmark = pytest.mark.asyncio
@@ -99,7 +100,7 @@ async def _memory() -> pg_memory.Committed:
         now=datetime.now(UTC),
     )
     return await pg_memory.commit_versions(
-        [row], [{}], writer="human:test", rules={}, protection=frozenset()
+        [row], [{}], writer="human:test", rules=rules_off([row]), protection=frozenset()
     )
 
 
@@ -109,7 +110,7 @@ async def _tombstone(stored: dict[str, Any]) -> None:
         head, tombstoned_at=datetime.now(UTC), version=rows.version_over(head), expires_at=None
     )
     await pg_memory.commit_versions(
-        [tombstone], [{}], writer="human:test", rules={}, protection=frozenset()
+        [tombstone], [{}], writer="human:test", rules=rules_off([tombstone]), protection=frozenset()
     )
 
 

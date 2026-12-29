@@ -335,6 +335,14 @@ async def _deleted_at_head(org: str, docs: Sequence[Key]) -> set[Key]:
     return {k for k, head in heads.items() if head.deleted}
 
 
+async def _heads_answer(org: str) -> None:
+    """A lookup whose anchors name no document checks no head, and its answer rests on the
+    heads as a page's does: one read of them, so a lookup that cannot reach them answers
+    503 POSTGRES_UNAVAILABLE, never an empty page."""
+    if pg.enabled():
+        await pg_documents.heads_answer(org)
+
+
 async def _read_page(org: str, repo: Repository, docs: Sequence[Key], *, fenced: bool) -> _Page:
     """The live documents of `docs` with their marks and how the caller changes each one's
     text (judged after the rows, which name each one's owner and protection, under the
@@ -389,7 +397,9 @@ def _doc(
         row=row,
         marks=marks,
         owner=owner,
-        noted=noted(owner, row["source_class"], row["title"], fenced=fenced),
+        noted=noted(
+            owner, provenance.fenced_class(row["source_class"]), row["title"], fenced=fenced
+        ),
         mode=mark_notes.write_mode(owner, verdict),
         sections=SectionLookup(idx.sections) if idx is not None else None,
         section_marks=_section_marks(marks.marks),
@@ -538,12 +548,14 @@ def _view(p: _Placed, candidates: Sequence[Candidate]) -> CoveringRowView:
         doc.marks, c.section_key, live_sha256=row["content_sha256"], live_version=row["version"]
     )
     served, checks = _hook_marks(view, doc.marks, p.holds)
+    # The class the document's text is read by, which the row and its guidance name.
+    named = provenance.fenced_class(row["source_class"])
     out = CoveringRow(
         namespace=c.namespace,
         source_uri=c.source_uri,
         title=row["title"],
         text_owner=doc.owner,
-        source_class=row["source_class"],
+        source_class=named,
         location=mark_notes.location(
             doc.noted.owner, source_uri=c.source_uri, title=doc.noted.title, section_path=p.path
         ),
@@ -556,7 +568,7 @@ def _view(p: _Placed, candidates: Sequence[Candidate]) -> CoveringRowView:
         mark=marks_read.mark_out(doc.marks, p.mark, owner=doc.noted.owner, mode=doc.mode)
         if p.mark is not None
         else None,
-        use_guidance=document_guidance(row["source_class"], code_state=view.code_state),
+        use_guidance=document_guidance(named, code_state=view.code_state),
         in_hook=p.not_in_hook == "",
         not_in_hook=p.not_in_hook,
     )
@@ -627,12 +639,15 @@ async def covering_rows(
     limit: int = 10,
     for_hook: bool = False,
     client_host: str = "",
+    heads_after: bool = False,
 ) -> CoveringAnswer:
     """The sections that cover `path` (from the repository root) or `symbol` of `repo`,
     nearest first, cut to `limit`, with the number before the cut. `for_hook` reads the
     hook scope alone and keeps only the rows the file hook offers. `client_host` is the
     coding-agent client asking ('' for an unknown one: a file either client loads counts
-    as loaded)."""
+    as loaded). `heads_after`: the caller reads a document's head after the lookup
+    whatever it finds, so a lookup with no candidate leaves the heads to that read
+    (`_heads_answer`)."""
     taken = asyncio.ensure_future(_hook_take_up(org, session_namespace))
     try:
         found = await _readable_repo(org, repo)
@@ -646,7 +661,10 @@ async def covering_rows(
     scope = await covering_scope(org, session_namespace, found.code_namespace, extra, taken=taken)
     cands, files = await _candidates(org, found.code_namespace, scope, path=path, symbol=symbol)
     if not cands:
-        checks = await check_state.check_states(org, [found.repo_id])
+        checks, _ = await asyncio.gather(
+            check_state.check_states(org, [found.repo_id]),
+            _none() if heads_after else _heads_answer(org),
+        )
         return CoveringAnswer(found, [], 0, checks[found.repo_id], scope, files)
     rows, total, check = await _rows(
         org, found, scope, cands, client=client_host, limit=limit, for_hook=for_hook
@@ -1219,6 +1237,9 @@ async def hook_documents(
         for_hook=True,
         limit=CANDIDATES_MAX,
         client_host=client_host,
+        # A Markdown file's marks read checks the head of its repository document
+        # (`_document_marks`): a lookup with no candidate leaves the heads to it.
+        heads_after=repo_documents.is_markdown(path),
     )
     found = ans.repo
     if found is None:

@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from server.core import org_registry
 from server.knowledge.store import pg_threads, thread_turns
 from server.settings import settings
 from server.storage import retention_overrides
@@ -101,8 +102,9 @@ def _save(position: _Walk) -> None:
 
 
 async def windows(ch: Any) -> Callable[[str, str], int] | None:
-    """(org, namespace) -> the conversation window in days, 0 for none; None when no
-    namespace, org or setting has one."""
+    """(org, namespace) -> the conversation window in days, 0 for none and for an org a
+    move fences, whose deletes its fence would refuse; None when no namespace, org or
+    setting has one."""
     namespaces = {
         (str(o["org"]), str(o["namespace"])): int(o["retention_days"] or 0)
         for o in await retention_overrides.fetch_namespace_overrides(ch)
@@ -111,7 +113,13 @@ async def windows(ch: Any) -> Callable[[str, str], int] | None:
     default = max(0, int(settings.retention_conversations_days))
     if not default and not any(namespaces.values()) and not any(orgs.values()):
         return None
-    return lambda org, ns: namespaces.get((org, ns)) or orgs.get(org) or default
+
+    def window(org: str, ns: str) -> int:
+        if org_registry.fenced(org):
+            return 0
+        return namespaces.get((org, ns)) or orgs.get(org) or default
+
+    return window
 
 
 async def walk(ch: Any, *, batch: int, until: float) -> Expired:

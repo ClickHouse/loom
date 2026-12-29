@@ -30,7 +30,6 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.identity.app.code_refs import ResolvedRef, resolve_stored
 from server.identity.domain.code_refs import ref_key, split_stored
-from server.identity.domain.ontology_layers import refs_live
 from server.identity.domain.ontology_refs import FILE_REF_PRINT
 from server.identity.store import ontology as ontology_store
 from server.identity.store import ontology_refs as store
@@ -165,14 +164,17 @@ async def _entry_writes(
     actor: str,
 ) -> list[RefRow]:
     """What makes one entry's rows in `cns` equal its stored refs there. An entry not
-    accepted (`ontology_layers.refs_live`: a seed relation's row that applies counts as
-    accepted) keeps no live row: each is tombstoned as it was, kept for a restore while
-    the entry still stores its ref. An accepted entry's stored ref with no live row gets
-    its kept row back unchanged, else a pending row. A live row whose ref is no longer
-    stored is tombstoned, and a kept row whose ref is no longer stored loses its keep, so
-    a ref declared again later starts from a new baseline."""
+    accepted (`namespace_ontology.row_refs_live`: a seed relation's row that applies, and
+    a follow of a term that applies here, count as accepted) keeps no live row: each is
+    tombstoned as it was, kept for a restore while the entry still stores its ref. An
+    accepted entry's stored ref with no live row gets its kept row back unchanged, else a
+    pending row. A live row whose ref is no longer stored is tombstoned, and a kept row
+    whose ref is no longer stored loses its keep, so a ref declared again later starts
+    from a new baseline."""
+    from server.identity.app.namespace_ontology import row_refs_live
+
     at = naive_utc_now_ms()
-    accepted, held = refs_live(status), set(stored)
+    accepted, held = await row_refs_live(org, namespace, kind, name, status), set(stored)
     writes: list[RefRow] = []
     for r in live:
         if not accepted or r["declared"] not in held:

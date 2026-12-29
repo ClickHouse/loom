@@ -86,6 +86,15 @@ CASES: tuple[Case, ...] = (
         LegIdentity(run=True, person=OWNER, audience="user:alice"),
     ),
     Case(
+        "the owner's own session by address for themselves as audience",
+        # Naming a person audience reads the person by login handle (`reach._resolved`);
+        # the session's subject stays the address.
+        _bound(person=OWNER, audience=reach.Audience("user", name=OWNER, sent=EMAIL)),
+        LegIdentity(run=True, person=OWNER, audience="user:alice"),
+        LegIdentity(run=True, person=OWNER, audience="user:alice"),
+        token={"subject": EMAIL},
+    ),
+    Case(
         "the owner's token with no sign-in session",
         _bound(person=OWNER),
         _skip("owner"),
@@ -151,8 +160,14 @@ CASES: tuple[Case, ...] = (
 
 @pytest.fixture(autouse=True)
 def sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A server that requires sign-in, where a person's session reads as them."""
+    """A server that requires sign-in, where a person's session reads as them, and whose
+    directory gives `OWNER` for `EMAIL`."""
     monkeypatch.setattr(settings, "auth_required", True)
+
+    async def canonical_subject(org: str, subject: str, **kw: Any) -> str:
+        return OWNER if subject == EMAIL else subject
+
+    monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical_subject)
 
 
 def _token(subject: str = OWNER, **fields: Any) -> AuthInfo:

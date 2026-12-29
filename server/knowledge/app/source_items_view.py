@@ -41,7 +41,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.auth import authz
+from server.auth import authz, reach
 from server.auth.context import current_auth
 from server.core.diagnostics import private_work
 from server.core.request_work import mark_mirrored
@@ -187,17 +187,22 @@ async def read(
 ) -> Seen:
     """What the caller may see of the channels of the chat sources and the teams of the
     tracker sources among `sources`, all of `namespace`: whether it reads as a platform
-    admin, which of them it reads as an admin of the namespace (`admin`, asked of each
-    source of private channels and each tracker source of teams, the sources it changes
-    anything for), whether it is shown the offers of a propose item (`admin_role`, the
-    admin grant alone, asked only of a source that holds one), and their copies counted
-    per channel or team: a tracker source's only when mirrored, another's teams being
-    counted by its turns, with a mirrored tracker source's own sync state, which holds its
-    teams. A mirrored source's counts are judged by `plan`, prepared here when the caller
-    holds none. `op` names a degraded read."""
+    admin (never on a request narrowed to an audience), which of them it reads as an
+    admin of the namespace (`admin`, asked of each source of private channels and each
+    tracker source of teams, the sources it changes anything for), whether it is shown
+    the offers of a propose item (`admin_role`, the admin grant alone, asked only of a
+    source that holds one), and their copies counted per channel or team: a tracker
+    source's only when mirrored, another's teams being counted by its turns, with a
+    mirrored tracker source's own sync state, which holds its teams. A mirrored source's
+    counts are judged by `plan`, prepared here when the caller holds none. `op` names a
+    degraded read."""
     chat = [s for s in sources if s.kind == CHAT_KIND]
     tracker = [s for s in sources if reads_issues(s)]
-    platform_admin = settings.auth_actually_required() and authz.is_platform_admin(current_auth())
+    platform_admin = (
+        settings.auth_actually_required()
+        and not reach.narrowed()
+        and authz.is_platform_admin(current_auth())
+    )
     judged = [s for s in chat if private_slack(s)] + tracker
     admin_of = frozenset([s.source_id for s in judged if await admin(s)])
     counted = chat + [s for s in tracker if s.access != NAMESPACE_ACCESS]

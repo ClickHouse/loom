@@ -31,9 +31,9 @@ from tests.unit.nesting_transports import probe
 from tests.unit.test_mcp_credential_ops_hidden import _never_run, _on_mcp
 
 # The org's admins, its sign-in connection and SCIM token, its token issuers, its mail
-# domains, its identity source, a person's email aliases, the org's default retention,
-# extraction rules and model-call switch, its accounts, and its repair queue of failed
-# projections.
+# domains, its identity source, a person's email aliases, its platform grants and owner
+# address, the org's default retention, extraction rules and model-call switch, its
+# accounts, and its repair queue of failed projections.
 ORG_ADMINISTRATION: tuple[str, ...] = (
     "admin.users",
     "extraction_policy.clear",
@@ -51,6 +51,9 @@ ORG_ADMINISTRATION: tuple[str, ...] = (
     "org.issuers.delete",
     "org.issuers.get",
     "org.issuers.set",
+    "org.owner.get",
+    "org.owner.set",
+    "org.platform_grants",
     "org.scim.issue",
     "org.scim.revoke",
     "org.set_identity_source",
@@ -72,6 +75,21 @@ AGENT_CALLABLE: dict[str, str] = {
         "reads the org's live group consents, cut to the caller's view of the org, which an "
         "agent tells an org admin who asks which groups a bot reads for; granting one and "
         "ending one stay hidden"
+    ),
+    # The org's vocabulary: an org admin's agent reads and curates the terms every
+    # namespace inherits as it does one namespace's, through loom_op; a write answers
+    # which namespaces it reaches before it is applied.
+    **dict.fromkeys(
+        (
+            "org.apply_ontology",
+            "org.export_ontology",
+            "org.list_ontology",
+            "org.plan_ontology",
+            "org.register_ontology",
+            "org.set_inherited_ontology",
+        ),
+        "curates the terms every namespace of the org inherits, as an agent curates one "
+        "namespace's vocabulary; each write says first which namespaces it reaches",
     ),
     "org.model_calls": (
         "reads whether the org's data may go to a model, which an agent tells the user when "

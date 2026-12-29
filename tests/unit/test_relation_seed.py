@@ -6,29 +6,35 @@ from __future__ import annotations
 import pytest
 
 from server.identity.domain import relations
-from server.identity.domain.relation_seed import RESERVED, SEED
+from server.identity.domain.relation_seed import SEED
 from server.knowledge.domain.addresses import DECISION_END
+
+# A board's status and its declared fields' values, keyed by field id (`field.<id>`).
+_ATTRIBUTES = {
+    "member_of": (
+        relations.AttributeDef("status", "keyword"),
+        relations.AttributeDef("field.*", "keyword"),
+    )
+}
 
 
 @pytest.mark.parametrize("rel", SEED, ids=lambda r: r.name)
 def test_every_seed_relation_passes_the_registration_check(rel: relations.RelationDef) -> None:
     others = relations.index([]).relations
-    rest = relations.RelationIndex(
-        relations={n: d for n, d in others.items() if n != rel.name}, spellings={}
-    )
-    assert relations.check_definition(rel, rest, attributes_max=1) is None
+    rest = relations.spelled_by(d for n, d in others.items() if n != rel.name)
+    assert relations.check_definition(rel, rest, attributes_max=2) is None
     direction = ("item", DECISION_END) if rel.name == "decided_in" else None
-    assert (rel.origin, rel.status, rel.direction, rel.cardinality, rel.attributes) == (
+    assert (rel.origin, rel.status, rel.direction, rel.cardinality) == (
         "seed",
         "accepted",
         direction,
         "",
-        (),
     )
+    assert rel.attributes == _ATTRIBUTES.get(rel.name, ())
     assert rel.description and "\n" not in rel.description
 
 
-def test_the_seed_names_the_fifteen_relations() -> None:
+def test_the_seed_names_the_sixteen_relations() -> None:
     assert [r.name for r in SEED] == [
         "references",
         "duplicate_of",
@@ -41,6 +47,7 @@ def test_the_seed_names_the_fifteen_relations() -> None:
         "mentions",
         "member_of",
         "moved_to",
+        "continues",
         "decided_in",
         "supersedes",
         "restates",
@@ -49,8 +56,9 @@ def test_the_seed_names_the_fifteen_relations() -> None:
 
 
 def test_the_decision_relations_are_reserved_with_their_inverses_ends_and_class() -> None:
-    assert frozenset({"decided_in", "supersedes", "restates", "revises"}) == RESERVED
-    assert {r.name for r in SEED if r.reserved} == RESERVED
+    decisions = {"decided_in", "supersedes", "restates", "revises"}
+    assert {r.name for r in SEED if r.reserved} == decisions
+    assert {r.name for r in SEED if relations.is_reserved(r.name)} == decisions
     decision = (DECISION_END,)
     assert DECISION_END == "item:decision"
     shapes = {

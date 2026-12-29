@@ -388,9 +388,7 @@ async def test_a_pinned_branch_goes_on_indexing_under_its_own_name(
     monkeypatch.setattr(
         reg,
         "live_row",
-        AsyncMock(
-            return_value={"org": main.org, "namespace": main.namespace, "content_store": STORE}
-        ),
+        AsyncMock(return_value={"org": main.org, "repo": main.repo, "content_store": STORE}),
     )
     pin_cfg = repo_config(
         org=main.org, namespace=main.namespace, repo=main.repo, content_store=STORE

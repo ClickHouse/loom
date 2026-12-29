@@ -6,9 +6,15 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from server.core.read_envelope import Applied
 from server.identity.domain.ontology_notes import Note
+from server.memory.domain.extraction_prompts import ExtractProfile
+from server.memory.domain.labels import Outcome
+
+if TYPE_CHECKING:
+    from server.identity.domain.ontology_layers import OntologySnapshot
 
 
 @dataclass
@@ -37,6 +43,7 @@ class WorkflowState:
     # (`extraction_policy.effective`), never from the request; "" when none is set.
     operator_policy: str = ""
     max_tokens: int = 4096
+    extract_profile: ExtractProfile | None = None
     extra_tags: list[str] = field(default_factory=list)
     # The downgrade the request declared for every extracted fact (`imported`); None
     # stores the class the fact's trace implies, `extracted`.
@@ -68,10 +75,10 @@ class WorkflowState:
     # {name, description, summary}. The extractor sees these so emitted
     # tags anchor to the registered taxonomy instead of inventing synonyms.
     namespace_categories: list[dict[str, str]] = field(default_factory=list)
-    # The namespace's accepted entity types, (name, description) in name order, and its
-    # accepted verbs: the extraction prompt offers them.
-    namespace_entity_types: list[tuple[str, str]] = field(default_factory=list)
-    namespace_verbs: list[str] = field(default_factory=list)
+    # The namespace's ontology, from which each extraction call is offered the entity types
+    # and verbs its own messages name (`pipeline._offer_blocks`). None: unread, or a session
+    # capture, whose prompt takes none.
+    ontology: OntologySnapshot | None = None
 
     # Populated by llm_extract step
     extracted_facts: list[dict[str, Any]] = field(default_factory=list)
@@ -96,6 +103,12 @@ class WorkflowState:
     # before writing, the writer's waiting captures offered before it are expired as the
     # rule says (`capture_review.expire`), also when the batch is served.
     expire_before: datetime | None = None
+    # What the request asks for content drawn from per-item reads (`per_item_outcome`).
+    per_item_outcome: Outcome = "auto"
+    # Whether per-item reads attribute the call (`labels.attribution_of`), read by the
+    # handler: its facts are written through the per-item step, and none adopts a stored
+    # memory, whose revision would store them for every reader of that memory.
+    attributed: bool = False
     # Rules that wrote a new candidate or this session's support of one.
     learning_candidates: int = 0
     segments: int = 1
@@ -148,6 +161,12 @@ class WorkflowState:
     refused: list[dict[str, str]] = field(default_factory=list)
     # The keys among `written` that bulk_set stored as a proposal.
     proposed: list[str] = field(default_factory=list)
+    # The keys among `written` stored apart from the target, in its derived shadow, for the
+    # per-item reads that attribute the call: no projection keyed by the call's identity
+    # (chunk parents, the session digest) names them.
+    apart: frozenset[str] = frozenset()
+    # The per-item outcome the request asked for, when it was served otherwise.
+    applied: list[Applied] | None = None
 
     # Pipeline metadata
     # Wall time per step (`step.<step_id>`) and, carried up from the bulk

@@ -1,5 +1,7 @@
 """A supplemental leg (sub-query, set-expansion phrase) runs the main leg's query with its own
-vector, text and k, and its hits carry what the main leg's hits carry."""
+vector, text and k, records no plan of its fact statement over the main leg's in the
+request's report, nor does a pass merged into its parent's answer, and its hits carry
+what the main leg's hits carry."""
 
 from __future__ import annotations
 
@@ -32,6 +34,7 @@ def _ctx(**input_kw: Any) -> SimpleNamespace:
         entity_filter_by_ns={},
         identity_by_ns={},
         search_plan=SimpleNamespace(planes=["fact"]),
+        type_scope=None,
         graph_expanded_by_ns={},
         graph_paths_by_ns={},
         triple_matched_by_ns={},
@@ -70,7 +73,13 @@ async def test_the_leg_runs_the_main_query_and_keeps_every_hit_field(monkeypatch
     hits = await supplemental._supplemental_leg(ctx, "sub q", 7, set())
 
     assert seen == [
-        replace(_search_query_for(ctx, "ns"), query_vec=[0.5] * 4, top_k=7, query_text="sub q")
+        replace(
+            _search_query_for(ctx, "ns"),
+            query_vec=[0.5] * 4,
+            top_k=7,
+            query_text="sub q",
+            reports_vector_leg=False,
+        )
     ]
     assert seen[0].key_axis is True
     (hit,) = hits
@@ -78,3 +87,12 @@ async def test_the_leg_runs_the_main_query_and_keeps_every_hit_field(monkeypatch
     assert hit.created_at == "2026-09-27 10:00:00"
     assert hit.derived_from == ["src"] and hit.tags == ["t"]
     assert hit.rank_score == pytest.approx(0.8) and hit.namespace == "ns"
+
+
+def test_a_pass_merged_into_its_parent_records_no_plan() -> None:
+    """The quality recipe's retry runs the search again with its own query and joins its
+    hits to its parent's answer: the report keeps the plans of the parent's statements."""
+    ctx = _ctx()
+    assert _search_query_for(ctx, "ns").reports_vector_leg is True
+    ctx.input = ctx.input.model_copy(update={"_pass_depth": 1, "_merged_into_parent": True})
+    assert _search_query_for(ctx, "ns").reports_vector_leg is False

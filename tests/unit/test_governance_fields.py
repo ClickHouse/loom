@@ -21,12 +21,14 @@ from server.code.app import repo_admin
 from server.code.domain import inheritance
 from server.core import governance_fields as gf
 from server.core import pg_grants
+from server.core.environment_tier import TIERS
 from server.core.governance_fields import classify
 from server.identity.api.models import VisibilityStr
 from server.identity.app import namespace_classification
 from server.identity.domain import join_policy
 from server.identity.domain.grants import GrantStatus
 from server.identity.domain.invites import Invite
+from server.knowledge.domain import exposure
 from server.knowledge.domain.legal_holds import HOLD_STATES
 from server.knowledge.domain.source_rules import RULE_KINDS
 from server.knowledge.domain.sources import EVIDENCE_MODES, MIRRORED_ACCESS, NAMESPACE_ACCESS
@@ -226,7 +228,8 @@ def test_a_revocation_restricts() -> None:
     found = classify(
         "loom.namespace_grants", _grant(), _grant(status="revoked", revoked_at=NOW, version=2)
     )
-    assert set(found.restrictive) == {"status", "revoked_at", "role"}
+    # Its expiry too, as every field the grant's liveness governs.
+    assert set(found.restrictive) == {"status", "revoked_at", "role", "expires_at"}
     assert not found.widening
 
 
@@ -276,7 +279,8 @@ def test_a_column_the_committed_row_omits_reads_as_its_default() -> None:
     assert not (found.restrictive or found.widening or found.unclassified or found.unlisted)
     revoked = _grant(status="revoked", revoked_at=NOW)
     found = classify("loom.namespace_grants", revoked, regrant)
-    assert set(found.widening) == {"status", "revoked_at", "role"} and not found.unlisted
+    assert set(found.widening) == {"status", "revoked_at", "role", "expires_at"}
+    assert not found.unlisted
     assert found.widening["status"] == {"old": "revoked", "new": "active"}
     # A new grant without its status is live, as one that names it is.
     found = classify("loom.namespace_grants", None, regrant)
@@ -654,6 +658,25 @@ def test_a_per_item_default_ranks_off_below_people_below_any(name: str, old: str
         assert _effects(found) == {"widening" if rank(new) > rank(old) else "restrictive"}
 
 
+@pytest.mark.parametrize("name", ["recall_per_item", "bulk_per_item"])
+@pytest.mark.parametrize(("old", "new"), list(itertools.product(("", *_PER_ITEM), repeat=2)))
+def test_a_collections_per_item_limit_ranks_and_its_default_records_both(
+    name: str, old: str, new: str
+) -> None:
+    """'' is the deployment's default, which another setting decides: a change to or from it
+    may narrow or widen, so it records both."""
+    rule = gf.GOVERNED_FIELDS[("loom.namespaces", name)]
+    assert (rule.filed_on, rule.redo, rule.default) == ("namespace", "collection.settings_set", "")
+    effects, _ = gf.effect_of(rule, old, new)
+    rank = _PER_ITEM.index
+    if old == new:
+        assert effects == set()
+    elif "" in (old, new):
+        assert effects == {"restrictive", "widening"}
+    else:
+        assert effects == {"widening" if rank(new) > rank(old) else "restrictive"}
+
+
 def test_an_override_with_no_default_records_both() -> None:
     found = classify("loom.runtime_overrides", None, _override("budget.op", "250"))
     assert set(found.restrictive) == set(found.widening) == {"value"}
@@ -796,6 +819,8 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
         ("loom.legal_holds", "state"): HOLD_STATES,
         ("loom.knowledge_sources", "access"): (NAMESPACE_ACCESS, MIRRORED_ACCESS),
         ("loom.knowledge_sources", "group_evidence"): EVIDENCE_MODES,
+        ("loom.knowledge_sources", "tier"): ("", *TIERS),
+        ("loom.knowledge_sources", "upstream_rights"): exposure.RIGHTS,
         ("loom.code_repos", "classification"): repo_admin._CLASSIFICATIONS,
         ("loom.code_repos", "join_policy"): repo_admin._JOIN_POLICIES,
         ("loom.code_repos", "inherits_trunk_access"): (
@@ -803,6 +828,7 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
             inheritance.YES,
             inheritance.UNDECIDED,
         ),
+        ("loom.code_repos", "org_readable"): (0, 1),
         ("loom.namespace_invites", "state"): (
             invite.state,
             invite.accepted("user:cy").state,
@@ -1194,3 +1220,32 @@ def test_record_key_is_the_table_key() -> None:
         "namespace": "team",
         "subject": "user:ada@example.com",
     }
+
+
+def test_a_tier_change_records_both_and_an_override_widens_without_its_reason() -> None:
+    """Fails when a source's tier or its override, which decide whether a source of another
+    environment syncs, changes with no record, or when the override's reason reaches one."""
+    plain = {**_source({}), "tier": "", "tier_override": ""}
+    staged = {**plain, "tier": "staging"}
+    tiered = classify("loom.knowledge_sources", plain, staged)
+    assert tiered.restrictive == tiered.widening == {"tier": {"old": "", "new": "staging"}}
+    overridden = {**staged, "tier_override": '{"reason": "a reason"}'}
+    widened = classify("loom.knowledge_sources", staged, overridden)
+    assert widened.widening == {"tier_override": {"set": True}} and not widened.restrictive
+    narrowed = classify("loom.knowledge_sources", overridden, staged)
+    assert narrowed.restrictive == {"tier_override": {"set": False}}
+    assert "a reason" not in json.dumps([widened.widening, narrowed.restrictive])
+    assert not classify("loom.knowledge_sources", None, plain).widening
+
+
+@pytest.mark.parametrize(("off", "on"), [(0, 1), (False, True)])
+def test_a_bot_set_to_keep_contexts_apart_widens_and_cleared_restricts(off: Any, on: Any) -> None:
+    """Its writes are then attributed to fewer per-item reads, so more readers read them."""
+    row = {"org": "acme", "name": "helper", "isolates_contexts": off, "version": 1}
+    found = classify("loom.machine_identities", row, {**row, "isolates_contexts": on, "version": 2})
+    assert set(found.widening) == {"isolates_contexts"} and not found.restrictive
+    assert found.filed_on["widening"] == "org"
+    back = classify(
+        "loom.machine_identities", {**row, "isolates_contexts": on}, {**row, "version": 2}
+    )
+    assert set(back.restrictive) == {"isolates_contexts"} and not back.widening

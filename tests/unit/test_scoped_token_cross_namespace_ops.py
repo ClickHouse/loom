@@ -43,6 +43,7 @@ from server.memory import store as memory_repo
 from server.memory.store import MemoryRow
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.copy_fakes import unlabelled_copies
 from tests.unit.join_fake import JoinCH, directory_row, wire_join
 
 ORG = "o"
@@ -125,7 +126,8 @@ def _memory(namespace: str) -> MemoryRow:
 
 @pytest.fixture
 def copies(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """The memory rows the copies write; every source namespace holds the memory."""
+    """The memory rows the copies write; every source namespace holds the memory. Each copy
+    is unlabelled: a copy's label is `test_copy_labels.py`'s."""
     written: list[dict[str, Any]] = []
 
     async def _by_key(identity: Any, key: str, **_: Any) -> MemoryRow | None:
@@ -147,6 +149,7 @@ def copies(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(memory_repo, "insert_documented_versions", _insert)
     monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", _none)
     monkeypatch.setattr("server.observability.audit.emit", _none)
+    unlabelled_copies(monkeypatch)
     return written
 
 

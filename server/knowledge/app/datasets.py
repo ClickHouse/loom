@@ -71,7 +71,7 @@ async def _write(
     """Insert `table`'s rows typed by `schema` under `base`'s snapshot, a batch
     at a time (typed off the event loop); returns the catalog row naming them,
     not yet written. Before each batch, a lost `lease` stops it, and `alive`
-    raises when the job is gone (an erasure deleted it)."""
+    raises when the job is gone (an erasure or a purge deleted it)."""
     stored, rejected = 0, 0
     sample: list[ds.Rejected] = []
     now = naive_utc_now()

@@ -7,10 +7,10 @@ server sends (its fetch multiplier, raised to rescore at least
 `vector_search_quantized_min_shortlist` rows), with the LIMIT the read binds by default.
 By default the query vectors are cached query embeddings of the namespace's own org
 (`loom.embedding_cache`): a stored row as the query would find itself through the codes.
-The two reads that serve with a stored row's own vector as the query, its row left out,
-are probed with sampled stored rows and the same exclusion. A read passes when each of
-at least PROBES counting probes keeps MIN_RECALL of the exact top hits and their mean is
-at least MEAN_RECALL.
+The reads whose query is a memory's own vector, a write's or a stored row's, its key left
+out, are probed with sampled stored rows and the same exclusion. A read passes when each
+of at least PROBES counting probes keeps MIN_RECALL of the exact top hits and their mean
+is at least MEAN_RECALL.
 
     uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>
     …  --cache-model <label> --org <org> --namespace <ns>     # one namespace
@@ -27,9 +27,12 @@ compatible or Bedrock embedder by its own label, not the rows' `embedding_model`
 Every statement goes through a raw client with its codes setting stated, so each read
 is measured exactly as it is named, whatever the deployment's codes switch says.
 
-Exit codes: 0 every read with a read set passed, 1 a read failed, 2 the run could not
-measure: not enough probes, a refused precondition, an error, or no read with a read
-set in the run's scope.
+A read the server sends nowhere under the settings in force is named `not sent`, with
+the reason, and not measured.
+
+Exit codes: 0 every read with a read set passed, or the one read named is not sent; 1 a
+read failed; 2 the run could not measure: not enough probes, a refused precondition, an
+error, or no read with a read set in the run's scope.
 """
 
 from __future__ import annotations
@@ -48,13 +51,17 @@ from typing import Any, Literal
 if (_ROOT := str(Path(__file__).resolve().parents[2])) not in sys.path:  # run as a file
     sys.path.insert(0, _ROOT)
 
-from server.core import settings_overrides
+from server.core import naming, settings_overrides
 from server.core.ch_names import database
 from server.core.schema.vector_codec_ddl import codec_width
 from server.core.vectors import code_tables
 from server.core.vectors.codes_state import CODED_COLUMNS_SQL
+from server.core.vectors.index import budget, methods
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index.classes import CHUNKS_SCOPE
 from server.core.vectors.search_settings import shortlist_multiplier
 from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
+from server.memory.domain.vector_index import MEMORY_INDEX
 from server.settings import settings
 
 # not a setting: the gate's bar. A read set at or under a shortlist reads the same rows
@@ -75,10 +82,9 @@ CEILING_CAP = 1_000_000
 
 EXACT_SETTINGS: dict[str, Any] = {"vector_search_use_quantized_codes": 0}
 
-# How the census finds a site's table: a string literal, a module string constant, the
-# rows label's chunk table (`code_vector_table`), or stated here because the call names
-# no table.
-Resolution = Literal["literal", "module constant", "code_vector_table", "stated"]
+# How the census found a site's table: a literal, a module constant, the rows label's
+# chunk table or a module-level record's field (tests/unit/test_vector_codes_recall.py::_tables).
+Resolution = Literal["literal", "module constant", "code_vector_table", "module record"]
 
 
 def coded_settings(multiplier: float) -> dict[str, Any]:
@@ -107,8 +113,10 @@ def meets_bar(recalls: list[float]) -> bool:
 
 @dataclass(frozen=True, kw_only=True)
 class Site:
-    """A call of `vector_search_settings(` under server/: its file, its enclosing
-    function, and the table and column it names."""
+    """A call of `vector_search_settings(` under server/: its file, the function that
+    makes it, and the table and column it names. Where a private function takes the
+    table as a parameter, a site is each of its callers and what that caller passes, one
+    site per record of a record's field."""
 
     name: str
     file: str
@@ -123,9 +131,13 @@ class Read(Site):
     """A codes-first read: `read_filter` is the site's live-row predicates with only
     {org}, {ns}, {model} and {dim} bound, so a read set is every row the read could
     reach in a namespace. `filter_from` names (`path:function`) the helpers the site
-    takes predicates from. A read that serves with a stored row's vector as its query
-    names the site's predicate that leaves that row out in `self_excluded`. `model` is
-    the label the read is probed under, the rows label when empty."""
+    takes predicates from. A read whose query is a memory's own vector names the
+    predicate that leaves that memory out in `self_excluded`: the site's, or, where its
+    caller drops the memory's key from the rows the statement returns, the probe's, and
+    `self_dropped_by` names that caller (`path:function`). `model` is the label the read
+    is probed under, the rows label when empty. `served_in` is a term over the org and
+    namespace columns that a read set meets: the server sends the read only to those
+    namespaces, or every other one's rows hold no vector it ranks."""
 
     final: bool
     limit: int
@@ -134,7 +146,9 @@ class Read(Site):
     alias: str = ""
     filter_from: tuple[str, ...] = ()
     self_excluded: str = ""
+    self_dropped_by: str = ""
     model: str = ""
+    served_in: str = ""
 
     def table_for(self, rows_label: str) -> str:
         if self.resolved == "code_vector_table":
@@ -172,8 +186,46 @@ _MODEL_ROWS = (
     "org = {org:String} AND namespace = {ns:String}"
     " AND embedding_model = {model:String} AND embedding_dim > 0 AND tombstoned_at IS NULL"
 )
-_FACT_MULTIPLIER = "memory_search_fact_codes_fetch_multiplier"
-_MULTIPLIER = "vector_search_quantized_fetch_multiplier"
+# The shortlist multiplier each read's vector class takes (`classes.codes_first_multiplier`).
+_MEMORY = "vector_codes_first_multiplier_memory"
+_DOCUMENTS = "vector_codes_first_multiplier_documents"
+_CONVERSATIONS = "vector_codes_first_multiplier_conversations"
+_CODE = "vector_codes_first_multiplier_code"
+# The shortlist multiplier a memory copy's read is probed at. The server sends this one,
+# or, for a scope whose `ivf` build's recall check settled on a higher one, that one
+# (`memory_vector_leg._probes`): the probe measures the least multiplier the reads send.
+_IVF = "vector_ivf_codes_multiplier"
+
+
+def _ivf_served_in(scope: str, *, routed: bool) -> str:
+    """The term over (org, namespace) that holds where the memory scope's copy serves:
+    its `build` row is a `ready` row of an `ivf` build (`domain.clustered_reset`) and, for
+    a `routed` read, its `generation` row names centroids (`methods.generation_of`), a
+    copy read as one cluster sending no such read (`memory_vector_leg._peer_copy_rows`).
+    It reads no `method` or `reset` row: a namespace whose method left `ivf`, or whose
+    reset began a new build, counts until its `build` row changes. Nor does it read the
+    memory index budget: at `vector_index_memory_budget_bytes` 0 the server sends none of
+    the three copy reads, and `Probe.copy_reads` names each `not sent`. Its `build` and
+    `generation` rows are those the server reads for the scope's `ivf`
+    (`methods.build_scope`): the namespace-wide ones for a memory scope, whose one copy
+    build fills both scopes' rows, and the chunk build's own for `chunks`."""
+    of = methods.build_scope("memory", scope, vi.IVF)
+    build = methods.slot("build", "memory", of)
+    generation = methods.slot("generation", "memory", of)
+    held = [
+        f"countIf(slot = '{build}' AND value = '{vi.READY}'"
+        f" AND JSONExtractString(detail, 'method') = '{vi.IVF}') > 0"
+    ]
+    if routed:
+        held.append(
+            f"countIf(slot = '{generation}' AND toUInt64OrZero(splitByChar(':', value)[1]) > 0) > 0"
+        )
+    return (
+        f"(org, namespace) IN (SELECT org, namespace FROM {MEMORY_INDEX.state_table} FINAL"
+        f" WHERE slot IN ('{build}', '{generation}') GROUP BY org, namespace"
+        f" HAVING {' AND '.join(held)})"
+    )
+
 
 CODED_READS: tuple[Read, ...] = (
     Read(
@@ -181,12 +233,11 @@ CODED_READS: tuple[Read, ...] = (
         file="server/memory/app/retrieval/fact_sql.py",
         function="_fact_leg_sql",
         table="loom.memory_embeddings",
-        resolved="stated",
         # The leg keeps each row's head by a set of highest versions (`head_test_sql`), not
         # FINAL; FINAL keeps the same rows.
         final=True,
         limit=60,
-        multiplier=_FACT_MULTIPLIER,
+        multiplier=_MEMORY,
         alias="e",
         read_filter=_FACT_FILTER,
         filter_from=(_FACT_WHERE,),
@@ -196,11 +247,10 @@ CODED_READS: tuple[Read, ...] = (
         file="server/memory/store/past_time_search.py",
         function="codes_settings",
         table="loom.memory_embeddings",
-        resolved="stated",
         final=True,
         # at a record time; about a world time the leg reads three times as many
         limit=60,
-        multiplier=_FACT_MULTIPLIER,
+        multiplier=_MEMORY,
         alias="e",
         read_filter=(
             "e.org = {org:String} AND e.namespace = {ns:String}"
@@ -213,12 +263,11 @@ CODED_READS: tuple[Read, ...] = (
         file="server/memory/app/search/sql.py",
         function="anchor_pool_sql",
         table="loom.memory_embeddings",
-        resolved="stated",
         final=True,
         # a default search's pool; the request's entities and dates only narrow the rows
         # it ranks, so the namespace is the most it reads
         limit=30,
-        multiplier=_MULTIPLIER,
+        multiplier=_MEMORY,
         alias="e",
         read_filter=_FACT_FILTER,
         filter_from=("server/memory/app/search/sql.py:_anchor_pool_where", _FACT_WHERE),
@@ -230,7 +279,7 @@ CODED_READS: tuple[Read, ...] = (
         table="loom.memory_embeddings",
         final=True,
         limit=50,
-        multiplier=_MULTIPLIER,
+        multiplier=_MEMORY,
         read_filter=(
             "org = {org:String} AND namespace = {ns:String} AND scope = 'private'"
             " AND tombstoned_at IS NULL"
@@ -245,7 +294,7 @@ CODED_READS: tuple[Read, ...] = (
         table="loom.memory_embeddings",
         final=True,
         limit=32,
-        multiplier=_MULTIPLIER,
+        multiplier=_MEMORY,
         read_filter=(
             "org = {org:String} AND namespace = {ns:String}"
             " AND scope = 'private' AND tombstoned_at IS NULL"
@@ -267,7 +316,7 @@ CODED_READS: tuple[Read, ...] = (
         table="loom.memory_embeddings",
         final=True,
         limit=3,
-        multiplier=_MULTIPLIER,
+        multiplier=_MEMORY,
         read_filter=(
             _MODEL_ROWS + " AND status IN ('active', 'superseded', 'conflicted')"
             " AND (expires_at IS NULL OR expires_at > now())"
@@ -283,7 +332,7 @@ CODED_READS: tuple[Read, ...] = (
         final=False,
         # min(200, 3 x top_k), doubled for the versions stage 2 collapses
         limit=30,
-        multiplier=_MULTIPLIER,
+        multiplier=_MEMORY,
         alias="c",
         read_filter=(
             "c.org = {org:String} AND c.namespace = {ns:String}"
@@ -294,13 +343,15 @@ CODED_READS: tuple[Read, ...] = (
     Read(
         name="session_summary_leg",
         file="server/memory/app/retrieval/summaries.py",
-        function="fetch_session_summaries",
+        function="session_rows",
         table="loom.session_summaries",
         column="summary_embedding",
         final=True,
         limit=20,
-        multiplier=_MULTIPLIER,
+        multiplier=_CONVERSATIONS,
         read_filter=_MODEL_ROWS,
+        # the closure runs the statement its enclosing function builds
+        filter_from=("server/memory/app/retrieval/summaries.py:fetch_session_summaries",),
     ),
     Read(
         name="knowledge_scan",
@@ -311,9 +362,12 @@ CODED_READS: tuple[Read, ...] = (
         # a hybrid page of 5 with sections collapsed; a default reranker widens it
         # (`knowledge_limit`)
         limit=45,
-        multiplier=_MULTIPLIER,
+        multiplier=_DOCUMENTS,
         read_filter=_KNOWLEDGE_FILTER,
         filter_from=("server/knowledge/domain/live_chunks.py:live_chunk_sql",),
+        # a derived shadow's chunks keep their vectors; every other namespace's are in
+        # the copy, which knowledge_copy probes
+        served_in=naming.shadow_name_sql(),
     ),
     Read(
         name="knowledge_copy",
@@ -322,31 +376,96 @@ CODED_READS: tuple[Read, ...] = (
         table="loom.chunk_ivf",
         resolved="module constant",
         final=False,
-        # the knowledge scan's rows and the keyed read's spare keys, over a namespace whose
-        # whole copy is read in place of its chunks; through clusters the same statement
-        # runs at the multiplier the `ivf` build checked on the namespace's own vectors
+        # the knowledge scan's rows and the keyed read's spare keys, over every namespace
+        # but a derived shadow, at vector_index_memory_budget_bytes 0 too; through
+        # clusters, which no search reads at 0, the same statement runs at the multiplier
+        # the `ivf` build checked on the namespace's own vectors
         limit=55,
-        multiplier=_MULTIPLIER,
+        multiplier=_DOCUMENTS,
         read_filter=(
             "org = {org:String} AND namespace = {ns:String}"
             " AND embedding_model = {model:String} AND set_id = 0 AND hidden = 0"
         ),
     ),
     Read(
+        name="memory_copy",
+        file="server/memory/store/vector_copy.py",
+        function="candidates",
+        table="loom.memory_ivf",
+        resolved="module record",
+        final=False,
+        # fact_leg's statement of 60 rows asks for 960 candidates (`_candidate_count`,
+        # `served_reads`), over both legs of every scope
+        limit=960,
+        multiplier=_IVF,
+        read_filter=(
+            "org = {org:String} AND namespace = {ns:String}"
+            " AND embedding_model = {model:String} AND set_id = 0"
+        ),
+        # the statement `candidates` sends, through the copy's record
+        filter_from=("server/memory/store/vector_copy.py:_fact_candidates",),
+        # a scope of one cluster is read whole
+        served_in=_ivf_served_in("private", routed=False),
+    ),
+    Read(
+        name="memory_copy_conflict",
+        file="server/memory/store/vector_copy.py",
+        function="value_rows",
+        table="loom.memory_ivf",
+        resolved="module constant",
+        final=False,
+        # a memory.set conflict read of memory_conflict_candidates_max candidates asks
+        # the clusters of the `private` scope for twice as many value rows
+        # (`memory_vector_leg._peer_count`, `served_reads`)
+        limit=100,
+        multiplier=_IVF,
+        read_filter=(
+            "org = {org:String} AND namespace = {ns:String}"
+            " AND embedding_model = {model:String} AND scope = 'private' AND set_id = 0"
+            " AND leg = 'value'"
+        ),
+        # the write's own vector is the query; its caller drops the write's key from the
+        # rows the read returns
+        self_excluded="memory_key != {self_key:String}",
+        self_dropped_by="server/memory/app/retrieval/memory_vector_leg.py:_peer_page",
+        served_in=_ivf_served_in("private", routed=True),
+    ),
+    Read(
+        name="memory_chunk_copy",
+        file="server/memory/store/vector_copy.py",
+        function="candidates",
+        table="loom.memory_chunk_ivf",
+        resolved="module record",
+        final=False,
+        # memory_chunk_leg's stage 1 of 30 rows asks for 240 candidates (`_chunk_count`,
+        # `served_reads`)
+        limit=240,
+        multiplier=_IVF,
+        read_filter=(
+            "org = {org:String} AND namespace = {ns:String}"
+            " AND embedding_model = {model:String} AND set_id = 0"
+        ),
+        # the statement `candidates` sends, through the copy's record
+        filter_from=("server/memory/store/vector_copy.py:_chunk_candidates",),
+        served_in=_ivf_served_in(CHUNKS_SCOPE, routed=False),
+    ),
+    Read(
         name="conversation_search",
         file="server/knowledge/app/conversation_search.py",
-        function="vector_search",
+        function="conversation_rows",
         table="loom.conversation_embeddings",
         final=True,
         # the meaning leg of a default page of 20 (`session_search.leg_window`)
         limit=82,
-        multiplier=_MULTIPLIER,
+        multiplier=_CONVERSATIONS,
         read_filter=_MODEL_ROWS,
+        # the closure runs the statement its enclosing function builds
+        filter_from=("server/knowledge/app/conversation_search.py:vector_search",),
     ),
     Read(
         name="code_cards",
         file="server/code/store/index/search.py",
-        function="vector_search_cards",
+        function="card_rows",
         table="loom.code_summaries",
         final=True,
         limit=15,
@@ -356,12 +475,12 @@ CODED_READS: tuple[Read, ...] = (
     Read(
         name="code_chunks",
         file="server/code/store/index/search.py",
-        function="vector_search_chunks",
+        function="chunk_rows",
         table="",
         resolved="code_vector_table",
         final=True,
         limit=200,
-        multiplier=_MULTIPLIER,
+        multiplier=_CODE,
         read_filter=_MODEL_ROWS,
     ),
     Read(
@@ -372,7 +491,7 @@ CODED_READS: tuple[Read, ...] = (
         column="question_embedding",
         final=True,
         limit=5,
-        multiplier=_MULTIPLIER,
+        multiplier=_CODE,
         read_filter=(
             "org = {org:String} AND namespace = {ns:String}"
             " AND embedding_model = {model:String} AND tombstoned_at IS NULL"
@@ -382,7 +501,7 @@ CODED_READS: tuple[Read, ...] = (
     Read(
         name="tracker_embed",
         file="server/tracker/store/embed.py",
-        function="nearest",
+        function="item_rows",
         table="loom.qa_item_embeddings",
         resolved="module constant",
         final=True,
@@ -392,6 +511,8 @@ CODED_READS: tuple[Read, ...] = (
             "org = {org:String} AND namespace = {ns:String}"
             " AND tombstoned_at IS NULL AND embedding_dim = {dim:UInt16}"
         ),
+        # the closure runs the statement its enclosing function builds
+        filter_from=("server/tracker/store/embed.py:nearest",),
     ),
 )
 
@@ -429,6 +550,14 @@ SKIPPED_SHAPES: tuple[Unprobed, ...] = (
     ),
 )
 
+# The tie group of a lexical page: each caller of `lexical.nearest`, which sends
+# `lexical.nearest_sql`, binds the cut.
+_TIE_GROUP = (
+    "ranks only the chunks whose lexical score (`lexical.tie_group`, `{bits:UInt64}`), score "
+    "from the postings (`chunk_terms.group_nearest`, `{bits:UInt64}`) or count of the "
+    "query's keys (`lexical.keys_tie_group`, `{matched_n:UInt32}`) is the page cut's"
+)
+
 # Reads whose ranked rows a predicate built from the request bounds, a set often within
 # the shortlist, where codes-first reads what exact reads: a whole namespace would
 # measure a statement the server never runs.
@@ -436,7 +565,7 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
     Unprobed(
         name="entity_boost_edges",
         file="server/memory/app/search/ann_entity_boosts.py",
-        function="_one_entity",
+        function="edge_rows",
         table="loom.entity_vectors",
         column="entity_embedding",
         reason="ranks only the edges of the request's top entities (`entity_text IN top_ents`)",
@@ -444,46 +573,92 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
     Unprobed(
         name="knowledge_tie_group",
         file="server/knowledge/store/lexical.py",
-        function="tie_group",
+        function="nearest_sql",
         table="loom.chunks",
-        reason="ranks only the chunks whose lexical score is the page cut's (`{bits:UInt64}`)",
+        reason=_TIE_GROUP,
     ),
     Unprobed(
-        name="knowledge_keys_tie_group",
+        name="knowledge_copy_tie_group",
         file="server/knowledge/store/lexical.py",
-        function="keys_tie_group",
-        table="loom.chunks",
-        reason="ranks only the chunks that hold the page cut's count of the query's keys "
-        "(`{matched_n:UInt32}`)",
+        function="nearest_sql",
+        table="loom.chunk_ivf",
+        reason=f"{_TIE_GROUP}, from their copy rows",
     ),
     Unprobed(
         name="memory_lexical_cut",
         file="server/memory/store/lexical_pool.py",
         function="level_nearest",
         table="loom.memory_embeddings",
-        resolved="stated",
         reason="ranks only the rows whose lexical score is the page cut's (`{level:Float64}`)",
     ),
     Unprobed(
-        name="knowledge_postings_tie_group",
-        file="server/knowledge/store/chunk_terms.py",
-        function="group_nearest",
-        table="loom.chunks",
-        reason="ranks only the chunks whose score from the postings is the page cut's "
-        "(`{bits:UInt64}`)",
+        name="mirror_set_copy",
+        file="server/knowledge/store/vector_copy.py",
+        function="set_candidates",
+        table="loom.chunk_ivf",
+        resolved="module constant",
+        reason="ranks only the copy rows of the reader's access sets in the leg's mirrors "
+        "(`(namespace, set_id) IN {set_ranges}`), codes first, in rounds of at least 64 rows "
+        "up to `vector_index_candidate_ceiling`, the first that fills the pool served as "
+        "ranked, and only while the sets cover at most `vector_access_set_fallback_share` of "
+        "each mirror's granules (`SetRanges.fallback`): past it the search reads the whole "
+        "mirror exact. Under that share the sets can still outgrow a first round's rescored "
+        "rows (its LIMIT times `vector_codes_first_multiplier_documents`) once the leg's "
+        "mirrors hold a few thousand copy rows. No probe reads a mirror's stamped rows; "
+        "knowledge_copy measures the same column, codec and multiplier on unstamped rows "
+        "(set 0)",
+    ),
+    Unprobed(
+        name="shadow_recall_check",
+        file="server/knowledge/store/vector_copy.py",
+        function="shadow_nearest",
+        table="loom.chunk_ivf",
+        resolved="module constant",
+        reason="the recall check of a derived shadow's clusters: it ranks only set 0 and the "
+        "routed clusters of one sampled vector's label set (`shadow_ranges_sql`), codes first, "
+        "against its own exact scan of set 0 and that set, and the build serves the clusters "
+        "only above `vi.RECALL_FLOOR_METHOD`. No search sends it: a search ranks a shadow's "
+        "copy rows with knowledge_scan_copy's statement",
+    ),
+    Unprobed(
+        name="memory_shadow_copy",
+        file="server/memory/store/vector_copy.py",
+        function="shadow_candidates",
+        table="loom.memory_ivf",
+        resolved="module constant",
+        reason="ranks only the copy rows of one derived shadow's scope in the reader's label "
+        "sets (set 0, each set it holds and, within a clustered set, its fresh tier and the "
+        "routed clusters: `shadow_ranges_sql`), codes first at the larger of "
+        "`vector_ivf_codes_multiplier` and the multiplier the shadow's recall check settled "
+        "on (`shadow_clusters.multiplier_of`). The check sends the same statement against its "
+        "exact form over set 0 and one sampled vector's set, and the build serves the "
+        "clusters only above `vi.RECALL_FLOOR_METHOD`",
     ),
 )
 
-# Reads that send a CODED_READS entry's statement at its LIMIT over other namespaces of
-# its table: that entry's probe of the cell's largest namespaces measures them.
+# Reads that send a CODED_READS entry's statement at its LIMIT over other namespaces or label
+# sets of its table: that entry's probe of the cell's largest namespaces measures them.
 SAME_STATEMENT_READS: tuple[Unprobed, ...] = (
     Unprobed(
         name="knowledge_audience_count",
         file="server/knowledge/app/search.py",
-        function="_cut_scan",
+        function="_nearest_keys",
         table="loom.chunks",
-        reason="knowledge_scan's statement over the namespaces a request's audience cut; it "
-        "ranks their chunks to count them and serves none",
+        reason="knowledge_scan's statement over the unfilled readable shadows of the "
+        "namespaces a request's audience cut, and over the rows of readable shadows that "
+        "its audience withheld for their label; it ranks their chunks to count them under "
+        "`withheld.audience` and `withheld.label` and serves none",
+    ),
+    Unprobed(
+        name="knowledge_scan_copy",
+        file="server/knowledge/store/vector_copy.py",
+        function="ranked",
+        table="loom.chunk_ivf",
+        resolved="module constant",
+        reason="knowledge_scan's statement, and the audience count's, over every namespace, "
+        "a filled derived shadow's within the reader's label ranges, ranked from the copy rows "
+        "under the same scope: the values knowledge_copy probes, under the same codec and "
+        "multiplier",
     ),
 )
 
@@ -619,6 +794,7 @@ class Probe:
         self.coded: dict[tuple[str, str], str] = {}  # (table, column) -> codec
         self.alias_labels: list[str] = []  # served second labels over the rows' model
         self.cached: dict[str, list[list[float]]] = {}  # org -> cached query vectors
+        self.unsent: dict[str, str] = {}  # read -> why the server sends it nowhere
 
     def say(self, line: str) -> None:
         print(line, flush=True)
@@ -732,8 +908,51 @@ class Probe:
                 limit=int(settings.memory_conflict_candidates_max),
             )
         ]
+        self.copy_reads(reads)
         reads["code_chunks"] += self.alias_reads(reads["code_chunks"][0])
         return [r for name, rs in reads.items() if self.args.read in ("", name) for r in rs]
+
+    def copy_reads(self, reads: dict[str, list[Read]]) -> None:
+        """The memory copies' reads at the rows the server asks them for under the settings
+        in force: for fact_leg's statement (`_candidate_count`), for memory_chunk_leg's
+        stage 1 (`_chunk_count`) and for a write's conflict check of
+        memory_conflict_candidates_max candidates (`_peer_count`). Where the server scans
+        instead and sends no copy read, the read is left out and `unsent` says why: each
+        of the three while the indexes are switched off (`budget.switched_off`)."""
+        from server.memory.app.retrieval.memory_vector_leg import (
+            _candidate_count,
+            _chunk_count,
+            _peer_count,
+        )
+
+        off = budget.switched_off()
+        budget_reason = "vector_index_memory_budget_bytes 0 turns every index off"
+        ceiling = f"vector_index_candidate_ceiling {int(settings.vector_index_candidate_ceiling)}"
+        facts = reads["fact_leg"][0].limit
+        chunks = reads["memory_chunk_leg"][0].limit
+        conflict = int(settings.memory_conflict_candidates_max)
+        for name, rows, reason in (
+            (
+                "memory_copy",
+                _candidate_count(facts),
+                f"fact_leg's {facts} rows pass half {ceiling}",
+            ),
+            (
+                "memory_chunk_copy",
+                _chunk_count(chunks),
+                f"memory_chunk_leg's {chunks} rows pass {ceiling}",
+            ),
+            (
+                "memory_copy_conflict",
+                _peer_count(conflict, clustered=True),
+                f"memory_conflict_candidates_max {conflict} passes half {ceiling}",
+            ),
+        ):
+            if off or rows is None:
+                reads[name] = []
+                self.unsent[name] = budget_reason if off else reason
+            else:
+                reads[name] = [dataclasses.replace(reads[name][0], limit=rows)]
 
     def alias_reads(self, code_chunks: Read) -> list[Read]:
         """code_chunks under each served alias label, at the LIMIT that label's served
@@ -789,6 +1008,8 @@ class Probe:
 
     def read_sets(self, read: Read, table: str) -> list[ReadSet]:
         where = self.scope_filter(read)
+        if read.served_in:
+            where = f"{where} AND {read.served_in}"
         rows = self.select(
             f"SELECT {self._col(read, 'org')} AS o, {self._col(read, 'namespace')} AS ns, "
             f"count() AS n FROM {self._from(read, table)} WHERE {where} "
@@ -945,12 +1166,18 @@ class Probe:
             self.say(f"not probed {site.name}: {site.reason}")
         for column, reason in UNRANKED.items():
             self.say(f"not ranked {column}: {reason}")
+        for name, reason in self.unsent.items():
+            if self.args.read in ("", name):
+                self.say(f"not sent {name}: {reason}")
         if "FAIL" in verdicts:
             self.say("verdict FAIL")
             return 1
         if "NOT ENOUGH" in verdicts:
             self.say("verdict NOT ENOUGH")
             return 2
+        if self.args.read in self.unsent:
+            self.say("verdict NOT SENT")
+            return 0
         if "PASS" not in verdicts:
             self.say("verdict NO READ SET")
             return 2

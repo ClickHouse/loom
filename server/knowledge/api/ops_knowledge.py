@@ -86,6 +86,7 @@ from server.knowledge.app.writes import (
     handle_knowledge_update_metadata,
     handle_knowledge_upsert_op,
 )
+from server.memory.domain import corpus_synthesis
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 from server.operations.reply_shape import OFFSET, ReplyShape
 
@@ -126,6 +127,7 @@ knowledge_search = Operation(
         kind="items",
         paths=("results", "live.results"),
         narrow=("top_k", "fields", "snippet_chars"),
+        narrow_items=(("snippet_chars", "results"),),
         # The fold count counts the copies of every hit the answer held: a page of the cut
         # counts those of the hits it serves.
         derived=(("results", ("dedupe_collapsed",)),),
@@ -217,6 +219,7 @@ knowledge_bulk_add = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     stores_content=True,
+    contract=2,
     audit=False,
     criticality="batch",
 )
@@ -231,6 +234,10 @@ knowledge_get = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # Contract 2, announced by its rows in `server/operations/deprecations.py`, makes
+    # `coverage` the shared coverage block once a release carries those rows; `extraction`
+    # keeps the extraction report.
+    contract=1,
     # The handler pages the text itself, with `cut.next` reading on. A cut the transport
     # still makes of it leaves out what describes the span the page held.
     reply_shape=ReplyShape(
@@ -278,6 +285,9 @@ knowledge_synthesize = Operation(
     audit=True,
     # The answer is a read under the caller's access at the time of the call.
     replays=False,
+    # A synthesis ends within `BUDGET_S`; the rest is a reserve for the steps before its
+    # answer is sent.
+    client_timeout_s=corpus_synthesis.CLIENT_TIMEOUT_S,
 )
 
 knowledge_outline = Operation(
@@ -400,7 +410,7 @@ knowledge_query = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
-    maturity="experimental",
+    contract=1,
     # The rows are cut, and each page holds the row ids of the rows it holds; a cut
     # continues by replay.
     reply_shape=ReplyShape(

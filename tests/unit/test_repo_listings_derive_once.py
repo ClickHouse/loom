@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 
 from server.auth import namespace_labels
-from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSets
+from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets
 from server.code.api.models_repos import CodeReposInput
 from server.code.app import index_status, repo_scope
 from server.code.app import repos as listing
@@ -350,7 +350,7 @@ async def _unlinked(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, list[str
     async def served(org: str, namespace: str, keys: Any = None, *, limit: int) -> list[Any]:
         return memories
 
-    async def link_states(org: str, namespace: str, ids: list[str]) -> list[Any]:
+    async def link_states(org: str, namespaces: list[str], ids: list[str]) -> list[Any]:
         asked.extend(ids)
         return []
 
@@ -534,7 +534,7 @@ def _label_state(
     first incarnation."""
 
     async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
-        return {s: ShadowSets(sets) for s in shadows}
+        return {s: ShadowSets(tuple(ShadowSet(*x) for x in sets)) for s in shadows}
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts() for n in names}

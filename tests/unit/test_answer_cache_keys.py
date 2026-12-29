@@ -95,7 +95,9 @@ def walks(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     async def marks(org: str, ns: str) -> LastWrite:
         return LastWrite(written=None, started=datetime.now(UTC))
 
-    async def walk(input: FactsTraverseInput, *, follow: Any, rmap: Any) -> FactsTraverseOutput:
+    async def walk(
+        input: FactsTraverseInput, *, follow: Any, rmap: Any, types: Any
+    ) -> FactsTraverseOutput:
         made.append(input.seed_entity)
         return FactsTraverseOutput(seed=input.seed_entity, nodes=[])
 
@@ -133,8 +135,9 @@ async def _counted(
         list_tag_filter(input.tags, every=input.tags_every),
         served_flags(input),
         scope,
-        "4200",
+        query._Watermark(4200, 0),
         id_filter,
+        decision_filter=None,
     )
 
 
@@ -156,7 +159,7 @@ async def test_a_list_count_key_is_as_long_for_a_long_text_as_for_a_short_one(
         if "user_id" in fields:
             assert bound == ReadFilters("namespace", text, text)
         with read_filters_bound(None, bound):
-            await query._handle_memory_list(listing)
+            await query._handle_memory_list(listing, None)
     long, short = (len(repr(key)) for key in query._list_counts_cache._items)
     assert long == short
 
@@ -201,6 +204,9 @@ _LIST_CHANGES: list[tuple[dict[str, Any], dict[str, Any]]] = [
     ({"include_proposed": True}, {}),
     ({}, {"id_prefix": "0123"}),
     ({}, {"applies": "session"}),
+    # A person's kept rows under one label set of the shadow, then under two.
+    ({}, {"kept_sets": (3,)}),
+    ({}, {"kept_sets": (3, 4)}),
     # A person's private notes about one team, then about another, each apart from the
     # listing of every row.
     ({"private_to": "finance"}, {}),
@@ -331,9 +337,11 @@ async def test_a_key_names_its_org_and_namespace_as_text(
 ) -> None:
     await _counted(_list(**_LIST_BASE))
     (count_key,) = query._list_counts_cache._items
-    # beside the digest: the org, the namespace, the namespace version and the UTC day
-    org, namespace, digest, version, day = count_key
-    assert (org, namespace, version) == ("acme", "team", "4200")
+    # beside the digest: the org, the namespace, the namespace's newest version, the
+    # newest among the shadow rows the request reads, the whole shadow's newest (0 and 0
+    # for a list that reads no row of the shadow) and the UTC day
+    org, namespace, digest, *versions, day = count_key
+    assert (org, namespace, versions) == ("acme", "team", [4200, 0, 0])
     assert len(digest) == 32 and date.fromisoformat(day)
     walk_key = facts._traverse_key(_walk(), follow=None, rmap=IDENTITY)
     assert walk_key[:2] == ("acme", "team")

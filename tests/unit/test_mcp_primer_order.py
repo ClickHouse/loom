@@ -13,9 +13,12 @@ from server.code.domain.scope import reset_code_scope, set_code_scope
 from server.settings import settings
 from server.transport import mcp_primer, mcp_tools
 from server.transport.mcp_schemas import set_tool_loading
+from tests.unit.principals import principal
 
 PROFILE = "<section label='persona'>" + "be terse. " * 600 + "</section>"
 NAMESPACE = "agent-a-long-default-namespace-name"
+# A verified caller: the profile render resolves its per-item scope from the token.
+CALLER = principal(org="acme", namespaces=(NAMESPACE,))
 
 
 @pytest.fixture(autouse=True)
@@ -66,7 +69,7 @@ def _split(text: str) -> tuple[str, str]:
 def test_the_profile_comes_after_every_rule(
     toolset: str | None, expected_before: list[str], wired_caller: list[Any]
 ) -> None:
-    text = asyncio.run(mcp_primer._initialize_instructions(object(), toolset))
+    text = asyncio.run(mcp_primer._initialize_instructions(CALLER, toolset))
     before_profile, profile = _split(text)
     assert "be terse." in profile and "be terse." not in before_profile
     for part in expected_before:
@@ -76,13 +79,13 @@ def test_the_profile_comes_after_every_rule(
 
 def test_the_primer_surfaces_end_with_the_profile() -> None:
     """`loom://primer`, the `loom` prompt and `loom_activate` serve this text."""
-    text = asyncio.run(mcp_primer._loom_primer_text(object(), toolset="core"))
+    text = asyncio.run(mcp_primer._loom_primer_text(CALLER, toolset="core"))
     before_profile, profile = _split(text)
     assert "**7. Using Loom.**" in before_profile and profile.endswith("it's been delivered.")
 
 
 def test_coding_instructions_preserve_the_complete_large_profile() -> None:
-    text = asyncio.run(mcp_primer._initialize_instructions(object(), "coding"))
+    text = asyncio.run(mcp_primer._initialize_instructions(CALLER, "coding"))
     before_profile, profile = _split(text)
     assert PROFILE in profile
     assert "repository bound to this connection" in before_profile
@@ -95,9 +98,9 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
 ) -> None:
     """A coding-agent plugin's hooks carry the routing, so its startup text says what
     the tool families are for and repeats nothing a hook or the client says."""
-    full = asyncio.run(mcp_primer._initialize_instructions(object(), "coding"))
+    full = asyncio.run(mcp_primer._initialize_instructions(CALLER, "coding"))
     plugin = asyncio.run(
-        mcp_primer._initialize_instructions(object(), "coding", schema_profile="plugin")
+        mcp_primer._initialize_instructions(CALLER, "coding", schema_profile="plugin")
     )
     rules, profile = _split(plugin)
     assert profile == _split(full)[1]
@@ -127,9 +130,7 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     ):
         assert said_elsewhere not in rules, said_elsewhere
     # another toolset keeps its own rules under the same profile
-    core = asyncio.run(
-        mcp_primer._initialize_instructions(object(), "core", schema_profile="plugin")
-    )
+    core = asyncio.run(mcp_primer._initialize_instructions(CALLER, "core", schema_profile="plugin"))
     assert "Loom-first mode" in core
 
     async def no_default(*_a: Any, **_k: Any) -> dict[str, Any]:
@@ -137,7 +138,7 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
 
     monkeypatch.setattr(mcp_primer, "_caller_defaults", no_default)
     text = asyncio.run(
-        mcp_primer._initialize_instructions(object(), "coding", schema_profile="plugin")
+        mcp_primer._initialize_instructions(CALLER, "coding", schema_profile="plugin")
     )
     assert text.endswith(
         " No default namespace: pass `namespace` (`code-a`, `mem-b`) on memory and tracker calls."
@@ -153,7 +154,7 @@ def test_plugin_primer_says_an_unconfirmed_switch_did_not_apply() -> None:
     sentence = mcp_primer._PLUGIN_SWITCH_SENTENCE.strip()
     for profile, said in (("plugin", True), ("plugin-memory", True), ("plugin-code", False)):
         text = asyncio.run(
-            mcp_primer._initialize_instructions(object(), "coding", schema_profile=profile)
+            mcp_primer._initialize_instructions(CALLER, "coding", schema_profile=profile)
         )
         assert (sentence in _split(text)[0]) is said, (profile, text)
     assert "did not take effect" in sentence
@@ -183,7 +184,7 @@ def test_mcp_primer_skills_sentence(toolset: str, profile: str | None, said: str
     told to load a listed skill with `skill.get`, or a listing of the code tools alone
     names an op it cannot call."""
     started = asyncio.run(
-        mcp_primer._initialize_instructions(object(), toolset, schema_profile=profile)
+        mcp_primer._initialize_instructions(CALLER, toolset, schema_profile=profile)
     )
     rules = _split(started)[0]
     if said is None:
@@ -202,7 +203,7 @@ def test_mcp_primer_skills_sentence(toolset: str, profile: str | None, said: str
     ) in rules
     # The `loom` prompt, `loom://primer` and `loom_activate` carry the same sentence.
     activation = asyncio.run(
-        mcp_primer._loom_primer_text(object(), toolset=toolset, schema_profile=profile)
+        mcp_primer._loom_primer_text(CALLER, toolset=toolset, schema_profile=profile)
     )
     assert said in _split(activation)[0]
 
@@ -210,7 +211,7 @@ def test_mcp_primer_skills_sentence(toolset: str, profile: str | None, said: str
 def test_a_core_connection_reads_each_rule_that_decides_a_call_at_initialize() -> None:
     """Fails when `initialize` drops a rule that decides a call: a client that defers tool
     schemas reads no tool description, so the pack's own text cannot carry it."""
-    started = _split(asyncio.run(mcp_primer._initialize_instructions(object(), "core")))[0]
+    started = _split(asyncio.run(mcp_primer._initialize_instructions(CALLER, "core")))[0]
     for rule in (
         "call `loom_context_pack` first in a task",
         "skip it when a Loom hook already put Loom's context in this session",
@@ -249,11 +250,11 @@ def test_the_skills_sentence_goes_only_where_the_connection_reaches_the_op(
 def test_the_primer_on_a_plugin_connection_names_no_tool_its_listing_leaves_out() -> None:
     """A plugin connection's listing leaves out the tools its hooks run. The `loom`
     prompt serves the primer there, and names each such op by its `loom_op` call."""
-    plain = asyncio.run(mcp_primer._loom_primer_text(object(), toolset="coding"))
+    plain = asyncio.run(mcp_primer._loom_primer_text(CALLER, toolset="coding"))
     assert "`loom_context_pack`" in plain and "`loom_working_memory_set`" in plain
     for profile in ("plugin", "plugin-memory"):
         text = asyncio.run(
-            mcp_primer._loom_primer_text(object(), toolset="coding", schema_profile=profile)
+            mcp_primer._loom_primer_text(CALLER, toolset="coding", schema_profile=profile)
         )
         rules, inlined = _split(text)
         assert inlined == _split(plain)[1]
@@ -275,7 +276,7 @@ def test_a_plugin_connection_is_asked_for_no_first_call_and_a_plain_one_is(
 
     def said(profile: str | None) -> str:
         text = asyncio.run(
-            mcp_primer._initialize_instructions(object(), "coding", schema_profile=profile)
+            mcp_primer._initialize_instructions(CALLER, "coding", schema_profile=profile)
         )
         return _split(text)[0].strip()
 
@@ -317,7 +318,7 @@ def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
     both, memory, code = (
         _split(
             asyncio.run(
-                mcp_primer._initialize_instructions(object(), "coding", schema_profile=profile)
+                mcp_primer._initialize_instructions(CALLER, "coding", schema_profile=profile)
             )
         )[0].strip()
         for profile in ("plugin", "plugin-memory", "plugin-code")
@@ -333,7 +334,7 @@ def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
     monkeypatch.setattr(mcp_primer, "_caller_defaults", no_default)
     texts = {
         profile: asyncio.run(
-            mcp_primer._initialize_instructions(object(), "coding", schema_profile=profile)
+            mcp_primer._initialize_instructions(CALLER, "coding", schema_profile=profile)
         )
         for profile in ("plugin-memory", "plugin-code")
     }
@@ -352,7 +353,7 @@ def test_a_plugin_connection_that_loads_on_demand_is_told_nothing_about_the_code
 
     def said(profile: str | None, toolset: str = "coding") -> tuple[str, set[str]]:
         text = asyncio.run(
-            mcp_primer._initialize_instructions(object(), toolset, schema_profile=profile)
+            mcp_primer._initialize_instructions(CALLER, toolset, schema_profile=profile)
         )
         tools = asyncio.run(mcp_tools._tools_descriptor(schema_profile=profile, toolset=toolset))
         upfront = {t["name"] for t in tools if (t.get("_meta") or {}).get("anthropic/alwaysLoad")}
@@ -392,7 +393,7 @@ def test_a_plugin_connection_in_code_mode_carries_no_profile(wired_caller: list[
 
     def text(toolset: str, profile: str) -> str:
         return asyncio.run(
-            mcp_primer._initialize_instructions(object(), toolset, schema_profile=profile)
+            mcp_primer._initialize_instructions(CALLER, toolset, schema_profile=profile)
         )
 
     code = text("coding", "plugin-code")
@@ -412,10 +413,10 @@ def test_a_plugin_connection_in_code_mode_carries_no_profile(wired_caller: list[
 
 def test_compact_coding_primer_preserves_scope_and_profile() -> None:
     full = asyncio.run(
-        mcp_primer._initialize_instructions(object(), "coding", schema_profile="standard")
+        mcp_primer._initialize_instructions(CALLER, "coding", schema_profile="standard")
     )
     compact = asyncio.run(
-        mcp_primer._initialize_instructions(object(), "coding", schema_profile="compact")
+        mcp_primer._initialize_instructions(CALLER, "coding", schema_profile="compact")
     )
     rules, profile = _split(compact)
     assert profile == _split(full)[1]
@@ -451,7 +452,7 @@ def test_bound_coding_primers_use_task_pack_for_additional_history(monkeypatch) 
     assert "For prior decisions or procedures beyond linked code lessons" in bound
     assert "For prior decisions or procedures beyond linked code lessons" in standard
     reuse = "For a repeat source lookup, set `include_lessons: false`"
-    activation = asyncio.run(mcp_primer._loom_primer_text(object(), toolset="coding"))
+    activation = asyncio.run(mcp_primer._loom_primer_text(CALLER, toolset="coding"))
     assert "For prior decisions or procedures beyond linked code lessons" in activation
     for primer in (bound, standard, activation):
         assert primer.index(reuse) < primer.index("with the task as `query`. Skip it when")
@@ -478,11 +479,11 @@ def test_bound_compact_coding_primer_routes_code_tools_alone() -> None:
     assert reuse not in no_memory_home
     assert reuse not in routing(None)
     started = asyncio.run(
-        mcp_primer._initialize_instructions(object(), "coding", schema_profile="compact")
+        mcp_primer._initialize_instructions(CALLER, "coding", schema_profile="compact")
     )
     # the `loom` prompt, `loom://primer` and `loom_activate`, served by name
     activation = asyncio.run(
-        mcp_primer._loom_primer_text(object(), toolset="coding", schema_profile="compact")
+        mcp_primer._loom_primer_text(CALLER, toolset="coding", schema_profile="compact")
     )
     for text in (bound, no_memory_home, _split(started)[0], _split(activation)[0]):
         assert "`loom_code_edit_context`" in text
@@ -499,17 +500,17 @@ def test_a_compact_deployment_default_keeps_the_bound_coding_primer(
     """The URL names no profile: the connection lists every tool, so its
     instructions route memory and name `loom_op`."""
     monkeypatch.setattr(settings, "mcp_schema_profile", "compact")
-    started = asyncio.run(mcp_primer._initialize_instructions(object(), "coding"))
+    started = asyncio.run(mcp_primer._initialize_instructions(CALLER, "coding"))
     rules = _split(started)[0]
     assert "Use Loom first for unchanged indexed code and tests." in rules
     assert "`loom_op(" in rules and "`loom_search`" in rules and "`loom_memory_set`" in rules
     assert "For prior decisions or procedures beyond linked code lessons" in rules
     assert "default memory namespace" in rules
     asked = asyncio.run(
-        mcp_primer._initialize_instructions(object(), "coding", schema_profile="compact")
+        mcp_primer._initialize_instructions(CALLER, "coding", schema_profile="compact")
     )
     assert "`loom_op(" not in asked and len(asked) < len(started)
-    activation = asyncio.run(mcp_primer._loom_primer_text(object(), toolset="coding"))
+    activation = asyncio.run(mcp_primer._loom_primer_text(CALLER, toolset="coding"))
     assert "**Loom-first mode active" in activation
 
 
@@ -545,7 +546,7 @@ def test_compact_coding_catalog_describes_the_task_pack_without_ordering() -> No
 
 def test_code_scope_precedes_a_long_memory_workspace_notice(monkeypatch) -> None:
     monkeypatch.setattr(mcp_primer, "_coding_workspace_line", lambda _: "WORKSPACE" * 1000)
-    text = asyncio.run(mcp_primer._initialize_instructions(object(), "coding"))
+    text = asyncio.run(mcp_primer._initialize_instructions(CALLER, "coding"))
     assert "WORKSPACE" * 1000 in text
     scope_at = text.index("repository bound to this connection")
     workspace_at = text.index("WORKSPACE" * 1000)
@@ -565,10 +566,10 @@ def test_coding_startup_reuses_routing_text_across_implicit_bindings(
         pytest.fail("Coding startup does not look up usage hints")
 
     monkeypatch.setattr(mcp_primer, "_mentor_line", mentor_should_be_on_demand)
-    first = asyncio.run(mcp_primer._initialize_instructions(object(), toolset))
+    first = asyncio.run(mcp_primer._initialize_instructions(CALLER, toolset))
     monkeypatch.setattr(mcp_primer, "_caller_defaults", different_default)
     set_code_scope("other-org/other-repo")
-    second = asyncio.run(mcp_primer._initialize_instructions(object(), toolset))
+    second = asyncio.run(mcp_primer._initialize_instructions(CALLER, toolset))
     assert first == second
     assert NAMESPACE not in first
     assert "acme/code-repo" not in first
@@ -582,8 +583,8 @@ def test_startup_resolves_toolset_like_the_listing(
     monkeypatch: pytest.MonkeyPatch, configured: str, requested: str | None
 ) -> None:
     monkeypatch.setattr(settings, "mcp_toolset", configured)
-    expected = asyncio.run(mcp_primer._initialize_instructions(object(), configured))
-    assert asyncio.run(mcp_primer._initialize_instructions(object(), requested)) == expected
+    expected = asyncio.run(mcp_primer._initialize_instructions(CALLER, configured))
+    assert asyncio.run(mcp_primer._initialize_instructions(CALLER, requested)) == expected
 
 
 @pytest.mark.parametrize(("toolset", "save"), [("core", True), ("readonly", False)])

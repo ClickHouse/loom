@@ -7,10 +7,12 @@ new claim. The row-only attributes (`delegation`, `public_client`, `client_id_ur
 not know a key or value of the `bot_flags` claim refuses the token, so each is read from
 the bot's row (`for_subject`).
 
-Two flags of the run record travel in the token too (`RUN_FLAGS`), and narrow nothing:
+Three flags of the run record travel in the token too (`RUN_FLAGS`), and narrow nothing:
 `companion_writer`, the bot that writes what a read-only bot reads, which makes the
-read-only bot's reads recorded, and `declares_derivation`, which says the bot declares
-what each write derives from.
+read-only bot's reads recorded, `declares_derivation`, which says the bot declares what
+each write derives from, and `isolates_contexts`, which says the bot's host keeps the
+people and audiences it reads for apart, so a write is attributed to the per-item reads of
+its own context alone.
 
 This build enforces `read_only`, `grants_only`, `acting_for` and `require_audience`
 (`ENFORCED`). A read-only bot's token is read with every role at viewer, whichever build
@@ -41,7 +43,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
 from server.auth import authz
-from server.core import principals
+from server.core import instances, principals
 from server.core.errors import AuthInsufficientError
 from server.observability.metrics import record_auth_refusal
 from server.operations.base import Role, grant_rank
@@ -62,7 +64,7 @@ BOT_FLAGS_MIGRATION: Final = 323
 # tokens with 503.
 REQUIRE_AUDIENCE_MIGRATION: Final = 349
 # The flags a token carries for the run record, which narrow nothing.
-RUN_FLAGS: Final = ("companion_writer", "declares_derivation")
+RUN_FLAGS: Final = ("companion_writer", "declares_derivation", "isolates_contexts")
 # The narrowing flags this build enforces; a token with any other is refused. Kept apart
 # from the flags a token carries (`BotFlags.narrowing`) so a flag can be read (and its
 # tokens refused) a release before it is enforced.
@@ -84,6 +86,9 @@ SETTABLE: Final[frozenset[str]] = frozenset(
         "audience_groups",
         "companion_writer",
         "declares_derivation",
+        "isolates_contexts",
+        "public_client",
+        "client_id_url",
     }
 )
 # What a grants-only bot calls: it reads and manages grants, and reads no content.
@@ -102,6 +107,7 @@ BOOL_COLUMNS: Final = (
     "require_audience",
     "public_client",
     "declares_derivation",
+    "isolates_contexts",
 )
 LIST_COLUMNS: Final = ("redirect_uris", "reads_as", "audience_groups")
 COLUMNS: Final = (
@@ -116,7 +122,7 @@ COLUMNS: Final = (
 # The claim's boolean narrowing flags; `BOOL_COLUMNS` are the row's, `public_client` too.
 _NARROWING_BOOLEANS: Final = ("read_only", "grants_only", "require_audience")
 # The claim's boolean flags: the narrowing ones and the run record's.
-_CLAIM_BOOLEANS: Final = (*_NARROWING_BOOLEANS, "declares_derivation")
+_CLAIM_BOOLEANS: Final = (*_NARROWING_BOOLEANS, "declares_derivation", "isolates_contexts")
 # The words of `grants_only_max_role` and `acting_for`, on a row ('' is the default) and
 # in a claim.
 _MAX_ROLES: Final[Mapping[str, Role]] = {
@@ -135,6 +141,8 @@ _ACTING_FOR: Final[Mapping[str, ActingFor]] = {
 Delegation = Literal["", "consented"]
 
 BotFlagReason = Literal["grants_only", "grants_only_read"]
+# Whether every live replica enforces bot flags (`state`).
+FlagsState = Literal["pending", "enforced"]
 # The refusal of a grants-only bot on a route outside the op endpoint.
 NOT_ON_ROUTE: Final = "this route is not open to a grants-only bot"
 # Why a replace would drop a flag this build's `bots.create` cannot pass.
@@ -148,10 +156,12 @@ class BotFlags:
     grants_only_max_role: Role = Role.VIEWER
     acting_for: ActingFor = "attribution"
     require_audience: bool = False
-    # The bot that writes what this bot reads ('' for none), and whether the bot declares
-    # what each write derives from.
+    # The bot that writes what this bot reads ('' for none), whether the bot declares
+    # what each write derives from, and whether its host keeps the contexts it reads for
+    # apart.
     companion_writer: str = ""
     declares_derivation: bool = False
+    isolates_contexts: bool = False
     # Row-only attributes, never in a token.
     delegation: Delegation = ""
     public_client: bool = False
@@ -212,6 +222,7 @@ def from_row(row: Mapping[str, Any]) -> BotFlags:
         require_audience=bool(row.get("require_audience")),
         companion_writer=str(row.get("companion_writer") or ""),
         declares_derivation=bool(row.get("declares_derivation")),
+        isolates_contexts=bool(row.get("isolates_contexts")),
         delegation="consented" if row.get("delegation") == "consented" else "",
         public_client=bool(row.get("public_client")),
         client_id_url=str(row.get("client_id_url") or ""),
@@ -240,6 +251,7 @@ def to_row(flags: BotFlags) -> FlagColumns:
         "require_audience": flags.require_audience,
         "companion_writer": flags.companion_writer,
         "declares_derivation": flags.declares_derivation,
+        "isolates_contexts": flags.isolates_contexts,
         "delegation": flags.delegation,
         "public_client": flags.public_client,
         "client_id_url": flags.client_id_url,
@@ -403,10 +415,7 @@ async def grants_only_bot(org: str, subject: str) -> bool:
     """Whether `subject` is a grants-only bot of `org` or one of its agents (`sa:<bot>`,
     `sa:<bot>:<agent>`), read from the bot's row (`for_subject`).
     BackendUnavailableError when the row cannot be read, which the caller refuses on."""
-    s = subject.strip().lower()
-    if not s.startswith(principals.SERVICE_ACCOUNT):
-        return False
-    bot = s.removeprefix(principals.SERVICE_ACCOUNT).partition(":")[0]
+    bot = principals.bot_of(subject.strip().lower())
     return bool(bot) and (await for_subject(org, bot)).grants_only
 
 
@@ -429,6 +438,8 @@ def dropped(old: BotFlags, new: BotFlags) -> tuple[str, ...]:
         said.append(("companion_writer", f"--companion-writer {old.companion_writer}"))
     if old.declares_derivation and not new.declares_derivation:
         said.append(("declares_derivation", "--declares-derivation"))
+    if old.isolates_contexts and not new.isolates_contexts:
+        said.append(("isolates_contexts", "--isolates-contexts"))
     if old.delegation and not new.delegation:
         said.append(("delegation", f"--delegation {old.delegation}"))
     if not new.redirect_uris:
@@ -458,10 +469,14 @@ def label(flags: BotFlags) -> str:
         said.append("requires an audience")
     if flags.delegation == "consented":
         said.append("reads as consenting people")
+    if flags.public_client:
+        said.append("public client: reads as the people who approve it")
     if flags.companion_writer:
         said.append(f"writes through {flags.companion_writer}")
     if flags.declares_derivation:
         said.append("declares derivation")
+    if flags.isolates_contexts:
+        said.append("keeps contexts apart")
     return ", ".join(said)
 
 
@@ -476,6 +491,7 @@ def flags_out(flags: BotFlags, *, row: bool) -> dict[str, Any]:
         "require_audience": flags.require_audience,
         "companion_writer": flags.companion_writer,
         "declares_derivation": flags.declares_derivation,
+        "isolates_contexts": flags.isolates_contexts,
         "unknown": list(flags.unknown),
     }
     if row:
@@ -483,15 +499,13 @@ def flags_out(flags: BotFlags, *, row: bool) -> dict[str, Any]:
     return out
 
 
-async def state() -> Literal["pending", "enforced"]:
+async def state() -> FlagsState:
     """`enforced` once every live replica runs `BOT_FLAGS_MIGRATION` or later, so each
     enforces read-only, grants-only and strict acting-for bots; `pending` before, and when
-    the fleet cannot be read. Kept `machines.FLEET_CACHE_S` in this process, a failed read
+    the fleet cannot be read. Kept `instances.FLEET_CACHE_S` in this process, a failed read
     for no later call. A bot that requires an audience waits for
     `REQUIRE_AUDIENCE_MIGRATION` too (`account_admin.create_bot`)."""
-    from server.auth import machines
-
-    return "enforced" if await machines.fleet_at_cached(BOT_FLAGS_MIGRATION) else "pending"
+    return "enforced" if await instances.fleet_at_cached(BOT_FLAGS_MIGRATION) else "pending"
 
 
 async def for_subject(org: str, name: str) -> BotFlags:
@@ -501,6 +515,14 @@ async def for_subject(org: str, name: str) -> BotFlags:
     bot of `org` holds the name; BackendUnavailableError (503) when the row is unread."""
     row_org, flags = await authz.remembered(("bot_flags", name.lower()), _row_flags)
     return flags if row_org == org else NO_FLAGS
+
+
+async def is_public_client(org: str, name: str) -> bool:
+    """Whether bot `name` of `org` is a public client, a client on a person's device that
+    holds no key, from its row (`for_subject`), never a token: a token minted from a
+    delegation token keeps its bot but takes the kind its minter names.
+    BackendUnavailableError (503) when the row is unread."""
+    return (await for_subject(org, name)).public_client
 
 
 async def _row_flags(name: str) -> tuple[str, BotFlags]:

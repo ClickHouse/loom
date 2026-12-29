@@ -17,14 +17,15 @@ import json
 import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import date
 from typing import Any, Final
 
 from server.auth.authz import row_reach
-from server.auth.machines import fleet_at_cached, require_fleet_cached
+from server.auth.machines import require_fleet_cached
 from server.auth.single_user import single_user_person
 from server.code.app.member_writes import admitted_as_code_member
-from server.core import label_scope
+from server.core import label_scope, leases
 from server.core.background import create_deferred_task
 from server.core.ch import get_client, sequential_reads
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
@@ -35,13 +36,15 @@ from server.core.errors import (
     MemoryMovedError,
     NotFoundError,
     NotProtectedError,
+    OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
 from server.core.hashing import sha256_value
 from server.core.ifc import copied_class
+from server.core.instances import fleet_at_cached
 from server.core.logging_config import request_id_var
-from server.core.naming import SENTINEL, named
+from server.core.naming import SENTINEL, is_shadow, named, target_of
 from server.core.read_envelope import NextCall
 from server.core.ttl_cache import TtlCache
 from server.identity.app import reviewers
@@ -154,13 +157,23 @@ async def offer(change: RefusedChange | None) -> tuple[str, dict[str, Any]]:
         return "", {}
 
 
+def _agents_call() -> bool:
+    """Whether an agent's call is refused: a worker reads no refusal, and a person asks
+    nobody."""
+    return bool(invocation.call_transport()) and not reviewers.own_call()
+
+
 async def _sendable(change: RefusedChange) -> bool:
-    """Whether the caller can ask a person for `change`: an agent's call, since a worker
-    reads no refusal and a person needs no other, that the refusal answers; by a writer, which
-    a member of a code namespace may not be; on a fleet that holds requests; for a memory it
-    may read; and with no text that a request does not store: one that is `high`, that the
-    blacklist refuses, that was deleted or that UTF-8 cannot encode."""
-    if invocation.call_transport() == "" or protection.unanswered_now() or reviewers.own_call():
+    """Whether the caller can ask a person for `change`: an agent's call that the refusal
+    answers (`protection.unanswered`); by a writer, which a member of a code namespace may not
+    be; on a fleet that holds requests; for a memory it may read, stored in the namespace
+    itself, since a request finds none in the derived shadow; and with no text that a request
+    does not store: one written from a namespace that the memory's readers may not read
+    (`RefusedChange.apart`), one that is `high`, that the blacklist refuses, that was deleted
+    or that UTF-8 cannot encode."""
+    if not _agents_call() or protection.unanswered_now():
+        return False
+    if change.apart or is_shadow(change.namespace):
         return False
     if admitted_as_code_member():
         return False
@@ -185,8 +198,21 @@ async def _sendable(change: RefusedChange) -> bool:
 
 async def explain(e: MemoryProtectedError) -> None:
     """Add to a refusal of a protected memory what the agent may do about it
-    (`protection_gate.use_next`)."""
-    advice, fields = await offer(e.change)
+    (`protection_gate.use_next`), and take out of it what names a memory the caller may not
+    read, or one no read could tell it may: of the refusal of one row of many too, which the
+    call reports."""
+    change = e.change
+    if change is not None and change.head is not None and _agents_call():
+        try:
+            readable = (await _readable(change.org, change.namespace))(change.head)
+        except Exception as error:  # noqa: BLE001 — the refusal itself must reach the caller
+            log.warning("a refused change names no memory: %s", type(error).__name__)
+            readable = False
+        if not readable:
+            e.withhold()
+            return
+        change = replace(change, head=None)  # checked: `offer` does not ask again
+    advice, fields = await offer(change)
     if advice:
         e.advise(advice, fields)
 
@@ -201,9 +227,9 @@ def _day(day: date) -> str:
 
 
 async def _readable(org: str, namespace: str) -> Callable[[Any], bool]:
-    """Whether the caller may read a head of the namespace: in its label scope and its
-    token's read scope."""
-    label, scope = await label_scope.scope(org, [namespace]), request_scope()
+    """Whether the caller may read a head of the namespace, or of its derived shadow: in its
+    label scope and its token's read scope."""
+    label, scope = await label_scope.scope(org, [target_of(namespace)]), request_scope()
 
     def readable(head: Any) -> bool:
         return label_scope.admits(head, label) and row_in_read_scope(
@@ -546,7 +572,10 @@ def _decides() -> bool:
 
 async def decide(input: ChangeRequestDecideInput) -> ChangeRequestDecideOutput:
     """A person's decision on one asked change. An accept revises the memory as that person;
-    a memory that moved since they read it is left as it is (409 MEMORY_MOVED)."""
+    a memory that moved since they read it is left as it is (409 MEMORY_MOVED). A change
+    that does not wait answers its state whichever version the call names, so a decision
+    sent again after it landed, an accept that revised the memory included, answers what
+    the first call left, and so does a reject in flight beside another one."""
     if not _decides():
         raise AuthInsufficientError(_PERSON_ONLY, reason="person_only")
     await require_fleet_cached(CHANGE_REQUESTS_MIGRATION)
@@ -555,18 +584,24 @@ async def decide(input: ChangeRequestDecideInput) -> ChangeRequestDecideOutput:
         head = await _head(org, namespace, input.memory_id)
         if head is None:
             raise NotFoundError("no live memory has that id in the namespace")
-        if int(head.version) != input.if_version:
-            raise _moved(head)
         group, text = await _asked_change(input)
         if group is None:
-            past = History.of(
-                await store.for_change(org, namespace, input.memory_id, input.fingerprint)
-            )
-            # An open one that does not wait: the memory settled it, and `_close` has yet to.
-            state = "closed" if past.open else past.state
-            return ChangeRequestDecideOutput(decided=False, state=state)
+            return await _not_waiting(input)
+        if int(head.version) != input.if_version:
+            raise _moved(head)
     if input.decision == "reject":
-        await _record(input, group, "rejected")
+        # Rejects of one change record one at a time: the one that waited reads the change
+        # again, and answers the state the other left. An accept takes no claim: the key's
+        # write lock serialises the revision it writes with another accept's, and with
+        # nothing of a reject, so one in flight beside a reject can record with it.
+        async with leases.holding(_reject_claim(input, group), ttl_s=30, wait_s=5) as held:
+            if not held:
+                raise OverloadedError(_REJECT_BUSY, retry_after_s=1, reason="change_request_busy")
+            with sequential_reads():
+                group, _ = await _asked_change(input)
+                if group is None:
+                    return await _not_waiting(input)
+            await _record(input, group, "rejected")
     else:
         await _accept(input, group, head, text)
         try:
@@ -592,6 +627,26 @@ async def decide(input: ChangeRequestDecideInput) -> ChangeRequestDecideOutput:
     return ChangeRequestDecideOutput(
         decided=True, state="accepted" if input.decision == "accept" else "rejected"
     )
+
+
+_REJECT_BUSY: Final = "another reject of this change is being recorded; retry shortly"
+
+
+def _reject_claim(input: ChangeRequestDecideInput, group: Group) -> str:
+    """The claim a reject of a waiting change holds while it reads the change again and
+    records. It names the memory as the stored change does, so rejects that spell the
+    memory's id in two ways take one claim."""
+    change = f"{group.memory_id}/{group.fingerprint}"
+    return f"memory.change_request/{input.org}/{input.namespace}/{change}"
+
+
+async def _not_waiting(input: ChangeRequestDecideInput) -> ChangeRequestDecideOutput:
+    """The answer for a change that does not wait: the state its decision left, or `closed`
+    for an open one the memory settled, which `_close` has yet to record."""
+    past = History.of(
+        await store.for_change(input.org, input.namespace, input.memory_id, input.fingerprint)
+    )
+    return ChangeRequestDecideOutput(decided=False, state="closed" if past.open else past.state)
 
 
 async def _asked_change(input: ChangeRequestDecideInput) -> tuple[Group | None, str]:

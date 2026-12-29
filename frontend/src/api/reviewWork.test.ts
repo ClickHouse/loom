@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { repositoryText } from "../test/opNames";
-import { KINDS_PER_READ, readReviewWork, REVIEW_KINDS, reviewBadge } from "./reviewWork";
+import { KINDS_PER_READ, readReviewWork, REVIEW_KINDS, reviewBadge, settles } from "./reviewWork";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -42,6 +42,67 @@ async function serverKindsBound(): Promise<number> {
 }
 
 describe("readReviewWork", () => {
+  it.each(["conflict", "names_replaced"])(
+    "retains the %s count when a sibling request fails without a role change",
+    async (kind) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init: RequestInit) => {
+          const part = JSON.parse(String(init.body)).kinds as string[];
+          if (part.includes(kind)) return new Response(JSON.stringify({ kinds: [{ kind, total: 7 }] }));
+          return new Response(JSON.stringify({ detail: { message: "Read failed" } }), { status: 502 });
+        }),
+      );
+      await expect(readReviewWork({ org: "acme", namespace: "team" })).rejects.toMatchObject({
+        partial: {
+          counts: { [kind]: { n: 7 } },
+          hidden: [],
+          unknown: expect.arrayContaining([kind === "conflict" ? "names_replaced" : "conflict"]),
+        },
+        cause: { status: 502 },
+      });
+    },
+  );
+  it.each(["duplicate", "names_replaced"])(
+    "retains a role restriction for %s when another worklist call fails",
+    async (kind) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init: RequestInit) => {
+          const kinds = JSON.parse(String(init.body)).kinds as string[];
+          if (kinds.includes(kind))
+            return new Response(
+              JSON.stringify({
+                not_listed: [
+                  { kind, cause: "role" },
+                  { kind: "report", cause: "unavailable" },
+                ],
+              }),
+            );
+          return new Response(JSON.stringify({ detail: { message: "Read failed" } }), { status: 502 });
+        }),
+      );
+      await expect(readReviewWork({ org: "acme", namespace: "team" })).rejects.toMatchObject({
+        partial: { hidden: [kind] },
+        cause: { status: 502 },
+      });
+    },
+  );
+  it.each([
+    [502, 403],
+    [401, 502],
+    [502, 401],
+    [403, 502],
+    [502, 503],
+  ])("preserves an access refusal when the parallel worklist calls return %i and %i", async (first, second) => {
+    const fail = (status: number) => new Response(JSON.stringify({ detail: { message: "Read failed" } }), { status });
+    const calls = vi.fn().mockResolvedValueOnce(fail(first)).mockResolvedValueOnce(fail(second));
+    vi.stubGlobal("fetch", calls);
+    const expected = second === 401 || second === 403 ? second : first;
+    await expect(readReviewWork({ org: "acme", namespace: "team" })).rejects.toMatchObject({ status: expected });
+    expect(calls).toHaveBeenCalledTimes(Math.ceil(REVIEW_KINDS.length / KINDS_PER_READ));
+  });
+
   // Fails if the read lists rows, leaves a queue's kind out, counts conflicted rows where
   // the server counts conflicts or changed rows where it counts changed upstreams, or takes
   // a kind the role is not shown, or one a server a release behind does not know, as
@@ -87,6 +148,24 @@ describe("readReviewWork", () => {
     expect(sent(fetchMock).flatMap((b) => b.kinds)).toContain("channel_pending_notice");
     expect(reviewBadge(work, "admin")).toBe(3);
     expect(reviewBadge(work, "writer")).toBe(1);
+  });
+
+  // Fails if the read stops asking for the answer reports, an admin's badge leaves them out,
+  // or a role the server does not show them takes them as none waiting.
+  it("counts the answer reports into an admin's badge, and leaves them hidden below admin", async () => {
+    const fetchMock = answer({
+      kinds: [
+        { kind: "report", total: 1, settle_role: "admin" },
+        { kind: "answer_report", total: 2, settle_role: "admin" },
+      ],
+    });
+    const work = await readReviewWork({ org: "acme", namespace: "team" });
+    expect(sent(fetchMock).flatMap((b) => b.kinds)).toContain("answer_report");
+    expect(work.counts.answer_report).toEqual({ n: 2, capped: false, settleRole: "admin" });
+    expect(reviewBadge(work, "admin")).toBe(3);
+    expect(reviewBadge(work, "writer")).toBe(0);
+    answer({ not_listed: [{ kind: "answer_report", cause: "role" }] });
+    expect((await readReviewWork({ org: "acme", namespace: "team" })).hidden).toEqual(["answer_report"]);
   });
 
   // Fails if the badge leaves out the memories agents ask to change, which a writer decides.
@@ -154,5 +233,49 @@ describe("reviewBadge", () => {
     expect(reviewBadge(work, "writer")).toBe(2);
     expect(reviewBadge(work, "viewer")).toBe(0);
     expect(reviewBadge(work, null)).toBe(0);
+  });
+
+  // Fails if a settling role of "none", which is the rank of a token with no role and no
+  // role an op asks for, is read as one every role reaches.
+  it("counts a kind settled by `none` for nobody", () => {
+    const odd = { counts: { odd: { n: 4, capped: false, settleRole: "none" } }, hidden: [], unknown: [] };
+    for (const role of ["admin", "writer", "viewer", "none", null] as const) {
+      expect(reviewBadge(odd, role), String(role)).toBe(0);
+      expect(settles(role, "none"), String(role)).toBe(false);
+    }
+    expect(settles("admin", "admin")).toBe(true);
+  });
+
+  // Fails if a departed owner of open decisions is left out of the count read, or counted
+  // apart from the worklist's order.
+  it("counts a departed owner's decisions after the decisions that wait, each once", () => {
+    const at = REVIEW_KINDS.indexOf("discussion_decision");
+    expect(REVIEW_KINDS[at + 1]).toBe("decision_owner_inactive");
+    expect(new Set(REVIEW_KINDS).size).toBe(REVIEW_KINDS.length);
+    const decisions = {
+      counts: {
+        discussion_decision: { n: 1, capped: false, settleRole: "writer" },
+        decision_owner_inactive: { n: 1, capped: false, settleRole: "writer" },
+      },
+      hidden: [],
+      unknown: [],
+    };
+    expect(reviewBadge(decisions, "writer")).toBe(2);
+    expect(reviewBadge(decisions, "viewer")).toBe(0);
+  });
+
+  // Fails if a collection's orphaned decisions are left out of the count read, or counted
+  // by their number rather than as the collection's one entry, or for a role that cannot
+  // delete them.
+  it("counts a collection's orphaned decisions once, for an admin", () => {
+    const at = REVIEW_KINDS.indexOf("decision_owner_inactive");
+    expect(REVIEW_KINDS[at + 1]).toBe("decision_orphaned");
+    const orphaned = {
+      counts: { decision_orphaned: { n: 1, capped: false, settleRole: "admin" } },
+      hidden: [],
+      unknown: [],
+    };
+    expect(reviewBadge(orphaned, "admin")).toBe(1);
+    expect(reviewBadge(orphaned, "writer")).toBe(0);
   });
 });

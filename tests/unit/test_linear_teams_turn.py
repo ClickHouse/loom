@@ -11,7 +11,7 @@ import contextlib
 import dataclasses
 import json
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -21,30 +21,43 @@ import pytest
 from server.auth.directory import ClassificationUnavailable
 from server.clients import linear
 from server.code.app.index.pass_budget import PassBudget
+from server.core import background, instances
 from server.core.errors import ChecksRequiredError, LegalHoldError, ValidationError
+from server.core.fresh import Fresh, FreshUnavailable
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
     document_state,
     legal_holds,
+    source_push,
     source_sync,
     source_sync_connected,
     source_sync_linear_teams,
     source_sync_mirror,
     writes,
 )
+from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain import access_list
+from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.kinds import linear as kind
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_set_of
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, mirror_uri
+from server.knowledge.domain.sources import (
+    ISSUE_EVENTS_MIGRATION,
+    SYNC_WORKER_ACTOR,
+    KnowledgeSource,
+    mirror_uri,
+)
+from server.knowledge.store import source_rules as rules_store
+from server.live.app import broker, fresh
 from server.memory.domain.provenance import pipeline_actor
 from server.settings import settings
+from tests.fixtures.live.registrations import reach
 from tests.unit.clock_fake import ManualClock
 from tests.unit.linear_fake import ORG_ID, FakeTracker, at, uid
-from tests.unit.test_knowledge_source_sync import _detail, _source, _World
+from tests.unit.test_knowledge_source_sync import NS, ORG, _detail, _source, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 
 KEY = "lin_api_unit-test-key"
@@ -199,6 +212,198 @@ def test_a_comment_that_leaves_its_issue_s_time_writes_the_issue_again(
     assert tracker.ops("IssueComments") == []
 
 
+def test_a_changed_issue_s_history_is_read_once_and_written_after_its_comments(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, eng, updated=11)
+    tracker.comment(1, 1, updated=11, body="Seen on the main branch too.")
+    tracker.change(1, minute=12, fromState={"name": "Todo"}, toState={"name": "In Progress"})
+    tracker.change(1, minute=13, by=2, toAssignee={"displayName": "Bo"}, toTitle="Renamed")
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    # The newest history page comes with the first comment page: one query an issue.
+    assert sorted(v["id"] for v in _history_asked(tracker)) == [uid(1), uid(2)]
+    assert tracker.ops("IssueHistory") == []
+    content = world.docs[_uri(1)]["content"]
+    # The default fields: the title change is not shown.
+    assert content.endswith(
+        "History\n\n"
+        "Person 1 changed status at 2026-01-01T00:12:00Z: Todo → In Progress\n\n"
+        "Person 2 changed assignee at 2026-01-01T00:13:00Z: (none) → Bo"
+    )
+    turns = world.turn_maps[_uri(1)].turns
+    assert [t.turn_kind for t in turns] == ["", "", "event", "event"]
+    assert f"uid:linear:{uid(502)}" in world.turn_maps[_uri(1)].speaker_keys()
+    # Only a changed issue's history is read again.
+    tracker.requests.clear()
+    tracker.issues[uid(2)]["updatedAt"] = at(30)
+    _sync()
+    assert [v["id"] for v in _history_asked(tracker)] == [uid(2)]
+
+
+def _history_asked(tracker: FakeTracker) -> list[dict[str, Any]]:
+    """The comment pages that asked for their issue's newest history page."""
+    return [v for v in tracker.ops("IssueComments") if v.get("history")]
+
+
+def test_a_long_history_is_read_a_page_of_ids_at_a_time(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_issue_events_max", 500)
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    for n in range(600):
+        tracker.change(1, minute=20 + n, toState={"name": f"S{n}"})
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    # The first 50 with the comments, then 250 a query.
+    assert len(_history_asked(tracker)) == 1
+    assert [v["after"] for v in tracker.ops("IssueHistory")] == ["50", "300", "550"]
+    assert tracker.ops("IssueHistoryOldest") == []
+    content = world.docs[_uri(1)]["content"]
+    assert "→ S0\n\n100 changes between 2026-01-01 and 2026-01-01 are not included." in content
+    assert content.count(" changed status at ") == 500
+
+
+def test_a_history_past_its_read_bound_reads_its_oldest_page_once_and_says_more_than(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(linear, "HISTORY_NODES_MAX", 500)
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    for n in range(850):
+        tracker.change(1, minute=20 + n, toState={"name": f"S{n}"})
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    # The last page before the bound asks only the nodes left under it.
+    assert [v["first"] for v in tracker.ops("IssueHistory")] == [linear.ID_PAGE_SIZE, 200]
+    assert [v["last"] for v in tracker.ops("IssueHistoryOldest")] == [linear.ID_PAGE_SIZE]
+    content = world.docs[_uri(1)]["content"]
+    # The first change leads, then the latest 499: of the 750 read, 250 are left out, and
+    # the 100 between the pages were never read.
+    assert content.split("History\n\n", 1)[1].startswith(
+        "Person 1 changed status at 2026-01-01T00:20:00Z: (none) → S0\n\n"
+        "More than 250 changes between 2026-01-01 and 2026-01-01 are not included."
+    )
+
+
+def test_an_oldest_page_that_reaches_the_newest_read_counts_the_history_whole(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(linear, "HISTORY_NODES_MAX", 500)
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    for n in range(700):
+        tracker.change(1, minute=20 + n, toState={"name": f"S{n}"})
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    assert len(tracker.ops("IssueHistoryOldest")) == 1
+    content = world.docs[_uri(1)]["content"]
+    # The newest 500 and the oldest 250 share 50 nodes: all 700 were read and counted.
+    assert "→ S0\n\n200 changes between 2026-01-01 and 2026-01-01 are not included." in content
+
+
+def test_folded_changes_are_counted_once_their_issue_is_written(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write that failed adds its issue's folded changes to their metric, which
+    the write that succeeds on a later turn adds again."""
+    folded: list[int] = []
+    monkeypatch.setattr(source_sync_linear_teams, "record_issue_events_folded", folded.append)
+    monkeypatch.setattr(settings, "knowledge_issue_events_max", 10)
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    for n in range(12):
+        tracker.change(1, minute=20 + n, toState={"name": f"S{n}"})
+    world.sources = [_teams_source(_team(eng))]
+
+    async def _waits(src: KnowledgeSource, doc: Any, **kw: Any) -> str:
+        raise RuntimeError("the store did not answer")
+
+    with monkeypatch.context() as m:
+        m.setattr(source_sync_linear_teams.native_write, "write_native", _waits)
+        _sync()
+    assert folded == [] and _uri(1) not in world.docs
+    _sync()
+    assert folded == [2]
+
+
+@pytest.mark.parametrize("off", ["gate", "no_fields"])
+def test_no_history_is_read_before_the_gate_or_for_no_fields(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch, off: str
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.change(1, minute=12, toState={"name": "Done"})
+    source = _teams_source(_team(eng))
+    if off == "gate":
+        fleet_at = instances.fleet_at_cached
+
+        async def below(migration: int) -> bool:
+            return migration != ISSUE_EVENTS_MIGRATION and await fleet_at(migration)
+
+        monkeypatch.setattr(instances, "fleet_at_cached", below)
+    else:
+        source = dataclasses.replace(source, kind_options={"issue_event_fields": []})
+    world.sources = [source]
+    _sync()
+    assert _history_asked(tracker) == [] and tracker.ops("IssueHistory") == []
+    assert "History" not in world.docs[_uri(1)]["content"]
+
+
+def test_a_rate_limited_history_writes_nothing_of_the_issue_and_retires_nothing(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    for n in range(60):
+        tracker.change(1, minute=12 + n, toState={"name": f"S{n}"})
+    world.sources = [_teams_source(_team(eng))]
+    _once(tracker, "IssueHistory", lambda v: True, _limited())
+    result = _sync()
+    assert result.changed == 0 and _detail(world)["status"] == "rate_limited"
+    assert world.docs == {}
+    tracker.answers.clear()
+    assert _sync().changed == 1
+    assert "→ S0" in world.docs[_uri(1)]["content"]
+
+
+def test_a_changed_list_of_history_fields_writes_each_unchanged_issue_again(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.change(1, minute=12, fromState={"name": "Todo"}, toState={"name": "Done"})
+    tracker.change(1, minute=13, toTitle="Renamed")
+    source = _teams_source(_team(eng))
+    world.sources = [source]
+    _sync()
+    assert world.docs[_uri(1)]["metadata"]["source_revision"] == at(10)
+    assert "changed title" not in world.docs[_uri(1)]["content"]
+    # The list changes and the issue does not: the next turn lists every id and writes it.
+    fields = ["status", "title"]
+    digest = kind.history_digest(fields)
+    world.sources = [dataclasses.replace(source, kind_options={"issue_event_fields": fields})]
+    tracker.requests.clear()
+    assert _sync().changed == 1
+    assert tracker.ops("IssueIds")
+    doc = world.docs[_uri(1)]
+    assert doc["metadata"]["source_revision"] == f"{at(10)}#{digest}"
+    assert "Person 1 changed title at 2026-01-01T00:13:00Z: (none) → Renamed" in doc["content"]
+    assert _detail(world)[source_sync_linear_teams.HISTORY_DIGEST] == digest
+    # Recorded once listed whole: the turn after lists nothing again.
+    tracker.requests.clear()
+    assert _sync().changed == 0
+    assert tracker.ops("IssueIds") == [] and tracker.ops("IssueComments") == []
+    # Back to the default, the issue is written under its plain revision.
+    world.sources = [source]
+    assert _sync().changed == 1
+    assert world.docs[_uri(1)]["metadata"]["source_revision"] == at(10)
+    assert _detail(world)[source_sync_linear_teams.HISTORY_DIGEST] == ""
+
+
 def test_a_team_turned_private_has_its_copies_removed_for_privacy(
     world: _World, tracker: FakeTracker, removals: list[dict[str, Any]]
 ) -> None:
@@ -306,6 +511,48 @@ def test_a_rate_limit_keeps_the_stream_where_it_stopped(
     result = _sync()
     assert result.changed == 1 and set(world.docs) == {_uri(1), _uri(2)}
     assert set(_streams(world)) == {"teams"}
+
+
+def test_a_team_the_source_gains_after_its_listing_ended_goes_on_with_that_listing(
+    world: _World, tracker: FakeTracker
+) -> None:
+    """Fails when a team added after the source's listing ended leaves that listing shown
+    as complete while the team's own stream reads its issues, none of which it counts, or
+    when the team's issues begin a listing of their own in its place, which would end as
+    the source's last complete listing with that team's issues alone."""
+    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, eng, updated=11)
+    tracker.issue(3, ops, updated=12)
+    tracker.issue(4, ops, updated=13)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    finished = passes.ListingProgress.of(_detail(world))
+    assert finished is not None and finished.ended_at and finished.base_done == 2
+    # The new team's own stream stops at a rate limit, its newest issue written.
+    world.sources = [_teams_source(_team(eng), _team(ops))]
+    limited = httpx.Response(429, json={"errors": [{"extensions": {"code": "RATELIMITED"}}]})
+
+    def comments(request: httpx.Request) -> httpx.Response:
+        if uid(3) in request.content.decode():
+            return limited
+        del tracker.answers["IssueComments"]
+        try:
+            return tracker.answer(request)
+        finally:
+            tracker.answers["IssueComments"] = comments
+
+    tracker.answers["IssueComments"] = comments
+    _sync()
+    grown = passes.ListingProgress.of(_detail(world))
+    assert grown is not None and (grown.started_at, grown.ended_at) == (finished.started_at, "")
+    assert grown.base_done > finished.base_done
+    assert passes.kind_progress(world.sources[0], _detail(world)) == passes.KindProgress(1, 2)
+    tracker.answers.clear()
+    _sync()
+    done = passes.ListingProgress.of(_detail(world))
+    assert done is not None and done.ended_at and done.started_at == finished.started_at
+    assert done.base_done > grown.base_done
 
 
 def test_a_workspace_source_reads_every_public_team(world: _World, tracker: FakeTracker) -> None:
@@ -1550,6 +1797,12 @@ class _Lists:
         self.written: list[dict[str, access_list.AccessList]] = []
         self.unwritten: set[str] = set()
         self.listings: list[datetime] = []
+        # Whether every process reads a list's origin, so team lists name their team; None
+        # for a fleet that cannot be read.
+        self.origins: bool | None = False
+        # The lists of heads committed under the Postgres authority and not yet published,
+        # by address.
+        self.committed: dict[str, str] = {}
 
     async def record_listing(
         self, org: str, namespace: str, source_id: str, name: str, started: datetime
@@ -1577,9 +1830,17 @@ def lists(world: _World, monkeypatch: pytest.MonkeyPatch, draw_scope: Any) -> _L
 
     async def _committed(org: str, namespace: str, uris: Any) -> dict[str, str]:
         assert namespace == MIRROR
-        return {}
+        return {u: found.committed[u] for u in uris if u in found.committed}
 
     monkeypatch.setattr(source_sync_linear_teams.documents, "committed_lists", _committed)
+    fleet = source_sync_linear_teams.instances.fleet_state_cached
+
+    async def _fleet_state(migration: int) -> bool | None:
+        if migration == access_list.LIST_ORIGIN_MIGRATION:
+            return found.origins
+        return await fleet(migration)
+
+    monkeypatch.setattr(source_sync_linear_teams.instances, "fleet_state_cached", _fleet_state)
     return found
 
 
@@ -1635,6 +1896,77 @@ def test_a_source_in_the_mirror_keeps_each_private_team_s_issues_for_its_members
     teams = result.kind_state[kind.TEAMS_STATE]
     assert teams[sec]["status"] == kind.TEAM_OK and teams[sec]["acl_state"] == "ok"
     assert "acl_state" not in teams[eng]
+
+
+def test_a_team_s_copies_name_their_team_as_origin_once_every_process_reads_it(
+    world: _World, tracker: FakeTracker, lists: _Lists
+) -> None:
+    """Fails when a team's list names its team while an older build, which reads a list
+    holding the key as unread, still runs, or when the mark's first turn does not write
+    the lists again without embedding."""
+    eng, sec = tracker.team(1, "ENG"), tracker.team(2, "SEC", visibility="private")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, sec, updated=11)
+    member = tracker.member(sec, 1)
+    world.sources = [_mirrored(_team(eng), _team(sec))]
+    _turn(world)
+    assert _list(world, 1).origin == _list(world, 2).origin == ""
+    upserts = len(world.upserts)
+    lists.origins = True
+    _turn(world)
+    assert len(world.upserts) == upserts  # no new embedding
+    assert _list(world, 1) == access_list.AccessList(
+        anyone=True, origin=kind.team_origin(ORG_ID, eng)
+    )
+    assert _list(world, 2) == access_list.AccessList(
+        emails=(member,), origin=kind.team_origin(ORG_ID, sec)
+    )
+    assert kind.team_origin(ORG_ID, sec) == f"linear://{ORG_ID}/team/{sec}"
+
+
+def test_a_fleet_that_cannot_be_read_keeps_each_stored_origin(
+    world: _World, tracker: FakeTracker, lists: _Lists
+) -> None:
+    """Fails when a failed fleet read rewrites every team copy's list without its origin,
+    or a list rewritten for a member who left meanwhile drops it."""
+    eng, sec = tracker.team(1, "ENG"), tracker.team(2, "SEC", visibility="private")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, sec, updated=11)
+    tracker.member(sec, 1)
+    world.sources = [_mirrored(_team(eng), _team(sec))]
+    lists.origins = True
+    _turn(world)
+    written = len(lists.written)
+    lists.origins = None
+    _turn(world)
+    assert len(lists.written) == written
+    tracker.members[sec] = []
+    stays = tracker.member(sec, 3)
+    _turn(world)
+    origin = kind.team_origin(ORG_ID, sec)
+    assert lists.written[-1] == {_bound(2): access_list.AccessList(emails=(stays,), origin=origin)}
+    assert _list(world, 1).origin == kind.team_origin(ORG_ID, eng)
+
+
+def test_a_fleet_that_cannot_be_read_keeps_the_origin_of_an_unpublished_list(
+    world: _World, tracker: FakeTracker, lists: _Lists
+) -> None:
+    """Fails when a failed fleet read takes a copy's origin from its ClickHouse row, which
+    lacks one its newest commit holds, and so writes its list again without it, or names
+    the team on a list that holds no origin."""
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, eng, updated=11)
+    world.sources = [_mirrored(_team(eng))]
+    _turn(world)
+    origin = kind.team_origin(ORG_ID, eng)
+    committed = access_list.AccessList(anyone=True, origin=origin)
+    lists.committed[_bound(1)] = access_list.to_json(committed)
+    written = len(lists.written)
+    lists.origins = None
+    _turn(world)
+    assert len(lists.written) == written
+    assert _list(world, 1).origin == _list(world, 2).origin == ""
 
 
 def test_a_member_who_leaves_is_dropped_from_the_list_without_writing_the_issue_again(
@@ -1877,6 +2209,28 @@ def test_a_copy_whose_issue_moved_into_a_private_team_and_was_not_written_is_rem
     assert result.kind_state[kind.TEAMS_STATE][eng]["documents"] == "0"
     _turn(world)  # the revision is skipped from here on, and no copy is left to widen
     assert _bound(1) not in world.docs and len(removals) == 1
+
+
+def test_a_write_that_meets_mirror_readiness_not_green_ends_the_turn(
+    world: _World, tracker: FakeTracker, lists: _Lists, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Readiness that turns not green in a connected source's commit guard
+    (`connected_accounts.NotServing`, a ValidationError) is no refusal of the issue: the
+    turn ends on it, which the pass reads as a wait (`source_sync._sync_turn`), with
+    nothing given up."""
+    from server.knowledge.app import connected_accounts
+
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    world.sources = [_mirrored(_team(eng))]
+
+    async def _not_serving(src: KnowledgeSource, doc: Any, **kw: Any) -> str:
+        raise connected_accounts.NotServing()
+
+    monkeypatch.setattr(source_sync_linear_teams.native_write, "write_native", _not_serving)
+    with pytest.raises(connected_accounts.NotServing):
+        _turn(world)
+    assert _bound(1) not in world.docs
 
 
 def test_a_moved_issue_whose_write_waits_is_removed_and_the_retry_writes_it_back(
@@ -2354,3 +2708,168 @@ def test_the_mirror_turn_records_a_full_listing_but_leaves_a_team_source_s_to_it
     asyncio.run(connected.turn(_mirrored({"type": item, "id": uid(9001)}), {}, run))
     assert [ns for ns, _ in listings] == ([MIRROR] if recorded else [])
     assert all(started >= before for _, started in listings)  # the turn's start
+
+
+# --- a fresh read of a copy the turn wrote -----------------------------------------------
+
+
+@pytest.fixture
+def fresh_asked(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """A fresh read of the world's copies under no exclusion rule, its leg's audit row
+    dropped: each sync request it makes, by source name."""
+    asked: list[str] = []
+
+    async def _no_rules(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def _emit(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    @contextlib.asynccontextmanager
+    async def _lease(org: str, namespace: str, **kwargs: Any) -> AsyncIterator[None]:
+        yield
+
+    async def _request_sync(src: KnowledgeSource, *, delivered: bool = True) -> None:
+        asked.append(src.name)
+
+    monkeypatch.setattr(rules_store, "read_active", _no_rules)
+    monkeypatch.setattr(broker, "_emit", _emit)
+    monkeypatch.setattr(source_ops, "sources_lease", _lease)
+    monkeypatch.setattr(source_push, "request_sync", _request_sync)
+    fresh._SYNC_ASKED.clear()
+    yield asked
+    fresh._SYNC_ASKED.clear()
+
+
+def _read_fresh(world: _World, uri: str) -> Fresh | FreshUnavailable:
+    """The copy at `uri` the world holds, read again as `knowledge.get` with `fresh` reads
+    it."""
+    item = fresh.item_of(ORG, NS, {"source_uri": uri, **world.docs[uri]})
+    assert item is not None
+
+    async def _read() -> Fresh | FreshUnavailable:
+        got = await fresh.verify(item, reach(), deadline=time.monotonic() + 5)
+        assert await background.drain_task_sets(timeout_s=5)
+        return got
+
+    return asyncio.run(_read())
+
+
+def test_a_fresh_read_of_a_copy_a_first_turn_wrote_reads_it_unchanged(
+    world: _World, tracker: FakeTracker, fresh_asked: list[str]
+) -> None:
+    """A team's first turn stamps the copy with the issue's own change, though a comment
+    changed later, and records that comment's time: a fresh read finds the copy
+    unchanged and asks nothing; a comment posted after the copy reads changed."""
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.comment(1, 1, updated=11)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    metadata = world.docs[_uri(1)]["metadata"]
+    assert (metadata["source_revision"], metadata["source_commented_at"]) == (at(10), at(11))
+    got = _read_fresh(world, _uri(1))
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed, got.revision) == ("present", False, at(10))
+    assert fresh_asked == []
+    tracker.comment(1, 2, updated=20)
+    got = _read_fresh(world, _uri(1))
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed, got.revision) == ("present", True, at(20))
+    assert fresh_asked == [world.sources[0].name]
+
+
+def test_a_fresh_read_of_a_copy_without_its_comment_time_compares_the_issue_alone(
+    world: _World, tracker: FakeTracker, fresh_asked: list[str]
+) -> None:
+    """A copy written before the turn recorded its newest comment, or by a build that does
+    not record it: a comment reads nothing, and the issue's own change reads changed."""
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.comment(1, 1, updated=11)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    del world.docs[_uri(1)]["metadata"]["source_commented_at"]
+    tracker.comment(1, 2, updated=20)
+    got = _read_fresh(world, _uri(1))
+    assert isinstance(got, Fresh) and (got.changed, got.revision) == (False, at(10))
+    assert fresh_asked == []
+    tracker.issues[uid(1)]["updatedAt"] = at(30)
+    got = _read_fresh(world, _uri(1))
+    assert isinstance(got, Fresh) and (got.changed, got.revision) == (True, at(30))
+
+
+@pytest.mark.parametrize(
+    ("item", "visibility", "reached"),
+    [
+        # Moved to a project of a team the source does not read.
+        ({"type": "team", "include": ["documents"]}, "public", False),
+        # A workspace reads every public team's projects.
+        ({"type": "workspace", "include": ["documents"]}, "public", True),
+        # A private team the source withholds reaches nothing, on a workspace too.
+        ({"type": "workspace", "include": ["documents"]}, "private", False),
+    ],
+)
+def test_a_fresh_read_of_a_document_the_turn_wrote_reads_its_project_as_the_turn_does(
+    world: _World,
+    tracker: FakeTracker,
+    fresh_asked: list[str],
+    item: dict[str, Any],
+    visibility: str,
+    reached: bool,
+) -> None:
+    """A project document a team or workspace source wrote reads present, unchanged, in one
+    request while a team the source reads documents through reaches its project. Once its
+    project is reached only by another team, it reads `moved` where the turn's full listing
+    no longer reaches it and retires its copy, and present where the turn keeps it."""
+    eng = tracker.team(1, "ENG")
+    link = "https://tracker.example.com/acme/document/plan-1c2d"
+    project = {"id": uid(8100), "name": "Planner"}
+    doc = tracker.node(
+        "documents", 1, updated=10, url=link, project=project, teams=[eng], trashed=False
+    )
+    world.sources = [_teams_source({**item, "id": eng} if item["type"] == "team" else item)]
+    _sync()
+    assert link in world.docs
+    tracker.requests.clear()
+    got = _read_fresh(world, link)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed, got.revision, got.permalink) == ("present", False, at(10), link)
+    assert [r["op"] for r in tracker.requests] == ["DocumentReach"]
+    assert fresh_asked == []
+    other = tracker.team(2, "OPS", visibility=visibility)
+    tracker.sets["documents"][doc]["teams"] = [other]
+    got = _read_fresh(world, link)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed) == (("present", False) if reached else ("moved", True))
+    assert fresh_asked == ([] if reached else [world.sources[0].name])
+    _full(world)
+    _sync()
+    assert (link in world.docs) is reached
+
+
+def test_a_fresh_read_of_an_archived_document_reads_it_as_the_turn_keeps_it(
+    world: _World, tracker: FakeTracker, fresh_asked: list[str]
+) -> None:
+    """The turn keeps an archived project document's copy, marked archived: a fresh read
+    finds it present, archived and unchanged, and asks nothing."""
+    eng = tracker.team(1, "ENG")
+    link = "https://tracker.example.com/acme/document/plan-1c2d"
+    project = {"id": uid(8100), "name": "Planner"}
+    tracker.node(
+        "documents",
+        1,
+        updated=10,
+        url=link,
+        project=project,
+        teams=[eng],
+        trashed=False,
+        archivedAt=at(9),
+    )
+    world.sources = [_teams_source(_team(eng, include=["documents"]))]
+    _sync()
+    assert world.docs[link]["metadata"]["source_status"] == "archived"
+    got = _read_fresh(world, link)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.status, got.changed) == ("present", "archived", False)
+    assert fresh_asked == []

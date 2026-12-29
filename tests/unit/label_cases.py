@@ -2,7 +2,8 @@
 or declared and what holds for its target, to the label it gets, the namespaces the
 removal rules drop, or its refusal. `test_labels_compute.py` runs every row of `CASES`,
 and `test_labels_writer_rules.py` every row of `WRITER_RULE_CASES`: delegated, token-run,
-person, person-audience and declared-complete writes.
+person, person-audience and declared-complete writes. `test_label_lapse.py` runs every
+row of `LAPSE_CASES`: each grant or setting change that lapses a removal, or does not.
 
 The world: the default target `c`, restricted namespaces `r1` and `r2`, `e00` to `e09`,
 which some cases grant to everyone in the org, `k` used as a default label, a collection
@@ -11,9 +12,10 @@ mirror."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from server.core.label_scope import GrantChange, LapseReason, Primitives, Removal
 from server.memory.domain.labels import (
     Evidence,
     LabelSet,
@@ -434,5 +436,162 @@ WRITER_RULE_CASES: list[Case] = [
         ),
         target("t", granted_everyone={"e00": "everyone"}),
         label("r1#0", token_run_excluded=("r2",)),
+    ),
+]
+
+
+# --- Lapse cases (`label_scope.lapsed` over `grant_facts`, `with_change`, `lapse_reason`) --
+#
+# The world: target `t` with default label `k`; collection `n` granted to everyone; `p`
+# granted to everyone with the child `n2`, which holds no grant of its own, and the child
+# `n3`, which holds its own; collection `c` granted to the public; the org-readable code
+# namespace `code-a`, whose audience grants name the public; and the working namespace
+# `w`, whose default label is `x`.
+LAPSE_WORLD = Primitives(
+    everyone_direct=frozenset({"n", "p", "n3"}),
+    public_direct=frozenset({"c"}),
+    parent={"n2": "p", "n3": "p", "p": ""},
+    code=frozenset({"code-a"}),
+    org_readable=frozenset({"code-a"}),
+    audience_public=frozenset({"code-a"}),
+    default_label={"t": ("k",), "w": ("x",)},
+    working_for=frozenset({"w"}),
+)
+
+
+@dataclass(frozen=True)
+class LapseCase:
+    """`entry` holds under `world`; after `change` it lapses (`lapses`) for `reason`."""
+
+    id: str
+    entry: Removal
+    change: GrantChange | None
+    lapses: bool
+    reason: LapseReason | None = None
+    world: Primitives = LAPSE_WORLD
+
+
+LAPSE_CASES: list[LapseCase] = [
+    LapseCase(
+        "revoke_everyone",
+        Removal("t", "n", 0, "everyone", est_rows=4),
+        GrantChange("revoke", "n", subject="everyone"),
+        True,
+        "everyone_revoked",
+    ),
+    LapseCase(
+        "revoke_everyone_on_the_parent",
+        Removal("t", "n2", 0, "everyone"),
+        GrantChange("revoke", "p", subject="everyone"),
+        True,
+        "everyone_revoked",
+    ),
+    LapseCase(
+        "a_child_with_its_own_grant_keeps_it",
+        Removal("t", "n3", 0, "everyone"),
+        GrantChange("revoke", "p", subject="everyone"),
+        False,
+    ),
+    LapseCase(
+        "detach_from_the_parent",
+        Removal("t", "n2", 0, "everyone"),
+        GrantChange("move", "n2", parent=""),
+        True,
+        "everyone_revoked",
+    ),
+    LapseCase(
+        "move_under_a_parent_without_the_grant",
+        Removal("t", "n2", 0, "everyone"),
+        GrantChange("move", "n2", parent="q"),
+        True,
+        "everyone_revoked",
+    ),
+    LapseCase(
+        "move_under_another_granted_parent",
+        Removal("t", "n2", 0, "everyone"),
+        GrantChange("move", "n2", parent="n"),
+        False,
+    ),
+    LapseCase(
+        "revoke_public",
+        Removal("t", "c", 0, "public"),
+        GrantChange("revoke", "c", subject="public"),
+        True,
+        "public_revoked",
+    ),
+    LapseCase(
+        "drop_public_from_the_audience_grants",
+        Removal("t", "code-a", 0, "public"),
+        GrantChange("audience", "code-a", audience_public=False),
+        True,
+        "audience_public_dropped",
+    ),
+    LapseCase(
+        "clear_org_readable",
+        Removal("t", "code-a", 0, "org_readable"),
+        GrantChange("org_readable", "code-a", org_readable=False),
+        True,
+        "org_readable_cleared",
+    ),
+    LapseCase(
+        "grant_public_on_the_target",
+        Removal("t", "n", 0, "everyone"),
+        GrantChange("grant", "t", subject="public"),
+        True,
+        "target_public",
+    ),
+    LapseCase(
+        "a_working_namespace_whose_default_label_becomes_public",
+        Removal("w", "n", 0, "everyone"),
+        GrantChange("grant", "x", subject="public"),
+        True,
+        "target_public",
+    ),
+    LapseCase(
+        "a_namespace_made_a_working_one_whose_default_label_is_public",
+        Removal("t", "n", 0, "everyone"),
+        GrantChange("default_label", "t", default_label=("c",), working_for=True),
+        True,
+        "target_public",
+    ),
+    LapseCase(
+        "a_default_label_change_that_keeps_working_for_as_it_is",
+        Removal("t", "n", 0, "everyone"),
+        GrantChange("default_label", "t", default_label=("c",)),
+        False,
+    ),
+    LapseCase(
+        "narrow_the_default_label",
+        Removal("t", "k", 0, "default_label"),
+        GrantChange("default_label", "t", default_label=()),
+        True,
+        "default_label_narrowed",
+    ),
+    LapseCase(
+        "widen_the_default_label",
+        Removal("t", "k", 0, "default_label"),
+        GrantChange("default_label", "t", default_label=("k", "m")),
+        False,
+    ),
+    LapseCase(
+        "a_grant_of_everyone_lapses_nothing",
+        Removal("t", "n", 0, "everyone"),
+        GrantChange("grant", "q", subject="everyone"),
+        False,
+    ),
+    LapseCase(
+        "a_cleared_entry_still_lapses",
+        Removal("t", "n", 0, "everyone", cleared=True),
+        GrantChange("revoke", "n", subject="everyone"),
+        True,
+        "everyone_revoked",
+    ),
+    LapseCase(
+        "an_erased_incarnation",
+        Removal("t", "n", 0, "everyone"),
+        None,
+        True,
+        "namespace_erased",
+        world=replace(LAPSE_WORLD, incarnations={"n": 1}),
     ),
 ]

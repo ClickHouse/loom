@@ -35,6 +35,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, fields, replace
@@ -193,10 +194,20 @@ class LoopResult:
     tool_search_calls: int
     messages: list[dict[str, Any]]  # the whole conversation, for transcripts only
     # Why the loop stopped without an answer: a model request that failed after its
-    # retries (429, 5xx, transport), or code that kept calling tools, or a turn the
-    # provider kept pausing, past the turn cap. The row is an error, not a wrong answer.
+    # retries (429, 5xx, transport) or whose reply was not JSON, or code that kept calling
+    # tools, or a turn the provider kept pausing, past the turn cap. The row is an error,
+    # not a wrong answer.
     error: str = ""
     heads: list[RequestHead] = field(default_factory=list)  # one per paid request
+
+
+class RefusedRequest(httpx.HTTPStatusError):
+    """A model request the API refused, which `run_loop` raises with every request it
+    paid before it (`requests`)."""
+
+    def __init__(self, e: httpx.HTTPStatusError, requests: list[RequestUsage]) -> None:
+        super().__init__(str(e), request=e.request, response=e.response)
+        self.requests = requests
 
 
 class Dispatcher(Protocol):
@@ -236,9 +247,10 @@ async def run_loop(
     resumes the turn; one still paused after `model_turns + 2` requests ends the loop
     with `PAUSED_AT_CAP`.
 
-    A model request that still fails after its retries (429, 5xx, a transport error)
-    ends the loop with `error` set and every request paid so far; any other HTTP error
-    (a request the API refuses, a bad key) raises, since every loop would fail alike."""
+    A model request that still fails after its retries (429, 5xx, a transport error), or
+    whose reply is not JSON, ends the loop with `error` set and every request paid so far;
+    any other HTTP error (a request the API refuses, a bad key) raises `RefusedRequest`
+    with the requests paid so far, since every loop would fail alike."""
     messages: list[dict[str, Any]] = [{"role": "user", "content": first_user}, *after_first]
     requests: list[RequestUsage] = []
     heads: list[RequestHead] = []
@@ -270,12 +282,12 @@ async def run_loop(
                 requests,
                 heads,
             )
-        except httpx.TransportError as e:
+        except (httpx.TransportError, httpx.DecodingError) as e:
             error = f"model request failed: {type(e).__name__}: {e}"
             break
         except httpx.HTTPStatusError as e:
             if not _retried_out(e):
-                raise
+                raise RefusedRequest(e, requests) from e
             error = f"model request failed: {e}"
             break
         container = str((data.get("container") or {}).get("id") or container)
@@ -516,7 +528,8 @@ async def _post(
     """The reply to one request. bench._http retries 429 and 5xx and leaves a transport
     error (a reset, a timeout) to its caller; here one is retried until REQUEST_ATTEMPTS
     sends have failed, with the 5xx backoff between them and no model slot held while
-    waiting, so one dropped connection does not end a paid loop."""
+    waiting, so one dropped connection does not end a paid loop. A body that is not JSON
+    (a gateway's error page, say) raises `httpx.DecodingError`."""
     failed = 0
     while True:
         try:
@@ -535,7 +548,10 @@ async def _post(
             if failed == REQUEST_ATTEMPTS:
                 raise
         await asyncio.sleep(backoff_5xx_s(failed - 1))
-    data: dict[str, Any] = r.json()
+    try:
+        data: dict[str, Any] = r.json()
+    except ValueError as e:
+        raise httpx.DecodingError(f"the reply is not JSON: {e}", request=r.request) from e
     return data
 
 
@@ -651,10 +667,14 @@ def _largest_list(obj: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
     return max(found, key=lambda pair: len(json.dumps(pair[0][pair[1]], ensure_ascii=False)))
 
 
+# A model id's date suffix, in either spelling: `-20251001` or `-2024-08-06`.
+_DATE_SUFFIX = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2})$")
+
+
 def model_family(model: str) -> str:
-    """The model id without a date suffix: `claude-haiku-4-5-20251001` is `claude-haiku-4-5`."""
-    head, _, tail = model.rpartition("-")
-    return head if len(tail) == 8 and tail.isdigit() else model
+    """The model id without its provider prefix or date suffix: `claude-haiku-4-5-20251001`
+    is `claude-haiku-4-5`, and `openai/gpt-4o-2024-08-06` is `gpt-4o`."""
+    return _DATE_SUFFIX.sub("", model.rpartition("/")[2])
 
 
 def observed_cost_usd(model: str, requests: Sequence[RequestUsage]) -> float:

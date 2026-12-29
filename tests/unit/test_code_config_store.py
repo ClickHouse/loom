@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -59,6 +60,7 @@ def configured(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(content_store, "holds_own_rows", holds)
     monkeypatch.setattr(content_store, "holds_member_rows", holds_members, raising=False)
+    monkeypatch.setattr(content_store, "member_stores", AsyncMock(return_value=[STORE]))
     monkeypatch.setattr("server.auth.machines.fleet_at", _ready)
 
     async def configure(
@@ -458,7 +460,7 @@ async def test_a_new_entry_shares_once_no_live_replica_is_behind(
 
     assert bool(found) is decided
     if decided:
-        assert found == [(cfg, (False, False))]
+        assert found == [(cfg, (False, False, []))]
 
 
 def test_the_migration_constant_names_its_file() -> None:

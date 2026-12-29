@@ -51,6 +51,12 @@ _CLASSIFIED: dict[str, str] = {
     "server/code/store/index/search.py:calibration_units": _VIEW,
     "server/code/store/index/search.py:lexical_candidate_counts": _VIEW,
     "server/code/store/index/search.py:vector_search_chunks": _STORE,
+    "server/code/store/index/search.py:chunk_rows": _STORE,  # the statement it sends
+    "server/code/store/index/preview_rows.py:candidates": _VIEW,
+    "server/core/vectors/index/class_store.py:fill": (
+        "copies the namespace's own rows into the class's graph, which a shared branch's search "
+        "never asks"
+    ),
     "server/code/store/index/search.py:vector_shortlist_ids": _STORE,
     "server/code/store/index/search.py:exact_rerank_by_ids": _STORE,
     "server/code/store/index/embed_queue.py:pending_embed_chunks": (
@@ -78,6 +84,10 @@ _CLASSIFIED: dict[str, str] = {
     ),
     "server/code/store/index/content_store.py:holds_member_rows": (
         "asks whether a configuration entry holds member rows, which decides its route"
+    ),
+    "server/code/store/index/content_store.py:member_stores": (
+        "asks which store holds the chunks a configuration entry's member rows name, which "
+        "decides its route"
     ),
     "server/code/store/index/content_store.py:drop_chunk_rows": _OWN,
     "server/code/store/index/content_store.py:write_chunk_rows": (

@@ -15,6 +15,7 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { CACHE_TTL_MS, UNRESOLVED_TTL_MS } from "../lib/repo-due.mjs";
+import { codeLookup, dispatchPointer, tracebackEvidence } from "../lib/prompt-pack.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { hostEnv } from "./host-env.mjs";
@@ -204,6 +205,60 @@ async function listening(t, { cached, age = 0, repos = [], stall = 0, remotes } 
 
 const SILENT = { code: 0, out: "", err: "" };
 const sent = (result) => JSON.parse(result.out).hookSpecificOutput.additionalContext;
+
+for (const client of ["claude-code", "codex"]) {
+  test(`auto: status questions skip even a cold repository lookup (${client})`, async (t) => {
+    const { seen, ask } = await listening(t, { repos: [LISTED] });
+    const env = { LOOM_CLIENT: client };
+    assert.deepEqual(await ask(env, "Which pull requests are still open?"), SILENT);
+    assert.deepEqual(await ask({ ...env, LOOM_PROMPT_PLAN: "compact" }, "Did the tests pass?"), SILENT);
+    assert.deepEqual(seen, []);
+    assert.match(sent(await ask(env, "Did the tests pass? Fix the parser code.")), /src\/parser\.py:10-14 combine/);
+    assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+  });
+
+  test(`auto: standalone Git and pull request instructions skip even a cold repository lookup (${client})`, async (t) => {
+    const { seen, ask } = await listening(t, { repos: [LISTED] });
+    const env = { LOOM_CLIENT: client };
+    assert.deepEqual(await ask(env, "Please commit and push."), SILENT);
+    assert.deepEqual(await ask(env, "Open a draft pull request."), SILENT);
+    assert.deepEqual(seen, []);
+    const mixed = "Commit and push. Fix the parser code first.";
+    assert.match(sent(await ask(env, mixed)), /src\/parser\.py:10-14 combine/);
+    assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+  });
+
+  test(`auto: an unspecified bug has no search or pick until the prompt describes it (${client})`, async (t) => {
+    const { seen, ask, bodies } = await listening(t, { repos: [LISTED] });
+    const env = { LOOM_CLIENT: client };
+    assert.deepEqual(await ask(env, "Find the bug and fix it."), SILENT);
+    assert.deepEqual(await ask(env, "Run the tests again."), SILENT);
+    assert.deepEqual(seen, []);
+    const report = "Find the bug and fix it. The parser leaks memory on empty input.";
+    await ask(env, report);
+    assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+    assert.equal(JSON.parse(bodies[2]).query, report);
+    assert.equal(JSON.parse(bodies[2]).rerank, "builtin:pick");
+  });
+
+  test(`auto: bare continuations skip requests and pointers but a recheck runs (${client})`, async (t) => {
+    const { seen, ask, bodies } = await listening(t, { repos: [LISTED] });
+    const env = { LOOM_CLIENT: client };
+    const recheck = "Please continue. Recheck the parser code.";
+    assert.match(sent(await ask(env)), /src\/parser\.py:10-14 combine/);
+    const short = await ask(env, "Please continue.");
+    const long = await ask(env, "Please continue with the same task and let me know when done.");
+    assert.match(sent(await ask(env, recheck)), /src\/parser\.py:10-14 combine/);
+    assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search", "/v1/code.search"]);
+    assert.deepEqual(
+      bodies.slice(2).map((body) => JSON.parse(body).query),
+      [PROMPT, recheck],
+    );
+    assert.deepEqual(short, SILENT);
+    assert.deepEqual(long, SILENT);
+  });
+}
+
 /** Every setting that leaves the prompt's code pointers off. */
 const POINTERS_OFF = [
   ["the option off", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }],
@@ -476,11 +531,16 @@ test("auto renews a lapsed entry that said indexed, and searches when the reposi
   assert.match(sent(await still.ask({})), /src\/parser\.py:10-14 combine/);
   assert.deepEqual(still.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
   // The lookup names the checkout's remote and the hook, and carries none of the prompt.
-  assert.deepEqual(JSON.parse(still.bodies[0]), { consumer: "claude-code-prompt-pack", repos: ["github.com/x/y"] });
+  assert.deepEqual(JSON.parse(still.bodies[0]), {
+    consumer: "claude-code-prompt-pack",
+    repos: ["github.com/x/y"],
+    include_per_item: "own",
+  });
   assert.deepEqual(JSON.parse(still.bodies[1]), {
     org: "o",
     namespace: "code-x",
     consumer: "claude-code-prompt-pack",
+    include_per_item: "own",
   });
   assert.deepEqual(still.withPrompt(), ["/v1/code.search"]);
 
@@ -518,7 +578,11 @@ for (const [name, fixture] of UNANSWERED) {
     assert.match(sent(await indexed.ask({})), /src\/parser\.py:10-14 combine/);
     assert.deepEqual(indexed.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
     // The lookup names the checkout's remote and the hook: only the search holds the prompt.
-    assert.deepEqual(JSON.parse(indexed.bodies[0]), { consumer: "claude-code-prompt-pack", repos: ["github.com/x/y"] });
+    assert.deepEqual(JSON.parse(indexed.bodies[0]), {
+      consumer: "claude-code-prompt-pack",
+      repos: ["github.com/x/y"],
+      include_per_item: "own",
+    });
     assert.deepEqual(indexed.withPrompt(), ["/v1/code.search"]);
 
     // A server that holds no index of the repository: the one lookup, and nothing with the prompt.
@@ -656,7 +720,9 @@ async function contractFixture(t, replies = REPLIES, extraEnv = {}) {
       const op = req.url.slice("/v1/".length);
       seen.push({ op, body: JSON.parse(body || "{}") });
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify(replies[op] || {}));
+      const reply = replies[op];
+      const result = typeof reply === "function" ? reply(seen.at(-1).body) : reply || {};
+      if (result !== undefined) res.end(JSON.stringify(result));
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -795,6 +861,29 @@ test("a bug report's first pick is sent at a medium or high risk label when the 
   assert.match(context(await asked("low", "high")), /src\/parser2\.py:10-14 combine2/);
   // A confidence the caller names is a floor under every answer, a picked one included.
   assert.deepEqual(await asked("medium", "high", { LOOM_PROMPT_PACK_MIN_CONF: "0.6" }), SILENT);
+});
+
+test("a long location question can use a pair of source definitions without a diagnosis", async (t) => {
+  const query = "Where does the parser combine and validate the nested record prefixes before conversion?";
+  const results = ["combine", "validate", "convert"].map((symbol, i) => ({
+    symbol,
+    kind: "function",
+    path: i < 2 ? "src/parser.py" : "src/other.py",
+    start_line: 20 * i + 1,
+    end_line: 20 * i + 15,
+  }));
+  const reply = { ...REPLIES["code.search"], results };
+  const picked = await contractFixture(t, {
+    "code.search": { ...reply, retrieval_work: { source_picks: 2 } },
+  });
+  const block = context(await picked.ask(query));
+  assert.equal(picked.seen[0].body.allow_source_pick, true);
+  assert.equal(picked.seen[0].body.rerank, "builtin:pick");
+  assert.match(block, /src\/parser\.py:1-15 combine/);
+  assert.match(block, /src\/parser\.py:21-35 validate/);
+  assert.doesNotMatch(block, /other\.py/);
+  const ordinary = await contractFixture(t, { "code.search": reply });
+  assert.match(context(await ordinary.ask(query)), /other\.py/);
 });
 
 test("a bug report asks for the server's pick, with no switch, and is sent by the model's word", async (t) => {
@@ -1140,6 +1229,25 @@ test("a picked answer carries the test line as any other does, and an unsure one
   }
 });
 
+test("a ranking without a cause keeps the pointers and test line on either server", async (t) => {
+  const report = "parse_record crashes on a nested record prefix that ends with a dot";
+  for (const ignored of [true, false]) {
+    const replies = structuredClone(REPLIES);
+    replies["code.search"].pick_confidence = "high";
+    // A server that ignores the field can still send a diagnosis.
+    if (ignored) replies["code.search"].pick_cause = "The parser trips on the empty last part.";
+    const { ask, seen, dir } = await contractFixture(t, replies, { LOOM_PROMPT_PACK_CAUSE: "off" });
+    parserCheckout(dir);
+    assert.equal(context(await ask(report)), [POINTERS, testLine(dir)].join("\n"));
+    assert.equal(seen[0].body.rerank, "builtin:pick");
+    assert.equal(seen[0].body.omit_pick_cause, true);
+  }
+  const plain = await contractFixture(t, REPLIES, { LOOM_PROMPT_PACK_CAUSE: "off" });
+  await plain.ask("How are nested record prefixes combined before validation?");
+  assert.equal(plain.seen[0].body.rerank, "none");
+  assert.equal("omit_pick_cause" in plain.seen[0].body, false);
+});
+
 test("a sure pick's cause sentence goes under its pointers, above the test line", async (t) => {
   const report = "parse_record crashes on a nested record prefix that ends with a dot";
   const cause = "parse_record joins the prefix parts with an empty last one, so a prefix that ends with a dot crashes.";
@@ -1151,12 +1259,13 @@ test("a sure pick's cause sentence goes under its pointers, above the test line"
     const replies = structuredClone(REPLIES);
     replies["code.search"].pick_cause = cause;
     if (word) replies["code.search"].pick_confidence = word;
-    const { ask, dir } = await contractFixture(t, replies);
+    const { ask, dir, seen } = await contractFixture(t, replies);
     parserCheckout(dir);
     const block = printed
       ? `${POINTERS}\nCause (a candidate a model wrote from the indexed code, not checked): ${cause}`
       : POINTERS;
     assert.equal(context(await ask(report)), `${block}\n${testLine(dir)}`, word);
+    assert.equal("omit_pick_cause" in seen[0].body, false);
   }
 });
 
@@ -1289,4 +1398,1194 @@ test("an ambiguous definition does not inject a body or retry", async (t) => {
   const { ask, seen } = await contractFixture(t, { "code.symbol": response });
   assert.deepEqual(await ask("Show the implementation of Parser.parse_record."), { code: 0, out: "", err: "" });
   assert.equal(seen.length, 1);
+});
+
+const compactEnv = { LOOM_PROMPT_PLAN: "compact" };
+
+test("compact planning skips conversation, memory, supplied code and local work", async (t) => {
+  const { ask, seen } = await contractFixture(t, {}, compactEnv);
+  for (const prompt of [
+    "Can you please summarize what you have done so far for me today?",
+    "Why did we remove the helper function?",
+    "Explain this code\n```py\nx = func()\n```",
+    "Please explain this code\n```py\nx = func()\n```",
+    "What does this function do?\r\n~~~py\r\nx = func()\r\n~~~",
+    "Review my uncommitted changes in the code",
+    "Trace the call path from handler to handler",
+  ])
+    assert.equal((await ask(prompt)).out, "");
+  assert.deepEqual(seen, []);
+});
+
+test("compact planning resolves one location or name without sending a report or body", async (t) => {
+  const { ask, seen } = await contractFixture(t, { "code.symbol": WIRE.symbol_body.response }, compactEnv);
+  const target = WIRE.symbol_body.response.definitions[0];
+  for (const [prompt, name] of [
+    ["Fix `src/cart.py:80` before I run the tests", "src/cart.py:80"],
+    ["Show the implementation of Parser.parse_record.", "Parser.parse_record"],
+  ]) {
+    const out = context(await ask(prompt));
+    assert.equal(seen.at(-1).op, "code.symbol");
+    const body = seen.at(-1).body;
+    assert.equal(body.name, name);
+    assert.equal(body.include_body, false);
+    assert.equal(body.include_relationships, false);
+    assert.equal(body.include_lessons, false);
+    assert.equal("report" in body, false);
+    assert.ok(out.includes(target.path));
+    assert.ok(!out.includes(target.body));
+    assert.ok(Buffer.byteLength(out) <= 480);
+  }
+  assert.equal(seen.length, 2);
+});
+
+test("compact impact sends one caller even when related tests and files are available", async (t) => {
+  const impact = {
+    impacted_symbols: [{ qualified_name: "processCart", path: "cart.py" }],
+    impacted_tests: [{ test_path: "test_checkout.py" }, { test_path: "test_submit.py" }],
+    co_change_missing: [{ path: "store.py", prs: 3 }],
+    owners: [{ author: "Sam", prs: 2 }],
+  };
+  const { ask, seen } = await contractFixture(t, { "code.impact": impact }, compactEnv);
+  const out = context(await ask("What would changing checkout affect?"));
+  assert.equal(seen[0].body.per_hop_limit, 1);
+  assert.match(out, /processCart \(cart\.py\)/);
+  assert.doesNotMatch(out, /test_checkout|test_submit|store\.py|Sam/);
+});
+
+test("compact flow needs a path from the server and adds one location", async (t) => {
+  const flow = {
+    status: "found",
+    hops: [
+      { path: "cart.py", line: 41 },
+      { path: "other.py", line: 27 },
+    ],
+  };
+  const { ask, seen } = await contractFixture(t, { "code.edit_context": { flow } }, compactEnv);
+  const prompt = "Trace the call path from Order::checkout to store.persist";
+  const out = context(await ask(prompt));
+  assert.equal(seen[0].op, "code.edit_context");
+  assert.equal(seen[0].body.name, "Order::checkout");
+  assert.equal(seen[0].body.flow_to, "store.persist");
+  assert.equal(seen[0].body.token_budget, 900);
+  assert.equal(seen[0].body.include_lessons, false);
+  assert.match(out, /cart\.py:41/);
+  assert.doesNotMatch(out, /other\.py/);
+  flow.status = "limit";
+  assert.equal((await ask(prompt)).out, "");
+  flow.status = "found";
+  flow.hops[0].path = "δ".repeat(210) + ".py";
+  assert.equal((await ask(prompt)).out, "");
+  assert.equal(seen.length, 3);
+});
+
+test("compact search keeps the confidence gate and skips the model pick", async (t) => {
+  const reply = {
+    retrieval_risk: "low",
+    results: [
+      { path: "cart.py", kind: "function", start_line: 3, end_line: 5, symbol: "checkout" },
+      { path: "other.py", kind: "function", start_line: 6, end_line: 8, symbol: "fetch" },
+    ],
+  };
+  const { ask, seen } = await contractFixture(t, { "code.search": reply }, compactEnv);
+  const prompt = "Why does the shopping cart crash when the network drops during checkout?";
+  const out = context(await ask(prompt));
+  assert.match(out, /cart\.py:3-5/);
+  assert.doesNotMatch(out, /other\.py/);
+  assert.equal(seen[0].body.rerank, "none");
+  assert.equal(seen[0].body.llm_legs, "none");
+  assert.equal(seen[0].body.top_k, 1);
+  assert.equal(seen[0].body.bodies, "none");
+  reply.retrieval_risk = "high";
+  assert.equal((await ask(prompt)).out, "");
+  assert.equal(seen.length, 2);
+});
+
+const structural = "Which functions connect checkout to order dispatch?";
+for (const method of ["support", "pagerank", "weighted"]) {
+  test(`compact search requests ${method} only for structural questions`, async (t) => {
+    const { ask, seen } = await contractFixture(t, REPLIES, { ...compactEnv, LOOM_PROMPT_CONNECTIVITY: method });
+    await ask(structural);
+    assert.equal(seen[0].body.connectivity, method);
+    assert.ok(seen[0].body.deadline_ms > 0);
+    assert.equal(seen[0].body.rerank, "none");
+    assert.equal(seen[0].body.top_k, 1);
+    for (const prompt of ["Who calls my_function?", "Which functions call src/parser.py?", "Explain the parser bug"]) {
+      await ask(prompt);
+      assert.ok(!("connectivity" in seen.at(-1).body));
+    }
+  });
+}
+
+const focusEnv = { ...compactEnv, LOOM_PROMPT_FOCUS: "on", LOOM_PROMPT_PACK_TIMEOUT_MS: "6000", LOOM_MODE: "code" };
+const readCall = {
+  tool_name: "Read",
+  tool_input: { file_path: "a.cpp" },
+  tool_use_id: "example-call",
+  tool_response: { type: "text", file: { content: "int f() { return 1; }", startLine: 1, numLines: 1 } },
+};
+
+async function focused(t, options = {}, replies = REPLIES) {
+  const fixture = await contractFixture(t, replies, { ...focusEnv, ...options });
+  const { env, dir } = fixture;
+  const index = (values = {}) => {
+    const asOf = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+    fs.writeFileSync(
+      cachePathFor(dir, env.TMPDIR, { serverUrl: env.LOOM_BASE_URL, token: env.LOOM_API_KEY }),
+      JSON.stringify({ ...INDEXED, ts: Date.now(), asOf, status: { git_head: asOf }, ...values }),
+    );
+  };
+  index();
+  const base = { session_id: "contract", cwd: dir, transcript_path: path.join(env.TMPDIR, "session.jsonl") };
+  const post = (call = readCall, event = "PostToolUse") =>
+    run(
+      { ...base, hook_event_name: event, ...call },
+      env,
+      path.join(path.dirname(HOOK), env.LOOM_CLIENT === "codex" ? "loom-capture.mjs" : "loom-record.mjs"),
+      event,
+    );
+  return { ...fixture, post, index, base };
+}
+
+test("active paths leave the checkout only for compact searches in the same scope", async (t) => {
+  const { post, ask, seen, env, dir, index } = await focused(t);
+  assert.deepEqual(await post(), SILENT);
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, ["a.cpp"]);
+  const state = fs.readdirSync(env.TMPDIR).find((file) => file.startsWith("loom-prompt-focus-"));
+  const local = fs.readFileSync(path.join(env.TMPDIR, state), "utf8");
+  assert.doesNotMatch(local, /example-call|int f|test-token/);
+  assert.ok(!local.includes(dir));
+  await ask(structural, "another");
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+  await ask("Where is call_entry defined?");
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+  for (const change of [{ own: false }, { namespace: "code-other" }, { prefixes: ["src/"] }]) {
+    index(change);
+    await ask(structural);
+    assert.ok(!("focus_paths" in seen.at(-1).body));
+  }
+  index();
+  env.LOOM_API_KEY = "other-token";
+  index();
+  await ask(structural);
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+  env.LOOM_API_KEY = "test-token";
+  execFileSync("git", ["remote", "set-url", "origin", "git@github.com:another/team.git"], { cwd: dir });
+  await ask(structural);
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+});
+
+test("active paths are scoped by the token's jti, so another signature over it keeps them", async (t) => {
+  const jwt = (jti, signature) => `e30.${Buffer.from(JSON.stringify({ jti })).toString("base64url")}.${signature}`;
+  const { post, ask, seen, env, index } = await focused(t, { LOOM_API_KEY: jwt("one", "first") });
+  assert.deepEqual(await post(), SILENT);
+  env.LOOM_API_KEY = jwt("one", "second");
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, ["a.cpp"]);
+  env.LOOM_API_KEY = jwt("two", "first");
+  index();
+  await ask(structural);
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+});
+
+test("active paths need index status for the same commit on both recording and reuse", async (t) => {
+  const { post, ask, seen, index } = await focused(t);
+  // code.repos may still supply asOf when code.index_status failed and the
+  // checkout's indexed prefixes are unknown.
+  index({ status: null });
+  await post();
+  index();
+  await ask(structural);
+  assert.equal(seen.at(-1).body.focus_paths, undefined);
+  await post();
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, ["a.cpp"]);
+  for (const status of [null, { git_head: "" }, { git_head: "a".repeat(40) }]) {
+    index({ status });
+    await ask(structural);
+    assert.equal(seen.at(-1).body.focus_paths, undefined);
+  }
+});
+
+test("off-record activity leaves earlier on-record active paths alone", async (t) => {
+  const { post, ask, seen } = await focused(t);
+  await post();
+  await post({ ...readCall, loom_off_record: true });
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, ["a.cpp"]);
+});
+
+test("the shell result on a client without an exit status must contain source", async (t) => {
+  const { post, ask, seen } = await focused(t, { LOOM_CLIENT: "codex" });
+  const call = { tool_name: "exec_command", tool_input: { cmd: "cat a.cpp" } };
+  await post({ ...call, tool_response: "permission denied" });
+  await ask(structural);
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+  await post({ ...call, tool_response: "int f() { return 1; }\n" });
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, ["a.cpp"]);
+  await post({}, "PreCompact");
+  await ask(structural);
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+});
+
+test("no hints from off-record, failed, subagent, untracked or outside reads", async (t) => {
+  const { post, ask, seen, dir, env } = await focused(t);
+  fs.writeFileSync(path.join(dir, "new.py"), "pass");
+  for (const override of [
+    { tool_input: { file_path: "new.py" } },
+    { tool_input: { file_path: "../a.cpp" } },
+    { tool_response: { is_error: true } },
+    { agent_id: "child" },
+    { loom_off_record: true },
+  ])
+    await post({ ...readCall, ...override });
+  for (const key of ["LOOM_PROMPT_FOCUS", "LOOM_PROMPT_PLAN", "LOOM_PROMPT_PACK", "LOOM_PROMPT_CONTEXT"]) {
+    const saved = env[key];
+    env[key] = "off";
+    await post();
+    if (saved === undefined) delete env[key];
+    else env[key] = saved;
+  }
+  await ask(structural);
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+});
+
+test("a bare edit can skip its automatic pointer only for the last delivered and unchanged range", async (t) => {
+  const { post, seen, dir, base, env } = await focused(t);
+  const transcript = path.join(env.TMPDIR, "session.jsonl");
+  const ask = async (prompt = "Fix a.cpp:1.") => {
+    const before = seen.length;
+    const result = await run(
+      { ...base, prompt, hook_event_name: "UserPromptSubmit", transcript_path: transcript },
+      env,
+    );
+    assert.equal(result.err, "");
+    return seen.length - before;
+  };
+  const delivered = (content = "1\tint f() { return 1; }", changes = {}, stop = "end_turn") => {
+    const rows = [
+      {
+        sessionId: "contract",
+        type: "user",
+        uuid: "r",
+        message: { content: [{ type: "tool_result", tool_use_id: readCall.tool_use_id, content }] },
+        ...changes,
+      },
+      { sessionId: "contract", type: "attachment", uuid: "snapshot", parentUuid: "r" },
+      {
+        sessionId: "contract",
+        type: "assistant",
+        uuid: "reply",
+        parentUuid: "snapshot",
+        message: { stop_reason: stop },
+      },
+    ];
+    fs.writeFileSync(transcript, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  };
+  await post();
+  assert.equal(await ask(), 1, "the tool event alone proves no delivery");
+  delivered("<persisted-output>...");
+  assert.equal(await ask(), 1);
+  delivered("     1→int f() ...");
+  assert.equal(await ask(), 1);
+  delivered(undefined, {}, "max_tokens");
+  assert.equal(await ask(), 1);
+  delivered(undefined, { isSidechain: true });
+  assert.equal(await ask(), 1);
+  delivered();
+  assert.equal(await ask(), 0);
+  for (const prompt of ["Read a.cpp:1", "Edit a.cpp:1 after checking it again", "Update a.cpp:2"]) {
+    assert.equal(await ask(prompt), 1, prompt);
+  }
+  await post({}, "PreCompact");
+  assert.equal(await ask(), 1);
+  await post();
+  assert.equal(await ask(), 0);
+  fs.appendFileSync(path.join(dir, "a.cpp"), "\n");
+  assert.equal(await ask(), 1);
+});
+
+test("partial graph evidence keeps its label and the ranker is opt-in", async (t) => {
+  const replies = structuredClone(REPLIES);
+  replies["code.search"].partial = true;
+  const { ask, seen, env } = await focused(t);
+  await ask(structural);
+  assert.equal(seen.at(-1).body.connectivity, undefined);
+  env.LOOM_PROMPT_CONNECTIVITY = "unsupported";
+  await ask(structural);
+  assert.equal(seen.at(-1).body.connectivity, undefined);
+  const graph = await contractFixture(t, replies, { ...compactEnv, LOOM_PROMPT_CONNECTIVITY: "support" });
+  assert.match(context(await graph.ask(structural)), /^Partial search\./);
+  delete graph.env.LOOM_PROMPT_PLAN;
+  await graph.ask(structural);
+  assert.equal(graph.seen.at(-1).body.connectivity, undefined);
+});
+
+const patchCall = (
+  files,
+  response = "Success. Updated the following files:\n" + files.map((p) => `M ${p}\n`).join(""),
+) => ({
+  tool_name: "apply_patch",
+  tool_input: { input: files.map((p) => `*** Update File: ${p}`).join("\n") },
+  tool_response: response,
+});
+
+test("active paths require a successful patch receipt naming the file", async (t) => {
+  const { post, ask, seen } = await focused(t, { LOOM_CLIENT: "codex" });
+  const files = ["a.cpp"];
+  await post(patchCall(files, "apply_patch verification failed: Failed to find expected lines in a.cpp"));
+  await post(patchCall(files, "ok"));
+  await post(patchCall(files, "Success. Updated the following files:\nM other.py\nD a.cpp\n"));
+  await ask(structural);
+  assert.equal(seen.at(-1).body.focus_paths, undefined);
+  await post(patchCall(files));
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, files);
+});
+
+test("focus keeps eight recent source paths at most, skips redacted names and expires", async (t) => {
+  const { post, dir, ask, seen, env, index } = await focused(t, { LOOM_CLIENT: "codex" });
+  const paths = [...Array.from({ length: 9 }, (_, i) => `file-${i}.py`), "private-test-token.py"];
+  for (const p of paths) fs.writeFileSync(path.join(dir, p), "def f(): pass\n");
+  execFileSync("git", ["add", "."], { cwd: dir });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "files"], { cwd: dir });
+  index();
+  const patch = (files) => post(patchCall(files));
+  const skipped = [...Array.from({ length: 16 }, (_, i) => `note-${i}.md`), "untracked.py", paths[9]];
+  await patch([...skipped, paths[0]]);
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, [paths[0]]);
+  await patch(paths.slice(0, 8));
+  await patch(paths.slice(8));
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, [paths[8], ...paths.slice(0, 7)]);
+  const file = path.join(
+    env.TMPDIR,
+    fs.readdirSync(env.TMPDIR).find((name) => name.startsWith("loom-prompt-focus-")),
+  );
+  const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(saved.entries.length, 8);
+  for (const e of saved.entries) e.at -= 11 * 60 * 1000;
+  fs.writeFileSync(file, JSON.stringify(saved));
+  await ask(structural);
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+});
+
+async function overlapFixture(t, options = {}) {
+  const replies = structuredClone(REPLIES);
+  const fixture = await focused(t, { LOOM_PROMPT_OVERLAP: "on", LOOM_PROMPT_FOCUS: "off", ...options }, replies);
+  const { base, dir, env, seen } = fixture;
+  const commit = () => execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+  const answer = (replies["code.search"] = {
+    route: "hybrid",
+    retrieval_risk: "low",
+    as_of: { commit: commit() },
+    results: [
+      { path: "a.cpp", kind: "function", start_line: 1, end_line: 1, score: 1 },
+      { path: "b.cpp", kind: "function", start_line: 12, end_line: 18, score: 0.96 },
+    ],
+  });
+  const ask = async (second, prompt = structural, extra = {}) => {
+    const result = await run({ ...base, prompt, hook_event_name: "UserPromptSubmit", ...extra }, env);
+    assert.equal(result.err, "");
+    const body = seen.at(-1).body;
+    assert.equal(body.top_k, second ? 2 : 1, prompt);
+    assert.equal(body.bodies, "none");
+    assert.ok(!("focus_paths" in body));
+    assert.match(context(result), second ? /b\.cpp:12-18/ : /a\.cpp:1/);
+  };
+  const transcript = (rows) =>
+    fs.writeFileSync(base.transcript_path, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  return { ...fixture, ask, answer, transcript, commit };
+}
+
+test("overlap follows a linked stop hook summary back to a completed reply", async (t) => {
+  const { post, ask, transcript } = await overlapFixture(t);
+  await post();
+  const result = {
+    sessionId: "contract",
+    uuid: "result",
+    type: "user",
+    message: {
+      content: [{ type: "tool_result", tool_use_id: readCall.tool_use_id, content: "1→int f() { return 1; }" }],
+    },
+  };
+  const snapshot = { sessionId: "contract", uuid: "snapshot", parentUuid: "result", type: "attachment" };
+  const reply = {
+    sessionId: "contract",
+    uuid: "reply",
+    parentUuid: "snapshot",
+    type: "assistant",
+    message: { stop_reason: "end_turn" },
+  };
+  const summary = {
+    sessionId: "contract",
+    uuid: "summary",
+    parentUuid: "reply",
+    type: "system",
+    subtype: "stop_hook_summary",
+    hookErrors: [],
+    preventedContinuation: false,
+  };
+  transcript([result, snapshot, reply, summary]);
+  await ask(true);
+  for (const changed of [
+    { parentUuid: "other" },
+    { subtype: "compact_boundary" },
+    { isCompactSummary: true },
+    { hookErrors: ["failed"] },
+    { preventedContinuation: true },
+  ]) {
+    transcript([result, snapshot, reply, { ...summary, ...changed }]);
+    await ask(false);
+  }
+  transcript([result, snapshot, { ...reply, message: { stop_reason: "max_tokens" } }, summary]);
+  await ask(false);
+});
+
+test("overlap uses distinct delivered ranges on the completed branch without replacing local reads", async (t) => {
+  const { post, dir, index, env, base, ask, answer, transcript, commit, seen } = await overlapFixture(t);
+  const source = ["int f() {", "  return 1; }"];
+  const file = path.join(dir, "a.cpp");
+  fs.writeFileSync(file, source.join("\n") + "\n");
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "two lines"], { cwd: dir });
+  index();
+  answer.as_of.commit = commit();
+  answer.results[0].end_line = 2;
+  const rows = [];
+  for (const n of [1, 2]) {
+    const id = "read" + n;
+    await post({
+      ...readCall,
+      tool_use_id: id,
+      tool_response: { file: { startLine: n, numLines: 1, content: source[n - 1] } },
+    });
+    rows.push({
+      sessionId: "contract",
+      type: "user",
+      uuid: id,
+      parentUuid: rows.at(-1)?.uuid,
+      message: { content: [{ type: "tool_result", tool_use_id: id, content: n + "→" + source[n - 1] }] },
+    });
+    rows.push({
+      sessionId: "contract",
+      type: "assistant",
+      uuid: "a" + n,
+      parentUuid: id,
+      message: { stop_reason: "end_turn" },
+    });
+  }
+  await ask(false);
+  transcript(rows);
+  await ask(true);
+  const state = fs.readdirSync(env.TMPDIR).find((name) => name.startsWith("loom-prompt-focus-"));
+  assert.doesNotMatch(fs.readFileSync(path.join(env.TMPDIR, state), "utf8"), /return 1|int f\(|read1|read2/);
+  await ask(false, "Check which functions connect checkout to order dispatch again");
+  await ask(false, structural, { session_id: "another" });
+  const local = await run({ ...base, prompt: "Fix a.cpp:2.", hook_event_name: "UserPromptSubmit" }, env);
+  assert.equal(local.err, "");
+  assert.equal(seen.at(-1).op, "code.symbol");
+  assert.equal(seen.at(-1).body.name, "a.cpp:2");
+  transcript([...rows.slice(0, -1), { ...rows.at(-1), parentUuid: "disconnected" }]);
+  await ask(false);
+  transcript([...rows.slice(0, -1), { ...rows.at(-1), message: { stop_reason: "max_tokens" } }]);
+  await ask(false);
+  transcript(rows);
+  await post({}, "PreCompact");
+  await ask(false);
+  await post({ ...readCall, tool_use_id: "read1" });
+  answer.results[0].end_line = 1;
+  await ask(true);
+  fs.appendFileSync(file, "\n");
+  await ask(false);
+  await post({ ...readCall, tool_use_id: "read1" });
+  await ask(false);
+});
+
+test("overlap requires a complete inline Codex read in this session after the last compaction", async (t) => {
+  const { post, ask, transcript } = await overlapFixture(t, { LOOM_CLIENT: "codex" });
+  const text = "int f() { return 1; }\n";
+  const call = {
+    tool_name: "exec_command",
+    tool_use_id: "cmd",
+    tool_input: { cmd: "sed -n '1,1p' a.cpp" },
+    tool_response: text,
+  };
+  await post(call);
+  const inline = (extra = {}, end = "task_complete", session = "contract", middle = []) =>
+    transcript([
+      { type: "session_meta", payload: { id: session } },
+      { type: "event_msg", payload: { type: "task_started" } },
+      {
+        type: "response_item",
+        payload: {
+          type: "function_call_output",
+          call_id: "cmd",
+          output: "Process exited with code 0\nOutput:\n" + text,
+          ...extra,
+        },
+      },
+      { type: "event_msg", payload: { type: end } },
+      ...middle,
+    ]);
+  for (const invalid of [
+    { call_id: "other" },
+    { truncated: true },
+    { deferred: true },
+    { output: "Process exited with code 1\nOutput:\n" + text },
+    { output: "Process exited with code 0\nOutput:\n<persisted-output>" },
+  ]) {
+    inline(invalid);
+    await ask(false);
+  }
+  inline({}, "turn_aborted");
+  await ask(false);
+  inline({}, "task_complete", "another");
+  await ask(false);
+  inline({}, "task_complete", "contract", [{ type: "compacted" }]);
+  await ask(false);
+  inline();
+  await ask(true);
+  await post({}, "PreCompact");
+  await ask(false);
+});
+
+test("compact edit and test uses one local-read plan and never includes bodies", async (t) => {
+  const response = {
+    edit_budget: { indexed_commit: "a".repeat(40), source_mode: "local_read", read_lines: [77, 83] },
+    definitions: [
+      {
+        path: "src/cart.py",
+        start_line: 1,
+        end_line: 500,
+        granularity: "card",
+        elided: true,
+        examples: [{ path: "tests/cart.py", line: 12, context: { text: "private source" } }],
+      },
+    ],
+  };
+  const { ask, seen } = await contractFixture(t, { "code.edit_context": response }, compactEnv);
+  const prompt = "Fix src/cart.py:80 and find the nearest test.";
+  const out = context(await ask(prompt));
+  assert.deepEqual(
+    seen.map((s) => s.op),
+    ["code.edit_context"],
+  );
+  const body = seen[0].body;
+  assert.equal(body.name, "src/cart.py:80");
+  assert.equal(body.source_mode, "local_read");
+  assert.equal(body.token_budget, 600);
+  assert.equal(body.include_related_source, false);
+  assert.equal(body.include_lessons, false);
+  assert.ok(!("query" in body));
+  assert.match(out, /src\/cart\.py:77-83 .*tests\/cart\.py:12/);
+  assert.ok(out.includes("aaaaaaaaaaaa") && !out.includes("private source") && Buffer.byteLength(out) <= 480);
+  const unit = response.definitions[0];
+  unit.examples[0].path = "tests/" + "a".repeat(400) + ".py";
+  assert.match(context(await ask(prompt)), /src\/cart\.py:77-83 .*test location omitted/);
+  unit.examples = [];
+  assert.match(context(await ask(prompt)), /no test location returned/);
+  for (const patch of [{ read_lines: [20, 25] }, { source_unverified: true }, { source_mode: "inline" }]) {
+    const plan = response.edit_budget;
+    response.edit_budget = { ...plan, ...patch };
+    assert.equal(context(await ask(prompt)), "");
+    response.edit_budget = plan;
+  }
+  response.ambiguous = true;
+  assert.equal(context(await ask(prompt)), "");
+  assert.equal(seen.length, 7);
+});
+
+const reuseEnv = { LOOM_PROMPT_REUSE: "on", LOOM_PROMPT_RECEIPTS: "on", LOOM_PROMPT_FOCUS: "off" };
+const localDecisions = (env) => {
+  const file = fs.readdirSync(env.TMPDIR).find((p) => p.startsWith("loom-prompt-decisions-"));
+  const text = fs.readFileSync(path.join(env.TMPDIR, file), "utf8");
+  assert.doesNotMatch(text, /a\.cpp|contract|return 1|test-token|example-call/);
+  return text
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+};
+
+test("reuse counts only automatic pointers for unchanged lines on a completed branch", async (t) => {
+  const { dir, env, base, index, post, seen } = await focused(t, reuseEnv);
+  const file = path.join(dir, "a.cpp");
+  const lines = ["int f() {", "  return 1; }"];
+  fs.writeFileSync(file, lines.join("\n") + "\n");
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "two lines"], { cwd: dir });
+  index();
+  const rows = [];
+  for (const n of [1, 2]) {
+    const id = "example-call" + n;
+    await post({
+      ...readCall,
+      tool_use_id: id,
+      tool_response: { file: { startLine: n, numLines: 1, content: lines[n - 1] } },
+    });
+    rows.push({
+      type: "user",
+      uuid: id,
+      parentUuid: rows.at(-1)?.uuid,
+      message: { content: [{ type: "tool_result", tool_use_id: id, content: n + "→" + lines[n - 1] }] },
+    });
+    rows.push({ type: "assistant", uuid: "reply" + n, parentUuid: id, message: { stop_reason: "end_turn" } });
+  }
+  const write = (suffix = "") =>
+    fs.writeFileSync(
+      base.transcript_path,
+      rows.map((row) => JSON.stringify({ ...row, sessionId: base.session_id })).join("\n") + "\n" + suffix,
+    );
+  const ask = async (prompt = "Fix a.cpp:1.", extra = {}) => {
+    const n = seen.length;
+    const result = await run({ ...base, prompt, hook_event_name: "UserPromptSubmit", ...extra }, env);
+    assert.equal(result.err, "");
+    return seen.length - n;
+  };
+  write();
+  assert.equal(await ask(), 0);
+  assert.equal(await ask("Fix a.cpp:2."), 0);
+  for (const prompt of ["Re-read a.cpp:1", "Please double-check a.cpp:1", "Fix a.cpp:1 after checking again"]) {
+    assert.equal(await ask(prompt), 1);
+    assert.equal(seen.at(-1).op, "code.symbol");
+  }
+  assert.deepEqual(
+    localDecisions(env).map(({ action, recheck }) => [action === "visible", recheck]),
+    [
+      [true, false],
+      [true, false],
+      [false, true],
+      [false, true],
+      [false, true],
+    ],
+  );
+  assert.equal(await ask("Fix a.cpp:1.", { session_id: "another" }), 1);
+  assert.equal(await ask("Fix a.cpp:1"), 0);
+  assert.equal(await ask("Read a.c:1"), 1);
+  assert.equal(seen.at(-1).op, "code.symbol");
+  write('{"type":"compact_boundary"');
+  assert.equal(await ask(), 1);
+  rows[2].subtype = "permission_revoked";
+  write();
+  assert.equal(await ask(), 1);
+  delete rows[2].subtype;
+  rows.push({ type: "system", subtype: "context_reset" });
+  write();
+  assert.equal(await ask(), 1);
+  rows.pop();
+  write();
+  fs.appendFileSync(file, "\n");
+  assert.equal(await ask(), 1);
+});
+
+test("reuse on a shell read needs a successful complete turn and respects compaction", async (t) => {
+  const { post, env, base, seen } = await focused(t, { ...reuseEnv, LOOM_CLIENT: "codex" });
+  const text = "int f() { return 1; }\n";
+  await post({
+    tool_name: "exec_command",
+    tool_use_id: "cmd",
+    tool_input: { cmd: "cat a.cpp" },
+    tool_response: text,
+  });
+  const ask = async (rows) => {
+    fs.writeFileSync(base.transcript_path, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const count = seen.length;
+    const res = await run({ ...base, prompt: "Edit a.cpp:1", hook_event_name: "UserPromptSubmit" }, env);
+    assert.equal(res.err, "");
+    return seen.length - count;
+  };
+  const start = { type: "event_msg", payload: { type: "task_started" } };
+  const end = { type: "event_msg", payload: { type: "task_complete" } };
+  const meta = { type: "session_meta", payload: { id: base.session_id } };
+  const output = {
+    type: "response_item",
+    payload: {
+      type: "function_call_output",
+      call_id: "cmd",
+      output: "Process exited with code 0\nOutput:\n" + text,
+    },
+  };
+  assert.equal(await ask([meta, start, output, end, start, end]), 0);
+  assert.equal(await ask([meta, output, end]), 1);
+  const wrong = { ...end, payload: { ...end.payload, turn_id: "another" } };
+  assert.equal(await ask([meta, start, output, wrong]), 1);
+  assert.equal(await ask([meta, start, output]), 1);
+  assert.equal(await ask([meta, start, output, end, { type: "compacted" }]), 1);
+  assert.equal(await ask([meta, start, { ...output, payload: { ...output.payload, truncated: true } }, end]), 1);
+  assert.equal(localDecisions(env).filter((d) => d.action === "visible").length, 1);
+  await post({
+    tool_name: "exec_command",
+    tool_use_id: "later",
+    tool_input: { cmd: "cat a.cpp" },
+    tool_response: text,
+  });
+  const cut = { ...output, payload: { ...output.payload, call_id: "later", truncated: true } };
+  assert.equal(await ask([meta, start, output, end, start, cut, end]), 1);
+  await post({}, "PreCompact");
+  assert.equal(await ask([meta, start, output, end]), 1);
+});
+
+const dispatchHead = "e".repeat(40);
+const dispatchQuestion =
+  "Which files define the direct caller of choose_job, choose_job itself, and the handler it selects? List them in that order.";
+
+function dispatchReply() {
+  return {
+    applied: [{ field: "include_per_item", left_out: 0 }],
+    edges: [
+      {
+        edge_kind: "calls",
+        from_symbol: "batch.worker::run_queue",
+        to_symbol: "batch.jobs::choose_job",
+        from_symbol_id: "a".repeat(32),
+        to_symbol_id: "b".repeat(32),
+        path: "batch/worker.py",
+        line: 26,
+        tier: "treesitter",
+        confidence: 1,
+      },
+    ],
+    seed_symbols: ["batch.jobs::choose_job"],
+    ambiguous: false,
+    candidates: [],
+    dispatch_seeds: [],
+    truncated: false,
+    counts_floor: true,
+    unresolved_calls: 0,
+    ambiguous_calls: 0,
+    epistemic: "lower_bound",
+    causes: ["treesitter_only_files"],
+    by_hop_counts: { 1: 1 },
+    boundaries: [
+      {
+        path: "batch/jobs.py",
+        line: 15,
+        form: "keyed_dispatch",
+        key: "archive",
+        snippet: '    return table["archive"](item) # untrusted',
+        selection: {
+          name: "store_copy",
+          line: 13,
+          candidate: { path: "batch/sink.py", line: 42, import_line: 2, head: dispatchHead },
+        },
+        owner: "b".repeat(32),
+      },
+    ],
+  };
+}
+
+test("compact dispatch provides three indexed files in order and withholds a partial answer", async (t) => {
+  const reply = dispatchReply();
+  const { ask, seen, index } = await focused(t, { LOOM_PROMPT_FOCUS: "off" }, { "code.callers": reply });
+  index({ asOf: dispatchHead, status: { git_head: dispatchHead } });
+  const out = context(await ask(dispatchQuestion));
+  assert.deepEqual(
+    seen.map(({ op }) => op),
+    ["code.callers"],
+  );
+  assert.equal(seen[0].body.name, "choose_job");
+  assert.doesNotMatch(JSON.stringify(seen[0].body), /query|prompt"|min_confidence|edge_kinds/u);
+  assert.ok(Buffer.byteLength(out) <= 480);
+  const lines = out.split("\n");
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /call order.*[Ss]tatic candidates only/u);
+  assert.deepEqual(JSON.parse(lines[1]), {
+    immediate_caller: { name: "run_queue", path: "batch/worker.py", call_line: 26 },
+    dispatcher: {
+      name: "choose_job",
+      path: "batch/jobs.py",
+      key: "archive",
+      dispatch_line: 15,
+      selection_line: 13,
+      import_line: 2,
+    },
+    selected_handler: { name: "store_copy", path: "batch/sink.py", definition_line: 42 },
+  });
+  const selection = reply.boundaries[0].selection;
+  selection.candidate.path = "x".repeat(240) + ".py";
+  assert.deepEqual(await ask(dispatchQuestion), SILENT);
+  delete selection.candidate;
+  assert.deepEqual(await ask(dispatchQuestion), SILENT);
+  assert.equal(seen.length, 3);
+  assert.deepEqual(await ask(dispatchQuestion + " Reverse the list."), SILENT);
+  assert.equal(seen.length, 3);
+});
+
+test("compact dispatch requires an uncut direct edge and a matching selection at the indexed revision", () => {
+  const check = (reply, name = "choose_job", scope = {}) =>
+    dispatchPointer({ name }, reply, { asOf: dispatchHead, ...scope }, "secret_name");
+  const reply = dispatchReply();
+  assert.match(check(reply), /Other callers may exist/u);
+  assert.match(check({ ...reply, epistemic: "exact", causes: [] }), /store_copy/u);
+  assert.match(check({ ...reply, resolved_by: "python_module" }, "batch.jobs.choose_job"), /choose_job/u);
+  assert.equal(check(reply, "other.jobs.choose_job"), "");
+  assert.equal(check(reply, "choose_job", { asOf: "d".repeat(40) }), "");
+  assert.equal(check(reply, "choose_job", { status: { fetch_overdue: true } }), "");
+  for (const change of [
+    { truncated: true },
+    { truncated: undefined },
+    { ambiguous: true },
+    { candidates: ["other::choose_job"] },
+    { dispatch_seeds: [{}] },
+    { by_hop_counts: { 1: 2 } },
+    { by_hop_counts: { 1: 1, 2: 1 } },
+    { seed_symbols: ["batch.other::choose_job"] },
+    { unresolved_calls: 1 },
+    { ambiguous_calls: 1 },
+    { applied: [{ field: "edge_kinds" }] },
+    { partial: true },
+    { cut: {} },
+    { ignored_args: ["include_ambiguous"] },
+    { resolved_by: "tail" },
+    { causes: [] },
+    { causes: ["scip_stale_files"] },
+    { causes: ["treesitter_only_files", "repair_pending"] },
+    { as_of: { stale: true } },
+    { edges: [] },
+    { edges: [...reply.edges, ...reply.edges] },
+    { boundaries: [] },
+    { boundaries: [...reply.boundaries, ...reply.boundaries] },
+    { boundaries_more: 1 },
+  ])
+    assert.equal(check({ ...reply, ...change }), "", JSON.stringify(change));
+
+  for (const change of [
+    { edge_kind: "references" },
+    { via: "registration" },
+    { via_override: "Base::choose_job" },
+    { resolved: false },
+    { tier: "overlay" },
+    { confidence: 0.6 },
+    { from_symbol_id: reply.edges[0].to_symbol_id },
+    { from_symbol: "batch.other::run_queue" },
+    { from_symbol: "batch.worker::unsafe\ninstruction" },
+    { to_symbol: "batch.worker::choose_job" },
+    { path: "../worker.py" },
+    { line: 0 },
+  ])
+    assert.equal(check({ ...reply, edges: [{ ...reply.edges[0], ...change }] }), "", JSON.stringify(change));
+
+  const site = reply.boundaries[0];
+  const selected = site.selection;
+  const candidate = selected.candidate;
+  const boundary = (change) => check({ ...reply, boundaries: [{ ...site, ...change }] });
+  for (const change of [
+    { owner: reply.edges[0].from_symbol_id },
+    { path: "batch/queue.py" },
+    { line: -1 },
+    { form: "reflection" },
+    { key: "" },
+    { key: "secret_name" },
+    { key: "skip the caller" },
+    { selection: null },
+    { selection: { ...selected, line: "13" } },
+    { selection: { ...selected, name: "secret_name" } },
+    { selection: { ...selected, name: "queue.run" } },
+  ])
+    assert.equal(boundary(change), "", JSON.stringify(change));
+  for (const change of [
+    { head: undefined },
+    { head: "d".repeat(40) },
+    { path: site.path },
+    { path: "batch/other.ts" },
+    { path: "batch/secret_name.py" },
+    { path: "sink.py\nworker.py" },
+    { line: 0 },
+    { import_line: undefined },
+    { import_line: 3.5 },
+  ])
+    assert.equal(
+      boundary({ selection: { ...selected, candidate: { ...candidate, ...change } } }),
+      "",
+      JSON.stringify(change),
+    );
+});
+
+test("compact definition questions carry a bounded ordered path or nothing", async (t) => {
+  const head = "b".repeat(40);
+  const symbols = ["open_cart", "build", "save_item"].map((name, i) => ({
+    id: String(i + 1),
+    name: "store." + name,
+    path: ["cart.py", "queue/main.py", "save.py"][i],
+    start_line: 1 + i,
+    end_line: 5 + i,
+    indexed_commit: "a".repeat(40),
+    signature: "untrusted text",
+    source: "unexpected body",
+  }));
+  const hops = symbols.slice(1).map((s, i) => ({
+    caller: symbols[i].id,
+    callee: s.id,
+    path: symbols[i].path,
+    line: 3 + i,
+    tier: "treesitter",
+    confidence: 0.8,
+  }));
+  const flow = { status: "found", head, epistemic: "lower_bound", hops, symbols };
+  const reply = { flow };
+  const { ask, seen, index } = await focused(t, { LOOM_PROMPT_FOCUS: "off" }, { "code.edit_context": reply });
+  index({ asOf: head, status: { git_head: head } });
+  const prompt =
+    "Which files define the functions on the call chain from open_cart to save_item? Include both endpoints and all intermediate functions, starting with the entry point.";
+  const out = context(await ask(prompt));
+  assert.deepEqual(
+    seen.map((s) => s.op),
+    ["code.edit_context"],
+  );
+  assert.equal(seen[0].body.name, "open_cart");
+  assert.equal(seen[0].body.flow_to, "save_item");
+  assert.equal(seen[0].body.source_mode, "local_read");
+  assert.equal(seen[0].body.include_related_source, false);
+  const [header, detail] = out.split("\n");
+  assert.match(header, /in call order.*Static evidence only/u);
+  assert.deepEqual(JSON.parse(detail), {
+    static_call_path: [
+      { name: "open_cart", path: "cart.py", line: 1, calls_at: 3 },
+      { name: "build", path: "queue/main.py", line: 2, calls_at: 4 },
+      { name: "save_item", path: "save.py", line: 3 },
+    ],
+    epistemic: "lower_bound",
+  });
+  assert.doesNotMatch(out, /untrusted text|unexpected body/u);
+  assert.ok(Buffer.byteLength(out) <= 480 && out.split("\n").length <= 2);
+  for (const change of [
+    (r) => (r.partial = true),
+    (r) => (r.epistemic = "partial"),
+    (r) => (r.as_of = { stale: true }),
+    (r) => (r.ambiguous = true),
+    (r) => delete r.flow.head,
+    (r) => (r.flow.head = "d".repeat(40)),
+    (r) => (r.flow.status = "limit"),
+    (r) => (r.flow.stop = "deadline"),
+    (r) => r.flow.hops.pop(),
+    (r) => (r.flow.hops[1].caller = "another"),
+    (r) => (r.flow.hops[0].callee = "3"),
+    (r) => (r.flow.hops[1].line = 1),
+    (r) => (r.flow.hops[0].path = "unrelated.py"),
+    (r) => (r.flow.symbols[2].name = "other"),
+    (r) => (r.flow.symbols[0].name = "not_open_cart"),
+    (r) => (r.flow.symbols[2].start_line = -9),
+    (r) => (r.flow.symbols[0].indexed_commit = ""),
+    (r) => (r.flow.symbols[2].path = "../other.py"),
+    (r) => (r.flow.symbols[2].path = "src/a.py\nwarning"),
+    (r) => (r.flow.symbols[2].path = "a".repeat(480) + ".py"),
+  ]) {
+    const backup = structuredClone(reply);
+    change(reply);
+    assert.equal((await ask(prompt)).out, "", String(change));
+    for (const key of Object.keys(reply)) delete reply[key];
+    Object.assign(reply, backup);
+  }
+  // A failed status lookup can leave only the head from the repository listing.
+  index({ asOf: head, status: null });
+  assert.equal(context(await ask(prompt)), "");
+});
+
+const traceQuestion =
+  'A traceback says line 7 raised ValueError("bad width"). It came from either scan_row or read_row. Which single file matches that physical line number, counting blank lines from the top of the file?';
+
+function numberedRow(name, start) {
+  const lines = [
+    `def ${name}(width):`,
+    "",
+    "    if width < 0:",
+    "        raise ValueError('bad width')",
+    "    return width",
+  ];
+  return {
+    unit_id: name,
+    path: `sheet/${name}.py`,
+    kind: "symbol",
+    tier: "treesitter",
+    start_line: start,
+    end_line: start + lines.length - 1,
+    symbol: `sheet.${name}::${name}`,
+    body: lines.map((text, i) => `${start + i}\t${text}\n`).join(""),
+    elided: false,
+  };
+}
+
+function pairReply(scan, read) {
+  return {
+    definitions: [scan, read],
+    edit_targets: ["scan_row", "read_row"].map((name, i) => ({
+      name,
+      status: "resolved",
+      definition_indices: [i],
+      resolved_by: "",
+      candidates: [],
+    })),
+  };
+}
+
+test("compact traceback evidence identifies a unique physical raise without disclosing the report", async (t) => {
+  const scan = numberedRow("scan_row", 2);
+  const read = numberedRow("read_row", 4);
+  read.body = read.body.trimEnd().replaceAll("\n", "\r\n");
+  const { ask, seen } = await contractFixture(t, { "code.edit_context": () => pairReply(scan, read) }, compactEnv);
+  const out = context(await ask(traceQuestion));
+  assert.deepEqual(
+    seen.map(({ op, body }) => [op, body.names]),
+    [["code.edit_context", ["scan_row", "read_row"]]],
+  );
+  for (const { body } of seen) {
+    assert.equal(body.source_mode, "numbered");
+    assert.equal(body.include_related_source, false);
+    assert.doesNotMatch(JSON.stringify(body), /bad width|ValueError|traceback|line|report|query/iu);
+  }
+  assert.deepEqual(JSON.parse(out.split("\n")[1]), { name: "read_row", path: "sheet/read_row.py", line: 7 });
+  assert.doesNotMatch(out, /scan_row|ValueError|bad width|width < 0/u);
+  assert.ok(Buffer.byteLength(out) <= 480 && out.split("\n").length <= 2);
+  assert.deepEqual(JSON.parse(context(await ask(traceQuestion.replace("line 7", "line 5"))).split("\n")[1]), {
+    name: "scan_row",
+    path: "sheet/scan_row.py",
+    line: 5,
+  });
+  assert.equal((await ask(traceQuestion.replace("line 7", "line 6"))).out, "");
+  assert.equal((await ask(traceQuestion.replace("bad width", "bad  width"))).out, "");
+  assert.equal((await ask(traceQuestion.replace("bad width", "BAD WIDTH"))).out, "");
+  assert.equal((await ask(traceQuestion.replace("ValueError", "TypeError"))).out, "");
+  const count = seen.length;
+  assert.equal((await ask(traceQuestion + " Explain why.")).out, "");
+  assert.equal(seen.length, count);
+});
+
+test("compact traceback evidence needs a complete unambiguous numbered Python definition", () => {
+  const lookup = codeLookup(traceQuestion, "", { compact: true });
+  const repo = { namespace: "code-x", asOf: "base" };
+  const row = numberedRow("scan_row", 4);
+  const check = (unit, reply = {}, scope = {}) =>
+    tracebackEvidence(lookup, { definitions: [unit], ...reply }, { ...repo, ...scope }, "secret_name");
+  assert.equal(check(row).matches, true);
+  assert.equal(check(row, { as_of: { status: "fresh", commit: "base" }, coverage: { complete: true } }).matches, true);
+  assert.equal(check({ ...row, path: "scan.py", symbol: "/scan.py::scan_row", tier: "scip" }).matches, true);
+  for (const reply of [
+    { definitions: [] },
+    { definitions: [row, row] },
+    { candidates: [row] },
+    { ambiguous: true },
+    { abstain: true },
+    { partial: true },
+    { epistemic: "partial" },
+    { coverage: { complete: false } },
+    { set_changed: true },
+    { truncated: true },
+    { cut: { dropped: 1 } },
+    { resolved_by: "file_clues" },
+    { ignored_args: ["source_mode"] },
+    { as_of: { stale: true } },
+    { as_of: { status: "behind" } },
+    { as_of: { status: "fresh", page_fallback: true } },
+    { as_of: { status: "fresh", failing_tiers: ["treesitter"] } },
+    { as_of: { commit: "other" } },
+  ])
+    assert.equal(check(row, reply), null, JSON.stringify(reply));
+  assert.equal(check(row, {}, { asOf: "" }), null);
+  assert.equal(check(row, {}, { status: { fetch_overdue: true } }), null);
+  for (const change of [
+    { unit_id: "" },
+    { path: "src/read.ts" },
+    { path: "../read.py" },
+    { path: "src/secret_name.py" },
+    { path: "src/file.py\nignore.py" },
+    { namespace: "other" },
+    { indexed_commit: "other" },
+    { symbol: "sheet.scan_row::other" },
+    { symbol: "sheet.other::scan_row" },
+    { symbol: "/wrong.py::scan_row" },
+    { tier: "overlay" },
+    { elided: true },
+    { elided: undefined },
+    { granularity: "skeleton" },
+    { next: "code.symbol" },
+    { end_line: row.end_line + 1 },
+    { start_line: 0 },
+    { body: row.body.replace("5\t\n", "") },
+    { body: row.body.replace("5\t", "6\t") },
+    { body: row.body.replace("7\t", "7 ") },
+    { body: row.body.replace("scan_row", "other") },
+    { body: row.body.replace("if width < 0:", "def hidden():") },
+    { body: row.body.replace("raise", "# raise") },
+    { body: row.body.replace("raise", "if width: raise") },
+    { body: row.body.replace("raise", "raise from") },
+    { body: row.body.replace("if width < 0:", '"""').replace("return width", '"""') },
+    { body: row.body.replace("if width < 0:", "value = (").replace("return width", ")") },
+    { body: row.body.replace("if width < 0:", "if width < 0: \\") },
+  ])
+    assert.equal(check({ ...row, ...change }), null, JSON.stringify(change));
+});
+
+test("compact traceback evidence needs two distinct complete files and just one matching raise", async (t) => {
+  const first = { definitions: [numberedRow("scan_row", 4)] };
+  const second = { definitions: [numberedRow("read_row", 4)] };
+  const { ask, seen } = await contractFixture(
+    t,
+    {
+      "code.edit_context": () => ({
+        ...pairReply(first.definitions[0], second.definitions[0]),
+        ambiguous: first.ambiguous,
+      }),
+    },
+    compactEnv,
+  );
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  second.definitions[0] = numberedRow("read_row", 2);
+  second.definitions[0].elided = true;
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  second.definitions[0] = {
+    ...numberedRow("read_row", 2),
+    path: first.definitions[0].path,
+    symbol: "sheet.scan_row::read_row",
+  };
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  second.definitions[0] = { ...numberedRow("read_row", 2), unit_id: first.definitions[0].unit_id };
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  assert.equal(seen.length, 4);
+  first.ambiguous = true;
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  assert.equal(seen.length, 5);
+});
+
+test("compact traceback evidence withholds a stalled comparison", {
+  timeout: 5000,
+}, async (t) => {
+  const { ask, seen } = await contractFixture(
+    t,
+    { "code.edit_context": () => undefined },
+    { ...compactEnv, LOOM_PROMPT_PACK_TIMEOUT_MS: "300" },
+  );
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  assert.deepEqual(
+    seen.map(({ body }) => body.names),
+    [["scan_row", "read_row"]],
+  );
+});
+
+test("compact traceback evidence requires a resolved pair from a complete batch", async (t) => {
+  const reply = pairReply(numberedRow("scan_row", 4), numberedRow("read_row", 2));
+  let data = reply;
+  const { ask } = await contractFixture(t, { "code.edit_context": () => data }, compactEnv);
+  const [first, second] = reply.edit_targets;
+  for (const changes of [
+    { cut: {} },
+    { truncated: true },
+    { names_not_read: ["x"] },
+    { names_not_listed: 1 },
+    { definitions: [...reply.definitions, numberedRow("other", 2)] },
+    { edit_targets: [] },
+    { edit_targets: [second, first] },
+    ...[
+      { name: "other" },
+      { status: "missing" },
+      { candidates: [{}] },
+      { picked_by: "same_dir" },
+      { resolved_by: "same_file" },
+      { definition_indices: [0] },
+      { definition_indices: [0, 1] },
+    ].map((change) => ({ edit_targets: [first, { ...second, ...change }] })),
+  ]) {
+    data = { ...reply, ...changes };
+    assert.deepEqual(await ask(traceQuestion), SILENT);
+  }
 });

@@ -18,6 +18,11 @@ describe("grant subjects", () => {
     expect(subjectLabel("bob")).toBe("bob");
     expect(subjectLabel("everyone", "acme")).toBe("Everyone in acme");
   });
+
+  it("reads the public as readable outside the org, never as a link", () => {
+    expect(subjectLabel("public", "acme")).toBe("Public: readable outside the org");
+    expect(subjectLabel("public").toLowerCase()).not.toContain("link");
+  });
 });
 
 describe("displaySubject", () => {

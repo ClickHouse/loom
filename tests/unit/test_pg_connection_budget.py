@@ -372,7 +372,7 @@ async def test_work_that_outlives_its_request_waits_as_background_work() -> None
             reservations = [
                 ctx.run(pg._holding_reservation)
                 for ctx in (
-                    background._outside_lane(),
+                    background.outside_request(),
                     pg.leave_request(contextvars.copy_context()),
                 )
             ]

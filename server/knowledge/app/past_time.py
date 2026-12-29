@@ -54,6 +54,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeGetOutput,
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
+    VectorIndexSkip,
     _SearchHit,
 )
 from server.knowledge.app import (
@@ -72,6 +73,7 @@ from server.knowledge.store import past_time as store
 from server.knowledge.store.documents import DocumentRow, RevisionHead
 from server.memory.app.read_receipts import note_document
 from server.memory.app.search import pg_validation
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.use_guidance import document_guidance
 from server.settings import settings
 
@@ -435,7 +437,7 @@ async def _identified(
         ingested_at=max(r["ingested_at"] for r in ingestion),
         superseded=retired is not None,
         doc_id=head.doc_id,
-        source_class=str(ingestion[0]["source_class"]),
+        source_class=fenced_class(str(ingestion[0]["source_class"])),
         revision=newest.revision,
         as_recorded="identified",
         passages=shown,
@@ -525,8 +527,9 @@ def check_search(input: KnowledgeSearchInput) -> None:
     order by date (its page reads today's rows), live sources, the glossary (it reads
     today's definitions), a filter by source or by creation date, which its legs do not
     apply, a recheck of access (it asks the source now), linked items and the link
-    filters (they read today's links). `search.query` runs it before any of its sections
-    reads, so a refusal answers the whole request."""
+    filters (they read today's links), and the citation prior (it reads today's
+    citations). `search.query` runs it before any of its sections reads, so a refusal
+    answers the whole request."""
     refused = ""
     if input.namespaces:
         refused = "namespaces"
@@ -548,6 +551,8 @@ def check_search(input: KnowledgeSearchInput) -> None:
         refused = "expand"
     elif input.linked_to is not None or input.not_linked is not None:
         refused = "linked_to or not_linked"
+    elif input.citation_prior > 0:
+        refused = "citation_prior"
     if refused:
         raise PastTimeUnsupportedError(
             f"knowledge.search with known_as_of reads one namespace's stored passages in "
@@ -643,6 +648,10 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
                 embedding_model=embedder.model_name,
                 reranked_by=reranked_by,
                 vector_methods=vector.vector_methods(),
+                vector_index_skipped=[
+                    VectorIndexSkip(namespace=namespace, reason=reason)
+                    for namespace, reason in vector.vector_index_skipped()
+                ],
                 lexical_methods=lexical.lexical_methods(),
                 tie_shortlisted_legs=lexical.tie_shortlisted_legs(),
                 coverage=await _coverage(org, ns, asked, found),
@@ -676,7 +685,7 @@ def _query_at(
         source_classes=list(input.source_classes),
         formats=list(input.formats),
         block_types=list(input.block_types),
-        every_token=words if input.match == "all" else [],
+        **live.every_word(input, words),
         docset=live.docset_of(input),
         tokens=words if input.search_mode != "semantic" else [],
         keys=query_keys(input.query) if input.search_mode == "hybrid" else [],

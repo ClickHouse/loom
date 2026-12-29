@@ -44,7 +44,7 @@ async def _nothing(*_, **__):
 
 
 async def _report(*_, **__):
-    return SimpleNamespace(failed=0, sessions=1)
+    return SimpleNamespace(failed=0, failed_sessions=0, sessions=1)
 
 
 def _invoke(family, work, monkeypatch):

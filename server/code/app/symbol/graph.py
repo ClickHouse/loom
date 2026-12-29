@@ -40,10 +40,12 @@ from server.code.app.spans import (
     span_attrs,
     start_stage_wall,
 )
+from server.code.app.symbol.boundaries import dispatch_boundaries
 from server.code.app.symbol.coverage import (
     _CTOR_NOTE,
     EXPANDED_UNREAD,
     MARKS_UNREAD,
+    _compiler_evidence,
     _ctor_edges_absent,
     _declined_outgoing_safe,
     _declined_safe,
@@ -52,8 +54,7 @@ from server.code.app.symbol.coverage import (
     _has_ctor_seed,
     _marked_stale,
     _replaced,
-    _scip_coverage,
-    _scip_stale,
+    repair_gap,
 )
 from server.code.app.symbol.dispatch import (
     _dispatch_missing,
@@ -64,7 +65,7 @@ from server.code.app.symbol.dispatch import (
 from server.code.app.symbol.edges import _pr_overlay, _walk_edges, _with_overlay_seeds
 from server.code.app.symbol.not_found import SymbolNotFoundError
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
-from server.code.domain.index.epistemic import Envelope
+from server.code.domain.index.epistemic import Envelope, RepairGap
 from server.code.domain.index.epistemic import envelope as _envelope
 from server.code.domain.index.overlay_merge import OVERLAY_TIER, OverlayChange
 from server.code.store.index import CodeRepo
@@ -208,6 +209,11 @@ async def _hop(
         if widen
         else _no_candidates(),
     )
+    sites = (
+        await dispatch_boundaries(repo, org, ns, seeds, op=f"code.{direction}")
+        if registered and overlay is None
+        else {}
+    )
     note = _joined_note(walk.note, found.note)
     if found.sure and not (edges_out or input.edge_kinds or input.min_confidence):
         note = _joined_note(note, REGISTERED_NOTE)
@@ -254,6 +260,7 @@ async def _hop(
         candidate_sites=candidate_block,
         registrations=list(found.facts),
         registrations_more=found.more,
+        **sites,
         unresolved_calls=walk.unresolved,
         ambiguous_calls=walk.ambiguous_calls,
         by_hop_counts=walk.by_hop_counts,
@@ -365,13 +372,20 @@ async def graph_walk(
         seed_ids=seed_ids,
         via_for=via_for,
         overlay=overlay,
+        mixed=any(r.get("tier") == "scip" and r.get("tier_ids") for r in seeds),
         via_member=via_member,
     )
     # How low is the floor: declined call sites named like the seed, compiler coverage of
     # the seed files, an override seed without its base. Independent reads, gathered; all
     # fail open.
     seed_paths = list(dict.fromkeys(str(r.get("path") or "") for r in seeds))
-    (unresolved_n, ambiguous_n), scip_paths, dispatch_missing, stale_paths = await _floor_reads(
+    (
+        (unresolved_n, ambiguous_n),
+        scip_paths,
+        dispatch_missing,
+        stale_paths,
+        gap,
+    ) = await _floor_reads(
         repo,
         org,
         ns,
@@ -400,6 +414,7 @@ async def graph_walk(
         dispatch_missing=dispatch_missing,
         ctor_edges_absent=ctor_absent,
         scip_stale=bool(stale_paths),
+        repair_gap=gap,
         truncated=truncated,
     )
     note = _joined_note(note, _stale_note(stale_paths))
@@ -545,38 +560,34 @@ async def _floor_reads(
     dispatch_rows: Any,
     dispatch_attempted: Any,
     overlay: Any,
-) -> tuple[tuple[int, int], set[str], bool, Any]:
+) -> tuple[tuple[int, int], set[str], bool, set[str], RepairGap]:
     """((unresolved, ambiguous), scip-covered seed paths, dispatch seeds missing, stale
-    paths), gathered so a cancelled call takes every read down. The declined count is the
+    paths, repair gap). Cancelling the walk cancels the reads. The declined count is the
     walk's blind spot: sites named like the seed for callers, the seed's own declined call
     sites for callees. A callers answer also counts every file the namespace holds
     marked stale: it may hold the seed's first caller, which no edge or seed path names.
     A callees answer counts the stale files of the symbols it `expanded` past the seeds
     instead: one may hold a call of theirs, which no edge names."""
-    coverage = _scip_coverage(repo, org, ns, seed_paths, seeds)
-    stale = _scip_stale(repo, org, ns, edges_out, seed_paths)
+    compiler = _compiler_evidence(repo, org, ns, seed_paths, seeds, edges_out)
     dispatch_missing = False
     marked: set[str] = set()
     expanded_stale: set[str] = set()
     if direction == "callers":
-        declined, scip_paths, dispatch_missing, stale_paths, marked = await asyncio.gather(
+        declined, (scip_paths, stale_paths), dispatch_missing, marked, gap = await asyncio.gather(
             _declined_safe(repo, org, ns, seeds, overlay),
-            coverage,
+            compiler,
             _dispatch_missing(repo, org, ns, seeds, dispatch_rows, attempted=dispatch_attempted),
-            stale,
             _marked_stale(repo, org, ns),
+            repair_gap(repo, org, ns),
         )
     else:
-        declined, scip_paths, stale_paths, expanded_stale = await asyncio.gather(
+        declined, (scip_paths, stale_paths), expanded_stale, gap = await asyncio.gather(
             _declined_outgoing_safe(repo, org, ns, seeds, overlay),
-            coverage,
-            stale,
+            compiler,
             _expanded_stale(repo, org, ns, expanded),
+            repair_gap(repo, org, ns),
         )
-    # a seed path the compiler tier does not cover is `treesitter_only_files` already
-    served = {e.path for e in edges_out if e.tier == "scip"}
-    stale_paths = {p for p in stale_paths if p in served or p in scip_paths}
-    return declined, scip_paths, dispatch_missing, stale_paths | marked | expanded_stale
+    return declined, scip_paths, dispatch_missing, stale_paths | marked | expanded_stale, gap
 
 
 def _not_found(org: str, ns: str, input: CodeCallersInput, overlay: Any) -> SymbolNotFoundError:

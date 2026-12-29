@@ -14,6 +14,9 @@ import pytest
 
 from tests.unit.test_memory_search_service import StubCH, _q
 
+# The namespace names a read of the chunk table for their parents' keys takes.
+_NAMES = "namespace IN {lk_n:Array(String)}"
+
 
 def _cands(*pairs: tuple[str, int]) -> list[dict[str, Any]]:
     return [
@@ -225,11 +228,63 @@ async def test_neighbor_window_predicates_are_table_qualified_and_deduped() -> N
     # the date joins are present and expose no bare session_id / memory_key
     assert ") AS ss ON ss.ss_session_id = c.session_id" in sql3
     assert ") AS pd ON pd.pd_memory_key = c.parent_memory_key" in sql3
-    # the bare spelling stays inside the parents' own subquery, which joins nothing
-    outer = sql3.replace(
-        sql3[sql3.index("FROM loom.memory_chunks WHERE") : sql3.index("AND NOT (")], ""
+    # the bare spelling stays inside the parents' own subqueries of the chunk table (the
+    # parent-date keys and the unserved parents' identities), which join nothing
+    flat = " ".join(sql3.split())
+    bare = "((session_id = {ns0:String} AND chunk_index BETWEEN"
+    named = f"FROM loom.memory_chunks WHERE org = {{org:String}} AND {_NAMES} AND {bare}"
+    assert flat.count(bare) == flat.count(named) == 2
+    assert flat.count(" chunk_index BETWEEN") == 4  # two arms in each of the two
+
+
+@pytest.mark.asyncio
+async def test_the_neighbour_statement_dates_only_its_windows_parents_and_sessions() -> None:
+    """The separate neighbour statement keys its date joins as stage 2 does, so neither
+    merges the namespace under FINAL: the parent side to the parent keys of the chunks in
+    its windows, read from the chunk table in the same statement (the neighbours' parents
+    are not known before it), and the digest side to the anchors' sessions."""
+    from server.memory.app.retrieval.chunks import _search_memory_chunks
+
+    ch = StubCH()
+    ch.query_all_returns.append(
+        _cands_with_parent(*[(f"s{i}", i, 0.1 + i / 100.0, "p") for i in range(1, 9)])
     )
-    assert "(session_id = {ns" not in outer and " AND chunk_index BETWEEN" not in outer
+    ch.query_all_returns.append(
+        [
+            _union_row("s8", 8, 0.10, neighbor=False, parent="p1"),
+            _union_row("s7", 7, 0.20, neighbor=False, parent="p2"),
+        ]
+    )
+    ch.query_all_returns.append([])
+    q = _q(entity_filter=[], query_text="binoculars trip", top_k=5)
+    await _search_memory_chunks(ch, q, {"q": q.query_vec})
+
+    assert len(ch.query_all_calls) == 3
+    sql3, p3 = ch.query_all_calls[2]
+    flat = " ".join(sql3.split())
+    windows = (
+        "((session_id = {ns0:String} AND chunk_index BETWEEN {lo0:UInt32} AND {hi0:UInt32})"
+        " OR (session_id = {ns1:String} AND chunk_index BETWEEN {lo1:UInt32} AND {hi1:UInt32}))"
+    )
+    parents = flat[flat.index("FROM loom.memory_embeddings FINAL") : flat.index(") AS pd ON")]
+    assert parents.endswith(
+        "AND tombstoned_at IS NULL AND memory_key IN ( SELECT parent_memory_key "
+        f"FROM loom.memory_chunks WHERE org = {{org:String}} AND {_NAMES} AND {windows})"
+        " GROUP BY memory_key "
+    )
+    digests = flat[flat.index("FROM loom.session_summaries FINAL") : flat.index(") AS ss ON")]
+    assert digests.endswith("AND session_id IN {all_sess:Array(String)} GROUP BY session_id ")
+    # the windows the keys are read over are the statement's own
+    assert flat.endswith(
+        "AND ((c.session_id = {ns0:String} AND c.chunk_index BETWEEN {lo0:UInt32} AND {hi0:UInt32})"
+        " OR (c.session_id = {ns1:String} AND c.chunk_index BETWEEN {lo1:UInt32}"
+        " AND {hi1:UInt32}))"
+    )
+    assert p3["all_sess"] == ["s7", "s8"] and p3["lk_n"] == [q.namespace]
+    assert (p3["ns0"], p3["lo0"], p3["hi0"]) == ("s8", 7, 9)
+    assert (p3["ns1"], p3["lo1"], p3["hi1"]) == ("s7", 6, 8)
+    # the statement knows no parent key before its read, so it binds none
+    assert "pd_keys" not in p3 and "{pd_keys:" not in flat
 
 
 # --------------------------------------------------------------------------
@@ -257,14 +312,14 @@ def _union_row(
 def test_stage_one_inherits_the_multiplier_and_carries_no_thread_pin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Stage 1 carries the deployment's codes multiplier, and no `max_threads`
+    """Stage 1 carries the memory class's codes multiplier, and no `max_threads`
     pin on a no-FINAL scan (the threads follow the marks)."""
     from server.memory.app.retrieval.chunks import _chunk_candidates_sql
     from server.settings import settings
 
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     sql = _chunk_candidates_sql(60, "")
-    multiplier = float(settings.vector_search_quantized_fetch_multiplier)
+    multiplier = float(settings.vector_codes_first_multiplier_memory)
     assert f"vector_search_index_fetch_multiplier = {multiplier}" in sql
     assert "max_threads" not in sql
     assert "c.parent_memory_key AS parent_memory_key" in sql.split("FROM", 1)[0]

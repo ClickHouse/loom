@@ -25,6 +25,10 @@ import pytest
 from tests.integration._resources import ch_target, unique_org
 from tests.integration.test_proposals_own import needs_own
 
+# Its clients declare no session protection: it needs a deployment without the mirror
+# latch, and runs before any mirror is made (`_session_protection`).
+pytestmark = pytest.mark.undeclared
+
 DRIVER = "integrations/claude-code-plugin/tests/e2e/save-session.mjs"
 NAMESPACE = "save"
 STARTED = re.compile(r"Loom: saving this session's last (\d+) turns now\.")

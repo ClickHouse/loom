@@ -2,16 +2,18 @@
 whose every ClickHouse insert and statement is sent under the run's lease, renewed for
 it (`pg_paths_jobs._index_store`), while its reads take no lease; the job's store
 answers the apply's batch reads from the job, its parts by the hash each recorded; and a
-run the pass's deadline would cut hands its job back
+run the pass's deadline would cut hands its job back, the pass then starting no entry's
+history bound
 (server/code/store/index/pg_paths_jobs.py, server/code/workers/paths_apply.py)."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
 import hashlib
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -106,18 +108,363 @@ def test_every_write_goes_under_the_lease_and_no_read_does(
     assert leases == 3  # a lease of its own for each write
 
 
+def _callee(func: ast.expr, tree: ast.Module, module: str) -> tuple[str, str]:
+    """(module, function) a call in `module` names: a function the module imports, a
+    function of a module it imports (`class_index.write_rows`) or one of its own."""
+    imported = {
+        alias.asname or alias.name: f"{node.module}.{alias.name}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module
+        for alias in node.names
+    }
+    if isinstance(func, ast.Name):
+        target = imported.get(func.id, f"{module}.{func.id}")
+    else:
+        owner = func.value if isinstance(func, ast.Attribute) else None
+        assert isinstance(owner, ast.Name) and owner.id in imported, (
+            f"{module} passes its client to {ast.unparse(func)}"
+        )
+        target = f"{imported[owner.id]}.{func.attr}"
+    path, name = target.rsplit(".", 1)
+    return path, name
+
+
+Handed = tuple[str, str, int | str]  # (module, function, argument) of a function given the client
+
+
+def _handed_to(
+    call: ast.Call, is_client: Callable[[ast.expr], bool]
+) -> list[tuple[int | str, ast.expr]]:
+    """The positions and the keywords at which a call passes the client, each with the
+    argument passed. A client after a splat has no position the test can name, so the call
+    fails the test."""
+    positions = [i for i, arg in enumerate(call.args) if is_client(arg)]
+    before = call.args[: max(positions, default=0)]
+    assert not any(isinstance(arg, ast.Starred) for arg in before), ast.unparse(call)
+    return [(i, call.args[i]) for i in positions] + [
+        (keyword.arg, keyword.value)
+        for keyword in call.keywords
+        if keyword.arg and is_client(keyword.value)
+    ]
+
+
+def _bound(target: ast.expr, value: ast.expr) -> Iterator[tuple[ast.Name, ast.expr]]:
+    """Each name an assignment of `value` to `target` binds, with the value it binds to it,
+    a tuple unpacked in place from a tuple of as many items, none starred (`a, b = ch, 0`):
+    a starred item shifts the items after it by a count the test cannot read."""
+    if isinstance(target, ast.Name):
+        yield target, value
+    elif isinstance(target, ast.Tuple | ast.List) and isinstance(value, ast.Tuple | ast.List):
+        items = [*target.elts, *value.elts]
+        if len(target.elts) == len(value.elts) and not any(
+            isinstance(item, ast.Starred) for item in items
+        ):
+            for t, v in zip(target.elts, value.elts, strict=True):
+                yield from _bound(t, v)
+
+
+def _client_uses(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    tree: ast.Module,
+    module: str,
+    is_client: Callable[[ast.expr], bool],
+) -> tuple[set[str], set[Handed]]:
+    """The methods `fn`, a function of `module`, calls on the client `is_client` matches,
+    and the functions it passes the client to. It follows each name `fn` binds the client to:
+    `client = ch`, `client: T = ch`, `client = ch or _default_client()`, a tuple unpacked in
+    place, and `with ch as client`, whose entry and exit are calls on the client; a chained
+    `a = b = ch` when each of its targets binds the client to a name. A name declared
+    `global` or `nonlocal` is not followed, as another scope reads it, and neither is a use
+    in a class `fn` defines, whose body keeps its names as attributes. Any other use of the
+    client or of such a name passes the client on in a way this test cannot follow, and
+    fails it."""
+    names: set[str] = set()
+
+    def held(expr: ast.expr) -> list[ast.expr]:
+        """The uses of the client `expr` evaluates to: the client, or an `or` that holds it."""
+        if isinstance(expr, ast.BoolOp) and isinstance(expr.op, ast.Or):
+            return [use for value in expr.values for use in held(value)]
+        named = isinstance(expr, ast.Name) and expr.id in names
+        return [expr] if named or is_client(expr) else []
+
+    nodes = list(ast.walk(fn))
+    withs = [n for n in nodes if isinstance(n, ast.With | ast.AsyncWith)]
+    # each statement that binds names, as its targets and the value they all take
+    binds = [(n.targets, n.value) for n in nodes if isinstance(n, ast.Assign)]
+    binds += [([n.target], n.value) for n in nodes if isinstance(n, ast.AnnAssign) and n.value]
+    binds += [
+        ([i.optional_vars], i.context_expr) for n in withs for i in n.items if i.optional_vars
+    ]
+
+    shared = {name for n in nodes if isinstance(n, ast.Global | ast.Nonlocal) for name in n.names}
+
+    def named(target: ast.expr, value: ast.expr) -> set[ast.expr]:
+        """The uses of the client in `value` that `target` binds to a name of `fn`'s own."""
+        pairs = _bound(target, value)
+        return {use for t, v in pairs if t.id not in shared for use in held(v)}
+
+    bindings = [b for targets, value in binds for target in targets for b in _bound(target, value)]
+    while bound := {t.id for t, v in bindings if held(v)} - names:  # `b = a` after `a = ch`
+        names |= bound
+    # a use is followed when every target binds it to a name: `a = self.b = ch` also
+    # keeps the client where no name holds it
+    followed = {
+        use
+        for targets, value in binds
+        for use in set.intersection(*(named(target, value) for target in targets))
+    }
+    called: set[str] = set()
+    for with_ in withs:
+        if any(held(item.context_expr) for item in with_.items):
+            async_ = isinstance(with_, ast.AsyncWith)
+            called |= {"__aenter__", "__aexit__"} if async_ else {"__enter__", "__exit__"}
+    handed: set[Handed] = set()
+    for n in nodes:
+        if isinstance(n, ast.Attribute) and (uses := held(n.value)):
+            called.add(n.attr)
+            followed.update(uses)
+        elif isinstance(n, ast.Call):
+            for argument, value in _handed_to(n, lambda expr: bool(held(expr))):
+                handed.add((*_callee(n.func, tree, module), argument))
+                followed.update(held(value))
+    loads = [
+        n for n in nodes if isinstance(n, ast.Name | ast.Attribute) and isinstance(n.ctx, ast.Load)
+    ]
+    boxed = {n for c in nodes if isinstance(c, ast.ClassDef) for n in ast.walk(c)}
+    lost = [
+        f"{ast.unparse(n)} (line {n.lineno})"
+        for n in loads
+        if held(n) and (n not in followed or n in boxed)
+    ]
+    assert not lost, f"{module}.{fn.name} uses its client where this test cannot follow it: {lost}"
+    return called, handed
+
+
+def _is_store_client(expr: ast.expr) -> bool:
+    return (
+        isinstance(expr, ast.Attribute)
+        and expr.attr == "_ch"
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id == "self"
+    )
+
+
+def _store_client_uses(tree: ast.Module, module: str) -> tuple[set[str], set[Handed]]:
+    """The methods the functions of a store module call on its client, `self._ch`, and the
+    functions they pass it to (`_client_uses`), a function defined in another read as part
+    of it. The client outside every function (a lambda in a class body) fails the test."""
+    defs = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)]
+    inner = {n for d in defs for n in ast.walk(d) if n is not d}
+    called: set[str] = set()
+    handed: set[Handed] = set()
+    for d in defs:
+        if d not in inner:
+            calls, passes = _client_uses(d, tree, module, _is_store_client)
+            called |= calls
+            handed |= passes
+    outside = [
+        f"line {n.lineno}"
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load)
+        if _is_store_client(n) and n not in inner
+    ]
+    assert not outside, (
+        f"{module} uses its client outside a function, where this test cannot follow it: {outside}"
+    )
+    return called, handed
+
+
+def _helper_client_uses(
+    tree: ast.Module, module: str, function: str, argument: int | str
+) -> tuple[set[str], set[Handed]]:
+    """The methods `function` of `module` calls on the client it takes as `argument` (a
+    position or a keyword), and the functions it passes the client to (`_client_uses`)."""
+    defs = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == function
+    ]
+    assert len(defs) == 1, f"{module} defines no function {function}"
+    args = defs[0].args
+    positional = [*args.posonlyargs, *args.args]
+    name = positional[argument].arg if isinstance(argument, int) else argument
+    assert name in {a.arg for a in [*positional, *args.kwonlyargs]}, (module, function)
+    return _client_uses(
+        defs[0], tree, module, lambda expr: isinstance(expr, ast.Name) and expr.id == name
+    )
+
+
+def _client_calls(module: str, function: str, argument: int | str) -> set[str]:
+    """The methods `function` of `module` calls on the client it takes as `argument`
+    (`_helper_client_uses`), and the ones each function it passes the client on to calls."""
+    tree = ast.parse((ROOT / (module.replace(".", "/") + ".py")).read_text())
+    called, handed = _helper_client_uses(tree, module, function, argument)
+    for callee in handed:
+        called |= _client_calls(*callee)
+    return called
+
+
 def test_the_leased_client_serves_every_client_method_the_code_store_calls() -> None:
     """The leased client serves the methods it names and no other: a store method that
     called another one would fail rather than write past the lease. Every client method
-    the code store calls is one it serves."""
-    called = set()
+    the code store calls, on `self._ch` or on a name it binds it to, is one it serves, and
+    so is every one the functions it passes its client to call on it, and the functions
+    they pass it on to."""
+    called: set[str] = set()
+    handed: set[Handed] = set()
     for path in (ROOT / "server/code/store").rglob("*.py"):
-        called |= set(re.findall(r"\._ch\.(\w+)", path.read_text()))
+        text = path.read_text()
+        module = path.relative_to(ROOT).with_suffix("").as_posix().replace("/", ".")
+        # also a call on a client another object holds (`base._ch.<method>`)
+        called |= set(re.findall(r"\._ch\.(\w+)", text))
+        calls, passes = _store_client_uses(ast.parse(text), module)
+        called |= calls
+        handed |= passes
+    names = {name for _, name, _ in handed}
+    assert {"next_version", "query_all_sliced", "write_rows", "nearest"} <= names
+    for module, function, argument in handed:
+        called |= _client_calls(module, function, argument)
     served = {"query_one", "query_all", "insert", "execute"}
     assert called and called <= served, called - served
     leased = pg_paths_jobs._LeasedWrites(object(), contextlib.nullcontext)
     public = {name for name in vars(ch.CHClient) if not name.startswith("_")}
     assert {name for name in public if hasattr(leased, name)} == served
+
+
+_RENAMING_STORE = """
+from server.code.store.index.class_index import write_rows
+
+
+class Store:
+    async def renamed(self):
+        client = self._ch
+        await client.query_df("SELECT 1")
+
+    async def defaulted(self):
+        client = self._ch or get_client()
+        await client.insert_df("t", [])
+
+    async def fallback(self, other):
+        client = other or self._ch
+        await client.disconnect()
+
+    async def unpacked(self):
+        table, (client, n) = "t", (self._ch, 0)
+        await client.raw_bytes(table, n)
+
+    async def annotated(self):
+        client: Any = self._ch
+        await client.query_columns("SELECT 1")
+
+    async def entered(self):
+        async with self._ch as client:
+            await client.raw_stream("SELECT 1")
+
+    async def chained(self):
+        first = second = self._ch
+        await first.query_one("SELECT 1")
+        await second.execute("SELECT 1")
+
+    async def reached(self, rows):
+        client = self._ch
+        await client._ch.insert("t", rows)  # the raw client, past the lease
+
+    async def handed(self, base):
+        client = self._ch
+        other = client
+        await write_rows(base, [], ch=other)
+"""
+
+
+def test_the_leased_client_check_follows_a_store_that_renames_its_client() -> None:
+    called, handed = _store_client_uses(ast.parse(_RENAMING_STORE), "store")
+    renamed = {"query_df", "insert_df", "disconnect", "raw_bytes", "query_columns", "raw_stream"}
+    entry = {"__aenter__", "__aexit__"}
+    assert called == {*renamed, *entry, "query_one", "execute", "_ch"}
+    assert handed == {("server.code.store.index.class_index", "write_rows", "ch")}
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "return client",
+        "clients = [client]",
+        "client = self._ch if n else None",
+        "first, *rest = n, self._ch",
+        "self.client = self._ch",
+        "first = self.client = self._ch",
+        "first = (second, third) = self._ch, n",
+        "first, second, *rest = *n, self._ch, n",
+        "global shared; shared = self._ch",
+        "class Box: held = self._ch",
+    ],
+)
+def test_the_leased_client_check_fails_on_a_use_of_the_client_it_cannot_follow(use: str) -> None:
+    source = f"class Store:\n    def read(self, n):\n        client = self._ch\n        {use}\n"
+    with pytest.raises(AssertionError, match="cannot follow"):
+        _store_client_uses(ast.parse(source), "store")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "writer = property(lambda self: write_rows(self._ch))",
+        "client = property(lambda self: self._ch)",
+    ],
+)
+def test_the_leased_client_check_fails_on_the_client_outside_a_function(line: str) -> None:
+    source = f"class Store:\n    {line}\n"
+    with pytest.raises(AssertionError, match="cannot follow"):
+        _store_client_uses(ast.parse(source), "store")
+
+
+_HELPERS = """
+from server.core.versions import next_version
+
+
+async def write(table, rows, *, ch=None):
+    client: Any = ch or _default_client()
+    await client.insert(table, rows)
+    first = second = client
+    await first.execute("SELECT 1")
+    await second.query_one("SELECT 1")
+    sink, n = first, len(rows)
+    await sink.query_all("SELECT 1", n)
+    await next_version(client, table)
+
+
+async def cached(table, ch=None):
+    client = _clients[table] = ch or _default_client()
+    await client.insert(table, [])
+
+
+async def shared(table, ch=None):
+    global _client
+    _client = ch
+    await _client.insert(table, [])
+
+
+async def boxed(table, ch=None):
+    class Box:
+        held = ch
+
+    await Box.held.insert(table, [])
+"""
+
+
+def test_the_leased_client_check_follows_the_client_a_helper_takes() -> None:
+    """A helper's client is its parameter: followed through the names it binds it to and
+    on to the function it passes it to, and refused where a chained assignment also keeps
+    it where no name holds it, a global name holds it or a class it defines holds it."""
+    tree = ast.parse(_HELPERS)
+    called, handed = _helper_client_uses(tree, "helpers", "write", "ch")
+    assert called == {"insert", "execute", "query_one", "query_all"}
+    assert handed == {("server.core.versions", "next_version", 0)}
+    with pytest.raises(AssertionError, match="cannot follow"):
+        _helper_client_uses(tree, "helpers", "cached", 1)
+    for function in ("shared", "boxed"):
+        with pytest.raises(AssertionError, match="cannot follow"):
+            _helper_client_uses(tree, "helpers", function, "ch")
 
 
 def test_the_job_store_reads_no_other_namespaces_batches(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -207,3 +554,38 @@ async def test_a_run_the_pass_deadline_would_cut_is_handed_back_at_once(
     cut_at = asyncio.get_running_loop().time() + 0.05
     await asyncio.wait_for(worker._run_job(_job(), [], result, float("inf"), cut_at), 5)
     assert ended == [(worker._PASS_ENDS, 0)] and result.partial
+
+
+async def test_a_pass_past_the_cut_reads_the_backlog_and_hands_the_bounds_its_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a pass past the cut, shortly before its deadline, still
+    reads the backlog, so the gauges stay while every pass is cut, and hands the bound pass
+    the cut its runs had, past which that pass starts no entry."""
+    after: list[str] = []
+    cuts: list[float] = []
+
+    async def run_jobs(result: Any, refused: list[str], stop_after: float, cut_at: float) -> None:
+        cuts.append(cut_at)
+
+    async def read_backlog(*_: Any) -> None:
+        after.append("backlog")
+
+    async def publish_bounds(repo: Any, refused: list[str], cut_at: float) -> None:
+        after.append("bounds")
+        cuts.append(cut_at)
+
+    async def work_refused() -> list[str]:
+        return []
+
+    monkeypatch.setattr(worker.pg, "enabled", lambda: True)
+    monkeypatch.setattr(worker.org_registry, "work_refused", work_refused)
+    monkeypatch.setattr("server.code.app.index.repo_registry.refresh_db_repos", _nothing)
+    monkeypatch.setattr(worker, "CodeRepo", object)
+    monkeypatch.setattr(worker, "_run_jobs", run_jobs)
+    monkeypatch.setattr(worker, "_read_backlog", read_backlog)
+    monkeypatch.setattr(worker, "_publish_bounds", publish_bounds)
+    monkeypatch.setattr(worker, "MAX_PASS_SECONDS", worker._PASS_END_S)  # cut at its start
+    await asyncio.wait_for(worker._run(worker.CodePathsApplyResult()), 5)
+    assert after == ["backlog", "bounds"]
+    assert cuts[0] == cuts[1] <= asyncio.get_running_loop().time()

@@ -378,7 +378,7 @@ async def test_an_index_with_rows_of_its_own_is_pinned_without_copying(pin_env: 
     await repo.set_state(ORG, ns, "git_head", "a" * 40)
     await repo.insert_rows("code_chunks", [_row(ns, 0, "a.py", 1, "zero")])
     cfg = repo_config(org=ORG, namespace=ns, repo="x/y", classification="restricted")
-    live = {"org": ORG, "namespace": ns, "content_store": "", "pinned": 0}
+    live = {"org": ORG, "namespace": ns, "repo": "x/y", "content_store": "", "pinned": 0}
     monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=live))
 
     assert await store_pin.pin(cfg) == 0

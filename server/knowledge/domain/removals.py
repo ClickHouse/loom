@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, Protocol, get_args
 
+from server.core.datetimes import UNIX_EPOCH, as_aware_utc
+
 KINDS: Final = ("privacy", "restorable")
 STATES: Final = ("candidate", "deferred", "removed", "purged", "cancelled")
 PRIVACY_CAUSES: Final = (
@@ -215,17 +217,24 @@ def record_doc_id(doc_id: str) -> str:
     return "" if doc_id == NIL_DOC_ID else doc_id
 
 
-def of_purged_document(doc_id: str, version: int, purged: Iterable[tuple[str, datetime]]) -> bool:
+def of_purged_document(
+    doc_id: str, version: int, purged: Iterable[tuple[str, int, datetime]]
+) -> bool:
     """Whether a stored row, by its document id ('' for none) and its version (its
     writer's clock in nanoseconds), is of a document a privacy removal record in state
-    `purged` at its address stands for. `purged`: each such record's document id and
-    when it entered the state. A record names the row's id (the zero UUID for a row
-    with none), or entered the state after the version was written: each text write of
-    a document stored another id. A record's time is counted in whole nanoseconds since
-    the epoch, as a version is: a float of seconds cannot hold one."""
+    `purged` at its address stands for. `purged`: each such record's document id, the
+    version of the head its removal read (0 for a record that holds none) and when it
+    entered the state. A record names the row's id (the zero UUID for a row with none),
+    or entered the state after the version was written and holds no version or one at or
+    above the row's: each text write of a document stored another id, and a row above
+    the version a record holds was written after the removal's read. A record's time is
+    counted in whole nanoseconds since the epoch, as a version is: a float of seconds
+    cannot hold one."""
     own = doc_id or NIL_DOC_ID
     return any(
-        named == own or version < (at - _EPOCH) // _MICROSECOND * 1000 for named, at in purged
+        named == own
+        or (version < (at - _EPOCH) // _MICROSECOND * 1000 and (below == 0 or version <= below))
+        for named, below, at in purged
     )
 
 
@@ -250,6 +259,15 @@ class Removal:
     listing_count: int = 0
     listing_digest: str = ""
     profile_digest: str = ""
+
+
+def deferred_ns(r: Removal) -> int:
+    """The first nanosecond of the millisecond the record was deferred in: a head written
+    in that millisecond counts as newer. The release leg runs a deferral only while the
+    address's head is older than this."""
+    if r.changed_at is None:
+        return 0
+    return (as_aware_utc(r.changed_at) - UNIX_EPOCH) // timedelta(milliseconds=1) * 1_000_000
 
 
 def _newest(

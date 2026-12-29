@@ -18,7 +18,11 @@ from server.core.seal import SEALED, SealedTable
 from server.knowledge.domain.sealed_documents import CONTENT_BYTES, LISTED, key_ref, text_bytes
 
 # The columns of `loom.documents` a head keeps, which a head read serves: keys, names,
-# hashes, spans of the original, permissions, metadata and liveness.
+# hashes, spans of the original, permissions, metadata and liveness. The pages a source's
+# write quoted after the text (`unfurl_json`: each page's URL, time and range) are
+# metadata, as the title is: a worker's unchanged check binds them to the row's hash and
+# reads no text, a restore writes them back, and a held tombstone keeps them as its head
+# does.
 HEAD_FIELDS = (
     "org",
     "namespace",
@@ -60,6 +64,7 @@ HEAD_FIELDS = (
     "author_kind",
     "evidence_class",
     *label_scope.HEAD_COLUMNS,
+    "unfurl_json",
 )
 
 # The text columns of `loom.documents`: the document's text and description, its hidden

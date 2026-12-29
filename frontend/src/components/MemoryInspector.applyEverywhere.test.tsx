@@ -6,7 +6,7 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { ApiError } from "../lib/errors";
 import { MemoryInspector } from "./MemoryInspector";
-import { toast } from "./Toast";
+import { toast, toastError } from "./Toast";
 
 // "Apply everywhere" makes a memory kept for one session, branch or person apply everywhere,
 // by its id and the hash the drawer read; the toast's Undo gives the scope back.
@@ -172,5 +172,16 @@ describe("MemoryInspector apply everywhere", () => {
     await open();
     await userEvent.click(await screen.findByRole("menuitem", { name: "Apply everywhere" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "error"));
+  });
+
+  // Fails if a 404 that carries a code, which a server that serves the op answers, reads
+  // as a server without it.
+  it("leaves a 404 that carries a code to the error toast", async () => {
+    const refusal = new ApiError({ status: 404, code: "ORG_NOT_FOUND", message: "no row for org 'dev'" });
+    vi.mocked(applyEverywhere).mockRejectedValueOnce(refusal);
+    await open();
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Apply everywhere" }));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Apply everywhere failed", refusal));
+    expect(toast).not.toHaveBeenCalled();
   });
 });

@@ -29,8 +29,9 @@ Authority = Literal["primary", "authoritative", "corroborating", "unrated"]
 EvidenceLevel = Literal["discovery", "complete", "partial"]
 # How a hit matched the request: the literal string, the query's words, its meaning, an
 # identifier the query names, the item's title, or only the filters of a listing with no
-# query word.
-MatchedBy = Literal["literal", "words", "meaning", "key", "title", "filter"]
+# query word; and, last, `citation_prior` for a hit the request's citation prior raised by
+# the distinct citers of its document.
+MatchedBy = Literal["literal", "words", "meaning", "key", "title", "filter", "citation_prior"]
 # The order `matched_by` lists its kinds in, the most exact first.
 MATCH_ORDER: tuple[MatchedBy, ...] = get_args(MatchedBy)
 # No served time is earlier than this: an earlier one is an unknown time written as 0.
@@ -123,10 +124,12 @@ class FetchEvidence(BaseModel):
     complete: bool | None = None
     # `complete` when `complete` is true, else `partial`.
     evidence: Literal["complete", "partial"] | None = None
-    # With `fresh`: what the copy's source holds now, never stored, and never its text: a
-    # document's text is served only as its write's screen stored it.
+    # With `fresh`: what the copy's source holds now, or for an entity the rows its live
+    # operation read, never stored; never a document's text, which is served only as its
+    # write's screen stored it.
     fresh: Fresh | None = None
-    # With `fresh`: why the source was not read, the copy being served as stored.
+    # With `fresh`: why the source or the entity's live operation was not read, the copy
+    # or record being served as stored.
     fresh_unavailable: FreshUnavailableReason | None = None
 
 
@@ -160,7 +163,8 @@ class Evidence(BaseModel):
     # `discovery`: the hit is a passage found by a search, not the whole item.
     evidence: EvidenceLevel = "discovery"
     # How the hit matched, the most exact first (`literal`, `words`, `meaning`, `key`,
-    # `title`); `filter` for a hit of a listing by date with no query word and no literal.
+    # `title`); `filter` for a hit of a listing by date with no query word and no literal;
+    # then `citation_prior` when the request's citation prior raised it.
     matched_by: list[MatchedBy] = Field(default_factory=list)
     # Where the hit's text sits in the text `knowledge.get` serves of its document; null
     # when the chunk records no place (an ingested file's chunk, placed by its locator),

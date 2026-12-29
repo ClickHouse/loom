@@ -26,8 +26,16 @@ from server.auth import directory as directory_module
 from server.auth.context import OrgScopeFilter, collections_where
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
-from server.core import grant_cache, request_work
-from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
+from server.core import grant_cache, instances, request_work
+from server.core.cursor_envelope import filters_digest
+from server.core.cursors import encode_bound_cursor
+from server.core.datetimes import as_aware_utc
+from server.core.errors import (
+    AuthInsufficientError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.insights.api.models_reads import AuditReadsInput, ReceiptRow
 from server.insights.app import reads
 from server.insights.store import receipts
@@ -121,7 +129,8 @@ class World:
 
     def gate(self, auth: AuthInfo, org: str) -> Any:
         """`authz.CachedGate`: admits at admin where `admin` says so and at viewer where
-        `readable` does, and notes a check whose read failed as the real gate does."""
+        `readable` does, and notes a check whose read failed and marks the request the
+        server's, as the real gate does."""
         world = self
 
         class Gate:
@@ -137,6 +146,7 @@ class World:
                 verdict = world.admin.get(namespace, False)
                 if verdict is None:
                     fail_closed.note_unreadable()
+                    fail_closed.note_answered_unverified()
                 return bool(verdict)
 
         return Gate()
@@ -214,7 +224,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(context, "readable_collections", readable_collections)
     monkeypatch.setattr(sharing, "roles", roles)
     monkeypatch.setattr(context, "rollup_member_namespaces", rollup_member_namespaces)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet)
     monkeypatch.setattr(receipts, "read_page", w.read_page)
     monkeypatch.setattr(reads, "get_client", lambda: object())
     monkeypatch.setattr(reads, "utc_now", lambda: w.now)
@@ -653,7 +663,13 @@ async def test_a_window_at_the_columns_edges_is_read(world: World) -> None:
 async def test_the_page_reads_one_more_row_and_next_repeats_the_call(world: World) -> None:
     world.rows = [_row(i) for i in range(3)]
     asked = AuditReadsInput(
-        org=ORG, namespace="n1", bot="desk", actor=["sa:desk"], limit=2, source_id="s1"
+        org=ORG,
+        namespace="n1",
+        bot="desk",
+        actor=["sa:desk"],
+        limit=2,
+        source_id="s1",
+        run="r1",
     )
     out = await reads.handle_audit_reads(asked)
     assert world.pages[0]["limit"] == 3 and world.pages[0]["before"] is None
@@ -662,6 +678,7 @@ async def test_the_page_reads_one_more_row_and_next_repeats_the_call(world: Worl
     arguments = out.next.arguments
     assert arguments["bot"] == "desk" and arguments["actor"] == ["sa:desk"]
     assert arguments["source_id"] == "s1" and arguments["namespace"] == "n1"
+    assert arguments["run"] == "r1" and world.pages[0]["params"]["f_run"] == "r1"
     assert arguments["limit"] == 2
     assert arguments["since"] == out.since.isoformat()
     assert arguments["until"] == out.until.isoformat()
@@ -674,6 +691,15 @@ async def test_the_page_reads_one_more_row_and_next_repeats_the_call(world: Worl
     assert len(following.rows) == 1 and following.next is None
 
 
+async def test_the_run_id_an_sdk_call_carries_filters_nothing(world: World) -> None:
+    """The SDKs send `run_id` on every call, `-` outside a run and the agent's run inside
+    one: the call's identity, never a filter of the receipts listed."""
+    for carried in ("-", "r1"):
+        asked = AuditReadsInput.model_validate({"org": ORG, "namespace": "n1", "run_id": carried})
+        await reads.handle_audit_reads(asked)
+    assert ["run_id" in page["where"] for page in world.pages] == [False, False]
+
+
 async def test_a_continuation_of_another_caller_or_other_filters_is_not_issued(
     world: World,
 ) -> None:
@@ -684,6 +710,7 @@ async def test_a_continuation_of_another_caller_or_other_filters_is_not_issued(
     for changed in (
         {"bot": "other"},
         {"person": "ben@example.com"},
+        {"run": "r2"},
         {"until": (out.until + timedelta(seconds=1)).isoformat()},
         {"cursor": arguments["cursor"][:-4] + "AAAA"},
     ):
@@ -698,6 +725,31 @@ async def test_a_continuation_of_another_caller_or_other_filters_is_not_issued(
     )
     with pytest.raises(ValidationError, match="not one this op issued"):
         await reads.handle_audit_reads(AuditReadsInput(**arguments))
+
+
+async def test_a_continuation_without_a_run_is_bound_as_a_build_without_the_filter(
+    world: World,
+) -> None:
+    """A call that sends no run digests no run key, so during a rollout a cursor a build
+    without the filter issued reads on here, and one issued here reads on there."""
+    world.rows = [_row(i) for i in range(3)]
+    asked = AuditReadsInput(org=ORG, namespace="n1", bot="desk", limit=2)
+    out = await reads.handle_audit_reads(asked)
+    assert out.next is not None and "run" not in out.next.arguments
+    earlier = asked.model_dump(
+        mode="json", include={"actor", "bot", "person", "source_id", "item", "request_id"}
+    )
+    last = out.rows[-1]
+    cursor = encode_bound_cursor(
+        ["audit.reads", "ada@example.com", ORG, "n1"]
+        + [filters_digest({**earlier, "since": out.since, "until": out.until})],
+        as_aware_utc(last.ts),
+        f"{last.receipt_id}/{int(NOW.timestamp())}",
+    )
+    assert out.next.arguments["cursor"] == cursor
+    world.rows = [_row(2)]
+    await reads.handle_audit_reads(AuditReadsInput(**{**out.next.arguments, "cursor": cursor}))
+    assert world.pages[1]["before"][1] == last.receipt_id
 
 
 async def test_a_continuation_past_its_lifetime_is_refused_as_expired(world: World) -> None:
@@ -752,6 +804,27 @@ async def test_a_person_filter_matches_every_spelling_lower_cased(world: World) 
     assert page["params"]["f_person"] == ["ben", "ben.smith@example.com"]
     assert page["params"]["f_audience"] == ["user:ben", "user:ben.smith@example.com"]
     assert "lowerUTF8(person) IN {f_person:Array(String)}" in page["where"]
+
+
+async def test_a_person_more_pairs_name_than_the_directory_read_takes_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person filter past the bound of `aliases.spellings` reads a page, or
+    answers anything but 409 `PRECONDITION_FAILED` that says the bound and the filter to
+    send instead."""
+    from server.auth import aliases
+
+    async def past_the_bound(org: str, subject: str, **k: Any) -> list[str]:
+        raise aliases.TooManySpellings
+
+    monkeypatch.setattr(aliases, "spellings", past_the_bound)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await reads.handle_audit_reads(AuditReadsInput(org=ORG, namespace="n1", person="ben"))
+    detail = refused.value.to_detail()
+    assert (detail["code"], detail["reason"]) == ("PRECONDITION_FAILED", "too_many_spellings")
+    assert f"more than {aliases.WHOLE_TIE_ROWS:,} pairs" in detail["message"]
+    assert "`actor`" in detail["message"]
+    assert world.pages == []
 
 
 def test_the_limit_defaults_to_fifty_and_is_bounded() -> None:

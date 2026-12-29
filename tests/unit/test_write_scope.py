@@ -175,7 +175,7 @@ def test_if_match_probe_does_not_disclose_another_users_hash(store) -> None:
         value="x",
         if_match_sha256="0" * 64,
     )
-    w = SimpleNamespace(input=inp, existing=None)
+    w = SimpleNamespace(input=inp, existing=None, asked=None)
     with pytest.raises(HTTPException) as exc:
         _run_as(_pinned("U"), lambda: _set_check_if_match(w))
     assert exc.value.status_code == 409
@@ -194,7 +194,8 @@ def test_absence_precondition_refuses_a_live_row_without_probing_another_user(
 
     async def checked(input):
         read = await write._set_fetch_existing(input, None)
-        await write._set_check_if_match(SimpleNamespace(input=input, existing=read.pair.served))
+        served = read.pair.served
+        await write._set_check_if_match(SimpleNamespace(input=input, existing=served, asked=None))
 
     monkeypatch.setattr(write, "_memory_set_phases", checked)
     present = MemorySetInput(
@@ -389,6 +390,7 @@ def test_point_write_same_key_batch_under_a_namespace_wide_token_reads_the_named
             org="o", namespace="n", agent="a", user_id="bob", memory_key="seat", value="window"
         ),
         "m-bob",
+        expires_at=None,
     )
     ch = _SqlCH()
     _run_as(
@@ -419,7 +421,9 @@ def test_update_by_id_supersession_under_a_namespace_wide_token_reads_the_existi
     ch = _SqlCH()
     _run_as(
         _namespace_wide(),
-        lambda: _revision_supersession("o", existing, "aisle", [], ch, "newest_wins", []),
+        lambda: _revision_supersession(
+            "o", existing, "aisle", [], ch, "newest_wins", [], expires_at=None, valid_to=None
+        ),
     )
     assert _scoped_to(ch, "bob")
 

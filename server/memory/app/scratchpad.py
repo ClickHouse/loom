@@ -125,9 +125,10 @@ async def _select(
     ch: Any, org: str, namespace: str, where: str, params: dict[str, Any], limit: int
 ) -> list[dict[str, Any]]:
     """The namespace's live blocks matching `where`, newest first, inside the request's
-    read scope: per block the newest row its label scope admits under either name (after
-    FINAL, so each name's newest version decides; a live row before a tombstone of the
-    same version), dropped when that is a tombstone."""
+    read scope: per block the newest live row its label scope admits under either name
+    (after FINAL, so each name's newest version decides, and a tombstone retires the row
+    of its own name alone: a person's kept block and the shared one each outlive a delete
+    of the other)."""
     params = {**params, "org": org, "lim": int(limit)}
     names = await label_scope.where(params, org=org, targets=[namespace])
     where = f"org = {{org:String}} AND {names} AND {where}"
@@ -138,14 +139,13 @@ async def _select(
         SELECT block_key, content, version, updated_at, namespace, label_set_id,
                reach_removed
         FROM (
-            SELECT {block}, content, version, updated_at, tombstoned_at, namespace,
-                   label_set_id, reach_removed
+            SELECT {block}, content, version, updated_at, namespace, label_set_id,
+                   reach_removed
             FROM loom.working_memory FINAL
-            WHERE {where}
-            ORDER BY {block}, version DESC, isNull(tombstoned_at) DESC
+            WHERE {where} AND tombstoned_at IS NULL
+            ORDER BY {block}, version DESC
             LIMIT 1 BY {block}
         )
-        WHERE tombstoned_at IS NULL
         ORDER BY updated_at DESC, block_key
         LIMIT {{lim:UInt32}}
         """,

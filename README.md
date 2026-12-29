@@ -191,6 +191,11 @@ C++ one on `amd64`; TypeScript dependencies are prepared automatically.
   [Choose a memory setup](https://loom.clickhouse.com/agent-memory-selector) ·
   [Compare memory options](https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory) ·
   [Connect a coding agent](./docs/getting-started/connect-a-coding-agent.md)
+- **Rules in `AGENTS.md` and `CLAUDE.md`.** Rules a person stated in coding sessions
+  become reviewed lines of `AGENTS.md`, `AGENTS.override.md` or `CLAUDE.md`, and each
+  line carries the memory it came from.
+  [Repository instruction files](./docs/features/memory/repo-instructions.md) ·
+  [Trim a rules file](./docs/guides/prune-agents-md-without-losing-rules.md)
 
 ### Also
 
@@ -239,11 +244,11 @@ short-lived memory, nor an agent framework.
 
 ## Measured results
 
-| Evaluation                     | With Loom | Without Loom | Efficiency gain                    | Scope                              |
-| ------------------------------ | --------- | ------------ | ---------------------------------- | ---------------------------------- |
-| Coding-agent answer quality    | **0.84**  | 0.78         | **20% lower** model cost           | 24 questions × 3 paired runs       |
-| Coding-agent file localization | **96.4%** | 91.4%        | **21% lower** model cost           | 36 questions × 10 paired runs      |
-| Memory vs full-history answers | **94%**   | 90%          | **91% fewer** reader prompt tokens | 100 paired LongMemEval-S questions |
+| Evaluation                     | With Loom | Without Loom | Cost evidence                                                                    | Scope                              |
+| ------------------------------ | --------- | ------------ | -------------------------------------------------------------------------------- | ---------------------------------- |
+| Coding-agent answer quality    | **0.84**  | 0.78         | **20% lower** model cost                                                         | 24 questions × 3 paired runs       |
+| Coding-agent file localization | **96.4%** | 91.4%        | [Delegation requests differed](docs/benchmarks/results.md#with-and-without-loom) | 36 questions × 10 paired runs      |
+| Memory vs full-history answers | **94%**   | 90%          | **91% fewer** reader prompt tokens                                               | 100 paired LongMemEval-S questions |
 
 Both coding setups use Claude Code (`claude-sonnet-5`) on the ClickHouse codebase;
 cost is the whole session's model bill, excluding Loom's server-side model calls, hosting
@@ -272,8 +277,8 @@ Results are specific to the tested workloads.
 
 - **Solo, no Docker (Loom Lite):** single-process local server backed by embedded chDB and
   embedded Keeper (`npx @clickhouse/loom-lite` or `clickhouse-loom-lite`), bound to `127.0.0.1` with data in
-  `~/.loom/lite`. Move memories and documents to a team server later with
-  `loom instance export` and `loom instance import`
+  `~/.loom/lite`. Move it whole onto a ClickHouse server later with
+  `clickhouse-loom-lite --move` (`loom lite --move` with the `loom` CLI)
   ([moving to the full server](./docs/use-cases/loom-lite.md#moving-to-the-full-server)).
 - **Personal use with Docker (default full server):** no login, localhost-only access and a
   `dev/local` namespace. One person can connect multiple agents, with compiler-tier code
@@ -394,15 +399,15 @@ the MCP entry and Loom's skills. On the machine running a
 personal installation, the button below adds the [local MCP
 entry](./docs/features/integrations/cursor.md#mcp-tools), which needs no token:
 
-[![Add Loom to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=loom&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0Ojc3NzcvbWNwP3Rvb2xzZXQ9Y29kaW5nIn0%3D)
+[![Add Loom to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=loom&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0Ojc3NzcvbWNwP3Rvb2xzZXQ9Y29kaW5nJnNjaGVtYV9wcm9maWxlPWNvbXBhY3QifQ%3D%3D)
 
 In VS Code, check for or
 [add Loom in Copilot](./docs/features/integrations/vscode.md#check-for-an-existing-entry)
 from the session's MCP settings. On the machine running a personal installation, the
 buttons below add a local entry to the editor profile, which needs no token:
 
-[![Add Loom to VS Code](https://img.shields.io/badge/VS_Code-Add_Loom-0098FF?logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522loom%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522http%253A%252F%252Flocalhost%253A7777%252Fmcp%2522%257D)
-[![Add Loom to VS Code Insiders](https://img.shields.io/badge/VS_Code_Insiders-Add_Loom-24bfa5?logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect?url=vscode-insiders%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522loom%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522http%253A%252F%252Flocalhost%253A7777%252Fmcp%2522%257D)
+[![Add Loom to VS Code](https://img.shields.io/badge/VS_Code-Add_Loom-0098FF?logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522loom%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522http%253A%252F%252Flocalhost%253A7777%252Fmcp%253Ftoolset%253Dcoding%2526schema_profile%253Dcompact%2522%257D)
+[![Add Loom to VS Code Insiders](https://img.shields.io/badge/VS_Code_Insiders-Add_Loom-24bfa5?logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect?url=vscode-insiders%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522loom%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522http%253A%252F%252Flocalhost%253A7777%252Fmcp%253Ftoolset%253Dcoding%2526schema_profile%253Dcompact%2522%257D)
 
 For a team server, pass
 `--config "server_url=https://<loom>/mcp?toolset=coding&schema_profile=plugin" --config token=…`

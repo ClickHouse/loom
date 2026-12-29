@@ -82,10 +82,10 @@ async def test_an_org_admin_token_of_every_org_approves_no_source(
     key_view: list[str],
 ) -> None:
     """An org admin administers its own org: a token of `*` that holds org_admin is the
-    org admin of no org (`authz.org_admin_of`), though its claim admits it to the
-    namespace."""
+    org admin of no org (`authz.org_admin_of`), and its claim names no org's namespaces
+    (`AuthorizationClaims.claims_org`), so the gate refuses it too."""
     state, _http = world
-    with pytest.raises(registration.Refused):
+    with pytest.raises((registration.Refused, PermissionError)):
         await _approval(state, org="*")
 
 
@@ -117,11 +117,13 @@ async def test_a_platform_admins_stored_approval_is_judged_off_the_readers_host(
     as the crawl worker judges them: a read of the indexed copy on the org's own host
     passes the approval a platform admin's token of `*` sealed on the deployment's host,
     though that host counts the role as `org_admin` (`AuthInfo.wielded_roles`), of no
-    org on a token of `*`."""
+    org on a token of `*`. In the org the operator registers as `platform:<subject>`, never
+    as the member who shares its handle."""
     from server.auth import org_host
 
     state, _http = world
     _auth, registrant, encoded, _raw = await _approval(state, org="*", roles=["platform_admin"])
+    assert registrant == "platform:person@example.com"
     approval = registration.load(encoded, _SCOPE, registrant=registrant)
     bound = org_host.bind(_SCOPE.org)
     try:
@@ -219,7 +221,7 @@ async def test_an_approval_holds_the_claims_a_build_without_bot_flags_seals_and_
     _auth, registrant, encoded, _raw = await _approval(state)
     frame = json.loads(unseal(registration.PURPOSE, encoded))
     every = {field.name for field in dataclasses.fields(AuthorizationClaims)}
-    assert set(frame["claims"]) == every - {"bot_flags", "ceiling_bound"}
+    assert set(frame["claims"]) == every - {"bot_flags", "org_admin_at_viewer", "ceiling_bound"}
     approval = registration.load(encoded, _SCOPE, registrant=registrant)
     assert approval.claims.bot_flags == NO_FLAGS
     await approval.validate()
