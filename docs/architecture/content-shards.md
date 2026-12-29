@@ -1094,7 +1094,10 @@ cut-off stops only a search's wait for that read: the read runs on and fills its
 the next search of the scope finds the term statistics, and the caller's next search the
 plans. A read older than `content_shared_read_budgets` of the search's budgets outlived the
 searches that started it and may have stalled, so a search then sends its own, which the
-later ones share, while the old one runs on. A shared read counts on no search's scan slots
+later ones share, while the old one runs on. A search whose plan is late ends at about half
+its budget, so at one budget a caller searching back to back over a stalled read would send
+a read every second search; the default of four sends at most one new read in place of a
+stalled one every four budgets, an estimate. A shared read counts on no search's scan slots
 ([search cost per tenant](failure-and-recovery.md#search-cost-per-tenant)), so one search's
 refusal fails no other. A query with no term long enough to index reads no term statistics,
 as its lexical leg has nothing to read. An answer the deadline cut, a shard or the term
