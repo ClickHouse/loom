@@ -618,6 +618,7 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
     "sso_password_link": (_ACCOUNTS, "EmailInput", {"email": "a@example.com", "org": "beta"}),
     "bots_create": (_ACCOUNTS, "BotInput", {"name": "b", "org": "beta", "namespace_roles": []}),
     "bots_list": (_ACCOUNTS, "BotsListInput", {"org": "beta"}),
+    "model_calls_set": (_ACCOUNTS, "ModelCallsLockInput", {"org": "beta", "enabled": False}),
     "revoke_subject": (
         _ACCOUNTS,
         "RevokeSubjectInput",
