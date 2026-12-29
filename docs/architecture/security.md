@@ -1379,17 +1379,17 @@ What this leaves:
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
-(`dry_run_replays=False`), while the op's other calls keep theirs. `knowledge.synthesize`
-answers from the documents its caller may read then and keeps none (`replays=False`).
+(`keeps_answer`), while the op's other calls keep theirs. `knowledge.synthesize` answers
+from the documents its caller may read then and keeps none (`replays=False`).
 `skill.review` and `memory.change_request_decide` admit only a person's own call, which
 their handlers alone check, and keep none (`replays=False`); a dry run of `skill.decide`,
-which its handler alone judges, keeps none either (`dry_run_replays=False`), while a
-decision that landed keeps its answer. A `memory.set` or `memory.update_by_id` that names
-`disclosure` keeps none, a preview or a confirm (`Operation.keeps_answer`): its handler
-alone checks the person's dashboard session and their rights over each item and the
-target, so it decides every repeat, while the two ops' other calls keep theirs.
-Whatever an op declares, a call that kept the proof of a mirrored copy for the check
-before its answer is sent stores no answer, so its repeat runs the handler.
+which its handler alone judges, keeps none either (`keeps_answer`), while a decision that
+landed keeps its answer. A `memory.set` or `memory.update_by_id` that names `disclosure`
+keeps none, a preview or a confirm (`keeps_answer`): its handler alone checks the
+person's dashboard session and their rights over each item and the target, so it decides
+every repeat, while the two ops' other calls keep theirs. Whatever an op declares, a call
+that kept the proof of a mirrored copy for the check before its answer is sent stores no
+answer, so its repeat runs the handler.
 `tracker.source.remove` and `tracker.source.set_mapping` decide a restricted namespace
 by their own rule and record it at admin; the repeat's check also asks that the token
 names the namespace, so a caller whose token does not name it has the call run. A keyed
@@ -4803,14 +4803,14 @@ served past that bound still never reaches the answer:
   gives none of what a read withheld for the audience.
 - **Each item decides by its label, in a closed order.**
 
-  | Item label                                                        | `public` | `everyone` | a group or a person                                                         |
-  | ----------------------------------------------------------------- | -------- | ---------- | --------------------------------------------------------------------------- |
-  | `public`                                                          | read     | read       | read                                                                        |
-  | `internal`                                                        | withheld | read       | read                                                                        |
-  | `group:<id>` or `user:<person>`, refined for the audience         | withheld | withheld   | read when it is the audience's own spelling, unless refined from `labelled` |
-  | `members`, `restricted:<namespace>`                               | withheld | withheld   | read when the audience reads the namespace                                  |
-  | `item_access`                                                     | withheld | withheld   | read by a group when the read judged the item for it; else withheld         |
-  | `labelled`, `personal`, `unknown`, any other label                | withheld | withheld   | withheld                                                                    |
+  | Item label                                                | `public` | `everyone` | a group or a person                                                         |
+  | --------------------------------------------------------- | -------- | ---------- | --------------------------------------------------------------------------- |
+  | `public`                                                  | read     | read       | read                                                                        |
+  | `internal`                                                | withheld | read       | read                                                                        |
+  | `group:<id>` or `user:<person>`, refined for the audience | withheld | withheld   | read when it is the audience's own spelling, unless refined from `labelled` |
+  | `members`, `restricted:<namespace>`                       | withheld | withheld   | read when the audience reads the namespace                                  |
+  | `item_access`                                             | withheld | withheld   | read by a group when served from a copy admitted for it; else withheld      |
+  | `labelled`, `personal`, `unknown`, any other label        | withheld | withheld   | withheld                                                                    |
 
   A label refined from `labelled` reads `labelled`, whichever audience it names: a read
   names a derived shadow's row, or a row of a namespace whose settings carry a default
@@ -4821,12 +4821,15 @@ served past that bound still never reaches the answer:
   one of them, or naming no namespace while the read noted any, is withheld as
   `labelled`.
 
-  An `item_access` item is a per-item copy. Only a bot's read under a group its
-  [audience admission](#per-item-content-under-an-audience-bound-to-a-bot) names serves
-  one to an answer for a group, once its list admits every member, the accountable person
-  and the person the bot acts for. The read notes each namespace whose copies it judged so
-  (`audience_label.note_judged_items`), and an `item_access` item of any other namespace is
-  withheld.
+  An `item_access` item reaches an answer for a group only as a per-item copy that a
+  bot's read admitted under a group its
+  [audience admission](#per-item-content-under-an-audience-bound-to-a-bot) names: the
+  copy's list admits every member, every accountable person and the person the bot acts for.
+  The read's check (`ReadPlan.check`) notes each copy it admits
+  (`audience_label.note_admitted_copy`), and the read notes, as it labels its reply, each
+  item it serves from one, by the namespace and ref the label names
+  (`note_labelled_item`). Any other `item_access` item, of the same namespace too, is
+  withheld, and so are two copies under one name when the read admitted only one.
 
   Whether the audience reads a namespace is looked up once per result for all its
   `members` and restricted items (`reach.audience_allows`). A lookup that fails ends the

@@ -42,7 +42,8 @@ const CATALOGUE: Record<string, string> = {
   "ui.callout.replace": "Replace…",
   "ui.callout.review_draft": "Review the draft",
   "ui.callout.confirm_back": "Confirm all back to anchored text ({n})",
-  "ui.still_accurate.text": "Records that this section still holds after the change. It records no stewardship review.",
+  "ui.still_accurate.text":
+    "Records that this section still holds after the change. This does not count as a scheduled review.",
   "ui.mine.empty": "Nothing is assigned to you. Open Owners & review dates…",
   "ui.not_supported": "This server does not support {field}; nothing was listed.",
   "ui.reports.title": "Open outdated reports ({n})",

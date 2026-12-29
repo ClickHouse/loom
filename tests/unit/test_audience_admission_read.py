@@ -24,7 +24,7 @@ from server.core.errors import BackendUnavailableError
 from server.knowledge.app import audience_admission as app
 from server.knowledge.app import item_check, slack_sources, source_access
 from server.knowledge.app import worklist as knowledge_worklist
-from server.knowledge.app.source_access import AccessEvidence, ReadPlan
+from server.knowledge.app.source_access import AccessEvidence, Admitted, ReadPlan
 from server.knowledge.domain import audience_admission as admission
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import AccessList, named_only, to_json
@@ -595,6 +595,47 @@ def test_an_admitted_copys_receipt_records_the_member_digest() -> None:
     assert read_receipts._with_admission([(copy, noted)], {}) == [(copy, noted)]
 
 
+async def test_an_admitted_copy_is_noted_for_an_answers_check(
+    lists: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check notes the copies whose lists admit everyone, and an item of the reply
+    counts only once it is served from one: not the copy a list refuses, not an admitted
+    copy the reply leaves out, and none of a plan that binds no audience."""
+
+    def copy(uri: str, *emails: str) -> Admitted:
+        row = {
+            "namespace": MIRROR,
+            "source_uri": f"{uri}#{SOURCE}",
+            "tags": [f"source-id:{SOURCE}"],
+        }
+        return Admitted(NS, candidate=row, document=row, access=AccessList(emails=emails))
+
+    every, refused, unserved = (
+        copy("a", ANN, BO, CY),
+        copy("b", ANN, BO),
+        copy("c", ANN, BO, CY),
+    )
+    monkeypatch.setattr(ReadPlan, "_refresh_scope", AsyncMock())
+    monkeypatch.setattr(ReadPlan, "_items", AsyncMock(return_value=[every, refused, unserved]))
+    monkeypatch.setattr(source_access, "now", lambda: AT)
+
+    def served() -> None:
+        for uri in ("a", "b"):
+            audience_label.note_labelled_item((MIRROR, f"{uri}#{SOURCE}"), NS, uri)
+
+    plan = _plan(BOUND)
+    plan.listing_starts = {(MIRROR, SOURCE): AT}
+    with audience_label.watch_admitted_items() as admitted:
+        assert await plan._check([], chunks=False) == [every, unserved]
+        assert admitted == set()
+        served()
+    assert admitted == {(NS, "a")}
+    with audience_label.watch_admitted_items() as own:
+        ReadPlan(ORG)._note_admitted([every])
+        served()
+    assert own == set()
+
+
 def test_a_bots_read_under_a_group_audience_names_no_reading_person() -> None:
     """Fails when an item entry of a bot's read under a group audience names the person
     the bot acts for, whose own read it is not; or when that changes whom the request
@@ -734,10 +775,8 @@ def prepared(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 async def test_a_bots_plan_under_a_group_audience_reads_only_the_sources_that_bind_it(
     prepared: dict[str, Any],
 ) -> None:
-    with _bound_reach(), audience_label.watch_judged_items() as judged:
+    with _bound_reach():
         plan = await source_access.prepare(ORG, [NS], keeps_stale=True, counts_left_out=True)
-    # An answer for the group may read the namespace's per-item copies.
-    assert judged == {NS}
     # Only the bound source is mapped, read as no reader, with its options read.
     assert prepared["prepared"] == [([SOURCE], "")]
     assert prepared["asked"][0]["mappings"] is True
@@ -755,9 +794,9 @@ async def test_a_bots_plan_under_a_group_audience_reads_only_the_sources_that_bi
 
 async def test_a_source_whose_bindings_fail_joins_no_plan(prepared: dict[str, Any]) -> None:
     prepared["code"] = "conversation_unverified"
-    with _bound_reach(), audience_label.watch_judged_items() as judged:
+    with _bound_reach():
         plan = await source_access.prepare(ORG, [NS])
-    assert plan.sources == {} and judged == set()
+    assert plan.sources == {}
     assert plan.admission == {(MIRROR, SOURCE): app.Bound(code="conversation_unverified")}
     assert plan.audience_identities == {} and plan.discovery_keys() == ["anyone"]
 

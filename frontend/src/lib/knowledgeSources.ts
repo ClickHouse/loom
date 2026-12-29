@@ -7611,6 +7611,20 @@ export const ASSIGN_WORDS = {
     `Loses reach: ${subjects.length ? subjects.join(", ") : "no grant subject you can see"}${more ? " and others you cannot see" : ""}. Each then reads only the items whose list names them.`,
   decisionsKept: (n: number) =>
     `${n.toLocaleString("en-US")} ${n === 1 ? "decision" : "decisions"} that people confirmed, pinned or recorded an outcome for ${n === 1 ? "is" : "are"} kept.`,
+  // A count of 0 is left out; the caller asks for none when both are 0.
+  decisionsSwitch: (move: number, retire: number, noun: PlaceNoun) =>
+    `${[
+      move === 0
+        ? ""
+        : move === 1
+          ? `1 decision a person confirmed moves into the ${noun} with its id`
+          : `${move.toLocaleString("en-US")} decisions people confirmed move into the ${noun} with their ids`,
+      retire === 0
+        ? ""
+        : `${retire === 1 ? "1 unreviewed decision is removed" : `${retire.toLocaleString("en-US")} unreviewed decisions are removed`} and mined again from the ${noun}'s copies`,
+    ]
+      .filter(Boolean)
+      .join("; ")}.`,
   reviewChanged: "What the change does has changed since its review. Check this review, then confirm again.",
 } as const;
 

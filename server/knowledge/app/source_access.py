@@ -555,7 +555,8 @@ class ReadPlan:
 
     def _note_admitted(self, items: Sequence[Admitted]) -> None:
         """Note each copy admitted under a bound group audience with the digest of its
-        group's member set, which the copy's read receipt records."""
+        group's member set, which the copy's read receipt records, and for a caller that
+        checks the reply's labels (`audience_label.watch_admitted_items`)."""
         from server.memory.app import read_receipts
 
         for item in items:
@@ -563,6 +564,7 @@ class ReadPlan:
             bound = (self.admission or {}).get((evidence.namespace, evidence.source_id))
             if bound is not None:
                 read_receipts.note_admitted(*_address(item), bound.digest)
+                audience_label.note_admitted_copy(_address(item))
 
     def _presents(self, item: AccessEvidence, *, at: datetime | None) -> bool:
         """Whether an observed copy admits the plan's reader: a person, never a bot on its
@@ -662,7 +664,8 @@ class ReadPlan:
         show the reader (`discoverable`), so no count moves with a copy they leave out. Every
         copy a set stands for carries its one list from its one source, so admission to
         the set, and its class, is each copy's. A failed read fails the whole plan and
-        admits nothing, as one of `check` does."""
+        admits nothing, as one of `check` does. It names no copy, so it notes none
+        (`_note_admitted`): a read that served copies on it alone would have to."""
         async with self._checking:
             if self.failed or self.unread or not self.sources or not sets:
                 return frozenset()
@@ -1620,10 +1623,9 @@ async def _bind_audience(plan: ReadPlan, rows: list[dict[str, Any]], read: Audie
     """Bind the bindings of each source `_prepare` mapped for a bot's read under a group
     audience (`audience_admission.bind`), each read from the source's latest registration,
     the conversations and accountable people its sources share read once, and keep in the
-    plan only the sources whose bindings hold: no copy of another is read. A caller that
-    checks the reply's labels learns their namespaces (`audience_label.watch_judged_items`).
-    The identities the bindings read of their accountable people go to the plan's discovery
-    keys. A read that fails raises, and `prepare` serves no copy."""
+    plan only the sources whose bindings hold: no copy of another is read. The identities
+    the bindings read of their accountable people go to the plan's discovery keys. A read
+    that fails raises, and `prepare` serves no copy."""
     from server.knowledge.app import audience_admission
 
     names = {(r["namespace"], r["source_id"]): str(r["name"]) for r in rows}
@@ -1644,7 +1646,6 @@ async def _bind_audience(plan: ReadPlan, rows: list[dict[str, Any]], read: Audie
     plan.audience_identities.update({p: reads.people.get(p) for p in accountable})
     plan.admission = bound
     plan.sources = {key: ns for key, ns in plan.sources.items() if bound[key].code is None}
-    audience_label.note_judged_items(plan.sources.values())
 
 
 def _bind(plan: ReadPlan) -> None:

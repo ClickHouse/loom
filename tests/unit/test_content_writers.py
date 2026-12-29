@@ -38,12 +38,14 @@ from server.core.errors import (
     LoomServerError,
     OverloadedError,
 )
+from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app import writer_client, writer_listener
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_postings as cp
 from server.knowledge.domain import vector_lists
 from server.knowledge.domain.access_groups import (
+    GROUP_ZERO,
     PRINCIPAL_ALL,
     PRINCIPAL_NAMESPACE,
     Group,
@@ -222,6 +224,64 @@ def test_a_head_change_acts_only_on_the_head_it_read() -> None:
     assert cb.check([erase], heads) == [None]
 
 
+def test_a_scrub_is_an_erasure_steps_entry_that_sets_person_columns_alone() -> None:
+    named = {"published_by": ERASED}
+    assert Entry(URI, Op.SCRUB, content_version=100, head=named, erasure=True).erasure
+    bad = [
+        {"op": Op.SCRUB, "head": named},  # not marked as an erasure step's
+        {"op": Op.SCRUB, "erasure": True},  # names no column
+        {"op": Op.SCRUB, "head": {**named, "title": "t"}, "erasure": True},
+        {"op": Op.METADATA, "head": named, "erasure": True},
+    ]
+    for fields in bad:
+        with pytest.raises(ValueError):
+            Entry(URI, content_version=100, **fields)
+
+
+def test_an_erasure_of_an_older_version_leaves_the_head_where_readers_take_it() -> None:
+    live = _head(200, cb.head_version(1, 1), revision=2, content_sha256="h2")
+    erased = _head(100, cb.head_version(2, 1), "erased")
+    assert cb.current([live, erased]) == live
+    over = Read(200, cb.head_version(1, 1))
+    assert cb.check([_write(over=over, revision=3, content_sha256="h3")], [live, erased]) == [None]
+
+
+def test_an_erased_document_has_no_head_and_takes_any_write_but_the_erased_one() -> None:
+    # No read serves the erased head: a write after the erasure reads no head.
+    erased = _head(100, cb.head_version(2, 1), "erased", revision=4, content_sha256="gone")
+    assert cb.current([erased]) is None
+    found = cb.check(
+        [
+            _write(revision=5, content_sha256="new"),
+            _write("doc://b", revision=4, content_sha256="other"),
+        ],
+        [erased],
+    )
+    assert found == [None, None]
+    for same in ({"revision": 4, "content_sha256": "new"}, {"content_sha256": "gone"}):
+        assert cb.check([_write(**same)], [erased]) == [Refusal.ERASED]
+    # A write built on the erased version, read before the erasure or after, is refused.
+    for at in (cb.head_version(1, 1), cb.head_version(2, 1)):
+        assert cb.check([_write(over=Read(100, at), revision=5)], [erased]) == [Refusal.ERASED]
+
+
+def test_a_head_change_of_an_erased_version_is_refused_as_erased() -> None:
+    # Even over the erased head itself, which no read gives.
+    erased = _head(100, cb.head_version(2, 1), "erased", revision=0, content_sha256="")
+    over = Read(100, cb.head_version(2, 1))
+    changes = [
+        Entry(URI, Op.DELETE, over=over, content_version=100),
+        Entry(URI, Op.RESTORE, over=over, content_version=100),
+        Entry(URI, Op.METADATA, over=over, content_version=100, head={"title": "t"}),
+    ]
+    for change in changes:
+        assert cb.check([change], [erased]) == [Refusal.ERASED]
+    # An older erased version under a newer live head: a restore would make it live again.
+    live = _head(200, cb.head_version(3, 1), revision=2, content_sha256="h2")
+    restore = Entry(URI, Op.RESTORE, over=Read(200, cb.head_version(3, 1)), content_version=100)
+    assert cb.check([restore], [erased, live]) == [Refusal.ERASED]
+
+
 def test_a_withdrawn_head_is_never_the_documents_head_nor_a_version_to_act_on() -> None:
     # V2's batch did not land: the take closed it with a `withdrawn` head above V1's.
     live = _head(100, cb.head_version(1, 1), tags=["source:crm"])
@@ -233,7 +293,8 @@ def test_a_withdrawn_head_is_never_the_documents_head_nor_a_version_to_act_on() 
     assert cb.check([_write(over=Read(200, cb.head_version(2, 0)))], heads) == [Refusal.MOVED]
     restore = Entry(URI, Op.RESTORE, over=over, content_version=200)
     erase = Entry(URI, Op.ERASE, content_version=200, erasure=True)
-    assert cb.check([restore, erase], heads) == [Refusal.ABSENT, None]
+    scrub = Entry(URI, Op.SCRUB, content_version=200, head={"published_by": ERASED}, erasure=True)
+    assert cb.check([restore, erase, scrub], heads) == [Refusal.ABSENT, None, None]
     # The hold check reads the acknowledged head's tags, not the withdrawn version's.
     delete = Entry(URI, Op.DELETE, over=over, content_version=100)
     assert cb.held(delete, heads, _holds(("source", "crm"))) is Refusal.HELD
@@ -265,14 +326,12 @@ def test_a_take_back_leaves_its_document_with_no_head() -> None:
     # A write after it heads the document again.
     written = _head(300, cb.head_version(1, 4))
     assert cb.current([*heads, written]) == written
-    # The erasure step's `erased` row is then the newest, and so the document's head, which
-    # takes no write: one of other content that read no head is refused as moved, and one
-    # built on the erased row as erased.
+    # Erased, the version taken back still leaves the document with no head: a write that
+    # read none lands, but for the erased revision or hash.
     erased = _head(200, cb.head_version(1, 4), "erased", revision=2, content_sha256="gone")
-    assert cb.current([superseded, erased]) == erased
-    assert cb.check([_write()], [superseded, erased]) == [Refusal.MOVED]
-    over_erased = _write(over=Read(200, cb.head_version(1, 4)))
-    assert cb.check([over_erased], [superseded, erased]) == [Refusal.ERASED]
+    assert cb.current([superseded, erased]) is None
+    assert cb.check([_write()], [superseded, erased]) == [None]
+    assert cb.check([_write(revision=2)], [superseded, erased]) == [Refusal.ERASED]
 
 
 def _holds(*targets: tuple[str, str], namespace: str = "team") -> HeldSet:
@@ -629,6 +688,85 @@ async def test_a_sealed_change_whose_key_is_gone_is_refused_alone(
     assert await cw.run(b, [sealed, plain]) == [Refusal.ERASED, None]
     [head] = _inserted(fakes)["heads"]
     assert head["source_uri"] == other
+
+
+async def test_an_erased_head_keeps_its_evidence_and_no_key_group_or_person(
+    fakes: _Fakes,
+) -> None:
+    named = {
+        "wrapped_key": b"w",
+        "title": "t",
+        "tags": ["source:crm"],
+        "user_id": "ann",
+        "session_id": "s1",
+        "actor": "user:ann",
+        "published_by": "ann",
+        "hidden_visible": [3],
+    }
+    fakes.heads = [_head(100, cb.head_version(1, 1), revision=4, **named)]
+    b = _bucket()
+    erase = Entry(URI, Op.ERASE, content_version=100, erasure=True)
+    assert await cw.run(b, [erase]) == [None]
+    [head] = _inserted(fakes)["heads"]
+    assert {c: head[c] for c in cb.ERASED_COLUMNS} == dict(cb.ERASED_COLUMNS)
+    assert head["access_group"] == GROUP_ZERO and head["state"] == "erased"
+    kept = (head["doc_key"], head["content_version"], head["revision"], head["content_sha256"])
+    assert kept == (KEY, 100, 4, "h1") and head["source_uri"] == URI
+    # The live version ended: its terms are counted again.
+    assert "pass_marks" in _tables(fakes)
+
+
+async def test_a_scrub_writes_the_person_columns_it_names_and_keeps_the_rest(
+    fakes: _Fakes,
+) -> None:
+    old = _head(90, cb.head_version(1, 1), "superseded", protected_by="ann", title="old")
+    live = _head(100, cb.head_version(1, 2), published_by="Ann", user_id="bob", title="t")
+    fakes.heads = [old, live]
+    b = _bucket()
+    scrubs = [
+        Entry(URI, Op.SCRUB, content_version=v, head={c: ERASED}, erasure=True)
+        for v, c in ((100, "published_by"), (90, "protected_by"))
+    ]
+    assert await cw.run(b, scrubs) == [None, None]
+    heads = {h["content_version"]: h for h in _inserted(fakes)["heads"]}
+    assert (heads[100]["state"], heads[100]["published_by"]) == ("live", ERASED)
+    assert (heads[100]["user_id"], heads[100]["title"]) == ("bob", "t")
+    assert heads[100]["access_group"] == GROUP.id
+    assert (heads[90]["state"], heads[90]["protected_by"]) == ("superseded", ERASED)
+    # The scrubbed older version does not displace the head; nothing ended.
+    head = cb.current([*fakes.heads, *(cb.stored_head(h) for h in heads.values())])
+    assert head is not None and head.content_version == 100
+    assert "pass_marks" not in _tables(fakes)
+
+
+async def test_a_scrub_of_a_withdrawn_version_keeps_it_withdrawn(fakes: _Fakes) -> None:
+    live = _head(100, cb.head_version(1, 1))
+    # Another writer's batch that did not land named the person.
+    withdrawn = _head(200, cb.head_version(2, 0), "withdrawn", published_by="human:ann")
+    fakes.heads = [live, withdrawn]
+    scrub = Entry(URI, Op.SCRUB, content_version=200, head={"published_by": ERASED}, erasure=True)
+    assert await cw.run(_bucket(), [scrub]) == [None]
+    [head] = _inserted(fakes)["heads"]
+    assert (head["content_version"], head["state"]) == (200, "withdrawn")
+    assert head["published_by"] == ERASED
+    assert cb.current([live, cb.stored_head(head)]) == live
+
+
+async def test_an_erasure_of_a_withdrawn_version_strips_it_and_keeps_it_withdrawn(
+    fakes: _Fakes,
+) -> None:
+    live = _head(100, cb.head_version(1, 1), user_id="bob")
+    # The user's own batch that did not land, a content version above bob's live one.
+    withdrawn = _head(200, cb.head_version(2, 0), "withdrawn", user_id="ann", title="t")
+    fakes.heads = [live, withdrawn]
+    erase = Entry(URI, Op.ERASE, content_version=200, erasure=True)
+    assert await cw.run(_bucket(), [erase]) == [None]
+    [head] = _inserted(fakes)["heads"]
+    assert (head["content_version"], head["state"]) == (200, "withdrawn")
+    assert {c: head[c] for c in cb.ERASED_COLUMNS} == dict(cb.ERASED_COLUMNS)
+    # Bob's version stays the document's head, and nothing ended.
+    assert cb.current([live, withdrawn, cb.stored_head(head)]) == live
+    assert "pass_marks" not in _tables(fakes)
 
 
 async def test_a_restore_writes_a_live_head_and_indexes_its_version_again(fakes: _Fakes) -> None:

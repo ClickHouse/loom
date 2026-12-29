@@ -48,6 +48,7 @@ from server.memory.domain.trust import (
     PRINCIPAL_KINDS,
     PROCESS_PREFIX,
     fold_principal,
+    names_user,
 )
 from server.tasks.domain.questions import KEPT_FOR, PRIVATE_ANSWER, QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
@@ -412,15 +413,6 @@ PROVEN_QUERY_ACTOR = (
     f" AND startsWith(source_trace, '{PROVEN_TRACE}')"
     f" AND {ACTOR_SUBJECT} IN {{spellings:Array(String)}})"
 )
-
-
-def names_user(column: str) -> str:
-    """A principal column (`kind:subject`) naming the user under one of their spellings
-    (`spellings`, lower-cased)."""
-    return (
-        "has({spellings:Array(String)},"
-        f" lowerUTF8(replaceRegexpOne({column}, '{PRINCIPAL_KINDS}', '')))"
-    )
 
 
 # What a consent column puts before the user's spelling, beyond `names_user`'s kinds. The
