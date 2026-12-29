@@ -187,10 +187,10 @@ async def apply(issuer: str, claims: Mapping[str, Any], t: Transmitter) -> str:
     one handled before. Raises BackendUnavailableError when whether an org is held, its
     directory or the revocations cannot be read or written, revoking what it could, and
     Busy when the mark of handled events cannot. Raises `aliases.TooManySpellings` when
-    more pairs name the email in an org, or more stored handles are it in another case,
-    than a revocation reads: every listed org is revoked in first, that org under what a
-    revocation reaches past that bound (`subject_revocation.revoke_in_org`), and the
-    event is not marked handled."""
+    more pairs name the email in an org, or more stored handles are the email in another
+    letter case, than a revocation reads: every listed org is revoked in first, that org
+    under what a revocation reaches past that bound (`subject_revocation.revoke_in_org`),
+    and the event is not marked handled."""
     from server.auth.oauth import store
 
     event = session_revoked(claims)
@@ -267,8 +267,8 @@ async def receive(request: Request) -> Response:
         metrics.record_security_event(outcome="unavailable")
         log.warning(
             "security event applied in part, the transmitter retries: more pairs of handle"
-            " and address name its email in a listed org, or more stored handles are it in"
-            " another case, than a revocation reads"
+            " and address name its email in a listed org, or more stored handles are the"
+            " email in another letter case, than a revocation reads"
         )
         return Response(status_code=503, headers={"Retry-After": str(OVER_BOUND_RETRY_S)})
     metrics.record_security_event(outcome=outcome)

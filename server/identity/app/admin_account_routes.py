@@ -667,10 +667,10 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
         except aliases.TooManySpellings as e:
             raise PreconditionFailedError(
                 f"more than {aliases.WHOLE_TIE_ROWS:,} pairs of handle and address name this "
-                "subject, or as many stored handles are it in another case, more than a "
-                "revocation reads: it is revoked under the spellings in `subjects` and under "
-                "no other handle or address the directory holds for it; revoke each of those "
-                "by its exact spelling",
+                "subject, or as many stored handles are the subject in another letter case, "
+                "more than a revocation reads: it is revoked under the spellings in `subjects` "
+                "and under no other handle or address the directory holds for it; revoke each "
+                "of those by its exact spelling",
                 reason="too_many_spellings",
                 subjects=list(e.revoked),
             ) from e

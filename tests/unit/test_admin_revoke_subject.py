@@ -1106,7 +1106,7 @@ def test_the_route_refuses_a_subject_more_stored_handles_are_than_the_read_takes
     detail = answer.json()["detail"]
     assert (answer.status_code, detail["code"]) == (409, "PRECONDITION_FAILED")
     assert detail["reason"] == "too_many_spellings"
-    assert "as many stored handles are it in another case" in detail["message"]
+    assert "as many stored handles are the subject in another letter case" in detail["message"]
     assert "under the spellings in `subjects`" in detail["message"]
     assert "by its exact spelling" in detail["message"]
     assert detail["subjects"] == ["lee", "LEE", "Lee"]

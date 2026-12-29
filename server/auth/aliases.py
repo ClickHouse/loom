@@ -261,10 +261,14 @@ class TooManySpellings(Exception):
     `WHOLE_TIE_ROWS` stored handles are in another case, with the first of them in order
     recorded. These refuse with 409 `too_many_spellings`: `audit.reads`; a
     `grants.revoke` of an address that no verified account holds and that never held a
-    grant of its own in the namespace; `erasure.request` and `erasure.export` of such a
-    user id, before anything is recorded (`hold_waits.require_holds_rollout`,
-    `handlers._receipts_page`); and the store of a decision review's upgrade record on a
-    request path (`decision_review.persist_adopted`). A fence that asks whether an
+    grant of its own in the namespace; and `erasure.request` and `erasure.export` of such
+    a user id, before anything is recorded (`hold_waits.require_holds_rollout`,
+    `handlers._receipts_page`), a person's export to an org-wide requester alone: any
+    other requester of one gets a retryable 503. A decision review on a request path
+    stores the upgrade record of such a person when the erasure ledger holds no user
+    erasure of the org; while it holds one, the review stores nothing and answers that
+    409 to a caller with the admin role on the decision's namespace and a retryable 503
+    to any other caller (`decision_review.persist_adopted`). A fence that asks whether an
     erasure names the person answers that it does (`ledger_reads.names_a_person`). The
     token cascade of a grant revoke goes on under the subject as written and the rows the
     revoke took, and the first boot's task copy leaves out the tasks under the user id
@@ -273,8 +277,8 @@ class TooManySpellings(Exception):
     def __init__(self) -> None:
         super().__init__(
             f"more than {WHOLE_TIE_ROWS:,} pairs of handle and address name a subject, or as"
-            " many stored handles are it in another case: more than a change keyed by exact"
-            " spelling reaches"
+            " many stored handles are the subject in another letter case: more than a change"
+            " keyed by exact spelling reaches"
         )
         # The spellings a subject revocation recorded before it raised this.
         self.revoked: tuple[str, ...] = ()
