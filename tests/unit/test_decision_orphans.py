@@ -247,6 +247,35 @@ async def test_the_mark_reads_its_keys_again_under_the_predicate_that_listed_the
     assert ch.params["keys"] == ["k1", "k2"] and ch.params["mirror"] == MIRROR
 
 
+@pytest.mark.asyncio
+async def test_the_read_before_the_mark_binds_a_confirmed_set_a_field_at_a_time() -> None:
+    """Fails when the read before the mark binds every key of a confirmed set in one
+    parameter: past one form field ClickHouse refuses it ("Field value too long"), so a set
+    of a few thousand orphaned decisions could never be purged. Each slice fits one field,
+    every key is asked once, in order, and the keys each slice answers are kept."""
+    from server.core.ch_params import FIELD_BYTES, rendered_width
+    from server.memory.store import decision_orphans as store
+
+    class _CH:
+        def __init__(self) -> None:
+            self.slices: list[list[str]] = []
+
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
+            keys = (params or {})["keys"]
+            self.slices.append(keys)
+            return [{"memory_key": k} for k in keys[::2]]
+
+    keys = [f"decision:{i:016x}~{i:016x}" for i in range(orphans.ORPHANS_MAX)]
+    ch = _CH()
+    still = await store.still_orphaned(ORG, MIRROR, keys, ch=ch)  # type: ignore[arg-type]
+    assert len(ch.slices) > 1
+    assert all(2 + sum(map(rendered_width, s)) <= FIELD_BYTES for s in ch.slices)
+    assert [k for s in ch.slices for k in s] == keys
+    assert still == [k for s in ch.slices for k in s[::2]]
+
+
 @dataclass
 class _Purge:
     found: list[tuple[str, str]]

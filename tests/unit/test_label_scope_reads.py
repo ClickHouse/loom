@@ -1254,15 +1254,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _PAIR,
     ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
-    **dict.fromkeys(
-        (
-            "server.memory.store.decision_orphans:count",
-            "server.memory.store.decision_orphans:exists",
-            "server.memory.store.decision_orphans:ids",
-            "server.memory.store.decision_orphans:still_orphaned",
-        ),
-        _ORPHANED,
-    ),
+    "server.memory.store.decision_orphans:_orphaned": _ORPHANED,
 }
 
 # The exempt functions that call the label condition only to order the rows they read, never

@@ -721,13 +721,19 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     the item it governs from admits the caller now (`decision_mirror.by_key`), its cursor
     bound to the call as sent, audited under the namespace, with `access: per_item`, and
     its sources named by that item alone (`decision_history.versions`); a refused one
-    answers as the namespace's answer.
+    answers as the namespace's answer. The namespace's revision is read before the mirror
+    is asked, since admitting the mirror's copy marks the answer `mirrored` and notes its
+    item as served: a key the namespace holds does neither.
     """
     out = await _memory_history(input)
-    if out.rows:
+    if (
+        out.rows
+        or not decision_mirror.is_item_key(input.memory_key)
+        or await _holds_revision(input)
+    ):
         return out
     found = await decision_mirror.by_key(input.org, input.namespace, input.memory_key)
-    if found is None or await _holds_revision(input):
+    if found is None:
         return out
     mirror, item = found
     in_mirror = input.model_copy(update={"namespace": mirror})

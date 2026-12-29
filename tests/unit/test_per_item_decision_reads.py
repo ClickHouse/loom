@@ -952,11 +952,12 @@ _STAMPS = [int(AT.replace(tzinfo=UTC).timestamp()) * 10**9 + i * 60 * 10**9 for 
 class _Histories:
     """The namespaces `list_history` read, in order; the namespace each decision's
     versions were read in with the item they are named by; the namespace each page's
-    sensitive reads were audited under."""
+    sensitive reads were audited under; the keys `by_key` was asked for."""
 
     read: list[str] = field(default_factory=list)
     decided: list[tuple[str, str]] = field(default_factory=list)
     audited: list[str] = field(default_factory=list)
+    asked: list[str] = field(default_factory=list)
 
 
 def _histories(
@@ -1022,6 +1023,7 @@ def _histories(
         seen.audited.append(namespace)
 
     async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] | None:
+        seen.asked.append(memory_key)
         return found
 
     async def unfenced(*_: Any, **__: Any) -> bool:
@@ -1040,7 +1042,8 @@ def _histories(
 def _history_input(**fields: Any) -> Any:
     from server.memory.api.models_temporal import MemoryHistoryInput
 
-    return MemoryHistoryInput(org=ORG, namespace=COLLECTION, agent="a", memory_key=KEY, **fields)
+    asked = {"org": ORG, "namespace": COLLECTION, "agent": "a", "memory_key": KEY}
+    return MemoryHistoryInput(**(asked | fields))
 
 
 @pytest.mark.parametrize("period", [{}, {"since": AT + timedelta(hours=1)}])
@@ -1049,12 +1052,14 @@ async def test_a_per_item_history_of_a_key_the_collection_holds_never_reads_the_
 ) -> None:
     """Fails when memory.history serves a kept decision a widening moved into the
     collection from its mirror copy on a page or in a period that lists none of the
-    collection's revisions, so one key's history would mix the two stores."""
+    collection's revisions, so one key's history would mix the two stores; or asks the
+    mirror for it at all, whose admission marks the answer `mirrored` and notes the item
+    as served though nothing of the mirror is."""
     from server.memory.app import curation
 
     seen = _histories(monkeypatch, {COLLECTION: _STAMPS[:2], MIRROR: _STAMPS})
     out = await curation.handle_memory_history(_history_input(**period))
-    assert out.access == "" and MIRROR not in seen.read
+    assert out.access == "" and MIRROR not in seen.read and seen.asked == []
     assert [r.value for r in out.rows] == ([] if period else ["collection"] * 2)
 
 
@@ -1064,7 +1069,8 @@ async def test_a_per_item_history_pages_in_the_mirror_under_the_call_as_sent(
     """Fails when memory.history of a per-item key the collection holds none of does not
     read the mirror, issues a cursor the collection's read refuses on the next page, audits
     under the mirror, names the decision's sources by any but the item it governs from, or
-    reads the mirror for a decision `by_key` refuses."""
+    reads the mirror for a decision `by_key` refuses; or reads the collection again, or asks
+    the mirror, for the key of a decision of the whole collection."""
     from server.memory.app import curation
 
     seen = _histories(monkeypatch, {MIRROR: _STAMPS})
@@ -1078,7 +1084,11 @@ async def test_a_per_item_history_pages_in_the_mirror_under_the_call_as_sent(
     assert MIRROR not in first.model_dump_json() + second.model_dump_json()
     seen = _histories(monkeypatch, {MIRROR: _STAMPS}, found=None)
     refused = await curation.handle_memory_history(_history_input(limit=1))
-    assert (refused.access, refused.rows, seen.read) == ("", [], [COLLECTION])
+    assert (refused.access, refused.rows, seen.read) == ("", [], [COLLECTION, COLLECTION])
+    assert seen.asked == [KEY]
+    seen = _histories(monkeypatch, {MIRROR: _STAMPS})
+    whole = await curation.handle_memory_history(_history_input(memory_key=KEY.split("~")[0]))
+    assert (whole.access, whole.rows, seen.read, seen.asked) == ("", [], [COLLECTION], [])
 
 
 @pytest.mark.parametrize(

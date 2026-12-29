@@ -212,7 +212,7 @@ class Admission:
                     asked[r.memory_key], self._records[r.memory_key] = item, r
             self._items |= asked
             if asked:
-                await self._check(plan, asked)
+                self._admitted |= await _open_keys(plan, self.collection, self.mirror, asked)
         return {k for k in keys if k in self._admitted} if _opens(plan) else set()
 
     def note_served(self, keys: Iterable[str]) -> None:
@@ -233,20 +233,24 @@ class Admission:
             self._plan = await source_access.prepare(self.org, [self.collection])
         return self._plan
 
-    async def _check(self, plan: ReadPlan, items: Mapping[str, str]) -> None:
-        """Admit each key of `items` (key -> its governing item) whose item's copy `plan`
-        admits."""
-        copies = sorted({(self.mirror, item) for item in items.values()})
-        found = await source_documents.admitted_copies(plan, self.collection, copies)
-        opened = {
-            str(a.document["source_uri"]) for a in found if a.document["namespace"] == self.mirror
-        }
-        self._admitted |= {key for key, item in items.items() if item in opened}
+
+async def _open_keys(
+    plan: ReadPlan, collection: str, mirror: str, items: Mapping[str, str]
+) -> set[str]:
+    """The keys of `items` (key -> its governing item in `mirror`) whose item's copy `plan`
+    admits, from metadata alone. A read that fails during the check leaves `plan` unread
+    (`_unread`), and its caller then admits none."""
+    copies = sorted({(mirror, item) for item in items.values()})
+    found = await source_documents.admitted_copies(plan, collection, copies)
+    opened = {
+        str(a.document["source_uri"]) for a in found if str(a.document["namespace"]) == mirror
+    }
+    return {key for key, item in items.items() if item in opened}
 
 
 def _opens(plan: ReadPlan) -> bool:
     """Whether `plan` may admit a copy: it serves mirrored copies, and no read failed."""
-    return plan.marked and not (plan.failed or plan.unread)
+    return plan.marked and not _unread(plan)
 
 
 async def first_admitted[H: _Keyed](
@@ -346,14 +350,9 @@ async def _admitted(
     (`request_work.note_served_item`), as `Admission.note_served` notes it, so what the
     reader writes from it reaches only the people that item's list admits; a listing notes
     those of its leg before its page is cut, as a search notes the copies it ranked."""
-    copies = sorted({(mirror, item) for item in items.values()})
-    admitted = await source_documents.admitted_copies(plan, collection, copies)
+    keys = await _open_keys(plan, collection, mirror, items)
     if _unread(plan):
         return None
-    open_items = {
-        str(a.document["source_uri"]) for a in admitted if str(a.document["namespace"]) == mirror
-    }
-    keys = {key for key, item in items.items() if item in open_items}
     if counting:
         return keys
     if not (keys and request_work.mark_mirrored()):

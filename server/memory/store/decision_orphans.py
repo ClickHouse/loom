@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Final
 
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_ROWS_SQL, ORPHANED_CAUSE
 
@@ -46,19 +46,20 @@ _MARKED: Final = f"""
 # Restricts each of the three reads to the keys asked.
 _OF_KEYS: Final = " AND memory_key IN {keys:Array(String)}"
 
-# Each orphaned decision's key, its standing row's id and when its active record was last
-# written.
-_ORPHANED: Final = f"""
+
+def _orphaned(keyed: str = "") -> str:
+    """Each orphaned decision's key, its standing row's id and when its active record was
+    last written, each of the predicate's three reads ending in `keyed`."""
+    return f"""
 SELECT r.memory_key AS memory_key, h.memory_id AS memory_id, r.updated_at AS updated_at
-FROM ({_UNGOVERNED}) AS r
-INNER JOIN ({_STANDING}) AS h ON h.memory_key = r.memory_key
-WHERE r.memory_key NOT IN ({_MARKED})"""
+FROM ({_UNGOVERNED}{keyed}) AS r
+INNER JOIN ({_STANDING}{keyed}) AS h ON h.memory_key = r.memory_key
+WHERE r.memory_key NOT IN ({_MARKED}{keyed})"""
+
+
+_ORPHANED: Final = _orphaned()
 # The same predicate over the keys a purge confirmed, read again before it marks them.
-_ORPHANED_OF_KEYS: Final = f"""
-SELECT r.memory_key AS memory_key, h.memory_id AS memory_id, r.updated_at AS updated_at
-FROM ({_UNGOVERNED}{_OF_KEYS}) AS r
-INNER JOIN ({_STANDING}{_OF_KEYS}) AS h ON h.memory_key = r.memory_key
-WHERE r.memory_key NOT IN ({_MARKED}{_OF_KEYS})"""
+_ORPHANED_OF_KEYS: Final = _orphaned(_OF_KEYS)
 
 
 def _params(org: str, mirror: str) -> dict[str, Any]:
@@ -111,11 +112,14 @@ async def still_orphaned(
     org: str, mirror: str, keys: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[str]:
     """The keys of `keys` the predicate holds now: one relisted, written again, deleted or
-    marked since the set was read is left out."""
-    if not keys:
-        return []
-    rows = await (ch or _default_client()).query_all(
-        _ORPHANED_OF_KEYS, {**_params(org, mirror), "keys": list(keys)}
+    marked since the set was read is left out. The keys are bound a slice at a time, each
+    slice within one form field (`query_all_sliced`): each key is judged on its own, so a
+    slice answers what the whole set would."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        _ORPHANED_OF_KEYS,
+        {**_params(org, mirror), "keys": list(keys)},
+        "keys",
     )
     return [str(r["memory_key"]) for r in rows]
 

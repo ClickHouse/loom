@@ -1148,9 +1148,10 @@ worker. A call without `preview_sha256` answers the count of the first 10,000 by
 `capped` past them, and the SHA-256 of their sorted ids. A call with the hash reads the set
 again and refuses one that changed with reason `preview_changed`, so a decision that became
 readable since the dry run is never deleted, and just before it marks them it reads the
-set's keys again under the same predicate, unfiltered by the caller's labels, leaving out
-a key it no longer holds (one a presenter listed since the set was read, or one written
-again, deleted or marked since), since the cascade deletes a marked key whatever its head.
+set's keys again under the same predicate, unfiltered by the caller's labels and bound a
+slice at a time so that no slice outgrows one form field, leaving out a key it no longer
+holds (one a presenter listed since the set was read, or one written again, deleted or
+marked since), since the cascade deletes a marked key whatever its head.
 The call runs no purge itself:
 `purge_decisions` deletes a key's heads on its first call and confirms it only once its
 residue check finds nothing, so most keys need a later call. It reads the set's edges
@@ -1777,9 +1778,10 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   the key's decision is admitted (`decision_mirror.by_key`). A history decides by the
   collection's newest revision the caller's labels read, not by the page: a page or a
   period that lists none of a moved decision's revisions answers empty, never from its
-  mirror copy. Its cursor is bound to the call as sent, so its next page reads the
-  collection first too. A list names each
-  row it serves by its store and id, so a page holding both copies of a moved decision
+  mirror copy. That revision is read before the mirror is asked, since admitting the
+  mirror's copy marks the answer `mirrored` and notes its item as served. Its cursor is
+  bound to the call as sent, so its next page reads the collection first too. A list names
+  each row it serves by its store and id, so a page holding both copies of a moved decision
   serves the collection's with its label view.
   `memory.get` cites it only by a section of the item it governs from, at the address the
   namespace serves the item's copy at (`decision_mirror.served_citation`), as a search
