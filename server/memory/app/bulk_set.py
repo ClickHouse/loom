@@ -83,6 +83,7 @@ from server.memory.app.edge_repair import EdgeClose, end_overtaken_edges, record
 from server.memory.app.graph_holders import derives_graph, edge_holders, states_graph_facts
 from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.projection_errors import (
+    EDGES_WRITE_TOKEN,
     bulk_projection_payload,
     bulk_source_resource_id,
     failed_projection,
@@ -92,6 +93,7 @@ from server.memory.app.projection_errors import (
 from server.memory.app.projection_failures import FOLLOW_ROWS
 from server.memory.app.projections import (
     edge_nodes,
+    new_write_token,
     value_sha256,
     write_entity_edges,
     write_entity_triples,
@@ -1628,7 +1630,7 @@ async def _bulk_run_projections(
 
     # Graph/entity projections (entity_vectors / edges / triples / derived).
     # Each leg is fail-open + records a replayable projection_failure.
-    def _projection(name: str, write: Any) -> Any:
+    def _projection(name: str, write: Any, **replay: str) -> Any:
         async def _run() -> None:
             try:
                 await write()
@@ -1639,7 +1641,7 @@ async def _bulk_run_projections(
                     projection=failed_projection(name, e),
                     error=e,
                     memory_keys=[r.memory_key for r in p_results],
-                    payload=bulk_projection_payload(p_input, p_results, error=e),
+                    payload={**bulk_projection_payload(p_input, p_results, error=e), **replay},
                     source_operation="memory.bulk_set",
                     source_resource_id=bulk_source_resource_id(input),
                 )
@@ -1652,6 +1654,7 @@ async def _bulk_run_projections(
     # with its own fail-open handler. Still awaited before the response: rrf search routes
     # across the entity/graph/temporal planes and may query immediately after ingest, so
     # backgrounding would starve those planes.
+    edges_token = new_write_token()
     _legs = [
         lambda: _bulk_settle_then_audit(ch, input, state, plan),
         _projection(
@@ -1669,7 +1672,8 @@ async def _bulk_run_projections(
         # edge of a high row is not replayed.
         _projection(
             "entity_edges",
-            lambda: write_entity_edges(e_input, e_results, ch=ch),
+            lambda: write_entity_edges(e_input, e_results, ch=ch, write_token=edges_token),
+            **{EDGES_WRITE_TOKEN: edges_token},
         ),
         _projection(
             "entity_triples",

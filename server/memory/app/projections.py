@@ -76,12 +76,16 @@ def entity_list(raw_entities: Sequence[Any]) -> list[str]:
     return out
 
 
-def graph_insert_settings(table: str, *, wait: bool, dedup_token: str) -> dict[str, Any]:
+def graph_insert_settings(
+    table: str, *, wait: bool, dedup_token: str, write_token: str = ""
+) -> dict[str, Any]:
     """Insert settings for the plain-MergeTree graph tables, where every row
     counts as an observation. A replay (`dedup_token`, the projection
     repair) inserts synchronously under a per-table deduplication token, so
     a replay that ran and then failed to resolve does not count its rows
-    twice (ClickHouse drops a block whose token it has seen). A waited
+    twice (ClickHouse drops a block whose token it has seen). A write that
+    records its failure with a `write_token` sends that token itself, in its
+    own insert mode: a replay under it drops the tables that landed. A waited
     insert takes the live wait bounds whatever `ch_batched_inserts` says."""
     if dedup_token:
         return {
@@ -89,9 +93,18 @@ def graph_insert_settings(table: str, *, wait: bool, dedup_token: str) -> dict[s
             "insert_deduplicate": 1,
             "insert_deduplication_token": f"{dedup_token}:{table}",
         }
+    mode: dict[str, Any] = {"async_insert": 1, "wait_for_async_insert": 0}
     if wait:
-        return async_insert_settings()
-    return {"async_insert": 1, "wait_for_async_insert": 0}
+        mode = async_insert_settings()
+    if write_token:
+        mode["insert_deduplication_token"] = f"{write_token}:{table}"
+    return mode
+
+
+def new_write_token() -> str:
+    """The token of one write's edges, new for each write: a value written again later is
+    an observation of its own. A failure records it (`EDGES_WRITE_TOKEN`)."""
+    return f"graph-write:{uuid.uuid4().hex}"
 
 
 def edge_nodes(entry: Any) -> list[str]:
@@ -132,6 +145,7 @@ async def write_entity_edges(
     ch: Any,
     wait_visible: bool = True,
     dedup_token: str = "",
+    write_token: str = "",
     linked: Collection[tuple[str, str]] = (),
 ) -> None:
     """Emit pairwise entity edges + edge-to-memory rows per entry, and the row links
@@ -145,7 +159,9 @@ async def write_entity_edges(
     the insert leaves is recorded. `bulk_set` pays nothing for it: its
     triples, awaited beside its edges, wait already. `linked`: the pairs the
     one entry's row already links at its value. They count toward the cap and
-    get no row: a second observation would add to their weight.
+    get no row: a second observation would add to their weight. `write_token`
+    (`new_write_token`) names a first write's two inserts, which can land apart;
+    its replay passes the same token as `dedup_token`.
     """
     now = naive_utc_now()
     edges: list[dict[str, Any]] = []
@@ -236,14 +252,20 @@ async def write_entity_edges(
                 "loom.entity_edges",
                 edges,
                 settings=graph_insert_settings(
-                    "entity_edges", wait=wait_visible, dedup_token=dedup_token
+                    "entity_edges",
+                    wait=wait_visible,
+                    dedup_token=dedup_token,
+                    write_token=write_token,
                 ),
             ),
             ch.insert(
                 "loom.entity_edge_memories",
                 edge_memories,
                 settings=graph_insert_settings(
-                    "entity_edge_memories", wait=wait_visible, dedup_token=dedup_token
+                    "entity_edge_memories",
+                    wait=wait_visible,
+                    dedup_token=dedup_token,
+                    write_token=write_token,
                 ),
             ),
         )

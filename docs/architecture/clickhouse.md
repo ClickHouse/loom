@@ -123,7 +123,11 @@ listed in [system overview](system-overview.md#deployment-topology).
   given batched settings under a lease, or into a table whose writes carry unknown
   columns, is sent synchronously and deduplicated as a synchronous one. A caller that
   passes its own token names the row's identity instead, so two writers of one row land it
-  once: `conversation.save_message` writes a new transcript row this way. An
+  once: `conversation.save_message` writes a new transcript row this way. A memory write's
+  co-occurrence edges carry a token drawn for that write, and a failure recorded for the
+  projection repair keeps it (`edges_write_token`): the replay sends the same token, so a
+  pair whose edge landed before its key link failed is observed once, for as long as the
+  table's deduplication window holds the token. An
   `INSERT … SELECT` whose retry selects again what is left, such as a page of a source's
   link retraction, is sent with no token (`execute(dedup=False)`): ClickHouse names each
   block of a tokened insert by its index, so a retry after an attempt that committed some

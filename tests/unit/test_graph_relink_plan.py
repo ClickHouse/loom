@@ -625,22 +625,46 @@ async def test_a_write_whose_claim_fails_writes_no_link_and_its_replay_claims_ke
 
 class _HeldLinks(_Links):
     """`_Links` whose rows hold the values a fence asks about, but for the ones `revised`
-    names; what a write or a replay runs on it is kept as `_Links` keeps it."""
+    names; what a write or a replay runs on it is kept as `_Links` keeps it, a batch whose
+    deduplication token its table has seen dropped. The first `fails` (a table, or "names",
+    the names' resolution) times out once the edges are in."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, formats: _Formats) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, formats: _Formats, fails: str = "") -> None:
         from server.memory.app import edge_links, entity_resolution
         from tests.unit.claims_fake import no_erasure
 
         super().__init__(monkeypatch, formats)
         self.revised: set[str] = set()
+        self.tokens: set[str] = set()
+        self.fails = fails
+        self.landed = asyncio.Event()
 
         async def nothing(*_: Any, **__: Any) -> None:
             return None
 
+        async def resolve(*_: Any, **__: Any) -> None:
+            await self.fail_once("names")
+
         no_erasure(monkeypatch)
         monkeypatch.setattr(edge_links, "get_client", lambda: self)
         monkeypatch.setattr(edge_links, "end_overtaken_edges", nothing)
-        monkeypatch.setattr(entity_resolution, "resolve_entities_for_write", nothing)
+        monkeypatch.setattr(entity_resolution, "resolve_entities_for_write", resolve)
+
+    async def fail_once(self, what: str) -> None:
+        if self.fails == what:
+            await self.landed.wait()
+            self.fails = ""
+            raise TimeoutError(f"{what} timed out")
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
+        await self.fail_once(table)
+        token = (settings or {}).get("insert_deduplication_token")
+        if not token or token not in self.tokens:
+            await super().insert(table, rows, settings)
+        if token:
+            self.tokens.add(token)
+        if table == "loom.entity_edges":
+            self.landed.set()
 
     async def query_all(
         self, sql: str, params: Any = None, settings: Any = None
@@ -722,6 +746,30 @@ async def test_a_first_point_write_whose_format_was_not_kept_is_replayed_by_the_
     else:
         assert ch.pairs() == [("carol", "dave"), ("alice", "bob")]
         assert linked == {(other_id, "carol"), (ROW_ID, "alice")}
+
+
+@pytest.mark.relink_cursor
+@pytest.mark.parametrize("fails", ["loom.entity_edge_memories", "names"])
+async def test_a_replay_of_a_point_write_whose_edge_landed_counts_it_once(
+    formats: _Formats, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    # Fails when the replay sends the edge under a token its write did not: the pair then
+    # weighs two for one observation, and a read of `min_co=2` serves it.
+    from server.memory.app.projection_failures import _row_from_ch, retry_failures
+
+    ch = _HeldLinks(monkeypatch, formats, fails)
+    await _point_set("k1", ROW_ID, ["alice", "bob"])
+    assert ch.pairs() == [("alice", "bob")]
+    (failed,) = ch.failures()
+    (replayed,) = await retry_failures([_row_from_ch(failed)], ch=ch)
+    assert replayed.resolved and not replayed.error
+    assert ch.pairs() == [("alice", "bob")]
+    (link,) = ch.rows["loom.entity_edge_memories"]
+    assert (link["memory_key"], link["entity_a"], link["entity_b"]) == ("k1", "alice", "bob")
+
+    # The same value written again is an observation of its own.
+    await _point_set("k1", ROW_ID, ["alice", "bob"])
+    assert ch.pairs() == [("alice", "bob")] * 2 and len(ch.failures()) == 1
 
 
 @pytest.mark.relink_cursor

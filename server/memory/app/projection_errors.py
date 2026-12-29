@@ -59,6 +59,11 @@ LANDED_RESULTS = "triples_landed_results"
 # for a new value, and when the write failed before it read them: that replay observes
 # every pair once.
 EDGES_LINKED_PAIRS = "edges_linked_pairs"
+# The deduplication token an `entity_edges` failure's write sent its edges under. One of
+# its two inserts can land and the other fail, or land after the failure is recorded: the
+# replay sends the same token, so each table takes the observation once. A failure without
+# it is replayed under its own id.
+EDGES_WRITE_TOKEN = "edges_write_token"
 
 
 class TriplesInsertFailed(Exception):

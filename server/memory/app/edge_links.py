@@ -19,6 +19,7 @@ from server.memory.app import entity_resolution, graph_holders, projections, set
 from server.memory.app.edge_repair import end_overtaken_edges
 from server.memory.app.projection_errors import (
     EDGES_LINKED_PAIRS,
+    EDGES_WRITE_TOKEN,
     bulk_projection_payload,
     record_input_projection_failure,
 )
@@ -97,6 +98,7 @@ async def project_memory_set_entities(
     # A revision that ran first closed what it dropped already: this value is not current.
     # A row made 'high' holds these edges only if it still names every entity.
     key = (str(input.agent), str(input.user_id), str(input.session_id), memory_key)
+    write_token = projections.new_write_token()
     try:
         if not await graph_holders.rows_holding(
             input.org,
@@ -111,7 +113,11 @@ async def project_memory_set_entities(
             # The edges store the names as written; the map only keeps reads current.
             await asyncio.gather(
                 projections.write_entity_edges(
-                    bulk_like, [result], ch=ch, wait_visible=wait_visible
+                    bulk_like,
+                    [result],
+                    ch=ch,
+                    wait_visible=wait_visible,
+                    write_token=write_token,
                 ),
                 entity_resolution.resolve_entities_for_write(
                     input.org, input.namespace, ents, ch=ch
@@ -126,7 +132,10 @@ async def project_memory_set_entities(
                 projection="entity_edges",
                 error=e,
                 memory_keys=[memory_key],
-                payload=bulk_projection_payload(bulk_like, [result], error=e),
+                payload={
+                    **bulk_projection_payload(bulk_like, [result], error=e),
+                    EDGES_WRITE_TOKEN: write_token,
+                },
                 source_operation="memory.set",
                 source_resource_id=f"memory.set:{memory_id}",
                 ch=ch,
@@ -634,6 +643,7 @@ async def project_revised_edges(
     write = write.model_copy(update={"entries": [entry]})
     version = (results[0].memory_id, entry.memory_key, projections.value_sha256(entry))
     linked: list[tuple[str, str]] = []
+    write_token = projections.new_write_token()
     try:
         if same_value:
             linked = await edge_row_links.pairs_at(
@@ -645,7 +655,12 @@ async def project_revised_edges(
             )
         await asyncio.gather(
             projections.write_entity_edges(
-                write, results, ch=ch, wait_visible=True, linked=set(linked)
+                write,
+                results,
+                ch=ch,
+                wait_visible=True,
+                write_token=write_token,
+                linked=set(linked),
             ),
             entity_resolution.resolve_entities_for_write(write.org, write.namespace, ents, ch=ch),
         )
@@ -662,6 +677,7 @@ async def project_revised_edges(
             payload={
                 **bulk_projection_payload(write, results, error=e),
                 EDGES_LINKED_PAIRS: [list(pair) for pair in linked],
+                EDGES_WRITE_TOKEN: write_token,
             },
             source_operation=op,
             source_resource_id=f"{op}:{results[0].memory_id}",

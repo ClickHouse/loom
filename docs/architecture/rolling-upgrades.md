@@ -145,7 +145,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
    `entity_edges` failure N records for a revision that kept the row's value names the
    pairs the row already linked in `edges_linked_pairs`, and N's replay writes none of
    them. N-1's repair does not read the key: it observes every pair of the list, so each
-   pair the row already linked gains one observation. N writes a failure's `abandoned`
+   pair the row already linked gains one observation. Nor does it read
+   `edges_write_token`, the token N's write sent its edges under: it replays them under
+   the failure's id, so edges that landed before the write failed gain one observation,
+   as they do when N-1 replays its own failures. N writes a failure's `abandoned`
    status because N-1 reads that status as a plain string and lists only `active` ones;
    the `status="abandoned"` list filter works only on N
    replicas. The conflict resolver's owed follow is `triples_follow_owed`, not

@@ -47,6 +47,7 @@ from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _Bu
 from server.memory.app import intent_marks
 from server.memory.app.projection_errors import (
     EDGES_LINKED_PAIRS,
+    EDGES_WRITE_TOKEN,
     LANDED_ENTRIES,
     LANDED_RESULTS,
     TRIPLES_ARRIVED_AT,
@@ -1653,13 +1654,14 @@ async def _retry_graph_projection(
                 await write_entity_vectors(bulk_input, bulk_results, get_embedder(), ch=ch)
         # entity_edges / entity_triples are plain MergeTree, one row per
         # observation: a replay that inserted and then failed to resolve would
-        # count its rows again next pass. The failure's id is the dedup token.
+        # count its rows again next pass. The failure's id is the dedup token, or for
+        # edges the token of the write that failed: one of its inserts may have landed.
         elif failure.projection == "entity_edges":
             await write_entity_edges(
                 bulk_input,
                 bulk_results,
                 ch=ch,
-                dedup_token=dedup_token,
+                dedup_token=str(failure.payload.get(EDGES_WRITE_TOKEN) or dedup_token),
                 linked={(a, b) for a, b in failure.payload.get(EDGES_LINKED_PAIRS) or ()},
             )
         else:

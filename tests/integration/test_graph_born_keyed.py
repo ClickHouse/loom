@@ -405,3 +405,78 @@ async def test_a_replay_that_names_no_row_links_the_row_its_key_holds(org, ch) -
     listed, walked, labeled = await _read(org)
     assert not {OWNED, DEPENDS} & listed
     assert walked == set() and labeled == set()
+
+
+@pytest.mark.parametrize("path", ["memory.set", "memory.update", "memory.bulk_set"])
+async def test_a_replay_of_a_write_whose_edges_landed_counts_them_once(
+    org, ch, monkeypatch, path: str
+) -> None:
+    # The write's edges land and their key links time out. Fails when the replay inserts
+    # the edges under another token than the write did: ClickHouse then keeps both rows,
+    # and one observation weighs two in the pair's sum and in each entity's degree.
+    from server.core import ch as ch_mod
+    from server.memory.api.models_crud import MemoryUpdateInput
+    from server.memory.app import after_write
+    from server.memory.app.update import handle_memory_update
+    from tests.integration.same_key._rows import _bulk_in, _recorded_reconcile, _retry_one
+
+    if path == "memory.update":
+        await _set(org, "note-1", "Nothing is owned yet.", [], [])
+    client = ch_mod.get_client()
+    insert, landed, failed = client.insert, asyncio.Event(), []
+
+    async def key_links_fail(table: str, rows: Any, **kw: Any) -> Any:
+        if table == "loom.entity_edge_memories" and not failed:
+            await landed.wait()
+            failed.append(table)
+            raise TimeoutError("the key links timed out")
+        out = await insert(table, rows, **kw)
+        if table == "loom.entity_edges":
+            landed.set()
+        return out
+
+    monkeypatch.setattr(client, "insert", key_links_fail)
+    if path == "memory.set":
+        await _set(org, "note-1", SAID, ENTITIES, [])
+    elif path == "memory.update":
+        await handle_memory_update(
+            MemoryUpdateInput(
+                org=org, namespace=NS, memory_key="note-1", value=SAID, entities=ENTITIES
+            )
+        )
+        await after_write.drain()
+    else:
+        await _bulk_in(org, "s1", {"memory_key": "note-1", "value": SAID, "entities": ENTITIES})
+    monkeypatch.setattr(client, "insert", insert)
+    assert failed
+
+    async def counted() -> tuple[dict[tuple[str, str], int], dict[str, int], int]:
+        pairs = await ch.query_all(
+            "SELECT entity_a, entity_b, sum(co_occur) AS n FROM loom.entity_edges"
+            " WHERE org = {org:String} GROUP BY entity_a, entity_b"
+            " SETTINGS select_sequential_consistency = 1",
+            {"org": org},
+        )
+        degrees = await ch.query_all(
+            "SELECT entity, sum(degree) AS n FROM loom.entity_degree"
+            " WHERE org = {org:String} GROUP BY entity SETTINGS select_sequential_consistency = 1",
+            {"org": org},
+        )
+        (links,) = await ch.query_all(
+            "SELECT count() AS n FROM loom.entity_edge_memories FINAL WHERE org = {org:String}"
+            " SETTINGS select_sequential_consistency = 1",
+            {"org": org},
+        )
+        return (
+            {(r["entity_a"], r["entity_b"]): int(r["n"]) for r in pairs},
+            {r["entity"]: int(r["n"]) for r in degrees},
+            int(links["n"]),
+        )
+
+    pairs, degrees, links = await counted()
+    assert len(pairs) == 3 and set(pairs.values()) == {1} and links == 0
+    assert set(degrees.values()) == {2}
+    failure = await _recorded_reconcile(ch, org, "entity_edges")
+    assert failure.source_operation == path
+    assert (await _retry_one(failure, ch)).resolved
+    assert await counted() == (pairs, degrees, 3)
