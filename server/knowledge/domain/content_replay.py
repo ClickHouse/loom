@@ -35,9 +35,12 @@ again inserts the same rows in the same order, which leaves each key's newest.
 `access_principal_groups` rows go in whole, since their bitmaps only union, and the restore
 then rebuilds each holder's row with its count of code rows
 (`vector_codes.rebuild_bitmaps`), which a row inserted twice would have summed twice.
-`term_df` deltas are not replayed: a backup copies `term_df` and `postings` at different
-times, and a sum has no key to cut by, so the restore recounts each namespace's counts from
-its postings. Code rows are not logged: the restore codes again the versions a replayed head
+`embed_queue` rows go in whole too: the writer sets their `ins_time`, which their key holds,
+so a copy in the backup is the same row and the table folds the two.
+`term_df` and `metering` deltas are not replayed: a backup copies a sum and the rows it
+counts at different times, and a sum has no key to cut by, so the restore recounts each
+namespace's `term_df` from its postings and its counts of chunks without a vector from its
+chunks. Code rows are not logged: the restore codes again the versions a replayed head
 moved to another group (`recoded`, `coded_again`), and the re-list codes every vector left
 without a code row.
 """
@@ -63,7 +66,7 @@ CLOSING: Final = "closing"
 KEY: Final = "key"  # a MergeTree table: a row whose key the table does not hold
 HEAD: Final = "head"  # `heads`: a row whose key and head version the table does not hold
 NEWEST: Final = "newest"  # versioned by insert time: each key's newest logged row
-WHOLE: Final = "whole"  # bitmaps that only union: every row
+WHOLE: Final = "whole"  # every row: bitmaps that only union, rows keyed by their own time
 
 
 @dataclass(frozen=True)
@@ -117,7 +120,11 @@ TABLES: Final[Mapping[str, Table]] = {
             KEY,
             _DOC,
         ),
-        _table("embed_queue", (*_IDS, "doc_key", "content_version", "chunk", "model"), NEWEST),
+        _table(
+            "embed_queue",
+            ("org_id", "ins_time", "ns_id", "doc_key", "content_version", "chunk", "model"),
+            WHOLE,
+        ),
         _table("access_groups", (*_IDS, "access_group", "bucket"), NEWEST),
         _table("access_members", (*_IDS, "access_group", "principal"), NEWEST),
         _table("access_principal_groups", (*_IDS, "principal", "source"), WHOLE),
@@ -128,8 +135,8 @@ TABLES: Final[Mapping[str, Table]] = {
         _table("sync_entries", (*_IDS, "source_id", "consumer", "scope", "map", "entry"), NEWEST),
     )
 }
-# Logged and never replayed: recounted from the postings.
-NOT_REPLAYED: Final = frozenset({"term_df"})
+# Logged and never replayed: sums, recounted from the rows they count.
+NOT_REPLAYED: Final = frozenset({"term_df", "metering"})
 
 
 class LogRow(Protocol):

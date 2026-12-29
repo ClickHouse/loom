@@ -2252,12 +2252,17 @@ Each namespace, under its writer leases:
   the backup can only trail, goes in last and replaces the others, a key logged by two
   buckets (a document's rows after a change of bucket count) included. A run started again
   inserts those rows again in the same order. `access_principal_groups` rows go in whole,
-  since their bitmaps only union.
-- `term_df` is not replayed: a sum has no key to cut its copy by, so the namespace's counts
-  are recounted from its postings (`content_recount.recount_now`) once its bitmaps are
-  rebuilt (below), since the recount reads which chunks the namespace-wide bitmap holds, and
-  its [term statistics](#term-statistics) are written whole before it serves, since the
-  refresh leaves out a namespace that is not `active`. `metering` is not replayed.
+  since their bitmaps only union, and so do `embed_queue` rows, whose key holds the time the
+  writer queued them, so a copy in the backup is the same row.
+- `term_df` and `metering` are not replayed: a sum has no key to cut its copy by. The
+  namespace's `term_df` counts are recounted from its postings
+  (`content_recount.recount_now`) once its bitmaps are rebuilt (below), since the recount
+  reads which chunks the namespace-wide bitmap holds, and its [term
+  statistics](#term-statistics) are written whole before it serves, since the refresh leaves
+  out a namespace that is not `active`. Its count of chunks without a vector under each
+  model it queues under is moved to an exact read of its chunks, as a change of model moves
+  it ([unembedded chunks](#unembedded-chunks)). The tokens the drain sent since the backup
+  are not counted again, so its org's daily budget counts that day's spend from the backup.
 - A user erasure that ran after a batch of unknown outcome may have found none of its heads.
   For each such bucket the run reads the org's user erasures that are not failed and did not
   complete more than an hour before the batch was logged, the margin of the writer's clock

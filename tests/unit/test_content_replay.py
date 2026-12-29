@@ -187,9 +187,13 @@ def test_a_pages_batches_are_parsed_one_at_a_time_as_they_are_taken(
     assert len(list(found)) == 5
 
 
-def test_term_df_is_not_replayed() -> None:
+def test_term_df_and_metering_are_not_replayed() -> None:
     hv = cb.head_version(1, 1)
-    rows = {"heads": [_head(DOC_A, hv, hv)], "term_df": [{"org_id": 7, "term": 1}]}
+    rows = {
+        "heads": [_head(DOC_A, hv, hv)],
+        "term_df": [{"org_id": 7, "term": 1}],
+        "metering": [{"org_id": 7, "ns_id": 9, "metric": "unembedded_chunks:m", "value": 2}],
+    }
     found = replay.batches([_log(1, 1, rows=rows), _log(1, 1, replay.CLOSING)])
     assert set(found[0].rows) == {"heads"}
 
@@ -280,6 +284,18 @@ def test_principal_bitmaps_go_in_whole() -> None:
     table = replay.TABLES["access_principal_groups"]
     row = {"org_id": 7, "ns_id": 9, "principal": b"p" * 16, "source": uuid.uuid4()}
     assert replay.missing(table, [row, row], set()) == [row, row]
+
+
+def test_queue_rows_go_in_whole_with_the_time_the_writer_queued_them() -> None:
+    # The key holds `ins_time`, so a logged row is the row the backup may hold: the table
+    # folds the two, and no presence read is needed.
+    table = replay.TABLES["embed_queue"]
+    queued = datetime(2026, 6, 1, 12, 0, 0, 123000)
+    row = {"org_id": 7, "ns_id": 9, "doc_key": DOC_A, "content_version": 5, "chunk": 0}
+    rows = [{**row, "model": m, "ins_time": queued} for m in ("a", "b")]
+    found = replay.batches([_log(1, 1, rows={"embed_queue": rows}), _log(1, 1, replay.CLOSING)])
+    assert replay.candidates(table, found) == rows
+    assert replay.missing(table, rows, set()) == rows
 
 
 @pytest.mark.parametrize(

@@ -294,6 +294,7 @@ async def test_the_recount_follows_the_rebuilt_bitmaps(monkeypatch: pytest.Monke
     monkeypatch.setattr(restore.mirrors, "stale_listings", step("listings"))
     monkeypatch.setattr(restore, "_vectors", step("vectors"))
     monkeypatch.setattr(restore.content_recount, "recount_now", step("recount"))
+    monkeypatch.setattr(restore, "_count_unembedded", step("unembedded"))
     monkeypatch.setattr(restore.content_term_stats, "refresh_namespace", step("term_stats"))
     monkeypatch.setattr(restore.content_placement, "insert", step("placement"))
 
@@ -314,6 +315,35 @@ async def test_the_recount_follows_the_rebuilt_bitmaps(monkeypatch: pytest.Monke
         into=5,
     )
     assert order.index("vectors") < order.index("recount") < order.index("serves")
+    assert order.index("epochs") < order.index("unembedded") < order.index("serves")
+
+
+async def test_each_queued_models_unembedded_count_is_moved_to_an_exact_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The batch logs' `metering` deltas are not replayed: the count is read again exactly
+    # under the serving model and the one a switch moves to, and only a drift is written.
+    exact = {"old": (4, 1), "new": (6, 6)}
+    reads: list[tuple[str, str]] = []
+    added: list[tuple[str, int, str]] = []
+
+    async def backfill(_c: Any, org_id: int, ns_id: int, serving: str, model: str) -> Any:
+        assert (org_id, ns_id) == (7, 9)
+        reads.append((serving, model))
+        unembedded, counted = exact[model]
+        return restore.vector_store.Backfill(0, 0, unembedded, 0, 0, counted)
+
+    async def count(
+        _c: Any, _org_id: int, _ns_id: int, model: str, delta: int, *, org: str, namespace: str
+    ) -> None:
+        added.append((model, delta, f"{org}/{namespace}"))
+
+    monkeypatch.setattr(restore.vector_store, "backfill", backfill)
+    monkeypatch.setattr(restore.vector_store, "count_unembedded", count)
+    entry = dataclasses.replace(_entry(), models=("old", "new"))
+    await restore._count_unembedded(object(), entry)  # type: ignore[arg-type]
+    assert reads == [("old", "old"), ("new", "new")]
+    assert added == [("old", 3, "acme/docs")]
 
 
 # -- the leases ---------------------------------------------------------------------------

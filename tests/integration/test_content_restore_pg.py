@@ -42,6 +42,7 @@ from server.knowledge.store import batch_logs, mirrors, shard_writes
 from server.knowledge.store import content_backups as backup_store
 from server.knowledge.store import content_restores as restore_store
 from server.knowledge.store import content_term_stats as term_stats_store
+from server.knowledge.store import content_vectors as vector_store
 from server.settings import settings
 from tests.integration._content_shards import Shards, refresh_term_stats, writer_shards
 from tests.integration._resources import unique_org
@@ -127,7 +128,8 @@ async def _backed_up(monkeypatch: pytest.MonkeyPatch, shard_id: int) -> None:
 
 
 # Each table a test compares, as read back but for when each row was inserted, which a
-# replayed row takes anew; `term_df` summed as its engine sums it.
+# replayed row takes anew; `term_df` summed as its engine sums it. A queue row keeps the
+# time the writer queued it, which its key holds.
 _NS = "org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
 _READ = {
     "heads": f"SELECT * EXCEPT (ins_time) FROM heads FINAL WHERE {_NS}",
@@ -135,6 +137,7 @@ _READ = {
     "chunk_terms": f"SELECT * EXCEPT (ins_time) FROM chunk_terms WHERE {_NS}",
     "postings": f"SELECT * FROM postings WHERE {_NS}",
     "vectors": f"SELECT * EXCEPT (ins_time) FROM vectors WHERE {_NS}",
+    "embed_queue": f"SELECT * FROM embed_queue FINAL WHERE {_NS}",
     "term_df": "SELECT term, level, sum(chunks) AS chunks, sum(postings) AS postings "
     f"FROM term_df WHERE {_NS} GROUP BY term, level HAVING chunks != 0 OR postings != 0",
 }
@@ -433,12 +436,14 @@ async def test_a_batch_the_backup_holds_in_part_comes_back_whole_and_term_df_is_
     text = "ranking notes on lexical scoring and lexical ranking"
     assert await cw.submit(entry, [_write(entry, FIRST, text)]) == [None]
     old = await _client(entry)
-    tables = ("heads", "segments", "chunk_terms", "postings", "term_df")
+    tables = ("heads", "segments", "chunk_terms", "postings", "term_df", "embed_queue")
     served = await _rows(old, entry, tables)
-    assert served["postings"] and served["term_df"]
-    # The backup copied the batch's heads and none of its text, terms or counts, as a
-    # backup that copied those tables before the batch and `heads` after it does.
-    lexical = ("segments", "chunk_terms", "postings", "term_df")
+    assert served["postings"] and served["term_df"] and served["embed_queue"]
+    model = entry.models[0]
+    assert await vector_store.unembedded(old, entry.org_id, entry.ns_id, model) == 1
+    # The backup copied the batch's heads and none of its text, terms, queue rows or counts,
+    # as a backup that copied those tables before the batch and `heads` after it does.
+    lexical = ("segments", "chunk_terms", "postings", "term_df", "embed_queue", "metering")
     await restore_store.delete_pairs(
         old, lexical, {(entry.org_id, entry.ns_id)}, content_masking.PATCHED_TABLES
     )
@@ -447,8 +452,10 @@ async def test_a_batch_the_backup_holds_in_part_comes_back_whole_and_term_df_is_
     report = await content_restore.restore_shard(lost)
     try:
         new = await content_directory.writer_client(report.target)
-        # The text and terms from the batch log; `term_df` recounted from the postings.
+        # The text, terms and queue rows from the batch log; `term_df` recounted from the
+        # postings, and the count of chunks without a vector from the chunks.
         assert await _rows(new, entry, tables) == served
+        assert await vector_store.unembedded(new, entry.org_id, entry.ns_id, model) == 1
         assert report.rows >= len(served["segments"]) + len(served["postings"])
     finally:
         await cw.shut_down()

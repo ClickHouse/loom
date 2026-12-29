@@ -30,9 +30,10 @@ namespace it brought back is `active` again, so a run started again picks up the
    replayed; its pass watermarks start at the epoch, so the first masking run looks at
    every head the restore left; its listings are marked stale; its spaces keep their
    newest complete generation and every vector without a code row gets one; its access
-   bitmaps are rebuilt; its `term_df` is recounted from its postings; its term statistics
-   are written whole; then it is `active` two generations above the one it was restored
-   at, on the new shard after a whole shard's restore, and its leases go back.
+   bitmaps are rebuilt; its `term_df` is recounted from its postings and its counts of
+   chunks without a vector from its chunks; its term statistics are written whole; then it
+   is `active` two generations above the one it was restored at, on the new shard after a
+   whole shard's restore, and its leases go back.
 
 The shards a run restores or restores into are not backed up while it runs, and no backup
 of them that started before it ended is restored (`content_restores.restores`). A whole
@@ -67,6 +68,7 @@ from server.knowledge.app import (
     content_term_stats,
     content_vectors,
     content_writer,
+    model_switch,
     vector_training,
 )
 from server.knowledge.domain import content_batch as cb
@@ -74,6 +76,7 @@ from server.knowledge.domain import content_replay
 from server.knowledge.store import access_groups, batch_logs, mirrors, shard_writes, vector_codes
 from server.knowledge.store import content_backups as backup_store
 from server.knowledge.store import content_restores as store
+from server.knowledge.store import content_vectors as vector_store
 from server.knowledge.store.content_restores import Run
 from server.settings import settings
 
@@ -529,6 +532,20 @@ async def _vectors(c: ch.ContentShardClient, entry: Entry, recoded: set[tuple[by
     await vector_codes.rebuild_bitmaps(c, entry.org_id, entry.ns_id, indexes)
 
 
+async def _count_unembedded(c: ch.ContentShardClient, entry: Entry) -> None:
+    """Move the namespace's `metering` count of chunks without a vector under each model
+    it queues under to an exact read of its chunks, as a change of model does: the batch
+    logs' deltas are not replayed (`content_replay.NOT_REPLAYED`)."""
+    for model in model_switch.queued_models(entry):
+        # One model on both sides: `unembedded` counts its live chunks without a vector.
+        found = await vector_store.backfill(c, entry.org_id, entry.ns_id, model, model)
+        delta = found.unembedded - found.counted_unembedded
+        if delta:
+            await vector_store.count_unembedded(
+                c, entry.org_id, entry.ns_id, model, delta, org=entry.org, namespace=entry.namespace
+            )
+
+
 async def _bring_back(
     c: ch.ContentShardClient,
     run: Run,
@@ -550,6 +567,7 @@ async def _bring_back(
     await mirrors.stale_listings(entry.org, [entry.namespace])
     await _vectors(c, entry, replayed.recoded)
     await content_recount.recount_now(c, entry.org_id, entry.ns_id, str(run.run_id))
+    await _count_unembedded(c, entry)
     await content_term_stats.refresh_namespace(c, entry, into, replaced=lost)
     generation = entry.generation + 2
     serving = content_placement.placed_row(entry, "active", generation)
