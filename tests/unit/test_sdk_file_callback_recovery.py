@@ -414,3 +414,23 @@ async def test_pair_requires_a_link_and_parser_before_reading(monkeypatch, linke
         ],
     }
     assert not await deferred._check_preview(_PAIR, "org", "code-jobs", preview)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Our callback caught a panic. Where does the scheduler increment the retry count for the rejected job?",
+        "Our handler recovered from a panic. Where does the scheduler increment the retry count and submit the rejected job?",
+    ],
+)
+def test_a_past_recovery_does_not_hide_the_requested_operation(query: str) -> None:
+    code = """package jobs
+type Scheduler struct { retryCount int }
+func (s *Scheduler) retryRejectedJob() { s.retryCount++; submitRejectedJob(s.retryCount) }
+func submitRejectedJob(attempt int) {}
+"""
+    catalog, sources = _catalog(caller=_FLUSH, extra={"retry.go": code})
+    eager = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert eager
+    for local in (catalog, eager):
+        assert local.shortlist(query, expected_commit=_HEAD) == ("retry.go",)

@@ -72,7 +72,13 @@ def needs_recovery(query: str, catalog: FileCatalog) -> bool:
         len(query) <= 256
         and "panic" in query.lower()
         and re.search(rf"\b{_CALLBACK}\b", query, re.I)
-        and re.search(r"\b(?:catch|caught|recover(?:ed)?)\b", query, re.I)
+        and (
+            re.search(r"\b(?:catch|recover)\b", query, re.I)
+            # A past recovery can be background to a different request.
+            or re.search(
+                r"\b(?:where|how|which|what)\b[^.?!]*\b(?:caught|recovered)\b", query, re.I
+            )
+        )
         and any(m.path.endswith(".go") for m in catalog._modules)
     )
 
