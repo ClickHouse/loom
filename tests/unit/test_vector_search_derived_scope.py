@@ -5,16 +5,17 @@ it for a read of the shadow.
 
 A defect these fail on: a graph accepted for a shadow, whose rows a graph ranks before
 the per-reader label predicate, or clusters accepted on a class whose copy holds no
-shadow's rows, or before every live process drops a shadow's clusters on an erasure; a
-`derived` scope taken for a class no shadow holds rows of; a memory set accepted that no
-memory statement reads, or a memory scope that reports another scan than the fact
-statement's; a slot written under the shadow's reserved name, or a build queued for a
-scan, or none for clusters; a fallback set or shown for a shadow, which takes no graph; a
-shadow that reads the namespace-wide row or the class default, either of which can name a
-graph; a status that leaves out the scope of a class the shadow holds rows of, reads the
-shadow's tables in a statement of their own beside the namespace's, lists other refusals
-of a shadow than the set answers, shows a viewer its rows or refusals, or leaves a memory
-count running once another has failed.
+shadow's rows, or before every live process drops a shadow's clusters on an erasure, and
+for memory copies a shadow's memories into their label sets; a `derived` scope taken for
+a class no shadow holds rows of; a memory shadow's clusters planned over another count
+than the rows its build copies, or reported from another class's rows; a slot written
+under the shadow's reserved name, or a build queued for a scan, or none for clusters; a
+fallback set or shown for a shadow, which takes no graph; a shadow that reads the
+namespace-wide row or the class default, either of which can name a graph; a status that
+leaves out the scope of a class the shadow holds rows of, reads the shadow's tables in a
+statement of their own beside the namespace's, lists other refusals of a shadow than the
+set answers, shows a viewer its rows or refusals, or leaves a memory count running once
+another has failed.
 """
 
 from __future__ import annotations
@@ -49,12 +50,13 @@ from server.knowledge.domain import vector_copy
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.store import vector_method_watch as watch_store
 from server.memory.app import vector_index_build as memory_build
+from server.memory.domain.vector_copy import MEMORY_SHADOW_MIGRATION
 from server.settings import settings
 from tests.unit.vector_search_world import NS, ORG, WIDTH, World, install
 
 SHADOW = naming.shadow_of(NS)
-# The classes whose scope `derived` a set writes: memory's follows its fact statement.
-SETTABLE = sorted(SHADOWED_CLASSES - {"memory"})
+# The classes whose scope `derived` a set writes.
+SETTABLE = sorted(SHADOWED_CLASSES)
 
 
 @pytest.fixture
@@ -354,6 +356,20 @@ async def test_a_documents_shadow_waiting_on_its_deletes_says_how_many(world: Wo
     assert derived.generation == 0 and not derived.recentre_due
 
 
+async def test_a_clustering_documents_shadow_reports_its_progress(world: World) -> None:
+    """While its build clusters, the scope reports the share of the copy's rows its
+    rewrite moved; no build under way reports none."""
+    built = {"phase": vi.PHASE_REWRITE, "rows": 400, "rewritten": 100}
+    _shadow_built(world, vi.CLUSTERING, built)
+
+    derived = _scopes(await _status(vector_class="documents"), "documents")[DERIVED_SCOPE]
+    assert derived.progress == 25
+
+    _shadow_built(world, vi.READY, built)
+    derived = _scopes(await _status(vector_class="documents"), "documents")[DERIVED_SCOPE]
+    assert derived.progress is None
+
+
 async def test_a_documents_shadow_too_small_to_cluster_says_so(world: World) -> None:
     """A shadow with no label set to cluster says that each set clusters on its own once
     it holds the scan threshold, not the shadow as a whole."""
@@ -396,26 +412,12 @@ async def test_a_set_writes_the_targets_derived_method_row_and_queues_no_build(
     )
 
 
-@pytest.mark.parametrize("method", ["exact", "codes_first", vi.IVF, vi.BRUTE_FORCE, vi.DEFAULT])
-async def test_memorys_derived_scope_takes_no_set(world: World, method: str) -> None:
-    """A memory search ranks a shadow's memories in the fact statement that ranks the
-    namespace's, by that statement's scan, so a row of the scope would change nothing a
-    search reads: clusters too, which memory serves. A graph keeps its own refusal."""
-    for dry_run in (True, False):
-        with pytest.raises(ValidationError) as refused:
-            await _set(method, "memory", dry_run=dry_run)
-        assert refused.value.extra["reason"] == "scope_not_settable"
-        assert refused.value.message == rules.MEMORY_SHADOW_FIXED
-    assert world.written == []
-
-
-async def test_memorys_derived_scope_reports_the_fact_statements_scan(
+async def test_memorys_derived_scope_reports_its_scan_with_no_row(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The scope names `exact` where the memory default is `exact`, which takes the fact
-    statement to full precision, and the memory table's scan otherwise, whatever a
-    scope's row says; the codes switch and patch parts the statement also reads
-    (`patch_parts.fact_codes_first`) are the reason's sentence's to name."""
+    """With no row of its own the scope names `exact` where the memory default is `exact`,
+    which takes the fact statement to full precision, and the memory table's scan
+    otherwise, whatever the namespace's row says, and names no reason of its own."""
     world.shadowed = frozenset({"memory"})
     world.slots_of("memory")[(NS, "method")] = vi.HNSW
     for default, scan in ((vi.HNSW, methods.class_scan("memory")), ("exact", "exact")):
@@ -425,7 +427,111 @@ async def test_memorys_derived_scope_reports_the_fact_statements_scan(
         derived = _scopes(await _status(vector_class="memory"), "memory")[DERIVED_SCOPE]
 
         assert (derived.configured, derived.serving, derived.source) == (scan, scan, "default")
-        assert derived.reason == rules.REASON_MEMORY_SCAN
+        assert derived.reason == ""
+
+
+async def test_clusters_are_set_on_a_memory_shadow_after_their_dry_run(world: World) -> None:
+    """The dry run plans the clusters over the rows the build copies of each label set
+    (a value and a key row of each live memory), not the shadow's chunks, and writes
+    nothing; the set queues the build of the target's scope `derived`, then writes its
+    method row, both under the target's name. The shadow's memories are scanned until
+    its build is `ready` under the target's current reset."""
+    world.shadowed = frozenset({"memory"})
+    world.memory_rows = 1
+    world.memory_chunk_rows = 10**6
+    threshold = thresholds.scan_rows("memory")
+    world.shadow_sets = {0: 5, 7: threshold}
+
+    dry = (await _set(vi.IVF, "memory", dry_run=True)).dry_run
+
+    clusters = ivf.clusters_for(threshold, settings.vector_ivf_target_cluster_rows, WIDTH)[0]
+    assert dry.method == vi.IVF and dry.clusters == clusters
+    assert world.written == []
+    answer = await _set(vi.IVF, "memory")
+
+    assert world.wrote() == [
+        (NS, methods.MEMORY_SHADOW_BUILD_SLOT, vi.QUEUED),
+        (NS, methods.MEMORY_SHADOW_METHOD_SLOT, vi.IVF),
+    ]
+    derived = _scopes(answer, "memory")[DERIVED_SCOPE]
+    assert (derived.configured, derived.source) == (vi.IVF, "override")
+    assert derived.serving == methods.shadow_scan("memory")
+
+
+async def test_clusters_on_a_memory_shadow_wait_for_every_process_to_copy_its_memories(
+    world: World,
+) -> None:
+    """A process below the migration writes a shadow's memories with no copy row and
+    leaves its centroids on an erasure: the set waits for it, and its dry run and a set
+    of a scan are answered."""
+    world.shadowed = frozenset({"memory"})
+    world.fleet_runs = MEMORY_SHADOW_MIGRATION - 1
+    with pytest.raises(OverloadedError) as refused:
+        await _set(vi.IVF, "memory")
+    assert refused.value.extra["reason"] == "rollout_incomplete"
+    assert world.written == []
+    assert (await _set(vi.IVF, "memory", dry_run=True)).changed is False
+    assert (await _set("exact", "memory")).changed is True
+    world.fleet_runs = MEMORY_SHADOW_MIGRATION
+    assert (await _set(vi.IVF, "memory")).changed is True
+
+
+async def test_a_memory_shadow_serving_clusters_reports_them(world: World) -> None:
+    """A build `ready` under the target's current reset serves the clusters its
+    `generation` row names: the scope reports that generation, with the clusters, recall
+    and probes its check settled on and its label sets' fresh tiers as the build row
+    counted them last; with no `ready` build of that reset it reports the scan."""
+    world.shadowed = frozenset({"memory"})
+    slots = world.slots_of("memory")
+    slots[(NS, methods.MEMORY_SHADOW_METHOD_SLOT)] = vi.IVF
+    built = {"method": vi.IVF, "generation": 4, "fresh_rows": [[7, 3], [9, 2]]}
+    served = {"sets": [[7, 10, 13]], "clusters": 4, "probes": 3, "recall": 0.96}
+    world.generation = [
+        {"slot": methods.MEMORY_SHADOW_BUILD_SLOT, "value": vi.READY, "detail": built},
+        {
+            "slot": methods.MEMORY_SHADOW_GENERATION_SLOT,
+            "value": methods.generation_value(4, "ab"),
+            "detail": served,
+        },
+    ]
+
+    derived = _scopes(await _status(vector_class="memory"), "memory")[DERIVED_SCOPE]
+
+    assert derived.configured == vi.IVF
+    assert (derived.generation, derived.clusters, derived.recall) == (4, 4, 0.96)
+    assert derived.fresh_rows == 5 and not derived.recentre_due
+    assert derived.ivf is not None and derived.ivf.probes == max(3, settings.vector_ivf_probes)
+
+
+async def test_a_clustering_memory_shadow_reports_its_progress_from_one_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While its build clusters, the scope reports the share of the copy's rows its
+    rewrite moved, from one read of its target's `build` and `generation` rows."""
+    world.shadowed = frozenset({"memory"})
+    slots = world.slots_of("memory")
+    slots[(NS, methods.MEMORY_SHADOW_METHOD_SLOT)] = vi.IVF
+    slots[(NS, methods.MEMORY_SHADOW_BUILD_SLOT)] = vi.CLUSTERING
+    built = {"method": vi.IVF, "phase": vi.PHASE_REWRITE, "rows": 400, "rewritten": 100}
+    world.generation = [
+        {"slot": methods.MEMORY_SHADOW_BUILD_SLOT, "value": vi.CLUSTERING, "detail": built},
+        {"slot": methods.MEMORY_SHADOW_GENERATION_SLOT, "value": "", "detail": {}},
+    ]
+    real = index_state.read_slots
+    read: list[list[str]] = []
+
+    async def recorded(spec: vi.IndexSpec, wanted: Any, **kw: Any) -> list[dict[str, Any]]:
+        read.append(list(wanted))
+        return await real(spec, wanted, **kw)
+
+    monkeypatch.setattr(index_state, "read_slots", recorded)
+
+    derived = _scopes(await _status(vector_class="memory"), "memory")[DERIVED_SCOPE]
+
+    assert (derived.configured, derived.phase, derived.progress) == (vi.IVF, "clustering", 25)
+    assert [s for s in read if methods.MEMORY_SHADOW_BUILD_SLOT in s] == [
+        [methods.MEMORY_SHADOW_BUILD_SLOT, methods.MEMORY_SHADOW_GENERATION_SLOT]
+    ]
 
 
 async def test_a_shadow_follows_its_scan_whatever_the_class_default_and_namespace_row(
@@ -526,7 +632,7 @@ async def test_the_status_lists_the_derived_scope_of_each_class_the_shadow_holds
     # Its private and shared scopes' memories and its chunks, each counted once.
     assert memory.scopes[-1].rows == 65
     assert world.priced == [("private", False), ("shared", False)]
-    assert memory.scopes[-1].reason == rules.REASON_MEMORY_SCAN
+    assert memory.scopes[-1].reason == ""
     assert conversations[DERIVED_SCOPE].rows == 12
     assert memory.scopes[-1].refused == {vi.HNSW: rules.LABEL_PREDICATE}
     assert conversations[DERIVED_SCOPE].refused == {

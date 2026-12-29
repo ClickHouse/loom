@@ -1073,6 +1073,22 @@ it ran, and turn each one that differs from what you want on or off (`loom knowl
 source update --namespace <ns> --name <source> --mining`, or `--no-mining`)
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 984).
 
+## Decisions mined from a rolling source
+
+From this release an admin can turn decision mining on for a rolling Drive source, with
+an explicit `mine_decisions: true` on `knowledge.source.add` or `.update` (or
+`loom knowledge source update --mining`), once every Loom process runs the release; a
+stored `mine_decisions` alone mines none, and a rolling source added without the field
+takes no origin default (`LOOM_KNOWLEDGE_MINE_DECISIONS_DEFAULT_ORIGINS`): it is
+registered with mining off. The source's decisions, and the rows derived from them, are
+then purged with its window, and a person's confirmation, pin or restore no
+longer keeps one: a provider's terms bound everything the source's text produced
+([terms causes](../architecture/decision-lineage.md#terms-causes)). This also reaches the
+decisions mined from a rolling source before its window that the decision cascade kept
+because a person stood behind them: the first governance pass after every process runs
+the release writes their edges `live` again, and the cascade purges them. A source with an
+org admin's terms attestation is not rolling, and its decisions are kept as before.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the
@@ -2178,6 +2194,19 @@ each source's options until an older build rewrites the source, which drops them
 source holding its own credential, and from a worker source on an assignment that changes
 it. Such a source reads as never acknowledged, a worker source as `declaration_due`, until
 its admin declares and renews it after the next upgrade.
+
+## Bots bound to team audiences
+
+Migration 517 marks the first release that keeps the bots a namespace admin enrolled on a
+source read per item and the group audiences each answers
+([answering in team channels](../features/knowledge.md#answering-in-team-channels)).
+Until every live replica runs it, a `knowledge.source.update` whose
+`audience_admission` adds a binding answers 503 `OVERLOADED`, reason `rollout_incomplete`,
+`retry_after_s` 30, since an older replica's rewrite of a source holding its own
+credential drops the enrolments ([rolling upgrades](../architecture/rolling-upgrades.md),
+rule 1053); removing bindings does not wait. No step is needed. A rollback leaves the enrolments in each source's options
+until an older build rewrites the source; check them on the source's card after the next
+upgrade.
 
 ## Upgrade procedure
 

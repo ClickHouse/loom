@@ -362,7 +362,12 @@ def _steps_over_a_ledger_row(
 
 # The steps of `saga.PG_STEPS` that mark nothing in the ledger row.
 _UNMARKED = frozenset(
-    {"idempotency.delete", "namespaces.forget_optout_adder", "label_reached.erase"}
+    {
+        "idempotency.delete",
+        "namespaces.forget_optout_adder",
+        "label_reached.erase",
+        "knowledge_sources.forget_accountable",
+    }
 )
 
 
@@ -389,6 +394,7 @@ async def test_a_run_again_of_an_abandoned_saga_runs_each_postgres_step_its_ledg
     marks_nothing = _UNMARKED & done
     assert marks_nothing <= set(ran)
     assert ("namespaces.forget_optout_adder" in marks_nothing) is (scope_type == "user_id")
+    assert ("knowledge_sources.forget_accountable" in marks_nothing) is (scope_type == "user_id")
     assert ("label_reached.erase" in marks_nothing) is (scope_type == "namespace")
     delivered = skipped if "pg_memory.delete" in recorded else ran
     assert "memory.refusals.delivered" in delivered

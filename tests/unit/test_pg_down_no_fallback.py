@@ -232,6 +232,16 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "knowledge.catalog": ("knowledge.catalog", {"org": "o", "namespace": "n"}),
     # The registry its pages are read from is Postgres's under its authority.
     "knowledge.source.list_org": ("knowledge.source.list_org", {"org": "o"}),
+    # The registrations it names are read from the registry, Postgres's under its
+    # authority, before any copy is counted.
+    "knowledge.source.consolidate": (
+        "knowledge.source.consolidate",
+        {
+            "org": "o",
+            "survivor": {"namespace": "n", "name": "wiki"},
+            "retiring": [{"namespace": "m", "name": "wiki"}],
+        },
+    ),
     # The namespace's mirrored sources are read from the registry, Postgres's under its
     # authority, before the item's document head.
     "knowledge.access.explain": (
