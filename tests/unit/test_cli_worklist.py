@@ -165,7 +165,7 @@ SETTLES = {
         "knowledge source update --namespace team --name SOURCE --confirm-channel REF",
         "; SOURCE: its target key, the Slack source. It prints the notice to post in the"
         " channel and the command that confirms it. It is the server CLI's command (the"
-        " server package or image); without it, confirm in the dashboard: Document sources"
+        " server package or image); without it, open Documents → Sources"
         " → the source → Channels waiting for their notice. Not to be read? Remove the app"
         " from the channel (it leaves this list after two syncs, nothing read), or add an"
         " exclude pattern; a channel waiting for the mining notice also leaves it when the"
@@ -176,7 +176,7 @@ SETTLES = {
         "; SOURCE: its target key, the Slack source. It prints the notice to post in the"
         " channel and the command that confirms it; after confirming, add the app to the"
         " channel: Loom never joins. It is the server CLI's command (the server package or"
-        " image); without it, confirm in the dashboard: Document sources → the source →"
+        " image); without it, open Documents → Sources → the source →"
         " Channels waiting for their notice. Not to be read? Add an exclude pattern to the"
         " propose item",
     ),
@@ -490,8 +490,14 @@ def test_a_waiting_kind_prints_its_whole_reason(
     assert (code, err) == (0, "")
     header, reason = out.split("\n")[:2]
     assert header == "review: 1 waiting, settled by writer (stewardship.review)"
-    assert "A signed-in person who can write the namespace records a review; an agent's" in reason
-    assert "token cannot." in reason
+    assert reason.strip() == BY_NAME["review"].reason
+    assert "An admin scheduled a check" in reason
+    assert "The review owner follows up." in reason
+    assert (
+        "Any signed-in writer or admin with access can record a review. A service account cannot."
+        in reason
+    )
+    assert "Open Owners & review dates" in reason
 
 
 def test_without_a_namespace_it_reads_the_tokens_default_and_says_so(
@@ -939,6 +945,8 @@ SETTLED_BY_CALL = frozenset(
         "publication_requested",
         "publication_declined",
         "observed_waiting",
+        "acknowledgement_due",
+        "declaration_due",
         # Each row prints its own call (`ENTRY_CALLS`), and the header the call's form.
         "label_item_gone",
         "kept_person_inactive",

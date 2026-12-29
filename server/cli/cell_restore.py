@@ -404,8 +404,9 @@ class Restore:
                     ),
                     "resume_attach": local.resume_attach(descriptor),
                     "stopped_move": self.stopped,
-                    "orgs_held_again": self.settle.held,
-                    "orgs_moved_away": self.settle.moved,
+                    "orgs_held_again": len(self.settle.held),
+                    "orgs_moved_away": sorted(self.settle.moved),
+                    "orgs_emptied_again": sorted(self.settle.emptied_again),
                     "accepted_loss": self.accepted,
                     "move_constraints_dropped": dropped,
                 }

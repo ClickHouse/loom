@@ -1,0 +1,22 @@
+{
+  "op": "search.query",
+  "answer": {
+    "knowledge": {
+      "results": [
+        {
+          "source_uri": "drive://platform-team/roadmap",
+          "title": "Roadmap",
+          "text": "The roadmap lists the quarter's work.",
+          "namespace": "handbook"
+        }
+      ]
+    },
+    "memory": {
+      "results": []
+    },
+    "coverage": {
+      "complete": true,
+      "summary": "Every source was searched."
+    }
+  }
+}

@@ -126,7 +126,7 @@ def test_a_raise_is_always_above_the_mean_probes_until_every_list() -> None:
 
 
 class Shard(leg.Shard):
-    TABLES = (*leg.Shard.TABLES, "metering", "placement")
+    TABLES = (*leg.Shard.TABLES, "metering")
 
 
 @pytest.fixture

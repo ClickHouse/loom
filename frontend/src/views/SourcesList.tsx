@@ -28,6 +28,7 @@
 import { lazy, Suspense, useEffect, useId, useReducer, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
+import { useMedia, PHONE_QUERY } from "../lib/useMedia";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import {
@@ -119,7 +120,6 @@ import { RULE_WORDS } from "../lib/sourceRules";
 import { SET_THE_TIER, tierLine } from "../lib/environmentTiers";
 import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../lib/role";
 import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
-import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { NameBadge } from "../components/AgentBadge";
 import { ColumnValue } from "../components/ColumnValue";
 import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
@@ -135,7 +135,6 @@ import {
 } from "../lib/legalHolds";
 import { momentAhead } from "../lib/format";
 import { Skeleton } from "../components/Skeleton";
-import { IconButton } from "../components/IconButton";
 import { BusyButton } from "../components/ui/BusyButton";
 import { toast, toastError } from "../components/Toast";
 import { ListTime, LoadingSkeleton, TipTarget } from "../components/ui";
@@ -422,11 +421,11 @@ function SourceRow({
   // stale access list, documents not stored without one, and those the worker kept back.
   const access = assigned ? accessCountsLine(s) : "";
   return (
-    <li className="flex items-start gap-2 text-sm min-w-0" data-source={s.name}>
+    <li className="flex items-start gap-2 text-sm min-w-0 py-2" data-source={s.name}>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           {/* The name opens the source's details: its settings and the documents it wrote. */}
-          <Link component="button" size="sm" className="font-mono" onClick={onOpen}>
+          <Link component="button" className="font-semibold wrap-anywhere" onClick={onOpen}>
             {s.name}
           </Link>
           {s.kind === "slack" && <span className="text-xs text-text-muted">{slackRowLine(s)}</span>}
@@ -517,11 +516,11 @@ function SourceRow({
         </div>
         {/* The list's columns after the name and the state above, one line that wraps; an
             admin's add the Rate column, whose tip names the budget's limit. */}
-        <dl className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs">
+        <dl className="mt-2 mb-1 flex flex-wrap gap-x-5 gap-y-2 text-xs">
           {sourceColumns(s, admin)
             .filter((c) => c.key !== "name" && c.key !== "state")
             .map((c) => (
-              <div key={c.key} className="flex min-w-0 gap-1">
+              <div key={c.key} className="min-w-0">
                 <dt className="text-text-muted">{c.label}</dt>
                 <dd className="min-w-0 break-words">
                   <ColumnValue value={c} />
@@ -697,9 +696,8 @@ interface SourcesListProps {
   busy?: boolean;
   /** Render as the Library's own section under this heading: a button named for it, in
    *  the header's actions, that opens the section in `panel`, so the closed list takes no
-   *  room above the rows. It shows only once the list has answered; an empty place its
-   *  caller cannot add to shows it only once their worker accounts answered, or for a
-   *  returned connection's sentence. */
+   *  room above the rows. Once the read settles, even an empty list or a failed read
+   *  leaves the other tabs within reach. */
   section?: string;
   /** Where the open section goes (below the page header). */
   panel?: HTMLElement | null;
@@ -760,15 +758,14 @@ function ScopedSourcesList({
   const [state, setState] = useState<State>({ kind: "loading" });
   const headingId = useId();
   const panelId = useId();
-  // The Library's panel is open while its address says so (`?sources=open`): the toggle, the
-  // rail's Document sources, a reload, a copied link and Back all show the same. Read on
+  // The Library's panel is open while its address says so (`?sources=open`): the toggle,
+  // a reload, a copied link and Back all show the same. Read on
   // every render; a repository card's list has no section and ignores the key.
   const sourcesParam = useUrlParam("sources");
   const open = !!section && sourcesParam === "open";
   // The panel's open tab: its Sources tab shows this list, and a switch draws it again.
   const onSourcesTab = sourcesTabOf(useUrlParam("sources_tab")) === "sources";
   const [, tabMoved] = useReducer((n: number) => n + 1, 0);
-  const phone = useMedia(PHONE_QUERY);
   const listFocus = useRef<HTMLElement>(null);
   const [nonce, setNonce] = useState(0);
   const [reading, setReading] = useState(true);
@@ -793,15 +790,8 @@ function ScopedSourcesList({
   // An ended session keeps open dialogs and their input; no new action starts until sign-in.
   const expired = useStore((s) => s.sessionExpired);
   const blocked = busy || reloadingItems || expired;
-  // Each pick sets a new object, so picking the note's source again moves the focus again.
-  const [connection, setConnection] = useState<{ kind: string } | null>(null);
-  const connectionKind = connection?.kind ?? null;
+  const [connectionKind, setConnectionKind] = useState<string | null>(null);
   const connectionNote = useRef<HTMLDivElement>(null);
-  // The note appears at the list's end, away from the menu that opened it: its link takes
-  // focus so a keyboard or screen-reader user lands on what appeared.
-  useEffect(() => {
-    if (connection) requestAnimationFrame(() => connectionNote.current?.querySelector("a")?.focus());
-  }, [connection]);
   // Details is a read: any reader may open it. Where its focus goes: `channels`, opened
   // from "Read a channel again…", on the Channels heading.
   const [details, setDetails] = useState<string | null>(null);
@@ -824,7 +814,7 @@ function ScopedSourcesList({
   const rows = useRef<HTMLUListElement>(null);
   const reload = () => {
     // A fresh read shows the source's current state, so the connection hint has done its job.
-    setConnection(null);
+    setConnectionKind(null);
     setReading(true);
     setNonce((n) => n + 1);
   };
@@ -1046,7 +1036,8 @@ function ScopedSourcesList({
       items.splice(items.indexOf(sync), 0, {
         label: "Manage connection",
         icon: "connect",
-        onSelect: () => setConnection({ kind: s.kind }),
+        onSelect: () => setConnectionKind(s.kind),
+        focusOnClose: () => connectionNote.current?.querySelector("a"),
       });
     // Push notifications serve only a shared-credential source read by the whole namespace,
     // of a kind one of the signing schemes serves.
@@ -1188,20 +1179,9 @@ function ScopedSourcesList({
     return () => clearTimeout(timer);
   }, [state]);
 
-  // The Library's toggle hides while its list loads, on an empty place that takes no
-  // source or that this caller cannot add to, and from a non-admin when the list failed.
-  // An empty place keeps it once the caller's worker accounts answered: an account is
-  // connected before the place's first worker source exists. It shows too while it has a
-  // returned connection's end to say, whatever the accounts answer. An open panel always
-  // shows, with the list's own loading, empty and failed states.
-  const empty = state.kind === "ready" && state.sources.length === 0;
-  const closedAndEmpty = empty && (!state.accepts || !state.selfService);
-  const nothingForReader = empty && !canAdd;
-  const loading = state.kind === "loading";
-  const failedForReader = state.kind !== "ready" && !loading && !canAdd;
-  const nothingToShow = (closedAndEmpty || nothingForReader) && !accountsEntry && !returned;
-  const toggleHidden = nothingToShow || loading || failedForReader;
-  const hidden = !!section && !open && toggleHidden;
+  // Live sources, the catalogue and worker accounts are independent of the import count.
+  const phone = useMedia(PHONE_QUERY);
+  const hidden = !!section && !open && (state.kind === "loading" || (expired && state.kind !== "ready"));
   // Asked once, when the Library's section is open on its Sources tab and its list is read:
   // a Library load with the section closed or on another tab reads nothing more, a
   // repository card's list (no section) never asks, and a link that opens the section
@@ -1270,7 +1250,7 @@ function ScopedSourcesList({
       {state.kind === "ready" && state.sources.length > 0 && (
         <ul
           ref={rows}
-          className="space-y-1.5"
+          className="divide-y divide-border"
           aria-label="Document sources"
           aria-busy={reading || reloadingItems || undefined}
         >
@@ -1298,13 +1278,22 @@ function ScopedSourcesList({
           ))}
         </ul>
       )}
-      {state.kind === "ready" && ((canAdd && state.accepts && state.selfService) || accountsEntry) && (
+      {state.kind === "ready" && (
         <div className="flex flex-wrap items-center gap-2">
           {canAdd && state.accepts && state.selfService && (
-            <Button type="empty" htmlType="button" iconLeft="plus" disabled={blocked} onClick={() => setAdding(true)}>
+            <Button
+              type="secondary"
+              htmlType="button"
+              iconLeft="plus"
+              disabled={blocked}
+              onClick={() => setAdding(true)}
+            >
               Add a source
             </Button>
           )}
+          <BusyButton type="secondary" htmlType="button" busy={reading} disabled={blocked} onClick={reload}>
+            Refresh sources
+          </BusyButton>
           {accountsEntry && (
             <Button type="empty" htmlType="button" disabled={expired} onClick={() => setAccountsOpen(true)}>
               Worker accounts
@@ -1435,11 +1424,6 @@ function ScopedSourcesList({
           Reconnecting replaces your connection and retires the sources that use it, with their imported copies: add
           them again afterwards.
         </div>
-      )}
-      {state.kind === "ready" && (
-        <BusyButton type="secondary" htmlType="button" busy={reading} disabled={blocked} onClick={reload}>
-          Refresh sources
-        </BusyButton>
       )}
       {acting && (
         <Suspense fallback={null}>
@@ -1650,9 +1634,7 @@ function ScopedSourcesList({
   if (!section) return list;
   const count = state.kind === "ready" ? state.sources.length : 0;
   const name = count > 0 ? `${section} (${count})` : section;
-  // A navigation, not a patch of the address, so the rail's current entry follows it and
-  // Back closes a panel it opened. The focus stays on the toggle, and the arrival says what
-  // opened or closed in place of the page's title.
+  // Back closes the panel. Keep focus on its button when the address changes.
   const toggle = {
     "aria-expanded": open,
     "aria-controls": panelId,
@@ -1675,31 +1657,29 @@ function ScopedSourcesList({
   const label = marks ? `${name}: ${marks}` : name;
   return (
     <>
-      {/* A disclosure toggle; its icon alone, with a tooltip, on a phone, where the header
-          has no room for another label. */}
-      {toggleHidden ? null : phone ? (
-        <IconButton icon={marks ? "warning" : "connect"} label={label} {...toggle} />
-      ) : (
-        <Tip content={label} disabled={!marks} describes={false}>
-          <Button
-            type="empty"
-            htmlType="button"
-            iconLeft={marks ? "warning" : undefined}
-            iconRight={open ? "chevron-up" : "chevron-down"}
-            aria-label={marks ? label : undefined}
-            {...toggle}
-          >
-            {name}
-          </Button>
-        </Tip>
-      )}
+      <Tip content={label} disabled={!marks} describes={false}>
+        <Button
+          type="secondary"
+          htmlType="button"
+          iconLeft={marks ? "warning" : undefined}
+          iconRight={phone ? undefined : open ? "chevron-up" : "chevron-down"}
+          aria-label={marks ? label : undefined}
+          {...toggle}
+        >
+          {name}
+        </Button>
+      </Tip>
       {open &&
         panel &&
         createPortal(
-          <section id={panelId} aria-labelledby={headingId} className="mb-6">
-            <h2 id={headingId} className="mb-2 text-sm font-semibold text-text">
+          <section id={panelId} aria-labelledby={headingId} className="library-sources mb-4">
+            <h2 id={headingId} className="sr-only">
               {section}
             </h2>
+            <p className="mb-3 text-sm text-text-muted wrap-anywhere">
+              Sources import documents into <strong className="text-text">{place.label}</strong> or make them available
+              for live search.
+            </p>
             <SourcesTabs
               list={list}
               org={org}

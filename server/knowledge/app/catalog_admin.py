@@ -130,7 +130,7 @@ class Cards:
     # served as they are.
     contracts: dict[str, CardContract] = dataclasses.field(default_factory=dict)
     # The sources whose card names mail, which a worker source's acknowledgement counts
-    # (`collection_wide_ack.card_state`).
+    # (`collection_wide_ack.state`).
     mailed: set[str] = dataclasses.field(default_factory=set)
 
 

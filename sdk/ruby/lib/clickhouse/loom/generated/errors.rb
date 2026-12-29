@@ -695,11 +695,6 @@ module ClickHouse
       CODE = "INVALID_EMAIL"
     end
 
-    # `INVALID_FORMAT`: Server code
-    class InvalidFormat < Error
-      CODE = "INVALID_FORMAT"
-    end
-
     # `INVALID_IDENTIFIER`: Server code
     class InvalidIdentifier < Error
       CODE = "INVALID_IDENTIFIER"
@@ -1865,7 +1860,6 @@ module ClickHouse
       "INVALID_AGG" => InvalidAgg,
       "INVALID_COLLECTION" => InvalidCollection,
       "INVALID_EMAIL" => InvalidEmail,
-      "INVALID_FORMAT" => InvalidFormat,
       "INVALID_IDENTIFIER" => InvalidIdentifier,
       "INVALID_LINK_RULES" => InvalidLinkRules,
       "INVALID_SCOPE" => InvalidScope,

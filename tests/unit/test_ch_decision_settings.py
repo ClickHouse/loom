@@ -19,7 +19,7 @@ under a tombstone write has its own. The statements a purge or a hold release pi
 rows by, which read the legal holds in their own text, have one funnel each, and so has
 the head read of a document purge's hold check. The statements a hold update or release
 counts what it lets run by have one funnel each. The reads a hold release judges a group
-of free records by have three funnels.
+of free records by have four funnels.
 """
 
 from __future__ import annotations
@@ -298,6 +298,7 @@ from server.memory.store import (
     Identity,
     MemoryRow,
     WriterKey,
+    conflict_resolver,
     conflicts,
     decision_sources,
     entity_records,
@@ -1699,6 +1700,34 @@ async def _hold_release_evaluator_reads(client: _SettingsRecorder) -> None:
     assert _sent_with(client) == [("SELECT state_key, state_value, detail FR", 1, 0)]
 
 
+async def _hold_release_second_judgement(client: _SettingsRecorder) -> None:
+    """The row of the source a group's records answered remove for privacy are judged by a
+    second time, as the release leg reads it right before their removal: the statement of
+    the first read again, at sequential consistency. With no row the evaluator of
+    `credential_revoked` answers remove both times with no statement, and the removal is
+    handed the record with a one-entry mapping keyed by the group's name and cause, no row
+    as both reads answer."""
+    handed: list[tuple[list[str], dict[tuple[str, str], Any]]] = []
+
+    async def removal(
+        org: str,
+        namespace: str,
+        records: Sequence[Removal],
+        sources: Mapping[tuple[str, str], Any],
+        held: HeldSet,
+        pass_id: str,
+        result: hold_release.LegResult,
+    ) -> None:
+        handed.append(([r.source_uri for r in records], dict(sources)))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(hold_release, "_remove_for_privacy", removal)
+        result = await _released_page("a", _free_record("credential_revoked"))
+    assert _sent_with(client) == [("SELECT org, namespace, name, source_id, ", 1, 0)] * 2
+    assert handed == [(["doc://made-up/one"], {("plans", "credential_revoked"): None})]
+    assert (result.kept, result.released, result.cancelled) == (0, 0, 0)
+
+
 async def _hold_reads_of_a_deleting_path(client: _SettingsRecorder) -> None:
     """The reads of a namespace's legal holds a deleting path asks before it deletes or
     keeps (`server.knowledge.store.legal_holds`), whoever calls them: the ten statements
@@ -2270,8 +2299,9 @@ async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
 
 
 async def _withheld_sources(client: _SettingsRecorder) -> None:
-    """The withhold cards of a namespace, which decide whether a native source's documents
-    are left out of every read."""
+    """The withhold cards of a namespace and its native sources past their
+    acknowledgement's deadline, which decide whether a native source's documents are left
+    out of every read."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(catalog_store, "withholding_cards", _WITHHOLDING_CARDS)
         await copy_freshness._read_withholding("acme", ["team"], client)
@@ -3287,6 +3317,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The statements a purge or a hold release picks its rows by, each a decision
     # statement in the store function that sends it, and the head tags a document purge's
     # hold check reads.
+    "kept memory sessions": _sequential(
+        lambda c: conflict_resolver.kept_session_ids(
+            "org-a",
+            "a",
+            {"00000000-0000-0000-0000-000000000001": "a" * 64},
+            ch=c,  # type: ignore[arg-type]
+        ),
+    ),
     "allowed memory pairs": _sequential(
         lambda c: conflicts.allowlisted_peers("org-a", "a", "limit", ch=c),  # type: ignore[arg-type]
     ),
@@ -3323,10 +3361,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "hold change waiting erasures": _hold_change_waiting_erasures,
     "hold change source rows": _hold_change_source_rows,
     # The reads a hold release judges a group of free records by: the two registry reads
-    # at sequential consistency, and a read of the group's evaluator.
+    # at sequential consistency, a read of the group's evaluator, and the source row read
+    # a second time right before the group's privacy removal.
     "hold release source row": _hold_release_source_row,
     "hold release mirror namespace": _hold_release_mirror_namespace,
     "hold release evaluator reads": _hold_release_evaluator_reads,
+    "hold release second judgement": _hold_release_second_judgement,
     # The count after a release's rebuild: an address with no vector left finishes its row.
     "erasure release vectors left": _sequential(
         lambda c: hold_waits.released_vectors_left(
@@ -4661,6 +4701,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
 # The funnels whose store the unit suite stands in for in every other test
 # (`tests/unit/conftest.py`), by the marker that keeps the real one.
 _STOOD_IN = {
+    "withheld sources": pytest.mark.ack_due,
     "mail guard address history": pytest.mark.address_history,
     "source card mail fields": pytest.mark.source_controls,
     "disclosure rights": pytest.mark.source_controls,

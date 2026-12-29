@@ -722,3 +722,40 @@ def test_the_cli_pair_grants_as_the_http_calls_do(
     assert json.loads(out)["granted"] is True
     acl_change_adopted()
     assert "public" in _subjects(org, ana, case)
+
+
+def test_everyone_can_find_documents_before_taking_up_the_collection(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A member searches from home before opening a collection granted to everyone.
+    The grant covers its children, leaves a sibling private and does not opt the member
+    into session context. An explicit search of home alone stays there."""
+    org = Org(base=control_plane_url, org=unique_org("shared-docs"), mint=mint_test_token)
+    owner = org.token("owner", "org_admin", "admin", "writer")
+    member = org.token("reader", "writer", namespaces=("home",))
+    company = _case(org, owner)
+    private = _case(org, owner)
+    org.ok(
+        owner, "grants.create", {"namespace": company.p, "subject": "everyone", "role": "viewer"}
+    )
+    request = {"namespace": "home", "query": PHRASE, "top_k": 10}
+
+    def matches(**fields: str) -> set[str]:
+        out = org.ok(member, "search.query", {**request, **fields})
+        section = out["knowledge"]
+        assert "error" not in section, section
+        return {row["namespace"] for row in section["results"]}
+
+    assert matches() == {company.p, company.c}
+    assert matches(namespace_scope="this") == set()
+    entries = org.ok(member, "collection.list", {"include_document_counts": True})["collections"]
+    listed = {row["namespace"]: row for row in entries}
+    assert not {private.p, private.c}.intersection(listed)
+    for name in (company.p, company.c):
+        row = listed[name]
+        assert (row["role"], row["in_sessions"], row["document_count"]) == ("viewer", False, 1)
+        [document] = org.ok(member, "knowledge.list", {"namespace": name})["rows"]
+        read = org.ok(
+            member, "knowledge.get", {"namespace": name, "source_uri": document["source_uri"]}
+        )
+        assert company.words[name] in read["content"]

@@ -70,7 +70,6 @@ from server.erasure.store.predicates import (
     NS_EQ,
     NS_IN,
     label_actors,
-    names_user,
 )
 from server.erasure.store.steps_principals import NEW_VERSION, rewrite_live_rows
 from server.knowledge.domain import marks
@@ -78,6 +77,7 @@ from server.knowledge.domain.anchor_check import CURSOR_NS, FOCUS_PREFIX, LINKS_
 from server.knowledge.domain.decision_links import split_address
 from server.knowledge.domain.decision_marks import addresses_in, namespace_needles
 from server.knowledge.domain.marks import Part
+from server.memory.domain.trust import names_user
 
 PARSES, ANCHORS = "loom.document_parses", "loom.document_anchors"
 OPEN_MARKS, MARKS, MARK_EVENTS = (

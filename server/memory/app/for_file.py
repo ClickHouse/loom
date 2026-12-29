@@ -524,8 +524,8 @@ def _fenced_on_line(text: str, lead: str, names: str = "") -> str:
     line in every block, which a reader that leaves out a line it was given compares, and
     its writer cannot know the closing marker."""
     body = names + text[len(lead) :].strip()
-    fenced = prompt_fence.fence_data("content", body, prompt_fence.new_nonce(body))
-    return " ".join(part for part in (lead, fenced.replace("\n", " ")) if part)
+    fenced = prompt_fence.data_on_line("content", body, prompt_fence.new_nonce(body))
+    return " ".join(part for part in (lead, fenced) if part)
 
 
 def _shown_state(hit: dict[str, Any]) -> str:

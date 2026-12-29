@@ -1456,7 +1456,8 @@ left, as it does after a confirm made before `decision_gates.people_ready` held.
 
 ## Versions and scopes
 
-A mined decision is one record per scope: today a scope is the namespace its rows live in,
+A mined decision is one record per scope: the namespace its rows live in, or a per-item
+document's list origin in the namespace's mirror ([per-item decisions](#per-item-decisions)),
 and a decision record names it in its `scope` key ('' for the namespace). Before the
 extractor writes a candidate under its own key, it places it among its own decisions of
 that scope (`server/memory/app/decision_lineage_write.py`). Another writer's decision is
@@ -1574,6 +1575,122 @@ placement writes, each said time it stores, and each settle of a decision's vers
 writes (a version retired, the active record moved or the memory row moved), leaves a
 hash-only `decision.version` audit row: the key, the action, the records and, for a
 placement, the source's namespace, its address's hash and whether its edge landed.
+
+## Per-item decisions
+
+A mirrored or observed source that is no person's connected account mines too
+(`mining.mines_per_item`). Its switch is read from its controls (`mining_json`), as a
+worker assignment's is, and never from its registration row's option. An add stores its
+origin's default there, and controls that hold no switch read off. Its documents live in
+the namespace's mirror, which opens to no token, and so do the decisions mined from them.
+
+- **Scope and key.** A per-item document's scope is its list origin: the `origin` its
+  stored access list names (the channel or team whose list the item carries), else the
+  item's own address, which merges nothing across items (`decision_scope.item_scope`). The
+  record stores it as `scope`, and the address of the item the decision was mined from as
+  `origin_item`. The key adds the first 16 hex of the list origin's SHA-256 to the
+  namespace key (`item_key`), derived at the first write and kept, so two list origins
+  stating one decision keep two decisions, each read through its own list. Placement
+  searches only the extractor's decisions of the same scope in the mirror, so a per-item
+  decision never merges into a decision of the whole namespace or of another list origin.
+  It is joined to no decision of another scope by a link either (`link_scopes`): a link
+  would name it to readers its list does not admit.
+- **Collisions.** A decision moved between the namespace and its mirror keeps its key. A
+  new decision whose key the namespace's other store holds (the mirror for a decision of
+  the whole namespace, the namespace for a per-item one) takes the key with `~s` and 8 hex
+  of its scope's digest, from the extractor and from `decision.record` alike, so the
+  namespace and the key name one decision. The extractor reports, links and later
+  reconciles the decision under the key it was recorded at. A key that holds the writer's
+  live decision is a revision of it and keeps its key, and so is a `~s` key that holds
+  one, even once the other store no longer holds the plain key, so one statement of one
+  scope stays one decision. With no live decision at the plain key,
+  `decision_scope_keys.recorded_key` reads, side by side, the `~s` key in the decision's
+  own store and the plain key in each other store (`other_stores`): every mirror the
+  namespace has had, written `deleted` or not, for a decision of the whole namespace,
+  after one read of the mirror registry, and the namespace for a per-item one. A
+  namespace that never had a mirror holds no `~s` key, and its keys are read no further.
+  The extractor finds such a decision before it places a candidate
+  (`decision_scope_keys.revised_keys`): one keyed read per window of both keys of each
+  candidate the support check keeps whose key the document holds no row at and no
+  earlier window read, whatever the run may read, as that record write reads them, and
+  none in a namespace that never had a mirror, which a run reads once. A
+  candidate whose `~s` key holds a live decision of its scope, and whose plain key holds
+  none, is placed and reconciled at the `~s` key, so a frozen or another writer's
+  decision there is compared as a stored row, never revised blind. A run that cannot
+  read the keys stops before it keeps the window's candidates, and writes and retires
+  nothing. A `~s` key in a `decision.record` answer tells its writer that the namespace's
+  other store holds a decision at the plain key. No path moves a decision between the
+  namespace and its mirror, and every key in a mirror carries its list origin's digest,
+  so no mirror holds a key of the whole namespace and no wire record is answered a `~s`
+  key. A path that moves decisions into a mirror must not let that answer tell a writer
+  what the mirror holds.
+- **Labels.** The decision is written under the mining identity and labelled for the
+  mirror (`labels.derive_label` with the mirror as its target), with no item entry and no
+  item set: the leg answers no request. Who reads it is the current list of its item, at
+  each read, not its label.
+- **Reads.** `decision.precedents` and the `search.query` memory section fold in the
+  per-item decisions of the namespace's one live mirror (`decision_mirror`), and only for
+  a caller's own read, under no audience, that may be served a mirrored copy at all
+  (`source_access.serves_copies`): a request of no per-item scope and every audience read
+  no mirror, a bot's group audience included, though its read is served copies through
+  its bindings. A service token's read is planned as any caller's: the mirror is ranked
+  for it, and it is admitted only a decision whose item's list is open to anyone or, for
+  a bot, admits what its mappings name. Each read plans the namespace's per-item reads
+  once (`source_access.prepare`), whatever the mirror's ranking found, since the plan
+  marks the answer `mirrored`, and serves a decision only while the copy of the item it
+  governs from (`origin_item`) is admitted for the caller. Admission comes before the
+  answer's `top_k`: the mirror's ranking is read at the answer's search pool (`top_k` for
+  `search.query`, twice `top_k` and at least 10 for `decision.precedents`, which leaves
+  room for records with no outcome), then widened fourfold up to the search bound while
+  fewer are admitted and the ranking filled it (`first_admitted`). It is not read while
+  the plan admits none, or while the mirror holds no decision record
+  (`Admission.holds_decisions`, one read that stops at the first row), which is read only
+  once the plan is prepared, so the plan's mark tells no caller whether the mirror holds
+  one. Each decision is judged once per read, and `decision.precedents` serves it from
+  the record its admission read. It is served under the namespace's name with
+  `access: "per_item"` (and, in `search.query`, the audience label `item_access`); a
+  refused one answers as missing and is never counted, and a failed check admits none of
+  the read's. The mirror is never named: a hit cites its governing item under the address
+  the namespace serves the copy at, and no other document; its outcome quote, and its
+  check flags with it, are kept only when said in that item, whose copy its admission
+  checked, and a `search.query` hit names the quote's read in the namespace, through its
+  per-item check; and it names no `memory.get` call, which reads no mirror. The mirror's
+  search runs merged into the read, so it writes no trace or exposure row of its own,
+  which would name the decisions it ranked that the caller may not read; the decisions
+  served are recorded as exposed under the namespace, and credited no recall. The
+  `search.query` fold runs beside the home search and reads the addressed namespace's
+  mirror alone, on a first page. It takes the mirror's decisions whatever that search's
+  own verdict, which weighs refused decisions too, and admitted decisions answer a
+  section whose home search abstained on their own calibration. Either read that fails to
+  fold them in serves its own answer alone and names `item_decisions_dropped` in
+  `degraded`. A page of parked precedents serves none of them.
+- **Writes drawn from them.** Each decision a read serves is noted as a read of its
+  governing item (`Admission.note_served`, through `request_work.note_served_item`), as a
+  read of the item's copy is: on `decision.precedents` once the answer is cut to its
+  `top_k`, and on the `search.query` memory section for each decision the fold admits. A
+  later write of the reader is then attributed to that item (`labels.item_evidence`), so
+  it is kept for its writer or stored for the readers every item's list admits, never for
+  a reader of the namespace that list leaves out. The item alone is noted: noted as a
+  namespace, the mirror would stand in place of the namespaces a `decision.precedents`
+  answer names in the run's record (`run_reads.served_names`).
+- **Item gone.** When the item a decision governs from leaves every read (its head in the
+  mirror is deleted, a worker's copy included), the cascade hands the decision to the
+  newest live item of its lineage with the same list origin, by said time, and rewrites
+  the active record's `origin_item` in place under the decision's review lease, a
+  tombstoned row's included, never waited for (`decision_governing.reassign`), after the
+  batch's audit rows: no new version, no memory row written. Each handoff that lands
+  leaves a hash-only `decision.cascade` row (`handed_off`, or `orphaned` with no item
+  left) naming the old and new item by their addresses' SHA-256. A key whose lease is held
+  is left for the next pass. With none left, `origin_item` is emptied and the decision is
+  orphaned: no reader is admitted to it. A later version carries `origin_item` forward.
+- **Chat notices.** A per-item chat source's channels are held to the notice its
+  members were told as any chat source's are: its notice names mining by the switch in
+  its controls, and turning that switch on holds each read channel told a notice without
+  it unmined until an admin confirms the new notice there
+  ([document sources](document-sources.md#the-mining-notice)).
+- **Rollout.** Mining a per-item document, turning a per-item source's mining on, a
+  disambiguated key and the reads all wait for every live server to run migration 519
+  (rule 1059); before then a per-item document waits as `waiting/rollout`.
 
 ## Retiring one source of a decision
 
@@ -2224,4 +2341,5 @@ are N's (rule 537); placement, folding, the `email` and `issue` origins and the 
 judgment version by version wait for every live server to keep one record per mined
 decision (rule 923). The class a proposal stores is N's: a proposal N-1 stores holds
 none, and N accepts it with the decision's class alone, reading a pull request's
-statement as `external` (rule 1017).
+statement as `external` (rule 1017). Per-item decisions, their keys and their reads are
+N's (rule 1059).

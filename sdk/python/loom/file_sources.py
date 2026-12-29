@@ -21,12 +21,15 @@ from loom import (
     file_action_details,
     file_aggregate_errors,
     file_cached_filters,
+    file_call_values,
     file_checked_arguments,
     file_class_choices,
     file_class_handlers,
     file_class_operands,
     file_converters,
+    file_decoder_pairs,
     file_encoders,
+    file_factory_defaults,
     file_field_writes,
     file_generators,
     file_java_conditions,
@@ -34,7 +37,9 @@ from loom import (
     file_optional_components,
     file_paired_columns,
     file_paired_inputs,
+    file_passages,
     file_path_builders,
+    file_result_uses,
     file_rust_conditions,
     file_rust_reports,
     file_scoped_pairs,
@@ -70,7 +75,7 @@ from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
 from loom.file_fallbacks import Fallback, can_retry, fallback_paths, java_fallbacks
 from loom.file_filters import filter_request
-from loom.file_handoffs import Calls, can_pair, handoffs, pair_paths
+from loom.file_handoffs import Calls, can_pair, handoffs, pair_paths, result_link
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_hooks import hook_request, hook_sites
 from loom.file_intent import (
@@ -811,6 +816,10 @@ def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes], bytes | Non
 def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     if file_converters.request(catalog, query, _terms):
         return all(p.endswith(".py") for p in paths) and bool(_locations(query, paths[:1]))
+    if (factory := file_factory_defaults.paths(catalog, query)) is not None:
+        return bool(
+            factory and all(p.endswith(".py") for p in paths) and _locations(query, factory)
+        )
     if (forward := file_generators.request(query, _terms)) and all(
         p.endswith(".py") for p in paths
     ):
@@ -866,7 +875,22 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
     return file_rust_reports.request(catalog, query, _terms)
 
 
+def _report_question(query: str) -> str:
+    question = file_passages.question(query)
+    if _DECLARATION_NOUN.search(question) or any(
+        _SPELLED.search(word) for word in _IDENTIFIER.findall(question) if word not in ("A", "I")
+    ):
+        return ""
+    return question
+
+
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if (decode := file_decoder_pairs.paths(catalog, query)) is not None:
+        return bool(decode)
+    if values := file_call_values.request(query):
+        return all(p.endswith(".py") for p in paths) and any(
+            values.candidate(link) for link in catalog._links
+        )
     if (checked := file_checked_arguments.paths(catalog, query)) is not None:
         return bool(checked)
     if (component := file_optional_components.paths(catalog, query)) is not None:
@@ -935,6 +959,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
             and bool(_locations(query, paths[:2]))
         )
         or (all(p.endswith(".py") for p in paths) and can_pair(catalog, query, _terms))
+        or (len(paths) >= 2 and bool(_report_question(query)))
     )
 
 
@@ -969,6 +994,7 @@ class _Document:
     length: int
     positions: Mapping[bytes, tuple[int, ...]]
     names: frozenset[bytes]
+    layout: file_passages.Layout
 
 
 def _cached_terms(text: str, memo: dict[str, _Spelling]) -> Iterator[bytes]:
@@ -996,31 +1022,41 @@ def _document(
         return None
     positions: dict[bytes, list[int]] = defaultdict(list)
     length = 0
-    for token in _IDENTIFIER.finditer(text):
-        start = length
-        word = token[0]
-        entry = memo.get(word)
-        # Stream large identifiers and new spellings once the table fills.
-        if entry is None and len(memo) < _MEMO_WORDS and len(word) <= _MEMO_CHARACTERS:
-            terms = tuple(_terms(word))
-            entry = terms, _literal(word) if terms else None
-            if len(terms) <= _MEMO_TERMS:
-                memo[word] = entry
-        for term in entry[0] if entry is not None else _terms(word):
-            if length >= remaining or length >= _FILE_TERMS:
-                return None
-            positions[term].append(length)
-            length += 1
-        # Keep exact spellings out of the word counts. They can veto a match.
-        if start < length:
-            literal = entry[1] if entry is not None else _literal(word)
-            if literal is not None:
-                positions[literal].append(start)
+    code = bytearray()
+    ends = []
+    for i, (line, body_end) in enumerate(file_passages.sections(text, module.path), 1):
+        for token in _IDENTIFIER.finditer(line):
+            start = length
+            word = token[0]
+            entry = memo.get(word)
+            # Stream large identifiers and new spellings once the table fills.
+            if entry is None and len(memo) < _MEMO_WORDS and len(word) <= _MEMO_CHARACTERS:
+                terms = tuple(_terms(word))
+                entry = terms, _literal(word) if terms else None
+                if len(terms) <= _MEMO_TERMS:
+                    memo[word] = entry
+            for term in entry[0] if entry is not None else _terms(word):
+                if length >= remaining or length >= _FILE_TERMS:
+                    return None
+                positions[term].append(length)
+                code.append(token.start() < body_end)
+                length += 1
+            # Keep exact spellings out of the word counts. They can veto a match.
+            if start < length:
+                literal = entry[1] if entry is not None else _literal(word)
+                if literal is not None:
+                    positions[literal].append(start)
+        if i % file_passages.SECTION_LINES == 0:
+            ends.append(length)
+    if not ends or ends[-1] != length:
+        ends.append(length)
+    title = module.path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
     return _Document(
         module.path,
         length,
         MappingProxyType({key: tuple(indices) for key, indices in positions.items()}),
         frozenset(term for name in names for term in _terms(name) if term in positions),
+        file_passages.Layout(tuple(ends), bytes(code), frozenset(_terms(title))),
     )
 
 
@@ -1236,10 +1272,12 @@ def source_catalog(
         _handlers=file_class_handlers.sites(python_files, trees, branch_index.direct),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
         _sequences=MappingProxyType(sequence_sites(catalog, python_files, trees)),
+        _decoders=file_decoder_pairs.sites(catalog, python_files, trees),
         _encoders=file_encoders.sites(catalog, python_files, trees),
         _cached_filters=file_cached_filters.sites(catalog, python_files, trees),
         _class_choices=file_class_choices.sites(catalog, python_files, trees),
         _converters=file_converters.entries(catalog, python_files, trees, _terms),
+        _factory_defaults=file_factory_defaults.defaults(catalog, python_files, trees),
         _generators=file_generators.sites(catalog, python_files, trees, _terms, local_calls),
         _hooks=MappingProxyType(hooks),
         _class_operands=file_class_operands.sites(catalog, python_files, trees, hooks),
@@ -1333,6 +1371,11 @@ class _Match:
     score: float
     lead: float
     supported: bool
+
+
+class _ResultPreview(NamedTuple):
+    request: file_result_uses.Request
+    endpoints: tuple[tuple[str, str, int, int], ...]
 
 
 class _Pair(NamedTuple):
@@ -1622,7 +1665,7 @@ class _Reported(NamedTuple):
 
 def _preview_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
-) -> _Pair | Behavior | Members | _Reported | None:
+) -> _Pair | Behavior | Members | _Reported | _ResultPreview | None:
     if (
         len(query) > 256
         or org != catalog.org
@@ -1633,6 +1676,29 @@ def _preview_request(
     files = _checked_files(namespace, preview)
     if not files or preview["as_of"]["commit"] != catalog.commit:
         return None
+    if file_result_uses.asks_about_result(query, _terms):
+        request = file_result_uses.request(query, _terms)
+        rows = preview["results"][:2]
+        if (
+            not isinstance(request, file_result_uses.Request)
+            or len(rows) != 2
+            or not can_pair(catalog, query, _terms)
+        ):
+            return None
+        if any(
+            row.get("via") != "both"
+            or row.get("kind") not in ("method", "function")
+            or row["path"] not in files
+            for row in rows
+        ):
+            return None
+        return _ResultPreview(
+            request,
+            tuple(
+                (row["path"], files[row["path"]], row["start_line"], row["end_line"])
+                for row in rows
+            ),
+        )
     prior: _Pair | Behavior | None = None
     if roles := method_roles(query, preview):
         members = requested_members(catalog, query, roles, files, preview, _subject_terms)
@@ -1664,8 +1730,10 @@ def check_classes(
         or preview["as_of"]["commit"] != catalog.commit
     ):
         return False
-    return catalog._missing_class(query, paths) or (
-        method_roles(source_command(query, catalog._owners), preview) is not None
+    return (
+        file_result_uses.asks_about_result(query, _terms)
+        or catalog._missing_class(query, paths)
+        or (method_roles(source_command(query, catalog._owners), preview) is not None)
     )
 
 
@@ -1781,9 +1849,11 @@ class SourceCatalog:
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
     _sequences: Mapping[str, str] = field(repr=False)
+    _decoders: tuple[file_decoder_pairs.Site, ...] = field(repr=False)
     _encoders: tuple[file_encoders.Site, ...] = field(repr=False)
     _cached_filters: tuple[file_cached_filters.Site, ...] = field(repr=False)
     _converters: tuple[file_converters.Entry, ...] = field(repr=False)
+    _factory_defaults: frozenset[file_factory_defaults.Default] = field(repr=False)
     _generators: tuple[file_generators.Site, ...] = field(repr=False)
     _hooks: Mapping[str, tuple[str, str]] = field(repr=False)
     _class_operands: frozenset[tuple[str, bytes]] = field(repr=False)
@@ -2161,8 +2231,19 @@ class SourceCatalog:
         )
 
     def _confirm_request(
-        self, query: str, request: _Pair | Behavior | Members | _Reported
+        self, query: str, request: _Pair | Behavior | Members | _Reported | _ResultPreview
     ) -> tuple[str, ...]:
+        if isinstance(request, _ResultPreview):
+            link = result_link(request.request, self._handoffs, _terms)
+            if not link:
+                return ()
+            expected = {
+                (row.path, row.qualified.replace("::", "."), row.start, row.end)
+                for row in (link.caller, link.target)
+            }
+            if set(request.endpoints) != expected:
+                return ()
+            return _locations(query, tuple(row[0] for row in request.endpoints))
         if isinstance(request, _Reported):
             paths = request.owners.paths(self._branches.scoped)
             if paths or not request.prior:
@@ -2249,8 +2330,20 @@ class SourceCatalog:
 
     def _specific_paths(self, query: str) -> tuple[str, ...] | None:
         """A recognized condition, writer flag or string request requires source evidence."""
+        if (decode := file_decoder_pairs.paths(self.catalog, query, self._decoders)) is not None:
+            return decode
+        if values := file_call_values.request(query):
+            return file_call_values.paths(query, values, self._handoffs.routes)
+        if file_result_uses.asks_about_result(query, _terms):
+            if not isinstance(file_result_uses.request(query, _terms), file_result_uses.Request):
+                return ()
+            return pair_paths(query, self._handoffs, _terms)
         if converter := file_converters.request(self.catalog, query, _terms):
             return _locations(query, file_converters.locate(converter, self._converters))
+        if (
+            factory := file_factory_defaults.paths(self.catalog, query, self._factory_defaults)
+        ) is not None:
+            return _locations(query, factory)
         if self._generators and (forward := file_generators.request(query, _terms)):
             if (paths := forward.paths(self._generators)) is not None:
                 return _locations(query, paths)
@@ -2395,7 +2488,46 @@ class SourceCatalog:
             ):
                 return ()
             return _locations(query, (chosen,))
-        return self._rank_sources(query)
+        return self._report_paths(query)
+
+    def _report_paths(self, query: str) -> tuple[str, ...]:
+        """Try source-specific evidence before ranking a behavior report."""
+        paths = self._rank_sources(query)
+        if not (question := _report_question(query)):
+            return paths
+        if paths:
+            if len(paths) == 1 and _source_query(query, self.catalog):
+                # A comment can repeat a report verbatim. Require a match in the body.
+                doc = next(d for d in self._documents if d.path == paths[0])
+                if not any(
+                    doc.layout.code[i] for w in _terms(query) for i in doc.positions.get(w, ())
+                ):
+                    return ()
+            return paths
+        literal = {key for word in _IDENTIFIER.findall(query) if (key := _literal(word))}
+        ranked = file_passages.ranked(self._documents, set(_terms(query)), literal)
+        if not ranked:
+            return ()
+        overall = {m.doc.path: m.score for m in self._ranked(query)}
+        selected = file_passages.single(ranked, overall)
+        if not selected:
+            return ()
+        # A detailed observation can outweigh an unrelated question.
+        focused = self._ranked(question)
+        answer = next(m for m in focused if m.doc.path == selected[0])
+        words = set(_terms(question))
+        if (
+            answer.score <= 0
+            or focused[0].score > 1.2 * answer.score
+            or not words.intersection(self._unique).issubset(answer.doc.positions)
+            or not self._supports_names(question, sorted(words), "", answer.doc)
+        ):
+            return ()
+        if not any(
+            answer.doc.layout.code[i] for w in words for i in answer.doc.positions.get(w, ())
+        ):
+            return ()
+        return _locations(query, selected)
 
     def _reported_action(self, query: str, request: file_rust_reports.Report) -> tuple[str, ...]:
         if not request.supports(self._report_sites):

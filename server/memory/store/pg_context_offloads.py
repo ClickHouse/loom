@@ -140,23 +140,23 @@ async def write(head: Head) -> str | None:
 
 # --- retention: the memory plane's Postgres retention worker ------------------------------
 
-# An org a move fences keeps its heads and objects until it ends: the fence would refuse
-# the heads' delete after their objects went.
-_UNFENCED = org_registry.pg_unfenced_sql("context_offloads.org")
+# The read leaves out the orgs a move fences, so their objects stay with their heads; the
+# delete leaves out one fenced since the read, whose fence would refuse the whole delete.
+_UNFENCED = org_registry.pg_unfenced_sql("c.org")
 _EXPIRED = (
     "SELECT org, namespace, blob_key, location, expires_at "
-    "FROM loom.context_offloads WHERE expires_at < now() "
+    "FROM loom.context_offloads c WHERE expires_at < now() "
     f"AND expires_at >= coalesce($2::timestamptz, '-infinity') AND {_UNFENCED} "
     "ORDER BY expires_at LIMIT $1"
 )
 # The heads picked that are still expired: a write since replaced the head with one that
 # expires later.
-_DELETE_PICKED = """
+_DELETE_PICKED = f"""
 WITH gone AS (
     DELETE FROM loom.context_offloads c
     USING unnest($1::text[], $2::text[], $3::text[]) AS p(org, namespace, blob_key)
     WHERE c.org = p.org AND c.namespace = p.namespace AND c.blob_key = p.blob_key
-      AND c.expires_at < now()
+      AND c.expires_at < now() AND {_UNFENCED}
     RETURNING 1
 )
 SELECT count(*) FROM gone
@@ -167,7 +167,8 @@ async def sweep_expired(limit: int, after: datetime | None = None) -> tuple[int,
     """Delete up to `limit` expired heads, oldest first from `after` (the worker's cursor),
     their objects first: a head that expired is never refreshed again, so its object is no
     longer read. A head a write replaced since the read is kept, and that write deletes the
-    object it replaced. Returns how many heads went and the latest expiry read."""
+    object it replaced. A head of an org a move fenced since the read is kept, without its
+    object. Returns how many heads went and the latest expiry read."""
     rows = await pg.fetch(_EXPIRED, limit, after)
     if not rows:
         return 0, None
@@ -185,7 +186,7 @@ async def expired_age(after: datetime | None = None) -> float:
     """Seconds since the first head `sweep_expired` would delete from `after` expired; 0 for
     none."""
     age = await pg.fetchval(
-        "SELECT extract(epoch FROM now() - expires_at) FROM loom.context_offloads "
+        "SELECT extract(epoch FROM now() - expires_at) FROM loom.context_offloads c "
         "WHERE expires_at < now() AND expires_at >= coalesce($1::timestamptz, '-infinity') "
         f"AND {_UNFENCED} ORDER BY expires_at LIMIT 1",
         after,

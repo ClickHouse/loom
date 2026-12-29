@@ -32,6 +32,7 @@ from server.knowledge.domain.source_bindings import (
     WORKER_HISTORY,
 )
 from server.knowledge.domain.sources import (
+    ACK_DUE_AT,
     COLLECTION_WIDE_ACK,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -182,6 +183,41 @@ async def acknowledged_in(org: str, namespaces: Sequence[str]) -> list[dict[str,
     return [_row(r) for r in found]
 
 
+async def collection_wide_page(
+    *, stamped: bool, after: tuple[str, str, str], limit: int
+) -> list[dict[str, Any]]:
+    """Every org's active rows read collection-wide whose options hold a due stamp
+    (`stamped`) or hold none, by (org, namespace, name) after `after`, at most `limit`,
+    with the columns `sources.collection_wide_page` reads."""
+    held = _HOLDS_DUE if stamped else f"NOT {_HOLDS_DUE}"
+    found = await pg.fetch(
+        f"SELECT {_ACKNOWLEDGED} FROM {TABLE} WHERE active AND access = '{NAMESPACE_ACCESS}' "
+        f"AND {held} AND (org, namespace, name) > ($1, $2, $3) "
+        "ORDER BY org, namespace, name LIMIT $4",
+        *after,
+        limit,
+    )
+    return [_row(r) for r in found]
+
+
+async def ack_due_in(org: str, namespaces: Sequence[str], *, limit: int) -> list[dict[str, Any]]:
+    """The active rows of `namespaces` read collection-wide whose options hold a due
+    stamp, by namespace and name, at most `limit`, with the columns `sources.ack_due_in`
+    reads."""
+    names = _names(namespaces)
+    if not names or not _held(org):
+        return []
+    found = await pg.fetch(
+        f"SELECT {_ACKNOWLEDGED} FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) "
+        f"AND active AND access = '{NAMESPACE_ACCESS}' AND {_HOLDS_DUE} "
+        "ORDER BY namespace, name LIMIT $3",
+        org,
+        names,
+        limit,
+    )
+    return [_row(r) for r in found]
+
+
 # What a grant's check reads of an acknowledged source (`sources._ACKNOWLEDGED_COLUMNS`):
 # its address, kind, mode, worker and options; no secret, config or item.
 _ACKNOWLEDGED = (
@@ -190,6 +226,12 @@ _ACKNOWLEDGED = (
 )
 # The rows whose options can hold an acknowledgement; the caller reads each one's.
 _HOLDS_ACK = f"strpos(options_json, '\"{COLLECTION_WIDE_ACK}\"') > 0"
+# The rows whose options hold a due stamp, read exactly: a stamp pass reads the rows that
+# hold none, so a near match would leave a source unstamped.
+_HOLDS_DUE = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    f"THEN options_json::jsonb ? '{ACK_DUE_AT}' END, false)"
+)
 
 
 # The columns a list of sources reads (`sources._INDEX_COLUMNS`): no secret, config, item
@@ -682,8 +724,9 @@ async def assigned_in(org: str, namespaces: Sequence[str], *, limit: int) -> lis
     if not names or not _held(org):
         return []
     found = await pg.fetch(
-        f"SELECT namespace, name, source_id::text AS source_id, created_at FROM {TABLE} "
-        f"WHERE org = $1 AND namespace = ANY($2::text[]) AND {ASSIGNED} "
+        "SELECT namespace, name, source_id::text AS source_id, created_at, "
+        f"CASE WHEN {_HOLDS_DUE} THEN options_json ELSE '' END AS options_json "
+        f"FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) AND {ASSIGNED} "
         f"AND access = '{NAMESPACE_ACCESS}' ORDER BY namespace, name LIMIT $3",
         org,
         names,

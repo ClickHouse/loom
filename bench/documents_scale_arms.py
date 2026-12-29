@@ -495,7 +495,7 @@ async def grants_call(http: httpx.AsyncClient, op: str, body: Mapping[str, Any])
     return r
 
 
-async def _grant(http: httpx.AsyncClient, body: dict[str, Any]) -> None:
+async def grant(http: httpx.AsyncClient, body: dict[str, Any]) -> None:
     """`grants.create` (`grants_call`): a grant of the same role to the same subject
     changes nothing."""
     r = await grants_call(http, "grants.create", body)
@@ -541,7 +541,7 @@ async def bench_people(
         async def granted(email: str) -> None:
             for ns, role in namespaces.items():
                 async with gate:
-                    await _grant(
+                    await grant(
                         http, {"org": run.org, "namespace": ns, "subject": email, "role": role}
                     )
 
@@ -586,6 +586,7 @@ __all__ = [
     "bench_people",
     "call_misses",
     "client",
+    "grant",
     "grants_call",
     "paired_delta",
     "people_preflight",

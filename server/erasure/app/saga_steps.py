@@ -1314,6 +1314,32 @@ async def _step_revoke_worker_credentials_by_ns(org: str, namespace: _NS) -> int
     return await revoke_for_namespaces(org, namespaces_of(namespace), wait_s=REVOKE_WAIT_S)
 
 
+async def _step_drop_content_namespaces(org: str, namespace: _NS) -> int:
+    """Under the Postgres authority, each named namespace placed on a content shard
+    dropped and given a fresh id (`content_erasure.drop_namespaces`), the step marked in
+    the transaction that deletes its source keys: a Postgres restore's replay runs it
+    again. The namespaces dropped."""
+    from server.knowledge.app import content_erasure
+
+    saga, _ = current_saga()
+
+    async def mark(conn: Any) -> None:
+        await pg_steps._mark_step(conn, org)
+
+    return await content_erasure.drop_namespaces(
+        org, namespaces_of(namespace), mark=mark, saga=saga
+    )
+
+
+async def _step_erase_content_by_user(org: str, user_id: str) -> int:
+    """Under the Postgres authority, the user's versions on content shards ended and the
+    user's name scrubbed from other writers' (`content_erasure.erase_user`). The heads
+    written."""
+    from server.knowledge.app import content_erasure
+
+    return await content_erasure.erase_user(org, user_id, await folded_spellings(org, user_id))
+
+
 async def mirrors_of(
     org: str, namespace: _NS, *, live_only: bool = False, ch: _CHClient | None = None
 ) -> dict[str, str]:
@@ -2853,14 +2879,21 @@ PG_ONLY_STEPS = frozenset(
         "pg_label_state.delete",
         "pg_run_reads.delete",
         "pg_run_read_items.delete",
+        "content_shards.drop",
     }
 )
 
 # The steps only a Postgres-authority saga runs: those, the capture of what the
-# deliveries `pg_memory.delete` removed landed, and the revocation of the worker
-# credentials its account rows name. The last marks nothing in Postgres and no restore
-# replays it: a worker's secret mount is not a restored store.
-PG_AUTHORITY_STEPS = PG_ONLY_STEPS | {"memory.refusals.delivered", "worker_credentials.revoke"}
+# deliveries `pg_memory.delete` removed landed, the revocation of the worker credentials
+# its account rows name, and the end of the user's versions on content shards, which only
+# a namespace's Postgres directory row reaches. The last two mark nothing in Postgres and
+# no restore replays them: a worker's secret mount is not a restored store, and a
+# Postgres restore leaves the shards' heads as they were.
+PG_AUTHORITY_STEPS = PG_ONLY_STEPS | {
+    "memory.refusals.delivered",
+    "worker_credentials.revoke",
+    "content_shards.erase_by_user",
+}
 
 
 # The steps only a ClickHouse-authority saga runs: the removal from a `loom authority
@@ -2894,6 +2927,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     # still land.
     ("memory.refusals.delivered", refusal_steps.capture_delivered_by_user),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_user),
+    ("content_shards.erase_by_user", _step_erase_content_by_user),
     # Before the jobs step, which fences the publications of the heads they delete.
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_user),
     ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_user),
@@ -3138,6 +3172,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # Early, as a credential's: no bot reads as a person here once the consent is revoked.
     ("delegation_consents.delete", _step_delete_consents_by_ns),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_namespace),
+    # After the sources' retirement, so no sync writes the fresh id what the old one held.
+    ("content_shards.drop", _step_drop_content_namespaces),
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_namespace),
     ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_namespace),
     ("pg_context_offloads.delete", pg_steps.delete_pg_context_offloads_by_namespace),

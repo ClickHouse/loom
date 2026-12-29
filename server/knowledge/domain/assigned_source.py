@@ -148,6 +148,7 @@ def withheld_sql(
     params: dict[str, Any],
     *,
     fields: Callable[[_Pairs], Iterable[_Pairs]],
+    name: str = "wh_pairs",
 ) -> str:
     """A WHERE term over the columns `namespace` and `source_uri` that leaves out every
     copy address of the `(namespace, source id)` `pairs` and every copy address of the
@@ -159,9 +160,10 @@ def withheld_sql(
     `fields` cuts the sorted pairs into the lists one parameter each carries. A
     parameter travels as one form field, which ClickHouse bounds, so a caller that
     binds the term for ClickHouse passes `ch_params.chunks`, and the pairs past one
-    field's size take further parameters (`wh_pairs1`, ...). The unread namespaces are
-    among those the statement already binds in one parameter."""
-    held = _held(pairs, unread, params, fields=fields, name="wh_pairs")
+    field's size take further parameters (`wh_pairs1`, ...), or under another `name` for
+    a second set of pairs in one statement. The unread namespaces are among those the
+    statement already binds in one parameter."""
+    held = _held(pairs, unread, params, fields=fields, name=name)
     return f"NOT ({held})" if held else ""
 
 

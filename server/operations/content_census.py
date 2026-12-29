@@ -1280,6 +1280,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:DependencyHoldOut.until": "time",
     "server.knowledge.api.models_sources:KnowledgeSourceAccessRule.limits": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceAccessRule.reader_policy": "enum",
+    "server.knowledge.api.models_sources:KnowledgeSourceAccessRule.upstream_rights_by": "id",
     "server.knowledge.api.models_sources:KnowledgeSourceAddOutput.author_tag_types": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceAddOutput.config": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceAddOutput.include": "config",

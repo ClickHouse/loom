@@ -1049,6 +1049,46 @@ address that is no copy address in a namespace whose card read failed with no la
 or whose registry, clocks or tags read failed. Copy stamps that cannot be read leave out
 copy addresses alone, as they always do.
 
+### A source past its acknowledgement deadline
+
+A source read by every reader of its collection that lacks the acknowledgement or the
+declaration it needs ([acknowledging a collection-wide
+source](../features/knowledge.md#acknowledging-a-collection-wide-source)) holds its
+deadline in its options (`ack_due_at`), and from it is withheld the same way. The deadline
+is stored, never computed by a process, so every replica and every restart judge one
+value: a source stored due before every live process kept acknowledgements holds none
+until the first pass of the always-on retirement worker after that stamps it at now plus
+`knowledge_collection_wide_ack_grace_days`, under one cluster lease and the source's
+sources lease, rereading the row first, so two replicas' passes store one deadline and a
+second pass changes nothing. Every source a pass reads moves its place past it, stamped,
+not due or of an org the registry refuses alike, and a pass checks its budget only once
+it has moved past one, so every pass moves on however slow its reads. A pass its budget
+cuts leaves its place in the worker's stored cursor, beside the queue's and the copy age
+scan's, and the next pass reads on from it. Every pass then counts the sources due soon
+and those withheld within a share of its own, however far its stamps went. The withhold
+read above also reads a namespace's native
+sources holding a deadline, kept and shared with the cards and failing the same way, and
+each request compares the deadline with its clock: a native source past it is left out by
+its `source:` tag, and a source assigned to a worker by its copy addresses, read from the
+copy stamps, whose failure rule it shares. So a withhold read that fails judges native
+sources from the namespace's last answer, up to 600 s old: a deadline it holds still
+withholds on time, but a source stamped due at once since it was read, by a grant or an
+update, serves on that process until a read succeeds or the answer expires, while copy
+stamps that cannot be read leave a worker source's copies out. Neither is counted in a coverage total; a read
+names each withheld source by its name and collection in `coverage.source_withheld`, and
+nothing it holds. The same reads give a search each source due with a deadline still
+ahead (`Withheld.due`), which it names in `applied` by its collection, name and deadline,
+so a reader learns a source is about to stop serving at no read of its own. A withheld
+source's deletions still apply and nothing new is stored or
+mined: a native source's sync turns still list it and retire what its upstream dropped,
+but leave each new or changed item unfetched (`sync_item`) and write nothing
+(`write_document`), and derive no links; a worker's uploads of it are kept out while its
+deletions apply; decision mining starts nothing. A withheld source's cursor still moves
+on, so the write that ends the withhold (an acknowledgement, a declaration, an assignment
+or a grant's renewal) asks first, under the same sources lease, for a full sync that only
+a turn started after it answers (`collection_wide_ack.resume`): a native source fetches
+what changed meanwhile, and a worker's next full turn sends again each item it kept out.
+
 ### A paused source
 
 A namespace admin pauses a native source with `knowledge.source.update` (`paused: true`)
@@ -3913,18 +3953,17 @@ the public fallback. No reranking provider receives the provisional pools.
   tell existence. A count of the copies a call's per-item scope leaves out reads the
   mirror and is no mirror leg: it serves no copy, counts only copies the caller's own
   check admits, runs as private work, and its number reaches the answer's `applied`
-  entry alone, so it leaves the request unmarked whatever the mirror holds ([which reads
-  serve per-item
-  content](access-lists.md#which-reads-serve-per-item-content)). Nor is the check of a
-  row's per-item entries for a request that answers with no row another writer drew from
-  a copy (`include_per_item: "own"` or `false`, the scope a read that counts binds
-  included, `PerItemScope.checks_rows`): it serves no copy, runs as private work, and
-  decides only which rows the caller wrote are served and which rows are counted, so it
-  leaves the request unmarked too. A plan for that check that cannot be prepared marks
-  the request all the same, and a check whose read fails admits nothing. A call
-  addressed by a row's id that answers as for an id no namespace holds serves no row, so
-  the marks set since its lookup by the id began are dropped and its answer carries the
-  flag only for a mark set before that lookup
+  entry alone, so it leaves the request unmarked whatever the mirror holds
+  ([which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)).
+  Nor is the check of a row's per-item entries for a request that answers with no row
+  another writer drew from a copy (`include_per_item: "own"` or `false`, the scope a
+  read that counts binds included, `PerItemScope.checks_rows`): it serves no copy, runs
+  as private work, and decides only which rows the caller wrote are served and which
+  rows are counted, so it leaves the request unmarked too. A plan for that check that
+  cannot be prepared marks the request all the same, and a check whose read fails admits
+  nothing. A call addressed by a row's id that answers as for an id no namespace holds
+  serves no row, so the marks set since its lookup by the id began are dropped and its
+  answer carries the flag only for a mark set before that lookup
   ([which reads](access-lists.md#which-reads-serve-per-item-content)). The costs are
   accepted:
   - `knowledge.reads` names no address a marked request read, a namespace document's
@@ -5476,14 +5515,24 @@ acknowledgement its readers outgrew. An add starts its index first.
 The acknowledged hash binds the roots, so a change that adds one outgrows the
 acknowledgement (`outgrown`, by `exposure.adds_root` over the roots the source's items
 name). An assignment that does registers again, as a new one would, and its preview
-states the acknowledgement `ack_due`, as the row is stored until a person sends the
-hash. An update that does (a native source's item change, a chat source's channels)
-stamps the source due in the same row (`regrown`), since an update takes no
-acknowledgement beside another change. Removing roots keeps the acknowledgement.
+states the acknowledgement the row is stored with until a person sends the hash, from
+the same decision (`assigned_sources._asks`). An update that does (a native source's
+item change, a chat source's channels) stamps the source due in the same row
+(`regrown`), since an update takes no acknowledgement beside another change. Removing
+roots keeps the acknowledgement. Every such stamp, a registration's and a grant's too,
+goes through `stored_due`: once every live process keeps acknowledgements it stores
+`ack_due_at` now, which withholds the source at once; before that it stores no deadline
+and drops the acknowledgement the source outgrew, since one held with no deadline reads
+`ok`, so no replica withholds a source an older one serves, and the first stamp pass
+after the mark gives it the grace deadline.
 
-`access_rule.acknowledgement` (`collection_wide_ack.card_state`) states, from the stored
-row, whether a collection-wide source takes an acknowledgement and whether it is due;
-list and inspect add `public_grant` from one read of the namespace's own grants
+`access_rule.acknowledgement` (`collection_wide_ack.state`) states, from the stored row
+alone, whether a collection-wide source takes an acknowledgement and where it stands:
+`ok` while it holds one and no stamp since; `ack_due` or `declaration_due` while it
+lacks one, serving until the deadline its options hold (`ack_due_at`, answered as
+`acknowledgement_due_at`), or until the next stamp pass sets one while it has none; and
+`withheld` from that deadline on, or at once when the deadline does not parse. List and
+inspect add `public_grant` from one read of the namespace's own grants
 (`collection_readers.opened_publicly`), since a `public` grant opens only the collection
 it names. A grant's renewal lists each source with its two counts and no exposure, since
 a root's title is the upstream's content and the person accepts the count.
@@ -5650,28 +5699,32 @@ A read channel's entry records whether the notice its members were last told nam
 decision mining (`mining_notice`: `named`, `not_named`, or `pending` once the source's
 mining was turned on over it). The call that confirms a notice sets it: an add, an update
 naming channels to add or read again, from the notice it attested; an entry a sync turn
-places, from the source's mining, which its confirmation's notice named; a member-access
-source's turn, `not_named`, since nothing of the mirror is mined. An entry an older build
-wrote holds none, and a turn writes `named` for it on a source that mines and `not_named`
-otherwise (`slack.normalize_mining_notice`), so the upgrade changes no channel's mining.
+places, from the source's mining, which its confirmation's notice named: a member-access
+source's by the switch in its controls (`slack_sources.notice_mines`). An entry an older
+build wrote holds none, and a turn writes `named` for it on a source that mines and
+`not_named` otherwise (`slack.normalize_mining_notice`), so the upgrade changes no
+channel's mining; no older build mined a member-access source, and turning its mining on
+marks such an entry `pending` first.
 An entry that holds no walk keeps none: it is set again when the channel is read.
 
-Turning mining on (`slack_sources.update`, gated by `SLACK_MINING_NOTICE_MIGRATION`) marks
-every entry that holds a walk and is not `named` as `pending` under the namespace's sources
-lease and records when (`mining_on_at`). A turn already running writes its entries back as
-it read them, so the waiting state is derived rather than stored: a channel of a source
-that mines that is read now (a channel item's own entry with status `ok`, or a followed or
-offered channel being read) and whose entry is not `named` shows status
-`mining_pending_notice` (`slack_sources.mining_waiting`), whichever of `pending` and
-`not_named` it holds. `confirm_channels` takes such a channel and stores its confirmation
-in `mining_confirmed` ({channel id: `at`, `notice_sha256`}), which no turn writes. It
-builds the notice before the sources lease, so a source whose mining changed by the time
-it holds the lease is refused, retryable (`OVERLOADED`). The next turn marks the entry
-`named` when the confirmation is not older than the entry's `read_from`, keeping its walk.
-Answers, the work list and the decision mining worker count an untaken confirmation at once. A channel whose copies stay and that is not read now (past the
-follow limit, archived, or the app removed from it) keeps them unmined, and is neither
-listed nor confirmed: once read again it is listed, or `named` at once by a read again
-that attested the notice that names mining.
+Turning mining on (`slack_sources.update`, gated by `SLACK_MINING_NOTICE_MIGRATION`, and
+for a member-access source, whose switch is sent alone into its controls,
+`slack_sources.mining_turned_on`) marks every entry that holds a walk and is not `named` as
+`pending` under the namespace's sources lease and records when (`mining_on_at`). A turn
+already running writes its entries back as it read them, so the waiting state is derived
+rather than stored: a channel of a source that mines that is read now (a channel item's own
+entry with status `ok`, or a followed or offered channel being read) and whose entry is not
+`named` shows status `mining_pending_notice` (`slack_sources.mining_waiting`), whichever of
+`pending` and `not_named` it holds. `confirm_channels` takes such a channel and stores its
+confirmation in `mining_confirmed` ({channel id: `at`, `notice_sha256`}), which no turn
+writes. It builds the notice before the sources lease, so a source whose mining changed by
+the time it holds the lease is refused, retryable (`OVERLOADED`). The next turn marks the
+entry `named` when the confirmation is not older than the entry's `read_from`, keeping its
+walk. Answers, the work list and the decision mining worker count an untaken confirmation
+at once. A channel whose copies stay and that is not read now (past the follow limit,
+archived, or the app removed from it) keeps them unmined, and is neither listed nor
+confirmed: once read again it is listed, or `named` at once by a read again that attested
+the notice that names mining.
 
 One predicate, `mining.notice_hold`, says whether a model may read a Slack document: not
 when the source records no entry for its channel or its address names no channel
@@ -6661,7 +6714,9 @@ namespace only on a person's statement that its readers are the channels' audien
   a source whose cycle does not complete lets the copies age to admitting nobody rather
   than serve a list that may be stale. The access list stores no `checked_at` of its own,
   since the listing row is its time, so an unchanged list compares equal between turns.
-  Mirrored copies are never mined.
+  Mirrored copies are mined only while the source's switch, in its controls, is on: each
+  decision is stored in the mirror and read only by the people its item's list admits
+  ([per-item decisions](decision-lineage.md#per-item-decisions)).
 - **Namespace access** (`access: "namespace"`) keeps the row in the namespace and needs
   `audience_attested`, a person-only option stored as the SHA-256 of its fixed text and
   the time (`kinds.slack.AUDIENCE_ATTESTATION`); the add's audit row holds the hash.

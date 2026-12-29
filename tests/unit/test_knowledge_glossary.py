@@ -172,10 +172,12 @@ def test_the_names_searched_are_those_the_query_lacks_and_the_index_holds() -> N
     names = ["annual recurring revenue", "ARR", "Annual Recurring Revenue", "AR"]
     # `ARR` is in the query, the second spelling folds onto the first, `AR` is too short
     # for the lexical index.
-    assert glossary_search.other_names("what is our ARR", names) == ["annual recurring revenue"]
+    held = glossary_search.held_names("what is our ARR", names)
+    assert held == ["ARR"]
+    assert glossary_search.other_names(names, held) == ["annual recurring revenue"]
     # Each name once, in the order first written.
     spelled = ["run rate", "annual recurring revenue", "Run Rate"]
-    assert glossary_search.other_names("ARR", spelled) == ["run rate", "annual recurring revenue"]
+    assert glossary_search.other_names(spelled, []) == ["run rate", "annual recurring revenue"]
 
 
 @pytest.mark.parametrize(

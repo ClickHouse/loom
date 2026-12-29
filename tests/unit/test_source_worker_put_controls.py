@@ -131,6 +131,30 @@ def test_a_put_past_retention_is_unchanged_and_stores_nothing(
     assert ops._put(claim, ops._upload(modified_at=_at(20))).status == "stored"
 
 
+def test_a_put_to_a_source_withheld_for_an_acknowledgement_stores_nothing(
+    world: ops._World,
+    library: ops._Library,
+    controls: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a source past the deadline of an acknowledgement it lacks stores an
+    upload, which no reader is served until a person acknowledges, or when one whose
+    deadline is ahead keeps it out."""
+    monkeypatch.setattr(turns.collection_wide_ack, "utc_now", lambda: ops.START)
+    src = _assigned(world)
+    due = dataclasses.replace(src, upstream_rights={"value": "per_item"}, ack_due_at=_at(-1))
+    assert not turns.collection_wide_ack.withheld(world.write(due))
+    claim = ops._claim().claim
+    assert ops._put(claim, ops._upload("page-2", modified_at=_at(1))).status == "stored"
+    held = world.write(dataclasses.replace(due, ack_due_at=_at(1)))
+    assert turns.collection_wide_ack.withheld(held)
+    world.leases.clear()
+    claim = ops._claim().claim
+    out = ops._put(claim, ops._upload(modified_at=_at(1)))
+    assert (out.status, out.source_uri) == ("unchanged", assigned_uri(src.source_id, "page-1"))
+    assert library.copies(src.source_id) == [assigned_uri(src.source_id, "page-2")]
+
+
 def test_the_window_keeps_out_an_old_item_with_no_copy_and_deletes_nothing(
     world: ops._World, library: ops._Library, controls: dict[str, Any]
 ) -> None:

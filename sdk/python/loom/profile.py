@@ -173,7 +173,7 @@ class ProfileClient:
         labels: builtins.list[str] | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
-        format: str = "xml",
+        format: Literal["xml", "markdown"] = "xml",
         scope: str = "namespace",
         read_scope: Literal["namespace", "own_user", "own_session"] = "namespace",
     ) -> str:
@@ -215,7 +215,7 @@ class ProfileClient:
         *,
         user_id: str | None = None,
         session_id: str | None = None,
-        format: str = "xml",
+        format: Literal["xml", "markdown"] = "xml",
         scope: str = "namespace",
         read_scope: Literal["namespace", "own_user", "own_session"] = "namespace",
         wrapper: str = "<context>\n{ctx}\n</context>",

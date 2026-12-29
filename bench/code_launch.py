@@ -34,13 +34,14 @@ class Observed(Spans):
         self.first: float | None = None
         self.started = time.monotonic()
 
-    def _record(
-        self, path: str, start: int, end: int, text: str, *, local: bool, stripped: bool = False
-    ) -> None:
-        super()._record(path, start, end, text, local=local, stripped=stripped)
-        if self.first is None and self.location and start <= self.location.line <= end:
-            if (self.root / path).relative_to(self.root).as_posix() == self.location.path:
-                self.first = time.monotonic() - self.started
+    def _verified(self, path: str, start: int, end: int) -> None:
+        if (
+            self.first is None
+            and self.location
+            and path == self.location.path
+            and start <= self.location.line <= end
+        ):
+            self.first = time.monotonic() - self.started
 
 
 def checkout(task: Task, root: Path) -> None:

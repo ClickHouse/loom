@@ -1903,12 +1903,18 @@ between cells](../operations/cell-move.md).
   org listed `moving`, `sealed`, `moved` or `incoming`, from the listing with no read, and
   `takes_work` refuses their items. The cell-wide retention sweeps leave out the same orgs'
   rows (`org_registry.pg_unfenced_sql`), since the fence would fail a multi-org delete whole
-  on one of them, and a walk over namespaces passes them by (`org_registry.fenced`). The
-  governance outbox's day check leaves out the same orgs but a `moved` one whose move has
-  ended here, whose rows its delete takes as any org's, as the ClickHouse partition drop
-  does. It reads the orgs it leaves out when it begins (`governance_outbox.fenced_orgs`) and
-  leaves them out of its reads and of the day's delete, which also leaves out an org fenced
-  since, so the delete removes only rows the check read.
+  on one of them, and a walk over namespaces passes them by (`org_registry.fenced`). A sweep
+  that reads its rows before it deletes them (the context offloads', the upload jobs')
+  leaves those orgs out of both statements, so an org fenced between the two keeps its rows.
+  The offloads sweep deletes the objects before the heads, so an org fenced inside its batch
+  keeps its expired heads without their objects. No read serves an expired head, and the
+  sweep's [rescan from the head](storage-authority.md#retention-sweeps) deletes those heads
+  once the org is unfenced, since its cursor may already have passed them. The governance
+  outbox's day check leaves out the same orgs but a `moved` one whose move has ended here,
+  whose rows its delete takes as any org's, as the ClickHouse partition drop does. It reads
+  the orgs it leaves out when it begins (`governance_outbox.fenced_orgs`) and leaves them
+  out of its reads and of the day's delete, which also leaves out an org fenced since, so
+  the delete removes only rows the check read.
 - **Inserts.** A waited batch that a move's constraint refuses with `VIOLATED_CONSTRAINT` is
   sent again one org at a time, so the other orgs' rows land. The insert then raises 503
   `ORG_MOVING` naming the orgs whose rows were refused, one org's batch included, after
@@ -1959,7 +1965,8 @@ no move route: the step's outcome is unknown (exit 4), not refused.
   cells' rows, refuses an org that is not active or not placed on the source, a cell that
   is not serving, a closed or full target, and adds the org to the target's `placed`; an
   abort takes it back. A takeover names the owner it replaces; an abort's owner is replaced
-  by no run, and only it aborts or releases. The operator routes live under
+  only by another `abort`'s, a `recover`'s or a `restore`'s, and only an `abort`'s or a
+  `recover`'s owner aborts the move or releases its cells. The operator routes live under
   `/cells/v1/operator/moves` (check, open, list, newest first, read, `recovery`, `placed`,
   `arrivals`, and a move's `owner`, `waited`, `org`, `flipping`, `flipped`, `abort`,
   `release`, `backed-up`, `removing`, `done`, `restored` and `recovered`), refused 404
@@ -2193,24 +2200,29 @@ xid or a snapshot from before the step's commit (at most `--wait`, 60 s by defau
   waited for, until `--max-window`), a C2 reader row that would hold 9c past it the same way
   (checked before the seal and before 9a), or a failed check gives C1 the org back: the
   constraints dropped, C1's row `held`, the move's dirty and claimed rows deleted; C2's
-  verified units and the move stay (exit 3). Any other stop before 9a lifts the same way and
-  exits by its cause: a refusal 2, a blocker 5, SIGTERM or an unknown error 4 with a line
-  saying to run the same command again, which an interruption by Ctrl-C prints too before it
-  ends the command. Before the drain, `apply` refuses (exit 2) an org whose directory row is
-  not `active`, C1 readers behind the move's last change, and a C2 reader row of a build
-  before the readers' migration younger than a day, which C2's switch would wait on. After
-  the drain, a window whose prediction (the drain's last pass plus the seal's margin) is
-  past `--max-window` lifts the run. Parked deliveries, an abandoned or failed erasure, the
-  org's rows in a table that stops a move, or a drain past its timeout stop the run named
-  (exit 5), lifted. A ClickHouse unit C1 still changes during its read after the last pass
-  has copied it again three times lifts the run, since no later pass copies it. A suspension
-  that commits before 9a refuses the flip, so the run lifts. A 9a call that fails otherwise
-  (a timeout, a lost connection, a 5xx) stops the run with C1 `sealed` (exit 4): the router
-  may still commit that call. The re-run's takeover changes the move's owner under its row
-  lock, so it is ordered after the call, and a late call under the old owner is refused: the
-  re-run finds the move `open` and lifts, or `flipping` and finishes. From 9a on a router's
-  refusal, such as a 404 from a router replica of an earlier build, exits 4 too: C1 no
-  longer serves the org.
+  verified units and the move stay (exit 3); so does a read of C1's directory row that the
+  router did not answer (a timeout, a 503, an answer that is not the router's) before the
+  seal. Any other stop from the drain to 9a lifts the same way and exits by its cause: a
+  refusal 2, a blocker 5, SIGTERM or an unknown error 4, with a line saying to run the same
+  command again, which an interruption by Ctrl-C prints too before it ends the command. A
+  lift that fails leaves C1's row under the move, so such a stop exits 4 instead, its cause
+  named, and the re-run lifts first. A stop before the drain, which first takes C1's row
+  from `held`, has nothing to lift and exits by its cause the same way: an unanswered read
+  of C1's directory row 3, a lost reply to the read of the org's directory row 4. There
+  `apply` refuses (exit 2) an org whose directory row is not `active`, C1 readers behind the
+  move's last change, and a C2 reader row of a build before the readers' migration younger
+  than a day, which C2's switch would wait on. After the drain, a window whose prediction
+  (the drain's last pass plus the seal's margin) is past `--max-window` lifts the run.
+  Parked deliveries, an abandoned or failed erasure, the org's rows in a table that stops a
+  move, or a drain past its timeout stop the run named (exit 5), lifted. A ClickHouse unit
+  C1 still changes during its read after the last pass has copied it again three times lifts
+  the run, since no later pass copies it. A suspension that commits before 9a refuses the
+  flip, so the run lifts. A 9a call that fails otherwise (a timeout, a lost connection, a
+  5xx) stops the run with C1 `sealed` (exit 4): the router may still commit that call. The
+  re-run's takeover changes the move's owner under its row lock, so it is ordered after the
+  call, and a late call under the old owner is refused: the re-run finds the move `open` and
+  lifts, or `flipping` and finishes. From 9a on a router's refusal, such as a 404 from a
+  router replica of an earlier build, exits 4 too: C1 no longer serves the org.
 - **The re-run.** A run that stopped before 9a is lifted by the next one, right after its
   takeover and before any check that may refuse it (both cells' versions and builds, the
   tables it copies), so a refusal leaves C1 serving the org; it then starts again from the
@@ -2269,8 +2281,8 @@ then:
    `code_repos` and `namespaces` after the ClickHouse statements, each batch of `code_repos`
    marking the org in `code_repos_changes` so every C1 process drops its repository entries
    at its next registry read, then the org's move records and its `loom.orgs` row. Before
-   each batch and statement it reads C2's row: anything but `held` under the move and the
-   removal's owner stops it (exit 5), since a restore of C2 seals that row;
+   each batch and ClickHouse delete it reads C2's row: anything but `held` under the move
+   and the removal's owner stops it (exit 5), since a restore of C2 seals that row;
 5. proves C1 empty: no removed table or table whose rows refuse a move at `plan` holds a row
    of the org on any replica, nor does any table with an `org` column the inventory does not
    name;
@@ -2318,27 +2330,28 @@ its backup (`server/cli/cell_restore_moves.py`).
   the org's row at the cell under the move and that owner; a re-run records again. Until a
   `recover` settles those records the router refuses every owner but a `recover`'s, so
   `apply`, `abort`, `backed-up` and `remove` stop, and the restore names
-  `loom cell move recover --org X`. `recover` (`server/cli/cell_move_recover.py`) ends a
-  move that was `open` or `aborted` as `abort` does, C1 staying the authority, and settles
-  the records. For a `flipping` or `flipped` move C2 becomes or stays the authority: it puts
-  the move's fence on both cells again, since a restore may bring their tables back without
-  it, and each of C2's stores is judged on its own by the restores no `recover` has settled.
-  Its Postgres by the org's row as it came back, read through an earlier restore's seal:
-  `held` under the move, 9c's commit, holds the copy and every write C2 accepted up to the
-  point, and any other row holds no write C2 accepted. Its ClickHouse only when a restore
-  gave its point: a point an hour or more past the store's W holds the copy, a point before
-  an hour past T may lack it, and a point between the two is refused, since it may hold
-  writes C2 took while the store lacked the copy. Unless C2's row is `held` under the move
-  already, `recover` copies again from C1, whole, each store judged lacking and no other,
-  since C1 has taken no write of the org since its seal, and a store it does not copy keeps
-  the writes C2 accepted; it then writes C2's registry row and task stamps again (9a, 9b),
-  which a run may have stopped before, and switches C2. Its end settles the records and
-  records the end of each copy again as that store's W, which clears the recorded backups.
-  Once removal has started C1's copy is not whole, and `recover` stops instead, naming the
-  backup to restore each lacking store from. Where removal had finished at C1 (its row
-  `moved` with no move) before the router recorded `done`, `recover` leaves C1 alone, and
-  `remove` then ends the move. The router keeps a stopped move's cells until a `recover`
-  settles it, so `check` finds every move a restore stopped.
+  `loom cell move recover --org <org> --to <cell> --source-env <file>`. `recover`
+  (`server/cli/cell_move_recover.py`) ends a move that was `open` or `aborted` as `abort`
+  does, C1 staying the authority, and settles the records. For a `flipping` or `flipped`
+  move C2 becomes or stays the authority: it puts the move's fence on both cells again,
+  since a restore may bring their tables back without it, and each of C2's stores is judged
+  on its own by the restores no `recover` has settled. Its Postgres by the org's row as it
+  came back, read through an earlier restore's seal: `held` under the move, 9c's commit,
+  holds the copy and every write C2 accepted up to the point, and any other row holds no
+  write C2 accepted. Its ClickHouse only when a restore gave its point: a point an hour or
+  more past the store's W holds the copy, a point before an hour past T may lack it, and a
+  point between the two is refused, since it may hold writes C2 took while the store lacked
+  the copy. Unless C2's row is `held` under the move already, `recover` copies again from
+  C1, whole, each store judged lacking and no other, since C1 has taken no write of the org
+  since its seal, and a store it does not copy keeps the writes C2 accepted; it then writes
+  C2's registry row and task stamps again (9a, 9b), which a run may have stopped before, and
+  switches C2. Its end settles the records and records the end of each copy again as that
+  store's W, which clears the recorded backups. Once removal has started C1's copy is not
+  whole, and `recover` stops instead, naming the backup to restore each lacking store from.
+  Where removal had finished at C1 (its row `moved` with no move) before the router recorded
+  `done`, `recover` leaves C1 alone, and `remove` then ends the move. The router keeps a
+  stopped move's cells until a `recover` settles it, so `check` finds every move a restore
+  stopped.
 - **No move names the cell.** Every move it took part in has ended, so each org's row
   follows its placement: `held` with no move columns where the org is placed on the cell,
   and `moved` to the cell it is placed on, naming the org's host there, where that is
