@@ -39,6 +39,26 @@ test("a library row's More menu shows without a hover, with a pointer or a touch
   }
 });
 
+test("Add document keeps keyboard focus across the phone breakpoint", async ({ page }) => {
+  await page.setViewportSize({ width: 700, height: 900 });
+  await installApi(page, { knowledgeRows: 4 });
+  const collections = [
+    { namespace: "col-notes", title: "Notes", parent: "", description: "", role: "writer", personal: false },
+  ];
+  await page.route("**/v1/collection.list", (r) => r.fulfill({ json: { collections, next_cursor: null } }));
+  await page.goto("/documents?collection=col-notes");
+  await expect(page.locator("main [data-doc-row]").first()).toBeVisible();
+  const add = page.getByRole("button", { name: "Add document", exact: true });
+  await add.focus();
+  for (const width of [375, 700]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(add).toHaveText(width === 375 ? "Add" : "Add document");
+    await expect(add).toBeFocused();
+    const bounds = await boxOf(add);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+  }
+});
+
 test.describe("375 px", () => {
   test.use({ viewport: { width: 375, height: 812 } });
 

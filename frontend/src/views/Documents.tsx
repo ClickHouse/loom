@@ -2636,30 +2636,19 @@ export function Documents() {
             )}
             {phone && historyToggle}
             {share.button}
-            {!emptyLibrary &&
-              !resolving &&
-              !repository &&
-              (phone && headerCollection ? (
-                <GatedIconButton
+            {!emptyLibrary && !resolving && !repository && (
+              <Unavailable reason={writeReason} tip={phone ? "Add document" : undefined}>
+                <Button
                   type="primary"
-                  icon="plus"
-                  label="Add document"
-                  reason={writeReason}
+                  htmlType="button"
+                  iconLeft={phone && headerCollection ? undefined : "plus"}
+                  aria-label="Add document"
                   onClick={() => setAddOpen(true)}
-                />
-              ) : (
-                <Unavailable reason={writeReason}>
-                  <Button
-                    type="primary"
-                    htmlType="button"
-                    iconLeft="plus"
-                    aria-label="Add document"
-                    onClick={() => setAddOpen(true)}
-                  >
-                    {phone ? "Add" : "Add document"}
-                  </Button>
-                </Unavailable>
-              ))}
+                >
+                  {phone ? "Add" : "Add document"}
+                </Button>
+              </Unavailable>
+            )}
           </>
         }
       />

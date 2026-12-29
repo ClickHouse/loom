@@ -5,7 +5,7 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { EMPTY as LIVE_EMPTY } from "../lib/liveSources";
-import { PHONE_QUERY } from "../lib/useMedia";
+import { phoneLayout } from "../test/phone";
 import { Documents } from "./Documents";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { listQueryHistory } from "../api/queryHistory";
@@ -105,11 +105,7 @@ describe("Library sources", () => {
   it.each([false, true])(
     "keeps the query history toggle beside the tools and focuses its panel (phone=%s)",
     async (phone) => {
-      vi.stubGlobal("matchMedia", (query: string) => ({
-        matches: phone && query === PHONE_QUERY,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-      }));
+      phoneLayout(phone);
       show("admin");
       const user = userEvent.setup();
       const toggle = await screen.findByRole("button", { name: "Query history" });
@@ -136,15 +132,7 @@ describe("Library sources", () => {
   );
 
   it("keeps a query history draft and its focus when the phone layout changes", async () => {
-    let phone = true;
-    const listeners = new Set<() => void>();
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      get matches() {
-        return phone && query === PHONE_QUERY;
-      },
-      addEventListener: (_: string, update: () => void) => listeners.add(update),
-      removeEventListener: (_: string, update: () => void) => listeners.delete(update),
-    }));
+    const resize = phoneLayout();
     show("admin");
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Query history" }));
@@ -152,10 +140,7 @@ describe("Library sources", () => {
     const input = screen.getByLabelText("Source name");
     await user.type(input, "Warehouse");
     for (const next of [false, true]) {
-      act(() => {
-        phone = next;
-        for (const update of [...listeners]) update();
-      });
+      resize(next);
       expect(screen.getByLabelText("Source name")).toHaveValue("Warehouse");
       expect(input).toHaveFocus();
       const toggle = screen.getByRole("button", { name: "Query history" });
@@ -452,11 +437,7 @@ describe("Library sources", () => {
   });
 
   it("names Sources visibly beside the count on a phone and opens the list", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query === PHONE_QUERY,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    }));
+    phoneLayout();
     show("viewer");
     const button = await screen.findByRole("button", { name: "Sources (1)" });
     expect(button).toHaveTextContent("Sources");
