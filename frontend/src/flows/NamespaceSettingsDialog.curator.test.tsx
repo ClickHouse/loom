@@ -230,8 +230,8 @@ describe("NamespaceSettingsDialog curator mode", () => {
       "the text of open missing-knowledge reports, cut to 600 characters;",
       "the passages of its shared documents that answer them;",
       "each reported fact of its shared scope that is not marked high, with the words of the report about it and the passages of its shared documents on the subject.",
-      "Title of provider. Needed for model opinions. An operator of this deployment can change this.",
-      "Title of guide. Needed for model opinions. A namespace admin can change this.",
+      "No model provider is configured for this deployment. Needed for model opinions. An operator of this deployment can change this.",
+      "This namespace has no team guide. Needed for model opinions. A namespace admin can change this.",
     ]);
     expect(note()).toHaveTextContent(
       "The curator's model calls may spend up to $1.25 in 24 hours, its share of this namespace's $5.00 daily cost cap.",
@@ -245,7 +245,7 @@ describe("NamespaceSettingsDialog curator mode", () => {
     expect(registered()[0]).toMatchObject({ namespace: "team", tags: ["billing"], curator_mode: "assist" });
     expect(screen.getByLabelText("Curator")).toHaveTextContent(ASSIST);
     // The stored mode keeps the note, with nothing left to save.
-    expect(note()).toHaveTextContent("Title of guide.");
+    expect(note()).toHaveTextContent("This namespace has no team guide.");
     expect(within(note()).queryByRole("button", { name: "Save" })).toBeNull();
   });
 
@@ -318,7 +318,7 @@ describe("NamespaceSettingsDialog curator mode", () => {
     expect(note()).toHaveTextContent(
       "This namespace has no daily cost cap, so the curator's model calls are not capped.",
     );
-    expect(within(note()).queryByText("Not met yet:")).toBeNull();
+    expect(within(note()).queryByText("What’s missing")).toBeNull();
     // The six things the mode sends, and no entry.
     expect(within(note()).getAllByRole("listitem")).toHaveLength(6);
   });

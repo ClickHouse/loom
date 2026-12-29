@@ -139,6 +139,39 @@ describe("DuplicatesPanel", () => {
     expect(screen.getByRole("button", { name: "copy-5" })).toHaveFocus();
   });
 
+  it("names the loaded groups at the limit and lists the exact keep and delete rows", async () => {
+    const clusters = Array.from({ length: api.DUPLICATE_LIST_LIMIT }, (_, i) => ({
+      ...datedGroup,
+      canonical_id: `c${i}`,
+      canonical_key: `original-${i}`,
+      bulk_revision: i < 2 ? "unchanged" : "",
+      duplicates: datedGroup.duplicates.map((d) => ({ ...d, memory_id: `${i}-${d.memory_id}` })),
+    }));
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters });
+    render(<DuplicatesPanel />);
+    const button = await screen.findByRole("button", { name: `Review the ${clusters.length} largest groups` });
+    expect(screen.queryByRole("button", { name: "Review all duplicate memories" })).toBeNull();
+    await userEvent.click(button);
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText(/2 groups selected/)).toHaveTextContent(
+      "2 groups selected. Keep 2 memories and delete 4 copies.",
+    );
+    const first = within(dialog.getByRole("list", { name: "Copies of original-0" }));
+    const rows = first.getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveTextContent(/^Keep original-0/);
+    expect(rows[1]).toHaveTextContent(/^Delete latest/);
+    expect(rows[2]).toHaveTextContent(/^Delete middle/);
+    await userEvent.click(dialog.getByRole("checkbox", { name: "Include group for original-0" }));
+    expect(dialog.getByText(/1 group selected/)).toHaveTextContent(
+      "1 group selected. Keep 1 memory and delete 2 copies.",
+    );
+    expect(first.queryByText(/^Delete/)).toBeNull();
+    expect(dialog.getByRole("button", { name: "Delete 2 copies" })).toBeEnabled();
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
+  });
+
   it("deletes only the checked groups in a multi-group preview", async () => {
     const other = {
       ...datedGroup,
@@ -668,6 +701,40 @@ describe("DuplicatesPanel", () => {
     vi.mocked(api.listMemoryAgents).mockRejectedValueOnce(new Error("boom"));
     render(<DuplicatesPanel />);
     expect(await screen.findByText("Couldn't load the agents")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByLabelText("Agent")).toBeEnabled());
+    expect(api.listMemoryAgents).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Couldn't load the agents")).toBeNull();
+  });
+
+  it("distinguishes an overdue agent list from an empty one and keeps the user on retry", async () => {
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(api, "boundedSignal").mockReturnValueOnce(deadline.signal);
+    try {
+      vi.mocked(api.listMemoryAgents)
+        .mockImplementationOnce(
+          (_scope, opts) =>
+            new Promise((_resolve, reject) => {
+              opts?.signal?.addEventListener("abort", () => reject(new Error("Read timed out")));
+            }),
+        )
+        .mockResolvedValueOnce(["-"]);
+      render(<DuplicatesPanel view="merges" />);
+      expect(await screen.findByText("Loading agents…")).toBeVisible();
+      expect(screen.queryByText("No named agents found")).toBeNull();
+      expect(screen.getByLabelText("Agent")).toBeDisabled();
+      await userEvent.type(screen.getByLabelText("User"), "u-42");
+      act(() => deadline.abort());
+      await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+      expect(await screen.findByText("No named agents found")).toBeVisible();
+      expect(screen.getByText(/A merge needs memories from a named agent/)).toBeVisible();
+      expect(screen.getByLabelText("User")).toHaveValue("u-42");
+      expect(screen.getByRole("button", { name: "Preview merges" })).toBeDisabled();
+      expect(api.listMemoryAgents).toHaveBeenCalledTimes(2);
+      expect(api.consolidateMemories).not.toHaveBeenCalled();
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it("holds a decided pair's buttons until the list is read again", async () => {
@@ -1064,6 +1131,31 @@ describe("Near-duplicates to merge", () => {
     await act(async () => answer(false));
     expect(await mergeButton(1)).toBeEnabled();
     expect(api.consolidateApply).not.toHaveBeenCalled();
+  });
+
+  it("does not act on a confirmation after the merge panel closes", async () => {
+    let answer: (ok: boolean) => void = () => {};
+    vi.mocked(confirmAction).mockImplementationOnce(() => new Promise<boolean>((r) => (answer = r)));
+    await previewed(previewOf(1));
+    await userEvent.click(await box("city/1"));
+    await userEvent.click(await mergeButton(1));
+    await waitFor(() => expect(confirmAction).toHaveBeenCalled());
+    cleanup();
+    await act(async () => answer(true));
+    expect(api.consolidateApply).not.toHaveBeenCalled();
+  });
+
+  it("stops the remaining batches when the merge panel closes", async () => {
+    let answer: (r: { clusters: api.ConsolidationApplyResult[] }) => void = () => {};
+    vi.mocked(api.consolidateApply).mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    await previewed(previewOf(2));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
+    await userEvent.click(await mergeButton(2));
+    await waitFor(() => expect(api.consolidateApply).toHaveBeenCalledTimes(1));
+    cleanup();
+    await act(async () => answer({ clusters: [answerOf(cluster(1)), notReached(cluster(2))] }));
+    expect(api.consolidateApply).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it("a merge whose preview is gone sends nothing more", async () => {

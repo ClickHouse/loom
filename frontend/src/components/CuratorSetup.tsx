@@ -33,18 +33,36 @@ export function curatorAllowance(budget: CuratorBudget): string {
   return `The curator's model calls may spend up to $${budget.curator_cap_usd.toFixed(2)} in 24 hours, its share of this namespace's $${budget.cap_usd.toFixed(2)} daily cost cap.`;
 }
 
-/** The prerequisites that are not met, each in the server's words with what it is needed
- *  for and who can change it: an entry a draftable question needs stops no pass and no
- *  opinion. An empty list draws nothing. */
+// Setup titles describe success. Reading one as a status can say an inactive worker is on.
+const MISSING = new Map([
+  ["deployment_on", "Scheduled reviews are disabled for this deployment"],
+  ["fleet_ready", "Some servers still need a version that supports Curator"],
+  ["mode", "Scheduled reviews are off in this namespace"],
+  ["restricted_serve", "Workers cannot read namespaces with this classification"],
+  ["provider", "No model provider is configured for this deployment"],
+  ["model_on", "Model calls are off for this organization"],
+  ["under_cap", "Curator has reached its share of the daily spending limit"],
+  ["guide", "This namespace has no team guide"],
+  ["gaps_on", "Knowledge gaps are off for this deployment"],
+  ["capture_on", "This namespace does not save the text of searches"],
+  ["shared_documents", "This namespace has no shared document"],
+  ["under_draft_cap", "The queue of drafted answers is full"],
+]);
+
+function missing(setup: CuratorSetup) {
+  return MISSING.get(setup.code) ?? `The requirement “${setup.title}” is unmet`;
+}
+
+/** Show what is missing, which feature needs it and who can change it. */
 export function UnmetSetup({ entries }: { entries: CuratorSetup[] }) {
   if (entries.length === 0) return null;
   return (
     <div className="text-sm">
-      <p className="m-0">Not met yet:</p>
+      <p className="m-0">What’s missing</p>
       <ul className="m-0 mt-1 list-disc space-y-0.5 pl-5">
         {entries.map((s) => (
           <li key={s.code}>
-            {s.title}.{" "}
+            {missing(s)}.{" "}
             <span className="text-text-muted">
               Needed for {NEEDED_FOR[s.needed_for] ?? s.needed_for}. {CHANGED_BY[s.changed_by] ?? s.changed_by} can
               change this.

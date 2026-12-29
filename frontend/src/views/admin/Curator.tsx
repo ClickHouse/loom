@@ -570,8 +570,12 @@ function StewardshipCard({ section }: { section: CuratorStewardship }) {
           {last && (
             <Line>
               Last reminder: week {last.week},{" "}
-              {isTaskStatus(last.status) ? STATUS_META[last.status].label : last.status},{" "}
-              <ListTime time={last.created_at} />.
+              {last.status === "blocked"
+                ? "waiting for a person"
+                : isTaskStatus(last.status)
+                  ? STATUS_META[last.status].label
+                  : last.status}
+              , <ListTime time={last.created_at} />.
               {/* The Tasks page opens a task of the namespace's own inboxes only. */}
               {section.inbox_ok !== false && (
                 <>
@@ -1093,6 +1097,10 @@ function CurrentFindings({
   finding("Worth pinning", pin);
   finding("Pins to remove", unpin);
   const schedule = status.state && STATES[status.state];
+  const blockers =
+    status.state === "deployment_off"
+      ? unmetSetup(status.setup, status.mode).filter((item) => item.needed_for === "pass")
+      : [];
   return (
     <div className="space-y-3">
       <nav aria-label="Current findings">
@@ -1149,6 +1157,7 @@ function CurrentFindings({
         )}
         <Line>Open Full report for setup requirements, review history and checks with no findings.</Line>
       </div>
+      {selected === "overview" && <UnmetSetup entries={blockers} />}
     </div>
   );
 }

@@ -1533,6 +1533,23 @@ describe("CuratorPanel's scheduled pass", () => {
       .queryAllByRole("listitem")
       .map((item) => item.textContent);
 
+  it("explains a disabled schedule on the overview and the full report", async () => {
+    const setup = [
+      { ...need("deployment_on", "pass", "operator", false), title: "The curator is turned on for this deployment" },
+      need("guide", "opinions", "namespace_admin", false),
+    ];
+    await show({ ...FULL, mode: "assist", state: "deployment_off", setup }, "overview");
+    expect(screen.getByText(/Scheduled reviews are disabled for this deployment/)).toHaveTextContent(
+      /An operator of this deployment can change this/,
+    );
+    expect(screen.queryByText(/The curator is turned on/)).toBeNull();
+    expect(screen.queryByText(/This namespace has no team guide/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Full report" }));
+    expect(passCard().getByText(/Scheduled reviews are disabled for this deployment/)).toBeVisible();
+    expect(passCard().getByText(/This namespace has no team guide/)).toBeVisible();
+    expect(screen.queryByText(/The curator is turned on/)).toBeNull();
+  });
+
   it("shows the unmet requirement when scheduling is enabled but replicas are not ready", async () => {
     const setup = [need("deployment_on", "pass", "operator", true), need("fleet_ready", "pass", "operator", false)];
     await show({ ...FULL, mode: "findings", state: "deployment_off", setup }, "overview");
@@ -1540,7 +1557,7 @@ describe("CuratorPanel's scheduled pass", () => {
     expect(screen.queryByText(/operator must enable/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Full report" }));
     expect(unmet()).toEqual([
-      "Title of fleet_ready. Needed for a pass. An operator of this deployment can change this.",
+      "Some servers still need a version that supports Curator. Needed for a pass. An operator of this deployment can change this.",
     ]);
     expect(passCard().queryByText(/operator has not turned/)).toBeNull();
   });
@@ -1550,20 +1567,20 @@ describe("CuratorPanel's scheduled pass", () => {
   // the opinions or a draftable question need.
   it("lists unmet setup entries with what each is needed for and who can change it", async () => {
     await show({ ...FULL, mode: "assist", state: "deployment_off", next_due_at: null, setup: SETUP });
-    expect(passCard().getByText("Not met yet:")).toBeInTheDocument();
+    expect(passCard().getByText("What’s missing")).toBeInTheDocument();
     expect(unmet()).toEqual([
-      "Title of deployment_on. Needed for a pass. An operator of this deployment can change this.",
-      "Title of model_on. Needed for model opinions. An org admin can change this.",
-      "Title of guide. Needed for model opinions. A namespace admin can change this.",
-      "Title of gaps_on. Needed for a draftable question. An operator of this deployment can change this.",
-      "Title of reports_on. Needed for reports. reviewer can change this.",
+      "Scheduled reviews are disabled for this deployment. Needed for a pass. An operator of this deployment can change this.",
+      "Model calls are off for this organization. Needed for model opinions. An org admin can change this.",
+      "This namespace has no team guide. Needed for model opinions. A namespace admin can change this.",
+      "Knowledge gaps are off for this deployment. Needed for a draftable question. An operator of this deployment can change this.",
+      "The requirement “Title of reports_on” is unmet. Needed for reports. reviewer can change this.",
     ]);
     expect(passCard().queryByText(/Title of mode\./)).toBeNull();
     again();
     // A mode that asks no model needs what a pass needs, and nothing more.
     await show({ ...FULL, mode: "findings", state: "deployment_off", next_due_at: null, setup: SETUP });
     expect(unmet()).toEqual([
-      "Title of deployment_on. Needed for a pass. An operator of this deployment can change this.",
+      "Scheduled reviews are disabled for this deployment. Needed for a pass. An operator of this deployment can change this.",
     ]);
     again();
     // Off asks for no pass, and a list with every entry met is not drawn.
@@ -1573,7 +1590,7 @@ describe("CuratorPanel's scheduled pass", () => {
     const met = SETUP.map((entry) => ({ ...entry, met: true }));
     await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), setup: met });
     expect(unmet()).toEqual([]);
-    expect(passCard().queryByText("Not met yet:")).toBeNull();
+    expect(passCard().queryByText("What’s missing")).toBeNull();
   });
 
   // Fails when `needed_for: "repeated_questions"` is shown as the code: an admin would read
@@ -1586,9 +1603,9 @@ describe("CuratorPanel's scheduled pass", () => {
     ];
     await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), setup });
     expect(unmet()).toEqual([
-      "Title of gaps_on. Needed for a draft from a repeated question. An operator of this deployment can change this.",
-      "Title of capture_on. Needed for a draft from a repeated question. A namespace admin can change this.",
-      "Title of shared_documents. Needed for a draftable question. A namespace admin can change this.",
+      "Knowledge gaps are off for this deployment. Needed for a draft from a repeated question. An operator of this deployment can change this.",
+      "This namespace does not save the text of searches. Needed for a draft from a repeated question. A namespace admin can change this.",
+      "This namespace has no shared document. Needed for a draftable question. A namespace admin can change this.",
     ]);
     expect(passCard().queryByText(/repeated_questions/)).toBeNull();
   });
@@ -1776,6 +1793,7 @@ describe("CuratorPanel's Stewardship card", () => {
     expect(stewardCard().getByText(NOT_POSTED)).toBeInTheDocument();
     expect(stewardCard().queryByText("Reminders: inbox ops")).toBeNull();
     expect(stewardCard().getByText(/Last reminder: week 2027-W02/)).toBeInTheDocument();
+    expect(stewardCard().getByText(/Last reminder: week 2027-W02/)).toHaveTextContent("waiting for a person");
     expect(stewardCard().queryByRole("button", { name: "Open the task" })).toBeNull();
   });
 
