@@ -952,11 +952,12 @@ _STAMPS = [int(AT.replace(tzinfo=UTC).timestamp()) * 10**9 + i * 60 * 10**9 for 
 class _Histories:
     """The namespaces `list_history` read, in order; the namespace each decision's
     versions were read in with the item they are named by; the namespace each page's
-    sensitive reads were audited under; the keys `by_key` was asked for."""
+    sensitive reads were audited under with the item they name; the keys `by_key` was
+    asked for."""
 
     read: list[str] = field(default_factory=list)
     decided: list[tuple[str, str]] = field(default_factory=list)
-    audited: list[str] = field(default_factory=list)
+    audited: list[tuple[str, str]] = field(default_factory=list)
     asked: list[str] = field(default_factory=list)
 
 
@@ -1019,8 +1020,10 @@ def _histories(
     async def guard(org: str, namespace: str, memory_key: str, *_: Any) -> HistoryGuard:
         return HistoryGuard(memory_key, frozenset(), {}, frozenset())
 
-    async def audit(input: Any, rows: Any, guard: Any, decided: Any, namespace: str) -> None:
-        seen.audited.append(namespace)
+    async def audit(
+        input: Any, rows: Any, guard: Any, decided: Any, namespace: str, governed_by: str = ""
+    ) -> None:
+        seen.audited.append((namespace, governed_by))
 
     async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] | None:
         seen.asked.append(memory_key)
@@ -1068,9 +1071,10 @@ async def test_a_per_item_history_pages_in_the_mirror_under_the_call_as_sent(
 ) -> None:
     """Fails when memory.history of a per-item key the collection holds none of does not
     read the mirror, issues a cursor the collection's read refuses on the next page, audits
-    under the mirror, names the decision's sources by any but the item it governs from, or
-    reads the mirror for a decision `by_key` refuses; or reads the collection again, or asks
-    the mirror, for the key of a decision of the whole collection."""
+    under the mirror or without the item it governs from, names the decision's sources by
+    any but that item, or reads the mirror for a decision `by_key` refuses; or reads the
+    collection again, or asks the mirror, for the key of a decision of the whole
+    collection."""
     from server.memory.app import curation
 
     seen = _histories(monkeypatch, {MIRROR: _STAMPS})
@@ -1078,7 +1082,7 @@ async def test_a_per_item_history_pages_in_the_mirror_under_the_call_as_sent(
     assert first.access == "per_item" and first.next_cursor is not None
     assert [r.version for r in first.rows] == [_STAMPS[2]]
     assert seen.decided == [(COLLECTION, ""), (MIRROR, ITEM)]
-    assert seen.audited == [COLLECTION, COLLECTION]
+    assert seen.audited == [(COLLECTION, ""), (COLLECTION, ITEM)]
     second = await curation.handle_memory_history(_history_input(limit=1, cursor=first.next_cursor))
     assert second.access == "per_item" and [r.version for r in second.rows] == [_STAMPS[1]]
     assert MIRROR not in first.model_dump_json() + second.model_dump_json()
@@ -1422,3 +1426,181 @@ async def test_a_collections_mirror_is_kept_until_this_process_registers_one(
     assert await mirrors._register_mirror(ORG, COLLECTION) == MIRROR
     assert await mirrors.single_live_mirror(ORG, COLLECTION) == MIRROR
     assert reads == [[COLLECTION], [COLLECTION]]
+
+
+# --- the audit row of a sensitive read ----------------------------------------------------
+
+# The labels the audit row of a sensitive read of a per-item decision carries: the entry of
+# the item of the mirror its reader's list check admitted, which `audit.list` checks each of
+# its readers against.
+ITEM_LABELS = [
+    {
+        "namespace": f"{COLLECTION}~derived",
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [],
+        "items": [{"mirror": MIRROR, "source_uri": ITEM}],
+    }
+]
+
+
+class _Audited(Exception):
+    """Raised by a stand-in audit writer once it has what a case asks."""
+
+
+async def test_a_per_item_decisions_sensitive_read_by_key_names_its_item(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.get of a `high` per-item decision files its audit row under the
+    collection without the item it was read through, which leaves the row to every viewer
+    of the collection, or when the read of an ordinary row names an item."""
+    from server.core import audit_label
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app import handlers, per_item_marks
+    from server.observability import audit
+    from tests.unit.test_memory_get_if_version import _row
+
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(event_type: str, **row: Any) -> str:
+        assert event_type == "memory.sensitive_read"
+        emitted.append(row)
+        raise _Audited
+
+    async def served(*_: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(audit, "emit", emit)
+    monkeypatch.setattr(per_item_marks, "served", served)
+    decision = _row(sensitivity="high").model_copy(
+        update={"memory_type": "decision", "namespace": MIRROR, "memory_key": KEY}
+    )
+    in_mirror = MemoryGetInput(org=ORG, namespace=MIRROR, memory_key=KEY)
+    with pytest.raises(_Audited):
+        await handlers._row_get(
+            in_mirror, "identity", decision, audited_in=COLLECTION, governed_by=ITEM
+        )
+    assert emitted[-1]["namespace"] == COLLECTION
+    assert emitted[-1]["subject"][audit_label.FIELD] == ITEM_LABELS
+    plain = _row(sensitivity="high").model_copy(update={"namespace": COLLECTION})
+    with pytest.raises(_Audited):
+        await handlers._row_get(
+            MemoryGetInput(org=ORG, namespace=COLLECTION, memory_key="plan"), "identity", plain
+        )
+    assert emitted[-1]["namespace"] == COLLECTION
+    assert emitted[-1]["subject"][audit_label.FIELD] == []
+
+
+async def test_a_per_item_decisions_sensitive_read_by_id_names_its_item(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.get_by_id of an admitted `high` per-item decision files its audit
+    row under the collection without the item its check admitted."""
+    import server.memory.store as memory_repo
+    from server.core import audit_label
+    from server.memory.api.models_crud import MemoryGetByIdInput
+    from server.memory.app import handlers, id_namespace
+    from server.observability import audit
+    from tests.unit.test_memory_get_if_version import _row
+
+    row = _row(sensitivity="high").model_copy(
+        update={"memory_type": "decision", "namespace": MIRROR, "memory_key": KEY}
+    )
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(event_type: str, **fields: Any) -> str:
+        assert event_type == "memory.sensitive_read"
+        emitted.append(fields)
+        raise _Audited
+
+    async def namespace_for_id(org: str, mid: str, **_: Any) -> None:
+        return None
+
+    async def collection_of_id(org: str, mid: str) -> tuple[str, str]:
+        return COLLECTION, MIRROR
+
+    async def get_by_id(mid: str, *, namespace: str, **_: Any) -> Any:
+        return row if namespace == MIRROR else None
+
+    async def admitted_item(org: str, collection: str, mirror: str, key: str) -> str:
+        return ITEM
+
+    monkeypatch.setattr(audit, "emit", emit)
+    monkeypatch.setattr(id_namespace, "namespace_for_id", namespace_for_id)
+    monkeypatch.setattr(decision_mirror, "collection_of_id", collection_of_id)
+    monkeypatch.setattr(decision_mirror, "admitted_item", admitted_item)
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    with pytest.raises(_Audited):
+        await handlers.handle_memory_get_by_id(
+            MemoryGetByIdInput(org=ORG, memory_id=row.memory_id), to_reader=True
+        )
+    (audited,) = emitted
+    assert audited["namespace"] == COLLECTION
+    assert audited["subject"][audit_label.FIELD] == ITEM_LABELS
+
+
+async def test_a_per_item_history_names_the_item_on_each_sensitive_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.history of a `high` per-item decision audits a served version, or
+    a decision version whose statement it serves, under the collection without the item
+    it was read through, or names an item on the audit row of an ordinary key's
+    history."""
+    import server.memory.store as memory_repo
+    from server.core import audit_label
+    from server.memory.app import curation, decision_history
+    from server.memory.app.past_time import HistoryGuard
+    from server.memory.store.history import HistoryVersion
+    from server.observability import audit
+
+    emitted: list[dict[str, Any]] = []
+
+    async def emit_many(event_type: str, **fields: Any) -> None:
+        assert event_type == "memory.sensitive_read"
+        emitted.append(fields)
+
+    async def no_more(*_: Any, **__: Any) -> set[str]:
+        return set()
+
+    memory_id = "6f1f0a52-6f5b-4f0c-9d5e-0d4b8f1f2a10"
+
+    def version(namespace: str) -> HistoryVersion:
+        return HistoryVersion.from_row(
+            {
+                "memory_id": memory_id,
+                "version": _STAMPS[0],
+                "value": "Ship on Friday.",
+                "agent": "a",
+                "confidence": 1.0,
+                "source_trace": "",
+                "source_class": "",
+                "namespace": namespace,
+                "created_at": AT,
+                "sensitivity": "high",
+            }
+        )
+
+    monkeypatch.setattr(audit, "emit_many", emit_many)
+    monkeypatch.setattr(memory_repo, "high_memory_ids", no_more)
+    guard = HistoryGuard(KEY, frozenset(), {}, frozenset())
+    # A decision version whose statement no memory version holds is audited by its id.
+    decided = decision_history.DecisionHistory(memory_id, (), (("v0", ()),))
+    await curation._audit_high_history(
+        _history_input(namespace=MIRROR),
+        [version(MIRROR)],
+        guard,
+        decided,
+        COLLECTION,
+        governed_by=ITEM,
+    )
+    await curation._audit_high_history(
+        _history_input(), [version(COLLECTION)], guard, decision_history.NO_HISTORY, COLLECTION
+    )
+    per_item, ordinary = emitted
+    assert (per_item["namespace"], ordinary["namespace"]) == (COLLECTION, COLLECTION)
+    assert [(s.get("version"), s.get("version_id")) for s in per_item["subjects"]] == [
+        (_STAMPS[0], None),
+        (None, "v0"),
+    ]
+    assert [s[audit_label.FIELD] for s in per_item["subjects"]] == [ITEM_LABELS] * 2
+    assert [s[audit_label.FIELD] for s in ordinary["subjects"]] == [[]]

@@ -5,7 +5,8 @@ namespace's cache must never hold a restricted tracker namespace's rows), or
 unavailable. A binding on Loom's store answers each caller from its own reach: a pack
 leaves its rows out, and a review brief serves them to its caller, is not stored and reads
 no stored brief; the readers of the stored risk fit, of a stored pack's tracker section and
-of the backport report read none over such a binding."""
+of the backport report read none over such a binding, and the status answers such a
+namespace's state rows without the fit's."""
 
 from __future__ import annotations
 
@@ -546,6 +547,20 @@ async def _risk(org: str, ns: str, state: _State) -> dict[str, Any]:
     )
 
 
+def _status_rows() -> dict[str, dict[str, str]]:
+    """A code namespace's state rows as the status holds them: its head and its stored
+    risk fit."""
+    at = "2026-09-10 00:00:00"
+    return {
+        "git_head": {"value": "a" * 40, "detail": "", "updated_at": at},
+        risk_fit.STATE_KEY: {
+            "value": json.dumps(_State().fit),
+            "detail": "n=400 positives=16 base_rate=0.04",
+            "updated_at": at,
+        },
+    }
+
+
 # The risk section of a namespace with no fit.
 NO_FIT = rb.section(
     rb.EMPTY,
@@ -736,6 +751,44 @@ async def test_a_brief_s_risk_section_reads_no_fit_over_a_binding_on_loom_s_stor
 
 
 @pytest.mark.parametrize("request_of", STORE_REQUESTS)
+async def test_the_status_s_state_rows_hold_no_risk_fit_over_a_binding_on_loom_s_store(
+    on_loom: tl.LoomGate, monkeypatch: pytest.MonkeyPatch, request_of: Any
+) -> None:
+    """`code.index_status` answers such a namespace's state rows without the fit's, in a
+    map of its own, with no read of the binding and no note, whatever the request reads
+    of the binding."""
+    if request_of is not None:
+        request_of(monkeypatch)
+    rows = _status_rows()
+    with degradations.unit():
+        served = await risk_fit.state_rows_served(tl.ORG, CODE, rows)
+        notes = degradations.current()
+    assert served == {"git_head": rows["git_head"]}
+    assert rows == _status_rows() and notes == []  # the map handed in holds the fit's row
+    assert on_loom.statements == [] and on_loom.edge_calls == []
+
+
+async def test_the_status_s_state_rows_hold_the_risk_fit_over_an_external_binding_and_with_no_binding(
+    wired: Any,
+) -> None:
+    """Every reader of such a code namespace reads its tracker alike, so the status answers
+    the map it holds, the fit's row in it. The source is asked for its store once for a
+    bound namespace, no source is asked for a namespace with no binding, and a map with
+    no fit row is answered as it is with no store check."""
+    src = wired(_Source())
+    rows = _status_rows()
+    assert await risk_fit.state_rows_served(ORG, NS, rows) is rows
+    assert src.reads_loom_calls == 1
+    assert await risk_fit.state_rows_served(ORG, "code-other", rows) is rows
+    assert src.reads_loom_calls == 1
+    assert rows == _status_rows()
+    src.on_loom = True  # the tracker `NS` is bound to reads Loom's store
+    head_only = {"git_head": rows["git_head"]}
+    assert await risk_fit.state_rows_served(ORG, NS, head_only) is head_only
+    assert src.reads_loom_calls == 1
+
+
+@pytest.mark.parametrize("request_of", STORE_REQUESTS)
 @pytest.mark.parametrize(
     ("sections", "served"),
     [
@@ -840,8 +893,8 @@ async def test_a_store_check_that_fails_serves_no_stored_tracker_row(
     wired: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A store check that raises is answered as a binding on Loom's store, with a note:
-    no fit, the pack without its tracker section, no report row; a brief built with the
-    note is not stored."""
+    no fit, the pack without its tracker section, no report row, the status's state rows
+    without the fit's; a brief built with the note is not stored."""
 
     async def unread(org: str, ns: str) -> bool:
         raise RuntimeError("the binding was not read")
@@ -863,6 +916,10 @@ async def test_a_store_check_that_fails_serves_no_stored_tracker_row(
         out = await _gaps(ORG, NS)
         assert _no_report_row(out) and world.report.calls == []
         assert world.authorized == [[f"{NS}-26-6"]] and degradations.current() == note
+    rows = _status_rows()
+    with degradations.unit():
+        served = await risk_fit.state_rows_served(ORG, NS, rows)
+        assert served == {"git_head": rows["git_head"]} and degradations.current() == note
 
 
 @pytest.mark.parametrize("code_ns", [NS, "code-other"], ids=["external_binding", "no_binding"])
@@ -871,7 +928,8 @@ async def test_a_process_with_no_read_of_the_tracker_links_reads_no_stored_track
 ) -> None:
     """Which tracker a code namespace is bound to is not known on a process that holds no
     read of the links, so the readers answer as over a binding on Loom's store and ask no
-    source: no fit, the pack without its tracker section, no report row."""
+    source: no fit, the pack without its tracker section, no report row, the status's state
+    rows without the fit's."""
     src = wired(_Source())
     _links_unread(monkeypatch)
     state = _State()
@@ -883,6 +941,10 @@ async def test_a_process_with_no_read_of_the_tracker_links_reads_no_stored_track
     world = _report_world(monkeypatch, ORG, code_ns)
     with degradations.unit():
         assert _no_report_row(await _gaps(ORG, code_ns)) and world.report.calls == []
+    rows = _status_rows()
+    with degradations.unit():
+        served = await risk_fit.state_rows_served(ORG, code_ns, rows)
+        assert served == {"git_head": rows["git_head"]}
     assert src.reads_loom_calls == 0
 
 
@@ -933,7 +995,7 @@ async def test_stored_tracker_rows_are_read_over_an_external_binding_and_with_no
     ]
     assert notes == [] and src.naming_calls == []
     # the source is asked for its store once per build, per stored pack found and per report
-    # call; no source is built for a namespace with no binding
+    # call; no source is asked for a namespace with no binding
     assert src.reads_loom_calls == (1 + 1 + 2 if code_ns == NS else 0)
 
 
@@ -942,8 +1004,9 @@ async def test_each_reader_asks_the_store_check_for_the_code_namespace_of_its_ca
 ) -> None:
     """With `NS` bound to a tracker on Loom's store and `code-other` bound to none, the
     readers of `NS` read no row stored of its tracker (no fit, the pack without its tracker
-    section, no report row) and the readers of `code-other` read theirs. The case fails
-    when a reader asks the store check for another namespace than its call's."""
+    section, no report row, the status's state rows without the fit's) and the readers of
+    `code-other` read theirs. The case fails when a reader asks the store check for another
+    namespace than its call's."""
     src = wired(_Source())
     src.on_loom = True  # the tracker `NS` is bound to reads Loom's store
     state = _State()
@@ -952,6 +1015,8 @@ async def test_each_reader_asks_the_store_check_for_the_code_namespace_of_its_ca
     assert out.context == PACK_OTHER and stored.reads == [42]
     world = _report_world(monkeypatch, ORG, NS)
     assert _no_report_row(await _gaps(ORG, NS)) and world.report.calls == []
+    rows = _status_rows()
+    assert await risk_fit.state_rows_served(ORG, NS, rows) == {"git_head": rows["git_head"]}
 
     risk = await _risk(ORG, "code-other", state)
     assert risk["status"] == rb.SERVED and state.reads == [risk_fit.STATE_KEY]
@@ -961,6 +1026,8 @@ async def test_each_reader_asks_the_store_check_for_the_code_namespace_of_its_ca
     report = await _gaps(ORG, "code-other")
     assert [(r["pr_number"], r["title"]) for r in report.rows] == [(42, "a change title")]
     assert world.report.calls == ["rows_for_namespace", "namespace_stats"]
+    assert await risk_fit.state_rows_served(ORG, "code-other", rows) is rows
+    assert rows == _status_rows()
 
 
 def test_a_pack_without_its_tracker_section_keeps_the_sections_the_build_names() -> None:

@@ -391,7 +391,7 @@ def _child_ttl(parent: AuthInfo, ttl_seconds: int | None) -> int | None:
     if never:
         raise _refuse(
             "a token that expires cannot make one that never does; only a `loom login` "
-            "or dashboard SSO session can"
+            "or dashboard sign-in session can"
         )
     return min(ttl, left)
 

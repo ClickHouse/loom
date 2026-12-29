@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from server.code.app.index import repo_registry
 from server.code.domain.index.repos import require_registry_read
 from server.core import leases, org_registry
-from server.knowledge.app import dependency_holds, source_sync
+from server.knowledge.app import content_sync, dependency_holds, source_sync
 from server.knowledge.domain.sources import CUT_TIME, KnowledgeSource, turn_lease_name
 from server.knowledge.store import source_requests as markers
 from server.settings import settings
@@ -96,6 +96,7 @@ async def run_once() -> source_sync.PassResult:
         left=allowed,
         leg_time=source_sync.LegTime(source_sync.ARCHIVE_PROMPT_LEG_MAX_S),
         prompt=True,
+        content_gate=content_sync,
     )
     result = source_sync.PassResult()
     process.not_before = {k: at for k, at in process.not_before.items() if at > now}

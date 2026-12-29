@@ -1134,9 +1134,10 @@ other account holds, or, while their account holds a verified email, a verified 
 theirs that no other account holds; an email their account stores unverified names them
 only as such an alias), whole or as the ledger stored it cut, has that entry and the
 digest of its arguments scrubbed, and keeps its caller's identity and every other entry.
-The newest-call row of `user:<id>` is deleted. Deleting a SCIM group revokes the grants
-that named it, so a group made later under the same id starts with none. Collections that
-hold other writers' documents stay: Loom deletes only what its writer asked to delete.
+The newest-call row of each subject that names the user is deleted: `user:<id>` and, in
+any letter case, each spelling of that list. Deleting a SCIM group revokes the grants that
+named it, so a group made later under the same id starts with none. Collections that hold
+other writers' documents stay: Loom deletes only what its writer asked to delete.
 `collection.delete` purges what its collection held (a namespace erasure that takes the
 rows off disk) before the collection leaves the tree. A user-scope `erasure.export`
 returns the chunks and the conversation rows (transcript turns, saved messages and

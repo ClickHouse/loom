@@ -15,10 +15,11 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     loginWithPassword: vi.fn(),
     selfSignup: vi.fn(),
+    setSession: vi.fn(),
     setToken: vi.fn(),
   };
 });
-import { loginWithPassword, selfSignup } from "../api";
+import { loginWithPassword, selfSignup, setSession, setToken } from "../api";
 vi.mock("../lib/navigation", () => ({ goToSso: vi.fn(), reloadPage: vi.fn() }));
 import { goToSso } from "../lib/navigation";
 
@@ -127,6 +128,27 @@ describe("TokenGate", () => {
     expect(alert.textContent?.match(/req-77/g)).toHaveLength(1);
   });
 
+  // Fails if a password sign-in keeps its access token alone: it lives an hour, and the
+  // refresh token beside it is what keeps the person signed in after that.
+  it("keeps a password sign-in's session, refresh token and all", async () => {
+    const onLogin = vi.fn();
+    vi.mocked(loginWithPassword).mockResolvedValueOnce({
+      token: "access",
+      refresh_token: "refresh",
+      subject: "alice@example.com",
+      org: "dev",
+      namespaces: ["alice"],
+      expires_at: null,
+    });
+    render(<TokenGate onLogin={onLogin} />);
+    await userEvent.type(screen.getByLabelText("Email or namespace"), "alice@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "a-password");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(setSession).toHaveBeenCalledWith("access", "refresh");
+    expect(setToken).not.toHaveBeenCalled();
+    expect(onLogin).toHaveBeenCalledTimes(1);
+  });
+
   it("sends one login when Enter is pressed again while the first is in flight", async () => {
     vi.mocked(loginWithPassword).mockReturnValue(new Promise(() => undefined));
     render(<TokenGate onLogin={() => undefined} />);
@@ -171,6 +193,29 @@ describe("TokenGate", () => {
     } finally {
       history.replaceState(null, "", "/");
     }
+  });
+
+  // Fails if a sign-up keeps its access token alone: the new account would have to sign out
+  // and in again before it could connect an account, and its session would end in an hour.
+  it("keeps a sign-up's session, refresh token and all", async () => {
+    const onLogin = vi.fn();
+    vi.mocked(selfSignup).mockResolvedValueOnce({
+      token: "access",
+      refresh_token: "refresh",
+      namespace: "alice",
+      namespaces: ["alice"],
+      org: "dev",
+      subject: "alice",
+      expires_at: null,
+    });
+    render(<TokenGate onLogin={onLogin} />);
+    await userEvent.click(screen.getByRole("tab", { name: /Sign up/ }));
+    await userEvent.type(screen.getByLabelText("Pick a name"), "alice");
+    await userEvent.type(screen.getByLabelText("Email"), "alice@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "a-long-password{Enter}");
+    expect(setSession).toHaveBeenCalledWith("access", "refresh");
+    expect(setToken).not.toHaveBeenCalled();
+    expect(onLogin).toHaveBeenCalledTimes(1);
   });
 
   it("sends one self-signup when Enter is pressed again while the first is in flight", async () => {

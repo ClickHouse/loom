@@ -1,17 +1,21 @@
 """PREWHERE and WHERE agree on a multi-part table shaped like loom.code_edges.
 
-The code plane filters in plain WHERE because a multi-condition PREWHERE
-(org AND namespace) over a multi-part `code_edges` miscounted on ClickHouse
-26.5.1. This test pins that behaviour per server version, so PREWHERE can be
-reconsidered on evidence.
+A multi-condition PREWHERE (org AND namespace) over a multi-part `code_edges`
+miscounted on ClickHouse 26.5.1. The code plane puts key filters in a PREWHERE
+ahead of FINAL (the incoming read of `edges_for_symbols`), so this test compares
+PREWHERE with plain WHERE per server version.
 
-It builds a probe table with `code_edges`' exact key and column shape in
-the test database, stops merges so the inserts stay as separate parts
-(the shape that miscounted), interleaves the identity keys across the
-parts, and compares PREWHERE with WHERE for every identity: plain, under
-FINAL, and with an IN list on the sixth key column (the `edges_for_symbols`
-shape). The server version is part of every assertion message so a
-failure names the build it appeared on.
+It builds, in the test database, a probe table with `code_edges`' key,
+its granularity and the columns the reads filter on, stops merges so the
+inserts stay as separate parts of several granules each (the shape that
+miscounted), interleaves the identity keys across the parts, and compares
+PREWHERE with WHERE for every identity: plain, under FINAL, with an IN list
+on the sixth key column, and under FINAL with the incoming read's key
+filters (an IN list on the fourth key column and the edge kinds, with and
+without a path pattern). The WHERE side runs with
+`optimize_move_to_prewhere = 0`, so the planner moves none of it into a
+PREWHERE. The server version is part of every assertion message so a failure
+names the build it appeared on.
 
 Sizes are kept small for CI (twelve parts, 60k rows). `SYSTEM STOP MERGES`
 is best-effort (Cloud roles lack the grant); the active-part count is in
@@ -71,7 +75,7 @@ def _ddl(table: str) -> str:
       INDEX idx_path path TYPE bloom_filter(0.01) GRANULARITY 4
     ) ENGINE = ReplacingMergeTree(version)
     ORDER BY (org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)
-    SETTINGS index_granularity = 8192
+    SETTINGS index_granularity = 1024
     """
 
 
@@ -101,8 +105,8 @@ def _rows(part: int, rng: random.Random) -> list[list[Any]]:
     return out
 
 
-def _count(ch: Any, sql: str, params: dict[str, Any]) -> int:
-    return int(ch.query(sql, parameters=params).result_rows[0][0])
+def _count(ch: Any, sql: str, params: dict[str, Any], **settings: Any) -> int:
+    return int(ch.query(sql, parameters=params, settings=settings).result_rows[0][0])
 
 
 def test_prewhere_matches_where_on_a_multi_part_code_edges_shape(ch_client: Any) -> None:
@@ -130,6 +134,7 @@ def test_prewhere_matches_where_on_a_multi_part_code_edges_shape(ch_client: Any)
             for ns in NAMESPACES:
                 p = {"o": org, "n": ns}
                 ids = [f"sym{rng.randrange(20_000):05d}" for _ in range(50)]
+                batch = [f"sym{rng.randrange(20_000):05d}" for _ in range(500)]
                 pairs = {
                     "plain": (
                         f"SELECT count() FROM {table} WHERE org = {{o:String}} AND namespace = {{n:String}}",
@@ -148,10 +153,26 @@ def test_prewhere_matches_where_on_a_multi_part_code_edges_shape(ch_client: Any)
                         " WHERE from_symbol_id IN {ids:Array(String)}",
                         {**p, "ids": ids},
                     ),
+                    "final_key_in_list": (
+                        f"SELECT count() FROM {table} FINAL WHERE org = {{o:String}} AND namespace = {{n:String}}"
+                        " AND to_symbol_id IN {ids:Array(String)} AND edge_kind IN {kinds:Array(String)}",
+                        f"SELECT count() FROM {table} FINAL PREWHERE org = {{o:String}} AND namespace = {{n:String}}"
+                        " AND to_symbol_id IN {ids:Array(String)} AND edge_kind IN {kinds:Array(String)}",
+                        {**p, "ids": batch, "kinds": ["calls", "fixture_use"]},
+                    ),
+                    "final_key_in_list_path": (
+                        f"SELECT count() FROM {table} FINAL WHERE org = {{o:String}} AND namespace = {{n:String}}"
+                        " AND to_symbol_id IN {ids:Array(String)} AND edge_kind IN {kinds:Array(String)}"
+                        " AND NOT match(path, {pattern:String})",
+                        f"SELECT count() FROM {table} FINAL PREWHERE org = {{o:String}} AND namespace = {{n:String}}"
+                        " AND to_symbol_id IN {ids:Array(String)} AND edge_kind IN {kinds:Array(String)}"
+                        " AND NOT match(path, {pattern:String})",
+                        {**p, "ids": batch, "kinds": ["calls", "fixture_use"], "pattern": "^src/1"},
+                    ),
                 }
                 for shape, (where_sql, prewhere_sql, params) in pairs.items():
                     w, pw = (
-                        _count(ch_client, where_sql, params),
+                        _count(ch_client, where_sql, params, optimize_move_to_prewhere=0),
                         _count(ch_client, prewhere_sql, params),
                     )
                     if w != pw:

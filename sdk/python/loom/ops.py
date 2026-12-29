@@ -30463,7 +30463,15 @@ class KnowledgeSourceTranscription(TypedDict, total=False):
     cost_usd_per_window: NotRequired[Optional[float]]
     backfill_cost_usd: NotRequired[Optional[float]]
     route: Required[Literal["local", "remote", "none", "unpriced", "unread"]]
+    untranscribed: NotRequired[list["KnowledgeSourceUntranscribed"]]
     meeting_transcripts: NotRequired[bool]
+
+
+class KnowledgeSourceUntranscribed(TypedDict, total=False):
+    "A media kind a source includes no file of which is transcribed, and why."
+
+    kind: Required[Literal["audio", "video"]]
+    reason: Required[Literal["no_route", "unpriced"]]
 
 
 class TierCheckView(TypedDict, total=False):
