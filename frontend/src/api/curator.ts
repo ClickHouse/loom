@@ -22,6 +22,9 @@ export interface CuratorProposals {
   rejected_7d?: number;
   accepted_30d?: number;
   rejected_30d?: number;
+  /** Why the four counts above and `decided_7d` were not computed, or "". A server on an
+   *  earlier build sends none, and its counts are computed. */
+  decided_unavailable?: string;
   /** Decisions a person made against the model's stored opinion, in the last 30 days or
    *  since `overridden_since` when that is later. */
   overridden_30d?: number;

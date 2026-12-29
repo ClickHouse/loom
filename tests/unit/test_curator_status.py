@@ -21,6 +21,7 @@ import inspect
 import json
 import re
 import uuid
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,9 +32,10 @@ import pytest
 from pydantic import ValidationError
 
 from server.auth.directory import ClassificationUnavailable
-from server.core import tenant_pool
+from server.core import audit_label, label_scope, naming, tenant_pool
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import served_content_sha256
+from server.core.label_scope import LabelScope
 from server.core.tenant_pool import TenantPool
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -878,6 +880,7 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "rejected_7d": 0,
             "accepted_30d": 0,
             "rejected_30d": 0,
+            "decided_unavailable": "",
             "overridden_30d": 0,
             "overridden_since": None,
             "overridden_unavailable": "",
@@ -3668,10 +3671,12 @@ def _decision(
     actor: str = "human:reviewer",
     n: int | None = None,
     content: int | None = None,
+    labels: Any = None,
 ) -> str:
     """One audit row written `age_days` days ago by `actor`. With `n`, the decision on
     proposal `n` as `memory.proposal_decide` records it: its id and the hash of the
-    content decided, `_sha(n)` unless `content` names another."""
+    content decided, `_sha(n)` unless `content` names another, and with `labels` the
+    labels of a proposal stored with one (`audit_label.FIELD`)."""
     subject = (
         "{}"
         if n is None
@@ -3680,7 +3685,9 @@ def _decision(
                 "memory_key": f"lesson-{n}",
                 "memory_id": _id(n),
                 "content_sha256": _sha(n if content is None else content),
-            }
+                **({} if labels is None else {audit_label.FIELD: labels}),
+            },
+            sort_keys=True,
         )
     )
     return (
@@ -4101,6 +4108,7 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
         "rejected_7d": 1,
         "accepted_30d": 0,
         "rejected_30d": 1,
+        "decided_unavailable": "",
         # No pass row holds an opinion, so no decision row is read for the count.
         "overridden_30d": 0,
         "overridden_since": None,
@@ -4830,6 +4838,7 @@ def _decided(decision: str, age_s: int, n: int, content: int | None = None) -> d
         "decided_ms": (NOW - age_s) * 1000,
         "id": _id(n),
         "content_sha256": _sha(n if content is None else content),
+        "labels": "",
     }
 
 
@@ -5074,7 +5083,12 @@ class _Slices:
 
     async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
         self.asked.append((len(params["ids"]), params["lim"]))
-        row = {"event_type": "memory.proposal_reject", "decided_ms": 1, "content_sha256": ""}
+        row = {
+            "event_type": "memory.proposal_reject",
+            "decided_ms": 1,
+            "content_sha256": "",
+            "labels": "",
+        }
         return [{**row, "id": params["ids"][0]}] * min(self.each, params["lim"])
 
 
@@ -5230,7 +5244,7 @@ async def test_the_new_counts_follow_the_scope_rule_of_decided_7d(
     real = store.proposal_decisions
     _store(monkeypatch)
 
-    async def over_the_table(org: str, ns: str) -> dict[str, int]:
+    async def over_the_table(org: str, ns: str) -> dict[str, int] | None:
         return await real(org, ns, ch=ch)
 
     monkeypatch.setattr(store, "proposal_decisions", over_the_table)
@@ -5268,6 +5282,209 @@ async def test_a_rejection_its_undo_reopened_is_no_decision() -> None:
         "accepted_30d": 1,
         "rejected_30d": 2,
     }
+
+
+# A proposal stored with a label: in the namespace's derived shadow under the label set
+# `_READ_SET`, as `memory.set` stores a write drawn from other namespaces; and a proposal
+# of the namespace itself that carries a removal. Their decision rows carry the label.
+_SHADOW, _READ_SET, _REMOVAL = naming.shadow_of(NS), 7, "finance#0:default_label"
+_LABEL = {
+    "namespace": _SHADOW,
+    "input_namespaces": ["r1#0"],
+    "label_set_id": _READ_SET,
+    "reach_removed": [],
+}
+_REMOVED = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_removed": [_REMOVAL]}
+# Labels no reader can read: not a list, and an entry that names no namespace.
+_UNREADABLE = (_SHADOW, [{"label_set_id": _READ_SET}])
+_READS_SET = LabelScope(targets=(NS,), shadows={_SHADOW: (_READ_SET,)})
+_NO_SHADOW = LabelScope(targets=(NS,))
+_HIDES_REMOVAL = LabelScope(
+    targets=(NS,), shadows={_SHADOW: (_READ_SET,)}, unheld={NS: (_REMOVAL,)}
+)
+# The scope the loader answers when the label state cannot be read: no shadow set, and the
+# removals unread, which leaves out every row that carries one.
+_UNREAD = LabelScope(targets=(NS,), shadows_unread=True, summary_unread=True)
+
+
+def _scoped(monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None) -> None:
+    """Every read takes `scope` as the request's label scope; None installs no loader,
+    the plain filter a request with no caller reads."""
+
+    held = scope
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        assert held is not None
+        return held
+
+    monkeypatch.setattr(label_scope, "_loader", None if scope is None else load)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("scope", "accepted", "rejected"),
+    [(_READS_SET, 2, 1), (_NO_SHADOW, 1, 1), (_HIDES_REMOVAL, 2, 0), (_UNREAD, 1, 0), (None, 1, 1)],
+    ids=["admits the label", "no shadow set", "removal unheld", "label state unread", "no caller"],
+)
+async def test_a_decision_counts_only_for_a_reader_served_its_audit_row(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, accepted: int, rejected: int
+) -> None:
+    """Over the statement: fails when a decision on a proposal stored with a label is
+    counted for a reader whose label scope does not admit the label, when one is not
+    counted for a reader whose scope does, or when a decision whose labels cannot be read
+    is counted for anyone. The counts are of the rows `audit.list` serves the reader."""
+    _scoped(monkeypatch, scope)
+    ch = LocalCH(
+        ddl("audit_log"),
+        _decision("memory.proposal_accept", 1, n=1),
+        _decision("memory.proposal_accept", 2, n=2, labels=[_LABEL]),
+        _decision("memory.proposal_reject", 3, n=3, labels=[_REMOVED]),
+        *(
+            _decision("memory.proposal_accept", 1, n=4 + i, labels=labels)
+            for i, labels in enumerate(_UNREADABLE)
+        ),
+    )
+    counts = await store.proposal_decisions(ORG, NS, ch=ch)
+    assert counts == {
+        "accepted_7d": accepted,
+        "rejected_7d": rejected,
+        "accepted_30d": accepted,
+        "rejected_30d": rejected,
+    }
+    rows = await ch.query_all("SELECT event_type, subject FROM loom.audit_log")
+    shown = await audit_label.served(ORG, [r["subject"] for r in rows])
+    listed = Counter(r["event_type"] for r, kept in zip(rows, shown, strict=True) if kept)
+    assert (listed["memory.proposal_accept"], listed["memory.proposal_reject"]) == (
+        accepted,
+        rejected,
+    )
+
+
+def _at_once(inserts: list[str]) -> str:
+    """The single-row inserts of `_decision` as one insert of every row."""
+    head = inserts[0].split(" VALUES ", 1)[0]
+    return f"{head} VALUES " + ", ".join(i.split(" VALUES ", 1)[1] for i in inserts)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("hidden", [0, 1], ids=["at the bound", "past the bound"])
+async def test_decisions_under_more_labels_than_the_bound_are_not_counted(
+    monkeypatch: pytest.MonkeyPatch, hidden: int
+) -> None:
+    """Over the statement and the handler: fails when the decisions under more labels
+    than `DECISION_LABELS_BOUND` are counted over the labels a cut kept, which leaves out
+    the decisions under the rest, here those of the label the caller is served, which
+    sorts after the labels it is not, and gives a count low with no word of it; or when
+    the decisions at the bound are not all counted, the unlabelled ones and the served
+    label's. Past the bound `decided_unavailable` says `too_large` and the decision
+    counts are 0, while the section stays available with the queue's counts."""
+    _scoped(monkeypatch, _READS_SET)
+    # The labels the caller is not served: label sets of the shadow its scope does not
+    # read, besides the unlabelled group and the label it is served. Their ids begin
+    # with a 1, so each sorts before the served label, whose set is 7.
+    unread = store.DECISION_LABELS_BOUND - 2 + hidden
+    ch = LocalCH(
+        ddl("audit_log"),
+        _decision("memory.proposal_accept", 1, n=1),
+        _decision("memory.proposal_reject", 2, n=2, labels=[_LABEL]),
+        _at_once(
+            [
+                _decision(
+                    "memory.proposal_accept",
+                    3,
+                    n=10 + i,
+                    labels=[{**_LABEL, "label_set_id": 10_000 + i}],
+                )
+                for i in range(unread)
+            ]
+        ),
+    )
+    groups = await ch.query_all(
+        f"SELECT DISTINCT {audit_label.LABELS_SQL} AS l FROM loom.audit_log ORDER BY l"
+    )
+    assert len(groups) == store.DECISION_LABELS_BOUND + hidden
+    # In label order the unlabelled group comes first and the served label last: a cut of
+    # the groups in that order would leave the served label out past the bound.
+    assert groups[0]["l"] == "" and json.loads(groups[-1]["l"]) == [_LABEL]
+    real = store.proposal_decisions
+    _store(monkeypatch, queue=(4, 2), filed=3)
+
+    async def over_the_table(org: str, ns: str) -> dict[str, int] | None:
+        return await real(org, ns, ch=ch)
+
+    monkeypatch.setattr(store, "proposal_decisions", over_the_table)
+    out = await _status(sections=["proposals"])
+    assert out.proposals is not None
+    p = out.proposals
+    decided = (p.decided_7d, p.accepted_7d, p.rejected_7d, p.accepted_30d, p.rejected_30d)
+    if hidden:
+        assert (p.decided_unavailable, decided) == ("too_large", (0, 0, 0, 0, 0))
+    else:
+        assert (p.decided_unavailable, decided) == ("", (2, 1, 1, 1, 1))
+    assert (p.unavailable, p.pending, p.oldest_days, p.filed_7d) == ("", 4, 2, 3)
+
+
+async def test_decisions_past_the_label_bound_leave_the_section_available(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when decisions under more labels than one count reads mark the whole
+    `proposals` section unavailable, which every reader takes for a section with no
+    figure (the dashboard's card and actions list, the CLI's line, a pass's stored
+    count), or when the decision counts are served as figures or `decided_unavailable`
+    stays empty. The queue's counts and `overridden_30d` are served, and a scheduled pass
+    still stores the pending count."""
+    _store(monkeypatch, queue=(4, 2), filed=3, passes=[_opined(DAY, (1, "fits"))])
+
+    async def past_the_bound(org: str, ns: str, **_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(store, "proposal_decisions", past_the_bound)
+    out = await _status(sections=["proposals"])
+    assert out.proposals is not None
+    p = out.proposals
+    assert p.unavailable == ""
+    assert p.decided_unavailable == "too_large"
+    assert (p.decided_7d, p.accepted_7d, p.rejected_7d, p.accepted_30d, p.rejected_30d) == (
+        0,
+        0,
+        0,
+        0,
+        0,
+    )
+    assert (p.pending, p.oldest_days, p.filed_7d, p.overridden_unavailable) == (4, 2, 3, "")
+    assert await curator_status.count_sections(ORG, NS, ["proposals"], 20) == {"proposals": (4, "")}
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("scope", "overridden"),
+    [(_READS_SET, 2), (_NO_SHADOW, 1), (_UNREAD, 1)],
+    ids=["admits the label", "no shadow set", "label state unread"],
+)
+async def test_a_decision_against_an_opinion_counts_only_for_a_reader_served_its_row(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope, overridden: int
+) -> None:
+    """Over the statement and the handler: fails when a person's rejection of a proposal
+    the model said fits counts in `overridden_30d` for a reader whose label scope does
+    not admit the proposal's label, when it does not count for one whose scope does, or
+    when a decision whose labels cannot be read counts for anyone."""
+    _scoped(monkeypatch, scope)
+    ch = LocalCH(
+        ddl("audit_log"),
+        _decision("memory.proposal_reject", 1, actor="human:dana", n=1),
+        _decision("memory.proposal_reject", 1, actor="human:dana", n=2, labels=[_LABEL]),
+        _decision("memory.proposal_reject", 1, actor="human:dana", n=3, labels=_UNREADABLE[0]),
+    )
+    real = store.decisions_by_people
+    wall = int(datetime.now(UTC).timestamp())
+    _store(monkeypatch, passes=[_opined(3 * DAY, *[(n, "fits") for n in (1, 2, 3)], now=wall)])
+
+    async def over_the_table(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return await real(*args, **kwargs, ch=ch)
+
+    monkeypatch.setattr(store, "decisions_by_people", over_the_table)
+    out = await _status(sections=["proposals"])
+    assert out.proposals is not None and out.proposals.overridden_30d == overridden
 
 
 @needs_clickhouse
