@@ -276,6 +276,36 @@ def test_a_list_and_an_inspect_answer_the_option_a_mirrored_source_stores(
     assert asyncio.run(app.handle_knowledge_source_inspect(body)).disclosure == "declassify_role"
 
 
+# Fails when an inspect that follows an update reads the mining switch of the source's row, or
+# the options of its governance view, from a replica behind that write.
+def test_an_inspect_reads_a_namespace_source_and_its_governance_sequentially(
+    fake: _Store, steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import source_controls
+
+    src = fake.rows[(ORG, NS, NAME)]
+    fake.rows[(ORG, NS, NAME)] = dataclasses.replace(src, access=NAMESPACE_ACCESS)
+    seen: dict[str, list[bool]] = {}
+
+    def record(module: Any, name: str) -> None:
+        read = getattr(module, name)
+
+        async def recorded(*args: Any, **kw: Any) -> Any:
+            seen.setdefault(name, []).append(sequential_reads_active())
+            return await read(*args, **kw)
+
+        monkeypatch.setattr(module, name, recorded)
+
+    record(app.store, "get_source")
+    record(source_controls.store, "read_controls")
+    record(source_controls.gov_store, "read_states")
+    record(source_controls.rules_store, "read_active")
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=NAME)
+    asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert set(seen) == {"get_source", "read_controls", "read_states", "read_active"}
+    assert seen["get_source"][0] and all(all(v) for k, v in seen.items() if k != "get_source")
+
+
 # Fails when a read of a namespace that holds no mirrored source reads the controls for
 # the option: no source there stores one.
 def test_a_read_with_no_mirrored_source_reads_no_controls_for_the_option(
