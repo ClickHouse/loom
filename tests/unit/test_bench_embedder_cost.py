@@ -545,7 +545,7 @@ NO_JUDGED_QUERY = "no query in queries.jsonl has a test judgement"
     ids=["no-row", "blank-passage", "no-judged-query"],
 )
 @pytest.mark.parametrize("run", [["--gpus", "0"], ["--gpus", "1", *PRICES]], ids=["cpu", "gpu"])
-def test_a_dataset_with_nothing_to_send_is_refused_before_anything_is_sent(
+def test_a_dataset_with_no_window_or_no_judged_query_is_refused_before_anything_is_sent(
     docs: Sequence[dict[str, str]],
     queries: Sequence[dict[str, str]],
     said: str,
