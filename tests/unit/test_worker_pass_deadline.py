@@ -323,10 +323,9 @@ async def test_the_stagger_holds_the_first_pass_and_stop_wakes_it() -> None:
 
     s = sup.WorkerSupervisor()
     spec = WorkerSpec("held", 3600, _pass)
-    assert sup.boot_stagger(spec) > 0 or spec.name == "held" and True
+    assert sup.boot_stagger(spec) > 0
     task = asyncio.create_task(s._supervise(spec))
     await asyncio.sleep(0.05)
-    if sup.boot_stagger(spec) > 0:
-        assert calls["n"] == 0  # still in the stagger
+    assert calls["n"] == 0  # still in the stagger
     s._stopping.set()
     await asyncio.wait_for(task, timeout=2)
