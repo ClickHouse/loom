@@ -209,7 +209,9 @@ def _percentile(shard: int, kind: str, q: float) -> float | None:
 
 
 def reset() -> None:
-    """Tests only."""
+    """This process's answer and stage times and slice statistics forgotten, as a process
+    just started holds none: tests start from it, and so do the content scale ladder's fully
+    cold searches (`bench/content_scale_load.py`)."""
     _times.clear()
     _stage_times.clear()
     _slice_stats.clear()

@@ -48,6 +48,7 @@ from server.cli._client import (
     server_shown,
 )
 from server.core.paths import REPO_ROOT
+from server.memory.domain import corpus_synthesis
 
 DEFAULT_FILE = "AGENTS.md"
 DEFAULT_QUESTION = "What is the identity tuple on every row?"
@@ -225,7 +226,8 @@ def synthesize(
     *, base_url: str, token: str, org: str, namespace: str, question: str, source_uri: str
 ) -> tuple[dict[str, Any], str]:
     body = {"org": org, "namespace": namespace, "source_uris": [source_uri], "task": question}
-    status, out = _post_json(base_url, "knowledge.synthesize", body, token, timeout=180.0)
+    timeout = float(corpus_synthesis.CLIENT_TIMEOUT_S)
+    status, out = _post_json(base_url, "knowledge.synthesize", body, token, timeout=timeout)
     if status != 200:
         return {}, explain_http("knowledge.synthesize", status, out, base_url)
     return out, ""

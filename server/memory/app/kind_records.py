@@ -1046,7 +1046,8 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
     read, and the status of each hypothesis whose edge it wrote or that does not read an
     edge it restates (`_reads_outcome`). A planned experiment takes only inconclusive
     outcomes, and is refused over a live outcome edge of its own."""
-    from server.memory.app.ops import edge_author, edge_row, link_edge
+    from server.auth.context import caller_in
+    from server.memory.app.ops import edge_row, link_edge
 
     await require_kinds_open()
     spec = KINDS["experiment"]
@@ -1102,7 +1103,7 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
     readable = {h.memory_key for h in heads}
     restated = await _restated(input, held, readable, fields, done, scope)
     aid = done.record_fields[ASSESSMENT]
-    author, run_id = edge_author(), named(input.run_id) or SENTINEL
+    author, run_id = caller_in(org), named(input.run_id) or SENTINEL
     rows: list[dict[str, Any]] = []
     written: list[str] = []
     stale: list[str] = []

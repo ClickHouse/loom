@@ -406,7 +406,7 @@ CONSENT = "https://loom.example.com/consent?request=1"
     [
         (
             "consent_line",
-            "To include documents only you can open, let the app read as you here: "
+            "To include documents you can open but this app cannot, let it read as you here: "
             f'{CONSENT}. The link works for a short time; send "sources" here for a new '
             "one. The app reads as you only in this conversation, and you can revoke this "
             f"in Loom under {REVOKE_PLACE}.",

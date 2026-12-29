@@ -789,7 +789,7 @@ describe("ShareButton", () => {
     vi.unstubAllGlobals();
   });
 
-  it("is its icon alone with the label as its tooltip on a phone", async () => {
+  it("names the Share action visibly beside the audience on a phone", () => {
     vi.stubGlobal("matchMedia", (q: string) => ({
       matches: q === PHONE_QUERY,
       addEventListener: () => {},
@@ -797,9 +797,7 @@ describe("ShareButton", () => {
     }));
     render(<ShareButton collection={entry("col-a")} onOpen={() => {}} />);
     const button = screen.getByRole("button", { name: "Share" });
-    expect(button).not.toHaveTextContent("Share");
-    fireEvent.focus(button);
-    expect(await screen.findByRole("tooltip")).toHaveTextContent("Share");
+    expect(button).toHaveTextContent("Share");
   });
 
   it("is Share for an admin and See who for anyone else, each opening the dialog", () => {

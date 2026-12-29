@@ -11,6 +11,9 @@ import pytest
 from server.code.app import repo_admin
 from server.core.errors import ValidationError
 
+# The token `_register` reads its creator from.
+_ALICE = SimpleNamespace(subject="alice", org="dev", wields_platform_admin=False)
+
 
 def _given(*, name_stem: str = "", base_namespace: str = "") -> repo_admin.EntryKeywords:
     """The keywords a plain add gives `_register` for a standard, open entry of the whole
@@ -56,7 +59,7 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
     monkeypatch.setattr(repo_admin, "account_change", _account_change)
     emptied = AsyncMock()
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", emptied)
-    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
+    monkeypatch.setattr(repo_admin, "current_auth", lambda: _ALICE)
     monkeypatch.setattr(repo_admin, "_namespace_taken", _taken)
     monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=True))
     insert = AsyncMock()
@@ -128,7 +131,7 @@ async def test_no_claim_is_waited_on_under_the_account_claim(
     cfg = SimpleNamespace(org="dev", namespace="code-x")
     monkeypatch.setattr(repo_admin, "account_change", _account_change)
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", AsyncMock())
-    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
+    monkeypatch.setattr(repo_admin, "current_auth", lambda: _ALICE)
     monkeypatch.setattr(repo_admin, "_namespace_taken", AsyncMock(return_value=False))
     monkeypatch.setattr("server.code.app.index.erasing.refuse_erased", AsyncMock())
     monkeypatch.setattr(
@@ -194,7 +197,7 @@ async def test_a_branch_already_indexed_under_another_name_is_refused_under_its_
         return True
 
     monkeypatch.setattr(repo_admin, "account_change", _account_change)
-    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
+    monkeypatch.setattr(repo_admin, "current_auth", lambda: _ALICE)
     monkeypatch.setattr(repo_admin.reg, "read_registry", _read)
     monkeypatch.setattr(repo_admin, "_indexed", _indexed)
     insert = AsyncMock()
@@ -231,7 +234,7 @@ async def test_a_registry_that_cannot_be_read_stops_the_add_before_the_namespace
         yield
 
     monkeypatch.setattr(repo_admin, "account_change", _account_change)
-    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
+    monkeypatch.setattr(repo_admin, "current_auth", lambda: _ALICE)
     monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=False))
     indexed = Mock(return_value=False)
     monkeypatch.setattr(repo_admin, "_indexed", indexed)

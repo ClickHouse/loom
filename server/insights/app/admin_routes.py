@@ -35,7 +35,7 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
-from server.core.naming import RESERVED_REFUSED, is_reserved_name, sent_name_refusal
+from server.core.naming import RESERVED_REFUSED, SENTINEL, is_reserved_name, sent_name_refusal
 from server.core.paths import MIGRATIONS_DIR
 from server.erasure.app.backends import ErasureBackendError, LangfuseBackend
 from server.insights.app.admin_models import (
@@ -169,12 +169,16 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     return info
 
 
-def _admin_actor(info: AuthInfo | None) -> str:
-    """The actor an admin route records: the verified subject, or with auth off the single
-    user's."""
+def _admin_actor(info: AuthInfo | None, org: str) -> str:
+    """The actor an admin route records on a row of `org`: the verified subject as it is
+    in `org` (`subject_in`), its own subject on a deployment-wide row (`org` is `-`), or
+    with auth off the single user's."""
     from server.auth.single_user import single_user_subject
+    from server.core.principals import subject_in
 
-    return info.subject if info is not None else (single_user_subject() or "dev-admin")
+    if info is None:
+        return single_user_subject() or "dev-admin"
+    return info.subject if org == SENTINEL else subject_in(info, org)
 
 
 async def _platform_setting_refusal(request: Request, needed: Role) -> str:
@@ -1218,7 +1222,7 @@ async def admin_settings_set(
         input.value,
         clear=input.clear,
         expected=input.expected if "expected" in input.model_fields_set else NOT_GIVEN,
-        actor=_admin_actor(info),
+        actor=_admin_actor(info, SENTINEL),  # a setting is the deployment's, no org's
     )
     return SettingSetOutput(
         ok=True,
@@ -1829,7 +1833,8 @@ async def admin_request_alerts(
     The body confirms the dashboard's org. Even a platform administrator opening
     a second org must never receive another tenant's notifications here.
     """
-    from server.auth.context import process_caller, resolve_org_scope, set_current_auth
+    from server.auth.context import resolve_org_scope, set_current_auth
+    from server.core.principals import process_caller
     from server.identity.domain.read_scope import request_read_narrowed
     from server.observability.store import request_health
 
@@ -1891,7 +1896,7 @@ async def admin_namespace_adopt(
                 "admin of it signed in itself, or a platform admin",
             },
         )
-    actor = _admin_actor(info)
+    actor = _admin_actor(info, input.org)
 
     from server.auth.sharing import is_collection
     from server.identity.app.grants import adopt_namespace
@@ -1979,7 +1984,7 @@ async def admin_security_canary_run(request: Request) -> CanaryRunOutput:
             "security_canary.run",
             org=org,
             namespace="-",
-            actor=_admin_actor(info),
+            actor=_admin_actor(info, org),
             subject={"round_id": round_id},
         )
     return CanaryRunOutput(
@@ -2024,7 +2029,7 @@ async def admin_security_canary_remove(request: Request) -> CanaryRemoveOutput:
     if not org:
         raise PreconditionFailedError(_CANARY_ORG_UNSET, reason="canary_org_unset")
     set_current_auth(info)  # the erasures check the caller
-    actor = _admin_actor(info)
+    actor = _admin_actor(info, org)
     try:
         out = await security_canary.remove(org, actor)
     except security_canary.RoundRunning:

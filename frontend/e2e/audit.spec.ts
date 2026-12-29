@@ -46,6 +46,37 @@ async function sideways(page: Page): Promise<number> {
   });
 }
 
+for (const width of [320, 390, 1400]) {
+  test(`Exposure keeps its count clear of the time buttons at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    await page.route("**/v1/memory.exposure_summary", (r) => {
+      const hours = r.request().postDataJSON().since_hours;
+      const rows = Array.from({ length: hours === 720 ? 4 : 3 }, (_, i) => ({
+        actor: "reader@example.com",
+        agent: `agent-${i}`,
+        calls: 1,
+        distinct_keys: 1,
+        fraction: 0.001,
+        first_hour: "2026-09-19 03:00:00",
+        last_hour: "2026-09-19 03:00:00",
+      }));
+      return r.fulfill({ json: { namespace_rows: 1000, rows } });
+    });
+    await page.goto("/admin/activity?tab=exposure");
+    const count = page.getByText("3 rows · 1,000 memories in this namespace", { exact: true });
+    await expect(count).toBeVisible();
+    const last = page.getByRole("button", { name: "30 days", exact: true });
+    const button = await last.boundingBox();
+    const label = await count.boundingBox();
+    expect(button && label && (button.y + button.height <= label.y || button.x + button.width <= label.x)).toBe(true);
+    await last.click();
+    await expect(page.getByText("4 rows · 1,000 memories in this namespace", { exact: true })).toBeVisible();
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+  });
+}
+
 const toolbarOf = (page: Page) => page.getByRole("search", { name: "Filter audit events" });
 const rowsOf = (page: Page) => page.getByRole("table", { name: "Audit events" }).locator("tbody tr");
 

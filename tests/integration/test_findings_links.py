@@ -32,9 +32,9 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.principals import actor_for
 from server.knowledge.domain.findings import finding_address, parse_finding_address
 from server.knowledge.domain.item_links import agent_asserter, person_asserter
-from server.memory.domain.trust import actor_for
 from server.transport.mcp_op import PERSON_DECISION
 from tests.fixtures import linked_corpus as corpus
 from tests.integration._consolidation import process_stores

@@ -675,17 +675,31 @@ async def set_state(
     *,
     hold_ids: Sequence[int] = (),
     pass_id: str = "",
+    heads: Mapping[str, HeadFacts] | None = None,
 ) -> list[Removal]:
     """Rewrite each record in `state`, every other column carried: `hold_ids` replaced
-    when the state is `deferred` (kept on leaving it), `pass_id` when given. A transition
-    `TRANSITIONS` does not allow raises ValueError before anything is written. A record
-    whose stored state another writer changed since it was read is left, so the check
-    holds for what is written. Answers the records written."""
+    when the state is `deferred` (kept on leaving it), `pass_id` when given, and
+    `removed_version` as `heads` decides. With `heads`, the facts its caller read of the
+    records' addresses, a record written `removed` holds the version of a deleted head
+    that carries the document it names, the head a removal of it would have read; any
+    other record carries what it held. A transition `TRANSITIONS` does not allow raises
+    ValueError before anything is written. A record whose stored state another writer
+    changed since it was read is left, so the check holds for what is written. Answers
+    the records written."""
     for r in removals:
         if state not in TRANSITIONS.get(r.state, frozenset()):
             raise ValueError(f"a {r.state} removal record does not become {state}")
     if not removals:
         return []
+    # A deleted head that carries a record's document is the head a removal of it would read.
+    read = {
+        (r.address_sha256, r.removal_id): h.version
+        for r in removals
+        if state == "removed"
+        and (h := (heads or {}).get(r.source_uri)) is not None
+        and h.deleted
+        and record_doc_id(h.doc_id) == r.doc_id
+    }
     written = await store.rewrite(
         org,
         namespace,
@@ -693,6 +707,7 @@ async def set_state(
         state=state,
         hold_ids=list(hold_ids) if state == "deferred" else None,
         pass_id=pass_id or None,
+        removed_versions=read,
     )
     changed = [r for r in removals if (r.address_sha256, r.removal_id) in written]
     if state in _SETTLING_STATES:

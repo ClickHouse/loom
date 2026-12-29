@@ -75,10 +75,11 @@ from server.observability import audit
 log = logging.getLogger(__name__)
 
 # One accept holds the correction's claim for the resume read, the recheck, every item's
-# write and outcome and the reports' lines: ten items, each one memory write and one row
-# version, with a read of the written row and one promotion for a definition; then ten
-# reports, each one read of what its item published and one report write, and one row
-# version for their lines.
+# write and outcome and the reports' lines: ten items, each one memory write, one point
+# read of the written row and one row version, and for a definition one preflight (a read
+# of the shared definitions and a sensitivity grade) and one promotion; then ten reports,
+# each one read of what its item published and one report write, and one row version for
+# their lines.
 CLAIM_TTL_S = 120.0  # not a setting: one accept's bound, not a capacity
 CLAIM_WAIT_S = 5.0  # not a setting: how long a second reviewer waits their turn
 
@@ -400,14 +401,15 @@ async def _publish(
     """Publish one item through its record's own path and answer its outcome: a
     procedure item as a revision; a definition item as the memory write and then its
     promotion, once the refusals a promotion makes before it writes have passed again;
-    any other item as the memory write."""
+    any other item as the memory write. The outcome of a memory write holds the hash a
+    read of the written row serves (`_as_served`)."""
     from server.memory.app import definition_review
 
     try:
         if item["action"] == plan_rules.PROCEDURE:
             return await _revise(row, item)
         if not plan_rules.is_definition(item["target"]):
-            return _applied(item, await _write(row, item, head))
+            return _applied(item, await _as_served(row, item, await _write(row, item, head)))
         with _refusals(item):
             await definition_review.preflight(
                 row["org"], row["namespace"], item["target"]["memory_key"], item["value"]
@@ -419,17 +421,24 @@ async def _publish(
 
 
 async def _as_served(row: dict[str, Any], item: dict[str, Any], written: Any) -> Any:
-    """The definition row `written`, the answer of its `memory.set`, as a read serves
-    it. The promotion compares the hash it approves with the hash of the value its own
-    read serves, and a ClickHouse read serves an object as its JSON column renders it:
-    a value with a null member, an empty object, a whole float or a dotted key is
-    served under another hash than the write answered. A head that is not this plan's
-    own write (`plans.own_row`) leaves `written`, so the promotion refuses the text
-    another writer left at the key."""
-    head = await plans.exact_row(row, item["target"])
-    if head is not None and await plans.own_row(row, item, head):
-        return head
-    return written
+    """The memory row `written`, the answer of an item's `memory.set`, with the content
+    hash a read of it serves. A ClickHouse read serves an object as its JSON column
+    renders it, so a value with a null member, an empty object, a whole float or a
+    dotted key is served under another hash than the write answered. The outcome holds
+    the served hash, as the resume read records it, and a definition's promotion names
+    it: the promotion compares the hash it approves with the hash of the value its own
+    read serves. The version stays the one the write answered: a write that finds a
+    conflicting peer stores its own row a second time, flagged, before it answers
+    (`set_commit._set_dual_write`), so the head's version may be a copy's. The head is
+    read once, by the row's own read (`plans.own_head`), which serves nothing. A key
+    that holds no row by that read, and a head that is not this plan's own write, leave
+    `written`, so the promotion refuses the text another writer left at the key."""
+    head = await plans.own_head(row, item)
+    if head is None:
+        return written
+    return SimpleNamespace(
+        memory_id=written.memory_id, version=written.version, content_sha256=head.content_sha256
+    )
 
 
 async def _write(row: dict[str, Any], item: dict[str, Any], head: MemoryGetOutput | None) -> Any:

@@ -7,9 +7,9 @@ The fit is JSON under `loom.code_index_state` key `jit_risk_fit` for the CODE na
 namespace that is NOT restricted: the fit carries author logins and per-author counts
 derived from the QA record and is cached under the code namespace, so the gate is the
 pack's and the brief's. A namespace bound to a tracker on Loom's store gets no fit either:
-that binding reads only for a signed-in caller. The read side is `stored_fit`, one point
-read; a namespace without a fit gets an `EMPTY` risk section with cause `no_fit` (or
-`not_bound`).
+that binding reads only for a signed-in caller, and the brief reads none for such a
+namespace. The read side is `stored_fit`, one point read; a namespace without a fit gets
+an `EMPTY` risk section with cause `no_fit` (or `not_bound`).
 """
 
 from __future__ import annotations
