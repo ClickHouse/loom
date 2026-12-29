@@ -451,11 +451,11 @@
     },
     "sdk/python/loom/integrations/dspy.py:<dynamic>:0b7dc3300f4519361ab8:1": {
       "category": "delivery",
-      "reason": "Reads with the retriever class's op constant, knowledge.search or memory.search, both marked session_content; the body holds the query and the retriever's own fields."
+      "reason": "Reads with the retriever class's op constant, knowledge.search, memory.search or code.search, each marked session_content; the body holds the query and the retriever's own fields."
     },
     "sdk/python/loom/integrations/dspy.py:<dynamic>:22a006bd8e417aa06020:1": {
       "category": "delivery",
-      "reason": "Reads with the retriever class's op constant, knowledge.search or memory.search, both marked session_content; the body holds the query and the retriever's own fields."
+      "reason": "Reads with the retriever class's op constant, knowledge.search, memory.search or code.search, each marked session_content; the body holds the query and the retriever's own fields."
     },
     "sdk/python/loom/integrations/google_adk.py:memory.delete_version:efc537b00995de01ad26:1": {
       "category": "reference",
@@ -769,7 +769,7 @@
     "integrations/generic/ingest.sh": "6c54fa77b873cdb0e7d7f6ab60093d50cbda4a2fcd1291d9182a8e4945e22b41",
     "sdk/python/loom/integrations/agno.py": "58d83120a06663e172e6390b4cee15fd482cde20a5f2275b520ff2084e8e554b",
     "sdk/python/loom/integrations/claude_memory.py": "034a068ab5d044478b0497678883d657f9563feb1a8d0a8c42ef7b3ae564aa43",
-    "sdk/python/loom/integrations/dspy.py": "7fd4cbcadb8dbc7f285fff84c783dd518151fa5c11d21a74c8b1288e58467e7d",
+    "sdk/python/loom/integrations/dspy.py": "20d7d9de513924c6b789b41e040621357dcb2d8797f8e2bb9480943aaf1b4ec2",
     "sdk/python/loom/integrations/google_adk.py": "b9f9eb7c7dbb121f473e884cc55bafa6a9b40f4001bda6fe4320a689137247fa",
     "sdk/python/loom/integrations/haystack.py": "316f60701a1d9c9a627532051bba3a234849dbdc7550ad3bd1afed3a1424c128",
     "sdk/python/loom/integrations/langchain.py": "ba72cc8c58a0a5ca2db8b60ff5e227e183913f5a923cabac57cb026ff8a5dc8b",
