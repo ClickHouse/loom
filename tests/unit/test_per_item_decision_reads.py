@@ -394,18 +394,11 @@ SOURCE_ID = "00000000-0000-4000-8000-0000000000aa"
 ITEM_OF_SOURCE = f"{ITEM_SERVED}#{SOURCE_ID}"
 
 
-@pytest.mark.parametrize("check", ["copy check", "decision check"])
-@pytest.mark.parametrize("past_age", [True, False])
-async def test_a_copy_past_its_recheck_age_no_source_answers_for_is_counted_unchecked(
-    monkeypatch: pytest.MonkeyPatch, check: str, past_age: bool
-) -> None:
-    """Through the real `ReadPlan.confirm`. Fails when a report's check reads a copy the
-    caller's list admits, past its source's recheck age and with no live answer from the
-    source (withheld as `recheck_unavailable`), as admitted, or as one the list refuses with
-    no word of it, or refuses the whole count; whether it is a per-item item's copy or the
-    copy of the item a per-item decision governs from. Such a copy is left out and named
-    unchecked, so the report can say so in `caller_unchecked`. Within the age the same
-    copy counts."""
+def _recheck_plan(monkeypatch: pytest.MonkeyPatch, *, past_age: bool) -> Any:
+    """A real read plan of one source whose copies a recheck must confirm past 10 minutes,
+    its listing read 20 minutes ago when `past_age`, else 1: every copy's list admits the
+    caller, no source is asked, as under an audience, so a copy past its age gets no live
+    answer, and every decision of the mirror governs from ITEM_OF_SOURCE."""
     from server.knowledge.app import permission_recheck, source_access
 
     at = datetime(2026, 12, 1, 9, tzinfo=UTC)
@@ -441,10 +434,25 @@ async def test_a_copy_past_its_recheck_age_no_source_answers_for_is_counted_unch
     monkeypatch.setattr(source_access, "now", lambda: at)
     monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(source_access, "serves_copies", lambda names: True)
-    # As under an audience: no source is asked, so a copy past its age gets no answer.
     monkeypatch.setattr(permission_recheck, "asks", lambda auth: False)
     monkeypatch.setattr(decision_mirror, "active_decision_records", active_decision_records)
     monkeypatch.setattr(decision_mirror.source_documents, "admitted_copies", admitted_copies)
+    return plan
+
+
+@pytest.mark.parametrize("check", ["copy check", "decision check"])
+@pytest.mark.parametrize("past_age", [True, False])
+async def test_a_copy_past_its_recheck_age_no_source_answers_for_is_counted_unchecked(
+    monkeypatch: pytest.MonkeyPatch, check: str, past_age: bool
+) -> None:
+    """Through the real `ReadPlan.confirm`. Fails when a report's check reads a copy the
+    caller's list admits, past its source's recheck age and with no live answer from the
+    source (withheld as `recheck_unavailable`), as admitted, or as one the list refuses with
+    no word of it, or refuses the whole count; whether it is a per-item item's copy or the
+    copy of the item a per-item decision governs from. Such a copy is left out and named
+    unchecked, so the report can say so in `caller_unchecked`. Within the age the same
+    copy counts."""
+    plan = _recheck_plan(monkeypatch, past_age=past_age)
     per_item_scope.bind(DASHBOARD)
     assert await decision_mirror.counting_plan(ORG, COLLECTION) is plan
 
@@ -457,6 +465,29 @@ async def test_a_copy_past_its_recheck_age_no_source_answers_for_is_counted_unch
         records = await decision_mirror.counted_records(plan, ORG, COLLECTION, MIRROR, [KEY])
         admitted = [r.memory_key for r in records.admitted]
         assert (admitted, records.unchecked) == (([], {KEY}) if past_age else ([KEY], set()))
+
+
+@pytest.mark.parametrize(("scope", "mode"), [(SDK_TRUE, "ask"), (DEFAULT, "count")])
+@pytest.mark.parametrize("past_age", [True, False])
+async def test_a_list_that_counts_names_no_count_when_its_check_could_not_confirm_a_copy(
+    monkeypatch: pytest.MonkeyPatch, scope: per_item_scope.PerItemScope, mode: str, past_age: bool
+) -> None:
+    """Through the real `ReadPlan.confirm`. Fails when a list that counts the per-item
+    decisions it leaves out states a count, 0 here, though its check withheld the copy of
+    the item they govern from as `recheck_unavailable` (past its source's recheck age,
+    with no live answer from the source): those decisions are neither admitted nor
+    refused, so the entry names no count (`left_out: null`), as after a failed read. Within
+    the age the same decisions are counted, and the list serves none of them either way."""
+    from server.memory.app.query import _Leg, _per_item_leg
+
+    _recheck_plan(monkeypatch, past_age=past_age)
+    _mirror_of(monkeypatch)
+    _mirror_rows(monkeypatch, _decisions(6))
+    per_item_scope.bind(scope)
+    leg = await _per_item_leg(_list(limit=5), mode, {}, 0)  # type: ignore[arg-type]
+    assert leg == _Leg(folds=False)
+    entry = per_item_scope.applied_entry()
+    assert entry is not None and entry.left_out == (None if past_age else 3)
 
 
 async def test_no_counting_plan_admits_nothing_and_reads_no_record(

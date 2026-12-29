@@ -35,7 +35,8 @@ check that counts (`counting_plan`, `counted_copies`, `counted_records`). A list
 reads the mirror only to admit its rows reads nothing for a request no per-item decision
 can be served to (`serves_items`), and its check raises the same way (`admit`'s
 `listing`). A check that counts admits no copy past its source's recheck age that gets no
-live answer, and names it unchecked rather than refused.
+live answer, and says so rather than read it as refused: the report's checks name it
+unchecked, and a listing's count of a leg that holds one names no number (`read_leg`).
 
 A per-item decision is served with the words of its governing item alone, the one document
 its check admitted: its outcome quote and check flags only when the quote was read said
@@ -58,6 +59,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Protocol
@@ -591,12 +593,14 @@ async def read_leg[R](
     """The leg of a listing of `limit` over `mirror`, the live mirror of `collection`: at
     most `leg_size(limit)` of its decisions by `read(n)`, which reads at most `n` of them in
     the listing's order (one past the leg, to tell a full read), and the keys (`key_of`) of
-    those the caller is admitted to, checked in one batch under one plan (`admit`, with
+    those the caller is admitted to, checked in one batch under one plan (`_admitted`, with
     `counting`). A caller whose plan binds no source, or that has none (a request cut to an
     audience, a scope that serves no per-item content), reads nothing: it is admitted none,
     so its answer is the same whatever the mirror holds. Raises BackendUnavailableError
     when the plan's read failed, before the check or during it, so no caller mistakes an
-    unchecked leg for one that admits nothing."""
+    unchecked leg for one that admits nothing. A leg that counts and whose check withheld
+    a copy past its source's recheck age with no live answer names no count
+    (`_read_past`)."""
     plan = await _plan(org, collection, counting=counting)
     if plan is not None and _unread(plan):
         raise _unchecked()
@@ -637,18 +641,26 @@ async def _read_past[R](
     counting: bool = False,
 ) -> Leg[R]:
     """`leg` and at most `size` more rows by `read(n)`, one past them telling a full read,
-    with the keys of those the caller is admitted to, checked under `plan` (`admit`, with
-    `counting`). The rows and their records are read as private work."""
+    with the keys of those the caller is admitted to, checked under `plan` (`_admitted`,
+    with `counting`). The rows and their records are read as private work. A check that
+    counts reads what it withholds into a tally of its own (`_unconfirmed`), and a copy
+    it withheld unchecked leaves the request's count unstated
+    (`per_item_scope.note_uncounted`): the decisions governed from it are neither admitted
+    nor refused, so a count that left them out would read as exact."""
     with private_work():
         rows = await read(size + 1)
     full, rows = len(rows) > size, rows[:size]
     records = await _records(org, mirror, [k for r in rows if (k := key_of(r))])
     items = _items(records)
-    admitted = (
-        await _admitted(plan, collection, mirror, items, counting=counting) if items else set()
-    )
+    tally = coverage_tally.Tally()
+    with coverage_tally.collect(tally) if counting else nullcontext():
+        admitted = (
+            await _admitted(plan, collection, mirror, items, counting=counting) if items else set()
+        )
     if admitted is None:
         raise _unchecked()
+    if _unconfirmed(tally):
+        per_item_scope.note_uncounted()
     held = {**leg.records, **{key: records[key] for key in admitted}}
     return Leg([*leg.rows, *rows], full, leg.admitted | admitted, plan, held)
 
