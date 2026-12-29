@@ -443,10 +443,11 @@ def render_report(namespace: str, answer: Mapping[str, Any]) -> list[str]:
     below = [_line(origin) for origin in answer.get("below_gate") or []]
     passed = [_line(origin) for origin in answer.get("public_default_origins") or []]
     added = answer.get("per_item_counted") or 0
+    counted = "item or decision" if added == 1 else "items and decisions"
     caller = (
         [
-            f"these figures also count {_line(added)} per-item items and decisions your access "
-            "admits; the stored report leaves them out"
+            f"these figures also count {_line(added)} per-item {counted} your access admits; "
+            "the stored report leaves them out"
         ]
         if isinstance(added, int) and added > 0
         else []

@@ -959,6 +959,11 @@ def test_a_report_that_counts_per_item_items_the_caller_is_admitted_to_says_so()
         "these figures also count 3 per-item items and decisions your access admits; the "
         "stored report leaves them out"
     )
+    one = cli_suites_decisions.render_report("team", {**_report(), "per_item_counted": 1})
+    assert one[-2] == (
+        "these figures also count 1 per-item item or decision your access admits; the stored "
+        "report leaves them out"
+    )
     stored = cli_suites_decisions.render_report("team", {**_report(), "per_item_counted": 0})
     assert not any("per-item" in line for line in stored)
 

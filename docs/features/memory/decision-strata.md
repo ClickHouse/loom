@@ -64,8 +64,9 @@ it. Every item of a set carries the sampled document's `item_id` as `set_id`.
 
 A draw takes every source that is not rolling and either mines decisions or is mirrored,
 and no other: a source that is not mirrored and whose decision mining is off is not drawn.
-A mirrored source's per-item documents are drawn whether or not it mines, so that the
-sample also measures the decisions mining leaves in them. A
+A mirrored source's per-item documents are drawn whether or not it mines, so that a
+report's answer to an admin their lists admit also measures the decisions mining leaves
+in them; the stored report counts none of them ([per-item items](#per-item-items)). A
 [rolling source](../../architecture/source-governance.md#rolling-sources) is never drawn:
 what it holds expires, and the labels with it.
 
@@ -101,10 +102,14 @@ and its state, never an item.
 
 Each origin's progress reads the decisions drawn and those a person's review stands on
 (`precision_reviewed`), the documents drawn, the linked documents joined to sets,
-`short`, and `left`: the items whose address holds no live document the caller's own read
-serves now, so a document the caller's label leaves out, or a copy the reads withhold,
-counts as left. Every answer, `none` included, names in `public_default_origins` the
-origins whose public stratum passed the gate, the ones Loom ships decision mining on for.
+`short`, and `left`: the items of the namespace whose address holds no live document the
+caller's own read serves now, so a document the caller's label leaves out, or a copy the
+reads withhold, counts as left. A per-item item never counts as left, for any caller:
+whether a mirrored copy was removed is shown to no one, as a mirrored source's removed
+count is not
+([access lists](../../architecture/access-lists.md#what-a-reader-of-the-namespace-is-shown)).
+Every answer, `none` included, names in `public_default_origins` the origins whose public
+stratum passed the gate, the ones Loom ships decision mining on for.
 
 ## What the measurement owner sees
 
@@ -288,7 +293,11 @@ an origin is its admin's call. Per origin, the gauge `loom.decision.stratum.belo
 counts the namespaces whose open task's latest stored report has that origin below the
 gate, and
 [LoomDecisionQualityBelowGate](../../operations/alerts.md#loomdecisionqualitybelowgate)
-fires on it; closing the task, or its expiry, takes its namespace out of the count.
+fires on it; closing the task, or its expiry, takes its namespace out of the count. The
+stored report counts no per-item item ([per-item items](#per-item-items)), so the gauge
+reads figures over the items drawn from the namespace's own documents alone: an origin
+whose sample holds per-item items measures fewer items than the rule states, and one
+whose drawn items are all per-item reads `too_few` and never fails.
 
 ### Per-item items
 
@@ -300,12 +309,24 @@ precision figure, and no per-item decision pairs with any gold. So the figures `
 answers, the gauge and the alert read are the same for every admin of the namespace, and
 count nothing an admin's access list could refuse.
 
+A per-item item still takes its place in its origin's share: a draw takes each origin's
+first `documents_per_origin` documents of the namespace and its live mirrors alike, and
+its first `precision_per_origin` decisions whatever document each was first said in, in
+one hash order. So the stored figures measure fewer items than `rule_text` states, by the
+per-item items drawn, and an origin whose drawn items are all per-item has no item in
+them and reads `too_few` there. Only a report's answer to an admin the items' lists admit
+measures them.
+
 The answer to `report` adds, for its caller alone, the per-item items whose copy the
 caller's access list admits now, by the check a get of the copy runs, and the per-item
 decisions the list of the item each governs from admits the caller to
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)). It
-names how many items and decisions it added in `per_item_counted`: while that is above 0,
-its figures, `by_source` and `below_gate` count them and differ from the stored report's.
+names in `per_item_counted` how many of those items and decisions enter a figure: a
+precision item a review stands on, a labelling item with a settled gold decision recall
+counts, and a per-item decision that pairs with one. A labelling item whose settled gold
+is empty, or a decision that pairs with no gold, moves no figure and is not counted.
+While `per_item_counted` is above 0, the answer's figures, `by_source` and `below_gate`
+count them and differ from the stored report's; at 0 they are the stored report's.
 Those checks count and serve nothing: they mark no answer, and their reads, the mirror's
 decisions included, are counted in no part of `Server-Timing`, so every caller the lists
 refuse gets the same answer whatever per-item decisions quote the task's documents. A

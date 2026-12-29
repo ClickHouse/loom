@@ -1411,8 +1411,8 @@ nothing. A record, grant or item that cannot be read refuses the write 503
 In **Audit log → Exposure**, a namespace admin can compare recorded reads across
 readers and agents. One reader using two agents has two rows. Read the distinct
 key count beside the number of calls. A per-item decision a read serves is recorded in
-no exposure row, so no count here includes one: the list of the item it was mined from
-may leave the admin out
+no exposure row, so no count here includes one: the list of the item it governs from may
+leave the admin out
 ([per-item decisions](../architecture/decision-lineage.md#per-item-decisions)). The
 percentage compares keys read in the selected window with the number of live memories
 now. Removing a key can push the percentage above 100%. If the namespace is empty, there is no percentage.

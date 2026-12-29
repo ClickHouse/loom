@@ -12,7 +12,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
@@ -37,6 +37,9 @@ from server.memory.store.decision_sample import edges_on_items
 from server.memory.store.decision_sample import mined_candidates as mined_candidates
 from server.memory.store.reads import heads_by_ids
 from server.memory.store.rows import MemoryRow
+
+if TYPE_CHECKING:
+    from server.knowledge.app.source_access import ReadPlan
 
 # The bases under which the miner states a people field itself: said in the item, or read
 # from an upstream field. An asserted, reviewed or self basis is no statement of the miner.
@@ -125,20 +128,25 @@ async def mined_on_items(
 
 
 async def per_item_on_items(
-    org: str, collection: str, mirror: str, items: Sequence[tuple[str, str, int]]
+    org: str,
+    collection: str,
+    mirror: str,
+    items: Sequence[tuple[str, str, int]],
+    plan: ReadPlan | None,
 ) -> list[MinedOn]:
     """The per-item decisions of `mirror`, the mirror a read of `collection` folds in
     (`decision_mirror.item_mirror`), with a live edge on one of `items` at that revision,
     as `mined_on_items` reads them, each kept only while the list of the item it governs
-    from admits the caller now: no role reads one past that list, an admin's included.
-    Every read of the mirror is private work, counted in no part of `Server-Timing`: the
-    edges in a statement of their own, then, once, the records of the decisions they name
-    (`decision_mirror.counted_records`), whose people fields are taken only for those the
-    check admits. The check serves and marks nothing, so the request's statements and
-    answer are the same whether refused per-item decisions quote `items` or not. Raises
-    BackendUnavailableError when the check's read failed: a count under it was never
-    taken."""
-    if not mirror or not items:
+    from admits the caller now under `plan`, the read's one counting plan
+    (`decision_mirror.counting_plan`): no role reads one past that list, an admin's
+    included. None, with no read, under no plan. Every read of the mirror is private
+    work, counted in no part of `Server-Timing`: the edges in a statement of their own,
+    then, once, the records of the decisions they name (`decision_mirror.counted_records`),
+    whose people fields are taken only for those the check admits. The check serves and
+    marks nothing, so the request's statements and answer are the same whether refused
+    per-item decisions quote `items` or not. Raises BackendUnavailableError when the
+    check's read failed: a count under it was never taken."""
+    if not mirror or not items or plan is None:
         return []
     with private_work():
         edges = await edges_on_items(org, [mirror], items)
@@ -146,7 +154,7 @@ async def per_item_on_items(
     if not quotes:
         return []
     held = await decision_mirror.counted_records(
-        org, collection, mirror, sorted({key for _, key in quotes})
+        plan, org, collection, mirror, sorted({key for _, key in quotes})
     )
     return _mined_on(quotes, {(mirror, r.memory_key): _people_of(r) for r in held})
 
