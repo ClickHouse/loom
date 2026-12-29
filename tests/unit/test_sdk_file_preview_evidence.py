@@ -260,6 +260,8 @@ async def test_a_negative_observation_can_still_describe_a_symptom(negative: str
         ('r"""start\nbalance\nend"""\n', {1, 2, 3}),
         ('class Bill:\r\n    "hello" "amount"  # explanation\r\n', {2}),
         ('async def adjust():\n    ("value"\n     "zero")\n    return 0\n', {2, 3}),
+        ('def f():\n    "amount"; # note\n    return 2\n', {2}),
+        ('"amount";\n', {1}),
         ('def change(): "amount"; return 2\n', set()),
         ('def change():\n    "têst"; amount = 1\n', set()),
         ('def change():\n    """têst\n    amount"""; return 2\n', {2}),
@@ -310,6 +312,20 @@ async def test_docstrings_still_help_when_no_matching_code_fits(suffix: str) -> 
         'def submit(data):\n    """Notes.\n    Check the parcel amount.\n    """\n'
         + suffix
         + "    pass\n"
+    )
+    files = _FILES | {_ORIGIN: text}
+    choice = await _choice(_QUERY, results=[_opening(text), _row(_TARGET)])
+    hints = choice.preview_evidence(
+        _QUERY, sources=_catalog(text=files), texts=files, expected_commit=_HEAD
+    )
+    assert hints[0].lines == (3,)
+
+
+async def test_a_trailing_semicolon_does_not_make_a_docstring_code() -> None:
+    text = (
+        "def submit(data):\n"
+        '    """Check the negative parcel amount and return zero if value is missing."""; # note\n'
+        "    return checked_value(data or default_parcel_with_an_expensive_name)\n"
     )
     files = _FILES | {_ORIGIN: text}
     choice = await _choice(_QUERY, results=[_opening(text), _row(_TARGET)])

@@ -176,13 +176,12 @@ def _python_syntax(text: str, lines: list[str]) -> _Syntax:
         if ast.get_docstring(node, clean=False) is None:
             continue
         stmt = node.body[0]
-        if not stmt.end_lineno or stmt.end_col_offset is None:
+        if not stmt.end_lineno:
             continue
         first, last = stmt.lineno, stmt.end_lineno
         if lines[first - 1].encode()[: stmt.col_offset].strip():
             first += 1
-        after = lines[last - 1].encode()[stmt.end_col_offset :].strip()
-        if after and not after.startswith(b"#"):
+        if len(node.body) > 1 and node.body[1].lineno == last:
             last -= 1
         if first <= last:
             prose[first : last + 1] = b"\x01" * (last - first + 1)
