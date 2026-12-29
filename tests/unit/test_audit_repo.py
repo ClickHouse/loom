@@ -181,11 +181,13 @@ async def test_audit_list_sends_its_actor_filter_with_every_read_of_a_page(monke
     monkeypatch.setattr(ctx, "current_auth", lambda: None)
     tied = [{**_row(), "row_hash": b"\x00" * 64, "subject": n} for n in "123"]
     ch = StubCH()
-    ch.query_all_returns.extend([tied[:2], tied, []])
+    ch.query_all_returns.extend([tied, tied, []])
     monkeypatch.setattr(h, "get_client", lambda: ch)
     asked = AuditListInput(org="clickhouse", namespace="ns", limit=1, actor=["claude-desktop"])
     out = await h.handle_audit_list(asked)
     assert [r.subject for r in out.rows] == ["1", "2", "3"]
+    # The page's size, one more and the row it looks ahead to, all of one write.
+    assert ch.query_all_calls[0][1]["lim"] == 3
     assert len(ch.query_all_calls) == 3
     for sql, params in ch.query_all_calls:
         assert "AND actor IN {actors:Array(String)}" in sql
@@ -217,9 +219,10 @@ async def test_a_page_never_ends_inside_one_writes_rows(monkeypatch) -> None:
     tied = [{**_row(), "row_hash": b"\x00" * 64, "subject": n} for n in "123"]
     older = {**_row(), "ts": datetime(2026, 5, 16, 11, 0, 0, tzinfo=UTC), "request_id": "req-0"}
     ch = StubCH()
-    # The first read, the write read whole, whether anything is older, then the next read
-    # of the page, which finds the row that follows it.
-    ch.query_all_returns.extend([tied[:2], tied, [older], [older]])
+    # The first read (the page's size, one more and the row it looks ahead to, all of one
+    # write), the write read whole, whether anything is older, then the next read of the
+    # page, which finds the row that follows it.
+    ch.query_all_returns.extend([tied, tied, [older], [older]])
     monkeypatch.setattr(h, "get_client", lambda: ch)
     asked = AuditListInput(org="clickhouse", namespace="ns", limit=1)
     out = await h.handle_audit_list(asked)
@@ -252,6 +255,9 @@ async def test_a_page_that_ends_with_a_whole_write_has_no_next_cursor(monkeypatc
     monkeypatch.setattr(h, "get_client", lambda: ch)
     out = await h.handle_audit_list(AuditListInput(org="clickhouse", namespace="ns", limit=1))
     assert [r.subject for r in out.rows] == ["1", "2"] and out.next_cursor is None
+    # The first read asks for the page's size, one more and the row it looks ahead to, so
+    # it holds the whole write and finds nothing after it: one statement.
+    assert len(ch.query_all_calls) == 1
 
 
 @pytest.mark.asyncio

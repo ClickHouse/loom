@@ -28,6 +28,7 @@ from server.memory.app.projection_errors import ProjectionScope
 from server.memory.domain import standing
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store import protection_gate
+from server.operations.reply_shape import ReplyResume
 
 if TYPE_CHECKING:
     from server.memory.store import MemoryRow
@@ -541,10 +542,8 @@ def retirements_in(ts: datetime, subject: str) -> list[MemoryAutoRetirement]:
 
 
 # The input fields of `memory.auto_retirements` that decide no row, which its cursor is not
-# bound to.
-_PAGE_ARGUMENTS = frozenset(
-    {"org", "limit", "cursor", "reply_chars", "reply_offset", "reply_item_offset", "reply_set"}
-)
+# bound to: the page's size and position and the reply's shape (`ReplyResume`).
+_PAGE_ARGUMENTS = frozenset({"org", "limit", "cursor", *ReplyResume.model_fields})
 
 
 def retirements_scope(input: MemoryAutoRetirementsInput) -> list[str]:
@@ -581,20 +580,27 @@ async def handle_memory_auto_retirements(
     listing = retirements_scope(input)
     after = audit_pages.opened(listing, input.cursor) if input.cursor else None
 
-    def rows_of(record: Any) -> list[MemoryAutoRetirement]:
-        return [
-            r
-            for r in retirements_in(record.ts, record.subject)
-            if row_in_read_scope(scope, r.user_id, r.session_id)
-        ]
+    # The rows of each record `keep` serves, in the order it serves them: `cut` is given those
+    # records, so each record is parsed once.
+    kept_rows: list[list[MemoryAutoRetirement]] = []
 
     async def keep(records: list[Any]) -> list[Any]:
-        return [r for r in records if rows_of(r)]
+        served = []
+        for record in records:
+            rows = [
+                r
+                for r in retirements_in(record.ts, record.subject)
+                if row_in_read_scope(scope, r.user_id, r.session_id)
+            ]
+            if rows:
+                served.append(record)
+                kept_rows.append(rows)
+        return served
 
     def cut(records: list[Any]) -> tuple[list[Any], bool]:
         held = 0
         for i, record in enumerate(records):
-            held += len(rows_of(record))
+            held += len(kept_rows[i])
             if held >= input.limit:
                 end = i + 1
                 while end < len(records) and audit_pages.same_write(records[end], record):
@@ -612,6 +618,6 @@ async def handle_memory_auto_retirements(
         keep=keep,
         cut=cut,
     )
-    rows = [r for record in records for r in rows_of(record)]
+    rows = [r for record_rows in kept_rows[: len(records)] for r in record_rows]
     next_cursor = audit_pages.seal(listing, nxt) if nxt is not None else None
     return MemoryAutoRetirementsOutput(rows=rows, next_cursor=next_cursor)

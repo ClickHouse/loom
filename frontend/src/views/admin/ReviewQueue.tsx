@@ -30,6 +30,7 @@ import {
   reviewLearning,
   listAutoResolved,
   autoResolvedNow,
+  autoResolvedSince,
   listUnsuperseded,
   auditInstant,
   CLEAN_UP_REASONS,
@@ -4130,6 +4131,9 @@ function AutoResolvedPanel({ active, wholeNamespace }: { active: boolean; wholeN
     : NEEDS_NAMESPACE;
   const [rows, setRows] = useState<AutoResolvedRow[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
+  // The window start the first page was read with: the cursor is bound to it, so older pages
+  // send the same.
+  const asked = useRef("");
   // The tab showed because a row exists, so a failed read must not look like an empty list.
   const [loadError, setLoadError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
@@ -4160,10 +4164,12 @@ function AutoResolvedPanel({ active, wholeNamespace }: { active: boolean; wholeN
   useAbortableEffect(
     (signal, live) => {
       setLoadError(null);
-      listAutoResolved({ org: identity.org, namespace: identity.namespace }, { signal: queueReadSignal(signal) })
+      const since = autoResolvedSince();
+      listAutoResolved({ org: identity.org, namespace: identity.namespace }, { since, signal: queueReadSignal(signal) })
         .then((r) => {
           if (!live()) return;
           setRows(r.rows || []);
+          asked.current = since;
           setCursor(r.next_cursor);
         })
         .catch((e) => {
@@ -4285,7 +4291,10 @@ function AutoResolvedPanel({ active, wholeNamespace }: { active: boolean; wholeN
     focusAdded.current = rows?.length ?? 0;
     setLoadingMore(true);
     try {
-      const page = await listAutoResolved({ org: identity.org, namespace: identity.namespace }, { cursor });
+      const page = await listAutoResolved(
+        { org: identity.org, namespace: identity.namespace },
+        { cursor, since: asked.current },
+      );
       if (!mounted.current) return;
       setRows((rs) => [...(rs ?? []), ...page.rows]);
       setCursor(page.next_cursor);

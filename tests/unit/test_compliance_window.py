@@ -86,6 +86,48 @@ def test_an_empty_window_is_refused(since: datetime, until: datetime) -> None:
     assert refused.value.to_detail()["reason"] == "window_invalid"
 
 
+async def test_the_audit_estimate_tells_nothing_of_one_rows_time_or_size() -> None:
+    """The audit file's count takes rows the caller is not served too. Over a window cut to
+    the millisecond, moving an end across such a row, or a row's subject a byte longer,
+    would move the estimate. It counts over whole UTC days and rounds up to whole units,
+    so two windows inside the same days answer the same, a multiple of the unit."""
+    from server.insights.domain.compliance import AUDIT_ESTIMATE_UNIT, Window
+    from server.insights.store.compliance import audit_estimate
+
+    day = datetime(2026, 3, 2, tzinfo=UTC)
+    # (ts, subject length): a row at 10:00:00.005 the caller is not served among others.
+    stored = [(day + timedelta(hours=h), 40) for h in (1, 5, 30)]
+    stored.append((day + timedelta(hours=10, milliseconds=5), 900))
+
+    class _CH:
+        def __init__(self) -> None:
+            self.windows: list[tuple[datetime, datetime]] = []
+
+        async def query_one(self, sql: str, params: dict) -> dict:
+            since, until = params["since"], params["until"]
+            self.windows.append((since, until))
+            sizes = [n for ts, n in stored if since <= ts < until]
+            mean = sum(sizes) / len(sizes) if sizes else 0.0
+            return {"n": len(sizes), "mean_subject": mean}
+
+    ch = _CH()
+    windows = [
+        Window(day + timedelta(hours=10, milliseconds=5), day + timedelta(hours=40)),
+        Window(day + timedelta(hours=10, milliseconds=6), day + timedelta(hours=41)),
+        Window(day, day + timedelta(days=1, hours=23, minutes=59)),
+    ]
+    sizes = [await audit_estimate("acme", "", {}, w, row_bytes=235, ch=ch) for w in windows]
+    assert sizes == [AUDIT_ESTIMATE_UNIT] * 3
+    assert set(ch.windows) == {(day, day + timedelta(days=2))}
+    # A day that holds no row is estimated as one that holds a few.
+    empty = Window(day + timedelta(days=5, hours=1), day + timedelta(days=5, hours=2))
+    assert await audit_estimate("acme", "", {}, empty, row_bytes=235, ch=ch) == AUDIT_ESTIMATE_UNIT
+    # A larger count is still a whole number of units.
+    stored.extend((day + timedelta(minutes=m), 2_000) for m in range(600))
+    larger = await audit_estimate("acme", "", {}, windows[0], row_bytes=235, ch=ch)
+    assert larger > AUDIT_ESTIMATE_UNIT and larger % AUDIT_ESTIMATE_UNIT == 0
+
+
 def _auth(role: Role) -> AuthInfo:
     return AuthInfo(
         subject="ana", org="acme", namespaces=("team",), roles=(role,), is_service_account=False

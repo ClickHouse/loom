@@ -19,12 +19,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
 from server.core import audit_label
 from server.core.cursors import open_bound, seal_bound
 from server.core.datetimes import elapsed_s
+from server.core.diagnostics import private_work
 from server.core.errors import CursorInvalidError, ValidationError
 from server.core.hashing import sha256_text
 from server.insights.store.audit import AuditRow
@@ -42,10 +44,12 @@ Cut = Callable[[list[AuditRow]], tuple[list[AuditRow], bool]]
 # One write's audit rows, read whole: a request writes far fewer.
 WRITE_ROWS = 10_000  # not a setting: a read cap far above one request's rows
 # A page first reads its own size and one more row, then four times as many each read up to
-# READ_ROWS_MAX. Past its own size it reads at most SCAN_ROWS_MAX rows, and stops after
-# SCAN_S seconds once it has read SCAN_ROWS_MIN, answering the rows it serves with a cursor
-# at the last row it read. So a page cut short at its bound tells only that over
-# SCAN_ROWS_MIN rows were left out, however large the page.
+# READ_ROWS_MAX. Past its own size it reads at most SCAN_ROWS_MAX rows, the row each read
+# looks ahead to included, and more only to finish the write it would end inside: each read
+# takes at most what is left of that bound. It stops after SCAN_S seconds once it has read
+# more than SCAN_ROWS_MIN, answering the rows it serves with a cursor at the last row it
+# read. So a page cut short at its bound tells only that at least SCAN_ROWS_MIN rows were
+# left out, however large the page.
 READ_ROWS_MAX = 10_000  # not a setting: a scale bound on one read, as WRITE_ROWS
 SCAN_ROWS_MAX = 50_000  # not a setting: a page's scan, as `memory.app.filled_pages` bounds one
 SCAN_ROWS_MIN = 10_000  # not a setting: what a page cut short by time tells, one full read
@@ -109,26 +113,44 @@ async def filled(
     read: Read, keep: Keep, cut: Cut, before: Position | None, *, size: int
 ) -> tuple[list[AuditRow], Position | None]:
     """The page `cut` makes of the rows `keep` serves, read after `before` in batches of
-    whole writes, the first of `size` rows: and where the next page starts, None when the
-    rows end. A served row past the page puts the next page after the page's last write. At
-    the scan's bound the page is the rows served so far and the next page starts after the
-    last write read, which can be one left out: the cursor that carries it is sealed."""
+    whole writes, and where the next page starts, None when the rows end. The first batch
+    is of `size` rows and one more, so a page that leaves no row out finds the served row
+    after it in its first read unless its last write fills that read. A served row past
+    the page puts the next page after the page's last write. At the scan's bound the page
+    is the rows served so far and the next page starts after the last write read, which
+    can be one left out: the cursor that carries it is sealed.
+
+    Every statement after the page's first read, the rest of a write it ends inside and
+    what `keep` reads to decide included, runs as private work
+    (`diagnostics.private_work`), counted nowhere, so the work a page's `Server-Timing`
+    shows is the same whether it left rows out or not."""
     found: list[AuditRow] = []
-    past, started = -size, elapsed_s()  # the rows read past the page's own size
+    # `past`: the rows read past the page's own size, the row the last read looked ahead to
+    # (`whole_writes`) included.
+    batch, past, started = size + 1, 1 - size, elapsed_s()
+    first = True
+
+    async def counted_once(**kwargs: Any) -> list[AuditRow]:
+        nonlocal first
+        with nullcontext() if first else private_work():
+            first = False
+            return await read(**kwargs)
+
     while True:
-        rows, more = await whole_writes(read, before, size)
+        rows, more = await whole_writes(counted_once, before, batch)
+        with private_work():
+            found += await keep(rows)
         past += len(rows)
-        found += await keep(rows)
         page, follows = cut(found)
         if follows:
             return page, position(page[-1])
         if not more:
             return page, None
         before = position(rows[-1])
-        timed_out = past >= SCAN_ROWS_MIN and elapsed_s() - started >= SCAN_S
+        timed_out = past > SCAN_ROWS_MIN and elapsed_s() - started >= SCAN_S
         if past >= SCAN_ROWS_MAX or timed_out:
             return page, before
-        size = min(4 * size, READ_ROWS_MAX)
+        batch = min(4 * batch, READ_ROWS_MAX, SCAN_ROWS_MAX - past)
 
 
 def caller(org: str) -> str:
@@ -159,7 +181,7 @@ def opened(bound: Sequence[str], cursor: str) -> Position:
     its position any client can write) is refused, 422 `CURSOR_INVALID`: the client
     starts the listing again."""
     try:
-        ts, request_id = open_bound(_PURPOSE, bound, cursor)
+        (ts, request_id), _ = open_bound(_PURPOSE, bound, cursor)
         return datetime.fromisoformat(str(ts)), str(request_id)
     except (ValidationError, TypeError, ValueError):
         raise CursorInvalidError(_RESTART, field="cursor") from None

@@ -53,6 +53,30 @@ def test_a_cursor_reads_back_under_its_own_scope_alone() -> None:
             ep.decode(text, other, now=1000, ttl_s=60)
 
 
+def test_an_audit_cursors_length_tells_nothing_of_its_row_or_its_binding() -> None:
+    """An audit section's position can be a row the caller is not served. Its cursor seals
+    to one length whatever the row's namespace and request id, and whatever the requester
+    and scope value it is bound to: the scope is sealed as its digest and the position is
+    padded to a fixed width. A cursor whose padding covered the binding fails here."""
+
+    def sealed(namespace: str, request_id: str, requester: str, value: str) -> str:
+        key = key_json(AUDIT_KEY.of({
+            "namespace": namespace, "event_type": "memory.set",
+            "ts": AS_OF.replace(tzinfo=None), "request_id": request_id,
+        }))  # fmt: skip
+        scope = ep.cursor_scope("ops@example.com", ORG, "namespace", value, requester, 10, True)
+        return ep.encode(scope, ep.Cursor("audit_log", {"k": key}, AS_OF, 1000))
+
+    lengths = {
+        len(sealed(namespace, request_id, requester, value))
+        for namespace in ("a", "n" * 128)
+        for request_id in ("r", "-" * 64, "x" * 300)
+        for requester in ("r", "ops@example.com" * 40)
+        for value in ("a", "v" * 500)
+    }
+    assert len(lengths) == 1
+
+
 def test_a_cursor_carries_a_long_key_as_utf8_with_no_cap_of_its_own() -> None:
     """A position holds a row's whole key: a long non-ASCII address costs its UTF-8
     bytes, not six a character, and the request takes the cursor whatever its length."""

@@ -9267,6 +9267,24 @@ describe("ReviewQueue", () => {
     );
   });
 
+  // The cursor is bound to the window it was read with: a window start computed again for the
+  // older page is refused.
+  it("sends the first page's window start with Load more's cursor", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listAutoResolved).mockImplementation(async (_id, opts) =>
+      opts?.cursor === "c1" ? page([retired("older", { ts: "2026-09-01T10:00:00Z" })]) : page([retired("newer")], "c1"),
+    );
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await openBrowse(/Auto-resolved/);
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }, WAIT));
+    expect(await screen.findByText("older", {}, WAIT)).toBeTruthy();
+    const [first, more] = vi.mocked(listAutoResolved).mock.calls.map(([, o]) => o);
+    expect(first?.cursor).toBeUndefined();
+    expect(first?.since).toEqual(expect.any(String));
+    expect(more).toEqual(expect.objectContaining({ cursor: "c1", since: first?.since }));
+  });
+
   it("loads one older page however often Load more is pressed, and keeps what it knows meanwhile", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     let finishPage: (p: ReturnType<typeof page>) => void = () => {};

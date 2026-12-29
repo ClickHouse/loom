@@ -29,6 +29,7 @@ from server.memory.app.copy_rule_audit import readable_names
 from server.observability.store.erasure_audit import erasure_rows_shown
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
+from server.operations.reply_shape import ReplyResume
 
 
 async def audit_rows_for_request(
@@ -350,19 +351,9 @@ def _under_namespace(rows: list[AuditListRow], held: list[str], namespace: str) 
             row.namespace, row.mirror = namespace, True
 
 
-# The input fields that decide no row, which a page cursor is not bound to.
-_NOT_FILTERS = frozenset(
-    {
-        "org",
-        "limit",
-        "cursor",
-        "fields",
-        "reply_chars",
-        "reply_offset",
-        "reply_item_offset",
-        "reply_set",
-    }
-)
+# The input fields that decide no row, which a page cursor is not bound to: the page's size
+# and position, the projection and the reply's shape (`ReplyResume`).
+_NOT_FILTERS = frozenset({"org", "limit", "cursor", "fields", *ReplyResume.model_fields})
 
 
 def list_scope(input: AuditListInput) -> list[str]:

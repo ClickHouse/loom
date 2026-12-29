@@ -1426,7 +1426,8 @@ async def test_each_retired_entry_is_one_row_with_typed_fields(audit_read) -> No
         {"ns": "ns"},
         ar.EVENT_TYPE,
     )
-    assert call["limit"] == 51 and call["before"] is None
+    # The page's 50 records, one more and the record the read looks ahead to.
+    assert call["limit"] == 52 and call["before"] is None
     # Unset, the last 30 days.
     assert abs((datetime.now(UTC) - call["since"]).days - 30) <= 1
 

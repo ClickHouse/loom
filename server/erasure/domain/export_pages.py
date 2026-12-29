@@ -94,25 +94,25 @@ def cursor_scope(
 
 def encode(scope: Sequence[str], cursor: Cursor) -> str:
     """`cursor` sealed under `scope`. Its position holds a row's whole key, written as
-    UTF-8: an escaped character would take six bytes."""
-    payload = {
+    UTF-8: an escaped character would take six bytes. The rest is what the caller was
+    answered (the section, the instants, the user ids), so only that sets its length."""
+    carried = {
         "section": cursor.section,
-        "after": cursor.after,
         "as_of": as_aware_utc(cursor.as_of).isoformat(),
         "issued_at": cursor.issued_at,
         "user_ids": list(cursor.user_ids),
     }
-    return seal_bound(_PURPOSE, scope, payload)
+    return seal_bound(_PURPOSE, scope, cursor.after, carried)
 
 
 def _read(text: str, scope: Sequence[str]) -> Cursor:
     """The cursor `text` carries under `scope`; not issued for one of another scope, an
     edited one, or one naming no section an export holds."""
-    raw = open_bound(_PURPOSE, scope, text)
+    after, raw = open_bound(_PURPOSE, scope, text)
     try:
         cursor = Cursor(
             section=str(raw["section"]),
-            after=dict(raw["after"]),
+            after=dict(after),
             as_of=as_aware_utc(datetime.fromisoformat(str(raw["as_of"]))),
             issued_at=int(raw["issued_at"]),
             user_ids=tuple(str(u) for u in raw["user_ids"]),

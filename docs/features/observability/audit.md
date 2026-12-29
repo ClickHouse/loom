@@ -623,9 +623,13 @@ gives no page of its own.
 and the filters: a client reads no time or request id in it, and a cursor of another
 listing or caller, an edited one or one another build issued answers 422 `CURSOR_INVALID`,
 after which the client starts the listing again without a cursor. A page reads at most
-50,000 rows past its `limit`, and stops after 2 seconds once it has read 10,000. It then
-answers the rows it holds, possibly none, with a `next_cursor` to read on: a short page
-with a cursor says only that over 10,000 rows were left out.
+50,000 rows past its `limit`, more only to finish the write it ends inside, and stops
+after 2 seconds once it has read more than 10,000. It then answers the rows it holds,
+possibly none, with a `next_cursor` to read on: a short page with a cursor says only that
+at least 10,000 rows were left out. The cursor's length is the same whatever row it stands
+at and whatever filters it is bound to. The reads a page makes past its first are counted
+in no `Server-Timing`, so the ClickHouse statements and bytes it shows are the same whether
+rows were left out or not.
 
 A `namespace.restore` row that names where its snapshot was taken (`source_org`,
 `source_namespace`) and a `procedure.fork` row, which names the namespace of the original

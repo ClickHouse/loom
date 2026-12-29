@@ -26,7 +26,7 @@ import pytest
 
 from server.auth import sharing
 from server.auth.jwt import AuthInfo
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.cursors import decode_bound_key, decode_cursor, encode_cursor
 from server.core.errors import ValidationError
 from server.core.label_scope import LabelScope
@@ -69,11 +69,13 @@ def _log(*rows: AuditRow) -> list[AuditRow]:
 
 class _Store:
     """`audit_repo.list_page` over `rows`: the filters, the keyset and the limit; each read's
-    limit kept in `reads`."""
+    limit kept in `reads`, the request id of every row a read answered in `seen`, and each
+    read noted as one statement of 100 bytes a row (`request_work.note_ch_summary`)."""
 
     def __init__(self, rows: Sequence[AuditRow]) -> None:
         self.rows = _log(*rows)
         self.reads: list[int] = []
+        self.seen: set[str] = set()
 
     async def list_page(
         self,
@@ -87,7 +89,7 @@ class _Store:
         **_: Any,
     ) -> list[AuditRow]:
         self.reads.append(limit)
-        return [
+        found = [
             r
             for r in self.rows
             if (event_type is None or r.event_type == event_type)
@@ -95,6 +97,10 @@ class _Store:
             and (before is None or (r.ts, r.request_id) < before)
             and (write is None or (r.ts, r.request_id) == write)
         ][:limit]
+        self.seen.update(r.request_id for r in found)
+        n = len(found)
+        request_work.note_ch_summary({"read_rows": n, "read_bytes": 100 * n, "elapsed_ns": 1})
+        return found
 
 
 def _viewer(subject: str = "ops") -> AuthInfo:
@@ -196,10 +202,45 @@ async def test_a_page_fills_past_the_rows_the_caller_is_not_served(
     first = await handler.handle_audit_list(_asked(limit=2))
     assert [r.request_id for r in first.rows] == ["shown-read-0007", "shown-read-0005"]
     assert first.next_cursor is not None
-    # The first read is of the page's size and one more, the next four times as many.
-    assert store.reads[:2] == [3, 9]
+    # The first read is of the page's size, one more and the row it looks ahead to; the
+    # next of four times as many.
+    assert store.reads[:2] == [4, 13]
     rest = await handler.handle_audit_list(_asked(limit=2, cursor=first.next_cursor))
     assert [r.request_id for r in rest.rows] == ["shown-read-0004"] and rest.next_cursor is None
+
+
+async def test_a_page_that_leaves_no_row_out_takes_one_read(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first read holds the page and the served row after it, so a page with a next
+    one and nothing left out reads once. A first read of the page's size alone fails
+    here: it reads again to learn that a served row follows."""
+    store = _store(monkeypatch, *(_row(n, hidden=False) for n in range(1, 6)))
+    page = await handler.handle_audit_list(_asked(limit=2))
+    assert [r.request_id for r in page.rows] == ["shown-read-0005", "shown-read-0004"]
+    assert page.next_cursor is not None and store.reads == [4]
+
+
+async def test_a_pages_counted_work_is_the_same_with_or_without_rows_left_out(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`Server-Timing` shows the statements and bytes the request's work bag counts. A page
+    that reads on past rows left out does so as private work, so the counted statements
+    and bytes are those of its first read either way. A page that counted every read fails
+    here: its statement count would tell that rows were left out."""
+    shown = [_row(n, hidden=False) for n in (7, 4, 3, 1)]
+    counted = []
+    for hidden in ([], [_row(6, hidden=True), _row(5, hidden=True)]):
+        _store(monkeypatch, *shown, *hidden)
+        bag = request_work.begin()
+        try:
+            page = await handler.handle_audit_list(_asked(limit=2))
+        finally:
+            request_work._current.set(None)
+        assert [r.request_id for r in page.rows] == ["shown-read-0007", "shown-read-0004"]
+        assert page.next_cursor is not None
+        counted.append((bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes))
+    assert counted[0] == counted[1] == (1, 4, 400)
 
 
 async def test_a_page_stops_at_its_scan_bound_with_a_cursor_that_tells_nothing(
@@ -215,19 +256,39 @@ async def test_a_page_stops_at_its_scan_bound_with_a_cursor_that_tells_nothing(
     hidden = [_row(n, hidden=True) for n in range(11, 31)]
     store = _store(monkeypatch, *hidden, _row(10, hidden=False), _row(9, hidden=True))
     pages = await _walk(_asked(limit=1))
-    assert [[r.request_id for r in p.rows] for p in pages] == [[], [], ["shown-read-0010"]]
-    # Each bounded page reads 1, 4 and 4 rows (each read asks one more): 8 past its size.
-    assert store.reads[:6] == [2, 5, 5, 2, 5, 5]
+    assert [[r.request_id for r in p.rows] for p in pages] == [[], [], [], ["shown-read-0010"]]
+    # Each bounded page reads 2 rows past its size, then the 4 left of its bound of 6, the
+    # row each read looks ahead to included (each read asks one more).
+    assert store.reads[:6] == [3, 5, 3, 5, 3, 5]
     for page in pages[:-1]:
         assert page.next_cursor is not None and _tells_of(page.next_cursor, hidden) == []
         assert audit_pages.opened(handler.list_scope(_asked(limit=1)), page.next_cursor)
 
 
+async def test_a_page_reads_no_more_than_its_scan_bound(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each read past the first takes at most what is left of `SCAN_ROWS_MAX`, so a page
+    reads its own size and that bound, the row its last read looks ahead to included, and
+    no row more. A read of four times the last, or of `READ_ROWS_MAX`, past the bound
+    fails here."""
+    from server.insights.app import audit_pages
+
+    monkeypatch.setattr(audit_pages, "SCAN_ROWS_MAX", 50)
+    monkeypatch.setattr(audit_pages, "READ_ROWS_MAX", 30)
+    store = _store(monkeypatch, *(_row(n, hidden=True) for n in range(1, 201)))
+    page = await handler.handle_audit_list(_asked(limit=1))
+    assert page.rows == [] and page.next_cursor is not None
+    assert store.reads == [3, 9, 31, 11]
+    assert len(store.seen) == 1 + 50
+
+
 async def test_a_page_stops_at_its_time_bound_once_it_read_past_its_size(
     viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Past `SCAN_S` a page stops only once it has read `SCAN_ROWS_MIN` rows past its own
-    size, so a page cut short by time says only that more rows than that were left out."""
+    """Past `SCAN_S` a page stops only once it has read more than `SCAN_ROWS_MIN` rows past
+    its own size, so a page cut short by time says only that at least that many rows were
+    left out."""
     from server.insights.app import audit_pages
 
     clock = ManualClock()
@@ -238,6 +299,7 @@ async def test_a_page_stops_at_its_time_bound_once_it_read_past_its_size(
 
     monkeypatch.setattr(audit_pages, "elapsed_s", elapsed)
     monkeypatch.setattr(audit_pages, "SCAN_ROWS_MIN", 4)
+    monkeypatch.setattr(audit_pages, "READ_ROWS_MAX", 4)
     hidden = [_row(n, hidden=True) for n in range(2, 11)]
     store = _store(monkeypatch, *hidden, _row(1, hidden=False))
     first = await handler.handle_audit_list(_asked(limit=1))
@@ -245,8 +307,9 @@ async def test_a_page_stops_at_its_time_bound_once_it_read_past_its_size(
     assert _tells_of(first.next_cursor, hidden) == []
     pages = await _walk(_asked(limit=1, cursor=first.next_cursor))
     assert [r.request_id for p in pages for r in p.rows] == ["shown-read-0001"]
-    # The first page reads 1 row, past the time bound, then 4 more, where it stops.
-    assert store.reads == [2, 5, 2, 5]
+    # The first page reads 2 rows past its size, within the time bound's 4, then 4 more,
+    # past the time bound, where it stops.
+    assert store.reads == [3, 5, 3, 5]
 
 
 async def test_a_cursor_of_another_listing_an_edited_one_or_the_previous_builds_is_refused(
