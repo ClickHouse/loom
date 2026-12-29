@@ -8,6 +8,7 @@ import pytest
 from loom import file_headers, file_passage_terms, file_passages
 from loom.file_sources import _digest
 
+from tests.unit.test_sdk_file_handoffs import _catalog as _calls
 from tests.unit.test_sdk_file_sources import _COMMIT, _catalog
 
 _REPORT = (
@@ -263,28 +264,47 @@ _DELIVERY = (
     "Where does finishing reject a muted session, and when does the monitor receive the recorded samples?"
 )
 _CALL = "session.audio_monitor(session.recorded_samples)"
+_SETUP = (
+    "def prepare(session, monitor):\n"
+    "    if monitor:\n        session.audio_monitor = monitor\n"
+    "        session.recorded_samples = []\n    return session\n"
+)
+_PUBLISH = (
+    "def publish(session):\n    if session.ready:\n        " + _CALL + "\n    return session\n"
+)
 
 
-def _audio(statement: str, query: str = _DELIVERY) -> tuple[str, ...]:
+def _audio(
+    statement: str = _CALL,
+    query: str = _DELIVERY,
+    *,
+    setup: str = _SETUP,
+    publish: str = _PUBLISH,
+    field: str = "recorded_samples",
+    split: bool = False,
+) -> tuple[str, ...]:
     text = {
         "src/main.py": (
             "def finish_session(session, monitor):\n"
             "    if session.muted:\n        raise ValueError()\n"
             "    prepare(session, monitor)\n    return publish(session)\n"
         ),
-        "src/setup.py": (
-            "def prepare(session, monitor):\n"
-            "    if monitor:\n        session.audio_monitor = monitor\n"
-            "        session.recorded_samples = []\n    return session\n"
-        ),
-        "src/result.py": (
-            "def publish(session):\n    if session.ready:\n        "
-            + statement
-            + "\n    return session\n"
-        ),
+        "src/setup.py": setup.replace("recorded_samples", field),
+        "src/result.py": publish.replace(_CALL, statement).replace("recorded_samples", field),
         "src/other.py": "def clean():\n    return None\n",
     }
-    catalog = _catalog(text, links=[[0, 1, 0, "calls"], [0, 2, 0, "calls"]])
+    if split:
+        text["src/main.py"] = text["src/main.py"].replace(
+            "    return publish",
+            "    return session\n\ndef next_step(session):\n    return publish",
+        )
+    catalog = _calls(
+        text,
+        (
+            (0, 0, 1, int(not setup.startswith("def prepare"))),
+            (0, int(split), 2, int(not publish.startswith("def publish"))),
+        ),
+    )
     source = catalog.with_sources(text, expected_commit=_COMMIT)
     assert source
     return source.shortlist(query, expected_commit=_COMMIT)
@@ -294,6 +314,7 @@ def test_invoking_a_recipient_distinguishes_it_from_the_setup_call() -> None:
     assert _audio(_CALL) == ("src/main.py", "src/result.py")
     setting = _DELIVERY.replace("when does the monitor receive", "where does the monitor store")
     assert _audio(_CALL, setting) == ("src/main.py", "src/setup.py")
+    assert not _audio(split=True)
 
 
 @pytest.mark.parametrize(
@@ -304,12 +325,58 @@ def test_invoking_a_recipient_distinguishes_it_from_the_setup_call() -> None:
         "session.audio_monitor(session.unrelated)",
         "session.new_monitor(session.recorded_samples)",
         _CALL + "\n        session.old_monitor(session.recorded_samples)",
+        _CALL + "\n        session.old_monitor( session.recorded_samples )",
+        _CALL + "\n        session.old_monitor(session.recorded_samples) # other",
+        _CALL + "\n        session.old_monitor(\n            session.recorded_samples\n        )",
         '"""\n' + _CALL + '\n"""',
         "# " + _CALL + "\n        pass",
     ],
 )
 def test_a_field_mention_cannot_prove_delivery(statement: str) -> None:
     assert not _audio(statement)
+
+
+@pytest.mark.parametrize(
+    "field", ["recorded_count", "rejected_samples", "audio_samples", "recorded_sample_count"]
+)
+def test_partial_argument_names_cannot_identify_the_input(field: str) -> None:
+    assert not _audio(field=field)
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        "session.AUDIO_MONITOR = monitor",
+        "session.audio_monitor = None",
+        "session.audio_monitor = other_monitor",
+        "audio_monitor = monitor",
+        "other.audio_monitor = monitor",
+        "session.old_monitor = monitor\n        check(session.audio_monitor)",
+    ],
+)
+def test_the_recipient_must_be_written_on_the_object_holding_the_argument(binding: str) -> None:
+    assert not _audio(setup=_SETUP.replace("session.audio_monitor = monitor", binding))
+
+
+def test_a_qualified_pair_requires_both_values_on_the_recipient_object() -> None:
+    query = _DELIVERY.replace("recorded samples", "raw and normalized streams")
+    call = "session.audio_monitor(session.audio, session.normalized_audio)"
+    only_one = _SETUP.replace("recorded_samples", "normalized_audio")
+    both = only_one.replace("    return session", "        session.audio = []\n    return session")
+    assert _audio(call, query, setup=both) == ("src/main.py", "src/result.py")
+    assert not _audio(call, query, setup=only_one)
+
+
+@pytest.mark.parametrize("before", [False, True])
+@pytest.mark.parametrize("reader", [False, True])
+def test_an_adjacent_declaration_cannot_supply_the_read_or_write(
+    reader: bool, before: bool
+) -> None:
+    original, fn = (_PUBLISH, "publish") if reader else (_SETUP, "prepare")
+    extra = original.replace("def " + fn, "def elsewhere")
+    empty = f"def {fn}(session, monitor=None):\n    return session\n"
+    source = extra + empty if before else empty + extra
+    assert not (_audio(publish=source) if reader else _audio(setup=source))
 
 
 @pytest.mark.parametrize("recipient", ["progressHandler", "exceptionHandler"])

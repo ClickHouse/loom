@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Set
 
     from loom.file_passage_links import Link, Links
+    from loom.file_passage_terms import Delivery
     from loom.file_passages import Match
 
 
@@ -270,7 +271,7 @@ def _recipient(
     chosen: tuple[str, ...],
     ranked: list[_Partner],
     links: Links,
-    delivery: tuple[Link, int] | tuple[()],
+    delivery: Delivery | tuple[()],
 ) -> str:
     """Two unnamed callees can mention the same input. Only one passes it on."""
     call = ranked[0].edge
@@ -284,23 +285,19 @@ def _recipient(
         for edge in links.get((min(caller, path), max(caller, path)), ())
     ):
         return chosen[1]
-    if not delivery:
+    if not delivery or caller not in delivery.callers:
         return ""
-    state, section = delivery
-    writer, target = (state.a, state.b) if state.from_left else (state.b, state.a)
+    writer, target = delivery.writer, delivery.reader
     if target in chosen:
-        return chosen[1]
+        return chosen[1] if call.symbol == delivery.read else ""
     other = ranked[1].edge
-    write = (state.left if state.from_left else state.right)[0][1] - 1
     if (
         chosen != (caller, writer)
-        or not any(lo <= write < hi for lo, hi in (call.right if call.from_left else call.left))
+        or call.symbol != delivery.write
         or ranked[1].file.whole.path != target
         or not other
+        or other.symbol != delivery.read
         or not _sibling(call, other)
-        or not any(
-            lo <= section < hi for lo, hi in (other.right if other.from_left else other.left)
-        )
     ):
         return ""
     return target
@@ -314,7 +311,7 @@ def select(
     terms: tuple[Set[bytes], Set[bytes]],
     links: Links,
     *,
-    delivery: tuple[Link, int] | tuple[()] | None = None,
+    delivery: Delivery | tuple[()] | None = None,
 ) -> tuple[str, ...]:
     """Return an empty tuple when either action lacks evidence or the files are ambiguous."""
     if len(whole) < 2 or whole[0].score < 2.5 or not left or not right:

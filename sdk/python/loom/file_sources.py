@@ -2649,7 +2649,7 @@ class SourceCatalog:
             (first, second),
             self._passage_links,
             delivery=file_passage_terms.delivery(
-                self._passage_docs, right, observed, first, _digest
+                self.catalog, self._passage_docs, right, observed, first, _digest
             ),
         )
         docs = [d for d in self._passage_docs if d.path in selected]
