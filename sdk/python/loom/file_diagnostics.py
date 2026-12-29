@@ -340,9 +340,11 @@ def _writes(value: Node | None, sink: str, binding: str = "") -> bool:
     ):
         return False
     args = _steps(value.child_by_field_name("arguments"))
-    return (
-        len(args) == 1 and args[0].type == "string_literal" and bool(_text(args[0])[1:-1].strip())
-    )
+    if len(args) != 1 or args[0].type != "string_literal":
+        return False
+    text = _text(args[0])[1:-1]
+    # Neither a control escape nor a line continuation proves output.
+    return "\\" not in text and bool(text.strip())
 
 
 def display_method(mod: _Module, owner: str) -> tuple[str, list[Node]] | None:

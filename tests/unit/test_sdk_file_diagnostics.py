@@ -209,6 +209,10 @@ def test_a_unit_error_can_render_the_same_rejection_without_a_payload():
     }
     report = "Our record beginning with a sentinel is rejected if we append a pipe. "
     _assert_paths(texts, report + _REJECTED, False)
+    for escaped in (r"\n", r"\t", r"\x20", "\\\n  "):
+        empty = {**texts, _WRITE: texts[_WRITE].replace("bad sentinel", escaped)}
+        local = _catalog(empty).with_sources(empty, expected_commit=_HEAD)
+        assert local and not local.shortlist(report + _REJECTED, expected_commit=_HEAD)
 
 
 def test_multiple_parsers_can_reject_the_same_token_and_separator():
