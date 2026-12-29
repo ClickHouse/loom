@@ -5251,6 +5251,7 @@
 9d195752496e	SELECT count() AS n FROM loom.documents FINAL WHERE (org = {org:String} AND namespace IN {ns:Array(String)} AND blob_path != ? AND blob_erased_at IS NULL) AND namespace NOT IN {f_ns:Array(String)}
 9d2e02bc34c1	SELECT base, scope, item_key, version FROM loom.other_hnsw WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} LIMIT ?
 9d2f442474e1	SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked, reference, detail, attempts, steps_completed, requested_at, failure_reason, completed_at, residue_count, resid
+9d365e369670	SELECT maxIf(pass_finished, status != ? AND startsWith(process, {host:String})) AS host_finished, maxIf(pass_finished, status != ?) AS finished, maxIf(pass_finished, status IN (?, ?)) AS succeeded FRO
 9d3780310efd	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_
 9d3c9a13c62c	SELECT toString(r.record_id) AS record_id, r.memory_key AS memory_key, r.updated_at AS updated_at, r.user_id AS user_id FROM loom.memory_records AS r FINAL WHERE r.org = {org:String} AND (r.namespace
 9d4138cd6c9a	SELECT src_path, max(confidence) AS best_confidence FROM loom.code_test_map FINAL WHERE org = {org:String} AND namespace = {ns:String} AND test_path IN {paths:Array(String)} AND tombstoned_at IS NULL

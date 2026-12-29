@@ -264,7 +264,7 @@ def test_a_pass_a_stop_cut_is_not_the_last_pass() -> None:
 
 @pytest.mark.parametrize(
     ("host_finished", "finished"),
-    [(datetime(2026, 3, 2, 7), datetime(2026, 3, 2, 7)), (datetime(1970, 1, 1), DAY_OLD)],
+    [(datetime(2026, 3, 1, 7), datetime(2026, 3, 1, 7)), (datetime(1970, 1, 1), DAY_OLD)],
     ids=["this-host", "family"],
 )
 @pytest.mark.asyncio

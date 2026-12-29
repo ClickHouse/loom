@@ -547,12 +547,12 @@ async def latest_rows(
     return out
 
 
-# When this worker last finished a pass, on the host `host` names ('' for any; `process`
-# is `hostname:pid`) and in the whole family, and last finished one that ended ok or idle,
-# in this process's deployment family (every colour of `deploy:workers:*`, never an iso or
-# a bench server's rows): a restart does not restart a long interval, and the worker's
-# success age starts at its last success. A pass the process stopped mid-way (`cancelled`)
-# is not a finished one: the next pass is due from the one before it.
+# This worker's last finished pass in this process's deployment family (every colour of
+# `deploy:workers:*`, never an iso or a bench server's rows), the same on the host `host`
+# names ('' for any; `process` is `hostname:pid`), and its last pass that ended ok or idle:
+# the first pass after a restart is due an interval after the last finished one, and the
+# success age starts at the last success. A `cancelled` pass, one a stop cut, is not
+# finished: the next pass is due from the one before it.
 LAST_PASSES_SQL = f"""
 SELECT maxIf(pass_finished, status != 'cancelled' AND startsWith(process, {{host:String}}))
            AS host_finished,

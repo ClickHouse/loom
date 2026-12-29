@@ -369,9 +369,9 @@ class WorkerSupervisor:
         # carries loom.operation=worker.<name> (per-repo code adds org/ns).
         set_worker_identity(spec.name)
         deadline = spec.deadline_seconds()  # refreshed at each pass's admission
-        stagger, state = await _begin_loop(spec)
-        if stagger > 0:
-            await self._sleep_or_drain(stagger)
+        boot_wait, state = await _begin_loop(spec)
+        if boot_wait > 0:
+            await self._sleep_or_drain(boot_wait)
 
         while not self._stopping.is_set():
             if (held := _hold_back(spec)) is not None:
@@ -656,6 +656,7 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
     last pass and last success, which the due time and the success age share; a held
     worker uses neither and skips that read."""
     stagger = first_pass_delay(spec)
+    boot_wait = stagger
     state = LoopState()
     objective = _success_objective(spec)
     held = held_for_llm(spec.needs_llm)
@@ -665,13 +666,13 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
         # Offset by its name, a phase the held workers keep between looks, so an LLM
         # coming into force does not start them all in one second.
         recheck = _llm_recheck_seconds(spec)
-        stagger = _name_phase(spec, recheck)
+        boot_wait = _name_phase(spec, recheck)
     elif stagger > 0 and await first_pass_is_due(spec):
         log.info("%s: first pass is due — running now instead of after the boot wait", spec.name)
-        stagger = 0.0
+        boot_wait = 0.0
         state.trigger = "first_pass"
     elif stagger > 0 and last is not None and last.finished is not None:
-        stagger, state.trigger = _delay_until_due(spec, stagger, last.finished)
+        boot_wait, state.trigger = _delay_until_due(spec, stagger, last.finished)
     # A workers pod's sharded worker continues where this pod's last pass stopped: each pod
     # runs its own entries.
     state.cursor = await status_store.resume_cursor(spec.name, this_host=_runs_sharded(spec))
@@ -679,7 +680,7 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
         # The age starts at the last success, or at the process start when none is
         # recorded, so a worker that never succeeds still crosses its objective.
         _publish_success(spec, last.succeeded.timestamp() if last.succeeded else None)
-    return stagger, state
+    return boot_wait, state
 
 
 async def _last_passes(spec: WorkerSpec) -> status_store.LastPasses:
