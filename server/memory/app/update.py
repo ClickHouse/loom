@@ -282,7 +282,9 @@ async def handle_memory_update_by_id(
             # it; to anyone else, the id holds no row.
             await share.refuse_unwritten(input.org, input.memory_id)
             return _no_live_row()
-        return MemoryUpdateByIdOutput(updated=False)
+        # A lookup by the id serves no row: its answer is `_no_live_row`'s. A caller in
+        # process named the namespace, and its call keeps its own note and marks.
+        return _no_live_row() if in_namespace is None else MemoryUpdateByIdOutput(updated=False)
     refuse_wildcard_row(namespace)
     existing = await memory_repo.get_by_id(
         input.memory_id,
@@ -344,8 +346,10 @@ def _stated(
 
 def _no_live_row() -> MemoryUpdateByIdOutput:
     """memory.update_by_id's answer for an id whose namespace the caller writes and that
-    names no live row there. It is the answer for an id no namespace holds, so the call's
-    ledger row names no namespace either (`request_work.drop_row_namespace`)."""
+    names no live row there, and for one whose lookup found no namespace the caller writes
+    it in. It is the answer for an id no namespace holds, so the call's ledger row names
+    no namespace either and the answer carries no `mirrored` mark
+    (`request_work.drop_row_namespace`)."""
     request_work.drop_row_namespace()
     return MemoryUpdateByIdOutput(updated=False)
 

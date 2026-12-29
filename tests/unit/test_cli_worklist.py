@@ -140,6 +140,14 @@ READS = {
         "call memory.get_by_id memory_id=REF",
         "; its names_replaced says what was replaced",
     ),
+    # The source's stored bindings, which a new accountable person is named in.
+    "accountable_person_needed": (
+        "call knowledge.source.inspect name=SOURCE --namespace team",
+        "SOURCE: a row's target key, listed with `--kind accountable_person_needed`; its"
+        " audience_admission lists each bot's bindings, and a namespace admin names a new"
+        " accountable person with `knowledge.source.update` audience_admission after its"
+        " dry run",
+    ),
     # The close takes the run and the labeler; the list reads the run's labels and notes.
     "answer_report": (
         "call assistant.feedback.list run_id=RUN include_notes:=true --namespace team",
@@ -875,8 +883,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " row's first cell, listed with `--kind extractor_audit_due`; label its samples on"
         " Review queue → Link audits in the dashboard)"
     )
-    # Twenty-one kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 21
+    # Twenty-two kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 22
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)

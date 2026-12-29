@@ -1024,10 +1024,9 @@ async def _backfill_missing(
 ) -> tuple[HealResult | None, dict[str, str]]:
     """A path in scope the index has no row for (the prefix list widened, or the walk never
     reached it) is ingested at head, up to `limit` paths of the heal budget. Each round
-    records in `owed` the paths that ingest may index before it writes them
-    (`owe_dependents`); a refused file writes no symbol, so no dependent's answer changes.
-    Returns the heal and the paths ingest refused, recorded so the next measure leaves each
-    out until its bytes change (`code_ingest_refusals`)."""
+    records its paths in `owed` before it reads them (`owe_dependents`). Returns the heal
+    and the paths ingest refused, recorded so the next measure leaves each out until its
+    bytes change (`code_ingest_refusals`)."""
     from server.code.app.index.reconcile import backfill_missing, owe_dependents
     from server.embedding.embedder import get_embedder
 
@@ -1061,10 +1060,11 @@ def _count_heal(result: CodeIngestResult, cfg: Any, healed: HealResult, planned:
 
 
 def _owed_after_backfill(found: Any, backfilled: HealResult | None) -> int:
-    """What the next reconcile of this commit will measure as missing: each file the
-    backfill ingested is answered, indexed or recorded as refused. Untried, failed and
-    cancelled paths stay owed, as does a path whose blob read answered missing
-    (`HealResult.no_source_paths`), which `files` does not count."""
+    """What the next reconcile of this commit will measure as missing, each file the
+    backfill ingested counted as answered: indexed or recorded as refused. A round whose
+    writes were dropped (an error of the heal) can leave its files missing, which this count
+    does not see. Untried, failed and cancelled paths stay owed, as does a path whose blob
+    read answered missing (`HealResult.no_source_paths`), which `files` does not count."""
     return max(0, len(found.missing) - (backfilled.files if backfilled is not None else 0))
 
 

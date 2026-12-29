@@ -183,8 +183,9 @@ class ProvenValue(BaseModel):
     # The statement with its literals written `{pN:Type}`.
     statement: str = Field(max_length=65_536)
     params: list[ProvenParam] = Field(max_length=PARAMS_MAX)
-    # The value each parameter held, by name.
-    example: dict[str, str | int | float] = Field(max_length=PARAMS_MAX)
+    # The value each parameter held, by name. A statement with no parameter holds none,
+    # and a ClickHouse read serves its record without the empty object.
+    example: dict[str, str | int | float] = Field(default_factory=dict, max_length=PARAMS_MAX)
     statement_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     # The sha256 of the statement's shape (`sqltext.parameterize`).
     shape: str = Field(pattern=r"^[0-9a-f]{64}$")

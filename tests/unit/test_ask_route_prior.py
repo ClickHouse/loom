@@ -148,7 +148,7 @@ def test_the_request_fields_are_projected_for_the_ledger() -> None:
             default_answer_chars=1200,
             consistency="inline",
         ).model_dump(exclude_none=True),
-        None,
+        MemoryAskInput,
     )
     assert args["route_prior_max_cheap"] == "0.2" and args["default_answer_chars"] == "1200"
     assert args["consistency"] == "inline"

@@ -246,6 +246,13 @@ request and output fields. Worker passes write rows with `kind='worker'`. The st
 recall an MCP `initialize` runs writes none ([MCP](../../reference/mcp.md)).
 [Cost and usage](./cost-and-usage.md) is built on this table.
 
+Under the name of a measurement, a count, a flag, a mode or a fixed word
+(`event_args.UNPLACED_ROW_KEYS`), `args` copies an argument only where its op declares the
+field and the field takes the value sent, and never a map. Under `consumer` and
+`traffic_class` it holds the client's tag and the class word as the server reads them of the
+call, and under `source_id` the source the request proved, or on a worker row the source its
+pass ran for, never an argument.
+
 The row of a request that wrote, removed or was served a labelled row, one stored in a
 derived shadow or carrying a removal, keeps no payload: an empty `memory_key`, and of
 `args` its closed outcome status, the request's numeric work counters and waits, its
@@ -549,10 +556,13 @@ the caller holds the op's role there, and its row keeps its `memory_key` and its
 as its first call's row does. Until a handler's check, or the check of the namespace a
 stored result records, has placed it, the row of a call addressed by a row's id, or
 to an op that names a namespace the gate does not check, keeps of the call's arguments only
-its measurements, counts, flags and modes, and of its answer's identifier entries the same
-kinds of key and no list under one: it holds no `memory_key`, no id, key, path, hash or
-version its answer states, none of the members a `code.repo_group.set` answer lists in
-`removed`, and of the error of a call the gate admitted its code and class ([after the
+the measurements, counts, flags and modes its op declares, with the `consumer` tag and the
+`traffic_class` word the server reads of any call, which stand on such a row whether or not
+its op declares them, and the digest and length of a text sent under `outcome`, and of its
+answer's identifier entries the same kinds of key and no list under one: it holds no
+`memory_key`, no id, key, path, hash or version its answer states, none of the members a
+`code.repo_group.set` answer lists in `removed`, and of the error of a call the gate
+admitted its code and class ([after the
 handler](../../architecture/system-overview.md#http)). An `org` or a `namespace` in the body
 of an op whose input has no such field names nothing on the row. A call that names no org
 and is refused before the gate is recorded under the token's org, or with no token under the

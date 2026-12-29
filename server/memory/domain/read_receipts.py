@@ -68,7 +68,9 @@ class Item(NamedTuple):
     the read that produced it held none (a passage of the row, not the row), None when
     the answer names the row without a version. `source_id` names the source the item
     came from; a live operation's leg carries the digest of its operation and parameters
-    (`op_digest`) and the size of its result, never a value. `sha256` is a content hash
+    (`op_digest`) and the size of its result, never a value, and a mirrored copy a bot's
+    read admitted under a bound group audience carries the digest of the group's member
+    set there (`audience_admission.members_digest`). `sha256` is a content hash
     the answer itself carries (a code unit's body hash), recorded where no note of the
     item's version holds one."""
 

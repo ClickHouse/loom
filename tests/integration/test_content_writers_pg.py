@@ -11,7 +11,8 @@ died, with `withdrawn` heads the document's head never reads, and a write retrie
 seals a version of its own past the withdrawn one; a take whose predecessor's log expired
 marks the recount; a take ends a newest epoch that holds no row with a closing row; a write
 forwarded through the listener lands, and a handover on request stops the holder until the
-hand-back; an idle lease is released; the lease sweep keeps writer rows; a vector the
+hand-back; an operation cancelled inside its take wait stops renewing the lease and lets a
+released row go; an idle lease is released; the lease sweep keeps writer rows; a vector the
 embedder returned lands while its version is live and is dropped once it ended; and a change
 of bucket count takes every lease of the namespace, by a handover that waits for a take
 still running and from a write that won the row after the change read it, after which each
@@ -591,6 +592,55 @@ async def test_a_forward_lands_through_the_listener_and_a_handover_stops_the_hol
         assert _bucket(entry).epoch == 2
     finally:
         await listener.stop()
+
+
+async def test_an_operation_cancelled_inside_its_take_wait_lets_its_row_go(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An operation cancelled while it waits out its take stops renewing the lease. A row it
+    took released is released again, so the bucket writes at once, with no restart; one it
+    took from a holder that stopped unheard is left to expire, keeping that wait."""
+    entry = await _namespace(shards, "cw-cancelled")
+    org, namespace = entry.org, entry.namespace
+    name = cw.lease_name(entry.org_id, entry.ns_id, 0)
+    # Set where a take would start the renewer, which the test replaces with its own ticks:
+    # the lease is held from then on.
+    holding = asyncio.Event()
+    monkeypatch.setattr(cw, "_start_renewer", holding.set)
+
+    async def cancelled_take() -> leases.RowLease:
+        holding.clear()
+        taking = asyncio.create_task(cw.take_for_operation(org, namespace, 0))
+        await asyncio.wait_for(holding.wait(), 30)
+        lease = cw._writers.operations[(org, namespace, 0)]
+        row = await leases.writer_row(name)
+        assert row is not None and not row.stale and row.nonce == lease.nonce
+        taking.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await taking
+        assert not cw.operation_holds(org, namespace, 0)
+        return lease
+
+    # The placed row is released; under local durability its take waits the TTL too.
+    monkeypatch.setattr(settings, "pg_durability", "local")
+    await cancelled_take()
+    row = await leases.writer_row(name)
+    assert row is not None and row.released
+    monkeypatch.setattr(settings, "pg_durability", "synchronous")
+    assert await cw.write(org, namespace, 0, [_write(entry, "first")]) == [None]
+
+    # Its holder dies: this process forgets it, and its row expires.
+    monkeypatch.setattr(cw, "_writers", cw._Writers(pod_address="127.0.0.1:2"))
+    await pg.execute(
+        "UPDATE loom.leases SET renewed_at = now() - interval '2 hours' WHERE name = $1", name
+    )
+    lease = await cancelled_take()
+    row = await leases.writer_row(name)
+    assert row is not None and row.nonce == lease.nonce and not row.released
+    renewed_at = "SELECT renewed_at FROM loom.leases WHERE name = $1"
+    before = await pg.fetchval(renewed_at, name)
+    await cw.renew_once()
+    assert await pg.fetchval(renewed_at, name) == before
 
 
 async def test_an_idle_lease_is_released_with_its_closing_record(shards: Shards) -> None:

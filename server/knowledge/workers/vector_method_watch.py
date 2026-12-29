@@ -12,11 +12,13 @@ follows the method of the memory scopes and no set writes it (`READ_ONLY`): it i
 on what it serves, its chunk graph or its chunk copy's clusters read from the chunk
 index's own state, and told no method. A scope serving `ivf` is judged by the clusters
 and probes its serving generation's `generation` row records, a memory scope's the
-namespace's, whose one build clusters both memory scopes' rows, and a documents shadow's
-its target's of the scope `derived`. A documents shadow's clusters are trained within its
+namespace's, whose one build clusters both memory scopes' rows, and a derived shadow's
+its target's of the scope `derived`, whose method rows hold a memory shadow's method for
+both its memory scopes. A documents or memory shadow's clusters are trained within its
 label sets, so the pass reads its copy rows by label set once it reaches the scan
-threshold: a set below it, set 0 among them, trains none and every read takes it whole,
-and a read routes its probes within each set the generation row's runs cluster.
+threshold (a memory shadow's, those its build copies until it serves them): a set below
+it, set 0 among them, trains none and every read takes it whole, and a read routes its
+probes within each set the generation row's runs cluster.
 
 A recommendation names the scope's scan as it reads (`methods.scope_scan`): the class's,
 `codes_first` where the base column carries a codec, else `exact`, and a derived shadow's
@@ -27,8 +29,9 @@ it waits for, a ClickHouse release below the floor or unread, a document namespa
 index to place anew while every index table it could take is at its part budget or the
 org's share of it or their parts are unread, or a graph past the memory budget or the
 org's share of it beside the graphs already held. Nor is `ivf` named where
-the set would refuse it: every index off, below the set's migration (for a documents
-shadow, also the one from which every erasure drops its clusters), or a router past
+the set would refuse it: every index off, below the set's migration (for a derived
+shadow, also the one from which every erasure drops its clusters, and for a memory
+shadow the one from which every writer copies its memories), or a router past
 that budget or share beside the graphs already held; a graph in place does not hold it
 back, since a move to it keeps the graph serving until its recall check passes. The slot
 names the refusal of either in `graph_refused` instead. A memory scope's `ivf` clusters
@@ -74,6 +77,7 @@ from server.core.vectors.index import budget, classes, methods, placement, thres
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import (
     CHUNKS_SCOPE,
+    DERIVED_SCOPE,
     MEMORY_SCOPES,
     VECTOR_CLASSES,
     Method,
@@ -93,7 +97,9 @@ from server.knowledge.store import vector_copy as copy_repo
 from server.knowledge.store import vector_index as chunk_index
 from server.knowledge.store import vector_method_watch as store
 from server.memory.app import class_index_build
+from server.memory.app import shadow_clusters as memory_shadow_clusters
 from server.memory.app import vector_index_build as memory_vector_index_build
+from server.memory.domain.vector_copy import MEMORY_SHADOW_MIGRATION
 from server.memory.domain.vector_index import (
     INDEX_SPECS,
     MEMORY_CHUNK_INDEX,
@@ -131,7 +137,17 @@ _PENDING: Final[Mapping[methods.MethodPhase, report.PendingBuild]] = {
     "verifying": "building",
 }
 
+# The migration every process runs before a set of a derived shadow's `ivf`, by the
+# class whose shadow rows it clusters: the one from which every erasure drops a shadow's
+# clusters, and for memory the one from which every writer copies a shadow's memories.
+_SHADOW_IVF_MIGRATIONS: Final[Mapping[VectorClass, int]] = {
+    "documents": SHADOW_CLUSTERS_MIGRATION,
+    "memory": max(SHADOW_CLUSTERS_MIGRATION, MEMORY_SHADOW_MIGRATION),
+}
+
 ScopeKey = tuple[VectorClass, str, str, str]  # (class, org, namespace, scope)
+# (class, org, shadow): a derived shadow's rows of one class.
+ShadowKey = tuple[VectorClass, str, str]
 # (class, org, namespace, `generation` slot): the clusters an `ivf` scope reads.
 Route = tuple[VectorClass, str, str, str]
 
@@ -139,7 +155,7 @@ Route = tuple[VectorClass, str, str, str]
 class _Routed(NamedTuple):
     """What the `generation` row of the clusters a scope serving `ivf` reads records: its
     clusters, the probes its reads take, the larger of the settings' and its build's
-    recall check's, and a documents shadow's runs of cluster ids by label set."""
+    recall check's, and a derived shadow's runs of cluster ids by label set."""
 
     clusters: int = 0
     probes: int = 0
@@ -387,11 +403,12 @@ async def _pending_build(
         or (s.cls, s.scope) in rules.READ_ONLY
     ):
         return None
+    ns, scope = _method_at(s)
     change = await methods.plan(
         s.org,
-        s.namespace,
+        ns,
         s.cls,
-        s.scope,
+        scope,
         state.configured,
         clear=False,
         spec=s.spec,
@@ -468,34 +485,63 @@ def _generation_slot(s: Scope) -> str:
     """The `generation` row of the clusters a scope serving `ivf` reads, under the
     namespace of its slots (`methods.build_scope`): the namespace-wide one, which one
     build of a memory namespace's clusters writes for both its scopes, memory's
-    `chunks`' own, its chunk copy's, or a documents shadow's target's of the scope
-    `derived` (`methods.SHADOW_GENERATION_SLOT`)."""
+    `chunks`' own, its chunk copy's, or a documents or memory shadow's target's of the
+    scope `derived` (`methods.SHADOW_GENERATION_SLOT`,
+    `methods.MEMORY_SHADOW_GENERATION_SLOT`)."""
     return methods.slot("generation", s.cls, methods.build_scope(s.cls, s.at.slot_scope, "ivf"))
 
 
 def _clustered_shadow(s: Scope) -> bool:
-    """Whether the scope is a documents shadow's, whose copy rows a set of `ivf` clusters
-    within their label sets (`shadow_clusters`)."""
-    return s.at.kind == "derived" and s.cls == "documents"
+    """Whether the scope is a documents or memory shadow's, whose copy rows a set of
+    `ivf` clusters within their label sets (`shadow_clusters`,
+    `memory_shadow_clusters`)."""
+    return s.at.kind == "derived" and s.cls in _SHADOW_IVF_MIGRATIONS
+
+
+def _method_at(s: Scope) -> tuple[str, str]:
+    """The (namespace, scope) whose rows hold the scope's method: a derived shadow's
+    target's scope `derived`, which holds a memory shadow's method for both its memory
+    scopes; the scope's own otherwise."""
+    return (s.at.namespace, DERIVED_SCOPE) if s.at.kind == "derived" else (s.namespace, s.scope)
+
+
+async def _set_rows(v: _Served, *, model: str) -> dict[int, int]:
+    """A shadow's copy rows of `model` by label set: a documents shadow's in its copy; a
+    memory shadow's in its copy once it serves `ivf`, whose build filled it and whose
+    writers keep it (`memory_shadow_clusters.copy_set_rows`), else those its build
+    copies, a value row and a key row of each live memory
+    (`memory_shadow_clusters.source_set_rows`), since no copy holds them yet."""
+    s = v.scope
+    if s.cls != "memory":
+        return await copy_repo.set_rows(s.org, s.namespace, model=model)
+    if v.serving == "ivf":
+        return await memory_shadow_clusters.copy_set_rows(s.org, s.namespace, model=model)
+    target = naming.target_of(s.namespace)
+    return await memory_shadow_clusters.source_set_rows(s.org, target, model=model)
 
 
 async def _shadow_sets(
-    scopes: Iterable[Scope], t: report.Thresholds, *, model: str
-) -> dict[tuple[str, str], dict[int, int]]:
-    """The copy rows of `model` by label set of each documents shadow at or past the scan
-    threshold, by (org, shadow), read `_STATE_READS` at a time: a smaller one's sets
-    train no clusters."""
-    keys = sorted(
-        {
-            (s.org, s.namespace)
-            for s in scopes
-            if _clustered_shadow(s) and s.rows >= t.scan_rows[s.cls]
-        }
-    )
-    found = await bounded_gather(
-        _STATE_READS, [copy_repo.set_rows(org, shadow, model=model) for org, shadow in keys]
-    )
+    served: Iterable[_Served], t: report.Thresholds, *, model: str
+) -> dict[ShadowKey, dict[int, int]]:
+    """The copy rows of `model` by label set of each documents or memory shadow at or
+    past the scan threshold, by (class, org, shadow), read `_STATE_READS` at a time: a
+    smaller one's sets train no clusters."""
+    shadows = {
+        (v.scope.cls, v.scope.org, v.scope.namespace): v
+        for v in served
+        if _clustered_shadow(v.scope) and v.scope.rows >= t.scan_rows[v.scope.cls]
+    }
+    keys = sorted(shadows)
+    found = await bounded_gather(_STATE_READS, [_set_rows(shadows[k], model=model) for k in keys])
     return dict(zip(keys, found, strict=True))
+
+
+async def _shadows_settable(served: Iterable[_Served]) -> dict[VectorClass, bool]:
+    """Whether every process runs the migration a set of a derived shadow's `ivf`
+    waits for (`_SHADOW_IVF_MIGRATIONS`), by each class with such a shadow."""
+    wanted = sorted({v.scope.cls for v in served if _clustered_shadow(v.scope)})
+    ch = get_client()
+    return {cls: await fleet_at(ch, _SHADOW_IVF_MIGRATIONS[cls]) for cls in wanted}
 
 
 async def _routes(served: Iterable[_Served]) -> dict[Route, _Routed]:
@@ -583,7 +629,7 @@ def _estimate(dry: reference.DryRun) -> report.BuildEstimate:
 
 def _ivf_estimate(j: _Judged) -> report.BuildEstimate:
     """What a set of `ivf` builds for the scope: the clusters of the rows its copy holds
-    (`_Judged.copy_rows`), a documents shadow's within its label sets, whose router's
+    (`_Judged.copy_rows`), a derived shadow's within its label sets, whose router's
     loaded bytes the budget weighs."""
     return _estimate(_dry_run("ivf", j.facts.cls, j.copy_rows, j.graph, j.sets))
 
@@ -671,8 +717,8 @@ class _Judged(NamedTuple):
     # The rows a set of `ivf` clusters: a memory namespace's private and shared scopes'
     # together, which one build clusters into one copy; the scope's own otherwise.
     copy_rows: int
-    # A documents shadow's copy rows by label set, which a build clusters set by set;
-    # None for every other scope.
+    # A documents or memory shadow's copy rows by label set, which a build clusters set
+    # by set; None for every other scope.
     sets: Mapping[int, int] | None
 
 
@@ -707,12 +753,8 @@ async def _pass() -> dict[str, int]:
     graphed = {(v.scope.org, v.scope.spec) for v in served if v.graph is not None}
     loaded = await _loaded_by(graphed)
     routes = await _routes(served)
-    shadow_sets = await _shadow_sets((v.scope for v in served), t, model=model)
-    # A set of a documents shadow's `ivf` waits for every process to drop its clusters on
-    # an erasure.
-    shadows_settable = not any(_clustered_shadow(v.scope) for v in served) or await fleet_at(
-        get_client(), SHADOW_CLUSTERS_MIGRATION
-    )
+    shadow_sets = await _shadow_sets(served, t, model=model)
+    shadows_settable = await _shadows_settable(served)
     copies, chunk_rows = _memory_rows(scopes)
     rebuilt = await _chunk_graph_rebuilt(served, values)
     judged: list[_Judged] = []
@@ -831,7 +873,8 @@ async def _served(
             scan = methods.class_scan(s.cls)
             out.append(_Served(s, scan, scan, None, 0, None))
             continue
-        state = methods.method_from(found, s.namespace, s.cls, s.scope)
+        ns, scope = _method_at(s)
+        state = methods.method_from(found, ns, s.cls, scope)
         graph = None
         if state.serving == "hnsw" and state.table:
             graph = graphs.get((state.table, s.org, s.namespace, s.scope))
@@ -890,8 +933,8 @@ async def _chunk_graph_rebuilt(
 
 
 class _Ivf(NamedTuple):
-    """What a scope's report weighs of `ivf` (`report.ScopeFacts`), and a documents
-    shadow's copy rows by label set (`_Judged.sets`)."""
+    """What a scope's report weighs of `ivf` (`report.ScopeFacts`), and a documents or
+    memory shadow's copy rows by label set (`_Judged.sets`)."""
 
     routed: _Routed
     clustered_sets: tuple[report.SetClusters, ...] | None
@@ -910,14 +953,14 @@ def _ivf_of(
     dims: int,
     t: report.Thresholds,
     refusal: report.GraphRefusal | None,
-    shadow_sets: Mapping[tuple[str, str], Mapping[int, int]],
-    shadows_settable: bool,
+    shadow_sets: Mapping[ShadowKey, Mapping[int, int]],
+    shadows_settable: Mapping[VectorClass, bool],
 ) -> _Ivf:
     """The `ivf` facts of a scope: the generation it reads (`_routes`), whether a set of
     `ivf` would serve it, the class's `refusal` of it, and what a build of its
-    `copy_rows` vectors of `dims` dimensions trains (`_ivf_build`). A documents shadow's
-    are read set by set (`shadow_sets`), and a set of its `ivf` is refused with
-    `fleet_upgrading` until `shadows_settable`."""
+    `copy_rows` vectors of `dims` dimensions trains (`_ivf_build`). A documents or memory
+    shadow's are read set by set (`shadow_sets`), and a set of its `ivf` is refused with
+    `fleet_upgrading` until `shadows_settable` says so of its class."""
     s = v.scope
     route = (s.cls, s.org, s.at.slot_namespace, _generation_slot(s))
     routed = routes.get(route, _Routed()) if v.generation else _Routed()
@@ -928,10 +971,10 @@ def _ivf_of(
     if _clustered_shadow(s):
         # A shadow below the scan threshold, whose sets the pass does not read, or whose
         # copy holds no row yet, trains no clusters: every read takes it whole.
-        sets = shadow_sets.get((s.org, s.namespace)) or {0: s.rows}
+        sets = shadow_sets.get((s.cls, s.org, s.namespace)) or {0: s.rows}
         # The label sets its serving generation clusters, at the rows they hold now.
         clustered = tuple((sets.get(r.set_id, 0), r.clusters) for r in routed.runs)
-        if refused is None and not shadows_settable:
+        if refused is None and not shadows_settable.get(s.cls, False):
             refused = "fleet_upgrading"
     built = _ivf_build(s.cls, copy_rows, dims, t, sets) if settable else (0, None)
     return _Ivf(routed, clustered, settable, refused, *built, sets)
@@ -946,7 +989,7 @@ def _ivf_build(
 ) -> tuple[int, tuple[report.SetClusters, ...] | None]:
     """The clusters an `ivf` build of `rows` vectors of `dims` dimensions trains, as the
     method op's dry run counts them, and the label sets they cluster: no clusters below
-    the scan threshold, where the copy reads as one cluster. A documents shadow's
+    the scan threshold, where the copy reads as one cluster. A derived shadow's
     (`sets`, its rows by label set) are trained within each set that holds the threshold
     (`reference.clustered_sets`), and its other sets, set 0 among them, are read whole;
     every other scope's clusters no sets (None)."""

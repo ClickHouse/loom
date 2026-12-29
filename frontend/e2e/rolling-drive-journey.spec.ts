@@ -188,6 +188,11 @@ test("a rolling Drive source keeps no copy past its window, purges every copy wi
     const mining = details.getByRole("region", { name: "Decision mining" });
     await expect(mining.getByRole("switch", { name: MINING })).not.toBeChecked();
     await expect(mining.getByText(ROLLING_MINING)).toBeVisible();
+    await expect(
+      mining.getByText(
+        "Off by default: this source keeps copies for a limited window, and decisions mined from it are removed with them.",
+      ),
+    ).toBeVisible();
   });
 
   // The oldest copy is younger than the window.

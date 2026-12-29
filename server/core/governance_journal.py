@@ -97,9 +97,10 @@ CONTENT_KEYS: Final = frozenset({"content", "text", "title", "summary", "query",
 # its append once the journal takes it (`governance_journal_store`): ids, the governance
 # tables' columns that name who made, holds or owns a row, a requester (an erasure's, a
 # source rule's) and the digest a long one is named by (`text_field`), an erasure's scope,
-# a blacklist pattern, and the person columns of a keep-out entry's row record. A person
-# hash is salted by the org alone, so a guessed email would reverse it; sealed, it reads
-# only while its month key exists.
+# a blacklist pattern, the person columns of a keep-out entry's row record, and a source's
+# audience bindings, whose members hold a digest of their accountable person's login
+# handle. A person hash is salted by the org alone, so a guessed email would reverse it;
+# sealed, it reads only while its month key exists.
 SEALED_KEYS: Final = frozenset(
     {
         "actor",
@@ -139,6 +140,7 @@ SEALED_KEYS: Final = frozenset(
         "uid_sha256",
         "form_sha256",
         "selected",
+        "audience_admission",
     }
 )
 # A keep-out entry's columns that hold document and item address hashes, not a person's:

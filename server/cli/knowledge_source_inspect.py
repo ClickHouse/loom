@@ -610,6 +610,10 @@ MINING_REASONS = {
     "origin_not_listed": (
         "Off by default: {origin} sources are not mined until their decision quality check passes."
     ),
+    "rolling": (
+        "Off by default: this source keeps copies for a limited window, and decisions mined "
+        "from it are removed with them."
+    ),
     "set_by_admin": "Set by an admin.",
 }
 MINING_DISCOVERING = (
