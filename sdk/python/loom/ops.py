@@ -199,6 +199,7 @@ OpName = Literal[
     "decision.outcome",
     "decision.pr_block",
     "decision.precedents",
+    "decision.purge_orphaned",
     "decision.record",
     "decision.review",
     "decision.review_queue",
@@ -846,6 +847,7 @@ OP_NAMES: tuple[str, ...] = (
     "decision.outcome",
     "decision.pr_block",
     "decision.precedents",
+    "decision.purge_orphaned",
     "decision.record",
     "decision.review",
     "decision.review_queue",
@@ -3025,6 +3027,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
         every_agent=True,
+    ),
+    "decision.purge_orphaned": OpSpec(
+        "decision.purge_orphaned",
+        "DecisionPurgeOrphanedInput",
+        "DecisionPurgeOrphanedBody",
+        "DecisionPurgeOrphanedOutput",
+        False,
+        "admin",
+        "experimental",
+        2000,
+        True,
+        False,
     ),
     "decision.record": OpSpec(
         "decision.record",
@@ -20529,6 +20543,29 @@ class DecisionPrecedentsOutput(TypedDict, total=False):
     embedding_model: NotRequired[str]
 
 
+class DecisionPurgeOrphanedInput(TypedDict, total=False):
+    "Delete a collection's orphaned decisions by the hash a dry run counted."
+
+    org: Required[str]
+    namespace: Required[str]
+    preview_sha256: NotRequired[str]
+
+
+class DecisionPurgeOrphanedBody(TypedDict, total=False):
+    "Delete a collection's orphaned decisions by the hash a dry run counted."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    preview_sha256: NotRequired[str]
+
+
+class DecisionPurgeOrphanedOutput(TypedDict, total=False):
+    count: Required[int]
+    capped: NotRequired[bool]
+    preview_sha256: Required[str]
+    queued: NotRequired[int]
+
+
 class DecisionRecordInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: Required[str]
@@ -26876,6 +26913,7 @@ class GraphNode(TypedDict, total=False):
     truncated: NotRequired[Optional[bool]]
     cut: NotRequired[Optional["NodeCut"]]
     live: NotRequired[Optional["EntityLive"]]
+    access: NotRequired[Optional[str]]
 
 
 class NodeCut(TypedDict, total=False):
@@ -37378,6 +37416,7 @@ class MemoryGetOutput(TypedDict, total=False):
     next: NotRequired[str]
     searched: NotRequired[str]
     namespace: NotRequired[str]
+    access: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     applied: NotRequired[list["Applied"]]
     unchanged: NotRequired[bool]
@@ -39564,6 +39603,7 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     status: NotRequired[Optional[str]]
     memory_id: NotRequired[str]
     namespace: NotRequired[str]
+    access: NotRequired[str]
     agent: NotRequired[str]
     user_id: NotRequired[str]
     session_id: NotRequired[str]
@@ -39815,6 +39855,7 @@ class MemoryHistoryOutput(TypedDict, total=False):
     next_cursor: NotRequired[Optional[str]]
     coverage: NotRequired[Optional["Coverage"]]
     decision_versions: NotRequired[list["DecisionVersionOut"]]
+    access: NotRequired[str]
 
 
 class MemoryHistoryRow(TypedDict, total=False):
@@ -40652,6 +40693,7 @@ class MemoryListInput(TypedDict, total=False):
     source_trace: NotRequired[Optional[str]]
     limit: NotRequired[int]
     offset: NotRequired[int]
+    mirror_cursor: NotRequired[Optional[str]]
     count_only: NotRequired[bool]
     preview_chars: NotRequired[int]
     sort_by: NotRequired[Literal["recency", "score"]]
@@ -40707,6 +40749,7 @@ class MemoryListBody(TypedDict, total=False):
     source_trace: NotRequired[Optional[str]]
     limit: NotRequired[int]
     offset: NotRequired[int]
+    mirror_cursor: NotRequired[Optional[str]]
     count_only: NotRequired[bool]
     preview_chars: NotRequired[int]
     sort_by: NotRequired[Literal["recency", "score"]]
@@ -40741,6 +40784,7 @@ class MemoryListOutput(TypedDict, total=False):
     entries: Required[list["MemoryListEntry"]]
     truncated: Required[bool]
     rows_read: NotRequired[int]
+    next_mirror_cursor: NotRequired[Optional[str]]
     total: NotRequired[int]
     today: NotRequired[int]
     namespace_version: NotRequired[str]
@@ -40800,6 +40844,7 @@ class MemoryListEntry(TypedDict, total=False):
     redaction_reason: NotRequired[Optional[str]]
     withheld: NotRequired[Optional[Literal["refused"]]]
     memory_key: Required[str]
+    access: NotRequired[str]
     memory_id: NotRequired[str]
     memory_type: Required[str]
     confidence: Required[float]
@@ -43432,6 +43477,7 @@ class MemoryTimelineEntry(TypedDict, total=False):
     created_at: Required[str]  # date-time as ISO-8601 text
     namespace: NotRequired[str]
     source_class: NotRequired[str]
+    access: NotRequired[str]
 
 
 class MemoryTouchInput(TypedDict, total=False):

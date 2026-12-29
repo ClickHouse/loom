@@ -8579,6 +8579,25 @@ type DecisionPrecedentsOutput struct {
 	EmbeddingModel *string            `json:"embedding_model,omitempty"`
 }
 
+// DecisionPurgeOrphanedInput is the request to decision.purge_orphaned.
+type DecisionPurgeOrphanedInput struct {
+	Org           string  `json:"org"`
+	Namespace     string  `json:"namespace"`
+	PreviewSHA256 *string `json:"preview_sha256,omitempty"`
+}
+
+// DecisionPurgeOrphanedOutput is the response from decision.purge_orphaned.
+type DecisionPurgeOrphanedOutput struct {
+	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored      *bool              `json:"mirrored,omitempty"`
+	Degraded      *[]string          `json:"degraded,omitempty"`
+	Count         int64              `json:"count"`
+	Capped        *bool              `json:"capped,omitempty"`
+	PreviewSHA256 string             `json:"preview_sha256"`
+	Queued        *int64             `json:"queued,omitempty"`
+}
+
 // DecisionQuoteHit is a model used by Loom operations.
 type DecisionQuoteHit struct {
 	SourceTitle   *string            `json:"source_title,omitempty"`
@@ -11445,6 +11464,7 @@ type GraphNode struct {
 	Truncated     Optional[bool]       `json:"truncated,omitempty"`
 	Cut           Optional[NodeCut]    `json:"cut,omitempty"`
 	Live          Optional[EntityLive] `json:"live,omitempty"`
+	Access        Optional[string]     `json:"access,omitempty"`
 }
 
 // GrepDependency is a model used by Loom operations.
@@ -20169,6 +20189,7 @@ type MemoryGetByIDOutput struct {
 	Status               Optional[string]              `json:"status,omitempty"`
 	MemoryID             *string                       `json:"memory_id,omitempty"`
 	Namespace            *string                       `json:"namespace,omitempty"`
+	Access               *string                       `json:"access,omitempty"`
 	Agent                *string                       `json:"agent,omitempty"`
 	UserID               *string                       `json:"user_id,omitempty"`
 	SessionID            *string                       `json:"session_id,omitempty"`
@@ -20284,6 +20305,7 @@ type MemoryGetOutput struct {
 	Next                    *string                       `json:"next,omitempty"`
 	Searched                *string                       `json:"searched,omitempty"`
 	Namespace               *string                       `json:"namespace,omitempty"`
+	Access                  *string                       `json:"access,omitempty"`
 	Coverage                Optional[Coverage]            `json:"coverage,omitempty"`
 	Applied                 *[]Applied                    `json:"applied,omitempty"`
 	Unchanged               *bool                         `json:"unchanged,omitempty"`
@@ -20505,6 +20527,7 @@ type MemoryHistoryOutput struct {
 	NextCursor       Optional[string]      `json:"next_cursor,omitempty"`
 	Coverage         Optional[Coverage]    `json:"coverage,omitempty"`
 	DecisionVersions *[]DecisionVersionOut `json:"decision_versions,omitempty"`
+	Access           *string               `json:"access,omitempty"`
 }
 
 // MemoryHistoryRow is a model used by Loom operations.
@@ -20868,6 +20891,7 @@ type MemoryListEntry struct {
 	RedactionReason    Optional[string]         `json:"redaction_reason,omitempty"`
 	Withheld           Optional[string]         `json:"withheld,omitempty"`
 	MemoryKey          *string                  `json:"memory_key,omitempty"`
+	Access             *string                  `json:"access,omitempty"`
 	MemoryID           *string                  `json:"memory_id,omitempty"`
 	MemoryType         *string                  `json:"memory_type,omitempty"`
 	Confidence         *float64                 `json:"confidence,omitempty"`
@@ -20935,6 +20959,7 @@ type MemoryListInput struct {
 	SourceTrace       Optional[string]           `json:"source_trace,omitempty"`
 	Limit             *int64                     `json:"limit,omitempty"`
 	Offset            *int64                     `json:"offset,omitempty"`
+	MirrorCursor      Optional[string]           `json:"mirror_cursor,omitempty"`
 	CountOnly         *bool                      `json:"count_only,omitempty"`
 	PreviewChars      *int64                     `json:"preview_chars,omitempty"`
 	SortBy            *string                    `json:"sort_by,omitempty"`
@@ -20974,6 +20999,7 @@ type MemoryListOutput struct {
 	Entries          []MemoryListEntry  `json:"entries"`
 	Truncated        bool               `json:"truncated"`
 	RowsRead         *int64             `json:"rows_read,omitempty"`
+	NextMirrorCursor Optional[string]   `json:"next_mirror_cursor,omitempty"`
 	Total            *int64             `json:"total,omitempty"`
 	Today            *int64             `json:"today,omitempty"`
 	NamespaceVersion *string            `json:"namespace_version,omitempty"`
@@ -22646,6 +22672,7 @@ type MemoryTimelineEntry struct {
 	CreatedAt          string                   `json:"created_at"`
 	Namespace          *string                  `json:"namespace,omitempty"`
 	SourceClass        *string                  `json:"source_class,omitempty"`
+	Access             *string                  `json:"access,omitempty"`
 }
 
 // MemoryTimelineInput is the request to memory.timeline.
@@ -23128,6 +23155,7 @@ type ModelMemoryGetOutput struct {
 	Next                    *string                       `json:"next,omitempty"`
 	Searched                *string                       `json:"searched,omitempty"`
 	Namespace               *string                       `json:"namespace,omitempty"`
+	Access                  *string                       `json:"access,omitempty"`
 	Coverage                Optional[Coverage]            `json:"coverage,omitempty"`
 	Applied                 *[]Applied                    `json:"applied,omitempty"`
 	Unchanged               *bool                         `json:"unchanged,omitempty"`

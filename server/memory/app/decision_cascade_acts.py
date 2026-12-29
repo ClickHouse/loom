@@ -61,6 +61,7 @@ from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
     EXTRACTOR_WRITER,
     MARKABLE_STATES,
+    ORPHANED_CAUSE,
     RESTORED,
     EdgeView,
     HeadView,
@@ -70,6 +71,7 @@ from server.memory.domain.lineage import (
     decide,
     earlier_edges,
     is_pr_address,
+    orphan_marked,
     own_edges,
     privacy_marked,
 )
@@ -183,7 +185,8 @@ def verdict_of(
     """The key's verdict, and why a person or a process stands behind its served head
     (`frozen_by` over the row, its own kept edge and the author of its content; '' for
     none). The verdict is None for a served head whose author was not read: the frozen
-    rule is never guessed."""
+    rule is never guessed. A key the orphaned purge marked reads no author: no one can
+    read it, so nobody stands behind it, and `decide` deletes it whole."""
     head = batch.heads.get(memory_key)
     edges = batch.edges[memory_key]
     views = [
@@ -212,7 +215,7 @@ def verdict_of(
             other_writer=memory_key in others,
             windowed=windowed(head.tags or ()),
         )
-        if view.served:
+        if view.served and not orphan_marked(edges):
             author = authors.get(memory_key)
             if author is None:
                 return None, ""
@@ -889,12 +892,17 @@ async def note_gone_whole(batch: Batch, deleted: Sequence[tuple[str, Verdict]]) 
 
 
 async def _mark(batch: Batch, memory_key: str, cause: str) -> int | None:
-    """Stamp the key's markable edges that carry no privacy cause with `cause`. Answers
-    the edges stamped, 0 when every one already carried one; None when a write landed
-    on fewer edges than it was given."""
+    """Stamp the key's markable edges that carry neither a privacy cause, `cause` nor the
+    orphaned purge's mark with `cause`: that mark already selects the key on every pass
+    and deletes it whole. Answers the edges stamped, 0 when every one already carried one;
+    None when a write landed on fewer edges than it was given."""
     groups: dict[tuple[str, str], list[LineageEdge]] = defaultdict(list)
     for e in batch.edges[memory_key]:
-        if e.state in MARKABLE_STATES and e.cause not in PRIVACY_CAUSES:
+        if (
+            e.state in MARKABLE_STATES
+            and e.cause not in PRIVACY_CAUSES
+            and e.cause not in (cause, ORPHANED_CAUSE)
+        ):
             groups[(e.state, e.kept_by)].append(e)
     stamped = 0
     for (state, kept_by), edges in sorted(groups.items()):

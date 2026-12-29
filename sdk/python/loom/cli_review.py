@@ -22,6 +22,7 @@ revision, or withdraw your confirmation or mark.
       --revision <proposed_revision_id> --sha256 <content_sha256> --apply
   loom review decline 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\
       --revision <proposed_revision_id> --apply
+  loom review purge-orphaned --namespace eng
 
 `list` sends decision.review_queue and prints a block per decision, newest said first.
 Its first line holds seven fields separated by two spaces: the memory_id, the
@@ -39,8 +40,10 @@ fields' names only), and for one proposed before the decision changed again what
 `--kind K` lists one of proposed_revision, unconfirmed, people_lead or owner_inactive
 (the open decisions whose owner left, at every date); the list holds the first three
 without it, and after its rows one line per person who left owning open decisions of the
-namespace, with the command that lists them. `--origin` keeps the decisions mined from
-one kind of source: meeting, chat, email, issue or document; without it, and without
+namespace, with the command that lists them, and to an admin of the namespace one line
+counting its orphaned decisions, which no one can read, with the `purge-orphaned`
+command. `--origin` keeps the decisions mined from one kind of source: meeting, chat,
+email, issue or document; without it, and without
 `--source` or `--source-uri`, the list also holds recorded decisions. `--mine` keeps the
 decisions from items you took part in, those whose owner or decision maker is linked to
 you, and those you confirmed; `--window-days D`
@@ -93,6 +96,10 @@ the same way: the command prints the decision with its full content_sha256 and a
 `withdraw` also undoes your own mark, which reopens the decision; a namespace admin's
 withdraw reopens a decision another person marked wrong.
 
+`purge-orphaned` counts a collection's orphaned decisions with decision.purge_orphaned
+and prints the hash a purge takes; with --sha256 HASH --apply it deletes that set in the
+background (`loom review purge-orphaned --help`).
+
 Exit codes of `list`: 0 for a list printed, empty or not; 2 when the server refused the
 read or could not be reached. Of `show`: 0 for a decision printed, 1 when no decision
 with that id can be read, 2 when the server refused the read or could not be reached. Of
@@ -120,6 +127,10 @@ from loom.cli_curator import _session_options
 from loom.cli_docs import _escaped, line
 from loom.cli_output import option, print_notes, printed_command, session_words
 from loom.cli_person import person_session, refusal, refused, require_op
+from loom.cli_review_orphans import ACTION as PURGE_ORPHANED
+from loom.cli_review_orphans import ORPHANED, footer_lines
+from loom.cli_review_orphans import add_parser as add_purge_orphaned
+from loom.cli_review_orphans import run as run_purge_orphaned
 from loom.cli_text import actor_text
 from loom.errors import LoomError
 
@@ -146,7 +157,7 @@ CLEARABLE = ("owner", "due", "decision-maker")
 # list prints after its rows.
 WORKLIST = "namespace.worklist"
 OWNER_INACTIVE = "decision_owner_inactive"
-OWNERS_UNREAD = "who left owning open decisions could not be read"
+OWNERS_UNREAD = "who left owning open decisions, or the orphaned decisions, could not be read"
 _YES = ("y", "yes")
 NOTHING_SENT = "Nothing was sent."
 WITHDRAWN = "Confirmation withdrawn. The decision's text stays as it is."
@@ -276,6 +287,7 @@ def add_parser(sub: Any) -> None:
     )
     actions = p.add_subparsers(dest="action", required=True)
     _add_list(actions)
+    add_purge_orphaned(actions)
     show = actions.add_parser(
         "show",
         help="print a decision with its quote, people, check flags, proposed revision,"
@@ -450,6 +462,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom review <action>`; its exit code."""
     if args.action == "list":
         return asyncio.run(_list(args, base_url))
+    if args.action == PURGE_ORPHANED:
+        return run_purge_orphaned(args, base_url)
     if args.action in REVIEWS:
         return _review(args, base_url)
     answer = asyncio.run(_read(args, base_url))
@@ -522,14 +536,16 @@ def default_view(args: argparse.Namespace) -> bool:
 
 
 async def owners_left(agent: Agent) -> list[Mapping[str, Any]] | LoomError:
-    """The namespace's worklist entries of the people who left owning open decisions,
-    read for that kind alone; the error when the read failed."""
+    """The namespace's worklist entries of the people who left owning open decisions and,
+    to an admin, of its orphaned decisions, read for those kinds alone; the error when the
+    read failed."""
+    kinds = (OWNER_INACTIVE, ORPHANED)
     try:
-        answer = await agent.call(WORKLIST, {"kinds": [OWNER_INACTIVE]})
+        answer = await agent.call(WORKLIST, {"kinds": list(kinds)})
     except LoomError as e:
         return e
     entries = answer.get("entries") or ()
-    return [e for e in entries if isinstance(e, Mapping) and e.get("kind") == OWNER_INACTIVE]
+    return [e for e in entries if isinstance(e, Mapping) and e.get("kind") in kinds]
 
 
 def render_list(
@@ -541,8 +557,9 @@ def render_list(
     owners: Sequence[Mapping[str, Any]] = (),
 ) -> list[str]:
     """The lines `list` prints for a decision.review_queue answer: a block per row, then
-    a line per person in `owners` who left owning open decisions, then the next page's
-    command; for an empty page, why it is empty and where the rest wait."""
+    a line per person in `owners` who left owning open decisions and one for the
+    collection's orphaned decisions, then the next page's command; for an empty page, why
+    it is empty and where the rest wait."""
     rows = [r for r in answer.get("rows") or () if isinstance(r, Mapping)]
     out: list[str] = []
     for row in rows:
@@ -553,6 +570,7 @@ def render_list(
     if not rows:
         out.append(_empty_line(answer, args, namespace=namespace, others=others))
     out.extend(owner_left_lines(owners, args, namespace))
+    out.extend(footer_lines(owners, namespace, session_words(args)))
     if any(str(n).startswith(_ACTIONS_UNREAD_NOTES) for n in answer.get("degraded") or ()):
         out.append(ACTIONS_UNREAD)
     if cursor := answer.get("next_cursor"):
@@ -565,6 +583,7 @@ def owner_left_lines(
 ) -> list[str]:
     """`Ana Diaz left: 3 open decisions need a new owner; <command>` per worklist entry,
     the command listing the decisions whose owner left."""
+    owners = [e for e in owners if e.get("kind", OWNER_INACTIVE) == OWNER_INACTIVE]
     if not owners:
         return []
     words = ["loom", "review", "list", *option("--namespace", namespace), "--kind"]

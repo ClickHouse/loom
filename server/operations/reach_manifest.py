@@ -510,6 +510,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "decision.purge_orphaned": (
+        "sdk_method",
+        "dashboard",
+    ),
     "decision.record": (
         "sdk_method",
         "sdk_example",

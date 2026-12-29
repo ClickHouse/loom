@@ -598,6 +598,7 @@
   "memory.list::kept_only": 1,
   "memory.list::known_version": 1,
   "memory.list::marker": 1,
+  "memory.list::mirror_cursor": 1,
   "memory.list::pinned_only": 1,
   "memory.list::preview_chars": 1,
   "memory.list::reply_chars": 1,

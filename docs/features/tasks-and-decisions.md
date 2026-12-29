@@ -1154,6 +1154,48 @@ loom review list --namespace eng --key decision:redis --all-dates
 loom review list --namespace eng --marked-wrong
 ```
 
+### Per-item decisions and orphaned decisions
+
+A decision mined from a source whose items each have their own access list (a mirrored or observed source) is a per-item
+decision: only the people the list of the item it governs from admits read it. A read of the collection serves it with
+`access: per_item` and the collection's name, and answers a caller the list does not admit as for a decision that does
+not exist: `memory.get` by key, `memory.get_by_id`, `memory.history`, `memory.timeline`, the `decided_in` links of
+`knowledge.get`, `decision.precedents`, `search.query` and, with `include_per_item: true` and a `mirror_cursor`,
+`memory.list`. A recency list of the present folds them in newest first beside the collection's own rows: it first
+reads twice its `limit` of them (1,000 at most) a page, from `mirror_cursor` (`""` on a first page, then the
+`next_mirror_cursor` of the page before, which reads back only for you and the same filters); a page whose read of them
+came back full and holds one you are admitted to stops before the collection's rows older than the last one read, so it
+can hold fewer entries than `limit` with `truncated` true. A page whose read holds none you are admitted to reads on, up
+to 1,000 a page; a decision you are admitted to behind more than 1,000 you are not comes on a later page after older
+collection rows, or not at all once the collection's rows end first, and a narrower filter reaches it. A list that
+sends `include_per_item: true` with no `mirror_cursor` folds none in, and names `mirror_cursor` in `applied` (reason
+`per_item_not_folded`) in a collection with per-item sources. A list without `include_per_item` leaves them out and
+counts in `applied` those of the same first read that you are admitted to. `memory.timeline` merges in the admitted
+decisions among the first twice its `top_k` of them in its order (1,000 at most), and never leaves out a collection
+event for them, so an admitted decision past that read is not served; a narrower `since` or `until` reaches it. A
+`decided_in` link names such a decision at the collection's address, `decision:<collection>/<key>`. The dashboard's
+memory drawer of such a decision shows **Visible to the item's list only**.
+
+A per-item decision is orphaned once no item of its list is left to govern it, since the item it came from is no
+longer listed: no list admits anyone, so it is served to nobody. A collection's admins see one `decision_orphaned`
+entry in `namespace.worklist` with the count of them in `open_count` (a floor past 10,000, with `state` `capped`),
+naming no decision, and in the Review queue's **Decisions** tab a line with **Delete…**. A decision whose item is
+listed again is served again and leaves the count.
+
+`decision.purge_orphaned` deletes them, after a dry run. A call without `preview_sha256` counts the collection's
+orphaned decisions, at most the first 10,000 by memory id (`capped` past it), and answers the hash of that set,
+deleting nothing. A call with that hash hands the set to the decision cascade: each decision's lineage edges are
+marked, their quotes emptied at once, and the cascade's next pass deletes every version and copy of each one across
+its passes, so `queued` says how many it took; one whose lineage changed since the read stays for the next call. A
+set that changed since the dry run is refused 409 `PRECONDITION_FAILED` with reason `preview_changed`, and on a
+deployment where no decision cascade runs (`decision_cascade_enabled` off, or under Loom Lite no background workers)
+every call, the dry run first, is refused with reason `cascade_off`.
+
+```bash
+loom review purge-orphaned --namespace eng
+loom review purge-orphaned --namespace eng --sha256 <preview_sha256> --apply
+```
+
 ### Unconfirmed decisions are leads
 
 A meeting, chat, email or issue decision that no person confirmed at its current content is a lead to
@@ -2519,6 +2561,17 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
   namespaces' rows. A count that keeps failing, such as one that hits its deadline on a large namespace, is retried by
   the next gated call, so the process counts back to back until one succeeds. A count is aged from its start, so with a
   TTL under half of how long the count takes, every gated call waits for a recount.
+
+## Where to use it
+
+Where a person or a program reaches each operation of this page that is not served the same way everywhere: the
+dashboard, the command line and MCP. HTTP and the five SDKs serve every operation.
+
+- `decision.purge_orphaned`
+  ([reference](../reference/operations/decision.md#decisionpurge_orphaned)): in the dashboard, Review queue →
+  Decisions → **Delete…** on the orphaned decisions' line, which makes the dry run first; `loom review purge-orphaned`
+  without `--sha256`, then with the hash it prints and `--apply`; `loom call decision.purge_orphaned`. Not served over
+  MCP: deleting decisions is a person's decision.
 
 ## Related
 

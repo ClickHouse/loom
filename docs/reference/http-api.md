@@ -981,6 +981,23 @@ Three shapes; each op's schema says which it takes.
 Cursors are opaque; pass them back unchanged. The TypeScript SDK's
 `paginate` walks a cursor-paginated op for you.
 
+`memory.list` with `include_per_item: true` folds a collection's per-item decisions into
+its pages only when it also sends `mirror_cursor`: `""` on the first page, then the
+previous answer's `next_mirror_cursor`, beside `offset` plus its `rows_read`. The cursor
+is sealed and reads back only for the caller and the filters it was issued for. A page
+first reads twice its `limit` of those decisions (1,000 at most). When that read comes
+back full and holds a decision you are admitted to, the page stops before the
+collection's rows older than the last decision it read, so it may hold fewer entries
+than `limit` with `truncated` set; keep paging. When it comes back full with none you
+are admitted to and the page takes all of them, or would end the list short of them,
+the page reads on, up to 1,000 a page.
+A decision you are admitted to behind more than 1,000 you are not comes on a later page
+after older collection rows, or not at all once the collection's rows end first; a
+narrower filter, such as `prefix` or `contains`, reaches it. `total`
+and `today` count the collection's own rows and leave the folded decisions out. Without
+`mirror_cursor` none is folded in, and in a collection with per-item sources `applied`
+names `mirror_cursor` with reason `per_item_not_folded`.
+
 ## Rate limits
 
 Every call that names a namespace the gate checks draws from token buckets keyed by
