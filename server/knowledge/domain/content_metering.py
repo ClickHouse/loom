@@ -58,9 +58,9 @@ def live_delta(stored: Iterable[StoredHead], written: Iterable[Mapping[str, Any]
 
 def entry_documents(e: Entry, own: Sequence[StoredHead]) -> int:
     """What `e` adds to its namespace's live documents (`live_delta`), from its document's
-    heads `own` as step 1 read them: what the documents quota checks before the batch
-    builds its rows."""
-    if e.op is Op.METADATA:
+    heads `own` as step 1 read them: what the documents quota checks before the batch builds
+    its rows. A metadata change and a scrub keep their version's state."""
+    if not STATE_OF[e.op]:
         return 0
     if STATE_OF[e.op] == "live":
         return 0 if any(h.state == "live" for h in own) else 1
@@ -114,13 +114,13 @@ class Limits:
 
 def past_quota(
     usage: Usage, limits: Limits, adds: Sequence[tuple[int, int] | None]
-) -> tuple[dict[int, Refusal], Usage]:
+) -> dict[int, Refusal]:
     """The entries of a batch to refuse QUOTA_EXCEEDED, each by the unit it would pass, from
     what each adds (`adds`: its live documents and its bytes, None for an entry already
-    refused), and `usage` plus what the others add. Taken in order, each against `usage`
-    plus what the entries before it admitted: one that adds documents past the documents
-    limit, or bytes past the stored or written bytes limit, is refused, and one that adds
-    neither is admitted whatever the org holds."""
+    refused). Taken in order, each against `usage` plus what the entries before it admitted:
+    one that adds documents past the documents limit, or bytes past the stored or written
+    bytes limit, is refused, and one that adds neither is admitted whatever the org
+    holds."""
     documents, stored, written = usage.documents, usage.stored_bytes, usage.written_bytes
     refused: dict[int, Refusal] = {}
     for i, added in enumerate(adds):
@@ -139,4 +139,4 @@ def past_quota(
             refused[i] = Refusal.QUOTA_WRITTEN_BYTES
         else:
             documents, stored, written = documents + docs, stored + size, written + size
-    return refused, Usage(documents, stored, written)
+    return refused

@@ -5,7 +5,7 @@ Lite never import this module.
 An org's content namespaces are held to its documents limit (`org_quota`, its own or
 `org_default_max_documents`), to `content_org_max_bytes` stored and to
 `content_org_max_written_bytes_per_hour` written in a UTC hour, checked against its usage
-as this process last read it plus what this process's batches admitted since: its live
+as this process last read it plus what this process's batches committed since: its live
 documents, the running count of its namespaces plus what `loom.org_usage_counts` counts of
 its other namespaces; its stored bytes at each shard's newest metered hour; and the bytes
 its writers wrote in the current hour. A process reads an org's usage once every
@@ -28,7 +28,7 @@ from datetime import datetime
 from server.core import background, content_directory, org_quota
 from server.core.ttl_cache import TtlCache
 from server.knowledge.domain import content_metering as cm
-from server.knowledge.domain.content_batch import Entry, Op, Refusal, StoredHead
+from server.knowledge.domain.content_batch import Entry, Refusal, StoredHead
 from server.knowledge.store import content_metering as store
 from server.settings import settings
 
@@ -37,15 +37,17 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class _Org:
-    """This process's view of an org's usage: as last read plus what its batches admitted
-    since, None until a read lands; the UTC hour whose bytes its `written_bytes` counts;
-    when (monotonic) the next read is due; the wait after the last failed read, 0 after one
-    that landed; and the read running."""
+    """This process's view of an org's usage."""
 
+    # As last read plus what its batches committed since; None until a read lands.
     usage: cm.Usage | None = None
+    # The UTC hour whose bytes `usage.written_bytes` counts.
     hour: datetime | None = None
+    # When the next read is due, on the monotonic clock.
     due: float = 0.0
+    # The wait after the last failed read; 0 after one that landed.
     backoff: float = 0.0
+    # The read running, if any.
     reading: asyncio.Task[None] | None = None
 
 
@@ -129,6 +131,13 @@ def limits(org: str) -> cm.Limits:
     )
 
 
+def _usage_in(state: _Org, hour: datetime) -> cm.Usage | None:
+    """`state`'s usage with the bytes written in `hour`: none once the hour turned."""
+    if state.usage is None or state.hour == hour:
+        return state.usage
+    return replace(state.usage, written_bytes=0)
+
+
 def refused(
     org: str,
     entries: Sequence[Entry],
@@ -137,25 +146,38 @@ def refused(
 ) -> dict[int, Refusal]:
     """The refusal of each of `entries` that the org's quotas refuse, by index
     (`content_metering.past_quota`), of those `refusals` leaves admitted; erasure steps
-    never. Checked against the usage this process last read plus what its batches admitted
-    since, which the admitted entries are added to. The org's next read starts here when it
-    is due, with no wait: nothing is refused while the org was never read."""
+    never. Checked against the usage this process last read plus what its batches committed
+    since (`committed`); the check itself counts nothing. The org's next read starts here
+    when it is due, with no wait: nothing is refused while the org was never read."""
     state = _of(org)
     if time.monotonic() >= state.due:
         _refreshing(org, state)
-    if state.usage is None:
+    usage = _usage_in(state, store.this_hour())
+    if usage is None:
         return {}
     adds = [
         None
-        if r is not None or e.op is Op.ERASE
+        if r is not None or e.erasure
         else (cm.entry_documents(e, docs.get(e.doc_key, [])), cm.entry_bytes(e))
         for e, r in zip(entries, refusals, strict=True)
     ]
+    return cm.past_quota(usage, limits(org), adds)
+
+
+def committed(org: str, documents: int, wrote: int) -> None:
+    """Add what a committed batch changed to this process's view of `org`'s usage, kept
+    until the next read: `documents` more live documents (fewer when negative) and `wrote`
+    more text bytes, stored and written this hour. A batch that raises adds nothing, so its
+    retry is checked as it was; whatever of it landed counts from the next read."""
+    state = _of(org)
     hour = store.this_hour()
-    usage = state.usage if state.hour == hour else replace(state.usage, written_bytes=0)
-    found, state.usage = cm.past_quota(usage, limits(org), adds)
+    usage = _usage_in(state, hour)
+    if usage is None:
+        return
+    state.usage = cm.Usage(
+        usage.documents + documents, usage.stored_bytes + wrote, usage.written_bytes + wrote
+    )
     state.hour = hour
-    return found
 
 
 def seed(org: str, usage: cm.Usage) -> None:

@@ -3494,9 +3494,9 @@
         "content_metering_interval_seconds": {
           "default": 300,
           "maximum": 3600,
-          "minimum": 60,
+          "minimum": 300,
           "type": "integer",
-          "description": "Seconds between passes of the content metering worker, which writes each content shard's stored bytes once an hour and its search CPU for each full hour of the query log; a pass with nothing due reads one row a shard (docs/architecture/content-shards.md#metering)."
+          "description": "Seconds between passes of the content metering worker, which writes each content shard's stored bytes once an hour and its search CPU for each full hour of the query log; a pass with nothing due reads one row a shard (docs/architecture/content-shards.md#metering). At least 300, so each pass may run 900 seconds, the most a worker's pass runs."
         },
         "content_metering_log_lag_seconds": {
           "default": 300,
@@ -3507,10 +3507,10 @@
         },
         "content_metering_scan_seconds": {
           "default": 300,
-          "maximum": 3600,
+          "maximum": 600,
           "minimum": 30,
           "type": "integer",
-          "description": "Seconds the content metering worker's read of one shard table's bytes by namespace may run: a read past it leaves the shard's stored bytes of that hour unmetered, tried again the next hour, and the search CPU is metered whatever it does (docs/architecture/content-shards.md#metering)."
+          "description": "Seconds the content metering worker's read of one shard table's bytes by namespace may run: a read past it leaves the shard's stored bytes of that hour unmetered, tried again the next hour, and the search CPU is metered whatever it does. A read starts only while the pass has this long left, so it is at most 600, below the 900 seconds a pass runs (docs/architecture/content-shards.md#metering)."
         },
         "content_model_switches": {
           "default": 4,
@@ -3547,7 +3547,7 @@
           "exclusiveMinimum": 0,
           "maximum": 86400,
           "type": "number",
-          "description": "Seconds a process keeps its read of an org's usage, which its content writers check their quotas against with what they admitted since: an org can pass a quota by what other processes write in that time (docs/architecture/content-shards.md#quotas)."
+          "description": "Seconds a process keeps its read of an org's usage, which its content writers check their quotas against with what they committed since: an org can pass a quota by what other processes write in that time (docs/architecture/content-shards.md#quotas)."
         },
         "content_quota_retry_seconds": {
           "default": 60.0,

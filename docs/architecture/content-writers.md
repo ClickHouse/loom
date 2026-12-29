@@ -210,7 +210,7 @@ bug leaves.
    alone: a write's sealing key, or the stored version's key a sealed head change seals
    again. Then an entry that would take its org past its documents limit or its byte
    limits is refused `QUOTA_EXCEEDED` with the unit it passes, checked against the org's
-   usage as this process last read it plus what its batches admitted since, so the check
+   usage as this process last read it plus what its batches committed since, so the check
    sends no statement ([quotas](content-shards.md#quotas)).
 3. **Batch log.** The batch's row of `loom.content_batch_logs`, written and acknowledged
    before any shard insert ([the batch log](#the-batch-log)), each attempt only while the

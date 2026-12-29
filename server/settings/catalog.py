@@ -4523,8 +4523,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds between passes of the content metering worker, which writes each content
     # shard's stored bytes once an hour and its search CPU for each full hour of the query
     # log; a pass with nothing due reads one row a shard
-    # (docs/architecture/content-shards.md#metering).
-    content_metering_interval_seconds: int = Field(default=300, ge=60, le=3600)
+    # (docs/architecture/content-shards.md#metering). At least 300, so each pass may run 900
+    # seconds, the most a worker's pass runs.
+    content_metering_interval_seconds: int = Field(default=300, ge=300, le=3600)
     # Seconds after an hour ends before the content metering worker reads its statements
     # from a shard's query log: longer than the log takes to flush an hour's last rows.
     content_metering_log_lag_seconds: Annotated[int, LIVE] = Field(default=300, ge=0, le=3600)
@@ -4534,11 +4535,12 @@ class KnowledgeSettings(BaseModel):
     content_metering_backfill_hours: Annotated[int, LIVE] = Field(default=24, ge=1, le=720)
     # Seconds the content metering worker's read of one shard table's bytes by namespace may
     # run: a read past it leaves the shard's stored bytes of that hour unmetered, tried
-    # again the next hour, and the search CPU is metered whatever it does
-    # (docs/architecture/content-shards.md#metering).
-    content_metering_scan_seconds: Annotated[int, LIVE] = Field(default=300, ge=30, le=3600)
+    # again the next hour, and the search CPU is metered whatever it does. A read starts
+    # only while the pass has this long left, so it is at most 600, below the 900 seconds a
+    # pass runs (docs/architecture/content-shards.md#metering).
+    content_metering_scan_seconds: Annotated[int, LIVE] = Field(default=300, ge=30, le=600)
     # Seconds a process keeps its read of an org's usage, which its content writers check
-    # their quotas against with what they admitted since: an org can pass a quota by what
+    # their quotas against with what they committed since: an org can pass a quota by what
     # other processes write in that time (docs/architecture/content-shards.md#quotas).
     content_quota_read_seconds: Annotated[float, LIVE] = Field(default=3600.0, gt=0, le=86_400)
     # Seconds after a failed read of an org's usage before a process reads it again, twice

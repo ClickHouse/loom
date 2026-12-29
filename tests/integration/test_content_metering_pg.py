@@ -6,7 +6,7 @@ after a delta counted twice, and write no `loom.org_usage_counts` row; the recou
 count of chunks without a vector whose documents were deleted back to the live chunks; the
 metering worker's stored bytes add up to the shard's parts and its search CPU to the query
 log by quota key, split over the namespaces a statement names by their chunks; and an org at
-its documents limit is refused before any insert, by what its batches admitted since the
+its documents limit is refused before any insert, by what its batches committed since the
 last read and by the next read, while a deletion is admitted."""
 
 from __future__ import annotations
@@ -262,7 +262,7 @@ async def test_the_worker_meters_stored_bytes_and_search_cpu_per_org_and_namespa
 async def test_an_org_at_its_documents_limit_is_refused_before_any_insert(
     shards: Shards,
 ) -> None:
-    """The writer checks the usage its bucket's start read plus what its batches admitted
+    """The writer checks the usage its bucket's start read plus what its batches committed
     since: a write past the limit is refused before any insert, a deletion gives its
     document back, and the next read, once due, counts the shard's rows."""
     a = await _place(shards, "cm-quota")

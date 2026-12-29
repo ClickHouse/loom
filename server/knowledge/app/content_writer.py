@@ -1057,6 +1057,7 @@ async def _batch(
             results, landed, plan = await _plan(b, [entries[i] for i in order], vectors)
         if plan is not None:
             await _commit(b, plan.shard, plan.built, plan.version, erasure=plan.erasure)
+            content_quotas.committed(b.entry.org, plan.documents, plan.wrote)
             _observe_vectors(b, plan.kept)
             _check_training(b, plan.shard)
     out: list[Refusal | None] = [None] * len(entries)
@@ -1067,13 +1068,16 @@ async def _batch(
 
 class _Plan(NamedTuple):
     """What a batch commits once its log is written: its rows at head version `version`,
-    whether it is an erasure step's alone, and the returned vectors that land."""
+    whether it is an erasure step's alone, the returned vectors that land, and what it adds
+    to its namespace's live documents and the text bytes it writes, its `metering` rows'."""
 
     shard: ch.ContentShardClient
     built: _Built
     version: int
     erasure: bool
     kept: list[Embedded]
+    documents: int
+    wrote: int
 
 
 async def _plan(
@@ -1129,7 +1133,7 @@ async def _plan(
     again = vector_lists.recoded(written, heads)
     await _code(b, shard, built, again, vector_lists.group_of(written, heads))
     erasure = bool(todo) and all(e.erasure for e in todo)
-    return results, landed, _Plan(shard, built, version, erasure, kept)
+    return results, landed, _Plan(shard, built, version, erasure, kept, documents, wrote)
 
 
 def _check_training(b: Bucket, shard: ch.ContentShardClient) -> None:

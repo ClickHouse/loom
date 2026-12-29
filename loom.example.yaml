@@ -5073,7 +5073,8 @@ settings:
   # Seconds between passes of the content metering worker, which writes each content
   # shard's stored bytes once an hour and its search CPU for each full hour of the query
   # log; a pass with nothing due reads one row a shard
-  # (docs/architecture/content-shards.md#metering). [restart]
+  # (docs/architecture/content-shards.md#metering). At least 300, so each pass may run
+  # 900 seconds, the most a worker's pass runs. [restart]
   # content_metering_interval_seconds: 300
 
   # Seconds after an hour ends before the content metering worker reads its statements
@@ -5088,12 +5089,13 @@ settings:
 
   # Seconds the content metering worker's read of one shard table's bytes by namespace
   # may run: a read past it leaves the shard's stored bytes of that hour unmetered,
-  # tried again the next hour, and the search CPU is metered whatever it does
-  # (docs/architecture/content-shards.md#metering). [live]
+  # tried again the next hour, and the search CPU is metered whatever it does. A read
+  # starts only while the pass has this long left, so it is at most 600, below the 900
+  # seconds a pass runs (docs/architecture/content-shards.md#metering). [live]
   # content_metering_scan_seconds: 300
 
   # Seconds a process keeps its read of an org's usage, which its content writers check
-  # their quotas against with what they admitted since: an org can pass a quota by what
+  # their quotas against with what they committed since: an org can pass a quota by what
   # other processes write in that time (docs/architecture/content-shards.md#quotas).
   # [live]
   # content_quota_read_seconds: 3600.0

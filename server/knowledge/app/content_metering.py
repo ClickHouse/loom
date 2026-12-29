@@ -13,9 +13,10 @@ takes work and whose `placement` row is not dropping or dropped:
   so over every one of them;
 - then, once an hour, its bytes on disk summed over the shard's tables, each table's
   apportioned by the namespace's row share of each part, as the level of the hour it reads
-  them in. Each table's read runs at most `content_metering_scan_seconds`; an hour whose
-  reads fail is tried again the next hour. Either measure is metered whatever the other
-  does.
+  them in. Each table's read runs at most `content_metering_scan_seconds`, and starts only
+  while the pass has that long left; an hour whose reads fail is tried again the next hour,
+  and one the pass had no time left for, by the next pass, which starts after the first
+  shard that ran out of time. Either measure is metered whatever the other does.
 
 Each hour's rows of a measure go out in one insert with the shard's marker row of that
 hour, so a pass reads which hours are metered and writes none twice; a first pass reads
@@ -51,6 +52,8 @@ Key = tuple[int, int]
 # Shard -> the hour whose stored bytes this process failed to meter on it: the next try
 # waits for the next hour, so a table too large for its read is not read again every pass.
 _stored_failed: dict[int, datetime] = {}
+# The key of the pass cursor that names the shard a pass ran out of time on.
+_CUT = "cut"
 
 
 @dataclass
@@ -155,10 +158,11 @@ def search_rows(
     ]
 
 
-async def _table_shares(c: ch.ContentShardClient, table: str) -> list[store.TableShare]:
-    """`table`'s bytes by namespace, read within `content_metering_scan_seconds` and what
-    the pass has left."""
-    with ch.statement_timeout(min(settings.content_metering_scan_seconds, _left())):
+async def _table_shares(
+    c: ch.ContentShardClient, table: str, seconds: float
+) -> list[store.TableShare]:
+    """`table`'s bytes by namespace, read within `seconds`."""
+    with ch.statement_timeout(seconds):
         return await store.table_shares(c, table)
 
 
@@ -171,7 +175,7 @@ async def _segments(c: ch.ContentShardClient, shard: int) -> list[store.TableSha
     """Each namespace's chunks on the shard, the search CPU split's weights; None, so an
     even split, when they cannot be read."""
     try:
-        return await _table_shares(c, _CHUNKS)
+        return await _table_shares(c, _CHUNKS, min(settings.content_metering_scan_seconds, _left()))
     except Exception as e:  # noqa: BLE001 — search CPU is metered with an even split then
         log.warning(
             "content metering: chunks of shard %d unread: %s: %s", shard, type(e).__name__, e
@@ -217,25 +221,32 @@ async def _meter_stored(
     hour: datetime,
     segments: list[store.TableShare] | None,
     result: Result,
-) -> None:
-    """The hour's stored bytes, `segments` as the search CPU split read them, if it did."""
+) -> bool:
+    """The hour's stored bytes, `segments` as the search CPU split read them, if it did.
+    False, with nothing written, when the pass has less than `content_metering_scan_seconds`
+    left for a table's read: so a read that fails ran its whole bound."""
+    bound = settings.content_metering_scan_seconds
     shares: dict[str, list[store.TableShare]] = {}
     for table in await store.tables(writer):
         pass_context.check_stop()
         if table == _CHUNKS and segments is not None:
             shares[table] = segments
-        else:
-            shares[table] = await _table_shares(writer, table)
+            continue
+        if pass_context.time_left() < bound:
+            return False
+        shares[table] = await _table_shares(writer, table, bound)
     rows = [*stored_rows(shares, spaces, hour), store.marker_row(cm.STORED_BYTES, hour)]
     with ch.checked_attempts(pass_context.check_stop):
         await store.insert(writer, rows, _token(shard, cm.STORED_BYTES, hour))
     result.stored_hours += 1
+    return True
 
 
-async def meter_shard(shard: int, refused: Collection[str], result: Result) -> None:
+async def meter_shard(shard: int, refused: Collection[str], result: Result) -> bool:
     """Meter what is due on `shard`: each due hour of search CPU (`search_hours`), then this
-    hour's stored bytes unless metered, or tried and failed in this hour. A measure that
-    fails leaves the other metered, and raises once it is."""
+    hour's stored bytes unless metered, or tried and failed in this hour. False when the
+    pass had no time left for the stored bytes, which stay due. A measure that fails leaves
+    the other metered, and raises once it is."""
     writer = await content_directory.writer_client(shard)
     now = utc_now()
     hour = store.hour_of(now)
@@ -246,7 +257,7 @@ async def meter_shard(shard: int, refused: Collection[str], result: Result) -> N
         _stored_failed.get(shard) != hour
     )
     if not stored_due and not due:
-        return
+        return True
     spaces = _namespaces(await store.placements(writer), refused)
     segments = None
     failed: Exception | None = None
@@ -256,32 +267,44 @@ async def meter_shard(shard: int, refused: Collection[str], result: Result) -> N
             await _meter_search(shard, writer, spaces, due, segments or [], result)
         except Exception as e:  # noqa: BLE001 — the stored bytes are metered all the same
             failed = e
+    done = True
     if stored_due:
         try:
-            await _meter_stored(shard, writer, spaces, hour, segments, result)
+            done = await _meter_stored(shard, writer, spaces, hour, segments, result)
         except Exception:
             _stored_failed[shard] = hour
             raise
         _stored_failed.pop(shard, None)
     if failed is not None:
         raise failed
+    return done
 
 
 async def meter(shards: Sequence[int] | None = None) -> Result:
-    """One pass over `shards`, every registered content shard by default."""
+    """One pass over `shards`, every registered content shard by default, from the one after
+    the shard the last cut pass ran out of time on: a shard whose stored bytes take longer
+    than a pass leaves the others theirs."""
     result = Result()
     refused = await org_registry.work_refused()
     if refused is None:
         return result
     if shards is None:
         shards = sorted((await content_directory.registry()).shards)
+    cut = pass_context.resume_key(_CUT)
+    if isinstance(cut, int):
+        shards = [s for s in shards if s > cut] + [s for s in shards if s <= cut]
+    cut_here = False
     for shard in shards:
         pass_context.check_stop()
         try:
-            await meter_shard(shard, refused, result)
+            done = await meter_shard(shard, refused, result)
             result.shards += 1
         except Exception as e:  # noqa: BLE001 — one unreachable shard must not stop the others
             pass_context.note_failure(e, f"content shard {shard}")
+            continue
+        if not done and not cut_here:
+            pass_context.set_cursor_key(_CUT, shard)
+            cut_here = True
     if not result.stored_hours and not result.search_hours:
         pass_context.mark_idle()
     return result

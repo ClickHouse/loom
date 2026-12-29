@@ -9,13 +9,15 @@ arithmetic (server/knowledge/domain/content_metering.py), the statements on clic
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
+from annotated_types import Ge, Le
 
 from scripts.codegen import content_schema
 from server.core import ch, org_quota
@@ -23,13 +25,14 @@ from server.knowledge.app import content_metering as app
 from server.knowledge.app import content_quotas
 from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain.access_groups import namespace_group
-from server.knowledge.domain.content_batch import Entry, Op, Refusal, StoredHead
+from server.knowledge.domain.content_batch import ERASURE_OPS, Entry, Op, Refusal, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import content_metering as store
 from server.knowledge.store import content_postings as postings_store
 from server.knowledge.store.content_vectors import unembedded_metric
 from server.settings import settings
+from server.workers.registry import default_max_pass_seconds
 from tests.unit import clickhouse_local
 from tests.unit.clock_fake import ManualClock
 
@@ -54,7 +57,8 @@ def _entry(op: Op, version: int = 0, text: str = "") -> Entry:
         segments=segments,
         contexts=("",) * len(segments),
         group=namespace_group(11, DIRECT) if op is Op.WRITE else None,
-        erasure=op is Op.ERASE,
+        head={"published_by": "-"} if op is Op.SCRUB else {},
+        erasure=op in ERASURE_OPS,
     )
 
 
@@ -71,6 +75,8 @@ def _entry(op: Op, version: int = 0, text: str = "") -> Entry:
         (Op.ERASE, [_stored(1, "live")], [_row(1, "erased")], -1),
         # An erasure of a version deleted before counts nothing.
         (Op.ERASE, [_stored(1, "deleted")], [_row(1, "erased")], 0),
+        # A scrub keeps its version's state.
+        (Op.SCRUB, [_stored(1, "live")], [_row(1, "live")], 0),
         # A take-back of the live version leaves the one it superseded superseded.
         (
             Op.TAKE_BACK,
@@ -120,8 +126,8 @@ def test_a_statement_tag_lists_its_namespaces() -> None:
 
 
 def test_the_quota_check_refuses_what_adds_past_a_limit_in_order() -> None:
-    """Each refusal names the unit it would pass, and the usage it answers adds what the
-    admitted entries add."""
+    """Each refusal names the unit it would pass, each entry checked against the usage plus
+    what the admitted entries before it add."""
     limits = cm.Limits(documents=10, stored_bytes=100, written_bytes_per_hour=50)
     usage = cm.Usage(documents=9, stored_bytes=90, written_bytes=30)
     adds = [
@@ -131,17 +137,14 @@ def test_the_quota_check_refuses_what_adds_past_a_limit_in_order() -> None:
         (-1, 0),  # a deletion, admitted whatever the org holds
         (0, 6),  # a new version past the stored bytes
         (0, 0),  # a metadata change
+        (1, 5),  # the tenth again, once the deletion gave one back: 90 + 5 + 5 bytes
     ]
-    refused, after = cm.past_quota(usage, limits, adds)
+    refused = cm.past_quota(usage, limits, adds)
     assert refused == {1: Refusal.QUOTA_DOCUMENTS, 4: Refusal.QUOTA_STORED_BYTES}
-    assert after == cm.Usage(documents=9, stored_bytes=95, written_bytes=35)
     # The hour's written bytes: 30 + 15 fits, 5 more passes 50.
-    rate, _ = cm.past_quota(cm.Usage(written_bytes=30), limits, [(0, 15), (0, 6), (0, 5)])
+    rate = cm.past_quota(cm.Usage(written_bytes=30), limits, [(0, 15), (0, 6), (0, 5)])
     assert rate == {1: Refusal.QUOTA_WRITTEN_BYTES}
-    assert cm.past_quota(usage, cm.Limits(), [(100, 10**9)]) == (
-        {},
-        cm.Usage(documents=109, stored_bytes=90 + 10**9, written_bytes=30 + 10**9),
-    )
+    assert cm.past_quota(usage, cm.Limits(), [(100, 10**9)]) == {}
 
 
 def _ddl(table: str) -> str:
@@ -208,7 +211,7 @@ def test_the_quota_read_sums_the_running_count_and_reads_bytes_of_one_hour() -> 
     assert by_ns == {1: (9, 160, 40), 2: (3, 0, 0)}
     # The documents quota trips once the count reaches it, though no delta comes near.
     usage = cm.Usage(documents=sum(d for d, _, _ in by_ns.values()))
-    refused, _ = cm.past_quota(usage, cm.Limits(documents=13), [(1, 0), (1, 0)])
+    refused = cm.past_quota(usage, cm.Limits(documents=13), [(1, 0), (1, 0)])
     assert refused == {1: Refusal.QUOTA_DOCUMENTS}
 
 
@@ -499,15 +502,77 @@ async def test_a_pass_meters_each_due_hour_once_with_its_marker(
     shard.inserts.clear()
     shard.reads.clear()
     # Stored bytes metered, no CPU hour due: the stored bytes alone, each table's read
-    # within what the pass has left when that is less than the scan bound.
+    # within the scan bound.
     shard.shares["heads"] = [store.TableShare(5, 1, 1, 10)]
     shard.marked[cm.SEARCH_CPU] = HOUR + timedelta(hours=1)
     _now(monkeypatch, HOUR + timedelta(hours=2, minutes=1))
-    monkeypatch.setattr(app.pass_context, "time_left", lambda: 50.0)
     await app.meter([3])
-    assert shard.reads == [("tables",), ("shares", "heads", 50.0), ("shares", "segments", 50.0)]
+    assert shard.reads == [("tables",), ("shares", "heads", 120), ("shares", "segments", 120)]
     [(rows, _)] = shard.inserts
     assert rows[0]["value"] == 410
+
+
+async def test_a_pass_with_too_little_time_for_a_read_leaves_the_hour_due(
+    shard: Shard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A table's read starts only while the pass has the scan bound left, so a pass the
+    shards before ate leaves the hour's stored bytes to the next pass and fails nothing."""
+    shard.marked[cm.SEARCH_CPU] = HOUR - timedelta(hours=1)
+    _now(monkeypatch, HOUR + timedelta(minutes=10))
+    monkeypatch.setattr(app.pass_context, "time_left", lambda: 119.5)
+    ctx = app.pass_context.begin("content_metering")
+    try:
+        result = await app.meter([3])
+    finally:
+        app.pass_context.clear()
+    assert shard.reads == [("tables",)] and shard.inserts == []
+    assert (result.shards, result.stored_hours, ctx.count) == (1, 0, 0)
+    assert app._stored_failed == {} and json.loads(ctx.cursor) == {"cut": 3}
+    _now(monkeypatch, HOUR + timedelta(minutes=15))
+    monkeypatch.setattr(app.pass_context, "time_left", lambda: 900.0)
+    result = await app.meter([3])
+    assert result.stored_hours == 1 and shard.reads[-1] == ("shares", "segments", 120)
+
+
+async def test_a_pass_starts_after_the_shard_the_last_one_ran_out_of_time_on(
+    shard: Shard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shard whose stored bytes take longer than a pass is metered last in the next, so
+    the shards after it are not left unmetered pass after pass."""
+    seen: list[int] = []
+    short = {2, 3}
+
+    async def meter_shard(s: int, refused: Any, result: app.Result) -> bool:
+        seen.append(s)
+        return s not in short
+
+    monkeypatch.setattr(app, "meter_shard", meter_shard)
+    ctx = app.pass_context.begin("content_metering")
+    try:
+        await app.meter([1, 2, 3, 4])
+    finally:
+        app.pass_context.clear()
+    # The first shard the pass ran out of time on.
+    assert seen == [1, 2, 3, 4] and json.loads(ctx.cursor) == {"cut": 2}
+    seen.clear()
+    short = set()
+    ctx = app.pass_context.begin("content_metering", resume_cursor=ctx.cursor)
+    try:
+        await app.meter([1, 2, 3, 4])
+    finally:
+        app.pass_context.clear()
+    # A pass that ran out of time on none leaves the cursor as it found it.
+    assert seen == [3, 4, 1, 2] and ctx.cursor == ""
+
+
+def test_a_pass_has_time_for_the_longest_table_read() -> None:
+    """The largest scan bound is below the deadline of a pass at the shortest interval, so a
+    pass that meters stored bytes first always starts its reads."""
+    fields = type(settings).model_fields
+    [scan] = [m.le for m in fields["content_metering_scan_seconds"].metadata if isinstance(m, Le)]
+    interval = fields["content_metering_interval_seconds"].metadata
+    [shortest] = [m.ge for m in interval if isinstance(m, Ge)]
+    assert scan < default_max_pass_seconds(shortest)
 
 
 async def test_search_cpu_is_metered_whatever_the_stored_bytes_read_does(
@@ -625,8 +690,10 @@ async def test_an_orgs_usage_is_read_once_an_hour_and_a_batch_never_waits_for_it
     assert quotas.reads == ["acme"]
     # An entry already refused is not counted: the eleventh document is admitted.
     assert content_quotas.refused("acme", entries, [Refusal.MOVED, None, None], {}) == {}
-    # It counts: the twelfth fits, the thirteenth does not.
+    content_quotas.committed("acme", 1, 4)
+    # Its batch counts: the twelfth fits, the thirteenth does not.
     assert content_quotas.refused("acme", entries, [None] * 3, {}) == {1: Refusal.QUOTA_DOCUMENTS}
+    content_quotas.committed("acme", 1, 4)
     assert quotas.reads == ["acme"]
     quotas.clock.advance(3600)
     quotas.usage = cm.Usage(documents=11)
@@ -639,22 +706,32 @@ async def test_an_orgs_usage_is_read_once_an_hour_and_a_batch_never_waits_for_it
     assert content_quotas.refused("acme", entries, [None] * 3, {}) == {1: Refusal.QUOTA_DOCUMENTS}
 
 
-async def test_what_the_batches_admit_counts_until_the_next_read(
+async def test_what_the_batches_commit_counts_until_the_next_read(
     quotas: Quotas, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A batch checks the read plus what the batches before it admitted, so one-document
+    """A batch checks the read plus what the batches before it committed, so one-document
     batches stop at the limit, and stored bytes stop at theirs, within the hour between
-    reads. A deletion gives its document back."""
+    reads. A check alone counts nothing, so a batch that fails leaves its retry checked as
+    it was. A deletion gives its document back."""
     monkeypatch.setattr(settings, "content_org_max_bytes", 1_000)
     org_quota.set_limit("acme", org_quota.DOCUMENTS, 10)
     content_quotas.seed("acme", cm.Usage(documents=9, stored_bytes=900))
     write = [_entry(Op.WRITE, text="x" * 50)]
-    answers = [content_quotas.refused("acme", write, [None], {}) for _ in range(50)]
+    # Checked twice, as a batch that fails and its retry are, and admitted both times.
+    assert content_quotas.refused("acme", write, [None], {}) == {}
+    assert content_quotas.refused("acme", write, [None], {}) == {}
+    answers = []
+    for _ in range(50):
+        answers.append(content_quotas.refused("acme", write, [None], {}))
+        if not answers[-1]:
+            content_quotas.committed("acme", 1, 50)
     assert answers[0] == {} and all(a == {0: Refusal.QUOTA_DOCUMENTS} for a in answers[1:])
     live = {KEY: [_stored(1, "live")]}
     assert content_quotas.refused("acme", [_entry(Op.DELETE, 1)], [None], live) == {}
+    content_quotas.committed("acme", -1, 0)
     assert content_quotas.refused("acme", write, [None], {}) == {}
-    # 900 bytes read and two writes of 50 admitted: the next write passes the 1,000.
+    content_quotas.committed("acme", 1, 50)
+    # 900 bytes read and two writes of 50 committed: the next write passes the 1,000.
     org_quota.set_limit("acme", org_quota.DOCUMENTS, 100)
     assert content_quotas.refused("acme", write, [None], {}) == {0: Refusal.QUOTA_STORED_BYTES}
     assert quotas.reads == []
@@ -664,15 +741,21 @@ async def test_the_written_bytes_count_the_current_hour(
     quotas: Quotas, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The rate quota counts what the org wrote in the current UTC hour, as read plus what
-    the batches admitted since; a new hour starts from what it admits."""
+    the batches committed since; a new hour starts from what it commits."""
     monkeypatch.setattr(settings, "content_org_max_written_bytes_per_hour", 100)
-    hours = iter([HOUR, HOUR, HOUR, HOUR + timedelta(hours=1)])
-    monkeypatch.setattr(store, "this_hour", lambda: next(hours).replace(tzinfo=None))
+    hour = [HOUR]
+    monkeypatch.setattr(store, "this_hour", lambda: hour[0].replace(tzinfo=None))
     content_quotas.seed("acme", cm.Usage(written_bytes=40))
     write = [_entry(Op.WRITE, text="y" * 40)]
     assert content_quotas.refused("acme", write, [None], {}) == {}
+    content_quotas.committed("acme", 1, 40)
     assert content_quotas.refused("acme", write, [None], {}) == {0: Refusal.QUOTA_WRITTEN_BYTES}
+    hour[0] = HOUR + timedelta(hours=1)
     assert content_quotas.refused("acme", write, [None], {}) == {}
+    content_quotas.committed("acme", 1, 40)
+    content_quotas.committed("acme", 1, 40)
+    assert content_quotas.refused("acme", write, [None], {}) == {0: Refusal.QUOTA_WRITTEN_BYTES}
+    assert content_quotas._of("acme").usage == cm.Usage(3, 120, 80)
 
 
 async def test_an_org_never_read_is_checked_against_nothing_until_its_read_lands(
@@ -705,6 +788,16 @@ async def test_the_byte_quotas_refuse_writes_and_never_an_erasure(
     assert content_quotas.refused("acme", entries, [None] * 2, {}) == {
         1: Refusal.QUOTA_WRITTEN_BYTES
     }
+    # An erasure step gives no room: a new document at the limit stays refused behind a
+    # scrub of the live version, which keeps it live, or behind its erasure.
+    monkeypatch.setattr(settings, "content_org_max_written_bytes_per_hour", 0)
+    content_quotas.seed("acme", cm.Usage(documents=1))
+    org_quota.set_limit("acme", org_quota.DOCUMENTS, 1)
+    new = replace(_entry(Op.WRITE, text="x"), source_uri="doc://new")
+    for step in (_entry(Op.SCRUB, 1), erase):
+        assert content_quotas.refused("acme", [step, new], [None] * 2, live) == {
+            1: Refusal.QUOTA_DOCUMENTS
+        }
     assert quotas.reads == []
 
 

@@ -970,6 +970,24 @@ async def test_a_batch_past_its_orgs_quota_refuses_before_any_insert(
     assert sent == []
 
 
+async def test_a_batch_counts_toward_its_orgs_quota_once_it_commits(
+    fakes: _Fakes,
+) -> None:
+    """A batch whose insert fails counts nothing, so its retry is checked as it was; one
+    that commits counts its document and its bytes until the next read."""
+    org_quota.set_limit("acme", org_quota.DOCUMENTS, 10)
+    content_quotas.seed("acme", cm.Usage(documents=9))
+    fakes.fail = "segments"
+    b = _bucket()
+    with pytest.raises(RuntimeError):
+        await cw.run(b, [_write()])
+    assert content_quotas._of("acme").usage == cm.Usage(documents=9)
+    assert await cw.run(b, [_write()]) == [None]
+    size = cm.entry_bytes(_write())
+    assert content_quotas._of("acme").usage == cm.Usage(10, size, size)
+    assert await cw.run(b, [_write("doc://b")]) == [Refusal.QUOTA_DOCUMENTS]
+
+
 async def test_the_byte_quota_refuses_a_write_and_admits_a_deletion(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
