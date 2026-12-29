@@ -33,9 +33,12 @@ _RULE = re.compile(r"\b(?:rules?|grammar|patterns?|syntax)\b")
 _REJECT = re.compile(r"\b(?:rejects?|forbids?|disallows?|invalid)\b")
 _FEATURE = r"(?:case|capitalization|punctuation|spelling)"
 _PRESERVE = re.compile(
-    r"\b(?:keeps?|preserves?|retains?) (?:its |the |their )?(?:original )?"
-    rf"{_FEATURE}(?: and {_FEATURE})?$"
+    r"(?:why|how|where) does (?:(?:an?|the|this|our) )?(?:[a-z-]+ ){1,2}"
+    r"(?:keep|preserve|retain) (?:its |the |their )?(?:original )?"
+    rf"{_FEATURE}(?: and {_FEATURE})?"
 )
+_NAMESPACES = {"globals", "locals", "vars", "exec", "eval", "__globals__", "f_globals", "f_locals"}
+_HOOKS = {"__new__", "__getattribute__", "__getattr__", "__setattr__"}
 
 
 class Site(NamedTuple):
@@ -71,12 +74,12 @@ def select(
         or _REJECT.search(report[: observed.start()].lower())
         or re.search(r"\b(?:accepts?|allows?|leading|and)\b", rule)
         or re.search(
-            r"\b(?:if|cannot|not|never|without|only|or|different|another|other|before|after)\b",
+            r"\b(?:if|cannot|not|never|without|only|or|different|another|other|before|after|"
+            r"fail(?:s|ed|ing|ure)?|loss|lost|loses?|losing|unable|no|to)\b",
             " ".join(actions),
             re.I,
         )
-        or not _PRESERVE.search(use)
-        or " and " in _PRESERVE.sub("", use)
+        or not _PRESERVE.fullmatch(use)
     ):
         return None
     ending = re.search(r"\b(?:trailing|last|final|ending) (underscores?|hyphens?|dashes?)\b", rule)
@@ -139,6 +142,21 @@ def _classes(expr: ast.expr) -> tuple[int, int] | None:
     return (edge, middle) if edge and edge & middle == edge else None
 
 
+def _namespace(tree: ast.Module) -> bool:
+    """A namespace can escape through an alias before any visible store."""
+    return any(
+        isinstance(n, ast.Name)
+        and n.id in _NAMESPACES
+        or isinstance(n, ast.Attribute)
+        and n.attr in _NAMESPACES
+        or isinstance(n, ast.alias)
+        and n.name in _NAMESPACES
+        or isinstance(n, ast.Constant)
+        and (n.value in _NAMESPACES or n.value == "__dict__")
+        for n in ast.walk(tree)
+    )
+
+
 class _Page:
     """Temporary declarations in one checked Python module."""
 
@@ -169,6 +187,8 @@ class _Page:
         changes = list(_mutations(tree))
         local = self._caches() if any(key == "*" for _, key in changes) else {}
         self.changed = {local.get(obj, key) if obj else key for obj, key in changes}
+        if _namespace(tree):
+            self.changed.add("*")
         self.values = {name: value for name, value in map(_assigned, tree.body) if name and value}
 
     def owns(self, name: str) -> bool:
@@ -202,10 +222,27 @@ class _Page:
             and self.owns(owner)
             and name not in self.changed
             and members[name] == 1
-            and not {"__new__", "__getattribute__", "__getattr__", "__setattr__"}.intersection(
-                members
-            )
+            and _HOOKS.isdisjoint(members)
+            and self._plain_base(self.classes[owner].bases)
         )
+
+    def _plain_base(self, bases: list[ast.expr]) -> bool:
+        """An unchecked base can install a different method on the instance."""
+        if not bases:
+            return True
+        match bases:
+            case [ast.Subscript(base, ast.Name(var))] if self.owns(var):
+                bound = self.values.get(var)
+            case _:
+                return False
+        match bound:
+            case ast.Call(
+                factory,
+                [ast.Constant(str(name))],
+                [] | [ast.keyword("covariant" | "contravariant", ast.Constant(True))],
+            ) if name == var:
+                return _typing(base, "Generic", self) and _typing(factory, "TypeVar", self)
+        return False
 
 
 def _original(fn: ast.FunctionDef) -> tuple[str, str, str, int] | None:
@@ -277,18 +314,17 @@ def _shrinks(stmt: ast.stmt, values: set[str]) -> bool:
     return False
 
 
-def _cast(func: ast.expr, target: _Page, local: Counter[str]) -> bool:
-    """A literal annotation has no evaluation side effects."""
+def _typing(func: ast.expr, symbol: str, target: _Page, local: Counter[str] | None = None) -> bool:
     for stmt in target.tree.body:
         match func, stmt:
             case ast.Name(name), ast.ImportFrom("typing", names, 0):
-                imported = any(a.name == "cast" and (a.asname or a.name) == name for a in names)
-            case ast.Attribute(ast.Name(name), "cast"), ast.Import(names):
+                imported = any(a.name == symbol and (a.asname or a.name) == name for a in names)
+            case ast.Attribute(ast.Name(name), member), ast.Import(names) if member == symbol:
                 imported = any(a.name == "typing" and (a.asname or a.name) == name for a in names)
             case _:
                 continue
         if imported:
-            return target.owns(name) and not local[name]
+            return target.owns(name) and (local is None or not local[name])
     return False
 
 
@@ -305,7 +341,9 @@ def _safe_return(steps: list[ast.stmt], raw: str, target: _Page, local: Counter[
                     return False
     result = steps[-1].value
     match result:
-        case ast.Call(func, [ast.Constant(str()), value], []) if _cast(func, target, local):
+        case ast.Call(func, [ast.Constant(str()), value], []) if _typing(
+            func, "cast", target, local
+        ):
             result = value
     return _string(result, values)
 
@@ -370,14 +408,13 @@ def _uses(
         owner = row.qualified.partition("::")[2].rpartition("::")[0]
         if (
             (digest(name), _span(line, line)) in calls
-            and caller.member(owner, fn.name)
             and caller.owns(module)
             and target.owns(name)
             and name not in caller.changed
             and (helper := target.functions.get(name))
             and module_import(caller.tree, Link(row, helper[0], "calls"), sources) == module
         ):
-            classes = _checked(helper[1], flag, target)
+            classes = _checked(helper[1], flag, target) if caller.member(owner, fn.name) else None
             yield Site(target.path, caller.path, *classes) if classes else None
 
 
@@ -391,7 +428,20 @@ def _exposed(
     """The caller, validator or another module can change a binding."""
     pages = (caller, target)
     modules = {page.path.rpartition("/")[2][:-3] for page in pages}
-    dependencies = {"*", "__dict__", "__class__", "compile", "ASCII", "IGNORECASE", "cast"}
+    dependencies = _HOOKS | {
+        "*",
+        "__dict__",
+        "__class__",
+        "__bases__",
+        "__code__",
+        "__init__",
+        "compile",
+        "ASCII",
+        "IGNORECASE",
+        "cast",
+        "Generic",
+        "TypeVar",
+    }
     names = dependencies.copy()
     for page, other in ((caller, target), (target, caller)):
         # A participant can overwrite the other module's bindings just as a sibling can.
@@ -405,7 +455,8 @@ def _exposed(
         ):
             continue
         if path not in writes:
-            writes[path] = _writes(source_tree(path, sources, trees))
+            tree = source_tree(path, sources, trees)
+            writes[path] = {"*"} if _namespace(tree) else _writes(tree)
         if names & writes[path]:
             return True
     return False

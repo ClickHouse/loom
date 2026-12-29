@@ -171,6 +171,12 @@ def test_another_consumer_makes_the_spelling_ambiguous() -> None:
     "old,new",
     [
         ("keep its case", "strip its prefix and keep its case"),
+        ("keep its case", "fail to keep its case"),
+        ("does the accepted label", "doesn't the accepted label"),
+        ("does the accepted label", "is the label unable to"),
+        ("the accepted label", "the loss of the label"),
+        ("does the accepted label", "does the label no longer"),
+        ("forbids", "fails to forbid"),
         ("trailing underscore", "first trailing underscore and final digits"),
         ("trailing", "leading"),
         ("trailing", "leading and trailing"),
@@ -206,6 +212,20 @@ def test_a_catalog_without_a_corresponding_call_does_not_walk_source() -> None:
     "path,addition",
     [
         (_USER, "Parcel.label = lambda self, raw: raw"),
+        (_USER, "Parcel.label.__code__ = (lambda self, raw: raw.lower()).__code__"),
+        (_USER, "Parcel.__init__ = install"),
+        (_USER, "Parcel.__bases__ = (Parent,)"),
+        (_USER, "Parcel.__getattribute__ = other"),
+        (_USER, "ns = locals()\nns['syntax'] = another"),
+        (_USER, "read = globals\nread()['syntax'] = another"),
+        (_RULE, "ns = globals()\nns['normalize'] = lambda value, *, strict=False: value"),
+        (_RULE, "from builtins import globals as ns\nns()['VALID'] = other"),
+        (_RULE, "ns = vars()\nns['normalize'] = other"),
+        (_RULE, "ns = normalize.__globals__\nns['VALID'] = other"),
+        (_RULE, "ns = getattr(normalize, '__globals__')\nns['VALID'] = other"),
+        (_USER, "import builtins\nns = getattr(builtins, 'globals')()\nns['syntax'] = other"),
+        (_OTHER, "from . import syntax\nns = syntax.normalize.__globals__\nns['VALID'] = other"),
+        (_RULE, "setattr(normalize, '__code__', other.__code__)"),
         (_RULE, "VALID = another_pattern"),
         (_PACKAGE, "def __getattr__(name): return other"),
         (_PACKAGE, "syntax = other"),
@@ -223,6 +243,29 @@ def test_a_catalog_without_a_corresponding_call_does_not_walk_source() -> None:
 def test_a_replaced_binding_cannot_supply_spelling_evidence(path: str, addition: str) -> None:
     changed = _KEPT | {path: _KEPT.get(path, "") + "\n" + addition + "\n"}
     _check(changed, _CHECK, (), links=())
+
+
+def test_an_inherited_initializer_can_shadow_the_method() -> None:
+    files = _KEPT | {
+        _OTHER: "class Parent:\n    def __init__(self):\n        self.label = str.lower\n",
+        _USER: "from .extra import Parent\n" + _ORIGINAL.replace("Parcel:", "Parcel(Parent):"),
+    }
+    _check(files, _CHECK, (), links=())
+
+
+@pytest.mark.parametrize(
+    "imports,valid",
+    [
+        ("import typing\nfrom typing import Generic", True),
+        ("import typing\nfrom other import Generic", False),
+        ("import typing\nfrom typing import Generic\nGeneric = replaced", False),
+        ("import other as typing\nfrom typing import Generic", False),
+    ],
+)
+def test_only_a_verified_generic_base_is_transparent(imports: str, valid: bool) -> None:
+    user = imports + '\nT = typing.TypeVar("T", covariant=True)\n'
+    user += _ORIGINAL.replace("Parcel:", "Parcel(Generic[T]):")
+    _check(_KEPT | {_USER: user}, _CHECK, (_RULE, _USER) if valid else (), links=())
 
 
 def test_a_call_needs_the_exact_declaration_span() -> None:
