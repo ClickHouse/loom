@@ -26998,7 +26998,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       does not check this rule.
 
 1069. **A mail source is read per thread by its mailbox's delegates or members, and keeps
-      what its provider's terms allow** (`520_mail_terms_gate.sql`, no statement;
+      what its provider's terms allow** (`521_mail_terms_gate.sql`, no statement;
       `mail_guard.MAIL_TERMS_MIGRATION`). N lists `mail_terms` among a claim's
       `server_features` only once `instances.fleet_at_cached` says every live process runs
       the gate. Only then does N's worker send `outside_bodies` in its declared contract's
