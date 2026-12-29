@@ -1467,9 +1467,9 @@ async def test_a_shard_restore_drops_the_sets_of_the_orgs_it_names_that_hold_one
     cell: Cell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """ORG holds a set and a count, ORG + 1 holds none and ORG + 2 is not restored: a
-    restore of ORG's and ORG + 1's rows on a shard drops ORG's every row and keeps ORG + 2's,
-    forgets ORG's cached state, and waits once for the readers; one of ORG + 1's alone
-    drops and waits for nothing."""
+    restore of ORG's and ORG + 1's rows on a shard drops ORG's own rows, forgets its cached
+    state, waits once for the readers and then drops the rest, and keeps ORG + 2's; one of
+    ORG + 1's alone drops and waits for nothing."""
     tree, rows = _tree()
     other = store.tree_rows("p", ORG + 2, "m", tree, generation=1, rows=240)
     await store.insert(
@@ -1484,15 +1484,32 @@ async def test_a_shard_restore_drops_the_sets_of_the_orgs_it_names_that_hold_one
 
     monkeypatch.setattr(ch, "get_client", lambda: cell)
     monkeypatch.setattr(app, "_wait_s", wait_s)
-    app._STATES.put(ORG, OrgState(ORG, {}, {}))
+    before = await store.state(ORG, client=cell)
+    chunk = vl.ChunkVector(_doc(1), 9, 0, "m", np.ones(DIM, dtype=np.int8))
+    drop_orgs = store.drop_orgs
+    steps: list[Sequence[int]] = []
+
+    async def dropped(orgs: Mapping[int, str], levels: Sequence[int] = ()) -> None:
+        if not levels:
+            # Once the readers have waited: no read finds the set, and a writer that read
+            # it before still finds the lists it codes into.
+            assert waits == [0.0] and app._STATES.get(ORG) is None
+            assert (await store.state(ORG, client=cell)).generations == {}
+            app._STATES.put(ORG, before)
+            app._LEAVES.clear()
+            assert len(await app.code_rows(ORG, NS, [ToCode(chunk, 0)])) == 1
+            app._STATES.pop(ORG)
+        steps.append(levels)
+        await drop_orgs(orgs, levels)
+
+    monkeypatch.setattr(store, "drop_orgs", dropped)
     await app.after_shard_restore({ORG + 1: "q"})
     assert waits == [] and await store.holders([ORG, ORG + 2], client=cell) == {ORG, ORG + 2}
     await app.after_shard_restore({ORG: "o", ORG + 1: "q"})
-    assert waits == [0.0]
+    assert waits == [0.0] and steps == [[GENERATION, COMPLETE], ()]
     assert await store.holders([ORG, ORG + 2], client=cell) == {ORG + 2}
     left = await cell.query_all("SELECT DISTINCT org_id FROM loom.content_org_lists")
     assert {int(r["org_id"]) for r in left} == {ORG + 2}
-    assert app._STATES.get(ORG) is None
 
 
 def test_the_cells_rows_are_the_levels_the_state_reads() -> None:

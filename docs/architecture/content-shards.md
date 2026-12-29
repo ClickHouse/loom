@@ -1240,11 +1240,13 @@ of the cell's ClickHouse drops every set (`loom reconcile`, `org_lists_reset`), 
 sums may predate subtractions whose records are gone; whole-org searches read the slices'
 own lists until each org trains again. A [restore](#restore) of a content shard, whole or
 one org, drops the sets of this cell's orgs with rows in its backup before any of them
-serves again, and waits until every writer and search has read the state again
-(`org_lists.after_shard_restore`): their sums may count members the restored rows lack, and
-the restored org list rows lack the chunks the replay brings back. A cell move refuses an
-org whose documents live in content shards, so a set never moves. The deletes of sets and
-org rows run under the housekeeping path `knowledge.org_lists` of the governance journal.
+serves again (`org_lists.after_shard_restore`): their sums may count members the restored
+rows lack, and the restored org list rows lack the chunks the replay brings back. As when a
+check drops a generation, the sets' own and complete rows go first and the rest once every
+writer and search has read the state again, so a writer that read it before still finds
+its lists. A cell move refuses an org whose documents live in content shards, so a set
+never moves. The deletes of sets and org rows run under the housekeeping path
+`knowledge.org_lists` of the governance journal.
 
 ## A content search
 
@@ -2512,7 +2514,8 @@ ClickHouse Cloud is refused: such a shard restores whole.
 
 Either way, once the rows are back and before any namespace serves, the sets of [org
 lists](#org-lists) of this cell's orgs with rows in the backup are dropped, and each org
-trains again.
+trains again. A whole shard's run drops them before any `placement` row changes, while
+each row still names its org.
 
 Each namespace, under its writer leases:
 

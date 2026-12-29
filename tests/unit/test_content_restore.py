@@ -540,7 +540,6 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
         [LOST, other, target, beside, held], old="svc-old", new="svc-new"
     )
     fenced: list[list[Entry]] = []
-    dropped_sets: list[dict[int, str]] = []
 
     async def nothing(*_a: Any, **_kw: Any) -> Any:
         return 0
@@ -548,19 +547,8 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
     async def on(_shard: int, _org: str = "") -> list[Entry]:
         return [_entry(state="restoring"), _entry(state="dropping")]
 
-    async def keep_placed(_c: Any, lost: int, _entries: Any) -> list[content_placement.Placed]:
-        assert lost == 5
-        return [
-            # An erased namespace's old id of this cell, and another cell's namespace.
-            content_placement.Placed(8, 2, 3, "dropping", 1, "beta", "old"),
-            content_placement.Placed(11, 4, 3, "dropping", 2, "gamma", "theirs"),
-        ]
-
     async def fence(_c: Any, entries: list[Entry]) -> None:
         fenced.append(entries)
-
-    async def after_shard_restore(orgs: dict[int, str]) -> None:
-        dropped_sets.append(orgs)
 
     async def finish(run: store.Run, step: str) -> store.Run:
         return run
@@ -568,20 +556,14 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
     monkeypatch.setattr(restore.content_migrate, "apply_shard", nothing)
     monkeypatch.setattr(content_directory, "writer_client", nothing)
     monkeypatch.setattr(restore, "_on", on)
-    monkeypatch.setattr(restore, "_keep_placed", keep_placed)
+    monkeypatch.setattr(restore, "_keep_placed", nothing)
     monkeypatch.setattr(restore, "_fence", fence)
     monkeypatch.setattr(store, "finish", finish)
-    monkeypatch.setattr(org_lists, "after_shard_restore", after_shard_restore)
-    monkeypatch.setattr(settings, "cell_number", 1)
     report = restore.Report("r", 5)
     await restore._restore_database(_run(target=9), LOST, "new", "shard_5", report)
     assert warehouses["dropped"] == [("new", "shard_6")]
-    assert report.dropped == 2
     # The namespaces it restores are fenced there, as on the lost shard.
     assert [[e.state for e in f] for f in fenced] == [["restoring"]]
-    # The org lists' sets of this cell's orgs with rows in the backup go, another cell's
-    # org's are that cell's.
-    assert dropped_sets == [{7: "acme", 8: "beta"}]
 
 
 def _replace_lost(warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -787,8 +769,19 @@ async def test_the_restored_copy_keeps_only_the_namespaces_the_run_restores(
         _placed(1, "dropped", 4),
         # Another cell's namespace, which that cell's directory places on the lost shard.
         _placed(2, "active", 3),
+        # An erased namespace's old id of another org of this cell, another org's row an
+        # earlier run turned `dropped`, and another cell's org.
+        content_placement.Placed(8, 5, 3, "dropping", 1, "beta", "old"),
+        content_placement.Placed(9, 6, 3, "dropped", 1, "", ""),
+        content_placement.Placed(11, 7, 3, "active", 2, "gamma", "theirs"),
     ]
     named: list[set[int]] = []
+    sets: list[dict[int, str]] = []
+
+    async def after_shard_restore(orgs: dict[int, str]) -> None:
+        # Before any row of the copy changes, while each names its org.
+        assert lost_database["deleted"] == [] and lost_database["finished"] == []
+        sets.append(orgs)
 
     @contextlib.asynccontextmanager
     async def connection() -> AsyncIterator[None]:
@@ -800,15 +793,20 @@ async def test_the_restored_copy_keeps_only_the_namespaces_the_run_restores(
 
     monkeypatch.setattr(pg, "connection", connection)
     monkeypatch.setattr(content_directory, "named_ns_ids", named_ns_ids)
-    kept = await restore._keep_placed("old.shard_5", 5, [entry])  # type: ignore[arg-type]
-    assert [p.ns_id for p in kept] == [1, 2, 3]
-    assert lost_database["deleted"] == [("old.shard_5", [(7, 1), (7, 2), (7, 3), (7, 4)])]
-    assert named == [{1, 2}]
+    monkeypatch.setattr(org_lists, "after_shard_restore", after_shard_restore)
+    assert await restore._keep_placed("old.shard_5", 5, [entry]) == 5  # type: ignore[arg-type]
+    # The org lists' sets of this cell's orgs with rows in the backup go; another cell's
+    # org's set is that cell's.
+    assert sets == [{7: "acme", 8: "beta"}]
+    assert lost_database["deleted"] == [
+        ("old.shard_5", [(7, 1), (7, 2), (7, 3), (7, 4), (8, 5), (9, 6), (11, 7)])
+    ]
+    assert named == [{1, 2, 5}]
     # An id no directory row names loses this cell's rows of it; one placed elsewhere in
     # this cell, and another cell's, keep theirs.
     assert lost_database["finished"] == [
-        ("old.shard_5", 5, [1], True),
-        ("old.shard_5", 5, [2, 3], False),
+        ("old.shard_5", 5, [1, 5], True),
+        ("old.shard_5", 5, [2, 3, 7], False),
     ]
 
 

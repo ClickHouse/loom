@@ -769,12 +769,13 @@ _PATHS: dict[str, PathRule] = {
             "batch logs since bring them back; what ended them was recorded"
         ),
     ),
-    # A dropped content namespace's batch logs, once its shard rows are gone
-    # (`content_masking.finish_drops`).
+    # A dropped content namespace's batch logs, term statistics and org lists' records,
+    # once its shard rows are gone (`content_masking.finish_drops`), from the masking pass
+    # or `loom content restore`.
     "content.namespace_drop": PathRule(
         "housekeeping",
         frozenset({"loom.content_batch_logs", "loom.content_term_stats", "loom.content_org_lists"}),
-        "worker",
+        ("worker", "cli"),
         reason=(
             "deletes the batch logs, the term statistics and the org lists' records of a "
             "namespace an erasure gave a fresh id, once its rows have left its shards; the "

@@ -146,6 +146,10 @@ _DROP_MODEL = (
     "WHERE org_id = {org_id:UInt64} AND model = {model:String}"
 )
 _DROP_ORGS = "/* content:org_lists_drop */ DELETE FROM loom.content_org_lists WHERE {orgs_in}"
+_DROP_ORGS_LEVELS = (
+    "/* content:org_lists_drop */ DELETE FROM loom.content_org_lists "
+    "WHERE {orgs_in} AND level IN {levels:Array(UInt8)}"
+)
 _DROP_EVERY = "/* content:org_lists_drop */ DELETE FROM loom.content_org_lists WHERE 1"
 # Some namespaces' records on a shard under a model, every generation: their re-lists, the
 # sums that added them, their sweep, coverage and subtractions. No other row names a
@@ -539,18 +543,22 @@ async def drop_model(org: str, org_id: int, model: str) -> None:
         await ch.mutate_org([org], _DROP_MODEL, {"org_id": org_id, "model": model})
 
 
-async def drop_orgs(orgs: Mapping[int, str], *, client: Any = None) -> None:
-    """Delete the sets of `orgs` (org id to name) under every model, in one statement: after
-    a restore of their rows on a content shard, whose sums may count members the restored
-    rows lack."""
+async def drop_orgs(orgs: Mapping[int, str], levels: Sequence[int] = ()) -> None:
+    """Delete the sets of `orgs` (org id to name) under every model in one statement, only
+    their rows at `levels` where it names some: after a restore of their rows on a content
+    shard, whose sums may count members the restored rows lack."""
     if not orgs:
         return
     params: dict[str, Any] = {}
-    sql = _DROP_ORGS.replace(
-        "{orgs_in}", _one_of(params, "org_id", orgs.keys(), "org_ids", "UInt64")
-    )
+    term = _one_of(params, "org_id", orgs.keys(), "org_ids", "UInt64")
+    sql = _DROP_ORGS
+    if levels:
+        sql = _DROP_ORGS_LEVELS
+        params["levels"] = list(levels)
     with governance_journal.not_journalled("knowledge.org_lists"):
-        await ch.mutate_org(sorted(orgs.values()), sql, params, form_params=True, client=client)
+        await ch.mutate_org(
+            sorted(orgs.values()), sql.replace("{orgs_in}", term), params, form_params=True
+        )
 
 
 async def drop_every(client: Any = None) -> None:
