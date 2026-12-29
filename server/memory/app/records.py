@@ -505,7 +505,7 @@ def _record_key(
                     "code": "MISSING_IDENTITY_FIELD",
                     "message": (
                         f"identity fields need a concrete value for "
-                        f"{input.schema_name!r}: {missing_identity}"
+                        f"{quoted_name(input.schema_name)}: {missing_identity}"
                     ),
                     "fields": missing_identity,
                 },
@@ -1439,7 +1439,10 @@ async def _active_schema(
     if not schema or str(schema.get("status")) != "active":
         raise HTTPException(
             status_code=404,
-            detail={"code": "SCHEMA_NOT_FOUND", "message": f"schema {name!r} not active"},
+            detail={
+                "code": "SCHEMA_NOT_FOUND",
+                "message": f"schema {quoted_name(name)} not active",
+            },
         )
     field_defs = await _schema_fields(org, namespace, schema)
     by_name = {str(f["field_name"]): f for f in field_defs}
