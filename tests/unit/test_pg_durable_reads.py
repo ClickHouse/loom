@@ -150,6 +150,8 @@ _CALLERS = {
     "server/memory/app/derived_erasure.py": "the heads a person erasure judges decide its "
     "tombstones and redactions, which commit; its residue check counts what a key still "
     "holds and sends nothing",
+    "server/memory/app/consolidate.py": "a comparison still owed keeps both its rows out of a "
+    "merge; the merge commits",
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
     "loses is residue the reconcile removes; the versions a history lists answer the "
     "caller and send nothing",

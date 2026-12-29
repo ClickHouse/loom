@@ -521,6 +521,11 @@ async def test_every_source_answer_states_its_access_rule(
         "reader_count": None,
         "acknowledgement": None,
         "public_grant": False,
+        "acknowledgement_due_at": None,
+        # Only a source assigned to a worker declares its upstream's rights.
+        "upstream_rights": None,
+        "upstream_rights_at": None,
+        "upstream_rights_by": None,
     }
     assert added.access_rule is not None and added.access_rule.model_dump() == rule
     for operator in (True, False):

@@ -47,6 +47,14 @@ H1, H2 = "a" * 64, "b" * 64
 _OTHER_LINE = "[undated] [definition/b] (definition; {mark}) <<memory definition/b {nonce}>>"
 
 
+@pytest.fixture(autouse=True)
+def _marks_have_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The mark reads in time however loaded the machine is: past its share of a search's
+    latency a hit carries no dispute, which `test_dispute_mark.py` holds."""
+    monkeypatch.setattr(guidance, "MARK_TIMEOUT_S", 30.0)
+    monkeypatch.setattr(dispute_mark, "MARK_TIMEOUT_S", 30.0)
+
+
 class _LLM:
     provider = "fake"
     model = "fake-llm"
