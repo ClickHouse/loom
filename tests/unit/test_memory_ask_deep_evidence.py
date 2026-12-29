@@ -937,7 +937,7 @@ def _at(second: int) -> str:
 @pytest.fixture
 def checked(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The joined rows `fetch_raw_evidence` hands the high-content check, in order: the
-    rows its row caps kept."""
+    rows its row cap kept."""
     rows: list[dict[str, Any]] = []
     check = deep.without_high
 
@@ -949,13 +949,15 @@ def checked(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return rows
 
 
+@pytest.mark.parametrize("held_out", [True, False], ids=["hold_on", "hold_off"])
 async def test_a_memory_of_more_links_than_the_row_cap_leaves_the_next_memory_its_rows(
-    checked: list[dict[str, Any]],
+    checked: list[dict[str, Any]], held_out: bool
 ) -> None:
-    """The row cap is taken for each memory: a memory linked to one turn more than the cap
-    keeps its first rows, in the rows' order, and the memory sorted after it keeps its
-    own, so its turn is still opened. Fails when the cap is taken over the rows of every
-    memory in key order, where the first memory's links fill it."""
+    """The row cap is taken a row of each memory in turn: a memory linked to one turn more
+    than the cap keeps its first rows, in the rows' order, and the memory sorted after it
+    keeps its own, so its turn is still opened, with the hold on probation turns and
+    without it. Fails when the cap is taken in key order, where the first memory's links
+    fill it."""
     cap = deep._RAW_EVIDENCE_ROW_CAP
     said = [f"m1 turn {i}." for i in range(cap + 1)]
     ch = _FakeCH(
@@ -969,11 +971,38 @@ async def test_a_memory_of_more_links_than_the_row_cap_leaves_the_next_memory_it
         hits=[_row_hit("m1", "alice"), _row_hit("m2", "alice")],
         max_chars_per_memory=200,
         max_chars_total=5000,
-        held_out=True,
+        held_out=held_out,
         ch=ch,
     )
     assert [t.content for t in turns if t.memory_keys == ("m2",)] == ["the m2 turn"]
-    assert [r["content"] for r in checked] == [*said[:cap], "the m2 turn"]
+    assert [r["content"] for r in checked] == [*said[: cap - 1], "the m2 turn"]
+
+
+async def test_the_window_rows_of_a_memory_with_a_scoped_row_take_none_of_the_row_cap(
+    checked: list[dict[str, Any]],
+) -> None:
+    """A memory that has a scoped row opens none of its window rows, so they leave before
+    the row cap is read: beside a memory of one scoped turn and a cap of window turns,
+    the memory sorted after it keeps every row the cap has left. Fails when the window
+    rows are left to the character bounds to skip, where they take half the cap."""
+    cap = deep._RAW_EVIDENCE_ROW_CAP
+    said = [f"m2 turn {i}." for i in range(cap)]
+    ch = _FakeCH(
+        [
+            _row("m1", "extracted_from", True, "the m1 scoped turn", _at(0)),
+            *(_row("m1", "window", False, f"m1 window {i}.", _at(1 + i)) for i in range(cap)),
+            *(_row("m2", "window", False, words, _at(i)) for i, words in enumerate(said)),
+        ]
+    )
+    await fetch_raw_evidence(
+        search_input=_search(),
+        hits=[_row_hit("m1", "alice"), _row_hit("m2", "alice")],
+        max_chars_per_memory=200,
+        max_chars_total=5000,
+        held_out=True,
+        ch=ch,
+    )
+    assert [r["content"] for r in checked] == ["the m1 scoped turn", *said[: cap - 1]]
 
 
 async def test_more_memories_than_the_picks_share_one_total_row_bound(
@@ -981,11 +1010,10 @@ async def test_more_memories_than_the_picks_share_one_total_row_bound(
 ) -> None:
     """One pick can open several memories: a record of a writer that named no agent names
     the row of each agent of its key. The rows of all of them that reach the high-content
-    check stay inside one total, taken a row of each memory in turn: each memory keeps
+    check stay inside the row cap, taken a row of each memory in turn: each memory keeps
     its first rows, as many as the next to within one, a memory of two rows keeps both,
     and a turn of every memory is still opened. Fails when the rows are cut in key
-    order, where the first memory's links leave the others none, and when each memory
-    keeps its own cap however many memories there are."""
+    order, where the first memory's links leave the others none."""
     cap = deep._RAW_EVIDENCE_ROW_CAP
     linked = {f"id-agent-{agent}": cap for agent in range(6)} | {"id-agent-6": 2}
     ch = _FakeCH(
@@ -1010,7 +1038,7 @@ async def test_more_memories_than_the_picks_share_one_total_row_bound(
     )
     assert sorted(t.content for t in passed.turns) == [f"{m} turn 0." for m in linked]
     kept = Counter(r["memory_id"] for r in checked)
-    assert sum(linked.values()) > deep._RAW_EVIDENCE_TOTAL_ROW_CAP == sum(kept.values())
+    assert sum(linked.values()) > cap == sum(kept.values())
     assert kept["id-agent-6"] == 2
     shares = [kept[m] for m in linked if m != "id-agent-6"]
     assert max(shares) - min(shares) <= 1
@@ -1020,23 +1048,23 @@ async def test_more_memories_than_the_picks_share_one_total_row_bound(
     ]
 
 
-def test_the_row_caps_take_a_row_of_each_memory_in_turn_and_keep_the_rows_order() -> None:
-    """Three memories of four, one and three rows. Under a cap of three rows a memory and
-    six in total the first memory loses its fourth row to its own cap and the third its
-    last to the total, which is taken a row of each memory in turn; under a total of four
-    every memory still keeps a row. The kept rows stay in the order they came in."""
+def test_the_row_cap_takes_a_row_of_each_memory_in_turn_and_keeps_the_rows_order() -> None:
+    """Three memories of four, one and three rows. A cap of six, taken a row of each
+    memory in turn, takes the first memory's fourth row and the third's last; under a cap
+    of four every memory still keeps a row; a cap above their number keeps them all. The
+    kept rows stay in the order they came in."""
     rows = [
         *(_row("a", "window", False, f"a{i}") for i in range(4)),
         _row("b", "window", False, "b0"),
         *(_row("c", "window", False, f"c{i}") for i in range(3)),
     ]
 
-    def kept(per_memory: int, total: int) -> list[str]:
-        return [r["content"] for r in deep._capped_rows(rows, per_memory=per_memory, total=total)]
+    def kept(total: int) -> list[str]:
+        return [r["content"] for r in deep._capped_rows(rows, total=total)]
 
-    assert kept(3, 6) == ["a0", "a1", "a2", "b0", "c0", "c1"]
-    assert kept(3, 4) == ["a0", "a1", "b0", "c0"]
-    assert kept(2, 100) == ["a0", "a1", "b0", "c0", "c1"]
+    assert kept(6) == ["a0", "a1", "a2", "b0", "c0", "c1"]
+    assert kept(4) == ["a0", "a1", "b0", "c0"]
+    assert kept(100) == [r["content"] for r in rows]
 
 
 async def test_an_opened_row_is_shown_beside_another_row_of_its_key(env, monkeypatch) -> None:

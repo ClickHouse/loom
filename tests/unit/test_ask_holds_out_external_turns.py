@@ -307,10 +307,10 @@ async def test_a_held_scoped_turn_opens_no_window_turn_in_its_place(
     assert [t.content for t in deep.turns] == ([] if held else [PAGE])
 
 
-async def test_a_held_turn_spends_none_of_its_memorys_row_cap(
+async def test_a_held_turn_takes_none_of_the_row_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The held turns leave before the row caps are read: a memory whose oldest turns, a
+    """The held turns leave before the row cap is read: a memory whose oldest turns, a
     full cap of them, are held still opens the turn sorted after them. Fails when the
     cap is taken before the hold, where the held turns fill it."""
     crowd = [
