@@ -377,3 +377,39 @@ def test_unused_members_do_not_trigger_repeated_class_scans() -> None:
         if isinstance(c.args[0], ast.ClassDef) and c.args[0].name == "RuleBook"
     ]
     assert len(visits) == 1
+
+
+def test_order_processing_is_not_callback_order() -> None:
+    query = "Where are add_once and add_policy registered for order processing?"
+    catalog = _catalog(_FILES, links=())
+    assert catalog.shortlist(query, expected_commit=_REV) == (_SCOPE, _BASE)
+    eager = catalog.with_sources(_FILES, expected_commit=_REV)
+    assert eager and eager.shortlist(query, expected_commit=_REV) == (_SCOPE, _BASE)
+
+
+def test_the_reader_can_mask_a_parameter_type() -> None:
+    code = _READER.replace(
+        "class Router(RuleBook):",
+        "class Other:\n    filters=[str.upper]\nclass Router(RuleBook):\n    Parcel=Other",
+    )
+    _check({**_FILES, _RUN: code}, _QUERY, (), links=())
+
+
+@pytest.mark.parametrize(
+    "parent",
+    [
+        "    def __getattribute__(self, name):\n        return []",
+        "    @property\n    def filters(self): return []",
+    ],
+)
+def test_inherited_access_can_override_a_callback_list(parent: str) -> None:
+    writer = _REGISTER.replace(
+        "class Parcel:", "class Holder:\n" + parent + "\nclass Parcel(Holder):"
+    )
+    _check({**_FILES, _SCOPE: writer}, _QUERY, (), links=())
+
+
+@pytest.mark.parametrize("jump", ["if True: return", "if ready(): raise RuntimeError()", "yield 1"])
+def test_the_initializer_can_fail_to_create_the_list(jump: str) -> None:
+    base = _SHARED.replace("self.policies = []", jump + "\n        self.policies = []")
+    _check({**_FILES, _BASE: base}, _QUERY, (), links=())

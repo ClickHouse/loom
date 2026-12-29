@@ -291,6 +291,10 @@ def _initializer(index: _Index, cls: _Class) -> ast.FunctionDef | None:
     init = index.member(cls, "__init__")
     if not init or init.decorator_list or not init.args.args or init.args.args[0].arg != "self":
         return None
+    if any(
+        isinstance(n, (ast.Return, ast.Raise, ast.Yield, ast.YieldFrom)) for n in ast.walk(init)
+    ):
+        return None
     if _bindings(init)["self"] != 1 or any(
         field == "*" for _, field in _mutations(ast.Module(init.body, []))
     ):
@@ -323,8 +327,6 @@ def _initialized(index: _Index, cls: _Class, field: str, keyed: bool) -> bool:
         return False
     for stmt in init.body:
         match stmt:
-            case ast.Return() | ast.Raise():
-                return False
             case ast.Assign([target], value) | ast.AnnAssign(target, _, value):
                 if _field(target, "self") != field:
                     continue
@@ -685,7 +687,10 @@ def _sites(
 ) -> list[Site]:
     path = owner.row.path
     _, context, value = _args(fn)
-    ctx = index.resolve(path, _name(fn.args.args[1].annotation))
+    label = _name(fn.args.args[1].annotation)
+    if index.members[owner.node][label]:
+        return []
+    ctx = index.resolve(path, label)
     reader = index.row(path, fn, owner.row.qualified)
     if not reader or not ctx or ctx == owner or index.member(owner, fn.name) is not fn:
         return []
@@ -704,7 +709,16 @@ def _sites(
     ):
         return []
     lineage = index.lineage(owner)
-    if not lineage or ctx in lineage:
+    local_chain = index.lineage(ctx)
+    if (
+        not lineage
+        or ctx in lineage
+        or not local_chain
+        or any(
+            index.members[base.node][local] or index.changes(base, local)
+            for base in local_chain[1:]
+        )
+    ):
         return []
     local_sites = _writers(index, ctx, local, local=True)
     shared_sites = [

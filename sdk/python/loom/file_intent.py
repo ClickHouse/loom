@@ -347,7 +347,10 @@ def registration_order(query: str) -> bool:
     return bool(
         re.search(r"\b(?:registered|stored|added|appended|registers?)\b", action, re.I)
         and re.search(
-            r"\b(?:order(?! (?:callback|handler|hook|filter|listener)s?\b)"
+            r"\b(?:(?:invocation|execution|call|callback|handler|hook|filter|listener) order"
+            r"|order (?:of|in which|decided|determined|set|controlled)"
+            r"|(?:decide|determine|control|set)s? (?:the |their )?order"
+            r"|(?:what|which) order|(?:the|their) order(?=[?.!]|$)"
             r"|(?:runs?|executes?|called|invoked) (?:first|last))\b",
             action,
             re.I,
