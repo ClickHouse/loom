@@ -132,9 +132,11 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
     default_bound_s,
     encode_assigned_source,
+    with_audience_admission,
     with_options,
     with_reads_as,
 )
+from server.knowledge.domain.audience_admission import Enrolment
 from server.knowledge.domain.sources import (
     DEFAULT_IDENTITY_KIND,
     MIRRORED_ACCESS,
@@ -494,6 +496,10 @@ async def _planned(request: _Request, *, over_mcp: bool = False) -> _Plan:
         # The assign op sends no mapping: a re-sent assignment keeps the held one, and a
         # switch to namespace access drops it, since only a mirrored source holds one.
         row = with_reads_as(row, assigned.reads_as if row.access == MIRRORED_ACCESS else {})
+        # Its audience admission likewise: kept, and dropped by a switch to namespace access.
+        row = with_audience_admission(
+            row, assigned.audience_admission if row.access == MIRRORED_ACCESS else ()
+        )
         if row.org_identity and not row.identity_stream:
             # Its turns are what keeps the org's memberships within their bound.
             raise ValidationError(
@@ -1265,6 +1271,20 @@ async def set_discovery(src: KnowledgeSource, on: bool) -> None:
         changed = registrant_change(held, discover_org_wide=on)
         if changed is not None:
             await store.insert_assigned_source(changed)
+
+
+async def set_audience_admission(held: KnowledgeSource, enrolments: tuple[Enrolment, ...]) -> None:
+    """Store `enrolments` as the assigned source `held`'s audience admission, in its
+    history options, for `knowledge.source.update`, under the rule `set_reads_as` has: the
+    caller holds the sources lease, read `held` under it and checked the namespace
+    administrator role."""
+    try:
+        decode_assigned_source(held)
+    except AssignedSourceRefused:
+        # A worker row this build does not read as an assignment is not changed.
+        source_ops._require_native(held)
+        raise
+    await store.insert_assigned_source(with_audience_admission(held, enrolments))
 
 
 async def set_reads_as(held: KnowledgeSource, mapping: dict[str, tuple[str, ...]]) -> None:

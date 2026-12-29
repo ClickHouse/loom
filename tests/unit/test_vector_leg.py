@@ -61,7 +61,13 @@ class Shard:
     """A content shard's search tables on clickhouse-local kept under `path`, as the
     shard's client, recording each statement's settings."""
 
-    TABLES = ("vector_codes", "vector_centres", "access_principal_groups", "vectors", "pass_marks")
+    TABLES: tuple[str, ...] = (
+        "vector_codes",
+        "vector_centres",
+        "access_principal_groups",
+        "vectors",
+        "pass_marks",
+    )
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -480,10 +486,19 @@ async def test_the_slices_plan_reads_its_generations_mark_and_bitmap_counts(
     assert stats[MIRROR] == vl.SliceStats(MIRROR, "m", 0, 0, 0)
     mirror = await store.slice_stats(client, ORG, {NS: "m"}, _scope(ANA, ordinary=()))
     assert mirror[NS].readable == 2
-    mark = {"org_id": ORG, "ns_id": NS, "pass": store.PROBES, "org": "o", "namespace": "n"}
+    mark = {
+        "org_id": ORG,
+        "ns_id": NS,
+        "pass": store.probes_pass("m"),
+        "org": "o",
+        "namespace": "n",
+    }
     shard.insert("pass_marks", [{**mark, "probes": 40}])
     raised = await store.slice_stats(client, ORG, {NS: "m"}, _scope(ANA))
     assert raised[NS].raised == 40
+    # A raise is its model's: a slice serving another reads none of it.
+    other = await store.slice_stats(client, ORG, {NS: "n"}, _scope(ANA))
+    assert other[NS].raised == 0
     shard.insert("pass_marks", [{**mark, "probes": 40, "cleared": 1}])
     cleared = await store.slice_stats(client, ORG, {NS: "m"}, _scope(ANA))
     assert cleared[NS].raised == 0

@@ -4471,6 +4471,72 @@ listing uses their account. The audit log records each call with the source, whe
 presented or stopped, and a present's notice version and opt-ins. Removing the source
 deletes who presented to it.
 
+### Answering in team channels
+
+A namespace admin enrols bots on a source read per item (mirrored or observed, shared by
+the collection or assigned to a worker subject) and binds each to the group audiences it
+answers: `knowledge.source.update` with `audience_admission`, a list of
+`{bot, bindings: [{group, conversation, host_enforced, accountable}]}`, sent with no other
+change but `dry_run` and `preview_sha256`. It replaces every enrolment the source holds,
+and `[]` clears them; a bot holds at most 50 bindings on a source, across every entry
+that names it. The source card's Access section sets the same under **Answer in
+team channels**, and `loom knowledge source update --audience-admission
+BOT=GROUP@CONVERSATION` from the CLI ([headless bots](../guides/headless-bots.md#answering-a-team-in-its-conversation)).
+
+- `group` is the audience a bot's requests name, `group:<id>`, whose id is a group entry
+  of the source's access lists; its members are the ones the source's group evidence
+  holds within the source's bound.
+- `conversation` is the id of the private conversation the bot answers the group in, as
+  a chat source of the same collection that reads private channels holds it; with
+  `host_enforced: true`, when the bot's host keeps its answers to the group, it is ''.
+- `accountable` is the active Loom person answering for the binding, by login handle or
+  verified address; left out, the caller. It is stored by login handle.
+
+| Refusal                                   | When                                                                                                                                                    |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 422 `binding_incomplete`                  | a binding names neither a conversation nor `host_enforced`, or its accountable person is cleared or not an active Loom person of the org                |
+| 422 `binding_conflict`                    | a binding names a conversation and `host_enforced`                                                                                                      |
+| 422 `binding_not_group`                   | the audience is not a group                                                                                                                             |
+| 422 `too_many_bindings`                   | a bot holds more than 50 bindings on the source, across every entry that names it                                                                       |
+| 422 `bot_unknown`                         | no active bot of the org has the name                                                                                                                   |
+| 422 `conversation_not_private`            | a chat source reports the conversation public, joinable or a group conversation                                                                         |
+| 422 `conversation_unverified`             | no chat source of the collection that reads private channels holds the conversation                                                                     |
+| 409 `preview_required`, `preview_changed` | a change that adds a binding without its dry run's hash, or with one of other bindings or a changed source                                              |
+| 503 `rollout_incomplete`                  | a change that adds a binding while a live replica of an older release still serves ([upgrades](../operations/upgrades.md#bots-bound-to-team-audiences)) |
+| 422 `audience_admission_source`           | an enrolment on a source whose copies are not read per item, or that is neither shared by its collection nor assigned to a worker subject               |
+| 422 `audience_admission_alone`            | the call sends another change beside `dry_run` and `preview_sha256`                                                                                     |
+| 422 `SOURCE_WORKER_OWNED`                 | the source is a source worker's own registration                                                                                                        |
+| 403                                       | the caller is not an admin of the namespace                                                                                                             |
+
+A binding the source already holds as sent is kept without these checks. The dry run
+answers, in `audience_admission.bindings`, each binding's `members`, whether they lie
+within `LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MIN_MEMBERS` (default 2) and
+`LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MAX_MEMBERS` (default 50) (`members_within_bounds`),
+the conversation's state, the source's items counted (`items`), those whose stored list
+admits every member (`items_members`), the accountable person (`items_accountable`) and
+both (`items_admitted`, 0 outside the bounds), on an observed source `members_presenting`
+and `accountable_presenting`, and `warnings`, which name what keeps a binding from
+admitting, `conversation_unreadable` among them for a conversation whose members do not
+read (`members_unread`, `members_over_limit` or `not_readable`). The card and the CLI show,
+in the same words, each binding's members and the items it admits, how many members
+present, and the accountable person's state ("presents: no", else on how many of the
+items' lists they are). A dry run of `[]` reads nothing. `audience_admission.bots` states
+each bot's write cost after an admitted read and what lowers it, and `preview_sha256` is
+what the confirm sends. Counts read the lists the source holds; `items` and its kin are null
+when a source holds more distinct lists, or its mirror more rows
+(`LOOM_KNOWLEDGE_SOURCE_READS_AS_COUNT_MAX_ROWS_TO_READ`), than one dry run judges.
+`knowledge.source.inspect` shows the stored enrolments to the namespace's admins. A user
+erasure writes `<erased>` in place of the accountable person it erases, on every source of
+the org, and deletes the older versions of the registry's rows that still name them: the
+binding stays and admits nothing (`accountable_erased` in its dry run), and naming
+another person is an added binding. A bot's read under a group audience then serves a
+per-item item only while every binding of that bot and group on its source holds, and only
+when the item's list admits every member, every accountable person and the person the bot
+acts for; `knowledge.access.explain` with `audience` says why it does not
+([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
+A binding whose accountable person is deactivated waits in the worklist as
+`accountable_person_needed`.
+
 ### Items a shared source already gives you
 
 A connected page store or tracker source does not store an item that an active shared
@@ -4555,12 +4621,12 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   grant, and a dry run after it lists no one;
 - `retiring`: per registration, the items it holds, those the survivor holds too and
   those only it holds (`only_here`, each named in `only_here_named` only where its list
-  admits you), and for a per-item copy the labelled and kept rows carrying an item only it
-  holds, which are served to nobody once it retires and listed for deletion
-  (`labelled_rows`, counted among its first 2,000 copies). Then the decisions mined from
-  its copies and those a person confirmed or pinned, which stay (`decisions_kept`),
-  whether `extend` can add its items (`extendable`), and what the confirm does with it
-  (`outcome`);
+  admits you and a read serves it), and for a per-item copy the labelled and kept rows
+  carrying an item only it holds, which are served to nobody once it retires and listed
+  for deletion (`labelled_rows`, counted among its first 2,000 copies). Then the decisions
+  mined from its copies and those a person confirmed or pinned, which stay
+  (`decisions_kept`), whether `extend` can add its items (`extendable`), and what the
+  confirm does with it (`outcome`);
 - `preview_sha256`: the confirm sends it back with `dry_run: false`. It covers the
   registrations with the `outcome` of each, `extend`, `keep_reason` and the live grants on
   every lineage named, so a grant confirmed since, or an outcome that changed, asks for a
@@ -8853,7 +8919,8 @@ answer, so past the age their copies are withheld until the next listing:
 
 1. Any read made for an audience, even one that is only the person an agent reads as, such
    as a delegated or acting-for read: the live re-read answers for no audience. A group
-   audience reads no mirrored copy at all.
+   audience reads a mirrored copy only through a bot's audience admission
+   ([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
 2. A read of a connected account's copies by anyone but the account's owner: only the
    owner's own session, and the owner's personal agent token that carries
    `live_accounts`, read the account live.

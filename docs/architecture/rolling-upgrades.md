@@ -26358,8 +26358,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       refusal reads, so an offer can hold fewer than the source has to give. N-1's
       `live_promotion` pass over the source proposes no draft for its shape: while the
       shape is among the 20 with the most runs of the shapes past the thresholds that hold
-      a record a spec may copy and have no draft and no operation, it takes another
-      shape's place at each pass. A code-only release leaves the workers with N-1's leader
+      a record a spec may copy and have no draft and no operation, it holds one of those
+      20 places at each pass. A code-only release leaves the workers with N-1's leader
       until it stops (rule 6); N's pass proposes the shape by the rule of any other. N-1's
       `learnings.list` serves a draft N proposed for such a shape with no hash to approve
       it by, and N-1's `learnings.review` refuses its promotion with a 422 and withdraws
@@ -26369,7 +26369,63 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_live_proven_keep.py` and `tests/unit/test_live_proven_record.py`
       check N's side, and the mixed-version gate does not check this rule.
 
-1053. **A model call of `memory.ask` whose prompt holds a raw session turn or a source
+1053. **A source's audience admission** (`517_audience_admission_gate.sql`,
+      statement-free; `audience_admission.AUDIENCE_ADMISSION_MIGRATION`). A source read per
+      item keeps, in its options, the bots a namespace admin enrolled on it and the group
+      audiences each is bound to (`audience_admission`), each binding naming a conversation
+      or `host_enforced` and an accountable person's login handle. N-1 reads none of it, and
+      its rewrite of a source holding its own credential builds the options from the fields
+      it knows and drops it, while a worker row keeps it in its history options and N-1's
+      re-sent assignment keeps those bytes. So N adds a binding only once every live
+      process reports the migration: before that, `knowledge.source.update` whose
+      `audience_admission` adds one, its dry run included, answers 503 `OVERLOADED`
+      `rollout_incomplete` with a 30-second retry. A change that only keeps or removes
+      bindings, `[]` included, does not wait: N-1 dropping what is left narrows it further.
+      N-1 names `audience_admission` in `ignored_args`. A build that checks bindings at
+      read serves a per-item item under a group audience only through them, and one that
+      does not serves none under any audience, which is narrower, so a mixed fleet admits
+      nothing wider than the newer build. A rollback leaves the key in place until an
+      older build rewrites the row; N reads it again on the next upgrade, and a value that
+      does not read enrols no bot. A binding's conversation is trusted only while the chat
+      source's entry stamps its last members read as identifying every member
+      (`members_identified_at` equal to `members_read_at`). N-1 writes no stamp and keeps a
+      channel key it does not know, so its members read moves `members_read_at` past the
+      stamp N wrote, and the conversation reads as unverified until N reads its members
+      again: narrower, never wider. `tests/unit/test_schema_baseline.py` checks that the
+      constant names the migration and `tests/unit/test_audience_admission_update.py`
+      that an added binding waits for the mark and a removal does not; the mixed-version
+      gate does not check this rule.
+
+1054. **A request ledger row copies an argument under the name of a measurement, a
+      count, a flag, a mode or a fixed word only where its op declares the field and the
+      field takes the value sent, and its `source_id` is the source the request proved**
+      (no migration, no stored form or wire field changes): nothing is gated. Each build
+      fills the `args` of the rows it writes by its own rule and neither rewrites a row,
+      so a row's entries under those names and under `source_id` are as the build that
+      wrote it filled them, for as long as the row is kept. Under `consumer` and
+      `traffic_class` N holds the client's tag and the class word as the server reads
+      them of the call. Both builds store the same digest of the arguments (`_sha256`).
+      `cost.summary` by `source`, a source's spend and a history rule's `args_equal`
+      read each row as written. A rollback needs no step and leaves N's rows.
+      `tests/unit/test_ledger_scrub_args.py` and `tests/unit/test_event_args.py` check
+      N; the mixed-version gate does not check this rule.
+
+1055. **A cell a move touched, and a router that recorded a move or a retired cell, never
+      runs a build before the moves' readers** (`org_move.READER_MIGRATION`, migration
+      `502_org_move_readers.sql`, and router migrations `013_org_moves.sql` and
+      `014_org_move_removal.sql`): a build before them reads every `loom.tenancy` row as
+      held, so on a cell holding a row that is not `held`, or a row a move names, it would
+      serve an org the cell has sealed, moved away or not yet taken in; and a router before
+      them neither keeps a move's cells to one move nor reads a `retired` cell. Each step of
+      a move that writes a state is refused while a live process of either cell runs a build
+      before the reader migration, and `loom cell move remove`, `recover` and
+      `loom cell restore` read the move's records only through the router's routes of this
+      build. The floor is permanent: removal leaves the source's row `moved` and an abort
+      the target's, both kept for good, so no cell a move touched, and no router that
+      recorded a move, runs an earlier build again. The mixed-version gate does not check
+      this rule: it boots no cell.
+
+1056. **A model call of `memory.ask` whose prompt holds a raw session turn or a source
       passage skips the response cache** (no migration; no wire field added or removed; a
       cache row keeps its shape). N sends such a call to the provider without reading
       `loom.llm_response_cache` and stores no row for it: a synthesis whose window holds

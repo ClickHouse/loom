@@ -24102,6 +24102,7 @@ class KnowledgeAccessExplainInput(TypedDict, total=False):
     namespace: Required[str]
     item: Required[str]
     principal: Required[str]
+    audience: NotRequired[str]
 
 
 class KnowledgeAccessExplainBody(TypedDict, total=False):
@@ -24111,6 +24112,7 @@ class KnowledgeAccessExplainBody(TypedDict, total=False):
     namespace: NotRequired[str]
     item: Required[str]
     principal: Required[str]
+    audience: NotRequired[str]
 
 
 class KnowledgeAccessExplainOutput(TypedDict, total=False):
@@ -24129,6 +24131,10 @@ class KnowledgeAccessExplainOutput(TypedDict, total=False):
                 "copy_withheld",
                 "list_unread",
                 "list_stale",
+                "not_presenting",
+                "listing_in_progress",
+                "listing_stale",
+                "single_presenter_not_opted_in",
                 "anyone",
                 "listed_owner",
                 "listed_email",
@@ -24139,6 +24145,16 @@ class KnowledgeAccessExplainOutput(TypedDict, total=False):
                 "group_cap_unknown",
                 "not_listed",
                 "not_discoverable",
+                "audience_no_namespace_grant",
+                "audience_unbound",
+                "audience_too_large",
+                "audience_too_small",
+                "audience_stale",
+                "conversation_unverified",
+                "conversation_member_outside_group",
+                "accountable_person_inactive",
+                "audience_member_not_listed",
+                "accountable_person_not_listed",
             ]
         ]
     ]
@@ -30769,6 +30785,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     reads_as_person: NotRequired[Optional[list[str]]]
     reads_as_unchecked: NotRequired[Optional[list[str]]]
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidenceShown"]]
+    audience_admission: NotRequired[Optional[list["KnowledgeSourceAudienceEnrolmentStored"]]]
     identity_stream: NotRequired[bool]
     identity_kind: NotRequired[str]
     repo: NotRequired[str]
@@ -31216,6 +31233,22 @@ class KnowledgeSourceGroupEvidenceShown(TypedDict, total=False):
     authoritative_directory: NotRequired[bool]
     identity_source: NotRequired[Optional[list[str]]]
     identity_read_at: NotRequired[str]
+
+
+class KnowledgeSourceAudienceEnrolmentStored(TypedDict, total=False):
+    "A bot enrolled on the source, as stored."
+
+    bot: Required[str]
+    bindings: Required[list["KnowledgeSourceAudienceBindingStored"]]
+
+
+class KnowledgeSourceAudienceBindingStored(TypedDict, total=False):
+    "A binding as the source stores it."
+
+    group: Required[str]
+    conversation: Required[str]
+    host_enforced: Required[bool]
+    accountable: Required[str]
 
 
 class KnowledgeSourceWorker(TypedDict, total=False):
@@ -32432,6 +32465,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidence"]]
     preview_sha256: NotRequired[str]
+    audience_admission: NotRequired[Optional[list["KnowledgeSourceAudienceEnrolment"]]]
     recheck_after_s: NotRequired[Optional[int]]
     duplicate_reason: NotRequired[Optional[str]]
     mailboxes: NotRequired[Optional[list[str]]]
@@ -32475,6 +32509,22 @@ class KnowledgeSourceGroupEvidence(TypedDict, total=False):
 
     mode: Required[Literal["source", "org"]]
     authoritative_directory: NotRequired[bool]
+
+
+class KnowledgeSourceAudienceEnrolment(TypedDict, total=False):
+    "A bot enrolled on the source and the audiences it is bound to."
+
+    bot: Required[str]
+    bindings: Required[list["KnowledgeSourceAudienceBinding"]]
+
+
+class KnowledgeSourceAudienceBinding(TypedDict, total=False):
+    "One group audience an enrolled bot answers under on the source."
+
+    group: Required[str]
+    conversation: NotRequired[str]
+    host_enforced: NotRequired[bool]
+    accountable: NotRequired[Optional[str]]
 
 
 class KnowledgeSourceMailboxAttestation(TypedDict, total=False):
@@ -32550,6 +32600,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidence"]]
     preview_sha256: NotRequired[str]
+    audience_admission: NotRequired[Optional[list["KnowledgeSourceAudienceEnrolment"]]]
     recheck_after_s: NotRequired[Optional[int]]
     duplicate_reason: NotRequired[Optional[str]]
     mailboxes: NotRequired[Optional[list[str]]]
@@ -32601,6 +32652,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     profile: NotRequired[Optional["ProfileAnswer"]]
     preview: NotRequired[Optional["ProfilePreview"]]
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidencePreview"]]
+    audience_admission: NotRequired[Optional["KnowledgeSourceAudienceAdmission"]]
     derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
     tier_check: NotRequired[Optional["TierCheckView"]]
     boards_added: NotRequired[list[str]]
@@ -32749,6 +32801,65 @@ class KnowledgeSourceEvidenceGroup(TypedDict, total=False):
     items: Required[int]
     members: Required[int]
     added: Required[int]
+
+
+class KnowledgeSourceAudienceAdmission(TypedDict, total=False):
+    "A source's audience admission after a call that sent it, or as its dry run would"
+
+    enrolments: NotRequired[list["KnowledgeSourceAudienceEnrolmentStored"]]
+    min_members: Required[int]
+    max_members: Required[int]
+    bindings: NotRequired[list["KnowledgeSourceAudienceBindingPreview"]]
+    bots: NotRequired[list["KnowledgeSourceAudienceBotPreview"]]
+    preview_sha256: NotRequired[str]
+
+
+class KnowledgeSourceAudienceBindingPreview(TypedDict, total=False):
+    "What one binding admits now: how many of the source's copies the bot would read"
+
+    bot: Required[str]
+    group: Required[str]
+    conversation: Required[str]
+    host_enforced: Required[bool]
+    accountable: Required[str]
+    conversation_state: NotRequired[
+        Literal[
+            "", "private", "not_read_yet", "members_unread", "members_over_limit", "not_readable"
+        ]
+    ]
+    members: NotRequired[Optional[int]]
+    members_within_bounds: NotRequired[bool]
+    members_presenting: NotRequired[Optional[int]]
+    accountable_presenting: NotRequired[Optional[bool]]
+    items: NotRequired[Optional[int]]
+    items_admitted: NotRequired[Optional[int]]
+    items_members: NotRequired[Optional[int]]
+    items_accountable: NotRequired[Optional[int]]
+    warnings: NotRequired[
+        list[
+            Literal[
+                "group_unresolved",
+                "group_too_small",
+                "group_too_large",
+                "accountable_reads_fewer",
+                "accountable_erased",
+                "accountable_not_presenting",
+                "members_not_presenting",
+                "conversation_not_read_yet",
+                "conversation_unreadable",
+                "items_uncounted",
+            ]
+        ]
+    ]
+
+
+class KnowledgeSourceAudienceBotPreview(TypedDict, total=False):
+    "What an enrolled bot's writes cost once it reads an admitted item."
+
+    bot: Required[str]
+    isolates_contexts: Required[bool]
+    write_cost: Required[str]
+    remedy: NotRequired[str]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):

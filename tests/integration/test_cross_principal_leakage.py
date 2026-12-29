@@ -2348,6 +2348,58 @@ async def test_an_observed_copy_reaches_no_reader_its_presenter_set_leaves_out(
         await finds_nothing("stale presenter", person(named))
 
 
+@pytest.mark.usefixtures("ch_target_required")
+async def test_a_copy_an_audience_binding_admits_reaches_the_bound_bot_under_its_group_alone(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mirrored source's copies under a bot's binding to a group of twelve, in this
+    process: the copy whose list admits every member and the accountable person reaches
+    the bound bot under that group by search, list, grep and fetch, and no other copy does.
+    Nothing of any copy reaches the bot on its own token, under the whole org or under
+    another group of the org; a bot the source does not bind under the group; or a member
+    reading under the group with their own token. No answer names a copy's text, title or
+    address, and none ends in a 500."""
+    from tests.integration.fixtures.access import bot_exchange_token, sso_group
+    from tests.integration.test_audience_admission import PROBES, _world
+
+    async with _in_process.served(monkeypatch) as client:
+        w = await _world(client)
+        other_group = f"group:ops{uuid.uuid4().hex[:6]}"
+        await sso_group(w.org, other_group, w.members[:3])
+        probes = (
+            *PROBES,
+            *(("knowledge.get", {"source_uri": uri}) for uri in w.uris.values()),
+        )
+
+        async def answered(token: str, audience: str) -> str:
+            headers = {"Authorization": f"Bearer {token}"}
+            if audience:
+                headers["X-Loom-Audience"] = audience
+            texts = []
+            for op, body in probes:
+                sent = {"org": w.org, "namespace": w.docs, **body}
+                r = await client.post(f"/v1/{op}", json=sent, headers=headers)
+                assert r.status_code < 500, (op, r.text[:300])
+                texts.append(r.text)
+            return "\n".join(texts)
+
+        bot, other = (bot_exchange_token(w.org, b, [w.docs]) for b in (w.bot, w.other))
+        member = person_token(mint_test_token, w.org, w.members[0])
+        bound = await answered(bot, w.group)
+        assert {kind for kind, word in w.words.items() if word in bound} == {"all"}
+        others = {
+            "own token": (bot, ""),
+            "whole org": (bot, "everyone"),
+            "another group": (bot, other_group),
+            "unbound bot": (other, w.group),
+            "member": (member, w.group),
+        }
+        for who, (token, audience) in others.items():
+            text = await answered(token, audience)
+            leaked = [kind for kind, word in w.words.items() if word in text]
+            assert not leaked, (who, leaked)
+
+
 def _seed_tracker_teams(
     s: _Seed, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[str, str, str, str]:

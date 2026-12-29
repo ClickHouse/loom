@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -22,7 +23,9 @@ import pytest
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import ItemRef
 from server.knowledge.domain.access_list import AccessList
+from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as source_store
+from tests.fixtures.catalog import standing_body
 from tests.integration import _mirrored_copy
 from tests.integration._resources import grant_rows
 from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
@@ -31,7 +34,6 @@ from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
     ROWS,
     PerItemWorld,
     email,
-    labelled_reads,
     per_item,
     served,
 )
@@ -50,6 +52,23 @@ async def _tenant(org: str, namespace: str, name: str) -> None:
     assert src is not None
     changed = dataclasses.replace(src, kind="linear", tenant_key="linear:org-acme")
     await source_store.insert_source(changed)
+
+
+async def _current_clocks(org: str, copy: _mirrored_copy.MirroredCopy, name: str) -> None:
+    """A clocks row whose permission clock is within its bound, as the source's last turn
+    leaves it: a survivor whose clock is not known is refused."""
+    at = datetime.now(UTC)
+    row = catalog_store.stat_row(
+        org,
+        copy.mirror,
+        copy.source,
+        home_namespace=HUB,
+        source_name=name,
+        kind="clocks",
+        computed_at=at,
+        body=standing_body(at, clocks=True),
+    )
+    await catalog_store.write_stats([row])
 
 
 def _session(mint_test_token: Any, org: str, subject: str, *, admin: bool = False) -> str:
@@ -85,6 +104,7 @@ async def test_a_consolidation_repoints_the_label_of_the_rows_a_retiring_copy_st
     )
     await _tenant(w.org, ENG, "mirrored")
     await _tenant(w.org, HUB, "central")
+    await _current_clocks(w.org, central, "central")
     granted = {"status": "active", "granted_at": naive_utc_now(), "granted_by": "ops"}
     viewer = {"org": w.org, "namespace": HUB, "role": "viewer", "version": 1, "revoked_at": None}
     await grant_rows(w.store, [{**viewer, **granted, "subject": "x"}])

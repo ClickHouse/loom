@@ -82,6 +82,7 @@ from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_held as held_steps
 from server.erasure.store import steps_index_vectors as index_vector_steps
 from server.erasure.store import steps_item_links as item_link_steps
+from server.erasure.store import steps_knowledge_sources as source_version_steps
 from server.erasure.store import steps_labels as label_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_lineage as lineage_steps
@@ -119,7 +120,11 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
-from server.knowledge.app.sources import retire_frozen_sources, retire_sources_of
+from server.knowledge.app.sources import (
+    forget_accountable,
+    retire_frozen_sources,
+    retire_sources_of,
+)
 from server.knowledge.domain.attribution_optout import COLUMN as OPT_OUT
 from server.knowledge.domain.attribution_optout import forget_adder
 from server.knowledge.domain.legal_holds import HoldsUnreadable
@@ -1444,6 +1449,26 @@ async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
     return await _forget_owner(
         org, user_id, created, principal_steps.forget_collection_owner_by_user
     )
+
+
+async def _step_forget_accountable_by_user(org: str, user_id: str) -> int:
+    """The user as the accountable person of an audience binding on any source of the org,
+    found by their spellings: `<erased>` in their place, in the registry of the
+    deployment's authority, under each namespace's sources lease, and in the ClickHouse
+    rows a first boot under the Postgres authority copied (`sources.forget_accountable`);
+    then each older ClickHouse version that still names them deleted. The bindings stay
+    and admit nothing. A row whose audience admission does not read (a newer build's, or
+    a corrupt one) may name them too: the step rewrites and deletes all it reads, then
+    fails naming each such source, so a run on a build that reads it reaches the rest.
+    Under the Postgres authority the registry is a head, which a Postgres restore takes
+    back: the step marks nothing in the ledger row, so it runs whenever the erasure does."""
+    spellings = await folded_spellings(org, user_id)
+    rewritten, unread = await forget_accountable(org, spellings)
+    deleted = await source_version_steps.delete_replaced_accountable(org, spellings)
+    if unread:
+        named = ", ".join(f"{namespace}/{name}" for namespace, name in unread)
+        raise ValueError(f"the audience admissions of {named} did not read")
+    return rewritten + deleted
 
 
 async def _step_rewrite_org_identity_members_by_user(org: str, user_id: str) -> int:
@@ -2993,8 +3018,10 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("archive_imports.delete", _step_delete_archive_imports_by_user),
     # The user's name on the evidence pack exports they made; the exports stay.
     ("compliance_exports.scrub", _step_scrub_compliance_exports_by_user),
-    # The user in the org identity source's memberships, found by their spellings while
-    # those still hold their verified aliases: before the alias steps.
+    # The user as the accountable person of the org's audience bindings, and in the org
+    # identity source's memberships, each found by their spellings while those still hold
+    # their verified aliases: before the alias steps.
+    ("knowledge_sources.forget_accountable", _step_forget_accountable_by_user),
     ("org_identity_members.rewrite", _step_rewrite_org_identity_members_by_user),
     # The user's email aliases, found by the user's spellings while the directory still
     # ties them, and their name on the aliases they entered for others: the head's rows

@@ -577,8 +577,9 @@ body parsed. Three control kinds hold no person data:
 ## Sealing
 
 The person fields of a record (actor, user and subject ids, emails, an erasure's or a
-source rule's requester, scope values, a blacklist pattern and the org-salted person hashes,
-at any depth of the body) are sealed before signing: each value becomes
+source rule's requester, scope values, a blacklist pattern, the org-salted person hashes
+and a source's audience bindings, whose members hold a digest of an accountable person's
+login handle, at any depth of the body) are sealed before signing: each value becomes
 `s1:<YYYY-MM>:<base64url of nonce and AES-256-GCM ciphertext>`, bound to the record id and
 the field's name, under the data key of the month the record is appended in. `'-'`, empty
 values and the other fields stay plain. The data key is 32 random bytes, created on a
