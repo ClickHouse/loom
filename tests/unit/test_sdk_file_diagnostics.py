@@ -283,6 +283,60 @@ def test_a_broken_token_or_message_path_cannot_explain_the_failure(path, old, ne
     assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
 
 
+@pytest.mark.parametrize(
+    ("path", "statement"),
+    [
+        (_READ, "use crate::substitute as Err;"),
+        (_READ, "use crate::{substitute as r#Err};"),
+        (_READ, "use crate::overrides::*;"),
+        (_WRITE, "use crate::quiet as write;"),
+        (_WRITE, "use crate::{quiet as r#write};"),
+        (_WRITE, "use crate::overrides::*;"),
+    ],
+)
+def test_conditional_imports_can_change_the_result_or_formatter(path, statement):
+    texts = dict(_PREFIX)
+    texts[_LIB] += """
+fn substitute<T>(_: intake::Issue) -> Result<T, intake::Issue> {
+    Err(intake::Issue { why: details::Reason::Bad })
+}
+#[macro_export]
+macro_rules! quiet { ($($t:tt)*) => { Ok(()) }; }
+mod overrides { pub(super) use crate::{substitute as Err, quiet as write}; }
+"""
+    texts[path] = "#[cfg(not(test))]\n" + statement + "\n" + texts[path]
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("return Ok(Parcel::EMPTY)", "returnOk(Parcel::EMPTY)"),
+        ("let Some((ch, tail))", "letSome((ch, tail))"),
+        ("let Some(tail)", "letSome(tail)"),
+        ("let mut lines", "use crate::other::Err; let mut lines"),
+        ("let mut lines", "fn marker(_: &str) -> Option<(char, &str)> { None } let mut lines"),
+        (
+            "        }\n        let mut lines",
+            "            #[cfg(not(test))] use crate::choose as Err;\n        }\n        let mut lines",
+        ),
+    ],
+)
+def test_a_similar_spelling_or_a_block_local_binding_cannot_prove_the_branch(old, new):
+    assert old in _PREFIX[_READ]
+    texts = {**_PREFIX, _READ: _PREFIX[_READ].replace(old, new)}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+def test_a_conditional_import_of_an_unrelated_name_keeps_the_proof():
+    reader = "#[cfg(test)] use crate::helper as check;\n" + _PREFIX[_READ].replace(
+        "return Ok(Parcel::EMPTY);", "return /* alone */ Ok(Self::EMPTY);"
+    )
+    _assert_paths({**_PREFIX, _READ: reader}, _OBSERVED + _REJECTED, False)
+
+
 @pytest.mark.parametrize("name", ["from_str", "marker", "wrap", "Reason", "fmt"])
 def test_the_token_diagnostic_requires_current_declarations(name):
     catalog = _catalog(_PREFIX, stale=name)

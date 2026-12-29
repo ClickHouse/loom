@@ -700,9 +700,12 @@ def _reads_token(reader: Node) -> bool:
     body = _steps(reader.child_by_field_name("body"))
     while len(body) == 1 and body[0].type == "if_expression":
         branch = body[0]
+        condition = branch.child_by_field_name("condition")
+        if not condition or condition.type != "let_condition":
+            return False
         match = re.fullmatch(
             rf"letSome\((\w+)\)={arg[1]}\.strip_prefix\(('[^']')\)",
-            _code(branch.child_by_field_name("condition")),
+            _code(condition),
         )
         if not match or _code(branch.child_by_field_name("consequence")) != (
             f"{{Some(({match[2]},{match[1]}))}}"
@@ -724,47 +727,80 @@ def _trim(steps: list[Node], source: str) -> str:
     return source
 
 
+def _shadowed(scope: Node, names: set[str]) -> bool:
+    """Conditional imports and block items can bind names absent from the module index."""
+    for item in scope.named_children:
+        if any(
+            _text(item.child_by_field_name(field)).removeprefix("r#") in names
+            for field in ("name", "alias")
+        ):
+            return True
+        if item.type == "use_declaration":
+            pending = [item]
+            while pending:
+                node = pending.pop()
+                if node.type == "use_wildcard" or (
+                    node.type == "identifier" and _text(node).removeprefix("r#") in names
+                ):
+                    return True
+                pending.extend(node.named_children)
+    return False
+
+
+def _accepts_token(branch: Node, owner: str) -> bool:
+    steps = _steps(branch.child_by_field_name("consequence"))
+    if len(steps) != 1 or steps[0].type != "return_expression":
+        return False
+    returned = _steps(steps[0])
+    return bool(
+        len(returned) == 1
+        and (value := ok_value(returned[0]))
+        and value.type == "scoped_identifier"
+        and _text(value.child_by_field_name("path")) in ("Self", owner)
+    )
+
+
 def _delimited(fn: Node, mod: _Module, owner: str) -> tuple[str, str, _Boundary] | None:
     """The token works alone. A separator alone suffices to reject any continuation."""
     if not (signature := from_str_input(fn, mod)):
         return None
     source, error = signature
-    steps = _steps(fn.child_by_field_name("body"))
+    scope = fn.child_by_field_name("body")
+    steps = _steps(scope)
     source = _trim(steps, source)
-    if not steps or steps[0].type != "if_expression":
+    if (
+        not scope
+        or not steps
+        or steps[0].type != "if_expression"
+        or not (condition := steps[0].child_by_field_name("condition"))
+        or condition.type != "let_condition"
+    ):
         return None
     matched = re.fullmatch(
         rf"letSome\(\(([a-z]\w*),([a-z]\w*)\)\)=(\w+)\({source}\)",
-        _code(steps[0].child_by_field_name("condition")),
+        _code(condition),
     )
     if not matched:
         return None
     token, tail, name = matched.groups()
     if (
         token == tail
-        or name == source
+        or name in (source, signature[0])
         or name in mod.imports
         or not (reader := mod.functions.get(name))
         or not _reads_token(reader)
     ):
         return None
-    # A local constructor may return a different result under a prelude name.
-    prelude = {"Option", "Some", "None", "Result", "Ok", "Err"}
-    if not prelude.isdisjoint(mod.imports) or any(
-        _text(node.child_by_field_name("name")) in prelude for node in mod.root.named_children
-    ):
-        return None
-    body = _steps(steps[0].child_by_field_name("consequence"))
+    branch = steps[0].child_by_field_name("consequence")
+    body = _steps(branch)
     rest = _trim(body, tail)
     if (
-        rest == token
+        not branch
+        or rest == token
         or not body
         or body[0].type != "if_expression"
         or _code(body[0].child_by_field_name("condition")) != rest + ".is_empty()"
-        or not re.fullmatch(
-            rf"\{{returnOk\((?:Self|{owner})::\w+\);?\}}",
-            _code(body[0].child_by_field_name("consequence")),
-        )
+        or not _accepts_token(body[0], owner)
     ):
         return None
     branches = _steps(body[0].child_by_field_name("alternative")) or body[1:]
@@ -779,6 +815,14 @@ def _delimited(fn: Node, mod: _Module, owner: str) -> tuple[str, str, _Boundary]
         or not words
         or not (failure := _failure(mod, error, guard, token=token))
         or words[-1] not in _spelling(failure.variant)
+    ):
+        return None
+    prelude = {"Option", "Some", "None", "Result", "Ok", "Err"}
+    protected = prelude | {owner, error, failure.enum}
+    if (
+        _shadowed(mod.root, prelude)
+        or _shadowed(scope, protected | {name})
+        or _shadowed(branch, protected)
     ):
         return None
     return words[-1], error, _Boundary(None, failure, separator)
@@ -936,11 +980,13 @@ def _rendered(
     ):
         return None
     if failure.payload:
-        if "write" in other.imports or any(
-            (node.type == "macro_definition" and _text(node.child_by_field_name("name")) == "write")
-            or (node.type == "attribute_item" and "macro_use" in _text(node))
+        if any(
+            _shadowed(scope.root, {"write"})
+            or any(
+                node.type == "attribute_item" and "macro_use" in _text(node)
+                for node in scope.root.named_children
+            )
             for scope in (root, other)
-            for node in scope.root.named_children
         ):
             return None
         if not any(
