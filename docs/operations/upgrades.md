@@ -3234,8 +3234,7 @@ Upgrading from 1.4 to the first release after it stops every process of the old 
 any process of the new one starts, under the ClickHouse authority and the Postgres authority
 alike. A patch carries no migration, so every 1.4 build, v1.4.0 to v1.4.2, ends at migration
 119, the `schema_version` its processes write into `loom.instances`, and the release after
-the line starts at 120. The new build's first boot applies the migrations, as on any
-upgrade. The rolling-upgrade
+the line starts at 120. The rolling-upgrade
 [rules](../architecture/rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop)
 spread some changes over several releases, and that release ships them whole, so a 1.4
 process serving beside it would read tables the new build no longer writes. Nothing serves
