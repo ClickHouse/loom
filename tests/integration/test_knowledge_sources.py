@@ -286,6 +286,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     sync = entry["sync"]
     assert sync.pop("requested_at") == detail["requested_at"]
     assert {field: sync.get(field, "missing") for field in empty} == empty
+    assert sync.pop("last_success_age_s") >= 0  # its age as the read began
     assert {field: value for field, value in sync.items() if value} == {
         "health": "behind",
         "lag_bound_s": 2700,

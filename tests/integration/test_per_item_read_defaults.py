@@ -232,9 +232,14 @@ async def _search(
     mcp: bool = False,
 ) -> dict[str, Any]:
     """`who`'s `memory.search` of `eng` for `query`, sent with `headers` over HTTP, or with
-    `mcp` as a `loom_op` tool call."""
+    `mcp` as the assistant toolset's `loom_memory_search`, the one MCP tool that serves it."""
     body = {"namespace": ENG, "query": query, "read_scope": "namespace"}
-    return await w.call(who, "memory.search", body, headers, mcp=mcp)
+    if not mcp:
+        return await w.call(who, "memory.search", body, headers)
+    sent = {"org": w.org, **body}
+    result = await w.tool(who, "loom_memory_search", sent, headers, toolset="assistant")
+    assert result.get("isError") is not True, result
+    return dict(result["structuredContent"])
 
 
 async def _searched(
@@ -390,7 +395,7 @@ async def _deliberate(
 ) -> tuple[dict[str, bool], list[dict[str, Any] | None]]:
     """What `who`'s deliberate reads of `eng`, none sending `include_per_item`, serve of
     w's `pricing` (A), x's `kept-note` (B) and the copy `P`, sent with `headers` over HTTP
-    or, with `mcp`, as `loom_op` tool calls, which serve no download; and each read's
+    or, with `mcp`, as tool calls, which serve no download; and each read's
     per-item entry."""
 
     async def ok(op: str, **body: Any) -> dict[str, Any]:

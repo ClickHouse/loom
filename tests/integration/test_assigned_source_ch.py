@@ -1009,6 +1009,12 @@ class _Stage:
     def assign(self) -> None:
         made = _send(self.base, self.token(), ASSIGN, self.body())
         assert made.status_code == 200, made.text[:300]
+        # Its audit row follows the answer: a caller counts what a later call wrote.
+        wait_until(
+            lambda: _written(self.ch, self.org)["audit"],
+            max_wait=30.0,
+            description="the assignment audited",
+        )
 
 
 def _lent(stage: _Stage) -> tuple[str, dict[str, Any]]:

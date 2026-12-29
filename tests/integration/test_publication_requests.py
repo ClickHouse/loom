@@ -8,7 +8,7 @@ publish to is refused `no_publisher`, a dry run stores nothing, and only a dry r
 leave the target out. Any caller but the row's person is answered as for a missing row,
 and a decline of a request that does not name the caller as for a missing request. A
 holder's disclosure to another target than the request's answers as for a missing row and
-leaves the request open. A row kept in x's personal collection, which l holds no grant
+leaves the request open. A row kept in x's personal namespace, which l holds no grant
 on, is read by id and published by l through the request alone, while every other op l
 sends by its id answers as for a missing row; once x could publish it, x's own request
 names x, and x publishes it to the request's target alone.
@@ -46,8 +46,8 @@ pytestmark = pytest.mark.asyncio
 
 # A namespace l does not write.
 T2 = "eng-two"
-# x's personal collection, which l holds no grant on.
-HOME = "col-me-x"
+# x's personal namespace, which l holds no grant on.
+HOME = "personal-x"  # the namespace Loom provisions for x
 NEXT = "The list price rises five percent next quarter."
 # The text of a second kept row: one that restates `TEXT` is merged into the first.
 OTHER = "The warehouse lease ends in the spring of next year."
@@ -62,8 +62,8 @@ def _missing(r: httpx.Response, memory_id: str) -> tuple[int, str]:
 
 
 async def _kept_at_home(d: Requesting, key: str, **more: Any) -> str:
-    """x's row of `key` kept in x's personal collection after reading `P`, written with a
-    token of x's sign-in session that reaches the collection (`xh`) and the `memory.set`
+    """x's row of `key` kept in x's personal namespace after reading `P`, written with a
+    token of x's sign-in session that reaches it (`xh`) and the `memory.set`
     fields `more`; its memory id."""
     w = d.w
     now = naive_utc_now()
@@ -322,7 +322,7 @@ async def test_a_row_kept_in_a_personal_collection_is_published_through_its_requ
     opened = await d.request(memory_id, ENG, who="xh")
     assert opened.status_code == 200 and opened.json()["requested"] is True, opened.text
     assert opened.json()["holders"] == ["l"], opened.text
-    # Right after the open, by id: no grant of l's reaches x's personal collection.
+    # Right after the open, by id: no grant of l's reaches x's personal namespace.
     got = await d.read("ld", memory_id)
     assert got["found"] and got["value"] == TEXT, got
     (line,) = await d.requests_view()
@@ -359,7 +359,7 @@ async def test_a_row_kept_in_a_personal_collection_is_published_through_its_requ
 async def test_a_holders_review_of_a_requested_decision_answers_as_missing(
     requesting: Requesting,  # noqa: F811
 ) -> None:
-    """l reads x's requested decision, kept in x's personal collection, by its id, yet l's
+    """l reads x's requested decision, kept in x's personal namespace, by its id, yet l's
     confirm and l's correction with a wrong hash answer as for an id nobody holds, with no
     hash of the decision, and record no review."""
     d = requesting

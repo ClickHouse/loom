@@ -2519,6 +2519,15 @@ async def _run(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     _bot(space, "run.complete", {**done, "reflection": {"what_worked": [MARK]}})
 
 
+async def _graded_run(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    begun = _bot(space, "run.begin", {"agent": AGENT, "goal": "ship the release"})
+    assert begun.status_code == 200, begun.text[:400]
+    run_id = begun.json()["run_id"]
+    _bot(space, "run.complete", {"run_id": run_id, "status": "completed"})
+    graded = _bot(space, "run.grade", {"run_id": run_id, "grade": "pass", "reason": MARK})
+    assert graded.status_code == 200, graded.text[:400]
+
+
 async def _question_answer(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     """The service account answers its own run's question in its words, which records
     them as a decision."""
@@ -2695,6 +2704,7 @@ CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
     "profile.append": [{"agent": AGENT, "label": "persona", "addition": MARK}],
     "profile.replace": _replace_in_profile,
     "run.complete": _run,
+    "run.grade": _graded_run,
     "question.answer": _question_answer,
     "memory.user_corrections.accept": _accept_offers,
     # ---- through the bulk write

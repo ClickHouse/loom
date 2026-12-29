@@ -54,7 +54,7 @@ async def test_a_context_tokens_setup_lists_the_four_read_tools(control_plane_ur
             assert r.status_code == 200, r.text
             minted = r.json()
             assert minted["toolset"] == "context"
-            assert minted["mcp_url"].endswith("/mcp?toolset=context")
+            assert minted["mcp_url"].endswith("/mcp?toolset=context&schema_profile=compact")
             for client, setup in minted["clients"].items():
                 text = json.dumps(setup)
                 assert text.count("toolset=") == text.count("/mcp?toolset=context") > 0, client

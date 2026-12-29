@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+ORG = "run-test"  # the seeded token is of this org
+
 
 async def _usage_kinds(ch_client: Any, namespace: str, timeout_s: float = 6.0) -> set[str]:
     """Usage events are buffered and flushed every ~0.5 s; poll for them."""
@@ -47,7 +49,7 @@ async def test_run_ledger_roundtrip(control_plane_url: str, ch_client) -> None:
     from loom import Agent
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         begun = await a.run.begin(
             goal="Pin the CI runner image",
             user_request="CI is red again",
@@ -162,7 +164,7 @@ async def test_a_run_keeps_what_misled_and_what_was_likely_used_apart(
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
     keys = ("ci:flaky-runner", "ci:cache", "ci:old-image")
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         for key in keys:
             await a.memory.set(key, {"v": f"a fact about {key}"}, memory_type="semantic")
         run_id = (await a.run.begin(goal="Pin the CI runner image"))["run_id"]
@@ -208,7 +210,7 @@ async def test_an_active_run_is_listed_with_memory_activity_until_its_close(
     from loom import Agent
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         run_id = (await a.run.begin(goal="Find why the dashboard is slow"))["run_id"]
         quiet = (await a.run.begin(goal="Nothing written"))["run_id"]
         await a.memory.set(
@@ -245,7 +247,7 @@ async def test_a_close_after_the_agents_adds_what_the_session_end_sends(
     from loom import Agent
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         await a.memory.set("ci:flaky-runner", {"v": "pin the image"}, memory_type="semantic")
         await a.memory.set("ci:cache", {"v": "keyed by lockfile"}, memory_type="semantic")
         run_id = (await a.run.begin(goal="Pin the CI runner image"))["run_id"]
@@ -278,7 +280,7 @@ async def test_complete_unknown_run_is_404(control_plane_url: str) -> None:
     from loom.errors import NotFound
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         with pytest.raises(NotFound):
             await a.run.complete("never-begun", status="failed")
 
@@ -317,7 +319,7 @@ async def test_each_run_in_a_session_counts_only_its_own_turns(
     from loom import Agent
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         # Budgets in units of one turn's price, so the test outlives a price change:
         # the first run's budget holds one turn but not two, the second's not one.
         from server.observability.cost_accumulator import turn_cost_usd
@@ -357,7 +359,7 @@ async def test_a_replayed_turn_does_not_move_between_runs(
     from loom import Agent
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         # A client clock an hour fast dates its turn ahead of every run window.
         ahead = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
         turn = {
@@ -393,7 +395,7 @@ async def test_a_replayed_turn_without_a_time_does_not_move_between_runs(
     from loom import Agent
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         turn = {
             "org": a.org,
             "namespace": a.namespace,
@@ -436,7 +438,7 @@ async def test_an_undated_replay_keeps_the_time_a_later_send_gave_the_turn(
     from loom import Agent
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
 
         async def send(*turns: dict[str, Any]) -> None:
             body = {
@@ -471,7 +473,7 @@ async def test_workers_in_their_own_sessions_count_only_their_own_turns(
     from loom import Agent
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="a", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="a", base_url=control_plane_url) as a:
         run_a = await a.run.begin(goal="worker a", session_id="worker-a", budget_usd=1.0)
         run_b = await a.run.begin(goal="worker b", session_id="worker-b", budget_usd=1.0)
         cost = await _record_turn(a, "worker-a", "m1", turn_at=_now_iso())
@@ -488,7 +490,7 @@ async def test_a_cost_budget_without_a_session_is_refused(control_plane_url: str
     from loom.errors import ValidationError
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         with pytest.raises(ValidationError) as e:
             await a.run.begin(goal="no session", budget_usd=1.0)
         assert "session_id" in str(e.value.detail)
@@ -506,7 +508,7 @@ async def test_run_list_pages_every_run_once_and_totals_where_the_page_cannot(
     from loom import Agent
 
     ns = f"run-pages-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         run_ids = []
         for i in range(5):
             begun = await a.run.begin(goal=f"task {i}")
@@ -532,10 +534,8 @@ async def test_run_list_q_matches_goal_run_id_or_agent_in_any_case(control_plane
 
     ns = f"run-q-{uuid.uuid4().hex[:6]}"
     async with (
-        Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a,
-        Agent(
-            org="run-test", namespace=ns, agent="Nightly-Grader", base_url=control_plane_url
-        ) as b,
+        Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a,
+        Agent(org=ORG, namespace=ns, agent="Nightly-Grader", base_url=control_plane_url) as b,
     ):
         migrate = (await a.run.begin(goal="Migrate the billing schema"))["run_id"]
         plain = (await a.run.begin(goal="rotate keys"))["run_id"]
