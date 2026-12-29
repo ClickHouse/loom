@@ -65,8 +65,8 @@ class Preload(NamedTuple):
 PRELOAD = Preload(calls=4, entries=500)
 PRELOAD_PG = Preload(calls=2, entries=100)
 PRELOAD_HOSTED = Preload(calls=8, entries=50)
-# An oracle of the replicated profiles: on a runner it reads back the preload's 5,000
-# documents, one a call, in half of its time, which was 11 to 19 minutes.
+# An oracle of the replicated profiles, which took 11 to 19 minutes on a runner. It reads back
+# the preload's 5,000 documents, one a call.
 ORACLE_MIN = 25
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
