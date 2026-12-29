@@ -50,6 +50,7 @@ from loom import (
     file_rust_reports,
     file_scoped_pairs,
     file_sequence_order,
+    file_spelling_pairs,
     file_subjects,
     file_writer_flags,
 )
@@ -1395,6 +1396,9 @@ def source_catalog(
         _copy=copy_site(catalog, rust),
         _passage_docs=passage_docs,
         _passage_links=passage_links,
+        _spellings=file_spelling_pairs.sites(
+            catalog, python_files, trees, passage_docs, passage_links, digest
+        ),
     )
 
 
@@ -1986,6 +1990,7 @@ class SourceCatalog:
     _report_sites: tuple[file_rust_reports.Site, ...] = field(repr=False)
     _passage_docs: tuple[file_passage_terms.Document, ...] = field(repr=False)
     _passage_links: file_passage_links.Links = field(repr=False)
+    _spellings: tuple[file_spelling_pairs.Site, ...] = field(repr=False)
 
     def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
         name, path, bound, argument, context = request
@@ -2584,10 +2589,17 @@ class SourceCatalog:
         def ranked(*text: str) -> list[file_passages.Match]:
             return file_passage_terms.ranked(self._passage_docs, text, _digest)
 
+        whole = ranked(*actions)
+        if (
+            self._spellings
+            and (spelling := file_spelling_pairs.select(actions, self._spellings, whole))
+            is not None
+        ):
+            return spelling
         first = file_passage_terms.terms(left, _digest)
         second = file_passage_terms.terms(right, _digest)
         selected = file_passage_pairs.select(
-            ranked(*actions),
+            whole,
             ranked(left),
             ranked(right),
             ranked(context) if context else [],

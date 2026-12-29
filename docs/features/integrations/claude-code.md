@@ -2527,6 +2527,9 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   from open_cart to save_item?” The hook asks for a path without source text.
   It gives names, definition lines and call sites only if both endpoints and every
   call site agree with the returned path and all locations fit the same budget.
+  The path must match the repository's indexed head. Unchanged files
+  can carry an earlier revision. The hook skips the path when index status
+  is missing, a fetch is overdue or a file has conflicting revisions.
   Short paths label each definition with `line` and each call with `calls_at`.
   Longer ones use a line of text to keep all the steps together.
   A static path is a candidate to verify in the checkout. Runtime dispatch

@@ -403,10 +403,13 @@ async def _spellings(org: str, subject: str) -> list[str]:
 
 async def _erasure_reaching(
     org: str, namespace: str, actor: str, *, users_since: int, namespaces_since: int
-) -> Literal["user", "namespace", "unreadable"] | None:
+) -> Literal["user", "namespace", "unreadable", "unnamed"] | None:
     """Which erasure an upgrade record by `actor` in `namespace` meets: a namespace erasure
     running since `namespaces_since`, else a user erasure of the actor in the ledger since
-    `users_since`; "unreadable" when the ledger or the directory cannot be read."""
+    `users_since`; "unreadable" when the ledger or the directory cannot be read, and
+    "unnamed" when more pairs of handle and address name the actor than the spellings
+    read takes (`aliases.TooManySpellings`), so no read says whether an erasure names
+    them."""
     margin = ledger_reads.LEDGER_CLOCK_MARGIN_S
     subject = trust.subject_of(actor) if actor.startswith(HUMAN_PREFIX) else ""
     try:
@@ -415,6 +418,8 @@ async def _erasure_reaching(
             ledger_reads.unfinished_reaching(org, namespace, None, namespaces_since, margin),
             _spellings(org, subject),
         )
+    except aliases.TooManySpellings:
+        return "unnamed"
     except Exception as e:  # noqa: BLE001 — an unread ledger refuses the store
         log.warning("decision reviews: erasure ledger unread: %s", type(e).__name__)
         return "unreadable"
@@ -432,12 +437,23 @@ async def _erasure_reaching(
     return None
 
 
-def _refused(on_unread: Literal["skip", "refuse"]) -> None:
-    if on_unread == "refuse":
-        raise OverloadedError(
-            "a namespace erasure is running, or the erasure ledger could not be read; retry",
-            retry_after_s=2,
+def _refused(on_unread: Literal["skip", "refuse"], hit: str | None) -> None:
+    """Refuse the store on a request path (`refuse`): 409 for an actor past the spellings
+    read (`unnamed`), which no retry clears, else a retryable 503."""
+    if on_unread != "refuse":
+        return
+    if hit == "unnamed":
+        raise PreconditionFailedError(
+            f"more than {aliases.WHOLE_TIE_ROWS:,} pairs of handle and address name the "
+            "person whose confirmation this decision holds, more than the check for their "
+            "erasure reads: nothing is stored; release the accounts that store the address "
+            "without holding it (`loom claim-release`), then review again",
+            reason="too_many_spellings",
         )
+    raise OverloadedError(
+        "a namespace erasure is running, or the erasure ledger could not be read; retry",
+        retry_after_s=2,
+    )
 
 
 async def persist_adopted(
@@ -453,14 +469,16 @@ async def persist_adopted(
     user erasure of its actor is in the ledger (one completed by a build whose erasure did
     not rewrite `verified_by` left the name there until the re-verify repair rewrites
     it); nothing while a namespace erasure runs or the ledger cannot be read (`refuse`:
-    503, `skip`: None). The ledger is read again after the insert, so an erasure that
-    began meanwhile deletes or scrubs what was stored."""
+    503, `skip`: None), or for an actor that more pairs of handle and address name than
+    the spellings read takes (`refuse`: 409 `too_many_spellings`, `skip`: None). The
+    ledger is read again after the insert, so an erasure that began meanwhile deletes or
+    scrubs what was stored."""
     started = int(time.time())
     hit = await _erasure_reaching(
         org, namespace, record.actor, users_since=0, namespaces_since=started
     )
-    if hit in ("namespace", "unreadable"):
-        _refused(on_unread)
+    if hit in ("namespace", "unreadable", "unnamed"):
+        _refused(on_unread, hit)
         return None
     stored = replace(record, actor=ERASED) if hit == "user" else record
     await store.insert_records([_stored_row(row, stored)])
@@ -472,7 +490,7 @@ async def persist_adopted(
     with governance_journal.not_journalled("erasure.fence"):
         await store.delete_by_review_ids(org, namespace, record.memory_id, [record.review_id])
     if again != "user":
-        _refused(on_unread)
+        _refused(on_unread, again)
         return None
     stored = replace(record, actor=ERASED)
     await store.insert_records([_stored_row(row, stored)])
@@ -497,7 +515,8 @@ async def _store_adopted(
 ) -> list[ReviewRecord]:
     """`records`, the row's stored records, with the upgrade record of an attestation no
     record explains stored and added: a review never writes over a confirmation it does
-    not hold as a record. An erasure that forbids storing it refuses the review (503)."""
+    not hold as a record. An erasure that forbids storing it refuses the review (503),
+    and so does a confirmer past the spellings read (409, `persist_adopted`)."""
     extra = _unstored(records, adopted(records, facts))
     if extra is None:
         return records

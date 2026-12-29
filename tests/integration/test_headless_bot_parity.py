@@ -314,7 +314,7 @@ async def _answer_token(token: str, namespace: str) -> str:
     caller = await authenticate_token(token)
     with declared_request():
         token, _ = await runtime.answer_token(
-            caller, caller.org, (namespace,), [namespace], mirrored=True
+            caller, caller.org, (namespace,), [namespace], mirrored=True, jti=runtime.answer_jti()
         )
     return token
 

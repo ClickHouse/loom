@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from keyword import iskeyword
 from pathlib import PurePosixPath
 from textwrap import dedent
@@ -42,6 +42,35 @@ class FileSelection:
     definition: dict[str, Any] | None
     preview: dict[str, Any] | None
     shortlist: tuple[str, ...]
+    # Single-namespace replies can omit the namespace from every hit.
+    _namespace: str = field(default="", kw_only=True, compare=False, repr=False)
+
+    def preview_lines(
+        self,
+        query: str,
+        *,
+        namespace: str,
+        sources: Mapping[str, str],
+        expected_commit: str,
+    ) -> tuple[tuple[str, tuple[int, ...]], ...]:
+        """Suggest lines to display for an open choice, or () to keep the preview.
+
+        Supply the same reader's authorized source text at the specified commit.
+        The result keeps the implementation paths in rank order. Line numbers
+        start at one and can have gaps. The preview and shortlist stay intact.
+        """
+        if (
+            self.path is not None
+            or self.shortlist
+            or self.definition is not None
+            or not self.preview
+            or not namespace
+            or namespace != self._namespace
+        ):
+            return ()
+        from loom.file_preview_lines import suggest
+
+        return suggest(query, namespace, self.preview, sources, expected_commit)
 
 
 def definition_request(name: str) -> dict[str, Any]:
