@@ -147,10 +147,13 @@ def stored_reason(options: Mapping[str, Any]) -> str:
     return reason if reason in DEFAULT_REASONS else ""
 
 
-def shown_reason(reason: str, on: bool) -> str:
+def shown_reason(reason: str, on: bool, *, rolling: bool) -> str:
     """Why a source's switch holds, from its stored `reason`: a default whose value the
     switch no longer has was changed by an admin since, on a native source, whose switch
-    lives apart from the reason."""
+    lives apart from the reason. The rolling default of a source no longer `rolling` (its
+    terms attested since) that is off holds no reason."""
     if (reason == ORIGIN_LISTED and not on) or (reason in (ORIGIN_NOT_LISTED, ROLLING) and on):
         return SET_BY_ADMIN
+    if reason == ROLLING and not rolling:
+        return ""
     return reason

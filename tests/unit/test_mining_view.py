@@ -185,6 +185,26 @@ def test_a_rolling_source_is_served_its_vector_s_view(reads: dict[str, list[Any]
     assert "rolling" not in _views([(attested, "")], {})["decks"].model_dump(mode="json")
 
 
+def test_a_rolling_switch_no_admin_turned_on_reads_off_for_being_rolling(
+    reads: dict[str, list[Any]],
+) -> None:
+    """Fails when a rolling source whose switch is stored on with no `mining_enabled_at`
+    (an older add's default, or its origin's while its terms were attested) reads on,
+    which skips the card's and the CLI's question before mining starts, or with another
+    reason; or when a source attested after its add keeps the rolling default's reason."""
+    decks = _chat(name="decks", kind="gdrive", source_id="id-decks")
+    [vector] = [r for r in VECTORS if r["case"] == "off by default for a rolling source"]
+    for raw in ("", json.dumps({"default_reason": "origin_listed"})):
+        assert _views([(decks, raw)], {})["decks"].model_dump(mode="json") == vector["view"]
+    assert reads == {"spent": [], "starting": []}
+    turned_on = dataclasses.replace(decks, mining_enabled_at="2026-12-01T09:00:00+00:00")
+    view = _views([(turned_on, json.dumps({"default_reason": "rolling"}))], {})["decks"]
+    assert (view.mine_decisions, view.default_reason, view.rolling) == (True, "set_by_admin", True)
+    attested = dataclasses.replace(decks, mine_decisions=False, kind_options=ATTESTED)
+    view = _views([(attested, json.dumps({"default_reason": "rolling"}))], {})["decks"]
+    assert (view.mine_decisions, view.default_reason, view.rolling) == (False, "", False)
+
+
 def test_a_mail_source_is_mined_as_email(reads: dict[str, list[Any]]) -> None:
     """Fails when a worker source whose card holds mail fields is shown another origin than
     the one its default followed."""

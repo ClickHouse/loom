@@ -3640,7 +3640,8 @@ _TELL_MEMBERS = (
     "--members-notified."
 )
 # What `update --mining` prints before it turns a rolling source's mining on, then asks
-# at a terminal (`_rolling_refusal`).
+# at a terminal (`_rolling_refusal`), as the source card asks
+# (sdk/testdata/rolling_mining_question.json).
 _ROLLING_WARNING = (
     "Decisions from this source are deleted when its window ends, confirmed or not, unless "
     "an org admin attests the terms."

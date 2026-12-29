@@ -31,7 +31,7 @@
         "mining": {
           "mine_decisions": false,
           "origin": "document",
-          "default_reason": "",
+          "default_reason": "rolling",
           "select": [],
           "exclude": [],
           "daily_budget_usd": 25.0,
@@ -41,7 +41,8 @@
           "pending": 0,
           "discovering": false,
           "quiet_period_s": 21600,
-          "quiet_period_default": true
+          "quiet_period_default": true,
+          "rolling": true
         },
         "sync": {
           "requested_at": "",

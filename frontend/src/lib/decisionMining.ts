@@ -69,7 +69,8 @@ const REASONS: Readonly<Record<string, (origin: string) => string>> = {
   set_by_admin: () => "Set by an admin.",
 };
 
-/** What turning mining on for a rolling source asks first. */
+/** What turning mining on for a rolling source asks first, as `loom knowledge source update
+ *  --mining` asks (sdk/testdata/rolling_mining_question.json). */
 export const ROLLING_MINING_WARNING =
   "Decisions from this source are deleted when its window ends, confirmed or not, unless an org admin attests the terms.";
 export const ROLLING_MINING_QUESTION = "Turn on decision mining?";

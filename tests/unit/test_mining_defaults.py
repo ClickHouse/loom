@@ -127,21 +127,24 @@ def test_a_rolling_source_defaults_off_even_for_a_listed_origin_and_an_admin_tur
     assert choose("document", True, refused=False, listed=(), rolling=True) == Choice(
         True, SET_BY_ADMIN, True
     )
-    assert shown_reason(ROLLING, False) == ROLLING
-    assert shown_reason(ROLLING, True) == SET_BY_ADMIN
+    assert shown_reason(ROLLING, False, rolling=True) == ROLLING
+    assert shown_reason(ROLLING, True, rolling=True) == SET_BY_ADMIN
     assert stored_reason({"default_reason": ROLLING}) == ROLLING
+    # Attested since its add: no longer rolling, the default it took holds no reason.
+    assert shown_reason(ROLLING, False, rolling=False) == ""
+    assert shown_reason(ROLLING, True, rolling=False) == SET_BY_ADMIN
 
 
 def test_a_default_reason_the_switch_no_longer_has_reads_as_set_by_an_admin() -> None:
     assert stored_reason({"default_reason": ORIGIN_LISTED}) == ORIGIN_LISTED
     assert stored_reason({"default_reason": "later"}) == ""
     assert stored_reason({}) == "" and stored_reason({"default_reason": ["x"]}) == ""
-    assert shown_reason(ORIGIN_LISTED, True) == ORIGIN_LISTED
-    assert shown_reason(ORIGIN_LISTED, False) == SET_BY_ADMIN
-    assert shown_reason(ORIGIN_NOT_LISTED, False) == ORIGIN_NOT_LISTED
-    assert shown_reason(ORIGIN_NOT_LISTED, True) == SET_BY_ADMIN
-    assert shown_reason(SET_BY_ADMIN, False) == SET_BY_ADMIN
-    assert shown_reason("", True) == ""
+    assert shown_reason(ORIGIN_LISTED, True, rolling=False) == ORIGIN_LISTED
+    assert shown_reason(ORIGIN_LISTED, False, rolling=False) == SET_BY_ADMIN
+    assert shown_reason(ORIGIN_NOT_LISTED, False, rolling=False) == ORIGIN_NOT_LISTED
+    assert shown_reason(ORIGIN_NOT_LISTED, True, rolling=False) == SET_BY_ADMIN
+    assert shown_reason(SET_BY_ADMIN, False, rolling=False) == SET_BY_ADMIN
+    assert shown_reason("", True, rolling=False) == ""
 
 
 def test_an_admin_s_switch_the_source_holds_keeps_the_stored_reason() -> None:

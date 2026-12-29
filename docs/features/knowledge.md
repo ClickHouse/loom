@@ -6411,7 +6411,9 @@ shows none. A rolling source is mined for decisions only once an admin turns min
 for it with an explicit `mine_decisions: true` on add or update, with a window of at
 least 4 days; an add that sends none stores it off with reason `rolling`, whatever origin
 default the deployment lists, and the entry's `mine_decisions` reads false until an admin
-turns it on. Its decisions, confirmed, pinned or restored ones included, and the rows derived from
+turns it on. A switch stored true with no such turn, one an attested source took from its
+origin before its terms were withdrawn, mines nothing and reads off with reason
+`rolling`, so the card and the CLI ask before they turn it on. Its decisions, confirmed, pinned or restored ones included, and the rows derived from
 them are then purged with the window: each decision before its copy is a day short of the
 window's end, and one mined before mining was turned on early in the window. A decision
 mined from a copy carries in a tag, `window-expires:<UTC time>`, the earliest end of the

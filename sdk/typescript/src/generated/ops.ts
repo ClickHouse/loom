@@ -15720,7 +15720,7 @@ export interface KnowledgeSourceMiningView {
   pending_notice?: KnowledgeSourceMiningNotice | null;
   /** Why the source's documents are never mined; left out when they may be. */
   not_mined?: string;
-  /** Whether the source keeps its copies for a limited window, with which its mined decisions, confirmed or not, are removed unless an org admin attests the terms; l */
+  /** Whether the source keeps its copies for a limited window, its decisions going with them unless an org admin attests the terms; left out when it does not. */
   rolling?: boolean;
 }
 

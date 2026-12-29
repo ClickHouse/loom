@@ -2,12 +2,29 @@
 // the vectors the CLI's test reads, sdk/testdata/mining_view_lines.json.
 import { describe, expect, it } from "vitest";
 import { repositoryText } from "../test/opNames";
-import { type MiningView, miningAppliedLine, miningDefault, miningLines, usdWords } from "./decisionMining";
+import {
+  type MiningView,
+  miningAppliedLine,
+  miningDefault,
+  miningLines,
+  ROLLING_MINING_QUESTION,
+  ROLLING_MINING_WARNING,
+  usdWords,
+} from "./decisionMining";
 
 type Vector = { case: string; view: MiningView; lines: string[] };
 // null in a frontend-only checkout, which has no sdk tree.
 const vectorText = await repositoryText("sdk", "testdata/mining_view_lines.json");
 const vectors = vectorText === null ? null : (JSON.parse(vectorText) as Vector[]);
+const questionText = await repositoryText("sdk", "testdata/rolling_mining_question.json");
+
+describe("the rolling question", () => {
+  // Fails when the card warns or asks otherwise than `loom knowledge source update --mining`.
+  it("is the CLI's", () => {
+    if (questionText === null) return;
+    expect({ warning: ROLLING_MINING_WARNING, question: ROLLING_MINING_QUESTION }).toEqual(JSON.parse(questionText));
+  });
+});
 
 describe("miningLines", () => {
   // Fails when the card words a view otherwise than `loom knowledge source inspect`.

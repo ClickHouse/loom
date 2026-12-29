@@ -11,7 +11,8 @@ process mines in its sync pass and none of them is kept. A chat source's channel
 for the notice that names mining are taken from its answer's channels, read from the same
 sync state. A source whose documents are never mined is served why, its other fields left
 at their zero values; a rolling source says so (`rolling`), since its decisions are
-removed with its window.
+removed with its window, and its switch reads on only once an admin turned it on
+(`mining.switch_of`).
 """
 
 from __future__ import annotations
@@ -90,6 +91,7 @@ async def views(
         stored = mining_options(raw)
         options = MiningOptions.of(stored)
         switch = mining.switch_of(src, raw)
+        is_rolling = rolling.rolling_of(src) is not None
         c = (counts or {}).get(sid) or mining_store.Counts()
         shown = names.get(src.name, {})
         origin = reason = ""
@@ -97,7 +99,12 @@ async def views(
         if mail is not None or not is_assigned(src):
             shape = EMAIL_SHAPE if mail and sid in mail else None
             origin = mining_defaults.source_origin(src.kind, shape)
-            reason = mining_defaults.shown_reason(mining_defaults.stored_reason(stored), switch)
+            reason = mining_defaults.stored_reason(stored)
+            # A rolling source's switch stored on that no admin turned on is off for being
+            # rolling, whatever default stored it.
+            if is_rolling and src.mine_decisions and not switch:
+                reason = mining_defaults.ROLLING
+            reason = mining_defaults.shown_reason(reason, switch, rolling=is_rolling)
         out[src.name] = KnowledgeSourceMiningView(
             mine_decisions=switch,
             origin=origin,
@@ -125,7 +132,7 @@ async def views(
             quiet_period_s=options.quiet_s(settings.knowledge_mining_quiet_period_seconds),
             quiet_period_default=options.quiet_period_s is None,
             pending_notice=waiting.get(src.name),
-            rolling=rolling.rolling_of(src) is not None,
+            rolling=is_rolling,
         )
     return out
 

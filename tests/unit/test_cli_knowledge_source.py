@@ -4,6 +4,7 @@ refusals it answers on its own, before any request."""
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import io
 import json
@@ -18,6 +19,7 @@ from loom import _person_only
 
 from server.cli import knowledge_source as cli
 from server.core.hashing import sha256_text
+from server.knowledge.app import mining_view
 from server.knowledge.domain import sources as source_domain
 from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, NOTES, UNAPPLIED
@@ -633,10 +635,12 @@ def test_turning_mining_on_prints_the_notice_and_the_command_for_the_waiting_cha
 
 
 ROLLING_UPDATE = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks", "--mining"]
-ROLLING_WARNING = (
-    "Decisions from this source are deleted when its window ends, confirmed or not, unless "
-    "an org admin attests the terms."
+# The warning and the question the source card's switch asks too.
+_ROLLING: dict[str, str] = json.loads(
+    (Path(__file__).resolve().parents[2] / "sdk/testdata/rolling_mining_question.json").read_text()
 )
+ROLLING_WARNING = _ROLLING["warning"]
+ROLLING_QUESTION = f"{_ROLLING['question']} [y/N] "
 
 
 def _inspected_as(
@@ -686,7 +690,7 @@ def test_turning_a_rolling_source_on_warns_before_it_sends_and_asks_at_a_termina
     asked = _at_terminal(monkeypatch, "n")
     assert run_source(ROLLING_UPDATE) == 1
     assert [op for op, _ in seen] == ["knowledge.source.inspect"]
-    assert asked == ["Turn on decision mining? [y/N] "]
+    assert asked == [ROLLING_QUESTION]
     assert capsys.readouterr().err.splitlines() == [ROLLING_WARNING, "Nothing was changed."]
     for answer, argv in [("y", ROLLING_UPDATE), (None, [*ROLLING_UPDATE, "--mining-budget", "5"])]:
         seen.clear()
@@ -694,7 +698,27 @@ def test_turning_a_rolling_source_on_warns_before_it_sends_and_asks_at_a_termina
         assert run_source(argv) == 0
         assert [op for op, _ in seen] == ["knowledge.source.inspect", "knowledge.source.update"]
         assert seen[1][1].splitlines() == [ROLLING_WARNING]
-        assert asked == ([] if answer is None else ["Turn on decision mining? [y/N] "])
+        assert asked == ([] if answer is None else [ROLLING_QUESTION])
+
+
+def test_turning_on_a_rolling_source_whose_stored_switch_mines_nothing_warns_first(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a rolling source whose switch is stored on with no `mining_enabled_at`,
+    so it mines nothing (an older add's default), is turned on with no warning: its view,
+    as the server builds it, reads off."""
+    held = source_domain.KnowledgeSource(
+        org="acme", namespace="docs", name="decks", kind="gdrive", source_id="id-decks"
+    )
+    views = mining_view.views(
+        "acme", [(held, "")], {}, None, frozenset(), {}, op="knowledge.source.inspect"
+    )
+    view = asyncio.run(views)["decks"]
+    seen = _inspected_as(monkeypatch, capsys, view.model_dump(mode="json"))
+    _at_terminal(monkeypatch, None)
+    assert run_source(ROLLING_UPDATE) == 0
+    assert [op for op, _ in seen] == ["knowledge.source.inspect", "knowledge.source.update"]
+    assert seen[1][1].splitlines() == [ROLLING_WARNING]
 
 
 @pytest.mark.parametrize(

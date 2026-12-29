@@ -3301,7 +3301,7 @@ class KnowledgeSourceMiningView(BaseModel):
     and how far its documents are; the one view the source card and `loom knowledge source
     inspect` print."""
 
-    # The source's switch.
+    # The source's switch; a rolling source's reads on only once an admin turned it on.
     mine_decisions: bool = False
     # What its documents are mined as (meeting, chat, email, issue or document); '' when unknown.
     origin: str = ""
@@ -3343,9 +3343,8 @@ class KnowledgeSourceMiningView(BaseModel):
     rolling: bool = Field(
         default=False,
         exclude_if=lambda value: not value,
-        description="Whether the source keeps its copies for a limited window, with which "
-        "its mined decisions, confirmed or not, are removed unless an org admin attests the "
-        "terms; left out when it does not.",
+        description="Whether the source keeps its copies for a limited window, its decisions "
+        "going with them unless an org admin attests the terms; left out when it does not.",
     )
 
 
