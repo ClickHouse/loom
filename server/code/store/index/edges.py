@@ -663,9 +663,10 @@ class EdgesMixin(CodeRepoBase):
         each site without holding an aggregate per caller of a popular symbol.
         The filters on key columns run as PREWHERE, before FINAL: every version
         of a site shares the sort key, so they keep or drop its versions
-        together. The key ranges of an IN list hold mostly other symbols' rows,
-        and the PREWHERE drops them before the other columns are read. Keep the
-        revision, confidence and tombstone checks in WHERE, after replacement.
+        together. The granules an IN list selects hold mostly other symbols'
+        rows, and the PREWHERE drops them before the other columns are read.
+        Keep the revision, confidence and tombstone checks in WHERE, after
+        replacement.
 
         Outgoing edges match the by_from projection. That read needs argMax
         and HAVING to keep using the projection. FINAL there would scan
