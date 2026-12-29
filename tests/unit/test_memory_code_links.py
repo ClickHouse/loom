@@ -5682,7 +5682,8 @@ async def test_a_linking_pass_writes_no_cursor_once_it_lost_the_queue_lease(monk
     async def version(*_: Any) -> int:
         return 1
 
-    monkeypatch.setattr(leases, "_client", lambda ch: FakeLockTable())
+    table = FakeLockTable()
+    monkeypatch.setattr(leases, "_client", lambda ch: table)
     monkeypatch.setattr(base, "_default_client", Store)
     monkeypatch.setattr(base, "next_version", version)
     async with code_links.queue_lease() as lease:

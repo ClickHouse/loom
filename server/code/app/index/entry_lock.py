@@ -38,6 +38,10 @@ Postgres mode the other code passes do too (`pass_lease`): the Python, TypeScrip
 tiers take `code_tier:<tier>:<org>/<namespace>`, and the PR history pass
 `code_pr_history:<org>/<namespace>`.
 
+The memory link worker's queue lease, `code_links/queue`, takes this TTL and this fence for
+its cursors (`server.memory.app.code_links.queue_lease`); an erasure waits for it, so the
+TTL also bounds how long a killed worker holds an erasure up.
+
 `python -m server.cli code scip-lock-path --org ORG --namespace NS` prints the
 file's path.
 """
@@ -113,8 +117,9 @@ def check_held() -> None:
     """Raise `EntryLockLost` when the entry lease of the enclosing fenced block
     (`entry_lock`, `pass_lease`, `fenced`) was lost. No store call; outside a block,
     nothing."""
-    if lease_lost():
-        raise EntryLockLost("entry lease lost")
+    lease = _current.get()
+    if lease is not None and not lease.held:
+        raise EntryLockLost(f"lease {lease.name} lost")
 
 
 def _part(name: str) -> str:
