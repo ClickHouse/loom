@@ -99,6 +99,8 @@ function harness({ unserved = 0, cap = 500, kept, keptFor, refusal = null, mirro
   const protection = workflowProtection({ getWorkflowStaticData: () => staticData });
   const reads = (perItem = "own") => ({
     reader,
+    node: { name: "Loom", typeVersion: 1 },
+    itemIndex: 0,
     perItem,
     warn: (message) => warnings.push(message),
     protection,
@@ -423,6 +425,7 @@ test("the remember action declares the workflow's text once its token is refused
   assert.ok(remembered[0].json.memory_id);
   const sets = calls.filter((call) => call.op === "memory.set").map((call) => call.body);
   assert.equal(sets.length, 2);
+  assert.ok(sets.every((body) => body.wait_for_verdict === true));
   assert.ok(!("labels" in sets[0]));
   assert.deepEqual(sets[1].labels, []);
 });
@@ -434,6 +437,7 @@ for (const named of [{ namespaces: ["r1"] }, { setting: "label_person_writes" }]
     const { context, calls } = harness({ refusal: { ...UNDECLARED, ...named } });
     await assert.rejects(
       new Loom().execute.call(context({ operation: "remember", memoryKey: "seat", value: '"aisle"' })),
+      { name: "NodeOperationError" },
     );
     assert.equal(calls.filter((call) => call.op === "memory.set").length, 1);
   });

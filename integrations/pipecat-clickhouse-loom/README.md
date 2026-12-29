@@ -115,8 +115,9 @@ stand-in agent and do not launch this command against a live deployment.
 
 Tested with Pipecat 1.16.0. That is the Pipecat version in the SDK example's
 recorded native text check
-(`sdk/python/examples/pipecat/README.md`). `clickhouse-loom` 1.4.1 requires
-`pipecat-ai>=1.16,<1.20`, excluding 1.17 and 1.18, so 1.19.x is in range.
+(`sdk/python/examples/pipecat/README.md`). The Pipecat extra of `clickhouse-loom`
+1.4.1 and 1.4.2 requires `pipecat-ai>=1.16,<1.17`. SDK 1.5.0 accepts both
+Pipecat 1.16.x and 1.19.x. It excludes 1.17 and 1.18.
 The package job installs Pipecat 1.16.0 and 1.19.0, the published releases
 that range allows, and runs this package's tests on each. Those tests do not
 repeat the hosted native check. Audio, interruption handling, and a live
