@@ -95580,6 +95580,8 @@ pub struct DecisionSampleOutput {
     pub reported_at: Option<String>,
     #[serde(default = "default_decision_sample_output_per_item_counted")]
     pub per_item_counted: Integer,
+    #[serde(default = "default_decision_sample_output_per_item_unchecked")]
+    pub per_item_unchecked: Integer,
     #[serde(default = "default_decision_sample_output_public_default_origins")]
     pub public_default_origins: Vec<String>,
 }

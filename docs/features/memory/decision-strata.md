@@ -330,9 +330,12 @@ count them and differ from the stored report's; at 0 they are the stored report'
 Those checks count and serve nothing: they mark no answer, and their reads, the mirror's
 decisions included, are counted in no part of `Server-Timing`, so every caller the lists
 refuse gets the same answer whatever per-item decisions quote the task's documents. A
-check whose read fails, or that meets a copy past its source's recheck age with no live
-answer from that source, answers 503 and stores no report: a count it did not take would
-read as a refusal. No reply names a per-item item's address.
+check whose read fails answers 503 and stores no report: a count it did not take would
+read as a refusal. A copy past its source's recheck age that gets no live answer from its
+source is neither counted nor refused: the answer leaves out each per-item item drawn
+from it and each per-item decision governed from it, and names how many in
+`per_item_unchecked`, which `get` answers 0. A report after the source syncs again counts
+them. No reply names a per-item item's address.
 
 The answer adds per-item items only from the namespace's one live mirror, the one whose
 per-item decisions a read of the namespace folds in, and per-item decisions only from

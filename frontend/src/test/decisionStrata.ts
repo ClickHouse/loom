@@ -65,6 +65,7 @@ export const sample = (over: Partial<DecisionSample> = {}): DecisionSample => ({
   below_gate: [],
   reported_at: null,
   per_item_counted: 0,
+  per_item_unchecked: 0,
   public_default_origins: ["meeting"],
   ...over,
 });

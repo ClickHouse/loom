@@ -34544,6 +34544,7 @@ class KnowledgeSuitesDecisionSampleOutput(TypedDict, total=False):
     below_gate: NotRequired[list[str]]
     reported_at: NotRequired[Optional[str]]
     per_item_counted: NotRequired[int]
+    per_item_unchecked: NotRequired[int]
     public_default_origins: NotRequired[list[str]]
 
 

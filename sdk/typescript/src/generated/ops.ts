@@ -19116,6 +19116,7 @@ export interface KnowledgeSuitesDecisionSampleOutput {
   below_gate?: string[];
   reported_at?: string | null;
   per_item_counted?: number;
+  per_item_unchecked?: number;
   public_default_origins?: string[];
 }
 

@@ -180,6 +180,11 @@ class DecisionSampleOutput(BaseModel):
     # its figures count. The stored report, which `get` answers, counts none of them, so
     # its figures differ from this answer's while this is above 0.
     per_item_counted: int = 0
+    # On a `report` answer: the per-item items and decisions it left out because their
+    # copy's access could not be checked now; `get` answers 0. Such a copy is past its
+    # source's recheck age with no live answer from the source: a report after the source
+    # syncs again counts it.
+    per_item_unchecked: int = 0
     # The origins Loom ships decision mining on for, whose public stratum passed the gate.
     public_default_origins: list[str] = Field(default_factory=list)
 

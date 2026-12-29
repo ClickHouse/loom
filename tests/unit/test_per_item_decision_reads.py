@@ -331,9 +331,10 @@ async def test_a_count_of_admitted_decisions_marks_nothing_and_notes_no_item(
     per_item_scope.bind(scope)
     with request_work.bind(request_work.RequestWork()), request_work.collect_served():
         plan = await decision_mirror.counting_plan(ORG, COLLECTION)
-        assert await decision_mirror.counted_copies(plan, COLLECTION, [ITEM_AT]) == {ITEM_AT}
+        copies = await decision_mirror.counted_copies(plan, COLLECTION, [ITEM_AT])
+        assert copies == decision_mirror.CountedCopies(frozenset({ITEM_AT}))
         held = await decision_mirror.counted_records(plan, ORG, COLLECTION, MIRROR, [KEY])
-        assert [r.memory_key for r in held] == [KEY]
+        assert ([r.memory_key for r in held.admitted], held.unchecked) == ([KEY], frozenset())
         assert not request_work.mirror_marked()
         assert request_work.served_items() == []
     assert seen.reads == [("plan", True, True), ("records", True, False)]
@@ -372,15 +373,16 @@ ITEM_OF_SOURCE = f"{ITEM_SERVED}#{SOURCE_ID}"
 
 @pytest.mark.parametrize("check", ["copy check", "decision check"])
 @pytest.mark.parametrize("past_age", [True, False])
-async def test_a_count_fails_on_a_copy_past_its_recheck_age_no_source_answers_for(
+async def test_a_copy_past_its_recheck_age_no_source_answers_for_is_counted_unchecked(
     monkeypatch: pytest.MonkeyPatch, check: str, past_age: bool
 ) -> None:
     """Through the real `ReadPlan.confirm`. Fails when a report's check reads a copy the
     caller's list admits, past its source's recheck age and with no live answer from the
-    source (withheld as `recheck_unavailable`), as one the list refuses: the report would
-    answer without the item, or the decision it governs, as for a refusal, and leave it out
-    of `per_item_counted`. Within the age the same copy counts."""
-    from server.core.errors import BackendUnavailableError
+    source (withheld as `recheck_unavailable`), as admitted, or as one the list refuses with
+    no word of it, or refuses the whole count; whether it is a per-item item's copy or the
+    copy of the item a per-item decision governs from. Such a copy is left out and named
+    unchecked, so the report can say so in `per_item_unchecked`. Within the age the same
+    copy counts."""
     from server.knowledge.app import permission_recheck, source_access
 
     at = datetime(2026, 12, 1, 9, tzinfo=UTC)
@@ -423,18 +425,15 @@ async def test_a_count_fails_on_a_copy_past_its_recheck_age_no_source_answers_fo
     per_item_scope.bind(DASHBOARD)
     assert await decision_mirror.counting_plan(ORG, COLLECTION) is plan
 
-    async def count() -> list[str]:
-        if check == "copy check":
-            copy = (MIRROR, ITEM_OF_SOURCE)
-            return [u for _, u in await decision_mirror.counted_copies(plan, COLLECTION, [copy])]
-        held = await decision_mirror.counted_records(plan, ORG, COLLECTION, MIRROR, [KEY])
-        return [r.memory_key for r in held]
-
-    if past_age:
-        with pytest.raises(BackendUnavailableError):
-            await count()
+    copy = (MIRROR, ITEM_OF_SOURCE)
+    if check == "copy check":
+        copies = await decision_mirror.counted_copies(plan, COLLECTION, [copy])
+        held = {copy}
+        assert (copies.admitted, copies.unchecked) == ((set(), held) if past_age else (held, set()))
     else:
-        assert await count() == [ITEM_OF_SOURCE if check == "copy check" else KEY]
+        records = await decision_mirror.counted_records(plan, ORG, COLLECTION, MIRROR, [KEY])
+        admitted = [r.memory_key for r in records.admitted]
+        assert (admitted, records.unchecked) == (([], {KEY}) if past_age else ([KEY], set()))
 
 
 async def test_no_counting_plan_admits_nothing_and_reads_no_record(
@@ -443,8 +442,10 @@ async def test_no_counting_plan_admits_nothing_and_reads_no_record(
     """Fails when a count under no plan, as for a caller whose plan binds no source, checks
     a copy, reads a record of the mirror, or admits anything."""
     seen = _checked_plan(monkeypatch)
-    assert await decision_mirror.counted_copies(None, COLLECTION, [ITEM_AT]) == set()
-    assert await decision_mirror.counted_records(None, ORG, COLLECTION, MIRROR, [KEY]) == []
+    nothing = decision_mirror.CountedCopies()
+    assert await decision_mirror.counted_copies(None, COLLECTION, [ITEM_AT]) == nothing
+    none = await decision_mirror.counted_records(None, ORG, COLLECTION, MIRROR, [KEY])
+    assert none == decision_mirror.CountedRecords()
     assert (seen.reads, seen.checked) == ([], [])
 
 

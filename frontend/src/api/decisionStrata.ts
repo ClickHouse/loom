@@ -92,6 +92,9 @@ export interface DecisionSample {
   /** On a `report` answer, the per-item items and decisions the caller's access list admits
    *  that its figures count; the stored report counts none, so `get` answers 0. */
   per_item_counted: number;
+  /** On a `report` answer, the per-item items and decisions it left out because their copy's
+   *  access could not be checked now; `get` answers 0. */
+  per_item_unchecked: number;
   /** The origins whose public stratum passed the gate, on every answer. */
   public_default_origins: string[];
 }

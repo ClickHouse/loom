@@ -8822,6 +8822,7 @@ type DecisionSampleOutput struct {
 	BelowGate            *[]string                  `json:"below_gate,omitempty"`
 	ReportedAt           Optional[string]           `json:"reported_at,omitempty"`
 	PerItemCounted       *int64                     `json:"per_item_counted,omitempty"`
+	PerItemUnchecked     *int64                     `json:"per_item_unchecked,omitempty"`
 	PublicDefaultOrigins *[]string                  `json:"public_default_origins,omitempty"`
 }
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import TYPE_CHECKING, Any, Final
 
@@ -75,6 +75,16 @@ class MinedOn:
     due: date | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class PerItemOn:
+    """`per_item_on_items`' answer: the per-item decisions the caller is admitted to, and
+    how many it left out because the copy of the item each governs from could not be
+    checked now (`decision_mirror.CountedRecords.unchecked`)."""
+
+    found: list[MinedOn] = field(default_factory=list)
+    unchecked: int = 0
+
+
 async def _people(org: str, refs: Iterable[_Ref]) -> dict[_Ref, People]:
     """The people fields of the extractor's active record of each `(namespace,
     memory_key)` of `refs` that the request reads (`_people_of`), and a key with no active
@@ -133,7 +143,7 @@ async def per_item_on_items(
     mirror: str,
     items: Sequence[tuple[str, str, int]],
     plan: ReadPlan | None,
-) -> list[MinedOn]:
+) -> PerItemOn:
     """The per-item decisions of `mirror`, the mirror a read of `collection` folds in
     (`decision_mirror.item_mirror`), with a live edge on one of `items` at that revision,
     as `mined_on_items` reads them, each kept only while the list of the item it governs
@@ -144,19 +154,22 @@ async def per_item_on_items(
     then, once, the records of the decisions they name (`decision_mirror.counted_records`),
     whose people fields are taken only for those the check admits. The check serves and
     marks nothing, so the request's statements and answer are the same whether refused
-    per-item decisions quote `items` or not. Raises BackendUnavailableError when the
-    check's read failed: a count under it was never taken."""
+    per-item decisions quote `items` or not. A decision whose governing item's copy is
+    past its source's recheck age with no live answer from the source is left out and
+    counted in `unchecked`, not refused. Raises BackendUnavailableError when the check's
+    read failed: a count under it was never taken."""
     if not mirror or not items or plan is None:
-        return []
+        return PerItemOn()
     with private_work():
         edges = await edges_on_items(org, [mirror], items)
     quotes = _located(edges)
     if not quotes:
-        return []
-    held = await decision_mirror.counted_records(
+        return PerItemOn()
+    counted = await decision_mirror.counted_records(
         plan, org, collection, mirror, sorted({key for _, key in quotes})
     )
-    return _mined_on(quotes, {(mirror, r.memory_key): _people_of(r) for r in held})
+    people = {(mirror, r.memory_key): _people_of(r) for r in counted.admitted}
+    return PerItemOn(_mined_on(quotes, people), len(counted.unchecked))
 
 
 def _located(edges: Iterable[Mapping[str, Any]]) -> dict[_Ref, list[tuple[str, str, int, int]]]:
@@ -291,6 +304,7 @@ def corrected_people(records: Sequence[ReviewRecord], *, current_sha256: str) ->
 __all__ = [
     "STATED_BASES",
     "MinedOn",
+    "PerItemOn",
     "Review",
     "corrected_people",
     "mined_candidates",

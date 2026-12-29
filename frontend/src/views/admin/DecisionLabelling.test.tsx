@@ -1108,6 +1108,7 @@ describe("Decision labelling, admin", () => {
             ...REPORTED,
             figures: { meeting: originFigures({ decision_recall: figure({ value: 0.7, ci_low: 0.6, ci_high: 0.8 }) }) },
             per_item_counted: 3,
+            per_item_unchecked: 2,
           }
         : REPORTED,
     );
@@ -1143,6 +1144,12 @@ describe("Decision labelling, admin", () => {
     expect(
       screen.getByText(
         "These figures also count 3 per-item items and decisions your access admits. The stored report, which other admins and the alert read, leaves them out.",
+      ),
+    ).toBeInTheDocument();
+    // It left out per-item items and decisions whose copy's access it could not check now.
+    expect(
+      screen.getByText(
+        "2 per-item items and decisions could not be checked now and are left out. Run the report again after the source syncs.",
       ),
     ).toBeInTheDocument();
   });

@@ -452,10 +452,21 @@ def render_report(namespace: str, answer: Mapping[str, Any]) -> list[str]:
         if isinstance(added, int) and added > 0
         else []
     )
+    left = answer.get("per_item_unchecked") or 0
+    held = ("item or decision", "is") if left == 1 else ("items and decisions", "are")
+    unchecked = (
+        [
+            f"{_line(left)} per-item {held[0]} could not be checked now and {held[1]} left "
+            "out; run the report again after the source syncs"
+        ]
+        if isinstance(left, int) and left > 0
+        else []
+    )
     return [
         *lines,
         f"below the gate: {', '.join(below)}" if below else "no origin is below the gate",
         *caller,
+        *unchecked,
         f"Loom's public stratum passed: {', '.join(passed) or 'no origin'}",
     ]
 

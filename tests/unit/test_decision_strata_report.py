@@ -27,6 +27,7 @@ from server.knowledge.api.models_decision_strata import (
     OriginFigures,
     SourceFigures,
 )
+from server.knowledge.app import coverage_tally
 from server.knowledge.app import decision_strata as app
 from server.knowledge.domain import decision_strata as ds
 from server.knowledge.domain import hidden_text
@@ -535,10 +536,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def per_item_on_items(
         org: str, collection: str, mirror: str, items: Sequence[tuple[str, str, int]], plan: Any
-    ) -> list[MinedOn]:
+    ) -> decision_sample.PerItemOn:
         assert (collection, mirror, plan) == (NS, w.mirror, PLAN)
         w.per_item_asked.append((mirror, sorted(items)))
-        return [d for d in w.mined if d.namespace == mirror]
+        return decision_sample.PerItemOn([d for d in w.mined if d.namespace == mirror])
 
     async def item_mirror(org: str, collection: str) -> str:
         return w.mirror if collection == NS else ""
@@ -550,10 +551,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def counted_copies(
         plan: Any, collection: str, copies: Sequence[tuple[str, str]]
-    ) -> set[tuple[str, str]]:
+    ) -> decision_mirror.CountedCopies:
         assert (plan, collection) == (PLAN, NS)
         w.copies_asked.append(list(copies))
-        return set(copies) & w.copies
+        return decision_mirror.CountedCopies(frozenset(copies) & w.copies)
 
     monkeypatch.setattr(app, "require_fleet", require_fleet)
     monkeypatch.setattr(app, "naive_utc_now_ms", lambda: T0.replace(tzinfo=None))
@@ -1317,15 +1318,17 @@ def _real_checks(
     opened: set[tuple[str, str]],
     unread: bool = False,
     fails: int = 0,
+    unchecked: frozenset[tuple[str, str]] = frozenset(),
 ) -> _Checks:
     """The report's real checks of the per-item copies and decisions
     (`decision_mirror.counting_plan`, `counted_copies`, `decision_sample.per_item_on_items`)
     over stubbed reads: an edge of the namespace's own decision on its document and of
     the mirror's decision `decision:k1` on COPY, that decision governing from `governing`,
     a plan (its read failed when `unread`) and a check that admits the copies of `opened`
-    and whose read fails at its `fails`th call (none at 0). The check runs its own reads as
-    private work (`source_documents.admitted_copies`), so what it is handed is the plan
-    alone."""
+    and whose read fails at its `fails`th call (none at 0). It withholds the copies of
+    `unchecked` as `ReadPlan.confirm` withholds a copy past its source's recheck age that
+    its source gave no live answer for. The check runs its own reads as private work
+    (`source_documents.admitted_copies`), so what it is handed is the plan alone."""
     from server.core import per_item_scope
     from server.core.diagnostics import codes_only
 
@@ -1376,10 +1379,11 @@ def _real_checks(
     async def admitted_copies(plan: Any, collection: str, copies: Any) -> list[Any]:
         seen.checked.append(plan)
         plan.failed = len(seen.checked) == fails
+        coverage_tally.add_withheld("recheck_unavailable", set(copies) & unchecked)
         return [
             SimpleNamespace(document={"namespace": m, "source_uri": u})
             for m, u in copies
-            if (m, u) in opened
+            if (m, u) in opened - unchecked
         ]
 
     monkeypatch.setattr(decision_sample, "edges_on_items", edges_on_items)
@@ -1429,6 +1433,42 @@ async def test_a_per_item_decision_counts_in_an_answer_only_while_its_items_list
     ]
     # One plan, prepared once, checks the copy and then the decision.
     assert seen.checked == [seen.plans[0], seen.plans[0]]
+
+
+@pytest.mark.parametrize(
+    ("unchecked", "recall", "counted"),
+    [
+        (frozenset(), (1, 1), 2),
+        (frozenset({(MIRROR, COPY)}), (0, 0), 0),
+        (frozenset({(MIRROR, GOVERNING)}), (0, 1), 1),
+    ],
+    ids=["checked", "copy unchecked", "governing item unchecked"],
+)
+async def test_a_per_item_copy_the_check_could_not_confirm_now_is_left_out_and_counted_apart(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    unchecked: frozenset[tuple[str, str]],
+    recall: tuple[int, int],
+    counted: int,
+) -> None:
+    """Through the checks themselves. Fails when a copy past its source's recheck age that
+    its source gave no live answer for (withheld as `recheck_unavailable`) refuses the
+    report, is counted as admitted, is left out with no word of it, or has its head read;
+    whether it is the copy of a per-item item or of the item a per-item decision governs
+    from. `per_item_unchecked` counts the item, or the decision, it left out; the stored
+    report is the same in every case."""
+    _per_item_task(world)
+    opened = {(MIRROR, COPY), (MIRROR, GOVERNING)}
+    _real_checks(monkeypatch, governing=GOVERNING, opened=opened, unchecked=unchecked)
+
+    out = await app.handle_decision_sample(_input("report"))
+    document = out.figures["document"].decision_recall
+    assert (document.hits, document.n) == recall
+    assert (out.per_item_counted, out.per_item_unchecked) == (counted, len(unchecked))
+    assert (MIRROR in world.heads_read) is ((MIRROR, COPY) not in unchecked)
+    assert _stored(world)["figures"]["document"]["decision_recall"]["n"] == 0
+    got = await app.handle_decision_sample(_input("get", task_id=TASK))
+    assert (got.per_item_counted, got.per_item_unchecked) == (0, 0)
 
 
 @pytest.mark.parametrize("where", ["plan", "copy check", "decision check"])

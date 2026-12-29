@@ -33,7 +33,8 @@ document, and no per-item decision, which the namespace's mirror holds, so `get`
 gauge and the alert read the same figures for every admin, and none counts what any
 admin's list could refuse. A report's own answer adds, for its caller alone, the per-item
 items whose copy the caller's list admits now and the per-item decisions the caller is
-admitted to, and names how many in `per_item_counted`.
+admitted to, and names how many in `per_item_counted`; those whose copy's access could not
+be checked now it leaves out and names in `per_item_unchecked`.
 
 Every write waits until every live process runs `DECISION_STRATA_MIGRATION`: an older
 process's erasure and privacy purge have no step for the table.
@@ -853,8 +854,10 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     whatever each one's access lists admit. The answer adds, for its caller alone, the
     per-item items whose copy the caller's list admits now and the per-item decisions the
     caller is admitted to (`_caller_items`), and says how many in `per_item_counted`.
-    Those checks count and serve nothing, and one whose read failed raises before
-    anything is stored."""
+    Those checks count and serve nothing. One whose read failed raises before anything is
+    stored. A copy past its source's recheck age with no live answer from the source is
+    left out of the answer, with each per-item item drawn from it and each per-item
+    decision governed from it, and the answer says how many in `per_item_unchecked`."""
     await require_fleet()
     org, namespace, task_id = input.org, input.namespace, str(row["task_id"])
     rule = rule_from_json(row["body"])
@@ -892,6 +895,7 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     }
     await store.insert_rows([reported])
     counted = sum(r.outcome != "pending" for r in added) + caller.per_item
+    unchecked = sum(bool(r["per_item"]) and ds.item_address(r) in adding.unchecked for r in items)
     answered = (
         {**reported, "body": _report_body([*own, *added], caller, rule.origins)}
         if counted
@@ -899,6 +903,7 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     )
     out = await get(input, row, read=_Read(rows, heads.keys(), reviews, answered))
     out.per_item_counted = counted
+    out.per_item_unchecked = unchecked + caller.unchecked
     return out
 
 
@@ -914,12 +919,14 @@ def _report_body(reviewed: Sequence[ds.Reviewed], scored: _Scored, origins: Sequ
 class _Adding:
     """What a report's answer adds for its caller alone (`_caller_items`): the mirror whose
     per-item decisions a read of the namespace folds in, the caller's counting plan its
-    checks share (`decision_mirror.counting_plan`), and the addresses of the per-item
-    items whose copy the caller's access list admits now."""
+    checks share (`decision_mirror.counting_plan`), the addresses of the per-item items
+    whose copy the caller's access list admits now, and of those whose copy's access could
+    not be checked now (`decision_mirror.CountedCopies.unchecked`)."""
 
     mirror: str = ""
     plan: ReadPlan | None = None
     admitted: frozenset[ds.Address] = frozenset()
+    unchecked: frozenset[ds.Address] = frozenset()
 
 
 async def _caller_items(org: str, namespace: str, items: Sequence[Mapping[str, Any]]) -> _Adding:
@@ -942,8 +949,8 @@ async def _caller_items(org: str, namespace: str, items: Sequence[Mapping[str, A
     if not mirror or not asked:
         return _Adding(mirror)
     plan = await decision_mirror.counting_plan(org, namespace)
-    admitted = await decision_mirror.counted_copies(plan, namespace, asked)
-    return _Adding(mirror, plan, frozenset(admitted))
+    counted = await decision_mirror.counted_copies(plan, namespace, asked)
+    return _Adding(mirror, plan, counted.admitted, counted.unchecked)
 
 
 def review_ref(namespace: str, row: Mapping[str, Any]) -> tuple[str, str]:
@@ -1067,6 +1074,9 @@ class _Scored:
     # The per-item items and per-item decisions that enter a figure: an item with a settled
     # gold decision recall counts, and a decision paired with one. None in the stored half.
     per_item: int = 0
+    # The per-item decisions left out because their governing item's copy could not be
+    # checked now (`decision_sample.PerItemOn.unchecked`). None in the stored half.
+    unchecked: int = 0
 
 
 async def _live_and_scored(
@@ -1207,20 +1217,16 @@ async def _scored(
     stored = await half(own, _placed(found, by_item, own, names))
     if not added:
         return stored, stored
-    per_item = _placed(
-        await decision_sample.per_item_on_items(
-            org, namespace, adding.mirror, pinned(added), adding.plan
-        ),
-        by_item,
-        added,
-        names,
+    on_items = await decision_sample.per_item_on_items(
+        org, namespace, adding.mirror, pinned(added), adding.plan
     )
+    per_item = _placed(on_items.found, by_item, added, names)
     caller = await half(
         counted_items,
         [*_placed(found, by_item, counted_items, names), *per_item],
         {d.id for d in per_item},
     )
-    return stored, caller
+    return stored, replace(caller, unchecked=on_items.unchecked)
 
 
 def _placed(

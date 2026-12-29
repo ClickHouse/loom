@@ -27993,6 +27993,11 @@ fn knowledge_suites_decision_sample() {
         "knowledge.suites.decision_sample:per_item_counted"
     );
     assert_eq!(
+        encoded["per_item_unchecked"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.suites.decision_sample:per_item_unchecked"
+    );
+    assert_eq!(
         encoded["public_default_origins"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.suites.decision_sample:public_default_origins"
