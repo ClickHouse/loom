@@ -218,10 +218,11 @@ def _target(
 
 
 def _stored_row(**columns: Any) -> SimpleNamespace:
-    """A memory row as the point lookup returns it: served, awaiting no review."""
-    return SimpleNamespace(
-        **{"status": "active", "requires_review": False, "source_trace": "", **columns}
-    )
+    """A memory row as the point lookup returns it: served, awaiting no review, with the
+    text its value is stored as."""
+    served = {"status": "active", "requires_review": False, "source_trace": ""}
+    text = json.dumps(columns.get("value"))
+    return SimpleNamespace(**{**served, "value_text": text, **columns})
 
 
 def _submit(**kw: Any) -> Any:
