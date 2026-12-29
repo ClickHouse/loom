@@ -60,7 +60,6 @@ import {
   inheritSwitch,
   leavable,
   maintainsOutOfScope,
-  orgKey,
   OUT_OF_SCOPE_MAINTAINER,
   prDecisionSwitches,
   primaryAction,
@@ -744,6 +743,7 @@ function Settings({
   onPrDecisionsSaved: (key: string, stored: StoredSwitches) => void;
 }) {
   const access = card.code && code.onSetAccess && card.code.branches.some((b) => b.my_role === "admin");
+  const facet = card.code;
   const [open, setOpen] = useState(false);
   const bodyId = useId();
   return (
@@ -760,16 +760,16 @@ function Settings({
       </Button>
       <div id={bodyId} hidden={!open} className="mt-2 space-y-3">
         {access && card.code && <RepoAccessPanel card={card} facet={card.code} busy={busy} actions={code} />}
-        {card.code &&
+        {facet &&
           prDecisions.map((entry) => (
             <RepoPrDecisions
-              key={orgKey(entry)}
-              org={entry.org}
+              key={entry.namespace}
+              org={facet.head.org}
               repo={several ? entry.namespace : card.repo}
               of={several ? entry.namespace : ""}
               entry={entry}
               busy={busy}
-              onSaved={(stored) => onPrDecisionsSaved(orgKey(entry), stored)}
+              onSaved={(stored) => onPrDecisionsSaved(entry.namespace, stored)}
             />
           ))}
         {card.code && (
@@ -1018,14 +1018,14 @@ export const RepositoryCard = memo(function RepositoryCard({
   const summary = rowSummary(card);
   const whoami = useStore((s) => s.whoami);
   // The Markdown files option a save here stored, and the options the saves here replaced, by
-  // the organization and namespace that hold the documents.
+  // the namespace that holds the documents.
   // Each server process serves the option from its own cached status, so a row that says a
   // replaced option is an old answer; a row that says anything else is another writer's. The
   // section's own state goes when the card folds.
   const [stored, setStored] = useState(new Map<string, { answer: StoredOption; replaced: StoredOption[] }>());
   const docsOf = docsRows(card.code?.branches ?? []).map((docs) => {
     const row = docs.documents ?? null;
-    const saved = stored.get(orgKey(docs));
+    const saved = stored.get(docs.namespace);
     const old = !!row && !!saved && saved.replaced.some((o) => sameOption(row, o));
     return {
       docs,
@@ -1036,8 +1036,7 @@ export const RepositoryCard = memo(function RepositoryCard({
   });
   // Several remotes are configured under the card's name: each section says which it is of.
   const several = new Set(card.code?.branches.map((b) => b.docs_namespace).filter(Boolean)).size > 1;
-  const overtakenRow = docsOf.find((d) => d.overtaken)?.docs;
-  const overtaken = overtakenRow && orgKey(overtakenRow);
+  const overtaken = docsOf.find((d) => d.overtaken)?.docs.namespace;
   useEffect(() => {
     if (!overtaken) return;
     setStored((s) => {
@@ -1054,7 +1053,7 @@ export const RepositoryCard = memo(function RepositoryCard({
   // UTC of one width ("" before the first set), so its text orders as the time.
   const [storedSwitches, setStoredSwitches] = useState(new Map<string, StoredSwitches>());
   const prDecisions = prDecisionSwitches(card.code?.branches ?? []).map((row) => {
-    const saved = storedSwitches.get(orgKey(row));
+    const saved = storedSwitches.get(row.namespace);
     return saved && row.set_at < saved.set_at ? { ...row, ...saved } : row;
   });
   // The audience grants are set on the trunk, which every branch taking its readers reads; a
@@ -1139,7 +1138,7 @@ export const RepositoryCard = memo(function RepositoryCard({
               const of = several ? docs.namespace : "";
               const name = of || card.repo;
               return (
-                <Fragment key={orgKey(docs)}>
+                <Fragment key={docs.namespace}>
                   {/* The documents agents read before changing this code */}
                   <FacetRow icon="document" label="Docs" of={of}>
                     <RepoDocsList
@@ -1163,9 +1162,9 @@ export const RepositoryCard = memo(function RepositoryCard({
                           // What the save replaced: the row, and the answer the card showed over it.
                           if (row)
                             setStored((s) =>
-                              new Map(s).set(orgKey(docs), {
+                              new Map(s).set(docs.namespace, {
                                 answer,
-                                replaced: [...(s.get(orgKey(docs))?.replaced ?? []), row, documents],
+                                replaced: [...(s.get(docs.namespace)?.replaced ?? []), row, documents],
                               }),
                             );
                           code.onReread?.();
