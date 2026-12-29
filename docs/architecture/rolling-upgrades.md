@@ -19031,26 +19031,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      not check this rule.
 
 789. **A synthesis keeps no stored answer** (no migration; wire change: `replays` of
-     `knowledge.synthesize` in `GET /v1/operations` and `ops.capabilities`). N declares
-     `knowledge.synthesize` `replays=False`: it neither stores the answer of a keyed call
-     nor reads one, so a repeat of the key runs the handler, which answers from the
-     documents its caller may read at that time. N-1 stores the answer for 24 hours and
-     serves it to the same caller with `X-Idempotent-Replay: true`. A call is answered by
-     the build of the replica it reaches: while both serve, a repeat that reaches an N-1
-     replica is served the answer N-1 stored for the key, and one that reaches N runs. N
-     takes no in-progress claim for the op, so a duplicate that reaches N while the first
-     call runs is answered by the handler, where N-1 answers 503
-     `IDEMPOTENT_IN_PROGRESS`; a key reused with another body runs on N and is 409
-     `IDEMPOTENT_CONFLICT` on N-1. Those answers of N-1 are for a key whose first call
-     reached N-1: a first call on N leaves no claim and no answer, so a duplicate or a
-     repeat of it that reaches N-1 runs the handler there, and N-1 stores that call's
-     answer for 24 hours when it succeeds. The op is idempotent, so an SDK resends it
-     after a timeout: N runs the synthesis again, and where the first attempt reached
-     N-1, N-1 answers a resend that carries the call's key 503 `IDEMPOTENT_IN_PROGRESS`
-     or the stored answer. An answer N-1 stored expires unread once every replica runs
-     N, and a rollback needs no step.
-     `tests/unit/test_idempotency_no_replay_ops.py` and
-     `tests/unit/test_idempotency_transport.py` check N's side, and the mixed-version
+     `knowledge.synthesize` in `GET /v1/operations` and `ops.capabilities`, and the value
+     `timed_out` of its `abstain_reason`). N declares `knowledge.synthesize`
+     `replays=False`: it neither stores the answer of a keyed call nor reads one, so a
+     repeat of the key runs the handler, which answers from the documents its caller may
+     read at that time. N-1 stores the answer for 24 hours and serves it to the same
+     caller with `X-Idempotent-Replay: true`. A call is answered by the build of the
+     replica it reaches: while both serve, a repeat that reaches an N-1 replica is served
+     the answer N-1 stored for the key, and one that reaches N runs. N takes no
+     in-progress claim for the op, so a duplicate that reaches N while the first call
+     runs is answered by the handler, where N-1 answers 503 `IDEMPOTENT_IN_PROGRESS`; a
+     key reused with another body runs on N and is 409 `IDEMPOTENT_CONFLICT` on N-1.
+     Those answers of N-1 are for a key whose first call reached N-1: a first call on N
+     leaves no claim and no answer, so a duplicate or a repeat of it that reaches N-1
+     runs the handler there, and N-1 stores that call's answer for 24 hours when it
+     succeeds. The op is idempotent, so an SDK resends it after a timeout: N runs the
+     synthesis again, and where the first attempt reached N-1, N-1 answers a resend that
+     carries the call's key 503 `IDEMPOTENT_IN_PROGRESS` or the stored answer. N ends a
+     synthesis 240 seconds after its handler starts and answers it as an abstention with
+     `abstain_reason` `timed_out`, a value N-1 never answers and a client reads as any
+     other abstention; N-1 has no such bound. The Python and TypeScript SDKs built from N
+     wait 300 seconds for the op on either build while their caller set no timeout, so a
+     synthesis that reaches N ends inside that wait. An answer N-1 stored expires unread
+     once every replica runs N, and a rollback needs no step.
+     `tests/unit/test_idempotency_no_replay_ops.py`,
+     `tests/unit/test_idempotency_transport.py`, `tests/unit/test_corpus_synthesis.py`
+     and `tests/unit/test_sdk_op_client_timeout.py` check N's side, and the mixed-version
      gate does not check this rule.
 
 790. **The org identity source and group evidence** (`401_org_identity.sql`: the tables

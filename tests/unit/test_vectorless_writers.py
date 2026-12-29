@@ -57,6 +57,9 @@ CLASSIFIED: dict[str, str] = {
     # A row declassified in place has its vectors written again under its new label; a row
     # moved to its target is queued for the embedding worker, as a copy is.
     "memory/app/declassify_places.py": WRITES_THE_VECTOR,
+    # A decision moved between the stores of its collection takes its search documents and
+    # their vectors with it (`_copy_search`).
+    "memory/app/decision_moves.py": WRITES_THE_VECTOR,
     # The empty revision of a decision whose texts a removal stripped (`_retire_emptied`).
     "memory/app/decision_current.py": RETIRES_ITS_VECTORS,
     # The removal of people tags from a decision's heads: a kept decision of a person
