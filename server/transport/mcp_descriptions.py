@@ -2730,9 +2730,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.worklist": (
         "Show what needs a decision in this namespace's review queue, who can act "
         "and what to do next. This read answers by kind, in a fixed order that starts "
-        "with the conflicts, and the answer names each kind (`kind`). A kind gives its "
+        "with `conflict`, and the answer names each kind (`kind`). A kind gives its "
         "total, why its rows wait, the op and role that settle them (`settle_op`, "
-        "`settle_role`) and the lowest role it is listed to (`listing_role`). "
+        "`settle_role`) and the lowest role it is listed to (`listing_role`); "
+        "`correction` counts for a caller below admin the corrections that caller opened. "
         "`kinds` names the kinds to list (omitted: "
         "all; `[]`: totals only). `items` are memory rows, each kind's most served key "
         "first, with who verified the row and its served reads over `window_days`, never its "
@@ -3389,7 +3390,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # kind's count.
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
-        "order that starts with the conflicts; the answer names each kind (`kind`). "
+        "order that starts with `conflict`; the answer names each kind (`kind`). "
+        "`correction` counts for a caller below admin the corrections that caller opened. "
         "A call lists one kind at most: "
         "with no `kinds` it returns no rows and each "
         "kind's `total`, with why it waits and the role that settles it (`settle_role`) "
