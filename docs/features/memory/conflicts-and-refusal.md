@@ -1048,12 +1048,29 @@ The queue counts **conflicts** as a person decides them (`conflicts.list` with `
 answers them as `open_conflicts`, beside `total`, the conflicted rows): two conflicted rows that name
 each other in `conflict_with` are one conflict, a row that several conflicted rows name back is
 one conflict with each, and a conflicted row that no conflicted row in the reader's scope names
-back is one conflict on its own. Its summary card and `mentor.brief` report **conflicted rows**,
-grouped by whether a resolver judgement is owed, the resolver judged but left the conflict open,
-or only cosine similarity flagged the row, and the card is left out while every count is zero.
-A memory compared with one peer can still lack a comparison with another.
-**Show resolver suggestions** checks the loaded pairs. If no update is ready to accept,
-the queue explains which pairs lack a comparison and which need a decision.
+back is one conflict on its own.
+
+The summary card and `mentor.brief` count **conflicted memories**. They group them by
+what happened to each memory. It can be waiting for the resolver, still open after a pass
+or flagged by similarity alone. The card stays hidden when every count is zero.
+The resolver can skip a pinned memory or reach its retry limit. Even when it compared
+two memories, it may have skipped another pair involving the same memory.
+A comparison can also leave no saved decision. If the resolver lacks confidence
+to act, both memories can stay open after the pass. A missing comparison alone
+cannot tell you which of these happened.
+
+**Show resolver suggestions** looks for saved comparisons of the loaded pairs.
+If the check finishes with no bulk update, open a pair to see the reason beside
+its claims. When the only entry is a pair, the queue gives that explanation
+without a count. With several entries, the summary counts the pairs with a saved
+comparison and lists how many memories appear on their own. A memory on its own
+may have a partner on another page.
+
+The resolver can clear a flag without comparing claims. For example, one memory
+may no longer be available. That action alone does not count as a comparison.
+An earlier comparison still counts, but only the latest record can offer an
+update. If a record shows a past retirement, check both current memories.
+
 A bulk update can keep only the newer claim. Loom checks when each current value
 first appeared and when the fact took effect. A tag edit cannot make an older claim
 newer. If the order is unclear, both facts name the same day, or a reviewer undid
@@ -1099,6 +1116,10 @@ before acting on the whole memory. That can affect other pairs.
 Open either memory key on a conflict to inspect the memory under its writer, user and session.
 **Show resolver suggestions** loads up to 500 more memories to bring peers together. It reads
 the judgements of both sides of each loaded pair with `audit.list` and `resolver_memory_ids`.
+For each batch of up to 500 memory IDs, the dashboard reads up to ten pages,
+requesting 500 events per page. If more history remains or a cursor repeats,
+the dashboard warns that the check is incomplete. It offers no bulk update.
+You can still check the selected pair and review the two memories individually.
 For the next page of `conflicts.list`, pass its decimal `next_version_cursor` as
 `before_version` to preserve every digit even when the reader rounds large numbers.
 Only a flagged update of the same entity and attribute with both judged values still current

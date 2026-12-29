@@ -2274,7 +2274,11 @@ async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(repo_admin, "account_change", claim)
         patch.setattr(repo_admin, "_namespace_taken", taken)
-        patch.setattr(repo_admin, "current_caller", lambda: ("ada", None))
+        patch.setattr(
+            repo_admin,
+            "current_auth",
+            lambda: SimpleNamespace(subject="ada", org="acme", wields_platform_admin=False),
+        )
         patch.setattr(repo_admin.reg, "read_registry", lambda: read(client))
         patch.setattr(repo_registry, "set_registry_repos", lambda *_: None)
         patch.setattr(repo_registry, "_LOADED_AT", repo_registry._LOADED_AT)
@@ -2968,7 +2972,7 @@ async def _assignment_bound_under_lease(client: _SettingsRecorder) -> None:
     """The handler's read, under the sources lease, of the digest the source holds: the
     recording client holds no source, so the call is refused."""
     with pytest.MonkeyPatch.context() as patch, invocation.bind({"transport": "mcp"}):
-        patch.setattr(assigned_sources, "current_caller", lambda: ("ada", None))
+        patch.setattr(assigned_sources, "caller_in", lambda _org: "ada")
         request = assigned_sources._request(_ASSIGNMENT)
         with pytest.raises(AuthInsufficientError):
             await assigned_sources._require_bound_over_mcp(request)

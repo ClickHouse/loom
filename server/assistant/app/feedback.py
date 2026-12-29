@@ -67,7 +67,7 @@ from server.assistant.domain.feedback import (
 )
 from server.assistant.store import feedback as feedback_store
 from server.auth import authz, fail_closed, machines, sharing
-from server.auth.context import current_auth, process_caller
+from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.own_namespace import person_behind
 from server.core import ch, request_work
@@ -81,13 +81,12 @@ from server.core.errors import (
     NotFoundError,
     ValidationError,
 )
-from server.core.principals import USER, principal_id
+from server.core.principals import USER, actor_in, is_platform, principal_id, subject_in
 from server.identity.app.policy_gate import gate_row
 from server.knowledge.app import citation_credits, reports
 from server.knowledge.app.people import PersonUnresolved, folded_person
 from server.knowledge.domain.citation_credits import CreditItem
 from server.memory.domain.provenance import source_class_for
-from server.memory.domain.trust import actor_for
 from server.memory.domain.worklist import ANSWER_REPORT, Caller, Entry
 from server.observability import degradations, metrics
 from server.observability.budget_shape import note_budget_shape
@@ -120,14 +119,14 @@ class Labeler:
     actor: str  # the credential's principal, kind:subject as `writer_actor` gives it
 
 
-def _person_of(auth: AuthInfo) -> str:
+def _person_of(auth: AuthInfo, org: str) -> str:
     """The person the credential labels for, unfolded; '' for none. A sign-in, a personal
     token and a delegation token read as their person (`person_behind`); an end-user
     token as its user, whom its issuer acts for; a token acting for someone as its
     subject; then the user the token reads as."""
     if runtime.single_user(auth):
         return auth.subject
-    person = person_behind(auth) or principal_id(auth.subject, USER)
+    person = person_behind(auth, org) or principal_id(auth.subject, USER)
     if person:
         return person
     return auth.subject if auth.impersonated_by else auth.read_user_id or ""
@@ -141,8 +140,12 @@ async def labeler_of(auth: AuthInfo, org: str) -> Labeler:
     delegation token's a process (`process_caller`), so no check takes a bot for the person
     it labels for. It is read from `auth`, not the ambient token, so the auth-off single
     user's answers and labels name the same actor on every route."""
-    actor = actor_for(auth.subject, is_service_account=process_caller(auth))
-    person = _person_of(auth)
+    actor = actor_in(auth, org)
+    if is_platform(actor):
+        # An operator of the deployment in another org labels as its own spelling there,
+        # never as the member of the org who shares its name (`principals.subject_in`).
+        return Labeler(key=actor, kind="person", user_id=actor, actor=actor)
+    person = _person_of(auth, org)
     if person:
         try:
             person = await folded_person(org, person)
@@ -184,7 +187,7 @@ async def _in_audience(record: AnswerRecord, auth: AuthInfo, labeler: Labeler) -
     could not be read and its own names do not admit it."""
     if not record.audience:
         return False
-    own = frozenset((f"{USER}{labeler.key}", f"{USER}{auth.subject}"))
+    own = frozenset((f"{USER}{labeler.key}", f"{USER}{subject_in(auth, record.org)}"))
     try:
         held = own | frozenset(await sharing.principals(auth, record.org))
     except Exception as e:  # noqa: BLE001 — unread grant subjects admit only the caller's own names

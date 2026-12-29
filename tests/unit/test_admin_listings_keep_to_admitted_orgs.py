@@ -38,7 +38,7 @@ from server.auth.org_view import OrgWideView
 from server.code.app import memory_links as code
 from server.code.domain.index.state import StateEntry
 from server.core.errors import register_exception_handler
-from server.core.principals import org_of_end_user_revocation
+from server.core.principals import actor_for, org_of_end_user_revocation
 from server.identity.app import admin_account_routes, bot_view
 from server.identity.store import bot_use
 from server.insights.app import admin_routes
@@ -781,10 +781,8 @@ def test_the_listing_reads_a_revokers_bot_as_it_reads_a_subjects(
     """Fails when the statement's bot of a stored revoker differs from the bot of the
     subject it holds (`_BOT_OF`): bare, as a token that ends itself stores it, after
     `admin:`, as the platform-admin routes store their caller, and as an op's actor
-    (`trust.actor_for`); a revoker that holds no subject names no bot."""
+    (`principals.actor_for`); a revoker that holds no subject names no bot."""
     from types import SimpleNamespace
-
-    from server.memory.domain import trust
 
     forms: dict[str, str] = {"oauth": "", "scim": "", "cli:root": "", "triage": ""}
     forms[admin_account_routes._by(None)] = ""
@@ -792,7 +790,7 @@ def test_the_listing_reads_a_revokers_bot_as_it_reads_a_subjects(
         forms[subject] = bot
         forms[admin_account_routes._by(SimpleNamespace(subject=subject))] = bot  # type: ignore[arg-type]
         for machine in (True, False):
-            forms[trust.actor_for(subject, is_service_account=machine)] = bot
+            forms[actor_for(subject, is_service_account=machine)] = bot
     by = {f"jti-{n}": form for n, form in enumerate(forms)}
     kept = _stored(tmp_path, monkeypatch, [(key, "") for key in by], by=by)
     read = kept.query_all(
