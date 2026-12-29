@@ -6408,7 +6408,8 @@ class MemoryAskSettings(BaseModel):
     # derived aggregate its searches compute (they still surface as hits), the chunks,
     # session digests, observations and shared-scope lifted facts that repeat one out of the
     # pool, and the raw conversation turns stored or queued as external, with the chunks
-    # whose row stores external or stores no class and copies one, out of synthesis.
+    # of a conversation whose row stores external or stores no class and copies one, out
+    # of synthesis.
     # Off = they are synthesized and counted like any other row.
     memory_ask_exclude_unverified_external: Annotated[bool, LIVE] = True
 

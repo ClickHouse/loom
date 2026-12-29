@@ -244,15 +244,16 @@ async def with_parent_classes(
 # the class memory.ask's probation holds (`held`), how many of its links name a turn
 # (`links`) and how many of those turns were found (`found`). A link names its chunk by
 # the lead of its table's sorting key and is read under FINAL, where a retired link's
-# tombstone wins; one that names no turn is left out, by the column and not by the name
-# the turn's id is selected under. A turn the read did not find joins a row of defaults
-# (`join_use_nulls = 0`), whose id is no turn's and whose class holds nothing. A capture
-# stores its turns under the agent, the user and the session of its chunks, which lead
-# the evidence table's sorting key after the namespace, so the turns are read by id
-# under `{writers}`, those three of each chunk's own row: the read opens the granules of
-# those sessions, where an id alone would read the id of every turn of the namespace.
-# They are read with no FINAL, each by the class of its latest version. No text column
-# is read: the statement serves no row.
+# tombstone wins; one that names no turn is left out: the turn's id is selected as
+# `turn`, since under the column's own name the alias would shadow it in this filter. A
+# turn the read did not find joins a row of defaults, whose id is no turn's and whose
+# class holds nothing: the statement pins `join_use_nulls = 0`, so it answers the same
+# types under any server profile. A capture stores its turns under the agent, the user
+# and the session of its chunks, which lead the evidence table's sorting key after the
+# namespace, so the turns are read by id under `{writers}`, those three of each chunk's
+# own row: the read opens the granules of those sessions, where an id alone would read
+# the id of every turn of the namespace. They are read with no FINAL, each by the class
+# of its latest version. No text column is read: the statement serves no row.
 _COPIED_TURNS_SQL = f"""
     SELECT s.namespace AS namespace, s.session_id AS session_id,
            s.chunk_index AS chunk_index, max(t.held) AS held,

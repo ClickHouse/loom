@@ -942,10 +942,10 @@ async def test_the_keyed_read_counts_the_links_that_name_a_turn_and_the_turns_it
     and how many of those turns it found, and the read by id follows only when a turn
     was not found: not for a link that names no turn, nor for the same turn linked under
     a second memory key, and once for a turn stored under another agent, which holds the
-    chunk because it stores `external`. The statement pins how its join fills a turn it
-    did not find, so the counts are the same under a server profile that fills NULL.
-    Fails when a link that names no turn is counted, or counted as a turn not found,
-    which costs the read by id on every ask of such a chunk."""
+    chunk because it stores `external`. The filter on the link's own column decides the
+    counts, so they are the same under a server profile whose joins fill NULL. Fails
+    when a link that names no turn is counted, or counted as a turn not found, which
+    costs the read by id on every ask of such a chunk."""
     from server.memory.domain import probation
     from server.memory.store import lookups
 
@@ -964,6 +964,33 @@ async def test_the_keyed_read_counts_the_links_that_name_a_turn_and_the_turns_it
     (keyed,) = ch.answers[0][2]
     assert (int(keyed["links"]), int(keyed["found"])) == counted
     assert len(ch.answers) == (2 if counted[1] < counted[0] else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_keyed_read_answers_no_null_for_a_chunk_none_of_whose_turns_it_found() -> None:
+    """`chunk:s9:0` copies one turn, stored under another agent than its row's, so the
+    keyed read finds none of its turns. Under a server profile whose joins fill NULL the
+    statement still answers the chunk as not held with no turn found, in the types it
+    answers a found turn in, since it pins `join_use_nulls = 0`; the read by id then
+    holds the chunk. Fails when the keyed row's `held` is NULL under such a profile."""
+    from server.memory.domain import probation
+    from server.memory.store import lookups
+
+    ch = RecordedCH(
+        "SET join_use_nulls = 1",
+        ddl("memory_chunk_sources"),
+        ddl("memory_evidence"),
+        *_copied_turn("s9", 0, 1, "external", stored_under=("other", "u", "s9")),
+    )
+    with probation.holding_out(True):
+        judged = await lookups.held_by_copied_turns(
+            [_unclassed_row("s9", 0)], org=_ORG, namespace=_NS, ch=ch
+        )
+    (keyed,) = ch.answers[0][2]
+    assert keyed["held"] is not None
+    assert (int(keyed["held"]), int(keyed["links"]), int(keyed["found"])) == (0, 1, 0)
+    assert [bool(r.get("parent_unattested_external")) for r in judged] == [True]
 
 
 @pytest.mark.asyncio
