@@ -1094,30 +1094,43 @@ describe("Near-duplicates to merge", () => {
     expect(screen.queryByText(NO_PREVIEW)).toBeNull();
   });
 
-  it("leaves a merge source closed after a restore changes the selected writer", async () => {
-    await previewed(previewOf(1));
-    const source = await screen.findByRole("button", { name: "Open memory city/1/b" });
-    vi.mocked(api.getMemoryById).mockResolvedValueOnce({
-      found: true,
-      namespace: "team",
-      memory_id: "id-1-b",
-      memory_key: "city/1/b",
-      agent: "other",
-      session_id: "s",
-      user_id: "-",
-      value: "Another city",
-      version: 1,
-      pinned: false,
-      created_at: null,
-    });
-    await userEvent.click(source);
-    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/writer.*changed/i), "error"));
-    expect(useStore.getState().inspectedMemoryKey).toBeNull();
-    expect(api.consolidateApply).not.toHaveBeenCalled();
-  });
+  it.each([
+    ["another agent", "", "other", "-"],
+    ["another user", "one", "claude-code", "two"],
+    ["new user", "", "claude-code", "one"],
+    ["no user", "one", "claude-code", ""],
+    ["unknown user", "", "claude-code", undefined],
+  ] as const)(
+    "leaves a merge source closed after a restore changes the selected writer (%s)",
+    async (_, selected, agent, userId) => {
+      await previewed(previewOf(1), selected);
+      const source = await screen.findByRole("button", { name: "Open memory city/1/b" });
+      vi.mocked(api.getMemoryById).mockResolvedValueOnce({
+        found: true,
+        namespace: "team",
+        memory_id: "id-1-b",
+        memory_key: "city/1/b",
+        agent,
+        session_id: "s",
+        user_id: userId,
+        value: "Another city",
+        version: 1,
+        pinned: false,
+        created_at: null,
+      });
+      await userEvent.click(source);
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/writer.*changed/i), "error"));
+      expect(useStore.getState().inspectedMemoryKey).toBeNull();
+      expect(api.consolidateApply).not.toHaveBeenCalled();
+    },
+  );
 
-  it("opens the exact source of a shortened preview before selecting any merge", async () => {
-    await previewed(previewOf(1));
+  it.each([
+    [" one ", "one"],
+    ["", "-"],
+    [" ", ""],
+  ])("opens the exact source of a shortened preview before selecting any merge (%s)", async (user, userId) => {
+    await previewed(previewOf(1), user);
     const source = await screen.findByRole("button", { name: "Open memory city/1/b" });
     expect(api.getMemoryById).not.toHaveBeenCalled();
     vi.mocked(api.getMemoryById).mockResolvedValueOnce({
@@ -1127,7 +1140,7 @@ describe("Near-duplicates to merge", () => {
       memory_key: "city/1/b",
       agent: "claude-code",
       session_id: "source",
-      user_id: "one",
+      user_id: userId,
       value: "moved to city 1 in winter",
       version: 1,
       pinned: false,
@@ -1141,7 +1154,7 @@ describe("Near-duplicates to merge", () => {
       expect.objectContaining({ omit_high_value: true }),
     );
     expect(useStore.getState().inspectedScope).toEqual({ memoryId: "id-1-b", namespace: "team", exact: true });
-    expect(useStore.getState().inspectedOwner).toEqual({ user_id: "one", session_id: "source" });
+    expect(useStore.getState().inspectedOwner).toEqual({ user_id: userId || "-", session_id: "source" });
     expect(await box("city/1")).not.toBeChecked();
     expect(api.consolidateApply).not.toHaveBeenCalled();
   });
@@ -1236,7 +1249,7 @@ describe("Near-duplicates to merge", () => {
     vi.mocked(api.consolidateApply).mockResolvedValue({
       clusters: [{ ...answerOf(c, "applied", "members_left_live"), retired_keys: [key] }],
     });
-    await previewed(previewOf(1, { consolidated: [c] }));
+    await previewed(previewOf(1, { consolidated: [c] }), "one");
     await userEvent.click(await box("city/1"));
     await userEvent.click(await mergeButton(1));
     expect(await screen.findByText(/Summary saved at city\/1\. 1 memory deleted\./)).toBeInTheDocument();
@@ -1270,7 +1283,7 @@ describe("Near-duplicates to merge", () => {
     await waitFor(() =>
       expect(useStore.getState().inspectedScope).toEqual({ memoryId: "id-1-b", namespace: "team", exact: true }),
     );
-    expect(useStore.getState().inspectedOwner?.session_id).toBe("second");
+    expect(useStore.getState().inspectedOwner).toEqual({ user_id: "one", session_id: "second" });
     expect(api.consolidateApply).toHaveBeenCalledTimes(1);
   });
 

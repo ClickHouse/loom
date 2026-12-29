@@ -992,6 +992,59 @@ describe("MemoryInspector history at another time", () => {
     expect(screen.queryByText("Different writer at that time")).toBeNull();
   });
 
+  it.each(["verified", "missing", "by key"])("checks a writer's history with the current ID %s", async (scenario) => {
+    const graph = scenario !== "by key";
+    const filedUnder = { ...identity, agent: "a", user_id: "u", session_id: "s" };
+    window.history.replaceState({}, "", `/${graph ? "graph" : "memories"}?known_as_of=2026-09-01T00%3A00%3A00Z`);
+    vi.mocked(getMemory).mockImplementation(async (_id, _key, opts) =>
+      opts?.known_as_of
+        ? { ...THEN, ...filedUnder, agent: graph ? "other" : "a", memory_id: "prior" }
+        : { ...LIVE, ...filedUnder, memory_id: scenario === "missing" ? "" : "current" },
+    );
+    vi.mocked(getMemoryById).mockResolvedValue({
+      ...THEN,
+      ...filedUnder,
+      found: false,
+      value: null,
+      memory_id: "current",
+      memory_key: "k",
+      verdict: "no_recorded_assertion",
+    });
+    render(
+      <MemoryInspector
+        identity={filedUnder}
+        memoryKey="k"
+        verifyWriter
+        onInspectMemory={graph ? vi.fn() : undefined}
+        onClose={() => {}}
+        onChanged={() => {}}
+      />,
+    );
+    await screen.findAllByText("shared text");
+    await userEvent.click(screen.getByRole("button", { name: /History/ }));
+    if (!graph) {
+      expect(await screen.findByText("text of then")).toBeVisible();
+      expect(getMemoryById).not.toHaveBeenCalled();
+      return;
+    }
+    if (scenario === "missing") {
+      expect(await screen.findByText(/couldn.t verify the memory ID/i)).toBeVisible();
+      expect(getMemoryById).not.toHaveBeenCalled();
+    } else {
+      expect(await screen.findByText("Nothing was recorded under this key at that time.")).toBeVisible();
+      expect(getMemoryById).toHaveBeenCalledWith(
+        "dev",
+        "current",
+        expect.objectContaining({
+          known_as_of: "2026-09-01T00:00:00Z",
+          omit_high_value: true,
+        }),
+      );
+    }
+    expect(getMemory).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("text of then")).toBeNull();
+  });
+
   it("shows the value as recorded then, its since badge and what the answer covers", async () => {
     await openHistory("known_as_of=2026-09-01T00%3A00%3A00Z", THEN);
     expect(await screen.findByText("text of then")).toBeInTheDocument();

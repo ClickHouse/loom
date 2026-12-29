@@ -884,7 +884,18 @@ export function MemoryInspector({
   const [pastTime, setPastTime] = usePastTime();
   // Wait for the ID or writer check before serving and auditing secondary reads.
   const sectionsReady = (!expectedId && !verifyWriter) || !!detail?.found;
-  const pastRead = usePastRead(identity, memoryKey, pastTime, sectionsReady && sections.history, expectedId);
+  // Graph can identify the writer before it knows the ID. Reading that
+  // writer's key at an earlier date can return a different writer's value.
+  const graphResult = onInspectMemory && verifyWriter;
+  const historyId = expectedId || (graphResult ? detail?.memory_id || undefined : undefined);
+  const missingHistoryId = graphResult && !historyId;
+  const pastRead = usePastRead(
+    identity,
+    missingHistoryId ? null : memoryKey,
+    pastTime,
+    sectionsReady && sections.history,
+    historyId,
+  );
   useEffect(() => {
     if (!sectionsReady) return;
     const k = memoryKey;
@@ -3010,7 +3021,16 @@ export function MemoryInspector({
                     </div>
                   )}
                   {timeChosen(pastTime) ? (
-                    <PastTimeAnswer read={pastRead} />
+                    missingHistoryId ? (
+                      <Alert
+                        role="alert"
+                        state="danger"
+                        size="small"
+                        text="Couldn't verify the memory ID. Refresh Graph and open the result again."
+                      />
+                    ) : (
+                      <PastTimeAnswer read={pastRead} />
+                    )
                   ) : !done.has("history") || history === null ? (
                     <LoadingSkeleton label="Loading history">
                       <SkeletonText lines={2} />

@@ -4,7 +4,7 @@ import { getMemoryById } from "../../api";
 import { toast, toastError } from "../../components/Toast";
 import { useMounted } from "../../lib/hooks";
 import type { ListedOriginal } from "../../lib/place";
-import { matchesMemoryId } from "../../lib/useMemoryById";
+import { matchesMemoryId, sameMemoryOwner } from "../../lib/useMemoryById";
 import { useIdentity, useStore } from "../../lib/state";
 import { queueReadSignal } from "./queueReadSignal";
 
@@ -26,6 +26,7 @@ export function MemoryKey({
   memoryId,
   memKey,
   agent,
+  userId,
   listedOriginal,
   beginLookup,
   kind,
@@ -40,6 +41,8 @@ export function MemoryKey({
   memKey?: string;
   /** The writer from the list, including an unnamed writer. */
   agent?: string;
+  /** A merge preview fixes the user, but may span several sessions. */
+  userId?: string;
   listedOriginal?: ListedOriginal;
   beginLookup: () => AbortSignal;
 }) {
@@ -77,7 +80,10 @@ export function MemoryKey({
         );
         return;
       }
-      if (agent !== undefined && row.agent !== agent) {
+      if (
+        (agent !== undefined && row.agent !== agent) ||
+        (userId !== undefined && !sameMemoryOwner({ user_id: row.user_id }, { user_id: userId }))
+      ) {
         toast("The writer changed. Refresh the list and compare the memories again.", "error");
         return;
       }
