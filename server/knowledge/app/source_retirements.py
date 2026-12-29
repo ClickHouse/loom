@@ -8,9 +8,10 @@ in the namespace first runs the split of the namespace's kept decisions again
 rerun may split: one left keeps the source's edges, so the next pass finds it again. Past
 SPLIT_WAIT_SECONDS the copies retire with such a decision left. The switch marks the split
 owed in the source's sync state (`source_narrowing.SPLIT_OWED`), and so does a pass whose
-run leaves one for an entry with no mark, so whichever build retires the copies, the copy
-age scan runs the split again each pass once the entry is gone, until it leaves none. What
-the runs leave is counted on the pass (`narrowed_for_a_person`, `narrowed_unasked`).
+run leaves any decision for an entry with no mark, so whichever build retires the copies,
+the copy age scan runs the split again each pass once the entry is gone, until it leaves
+none, one left for a person included. What the runs leave is counted on the pass
+(`narrowed_for_a_person`, `narrowed_unasked`).
 
 An imported copy is a cache of an upstream the namespace reads through one connection.
 `knowledge_source_worker_copy_max_age_seconds` after that connection was last verified
@@ -567,15 +568,16 @@ async def _decisions_split(
     had no time to start for the next pass; or each decision it left was left for a reason
     no rerun changes (`Narrowed.final`: a writer's own edit the split would lose, a copy's
     key the mirror holds otherwise), which stays in the namespace with its versions; or
-    the entry waited SPLIT_WAIT_SECONDS. What the run leaves is counted into `found`
-    (`Expired.add_split`), and a run that raises is noted on the pass. A run that leaves a
-    decision a rerun may split, or raises, marks the split owed when the switch did not
+    the entry waited SPLIT_WAIT_SECONDS. Short of those, the entry waits, so a decision
+    left while the namespace's mutations were behind, or every one while not every live
+    server reads a scoped decision key (`waiting`), is split before the copies go; it
+    waits for a split another run holds whatever its age. What the run leaves is counted
+    into `found` (`Expired.add_split`), and a run that raises is noted on the pass. A run
+    that leaves any decision, or raises, marks the split owed when the switch did not
     (`source_narrowing.owe_split`), before the copies may retire, so the copy age scan
-    runs it again however the copies retire: by this entry past its wait, or at once by a
-    build whose retirement runs no split. Until then the entry waits, so a decision left
-    while the namespace's mutations were behind, or every one while not every live server
-    reads a scoped decision key (`waiting`), is split before the copies go; it waits for a
-    split another run holds whatever its age."""
+    runs it again however the copies retire: by this entry, or at once by a build whose
+    retirement runs no split."""
+    rerun = True  # a run that raised waits as one that left a decision a rerun may split
     try:
         out = await source_narrowing.split_decisions(src, item.queued_at, run.budget.exhausted)
     except Exception:  # noqa: BLE001 — the entry waits for the next pass's split
@@ -584,10 +586,11 @@ async def _decisions_split(
         found.add_split(out)
         if out.running:
             return False
-        if not out.rerun_may_split:
+        if out.settled:
             return True
+        rerun = out.rerun_may_split
     await source_narrowing.owe_split(src, item.queued_at)
-    return _split_waited(item)
+    return not rerun or _split_waited(item)
 
 
 async def _split_owed(
@@ -597,9 +600,11 @@ async def _split_owed(
     `row`'s source still owes (`source_narrowing.SPLIT_OWED` in its sync state detail
     `detail`) once no retirement entry of the source waits, since a waiting entry runs the
     split itself (`_decisions_split`); count what it leaves into `found`; and clear the
-    mark once the split leaves none a rerun may split, or once the source is read by the
-    whole namespace again, whose widening moves the mirror's decisions back. One source's
-    failure is noted and the scan goes on."""
+    mark once the split leaves no decision, or once the source is read by the whole
+    namespace again, whose widening moves the mirror's decisions back. A decision left for
+    a person keeps the mark, so each scan counts it while it stays readable to the whole
+    namespace and splits it once a person frees it. One source's failure is noted and the
+    scan goes on."""
     queued_at = str(detail.get(source_narrowing.SPLIT_OWED) or "")
     if not queued_at or budget.exhausted():
         return
@@ -619,7 +624,7 @@ async def _split_owed(
                 set_worker_identity(WORKER, org=row.org, namespace=row.namespace)
                 out = await source_narrowing.split_decisions(src, queued_at, budget.exhausted)
             found.add_split(out)
-            if out.running or out.rerun_may_split:
+            if not out.settled:
                 return
         async with source_ops.sources_lease(src.org, src.namespace):
             state = await source_ops._read_state(src)

@@ -856,14 +856,16 @@ def test_a_narrowing_preview_counts_as_the_dry_run_and_lists_what_it_splits(
     assert (unreviewed, split) == ({"mined": "id-mined"}, found)
 
 
+@pytest.mark.parametrize("reached", [True, False], ids=["asked", "ask not sent"])
 def test_an_unreviewed_decision_another_source_supports_retires_with_every_edge(
-    lineage: _Lineage, monkeypatch: pytest.MonkeyPatch
+    lineage: _Lineage, monkeypatch: pytest.MonkeyPatch, reached: bool
 ) -> None:
     """Fails when retiring an unreviewed decision another source supports too
     (`retire_shared`) leaves that source's edge live, retires outside the decision's lease
-    or at another version, or retires one a person stood behind since its read; or when
-    the other source's document is not asked to be mined again once the decision is
-    withdrawn, or the source's own is."""
+    or at another version, or retires one a person stood behind since its read; when the
+    other source's document is not asked to be mined again once the decision is
+    withdrawn, or the source's own is; or when a document the ask did not reach is not
+    handed back to the narrowing that counts it."""
     mixed = _decision(lineage, "mixed", author=SYNC_WORKER_ACTOR, version=4)
     lineage.edges["mixed"].append(_edge(mixed, "other.md", source_name="other"))
     pinned = _decision(lineage, "pinned", author=SYNC_WORKER_ACTOR, pinned=True)
@@ -888,6 +890,8 @@ def test_an_unreviewed_decision_another_source_supports_retires_with_every_edge(
 
     async def ask(org: str, namespace: str, asks: list[tuple[str, str, str]]) -> None:
         log.append(("ask", namespace, asks))
+        if not reached:
+            raise RuntimeError("the store refused")
 
     from server.knowledge.app import decision_mining
     from server.memory.app import handlers
@@ -900,8 +904,10 @@ def test_an_unreviewed_decision_another_source_supports_retires_with_every_edge(
     monkeypatch.setattr(m.placing, "supersede_pending", nothing)
     monkeypatch.setattr(decision_mining, "ask_compare", ask)
     ids = {"mixed": "id-mixed", "pinned": "id-pinned"}
-    got = asyncio.run(m.retire_shared(ORG, MIRROR, SOURCE, ids, spent=lambda: False))
-    assert got == (["mixed"], {"pinned": "kept"})
+    unasked: set[Any] = set()
+    retired = m.retire_shared(ORG, MIRROR, SOURCE, ids, spent=lambda: False, unasked=unasked)
+    assert asyncio.run(retired) == (["mixed"], {"pinned": "kept"})
+    assert unasked == (set() if reached else {(MIRROR, "other.md")})
     assert sorted(log) == [
         ("ask", MIRROR, [(MIRROR, "other.md", "mixed")]),
         ("delete", "mixed", 4),
@@ -934,13 +940,15 @@ def test_a_narrowings_retire_starts_none_once_its_time_is_spent(
 def test_another_sources_documents_are_asked_to_mine_again_at_best_effort(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when an edge no longer live is asked for, when a document is asked twice, or
-    when an ask that fails raises past the decision it took off."""
+    """Fails when an edge no longer live is asked for, when a document is asked twice,
+    when an ask that fails raises past the decision it took off, or when the documents it
+    did not reach are not answered, for the narrowing to count, or one asked is."""
     asked: list[Any] = []
 
     async def ask(org: str, namespace: str, asks: list[tuple[str, str, str]]) -> None:
         asked.append(asks)
-        raise RuntimeError("the store refused")
+        if len(asked) == 1:
+            raise RuntimeError("the store refused")
 
     from server.knowledge.app import decision_mining
 
@@ -952,10 +960,13 @@ def test_another_sources_documents_are_asked_to_mine_again_at_best_effort(
         _edge(row, "a.md", source_name="other", section="again"),
         _edge(row, "gone.md", source_name="other", state="deleted"),
     ]
-    asyncio.run(decision_moves.mine_again(ORG, COLLECTION, KEY, edges))
+    missed = asyncio.run(decision_moves.mine_again(ORG, COLLECTION, KEY, edges))
     assert asked == [[(MIRROR, "a.md", KEY), (MIRROR, "b.md", KEY)]]
-    asyncio.run(decision_moves.mine_again(ORG, COLLECTION, KEY, edges[3:]))
+    assert missed == {(MIRROR, "a.md"), (MIRROR, "b.md")}
+    assert asyncio.run(decision_moves.mine_again(ORG, COLLECTION, KEY, edges[3:])) == set()
     assert len(asked) == 1
+    assert asyncio.run(decision_moves.mine_again(ORG, COLLECTION, KEY, edges)) == set()
+    assert len(asked) == 2
 
 
 def test_a_widening_moves_nothing_before_the_fleet_reads_scoped_keys(

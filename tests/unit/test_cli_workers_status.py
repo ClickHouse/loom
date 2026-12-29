@@ -266,7 +266,8 @@ def test_the_retirement_worker_keeps_its_two_readings_and_prints_no_outcome_line
     with neither key prints a sentence of zeros (it would read as passes that ran and
     counted nothing), when one key hides the other, when its outcome line repeats the
     counts its sentences already say, or when what a narrowed source's split left is
-    missing from a pass that counted some or printed as zeros under one that did not."""
+    missing from a pass that counted some, printed as zeros under one that did not, or
+    a count of one is worded as many."""
     entry = ANSWER["workers"][RETIRE]
     assert cli.worker_lines(RETIRE, entry) == LINES[7:10]
     bare = {**OK, "source": "store", "detail": json.dumps(COUNTS)}
@@ -292,6 +293,10 @@ def test_the_retirement_worker_keeps_its_two_readings_and_prints_no_outcome_line
     )
     assert cli.count_lines({"counts": {**unnarrowed, "narrowed_unasked": 5}})[1].endswith(
         "0 kept decisions left for a person, 5 documents left unasked to be mined again"
+    )
+    one = {**unnarrowed, "narrowed_for_a_person": 1, "narrowed_unasked": 1}
+    assert cli.count_lines({"counts": one})[1].endswith(
+        "1 kept decision left for a person, 1 document left unasked to be mined again"
     )
     # No other worker prints the sentences.
     assert cli.worker_lines("aging", {**OK, "counts": COUNTS}) == [

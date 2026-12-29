@@ -416,6 +416,10 @@ describe("WorkersPanel", () => {
         { narrowed_for_a_person: 0, narrowed_unasked: 5 },
         "0 kept decisions left for a person, 5 documents left unasked to be mined again",
       ],
+      [
+        { narrowed_for_a_person: 1, narrowed_unasked: 1 },
+        "1 kept decision left for a person, 1 document left unasked to be mined again",
+      ],
     ] as const) {
       const entry = { ...worker, source: "store", items_done: 1, counts: { ...counts, ...left } };
       respond({ workers: { knowledge_source_retire: entry } });

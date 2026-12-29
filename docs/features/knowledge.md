@@ -1837,9 +1837,9 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   or its copy's key holds another decision, does not hold the copies: the answer's
   `decisions_left` note names it, by reason (`edited: <key>; refused: <key>`). Once
   nothing a rerun may split is left, or after a day, the copies go. A split still owed
-  then is run again by the worker that retires copies until it leaves nothing a rerun may
-  split, and a decision still left stays readable to the whole collection: that worker's
-  status counts those its passes leave for a person (`narrowed_for_a_person` in the
+  then is run again by the worker that retires copies until it leaves nothing, and a
+  decision left for a person stays readable to the whole collection until a run splits
+  it: that worker's status counts those its passes leave (`narrowed_for_a_person` in the
   `counts` of `GET /v1/admin/workers.status`, which `loom workers status` and the
   dashboard's Health page show). The Review queue lists a decision whose
   kept version was stated again as `returned` until a person confirms it, naming who had

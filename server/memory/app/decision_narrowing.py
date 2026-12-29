@@ -1,68 +1,13 @@
-"""A source's kept decisions split when the source stops being read by the whole collection
-(docs/architecture/decision-lineage.md, Narrowing a source).
+"""A source's kept decisions split when the source stops being read by the whole collection,
+as the sync worker. The rules are in docs/architecture/decision-lineage.md, Narrowing a
+source.
 
-A narrowing runs once the switch is stored, as the sync worker. The source's unreviewed
-decisions retire (`decision_moves.retire_unreviewed`): the mirror mines them again from the
-copies the switch sends. So does an unreviewed decision another source supports one of
-whose versions a document of the source wrote (`decision_moves.retire_shared`): left in the
-collection, the document's words would stay readable to every reader of it. The other
-source's documents are asked to be mined again (`decision_moves.mine_again`), so they state
-the decision again from their own words; so are they when a kept decision leaves the
-collection whole with their edges. Each decision a person stood behind that an item of the
-source supports is split by its versions' live lineage (`decision_split`).
-A version an item gave its text that another source supports is stated again from that
-source's words when one of its people were told a model reads it and the change is under
-its cap (`decision_rederive.for_change`); one that cannot be leaves with the versions only
-the items support.
-
-The part of each list origin that leaves is copied first into a decision of the mirror
-(`_fork`): every version it holds, oldest first, through the extractor's own write with the
-decision's pin, then the decision's review records, a reason or a note kept only on a
-record about the part's own versions, and the attestation they project, then, last, the
-edges of its items with the copies' record ids. Then, under the decision's review lease,
-with the decision read again and unchanged since the copies were made (its head version,
-its review records and its split), the collection's side changes: when a version stays
-(`_settle`), the versions that leave are purged, those to state again stripped and queued,
-and every item's edge dropped, and each mirror decision joins the collection's by
-`restates` when its latest version stays, else the later-said of the two `revises` the
-other; when none stays (`_purge_whole`), the decision is purged.
-
-When no version stays and one part holds every version, that part keeps the decision's
-memory id and key: the other parts are copied, and the decision moves whole
-(`decision_moves.move`) with only that part's edges and proposals, judged again under the
-review lease the move's copy holds. When no part holds every version, or an earlier run
-copied the keeping part already (one whose settle then found no version left to stay),
-each part is a decision of its own, that copy reused, and the decision is purged from the
-collection: moving it under its id would take memory versions that hold another part's
-text, whose redaction in place runs as a mutation the move could copy before it applies.
-
-The copies are built from the decision's records, so a writer's own edit through
-`memory.update_by_id`, text that no record of the key states in any state (`_edits`),
-leaves only with the decision's memory versions. A decision whose head states one is
-split only when it moves whole under its id or the version its row serves stays as it
-is, one with such an edit in an earlier memory version, which a later version replaced,
-only when it moves whole or a version stays, and else it is left `edited`, nothing
-copied or purged, rather than lose the edit (`_edit_lost`). A version the extractor
-retired is no edit: its record stays, tombstoned, and its memory versions keep its text.
-
-The list origin of an item is the address its copy takes in the mirror
-(`_Change.copy_address`): that copy, which holds its list, is sent after the switch, so no
-item merges with another, and that address is both the record's `scope` and its
-`origin_item`, the copy a per-item read admits the decision through. A part's decision in
-the mirror takes the collection decision's key under the part's list origin, which no
-version's text changes, or, when the mirror mined the item's copy at that key before the
-split ran, that key disambiguated by the part's scope. A copy starts under a key the mirror
-does not hold (`absent`), and a repeat goes on from the copy an earlier run left, whether
-cut off or outgrown by its part since; a copy that holds the part's edges, which go last,
-and a version said when each of the part's versions was is whole, so a settle cut before
-it dropped the source's edges, which may have purged or stripped versions since, is
-finished by the next run. A key that holds anything else leaves the decision as it is. One
-run of a source's narrowing runs at a time (its lease), from one read of the source's
-lineage, and it starts no decision's retire or split once its time is spent, naming the
-rest `later`; a decision once started runs to its end. A decision left (`Narrowed.left`)
-keeps the source's edges, so the next run, which the retirement of the copies the switch
-left runs before it retires them, finds it again, unless each was left for a reason no
-rerun changes (`FINAL_REASONS`)."""
+`narrow` retires the source's unreviewed decisions and splits each kept decision its
+documents support by its versions' live lineage; `preview` counts and lists what it would
+split, from the same read. A split copies each part that leaves into the mirror first,
+then changes the collection's side under the decision's review lease, with the decision
+read again there and unchanged since the copies were made. A decision a run leaves
+(`Narrowed.left`) keeps the source's edges, so a later run finds it again."""
 
 from __future__ import annotations
 
@@ -171,8 +116,9 @@ class Affected:
 class Narrowed:
     """What a narrowing did with a source's decisions: the keys retired, moved whole into
     the mirror, split, and the keys left with the reason; `unasked`, how many other
-    sources' documents it took off a decision whose purge was not confirmed, left unasked
-    to be mined again (`_asks_skipped`); `running` when another run of the source held its
+    sources' documents it took off a decision and left unasked to be mined again, those
+    an ask did not reach (`decision_moves.mine_again`) and those of a decision whose purge
+    was not confirmed (`_asks_skipped`); `running` when another run of the source held its
     lease, and `waiting` when not every live server reads a scoped decision key yet
     (`decision_gates.scope_ready`) while a decision holds an edge from the source's
     documents, so this run split nothing and each such decision waits for a later one."""
@@ -197,6 +143,12 @@ class Narrowed:
         rerun changes, or every one while not every live server reads a scoped key."""
         return self.waiting or (bool(self.left) and not self.final)
 
+    @property
+    def settled(self) -> bool:
+        """Whether this run left nothing for a later one: no decision left, for any
+        reason, none waiting and no other run holding the lease."""
+        return not (self.running or self.waiting or self.left)
+
 
 @dataclass(frozen=True, slots=True)
 class _Change:
@@ -210,7 +162,8 @@ class _Change:
     # one run splits at once never queue past it together; the source's lease keeps
     # every other run out.
     queueing: asyncio.Lock = field(default_factory=asyncio.Lock, compare=False, repr=False)
-    # The other sources' documents the run left unasked to be mined again (`_asks_skipped`).
+    # The other sources' documents the run left unasked to be mined again: an ask did not
+    # reach them (`decision_moves.mine_again`), or a purge was not confirmed (`_asks_skipped`).
     unasked: set[DocRef] = field(default_factory=set, compare=False, repr=False)
 
     def copy_address(self, address: str) -> str:
@@ -352,6 +305,7 @@ async def _narrow(
     whose versions read none (`_read`) is left `unread`, keeping the source's edges, so
     the copies the switch left wait for a later run."""
     out = Narrowed()
+    unasked: set[DocRef] = set()  # `_Change.unasked`, which the run's retires add to too
     with acting_as(SYNC_WORKER_ACTOR):
         unreviewed, found = await decision_moves.narrowing_of(org, collection, source_name)
         out.retired, out.left = await decision_moves.retire_unreviewed(
@@ -362,21 +316,25 @@ async def _narrow(
         shared = {k: str(r.head.memory_id) for k, r in reads.items() if _retires(found[k], r)}
         if shared:
             retired, held = await decision_moves.retire_shared(
-                org, collection, source_name, shared, spent=spent
+                org, collection, source_name, shared, spent=spent, unasked=unasked
             )
             out.retired += retired
             out.left |= held
         keys = sorted(k for k, r in reads.items() if found[k].frozen and r.plan.affected)
         if not keys:
+            out.unasked = len(unasked)
             return out
-        change = _Change(org, collection, await mirror_of(), source_name, source_id, change_id)
+        mirror = await mirror_of()
+        change = _Change(
+            org, collection, mirror, source_name, source_id, change_id, unasked=unasked
+        )
         await ensure_kind_schema(org, change.mirror, KINDS[SCHEMA_NAME])
         got = await bounded_gather(
             decision_moves.MOVES_AT_ONCE,
             (_started(change, reads[k], spent) for k in keys),
             return_exceptions=True,
         )
-    out.unasked = len(change.unasked)
+    out.unasked = len(unasked)
     for k, outcome in zip(keys, got, strict=True):
         if isinstance(outcome, BaseException):
             log.warning("decision %s/%s not split: %s", collection, k, outcome)
@@ -834,8 +792,9 @@ async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen) -
     meanwhile goes with it. The other sources' documents among them, whose edges are
     gone, are then asked to be mined again (`decision_moves.mine_again`), whether the move
     is done or stopped at its copy, but not while its purge is unconfirmed, which would
-    run beside what that mining places: those are counted (`_asks_skipped`). '' or why it
-    stopped (`busy`, `changed`, or the move's reason)."""
+    run beside what that mining places: those are counted (`_asks_skipped`), as are those
+    an ask did not reach. '' or why it stopped (`busy`, `changed`, or the move's
+    reason)."""
     theirs: list[LineageEdge] = []
     copy_address = change.copy_address(keeper)
 
@@ -855,7 +814,10 @@ async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen) -
     if moved.left == "purging":
         _asks_skipped(change, theirs)
     else:
-        await decision_moves.mine_again(change.org, change.collection, read.memory_key, theirs)
+        missed = await decision_moves.mine_again(
+            change.org, change.collection, read.memory_key, theirs
+        )
+        change.unasked.update(missed)
     return moved.left
 
 
@@ -932,9 +894,9 @@ async def _purge_whole(change: _Change, read: _Read, seen: _Seen) -> str:
     read again there unchanged (`_unchanged`) with still no version to stay, and the
     documents of the other sources whose edges the purge took asked to be mined again
     (`decision_moves.mine_again`) as soon as it is confirmed, before the rows the change
-    queued end, so no later raise skips the ask; counted instead for a purge not confirmed
-    (`_asks_skipped`). '' or why it was left (`busy`, `changed`, or `purging` for a purge
-    that was not confirmed)."""
+    queued end, so no later raise skips the ask, each one it did not reach counted;
+    counted instead for a purge not confirmed (`_asks_skipped`). '' or why it was left
+    (`busy`, `changed`, or `purging` for a purge that was not confirmed)."""
     org, key = change.org, extractor_key(change.collection, read.memory_key)
     try:
         async with decision_review.review_lease(org, str(read.head.memory_id)):
@@ -951,7 +913,10 @@ async def _purge_whole(change: _Change, read: _Read, seen: _Seen) -> str:
             if read.memory_key not in confirmed:
                 _asks_skipped(change, theirs)
                 return "purging"
-            await decision_moves.mine_again(org, change.collection, read.memory_key, theirs)
+            missed = await decision_moves.mine_again(
+                org, change.collection, read.memory_key, theirs
+            )
+            change.unasked.update(missed)
             if q is not None:
                 await decision_rederive.purged_whole(org, key, q, CAUSE)
     except OverloadedError:
@@ -966,7 +931,8 @@ async def _settle(change: _Change, read: _Read, seen: _Seen) -> tuple[str, froze
     decision at a time, `_Change.queueing`), each other version that leaves is purged,
     the mirror holding its copy, and the items' edges are dropped (`narrowing_plan`), with
     another source's edge that supports only versions that leave, whose document is then
-    asked to be mined again (`decision_moves.mine_again`), as a whole purge asks. ('',
+    asked to be mined again (`decision_moves.mine_again`), as a whole purge asks, each one
+    an ask did not reach counted. ('',
     the versions that stay), else (why it was left, ()): `busy`, or `changed`, which a
     decision none of whose versions would stay any more is too."""
     org, key = change.org, extractor_key(change.collection, read.memory_key)
@@ -1001,12 +967,11 @@ async def _settle(change: _Change, read: _Read, seen: _Seen) -> tuple[str, froze
                 await decision_sources.drop_edges(
                     org, list(plan.dropped), wait=True, any_state=True
                 )
-                await decision_moves.mine_again(
-                    org,
-                    change.collection,
-                    read.memory_key,
-                    [e for e in plan.dropped if e.address not in fresh.items],
+                theirs = [e for e in plan.dropped if e.address not in fresh.items]
+                missed = await decision_moves.mine_again(
+                    org, change.collection, read.memory_key, theirs
                 )
+                change.unasked.update(missed)
     except OverloadedError:
         return "busy", frozenset()
     except PreconditionFailedError:

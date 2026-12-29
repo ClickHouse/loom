@@ -23,7 +23,8 @@ from server.memory.app import decision_narrowing
 # The key of a source's sync state under which the split of its narrowing is owed: the
 # `queued_at` of the switch's entry, which names the change its re-derivations are queued
 # under (`change_id`). Once the entry is gone the copy age scan runs the split again each
-# pass until a run leaves no decision a rerun may split (`source_retirements._split_owed`).
+# pass until a run leaves no decision, one left for a person included, which it counts
+# meanwhile (`source_retirements._split_owed`).
 SPLIT_OWED = "decisions_split_owed"
 
 
@@ -66,10 +67,10 @@ async def split_decisions(
 async def owe_split(src: KnowledgeSource, queued_at: str) -> None:
     """Mark in `src`'s sync state, under its namespace's sources lease, that the split of
     its narrowing queued at `queued_at` is owed (`SPLIT_OWED`), as the switch does: called
-    by each retirement pass whose run leaves a decision a rerun may split, before the
-    copies retire, for an entry an earlier build's switch queued with no mark, which a
-    build whose retirement runs no split retires at once. The state is read first without
-    the lease, and the lease taken only to write a mark it lacks."""
+    by each retirement pass whose run leaves a decision or raises, before the copies
+    retire, for an entry an earlier build's switch queued with no mark, which a build whose
+    retirement runs no split retires at once. The state is read first without the lease,
+    and the lease taken only to write a mark it lacks."""
     if _owed(await source_ops._read_state(src)) == queued_at:
         return
     async with source_ops.sources_lease(src.org, src.namespace):

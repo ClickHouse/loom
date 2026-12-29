@@ -537,24 +537,31 @@ def _fresh_change() -> dn._Change:
     return dn._Change("acme", COLLECTION, MIRROR, "drive", SOURCE_ID, "narrowed:s:2")
 
 
-@pytest.mark.parametrize("confirmed", [True, False], ids=["confirmed", "unconfirmed"])
+@pytest.mark.parametrize(
+    ("confirmed", "reached"),
+    [(True, True), (True, False), (False, True)],
+    ids=["confirmed", "ask not sent", "unconfirmed"],
+)
 async def test_a_whole_purge_asks_the_other_sources_documents_to_mine_again_once_confirmed(
     leased: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     confirmed: bool,
+    reached: bool,
 ) -> None:
     """The purge takes another source's edge with the decision: that document, never one
     of the source's, is asked to be mined again once the purge is confirmed, and not
     beside a purge still running, which counts it on the run instead, since no later run
-    holds its edge to ask it; no log line names it, the run being private work."""
+    holds its edge to ask it; so does an ask that did not reach it. No log line names it,
+    the run being private work."""
     asked: list[Any] = []
 
     async def purge_moved(_org: str, _ns: str, heads: dict[str, Any]) -> set[str]:
         return set(heads) if confirmed else set()
 
-    async def mine_again(_org: str, namespace: str, key: str, edges: list[Any]) -> None:
+    async def mine_again(_org: str, namespace: str, key: str, edges: list[Any]) -> frozenset[Any]:
         asked.append((namespace, key, list(edges)))
+        return frozenset() if reached else frozenset(e.address for e in edges)
 
     monkeypatch.setattr(dn.decision_moves, "purge_moved", purge_moved)
     monkeypatch.setattr(dn.decision_moves, "mine_again", mine_again)
@@ -567,7 +574,7 @@ async def test_a_whole_purge_asks_the_other_sources_documents_to_mine_again_once
     with caplog.at_level(logging.DEBUG, logger=dn.__name__):
         assert await dn._purge_whole(change, read, (3, 1)) == ("" if confirmed else "purging")
     assert asked == ([(COLLECTION, KEY, [wide])] if confirmed else [])
-    assert change.unasked == (set() if confirmed else {WIDE})
+    assert change.unasked == (set() if confirmed and reached else {WIDE})
     assert "wiki/w" not in caplog.text
 
 
@@ -579,8 +586,9 @@ async def test_a_whole_purge_asks_before_the_rows_of_the_change_end(
     and no later run finds it."""
     asked: list[Any] = []
 
-    async def mine_again(_org: str, namespace: str, key: str, edges: list[Any]) -> None:
+    async def mine_again(_org: str, namespace: str, key: str, edges: list[Any]) -> frozenset[Any]:
         asked.append((namespace, key, list(edges)))
+        return frozenset()
 
     async def purged_whole(*_a: Any) -> None:
         raise OverloadedError("a mutation is short of memory", retry_after_s=1)
@@ -639,7 +647,8 @@ async def test_a_settle_asks_the_documents_of_another_source_whose_edges_it_drop
 ) -> None:
     """The settle drops another source's edge that supports only a version that leaves
     with the source's: that document, never one of the source's, is asked to be mined
-    again once the edges are dropped, as a whole purge asks."""
+    again once the edges are dropped, as a whole purge asks, and counted on the run when
+    the ask did not reach it."""
     steps: list[Any] = []
     own = SimpleNamespace(address=(COLLECTION, "drive/a"), state="live")
     wide = SimpleNamespace(address=WIDE, state="live")
@@ -656,8 +665,9 @@ async def test_a_settle_asks_the_documents_of_another_source_whose_edges_it_drop
     async def drop_edges(_org: str, edges: list[Any], **_k: Any) -> None:
         steps.append(("drop", edges))
 
-    async def mine_again(_org: str, namespace: str, key: str, edges: list[Any]) -> None:
+    async def mine_again(_org: str, namespace: str, key: str, edges: list[Any]) -> frozenset[Any]:
         steps.append(("mine", namespace, key, edges))
+        return frozenset(e.address for e in edges)
 
     monkeypatch.setattr(dn, "narrowing_plan", narrowing_plan)
     monkeypatch.setattr(dn.decision_purge, "settle_versions", functools.partial(wrote, "settle"))
@@ -665,7 +675,9 @@ async def test_a_settle_asks_the_documents_of_another_source_whose_edges_it_drop
     monkeypatch.setattr(dn.decision_sources, "drop_edges", drop_edges)
     monkeypatch.setattr(dn.decision_moves, "mine_again", mine_again)
     monkeypatch.setattr(dn, "_links", functools.partial(wrote, "links"))
-    assert await dn._settle(CHANGE, read, (3, 1)) == ("", frozenset({"r1"}))
+    change = _fresh_change()
+    assert await dn._settle(change, read, (3, 1)) == ("", frozenset({"r1"}))
+    assert change.unasked == {WIDE}
     assert steps == [
         "settle",
         "purge",
@@ -701,9 +713,10 @@ def _moves(monkeypatch: pytest.MonkeyPatch, outcome: str = "", *, busy: bool = F
         steps.append(("copied", key))
         return SimpleNamespace(left=outcome)
 
-    async def mine_again(_org: str, namespace: str, key: str, edges: list[Any]) -> None:
+    async def mine_again(_org: str, namespace: str, key: str, edges: list[Any]) -> frozenset[Any]:
         if edges:
             steps.append(("mine", namespace, key, list(edges)))
+        return frozenset()
 
     monkeypatch.setattr(dn.decision_sources, "drop_edges", drop_edges)
     monkeypatch.setattr(dn.purge_store, "delete_proposals", delete_proposals)
@@ -902,8 +915,9 @@ def narrowing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     (`unread`), the mirrors made, the unreviewed ones
     retired whole (`unreviewed`, with whether the run's time was spent then) and those
     another source supports (`shared`, likewise), the splits started, and each decision's
-    outcome and the documents its split leaves unasked (`unasked`) by key. A person stood
-    behind `decision:since` after the run's read."""
+    outcome and the documents its split leaves unasked (`unasked`) by key, and those the
+    shared retire leaves unasked (`shared_unasked`). A person stood behind
+    `decision:since` after the run's read."""
     held: dict[str, Any] = {
         "reads": {},
         "frozen": {},
@@ -914,6 +928,7 @@ def narrowing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "started": [],
         "outcomes": {},
         "unasked": {},
+        "shared_unasked": [],
     }
 
     async def ready() -> bool:
@@ -936,9 +951,10 @@ def narrowing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return ["decision:gone"], {"decision:held": "left", "decision:since": "kept"}
 
     async def retire_shared(
-        _org: str, _ns: str, _source: str, ids: dict[str, str], *, spent: Any
+        _org: str, _ns: str, _source: str, ids: dict[str, str], *, spent: Any, unasked: set[Any]
     ) -> tuple[list[str], dict[str, str]]:
         held["shared"].append((dict(ids), spent()))
+        unasked.update(held["shared_unasked"])
         return sorted(ids), {}
 
     async def read(*_a: Any) -> dict[str, Any]:
@@ -1021,14 +1037,22 @@ async def test_a_run_counts_each_document_its_splits_left_unasked_once(
     narrowing: dict[str, Any],
 ) -> None:
     """Fails when the run's count of other sources' documents left unasked beside a purge
-    not confirmed misses one, or counts twice a document two decisions' purges left."""
+    not confirmed, or by an ask that did not reach them, misses one, or counts twice a
+    document two decisions' purges, or a retire and a purge, left."""
     moving = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), keeper="a")
     keys = ["decision:a", "decision:b"]
     narrowing["reads"] = {k: dataclasses.replace(_read(moving), memory_key=k) for k in keys}
     narrowing["outcomes"] = dict.fromkeys(keys, ("none", "purging"))
     narrowing["unasked"] = {"decision:a": [WIDE, (COLLECTION, "wiki/x")], "decision:b": [WIDE]}
+    wrote = SplitPlan((_split("r1", "rederive", "a", wide=(WIDE,)),), (_part("a", "r1"),), "a")
+    narrowing["reads"]["decision:wrote"] = dataclasses.replace(
+        _read(wrote), memory_key="decision:wrote"
+    )
+    narrowing["frozen"] = {"decision:wrote": ""}
+    narrowing["shared_unasked"] = [WIDE, (COLLECTION, "wiki/y")]
     out = await _narrow(narrowing)
-    assert out.unasked == 2
+    assert narrowing["shared"] == [({"decision:wrote": "m-1"}, False)]
+    assert out.unasked == 3
     assert {k: out.left[k] for k in keys} == dict.fromkeys(keys, "purging")
 
 
@@ -1074,7 +1098,7 @@ async def test_an_unreviewed_decision_another_source_supports_retires_when_an_it
     """An unreviewed decision one of whose versions an item wrote while another source
     keeps it live retires, never split, so the collection keeps none of the item's words;
     one whose version the item only supports, in the other source's words, is left as it
-    is."""
+    is. A document the retire's ask did not reach is counted, with no split to run."""
     wrote = SplitPlan((_split("r1", "rederive", "a", wide=(WIDE,)),), (_part("a", "r1"),), "a")
     supports = SplitPlan((_split("r1", "stay", "a", wide=(WIDE,)),), (_part("a", "r1"),), None)
     narrowing["reads"] = {
@@ -1082,9 +1106,11 @@ async def test_an_unreviewed_decision_another_source_supports_retires_when_an_it
         "decision:supports": dataclasses.replace(_read(supports), memory_key="decision:supports"),
     }
     narrowing["frozen"] = {"decision:wrote": "", "decision:supports": ""}
+    narrowing["shared_unasked"] = [WIDE]
     out = await _narrow(narrowing)
     assert narrowing["shared"] == [({"decision:wrote": "m-1"}, False)]
     assert out.retired == ["decision:gone", "decision:wrote"]
+    assert out.unasked == 1
     assert (narrowing["started"], narrowing["made"]) == ([], [])
 
 
@@ -1118,7 +1144,11 @@ async def test_a_decision_whose_versions_read_none_is_left_for_a_later_run(
 async def test_a_run_is_final_only_when_each_decision_left_waits_for_a_person(
     left: dict[str, str], final: bool
 ) -> None:
+    """Fails when a run is read as final, or as settled, while it left a decision, one
+    left for a person included, so the split stops being owed and its count with it."""
     assert dn.Narrowed(left=left).final is final
+    assert dn.Narrowed(left=left).settled is (not left)
+    assert not dn.Narrowed(waiting=True).settled and not dn.Narrowed(running=True).settled
 
 
 async def test_a_run_that_finds_another_holding_the_source_does_nothing(

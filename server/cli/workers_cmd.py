@@ -241,8 +241,9 @@ def count_lines(row: dict[str, Any]) -> list[str]:
         kept, unasked = _n(counts, "narrowed_for_a_person"), _n(counts, "narrowed_unasked")
         if kept or unasked:
             lines.append(
-                f"last pass, narrowed sources: {kept} kept decisions left for a person, "
-                f"{unasked} documents left unasked to be mined again"
+                f"last pass, narrowed sources: {kept} kept "
+                f"{'decision' if kept == 1 else 'decisions'} left for a person, {unasked} "
+                f"{'document' if unasked == 1 else 'documents'} left unasked to be mined again"
             )
     if isinstance(reading, dict):
         since = f" since {reading['first_pass_at']}" if reading.get("first_pass_at") else ""

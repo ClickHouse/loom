@@ -1035,31 +1035,29 @@ def _scan_split(row: store.AssignedRow, states: dict[str, dict[str, Any]]) -> cl
 
 
 @pytest.mark.parametrize(
-    ("left", "owed"),
-    [
-        ({"decision:a": "busy"}, True),
-        ({"decision:a": "edited"}, False),
-        ({}, False),
-    ],
+    "left",
+    [{"decision:a": "busy"}, {"decision:a": "edited"}, {}],
     ids=["one a rerun may split", "one for a person", "none"],
 )
-def test_the_copy_age_scan_runs_an_owed_split_until_it_leaves_none_a_rerun_may_split(
-    monkeypatch: pytest.MonkeyPatch, left: dict[str, str], owed: bool
+def test_the_copy_age_scan_runs_an_owed_split_until_it_leaves_no_decision(
+    monkeypatch: pytest.MonkeyPatch, left: dict[str, str]
 ) -> None:
     """Fails when the split a narrowing still owes once its copies retired is not run
     again by the scan, under its switch's change, or when the mark is cleared while a
-    decision is left that a rerun may split, so its versions stay readable to the whole
-    namespace for good, or kept once none is."""
+    decision is left: one a rerun may split would stay readable to the whole namespace for
+    good, and one left for a person would go uncounted from the next scan on, while it
+    stays readable all the same; or when the mark is kept once none is."""
     out = decision_narrowing.Narrowed(left=dict(left), unasked=2)
     row, states, runs = _owing(monkeypatch, MIRRORED_ACCESS, out)
+    kept = sum(why == "edited" for why in left.values())
     found = _scan_split(row, states)
     assert runs == ["T"]
-    assert (SPLIT_OWED in states[row.source_id]) is owed
+    assert (SPLIT_OWED in states[row.source_id]) is bool(left)
     assert states[row.source_id]["n"] == 1
-    assert (found.narrowed_for_a_person, found.narrowed_unasked) == (
-        sum(why == "edited" for why in left.values()),
-        2,
-    )
+    assert (found.narrowed_for_a_person, found.narrowed_unasked) == (kept, 2)
+    again = _scan_split(row, states)
+    assert runs == ["T"] * (2 if left else 1)
+    assert again.narrowed_for_a_person == kept
 
 
 def test_the_copy_age_scan_leaves_an_owed_split_to_the_entry_still_waiting(
@@ -1099,10 +1097,11 @@ def test_a_narrowings_entry_holds_its_copies_only_for_a_decision_a_rerun_may_spl
     """Fails when a young narrowing entry holds its copies, and with them every document
     of the source, for decisions the split left only for reasons no rerun changes (a
     writer's own edit it would lose, a copy's key the mirror holds otherwise), or retires
-    them while one left may still be split by the next pass; when it marks the split
-    owed for decisions only a person may change, or not for one a rerun may split; or when
-    the pass's counts miss a decision left for a person or a document left unasked, the
-    pass's private work dropping every log line."""
+    them while one left may still be split by the next pass; when it does not mark the
+    split owed for each decision left, one only a person may change included, which the
+    copy age scan then stops counting; or when the pass's counts miss a decision left for
+    a person or a document left unasked, the pass's private work dropping every log
+    line."""
     item = dataclasses.replace(_assigned(age=_clear_bound() + 30), reason=queue.ACCESS_CHANGED)
     _put_assigned(work, item, "source-doc:a")
     work.current[(item.org, item.namespace, item.name)] = dataclasses.replace(
@@ -1121,10 +1120,9 @@ def test_a_narrowings_entry_holds_its_copies_only_for_a_decision_a_rerun_may_spl
     assert counted == {"narrowed_for_a_person": 2 if retired else 1, "narrowed_unasked": 1}
     if retired:
         assert work.pages == [["source-doc:a"]] and work.failures == []
-        assert states == {}
     else:
         assert work.pages == [] and work.pending == {item.source_id}
-        assert states[item.source_id] == {SPLIT_OWED: item.queued_at}
+    assert states[item.source_id] == {SPLIT_OWED: item.queued_at}
 
 
 def test_a_split_is_marked_owed_once_for_its_switch(monkeypatch: pytest.MonkeyPatch) -> None:

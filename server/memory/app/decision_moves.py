@@ -86,6 +86,7 @@ from server.memory.app.decision_review import review_lease
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.provenance import acting_as, writer_actor
 from server.memory.domain.decision_lineage_links import ScopeLink
+from server.memory.domain.decision_removal import DocRef
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
@@ -546,18 +547,25 @@ async def _audit(inp: Any) -> None:
 
 
 async def _retire(
-    org: str, docs: _Docs, memory_key: str, memory_id: str, *, whole: bool = True
+    org: str,
+    docs: _Docs,
+    memory_key: str,
+    memory_id: str,
+    *,
+    whole: bool = True,
+    unasked: set[DocRef] | None = None,
 ) -> str:
     """Retire one unreviewed decision under its review lease, read again there (`_judge`,
     with `whole`): its live own edges dropped first, so its tombstone never reads as a
     person's delete, then the row withdrawn at the version read (no refusal, so the new
     scope may mine the same words again), its pending proposals superseded and the
     documents of another source whose edges went asked to be mined again (`mine_again`;
-    with `whole`, every edge cites `docs`). `retired`; `kept` when a person stood behind
-    it since, so it moves; `stays` when it is no longer the source's to retire (no longer
-    served, or, with `whole`, another source supports it too); `left` when another row
-    took the key or its tombstone did not land. Its edges are written back whenever its
-    tombstone did not land, a delete that raised included."""
+    with `whole`, every edge cites `docs`), each one an ask did not reach added to
+    `unasked` when given. `retired`; `kept` when a person stood behind it since, so it
+    moves; `stays` when it is no longer the source's to retire (no longer served, or,
+    with `whole`, another source supports it too); `left` when another row took the key
+    or its tombstone did not land. Its edges are written back whenever its tombstone did
+    not land, a delete that raised included."""
     from server.memory.api.models_crud import MemoryDeleteVersionInput
     from server.memory.app.handlers import handle_memory_delete_version
 
@@ -592,7 +600,10 @@ async def _retire(
             return "left"
         await _audit(inp)
         await placing.supersede_pending(org, memory_key_of(judged.row))
-        await mine_again(org, namespace, memory_key, [e for e in judged.edges if not docs.cite(e)])
+        theirs = [e for e in judged.edges if not docs.cite(e)]
+        missed = await mine_again(org, namespace, memory_key, theirs)
+        if unasked is not None:
+            unasked |= missed
     return "retired"
 
 
@@ -634,20 +645,28 @@ async def retire_shared(
     ids: Mapping[str, str],
     *,
     spent: Callable[[], bool],
+    unasked: set[DocRef] | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Retire the unreviewed decisions `ids` (key to memory id) of `namespace` that
     `source_name`'s documents there support while another source supports them too, as a
     narrowing does with one of whose versions a document of the source wrote
     (`decision_narrowing`): every live or kept own edge dropped, the other source's too,
     whose documents are then asked to be mined again (`mine_again`), so the decision is
-    stated again from their words alone. None starts once `spent` answers True. The keys
-    retired, and every other with why it was left (`_retire_each`)."""
+    stated again from their words alone; each one an ask did not reach is added to
+    `unasked` when given. None starts once `spent` answers True. The keys retired, and
+    every other with why it was left (`_retire_each`)."""
     docs = _docs(namespace, source_name, "")
-    return await _retire_each(org, docs, ids, spent=spent, whole=False)
+    return await _retire_each(org, docs, ids, spent=spent, whole=False, unasked=unasked)
 
 
 async def _retire_each(
-    org: str, docs: _Docs, ids: Mapping[str, str], *, spent: Callable[[], bool], whole: bool
+    org: str,
+    docs: _Docs,
+    ids: Mapping[str, str],
+    *,
+    spent: Callable[[], bool],
+    whole: bool,
+    unasked: set[DocRef] | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """`_retire` each decision of `ids` (key to memory id), none started once `spent`
     answers True: the keys retired, and every other with why it was left (`kept` when a
@@ -657,7 +676,7 @@ async def _retire_each(
     async def retire(memory_key: str) -> str:
         if spent():
             return "later"
-        return await _retire(org, docs, memory_key, ids[memory_key], whole=whole)
+        return await _retire(org, docs, memory_key, ids[memory_key], whole=whole, unasked=unasked)
 
     unreviewed = sorted(ids)
     got = await bounded_gather(
@@ -678,7 +697,7 @@ async def _retire_each(
 
 async def mine_again(
     org: str, namespace: str, memory_key: str, edges: Collection[LineageEdge]
-) -> None:
+) -> frozenset[DocRef]:
     """Ask the next mining of the document of each live edge of `edges`, another source's,
     which a narrowing took off the decision `memory_key` of `namespace`, to mine it again
     at its revision (`decision_mining.ask_compare`, naming the key), so the decision is
@@ -686,18 +705,18 @@ async def mine_again(
     to its source's budget. Only a narrowing asks, and it runs once every live process
     keeps the asks (`decision_gates.scope_ready`, past `COMPARE_ASKS_MIGRATION`). Best
     effort: the decision is taken off already, and an ask not sent leaves it to that
-    document's next change."""
-    asks = sorted({(e.doc_namespace, e.source_uri, memory_key) for e in edges if e.state == "live"})
-    if not asks:
-        return
+    document's next change. The documents an ask did not reach, which the narrowing
+    counts (`Narrowed.unasked`): its work is private, whose log lines are dropped."""
+    docs = frozenset(e.address for e in edges if e.state == "live")
+    if not docs:
+        return frozenset()
     from server.knowledge.app import decision_mining
 
     try:
-        await decision_mining.ask_compare(org, namespace, asks)
-    except Exception as e:  # noqa: BLE001 — the decision comes back at its documents' next change
-        log.warning(
-            "decision %s/%s: other documents not asked to mine: %s", namespace, memory_key, e
-        )
+        await decision_mining.ask_compare(org, namespace, [(*d, memory_key) for d in sorted(docs)])
+    except Exception:  # noqa: BLE001 — the decision comes back at its documents' next change
+        return docs
+    return frozenset()
 
 
 async def _strays(

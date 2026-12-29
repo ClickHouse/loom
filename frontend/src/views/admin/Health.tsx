@@ -199,8 +199,8 @@ function RetirementCounts({ w }: { w: WorkerRow }) {
       )}
       {(kept > 0 || unasked > 0) && (
         <span className="block mt-0.5">
-          Last pass, narrowed sources: {kept} kept decisions left for a person, {unasked} documents left unasked to be
-          mined again
+          Last pass, narrowed sources: {kept} kept {kept === 1 ? "decision" : "decisions"} left for a person, {unasked}{" "}
+          {unasked === 1 ? "document" : "documents"} left unasked to be mined again
         </span>
       )}
       {reading && (
