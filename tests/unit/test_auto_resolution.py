@@ -1515,6 +1515,50 @@ async def test_records_the_read_scope_leaves_out_take_no_place_on_a_page(audit_r
         bind_request_read_filters(None, WHOLE_NAMESPACE)
 
 
+async def test_a_page_that_ends_at_its_item_loads_bound_answers_only_its_records_rows(
+    audit_read, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The label filter of the second batch builds a scope past the bound of the item rows
+    the request's scopes built apart load (`audit_pages.fill`): the page ends where that
+    batch starts, though `keep` already took that batch's records. Fails when the page
+    answers the rows of those records, which the next page answers again, or when its
+    cursor does not stand where that batch starts."""
+    from server.auth import namespace_labels
+    from server.insights.app import audit_pages
+    from server.memory.api.models_crud import MemoryAutoRetirementsInput
+
+    hidden, past_bound = {"r5", "r4"}, {"r3"}
+    audit_read.records = [
+        _record(6, _entry("a")),
+        _record(5, _entry("h5")),
+        _record(4, _entry("h4")),
+        _record(3, _entry("b")),
+        _record(2, _entry("c")),
+        _record(1, _entry("d")),
+    ]
+    loads = namespace_labels.ApartLoads()
+
+    async def served(org: str, rows: list[Any]) -> list[Any]:
+        if past_bound & {r.request_id for r in rows}:
+            past_bound.clear()
+            loads.shared += 1
+        return [r for r in rows if r.request_id not in hidden]
+
+    monkeypatch.setattr(namespace_labels, "apart_loads", lambda: loads)
+    monkeypatch.setattr(audit_pages, "served", served)
+    pages, cursor = [], None
+    for _ in range(4):
+        out = await _retirements(limit=2, cursor=cursor)
+        pages.append([r.memory_id for r in out.rows])
+        if len(pages) == 1:
+            asked = MemoryAutoRetirementsInput(org="o", namespace="ns", limit=2)
+            at = audit_pages.opened(ar.retirements_scope(asked), out.next_cursor)
+            assert at[1] == "r4"
+        if (cursor := out.next_cursor) is None:
+            break
+    assert pages == [["a"], ["b", "c"], ["d"]]
+
+
 async def test_a_cursor_sent_with_another_since_or_under_another_read_scope_is_refused(
     audit_read,
 ) -> None:

@@ -493,6 +493,56 @@ async def test_a_first_batch_past_the_bound_of_its_item_loads_is_answered_and_en
     assert (following.rows, following.after) == (["r0006", "r0005"], None)
 
 
+async def test_an_evidence_packs_audit_pages_share_the_bound_of_their_item_loads(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An evidence pack streams `org_wide_pages` with its principal bound and no work bag
+    (`request_work.begin`). Its pages of one row read hidden rows of H and F, whose scopes
+    load the whole bound of item rows each, then a served row of S. Fails when each page's
+    filter keeps a tally of its own: S's scope would be built apart as well, and a window
+    whose rows name n label targets would load n times the bound. A page of the pack cannot
+    end early, so S's scope is built in the request's own item memo, where 61 fits."""
+    from server.insights.app import audit as handler
+
+    log = sorted(
+        (_row(9, _label(H, 52)), _row(8, _label(F, 82)), _row(7, _label(S, 61))),
+        key=audit_pages.position,
+        reverse=True,
+    )
+
+    async def list_page(
+        org: str, *, limit: int, before: Any = None, write: Any = None, **_: Any
+    ) -> list[AuditRow]:
+        return [
+            r
+            for r in log
+            if (before is None or audit_pages.position(r) < before)
+            and (write is None or audit_pages.position(r) == write)
+        ][:limit]
+
+    async def no_names(*a: Any, **k: Any) -> Any:
+        return set()
+
+    monkeypatch.setattr(handler.audit_repo, "list_page", list_page)
+    monkeypatch.setattr(handler, "get_client", lambda: None)
+    monkeypatch.setattr(handler, "readable_names", no_names)
+    monkeypatch.setattr(handler, "listed_namespaces", no_names)
+    monkeypatch.setattr(handler, "administered_namespaces", no_names)
+    namespace_labels.scope_memo.set(None)
+    namespace_labels.items_memo.set((world.auth, namespace_labels.ItemMemo()))
+    assert request_work._current.get() is None
+    with per_item_scope.bound(READ):
+        pages = [
+            [r.request_id for r in page]
+            async for page in handler.org_wide_pages(
+                ORG, ("", {}), since=T0, until=T0 + timedelta(days=1), limit=1
+            )
+        ]
+    loads = namespace_labels.apart_loads()
+    assert pages == [[], [], ["r0007"]]
+    assert (loads.loaded, loads.shared) == (2 * BOUND, 1)
+
+
 async def test_a_mark_another_task_makes_while_a_page_decides_stands(world: Any) -> None:
     """The filter's checks mark a read of a mirror while another task of the call reads a
     mirror for the answer and marks it. Fails when the filter's mark marks the call or its

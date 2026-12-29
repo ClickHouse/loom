@@ -1964,6 +1964,21 @@ async def _read_own_sets(
 # --- The items a label set carries ---------------------------------------------------
 
 
+@dataclass
+class ApartLoads:
+    """The item rows the label scopes built apart for a request (`item_loads_apart`) loaded,
+    those for a count included (`loaded`), and the scopes built there once those reached
+    `LABEL_ITEM_ROWS_APART_MAX`, in the request's own item memo (`shared`)."""
+
+    loaded: int = 0
+    shared: int = 0
+
+    @property
+    def spent(self) -> bool:
+        """Whether the next scope built apart would be built in the request's item memo."""
+        return self.loaded >= label_scope.LABEL_ITEM_ROWS_APART_MAX
+
+
 @dataclass(slots=True)
 class ItemMemo:
     """What the current request loaded of item sets, by (org, item set id), and learned of
@@ -1983,7 +1998,9 @@ class ItemMemo:
     (`_counted_items`) charged to a bound of their own of that size, so a count never
     takes what a read that serves rows may load; a set either loaded costs neither again.
     `lock` is held across one scope's bound, load and check, so tasks of the request that
-    build scopes at once load and check each item once, within those bounds."""
+    build scopes at once load and check each item once, within those bounds. `apart` is the
+    request's `ApartLoads` (`apart_loads`), which every memo its reads load in apart shares
+    (`_items_memo_apart`)."""
 
     sets: dict[tuple[str, int], tuple[ItemRef, ...]] = field(default_factory=dict)
     items: dict[tuple[str, Hashable], dict[ItemRef, bool]] = field(default_factory=dict)
@@ -1995,6 +2012,7 @@ class ItemMemo:
     loaded: int = 0
     counted: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    apart: ApartLoads = field(default_factory=ApartLoads)
     # Other answers that depend on the principal, by name (`principal_memo`).
     facts: dict[str, dict[Any, Any]] = field(default_factory=dict)
 
@@ -2032,35 +2050,23 @@ def renew_items_memo() -> None:
 def _items_memo_apart() -> Iterator[None]:
     """Inside the block, the request's reads load and check items in a memo of their own,
     with the whole of `LABEL_ITEM_ROWS_LOADED_MAX`, so they neither spend the item rows the
-    request's other reads load nor depend on how many those loaded first. A request with no
-    memo keeps none."""
+    request's other reads load nor depend on how many those loaded first. The memo shares
+    the request's `ApartLoads` alone. A request with no memo keeps none."""
     bound = items_memo.get()
-    token = items_memo.set(None if bound is None else (bound[0], ItemMemo()))
+    apart = None if bound is None else (bound[0], ItemMemo(apart=bound[1].apart))
+    token = items_memo.set(apart)
     try:
         yield
     finally:
         items_memo.reset(token)
 
 
-@dataclass
-class ApartLoads:
-    """The item rows the label scopes built apart for a request (`item_loads_apart`) loaded,
-    those for a count included (`loaded`), and the scopes built there once those reached
-    `LABEL_ITEM_ROWS_APART_MAX`, in the request's own item memo (`shared`)."""
-
-    loaded: int = 0
-    shared: int = 0
-
-    @property
-    def spent(self) -> bool:
-        """Whether the next scope built apart would be built in the request's item memo."""
-        return self.loaded >= label_scope.LABEL_ITEM_ROWS_APART_MAX
-
-
 def apart_loads() -> ApartLoads:
-    """The request's `ApartLoads` (`request_work.memo`); a new one outside a request."""
-    held: dict[str, ApartLoads] = request_work.memo("namespace_labels.apart_loads")
-    return held.setdefault("loads", ApartLoads())
+    """The request's `ApartLoads`, kept on its item memo, which binding its principal binds
+    (`context.set_current_auth`): so a request that binds no work bag, as an evidence pack's
+    stream, keeps one for its whole life too. A principal bound another way gets a new one
+    on each call, as it gets a new memo (`_memo`)."""
+    return _memo().apart
 
 
 @contextmanager

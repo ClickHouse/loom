@@ -2254,7 +2254,12 @@ bounds. The page reads no batch past the one whose filter built such a scope, an
 that batch only when it is the page's first, so a page always moves on; otherwise it ends
 where that batch starts (`audit_pages.fill`). Either way its cursor stands between two
 batches, where the bound of its scan could put it, and whether it ends there depends on
-the label targets of every row it read, not on which of them it serves. A mark of a read
+the label targets of every row it read, not on which of them it serves. The pages of an
+evidence pack's audit file (`audit.org_wide_pages`) each hold what `limit` rows read serve
+and cannot end early: once the tally is spent, each scope their filter builds loads its
+items in the request's own item memo, within its bounds, as a read outside the filter
+does, so a set a served row carries that no longer fits there is refused and the row is
+left out of the file, whatever the rows left out loaded first. A mark of a read
 of a mirror its checks make marks nothing (`request_work.mirror_marks_unnoted`), and the
 answer marks what the rows it answers need (`LabelScope.per_item`, `LabelScope.own_only`).
 A `degraded` entry its checks note is dropped. A platform grant that admits a scope's gate
@@ -2531,12 +2536,14 @@ left out were checked by no one. A check for a count alone loads within a bound 
 of that size, so a request loads at most twice that many item rows for its reads. The
 filter that decides which audit rows a page serves builds each label scope with both
 bounds of its own (`namespace_labels.item_loads_apart`) while the scopes it built for the
-request have loaded fewer than `LABEL_ITEM_ROWS_APART_MAX` (40,000) item rows in all; the
-build that reaches that adds at most both bounds again, and a scope built after it loads
-within the request's own bounds, so a request that pages audit rows loads at most six
-times `LABEL_ITEM_ROWS_LOADED_MAX` (120,000) item rows, and its page ends at the first
-batch whose filter built a scope past that bound
-([audit rows of labelled rows](#audit-rows-of-labelled-rows)). A set either kind of load
+request have loaded fewer than `LABEL_ITEM_ROWS_APART_MAX` (40,000) item rows in all, a
+tally kept on the request's item memo, so a request that binds no work bag, as an evidence
+pack's stream, keeps it too. The build that reaches that adds at most both bounds again,
+and a scope built after it loads within the request's own bounds, so a request that pages
+audit rows loads at most six times `LABEL_ITEM_ROWS_LOADED_MAX` (120,000) item rows. A
+page of `audit.list` ends at the first batch whose filter built a scope past that bound;
+the pages of an evidence pack's audit file cannot end early and read on within the
+request's own bounds ([audit rows of labelled rows](#audit-rows-of-labelled-rows)). A set either kind of load
 loaded costs the other nothing, and a count in one scope of a request (a pack's section, a
 search's leg) never refuses the caller's own rows in another. The tasks of one request
 share those bounds and the memo, which is bound with the principal

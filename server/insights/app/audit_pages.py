@@ -223,6 +223,7 @@ async def fill[R, P](
     # `past`: the rows read past the page's own size, the row the last read looked ahead to
     # included.
     n, past, started = size + 1, 1 - size, elapsed_s()
+    first = True
     while True:
         with private_work(), op_named():
             rows, more = await batch(before, n)
@@ -230,8 +231,9 @@ async def fill[R, P](
         kept = await keep(rows)
         # A scope built past the bound of the request's item loads: no later batch is read.
         spent = loads.shared > shared
-        if spent and past > 1 - size:
+        if spent and not first:
             return page, before
+        first = False
         found += kept
         past += len(rows)
         page, follows = cut(found)
