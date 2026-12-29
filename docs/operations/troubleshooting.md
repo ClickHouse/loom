@@ -86,6 +86,32 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   failing, look for a writer inserting one row per statement (`system.query_log` grouped
   by `log_comment`, [query attribution](./monitoring.md#logs-traces-and-query-attribution)).
 
+### Reads fail with code 289, REPLICA_IS_NOT_IN_QUORUM
+
+On self-hosted ClickHouse replicas, a delete emptied the last part that a quorum insert wrote
+to a table, and ClickHouse removed that part while Keeper still named it. Every sequentially
+consistent read of the table then fails on every replica, so an org's deletion can end
+`stuck` and the workers that read the table fail each pass. `loom migrate` sets
+`remove_empty_parts = 0` on the tables this can happen to, but for one partitioned by org.
+That prevents it and does not repair a table already in that state. The error names the part,
+and the part's name starts with its partition's id. For a table with no partition key
+(`all`), the next quorum insert into it repairs it. Without one, insert one of its own rows
+again, which a ReplacingMergeTree table merges away:
+
+```sql
+INSERT INTO loom.namespaces SELECT * FROM loom.namespaces LIMIT 1
+SETTINGS insert_quorum = 'auto', insert_quorum_parallel = 0, async_insert = 0,
+         insert_deduplicate = 0;
+```
+
+For a partitioned table, drop the partition once
+`SELECT sum(rows) FROM system.parts WHERE database = 'loom' AND table = '<table>' AND active
+AND partition_id = '<id>'` answers 0:
+
+```sql
+ALTER TABLE loom.<table> DROP PARTITION ID '<id>';
+```
+
 ### Writes take seconds after a ClickHouse Cloud replica restart
 
 - **Symptom:** write-heavy operations (`memory.set`, `run.*`, `conversation.append`)

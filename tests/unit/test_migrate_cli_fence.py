@@ -350,6 +350,8 @@ def runner(monkeypatch: pytest.MonkeyPatch, tmp_path):
     monkeypatch.setattr(migrate, "_apply_pending", Mock(return_value=0))
     # the table holds the wanted merge exclusion (test_chunks_text_index_merges.py)
     monkeypatch.setattr(migrate.chunks_text_index_merges, "pending", lambda ch: None)
+    # and every quorum table keeps its empty parts (test_quorum_parts.py)
+    monkeypatch.setattr(migrate.quorum_parts, "pending", lambda ch: [])
 
     def files(*args: object) -> int:
         order.append("files")

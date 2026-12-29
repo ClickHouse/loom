@@ -356,7 +356,8 @@ training makes (`vector_codes.marks`), and a search's read of its slices' plan a
 rescoring ([the vector leg](#the-vector-leg)). The settings are 64 KiB cache segments and
 reads, one read task a key and the I/O pool's streams, so a miss reads only its keys'
 blocks, a granule in each part whose range brackets a key. Every other statement keeps the
-defaults, which read long ranges in fewer requests, other reads by key among them.
+defaults, which read long ranges in fewer requests: other reads by key, and the recall
+check's scans ([the recall check](#the-recall-check)).
 
 ## Sealing
 
@@ -818,7 +819,10 @@ one a switch builds (`vector_lists.due`):
 - a space with no complete generation once its code rows pass `content_exhaustive_rows`;
 - a trained one once it holds `content_retrain_growth` times the rows its complete row
   records;
-- the serving model's once the recall check raised the slice's `probes` mark.
+- a trained one once the recall check raised its probes after its newest complete
+  generation's complete row, so a raise trains the space once. The raise is a `pass_marks`
+  row of the space's own model (`vector_codes.probes_pass`), so a raise measured under one
+  model never applies to another after a change of model.
 
 Of a space that is not due, the check deletes what a training that stopped or failed left,
 every generation but the newest complete one, under the training mark as step 1 below does:
@@ -849,11 +853,15 @@ A training builds generation g+1 after g, the newest complete one:
    centres, wins over it.
 4. A second re-list codes the rows that batches which read the generations before step 2
    landed during the first. The centre recompute sets g+1's centres, the complete row
-   records its lists and the rows trained on, and a raised `probes` mark is cleared. Then
-   g's centres are deleted, the send bound waited, and g's code rows deleted: a batch that
-   read the generations before the complete row or the centres' delete may still code into
-   g, and lands within the bound, so none codes into g after its rows' delete. The mark is
-   cleared once those deletes applied: a lightweight delete waits for its mutation.
+   records its lists and the rows trained on, and the space's probes mark, read after that
+   row, is cleared if the space's growth made the training due, so a raise written while it
+   ran, measured on g's lists, goes too. A training only a raise made due keeps the raise it
+   answered: a slice that misses at the probe table's probes would miss again at them with
+   new centres. It also keeps a raise written while it ran, as it keeps the one it answered.
+   Then g's centres are deleted, the send bound waited, and g's code rows deleted: a batch
+   that read the generations before the complete row or the centres' delete may still code
+   into g, and lands within the bound, so none codes into g after its rows' delete. The mark
+   is cleared once those deletes applied: a lightweight delete waits for its mutation.
 
 A search reads g until g+1's complete row lands and g+1 after it, one consistent set of
 centres and lists. A mark is live while its nonce still holds the bucket's lease
@@ -927,11 +935,11 @@ A slice's probes come from `content_probe_table` (`vector_lists.plan`): the prob
 slice read whole takes at its list count, interpolated in log space and grown at the table's
 slope past its ends, times a factor for the caller's readable share of the slice times the
 request filter's estimated share, and a factor for the slices in scope, at most every list.
-The recall check's `probes` mark raises them. One keyed statement a shard reads what the
-plan needs (`vector_codes.slice_stats`): the lists of each slice's newest complete
-generation, its mark, and the bitmaps' counts of its code rows and of the caller's readable
-ones, both upper bounds ([bitmaps](#bitmaps)). Each shard's plan reads `content_probe_table`
-once and carries its `coarse` to that shard's statement.
+The recall check's probes mark of the slice's serving model raises them. One keyed statement
+a shard reads what the plan needs (`vector_codes.slice_stats`): the lists of each slice's
+newest complete generation, that mark, and the bitmaps' counts of its code rows and of the
+caller's readable ones, both upper bounds ([bitmaps](#bitmaps)). Each shard's plan reads
+`content_probe_table` once and carries its `coarse` to that shard's statement.
 
 The caller's access is tested while the codes are scanned. Each namespace's readable bitmap
 is computed once in the statement: the OR of the caller's principals' rows under source 0,
@@ -978,6 +986,64 @@ next due partition; as many or more mean the merge may be in flight, and the run
 merges of every replica are read through `clusterAllReplicas('default', …)`, those of the
 answering server alone only where it has no `default` cluster; any other failure, such as a
 replica that does not answer, ends the run with no merge.
+
+## The recall check
+
+The recall check (`server/knowledge/app/recall_check.py`) measures what probing costs a
+slice's searches, and raises a slice's probes where its searches miss. Each process samples
+the searches it serves by request id, hashed under a key of its own so that a caller cannot
+choose to be sampled: `content_recall_sample_share` of them, about 10 a shard a day at the
+search rate the design plans for. A sampled search offers each slice it probed
+(`recall_check.offer`); a slice read whole, a mirror namespace's slice and every slice of a
+search a mirror leg marked are not kept. A sample holds the slice's model and probes, the
+query's vector, the caller's access, the slice's rescored candidates and the search's 10th
+best rescored score over every slice. It stays in the process's memory and is never written;
+a process keeps at most `content_recall_pending` of them, and the slices past it are not
+checked.
+
+Off the request path, one at a time, the process ranks each sample's exact top 10 on the
+shard's search service: the best of the slice's `vectors` rows under its model whose code
+row the caller's bitmaps admit, as the leg tests them, by the query's int8 dot product. One
+statement (`vector_codes.truth_sql`) ranks the slice's best `content_recall_truth_rows` rows
+with a top-N sort and tests only those against the code rows the bitmaps admit, so its
+memory follows the rows it ranks and not the slice; its scan still reads every row of the
+slice, under a deadline of its own, `content_recall_truth_seconds`, since a search's read
+deadline is far shorter than a large slice's scan. A sample with fewer than 10 readable rows
+among those ranked, or past the deadline, is not counted, and a caller the bitmaps count no
+readable row for ranks nothing. It runs on `content_recall_truth_threads` threads, with the
+default read settings and `read_from_filesystem_cache_if_exists_otherwise_bypass_cache`, so
+it fills no filesystem cache, though the marks of the parts it reads load into the mark
+cache as any read's do, and with `LOG_TEXT_CUT`, since its text carries the query. Of those
+ten, the search's top 10 should have held each that scores at least its 10th best: a row
+that other slices' better rows kept out is not a miss of this slice
+(`vector_lists.recall_counts`). The process adds to the slice's `metering` rows of the hour,
+on the writer service, the sample (`recall_samples:<model>`), those rows
+(`recall_wanted:<model>`), the ones the search rescored (`recall_hits:<model>`) and the
+probes it read (`recall_probes:<model>`), under the slice's model, and nothing else. A
+sample that should have held none is not counted.
+
+The `content_recall` worker runs once a day under the Postgres authority, and at start. On
+each shard's writer service it reads each active slice's counts under each model of the last
+`content_recall_window_days`, those since that model's newest complete row and probes mark
+were last written (`vector_codes.recall_windows`), and judges only the window of the model
+the content directory names as the namespace's serving one. A slice with at least
+`content_recall_min_samples` samples whose recall@10, hits over wanted, is below
+`content_recall_floor` gets a probes mark of that model of its samples' mean probes times
+`content_recall_probe_growth`, rounded up and at most its lists
+(`vector_lists.raised_probes`). A slice whose samples already probed every list is not
+raised: more probes cannot find more there. A search probes at least that many of the
+slice's lists ([the vector leg](#the-vector-leg)) while that model serves, and the slice's
+next training check trains it again once ([training](#training)); the mark stays until a
+training its growth makes due clears it. A raise starts the model's window again, so a pass
+run twice raises once, and two runners at a handover of the workers lease ([background
+workers](failure-and-recovery.md#background-workers)) write the same mark, of which the
+slice keeps one. The worker writes nothing but the marks, which its next pass computes again
+from the counts. A suspended org's slices are left as they are.
+
+The samples bound which slices are judged. At about 10 samples a shard a day, a window holds
+about 300 a shard, so a slice with under about 1/15 of its shard's sampled probing searches
+gathers too few to be judged and keeps the probe table's probes; the pass counts those
+slices in its `unjudged` outcome.
 
 ## The content embedder
 
