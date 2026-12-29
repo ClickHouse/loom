@@ -127,6 +127,9 @@ each field means is in [monitoring](./monitoring.md#health-checks).
            insert_deduplicate = 0;
   ```
 
+  Then run `loom migrate`, or the next delete can bring the error back: a boot with no pending
+  migration file does not set `remove_empty_parts`.
+
 ### Writes take seconds after a ClickHouse Cloud replica restart
 
 - **Symptom:** write-heavy operations (`memory.set`, `run.*`, `conversation.append`)
