@@ -1154,6 +1154,7 @@ describe("the add-source dialog from a person's own My files", () => {
     await userEvent.click(items().find((i) => i.textContent === "Research") as HTMLElement);
     await waitFor(() => expect(line()).toHaveTextContent("You and bob"));
     expect(line()).toHaveTextContent("Access inherited from Research. Public access stays on the parent.");
+    expect(line()).toHaveTextContent("2 people granted here");
     expect(hint()).toHaveTextContent(
       "People and groups with access to the parent collection get the same access here.",
     );

@@ -339,8 +339,9 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.collections.hint": (
         "Counts exclude child collections. Use {browse} or check connections with {sources}."
     ),
-    "cli.sources.columns": "Source\tKind\tLast sync status",
+    "cli.sources.columns": "Source\tKind\tStatus",
     "cli.sources.paused": "paused",
+    "cli.sources.live": "live",
     "cli.sources.off": "Source sync is turned off on this server.",
     "cli.sources.empty": "No document sources in {namespace}.",
     "cli.sources.hint": "Browse stored documents with {command}.",
@@ -993,9 +994,13 @@ async def run_sources(args: argparse.Namespace, agent: Agent) -> int:
         if sources:
             say("cli.sources.columns")
             for source in sources:
-                status = (source.get("sync") or {}).get("status") or "-"
+                worker = source.get("worker")
                 if source.get("paused"):
                     status = CLI_TEXT["cli.sources.paused"]
+                elif worker and worker.get("mode") == "live":
+                    status = CLI_TEXT["cli.sources.live"]
+                else:
+                    status = (worker or source.get("sync") or {}).get("status") or "-"
                 print("\t".join(_escaped(v) for v in (source["name"], source["kind"], status)))
         else:
             warn("cli.sources.empty", namespace=agent.namespace)

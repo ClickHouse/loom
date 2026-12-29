@@ -8,6 +8,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -3128,6 +3129,7 @@ export function Documents() {
               active={!!previewEntry && rowKeyOf(previewEntry, across) === rowKeyOf(r, across)}
               checked={selected.has(rowKeyOf(r, across))}
               selecting={selected.size > 0}
+              showChunkCount={sortBy === "chunks"}
               activeTags={activeTags}
               actions={rowActions}
               writeReason={reasonFor(r)}
@@ -3872,6 +3874,7 @@ interface DocRowProps {
   checked: boolean;
   /** Some row is checked: a click on the row checks it instead of previewing it. */
   selecting: boolean;
+  showChunkCount: boolean;
   activeTags: ReadonlySet<string>;
   actions: DocRowActions;
   /** Why the row's writes are unavailable (its place's role, or still loading), or null; they
@@ -3923,6 +3926,7 @@ const DocRow = memo(function DocRow({
   active,
   checked,
   selecting,
+  showChunkCount,
   activeTags,
   actions,
   writeReason,
@@ -3938,6 +3942,8 @@ const DocRow = memo(function DocRow({
   const listingTitled = recordingLinks !== undefined && !!r.topic && LISTING_TITLE.test(r.title);
   const titled = listingTitled ? `${r.topic} · ${r.title}` : r.title;
   const name = titled || r.original_filename || r.source_uri;
+  const countId = useId();
+  const chunks = `${(r.chunk_count ?? 0).toLocaleString()} chunk${r.chunk_count === 1 ? "" : "s"}`;
   const file = r.title ? r.original_filename || r.source_uri : "";
   const { replace, edit, remove, move } = actions;
   const toggle = writeReason === null && !reviewOnly ? actions.toggle : undefined;
@@ -4036,6 +4042,7 @@ const DocRow = memo(function DocRow({
         onClick={() => (selecting && toggle ? toggle(rowKey) : actions.open(r))}
         className="list-row-open block w-full"
         aria-label={`Preview ${name}`}
+        aria-describedby={countId}
       >
         {/* Line 1: the document and its state; right, how much is indexed and when. */}
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -4085,9 +4092,13 @@ const DocRow = memo(function DocRow({
           </span>
           {/* The meta slot: flush right; under 640 px its own line. */}
           <span
-            title={`${(r.chunk_count ?? 0).toLocaleString()} chunk${r.chunk_count === 1 ? "" : "s"}`}
+            title={showChunkCount ? undefined : chunks}
             className="basis-full text-xs text-text-muted tabular sm:ml-auto sm:basis-auto sm:shrink-0"
           >
+            <span id={countId} className={showChunkCount ? undefined : "sr-only"}>
+              {chunks}
+            </span>
+            {showChunkCount && " · "}
             {/* The date of its source when it has one, else when it was uploaded. */}
             {r.source_modified_at ? (
               <>

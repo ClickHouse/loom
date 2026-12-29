@@ -7,7 +7,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { type CollectionCreated, createCollection, isAuthDisabled, type CollectionEntry } from "../api";
 import { toast } from "../components/Toast";
 import { Modal, ModalFooter, type ModalProps } from "../components/ui/Modal";
-import { Alert, fieldError } from "../components/ui";
+import { Alert, described, fieldError } from "../components/ui";
 import {
   distinctTitle,
   MAX_TITLE,
@@ -138,6 +138,7 @@ export function CreateCollectionDialog({
   const trimmedTitle = title.trim();
   const trimmed = name.trim();
   const tooLong = titleTooLong(trimmedTitle);
+  const titleError = fieldError("create-collection-title-error", tooLong ? `At most ${MAX_TITLE} characters.` : null);
   const descriptionTooLong = Array.from(description.trim()).length > 2000;
   // Said once something past the prefix is typed, not on the prefilled prefix.
   const nameError = !ownAddress || trimmed === COLLECTION_PREFIX ? null : collectionNameError(trimmed);
@@ -206,10 +207,10 @@ export function CreateCollectionDialog({
             onChange={setTitle}
             placeholder="Q3 plans"
             autoFocus
-            {...fieldError("create-collection-title-error", tooLong ? `At most ${MAX_TITLE} characters.` : null)}
+            {...(ownAddress ? titleError : described("create-collection-title-hint", titleError))}
           />
           {!ownAddress && (
-            <p className="mt-1 text-xs text-text-muted">
+            <p id="create-collection-title-hint" className="mt-1 text-xs text-text-muted">
               {derived
                 ? `Agents use the namespace ${derived}. Loom adds a short suffix if it’s already taken.`
                 : "Loom creates a namespace from the title for agents, the CLI and the API."}

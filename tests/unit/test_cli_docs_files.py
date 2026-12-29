@@ -1452,7 +1452,16 @@ def test_find_a_collection_without_a_default_namespace(
 def test_sources_in_a_collection(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
     page = {
         "sources": [
-            {"name": "manuals", "kind": "gdrive", "paused": True, "sync": {"status": "ok"}}
+            {"name": "manuals", "kind": "gdrive", "paused": True, "sync": {"status": "ok"}},
+            {"name": "wiki", "kind": "notion", "sync": {"status": "ok"}},
+            {"name": "assigned", "kind": "mcp", "worker": None, "sync": {"status": "failed"}},
+            {
+                "name": "manual",
+                "kind": "mcp",
+                "worker": {"mode": "selected_refresh", "status": "denied"},
+            },
+            {"name": "inbox", "kind": "mcp", "worker": {"mode": "live"}},
+            {"name": "hidden", "kind": "mcp", "worker": {"mode": "snapshot", "status": None}},
         ],
         "enabled": True,
         **NOTED,
@@ -1460,7 +1469,15 @@ def test_sources_in_a_collection(wired: Wire, capsys: pytest.CaptureFixture[str]
     server = wired(ScriptedServer(knowledge_source_list=[page, page]))
     args = ("sources", "--namespace", "col-team", "--org", "acme")
     code, out, err = docs(capsys, *args)
-    assert code == 0 and "manuals" in out and "gdrive" in out and "paused" in out
+    assert code == 0
+    assert out.splitlines()[1:] == [
+        "manuals\tgdrive\tpaused",
+        "wiki\tnotion\tok",
+        "assigned\tmcp\tfailed",
+        "manual\tmcp\tdenied",
+        "inbox\tmcp\tlive",
+        "hidden\tmcp\t-",
+    ]
     assert "loom docs ls" in err and "--org acme" in err and err.endswith(NOTES)
     code, out, err = docs(capsys, *args, "--json")
     assert (code, json.loads(out), err) == (0, page, "")

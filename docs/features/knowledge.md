@@ -21,10 +21,11 @@ Titles can repeat, so use the namespace from the result.
 | Find readable collections | `loom docs collections`                                | `collections()`                             | `collection.list`                |
 | Browse stored documents   | `loom docs ls --namespace col-handbook --order recent` | `list(namespace="col-handbook")`            | `knowledge.list`                 |
 | Open a document           | `loom docs cat --namespace col-handbook guide.md`      | `get("guide.md", namespace="col-handbook")` | `knowledge.get`                  |
-| Check synced imports      | `loom docs sources --namespace col-handbook`           | `sources(namespace="col-handbook")`         | `knowledge.source.list`          |
+| Check document sources    | `loom docs sources --namespace col-handbook`           | `sources(namespace="col-handbook")`         | `knowledge.source.list`          |
 
-The **Sources** count and `loom docs sources` cover imports. Use the **Live** tab
-or `live.source.list` for live connections.
+The **Sources** count and `loom docs sources` cover the entries on the **Sources**
+tab, including source workers that read live. The **Live** tab lists the separate
+connections returned by `live.source.list`.
 
 Pass `--json` for structured CLI results. A collection count covers the documents in
 that collection. Its children have their own counts. Pass the returned `next_cursor`

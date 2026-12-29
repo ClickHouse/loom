@@ -2522,8 +2522,8 @@ you type.
 #### Document sources
 
 Open **Documents**, select the namespace or collection, then choose **Sources**.
-The count covers sources that import documents. The **Live** tab lists connections
-that answer searches without importing files. The button opens and closes the panel in place. Back
+The count matches the entries on the **Sources** tab, including source workers
+that read live. The **Live** tab lists the connections returned by `live.source.list`. The button opens and closes the panel in place. Back
 closes a panel opened with the button. A link can open it directly
 (`/documents?namespace=<namespace>&sources=open`). Choosing **Documents** in
 the sidebar closes the panel and keeps the current place and document.

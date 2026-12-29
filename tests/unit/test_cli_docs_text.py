@@ -106,6 +106,7 @@ KEYS = {
     "cli.collections.hint",
     "cli.sources.columns",
     "cli.sources.paused",
+    "cli.sources.live",
     "cli.sources.off",
     "cli.sources.empty",
     "cli.sources.hint",

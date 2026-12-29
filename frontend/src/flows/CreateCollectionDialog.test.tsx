@@ -69,7 +69,7 @@ describe("CreateCollectionDialog", () => {
     create.mockResolvedValue({ namespace: "col-q3-plans", parent: "col-team", created: true, title: "Q3 Plans" });
     const onCreated = mount(vi.fn(), [parent("col-team", "Team")], "col-team");
     type("Title", "Q3 Plans");
-    expect(screen.getByText(/Agents use the namespace col-q3-plans/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Title")).toHaveAccessibleDescription(/Agents use the namespace col-q3-plans/);
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     // The create answer rides along: a caller that selects the collection builds it from that.
     await waitFor(() =>
@@ -158,6 +158,15 @@ describe("CreateCollectionDialog", () => {
     mount();
     type("Title", "e\u0301".repeat(150)); // 300 code points, 150 characters
     expect(screen.queryByText("At most 200 characters.")).toBeNull();
+  });
+
+  it("keeps the derived namespace and title error attached until a custom namespace is chosen", () => {
+    mount();
+    const title = screen.getByLabelText("Title");
+    type("Title", "a".repeat(201));
+    expect(title).toHaveAccessibleDescription(/Agents use the namespace .*At most 200 characters/);
+    fireEvent.click(screen.getByLabelText("Choose a custom namespace"));
+    expect(title).toHaveAccessibleDescription("At most 200 characters.");
   });
 
   it("needs a title unless the address is chosen", () => {
