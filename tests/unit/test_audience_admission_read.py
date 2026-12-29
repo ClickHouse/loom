@@ -24,7 +24,7 @@ from server.core.errors import BackendUnavailableError
 from server.knowledge.app import audience_admission as app
 from server.knowledge.app import item_check, slack_sources, source_access
 from server.knowledge.app import worklist as knowledge_worklist
-from server.knowledge.app.source_access import AccessEvidence, ReadPlan
+from server.knowledge.app.source_access import AccessEvidence, Admitted, ReadPlan
 from server.knowledge.domain import audience_admission as admission
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import AccessList, named_only, to_json
@@ -595,6 +595,18 @@ def test_an_admitted_copys_receipt_records_the_member_digest() -> None:
     assert read_receipts._with_admission([(copy, noted)], {}) == [(copy, noted)]
 
 
+def test_an_admitted_copys_namespace_is_noted_for_an_answers_check() -> None:
+    """The namespace the reply names, never the mirror. A copy the plan binds by no
+    audience, as its own reader's, notes none."""
+    row = {"namespace": MIRROR, "source_uri": "doc#" + SOURCE, "tags": ["source-id:" + SOURCE]}
+    copy = Admitted(NS, candidate=row, document=row)
+    with audience_label.watch_admitted_items() as admitted:
+        ReadPlan(ORG)._note_admitted([copy])
+        assert admitted == set()
+        _plan(BOUND)._note_admitted([copy])
+    assert admitted == {NS}
+
+
 def test_a_bots_read_under_a_group_audience_names_no_reading_person() -> None:
     """Fails when an item entry of a bot's read under a group audience names the person
     the bot acts for, whose own read it is not; or when that changes whom the request
@@ -734,10 +746,8 @@ def prepared(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 async def test_a_bots_plan_under_a_group_audience_reads_only_the_sources_that_bind_it(
     prepared: dict[str, Any],
 ) -> None:
-    with _bound_reach(), audience_label.watch_judged_items() as judged:
+    with _bound_reach():
         plan = await source_access.prepare(ORG, [NS], keeps_stale=True, counts_left_out=True)
-    # An answer for the group may read the namespace's per-item copies.
-    assert judged == {NS}
     # Only the bound source is mapped, read as no reader, with its options read.
     assert prepared["prepared"] == [([SOURCE], "")]
     assert prepared["asked"][0]["mappings"] is True
@@ -755,9 +765,9 @@ async def test_a_bots_plan_under_a_group_audience_reads_only_the_sources_that_bi
 
 async def test_a_source_whose_bindings_fail_joins_no_plan(prepared: dict[str, Any]) -> None:
     prepared["code"] = "conversation_unverified"
-    with _bound_reach(), audience_label.watch_judged_items() as judged:
+    with _bound_reach():
         plan = await source_access.prepare(ORG, [NS])
-    assert plan.sources == {} and judged == set()
+    assert plan.sources == {}
     assert plan.admission == {(MIRROR, SOURCE): app.Bound(code="conversation_unverified")}
     assert plan.audience_identities == {} and plan.discovery_keys() == ["anyone"]
 

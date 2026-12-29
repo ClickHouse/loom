@@ -28672,6 +28672,10 @@ async def test_answer_audience_admission(monkeypatch: pytest.MonkeyPatch) -> Non
             for headers in (None, {**acting, HEADER: "v1"}):
                 admitted = await ask(w.bot, w.group, f"They are in the plan [doc:{uri}].", headers)
                 assert admitted.events[0] == {"mirrored": True}, (headers, admitted.events[:2])
+                # The search's result reached the model too, the admitted copy in it.
+                (searched,) = admitted.results("loom_search")
+                assert "withheld_for_audience" not in searched, (headers, searched)
+                assert f"{w.words['all']} plan" in json.dumps(searched), (headers, searched)
                 (fetched,) = admitted.results("loom_fetch")
                 assert fetched["found"] is True, (headers, fetched)
                 assert f"{w.words['all']} plan" in json.dumps(fetched), (headers, fetched)

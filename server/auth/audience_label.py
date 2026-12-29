@@ -45,7 +45,7 @@ for"), so it keeps `labelled` there. `public` and `internal` already say who rea
 such items out and one that arrives must stay refusable. The one exception is a bot's read
 under a group its bindings name, which serves the per-item copies every member may read:
 they keep `item_access`, and a caller that checks the served labels again watches which
-namespaces' items the read judged for the group (`watch_judged_items`).
+namespaces the read admitted such a copy of (`watch_admitted_items`).
 
 A namespace another org holds, such as a tracker a code scope names, never reads as the
 audience, which was resolved in the request's org, and with an audience or without one
@@ -100,9 +100,9 @@ _KIND_TARGETS: Final[dict[str, str | None]] = {
 # The namespaces whose `labelled` label a request made inside `watch_refined_labelled`
 # refined for its audience; None outside a watch.
 _refined_labelled: ContextVar[set[str] | None] = ContextVar("loom_refined_labelled", default=None)
-# The namespaces whose per-item copies a request made inside `watch_judged_items` judged for
-# its audience; None outside a watch.
-_judged_items: ContextVar[set[str] | None] = ContextVar("loom_judged_items", default=None)
+# The namespaces a per-item copy of which a request made inside `watch_admitted_items`
+# admitted for its audience; None outside a watch.
+_admitted_items: ContextVar[set[str] | None] = ContextVar("loom_admitted_items", default=None)
 
 
 class _Lookup(NamedTuple):
@@ -159,23 +159,24 @@ def note_refined_labelled(targets: Iterable[str]) -> None:
 
 
 @contextlib.contextmanager
-def watch_judged_items() -> Iterator[set[str]]:
-    """The namespaces whose per-item copies the requests made inside judged for their
-    group audience, each by its own list for every member (`source_access.prepare`), as a
-    reply names them. For the same caller as `watch_refined_labelled`: an `item_access`
-    item of any other namespace was not read for the audience."""
+def watch_admitted_items() -> Iterator[set[str]]:
+    """The namespaces, as a reply names them, of the per-item copies the requests made
+    inside admitted for their group audience, each by its own list for every member
+    (`source_access.ReadPlan`). For the same caller as `watch_refined_labelled`: an
+    `item_access` item of any other namespace was not read for the audience. A namespace
+    is noted, not a copy, since a search hit's label names no address."""
     seen: set[str] = set()
-    token = _judged_items.set(seen)
+    token = _admitted_items.set(seen)
     try:
         yield seen
     finally:
-        _judged_items.reset(token)
+        _admitted_items.reset(token)
 
 
-def note_judged_items(namespaces: Iterable[str]) -> None:
-    """Note `namespaces`, whose per-item copies a read judges for its group audience, for
-    the caller watching (`watch_judged_items`); nothing outside a watch."""
-    if (seen := _judged_items.get()) is not None:
+def note_admitted_items(namespaces: Iterable[str]) -> None:
+    """Note `namespaces`, a per-item copy of each of which a read admitted for its group
+    audience, for the caller watching (`watch_admitted_items`); nothing outside a watch."""
+    if (seen := _admitted_items.get()) is not None:
         seen.update(namespaces)
 
 
@@ -327,10 +328,10 @@ __all__ = [
     "audience_target",
     "look_up",
     "looking_up",
-    "note_judged_items",
+    "note_admitted_items",
     "note_refined_labelled",
     "refine",
     "row_label",
-    "watch_judged_items",
+    "watch_admitted_items",
     "watch_refined_labelled",
 ]
