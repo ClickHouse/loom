@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { getMemoryById, type MemoryById } from "../api";
+import type { RowRef } from "../api/upstream";
 import { useAbortableEffect } from "./hooks";
 
 /** A key alone can resolve to a different writer's memory. */
@@ -18,6 +19,19 @@ export function matchesMemoryId(
     typeof row.agent === "string"
   );
 }
+
+/** Restoring a namespace can leave the same ID under a different namespace. */
+export function matchesUpstream(row: MemoryById, namespace: string, ref: RowRef): boolean {
+  return (
+    matchesMemoryId(row, namespace, ref.memory_id, ref.key) &&
+    row.agent === ref.agent &&
+    row.user_id === ref.user_id &&
+    row.session_id === ref.session_id
+  );
+}
+
+export const upstreamIdentity = (org: string, namespace: string, ref: RowRef) =>
+  JSON.stringify([org, namespace, ref.memory_id, ref.key, ref.agent, ref.user_id, ref.session_id]);
 
 export interface MemoryByIdRead {
   /** Undefined while the read is out or no id is given; null when the id reads nothing, and

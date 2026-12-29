@@ -127,6 +127,7 @@ export function UpstreamChangesPanel() {
   const groupsGone = new Set(all.map((e) => e.upstream.key)).size - groups.length;
   const excerpts = useExcerpts(
     org,
+    namespace,
     groups.map((g) => g.head.upstream),
   );
   const capped = list?.capped === true;
@@ -385,7 +386,7 @@ export function UpstreamChangesPanel() {
               )}
               {g.head.upstream_changed_rows > 1 && U.rowsChanged(g.head.upstream_changed_rows)}
             </h2>
-            {excerpts.has(c.memory_id) && <NoteLine change={c} excerpt={excerpts.get(c.memory_id) ?? null} />}
+            {excerpts.has(c) && <NoteLine change={c} excerpt={excerpts.get(c) ?? null} />}
             {one === null && g.entries.length < Math.min(n, 100) && (
               <Link component="button" type="button" size="sm" onClick={() => showOne(g.key)}>
                 {U.showOnly(Math.min(n, 100), n, capped)}

@@ -230,7 +230,7 @@ export function UpstreamChangesSection({
   // A re-point that left other rows replacing the upstream: kept after the line it settled
   // leaves, so each can be rested on too.
   const [notice, setNotice] = useState<Notice | null>(null);
-  const excerpts = useExcerpts(scope.org, changes);
+  const excerpts = useExcerpts(scope.org, scope.namespace, changes);
   if (!unknown && changes.length === 0 && !notice) return null;
   // Not on a refuted or set-aside row: it would replace a set-aside's reason, and start no
   // state run on a refuted one.
@@ -333,7 +333,7 @@ export function UpstreamChangesSection({
                       </>
                     )}
                   </p>
-                  {excerpts.has(c.memory_id) && <NoteLine change={c} excerpt={excerpts.get(c.memory_id) ?? null} />}
+                  {excerpts.has(c) && <NoteLine change={c} excerpt={excerpts.get(c) ?? null} />}
                   {c.change === "expired" && <p className="m-0 text-sm">{U.expiredLine(c)}</p>}
                   <div className="flex flex-wrap items-center gap-2">
                     <Button

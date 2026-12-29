@@ -480,6 +480,10 @@ for (const scenario of ["two writers", "key reused", "unnamed writer", "empty ke
       value: "Call the carrier.",
     };
     const other = "Ask about vacation days.";
+    const historyKeys: string[] = [];
+    page.on("request", (req) => {
+      if (req.url().endsWith("/v1/memory.history")) historyKeys.push(req.postDataJSON().memory_key);
+    });
     await page.route("**/v1/memory.dedup_list", (r) =>
       r.fulfill({
         json: {
@@ -549,6 +553,10 @@ for (const scenario of ["two writers", "key reused", "unnamed writer", "empty ke
     }
     expect(await drawer.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await expect(redirect).toBeInViewport({ ratio: 1 });
+    if (replaced || scenario === "two writers") {
+      await drawer.getByRole("button", { name: /^History/ }).click();
+      await expect.poll(() => historyKeys).toContain(copy.memory_key);
+    }
     const lookup = page.waitForRequest(
       (r) => r.url().endsWith("/v1/memory.get") && r.postDataJSON().memory_key === key,
     );
@@ -562,6 +570,8 @@ for (const scenario of ["two writers", "key reused", "unnamed writer", "empty ke
     });
     if (replaced) await expect(drawer.getByText(/Memory not found/)).toBeVisible();
     else await expect(drawer.getByText(original.value, { exact: true })).toBeVisible();
+    if (replaced) expect(historyKeys).not.toContain(key);
+    if (scenario === "two writers") await expect.poll(() => historyKeys).toContain(key);
     if (graph) await expect(page).toHaveURL(/\/graph\?/);
     await expect(drawer.getByText(other, { exact: true })).toHaveCount(0);
   });

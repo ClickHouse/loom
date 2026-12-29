@@ -500,7 +500,11 @@ export function MemoryInspector({
   onWalkEntity,
   onInspectMemory,
 }: InspectorProps) {
-  const [detail, setDetail] = useState<MemoryDetail | null>(null);
+  const target = shownAs(identity, memoryKey, expectedId);
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  const [loaded, setDetail] = useState<MemoryDetail | null>(null);
+  // A new link can have the same key as the previous memory.
+  const detail = expectedId && loadedFor !== target ? null : loaded;
   const [history, setHistory] = useState<MemoryHistoryEntry[] | null>(null);
   // A decision's versions by said time, from the first page of the history read.
   const [decisionVersions, setDecisionVersions] = useState<DecisionVersionsRead>(null);
@@ -824,7 +828,7 @@ export function MemoryInspector({
     setLinks(null);
     setRestingDocs(null);
     inspection.current += 1;
-    shown.current = shownAs(identity, memoryKey);
+    shown.current = target;
     requested.current = new Set();
     setDone(new Set());
     // A read for a key the drawer has moved off must not land: its value under the new
@@ -839,6 +843,7 @@ export function MemoryInspector({
           return;
         }
         detailOf.current = inspection.current;
+        setLoadedFor(target);
         setDetail(res);
         setLoading(false);
       })
@@ -857,7 +862,7 @@ export function MemoryInspector({
       inspection.current += 1;
       shown.current = null;
     };
-  }, [identity, memoryKey, readMemory, compareVersions]);
+  }, [identity, memoryKey, readMemory, compareVersions, target]);
 
   const loadHistory = (key: string, limit: number = HISTORY_PAGE) => memoryHistory(identity, key, limit);
   const showBacklinks = (r: Awaited<ReturnType<typeof memoryBacklinks>>) => {
@@ -878,8 +883,11 @@ export function MemoryInspector({
     setTicked((cur) => (cur.includes(version) ? cur.filter((v) => v !== version) : [...cur, version].slice(-2)));
   // The History section reads the key at the times its control holds in the address.
   const [pastTime, setPastTime] = usePastTime();
-  const pastRead = usePastRead(identity, memoryKey, pastTime, sections.history);
+  // Reads by key can serve and audit another memory if the key was reused.
+  const sectionsReady = !expectedId || (!!detail?.found && detail.memory_id === expectedId);
+  const pastRead = usePastRead(identity, memoryKey, pastTime, sectionsReady && sections.history);
   useEffect(() => {
+    if (!sectionsReady) return;
     const k = memoryKey;
     const mine = inspection.current;
     const fresh = () => inspection.current === mine;
@@ -962,7 +970,7 @@ export function MemoryInspector({
           if (fresh()) setProvenance(null);
         }),
     );
-  }, [identity, memoryKey, sections, detail]);
+  }, [identity, memoryKey, sections, detail, sectionsReady]);
 
   // The conflict count is its own effect so a role that resolves after the
   // drawer opened does not re-read the memory. Only when the role here is
@@ -1469,7 +1477,7 @@ export function MemoryInspector({
   // A write changes the row: read it again, unless the drawer moved off the key this
   // closure was made for; a failed re-read leaves the drawer as it was. Answers the row it
   // read, or null when it read none.
-  const showing = () => shown.current === shownAs(identity, memoryKey);
+  const showing = () => shown.current === target;
   const reread = async (): Promise<MemoryDetail | null> => {
     onChanged();
     if (!showing()) return null;
@@ -3519,9 +3527,9 @@ export function MemoryInspector({
   );
 }
 
-function shownAs(identity: Identity, memoryKey: string): string {
+function shownAs(identity: Identity, memoryKey: string, expectedId?: string): string {
   const { org, namespace, agent, user_id = "-", session_id = "-" } = identity;
-  return `${org}/${namespace}/${agent}/${user_id}/${session_id}/${memoryKey}`;
+  return JSON.stringify([org, namespace, agent, user_id, session_id, memoryKey, expectedId]);
 }
 
 /** Map the backend's status enum to a human label. */

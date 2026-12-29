@@ -162,6 +162,9 @@ const asideAnswer = (e: UpstreamEntry): SetAsideResult => ({
 const hypothesisRow = (value: unknown): MemoryById => ({
   found: true,
   memory_id: "u-h",
+  agent: "a",
+  user_id: "-",
+  session_id: "-",
   namespace: "team",
   memory_key: "hyp/ledger-latency",
   value,
@@ -703,6 +706,18 @@ describe("the Upstream changes tab", () => {
     expect(getMemoryById).toHaveBeenCalledTimes(1);
     expect(getMemoryById).toHaveBeenCalledWith("acme", "u-h", { omit_high_value: true });
   });
+
+  it.each([{ namespace: "restored" }, { memory_key: "different" }, { agent: "bot" }, { memory_id: "another" }])(
+    "omits the excerpt for a different upstream %o",
+    async (patch) => {
+      vi.mocked(getMemoryById).mockResolvedValue({ ...hypothesisRow("Unrelated excerpt"), ...patch });
+      vi.mocked(listUpstreamChanges).mockResolvedValue(list([kindEntry("decisions/ledger")]));
+      seed("viewer");
+      render(<UpstreamChangesPanel />);
+      expect(await screen.findByText(/^Rests on/)).toHaveTextContent("Rests on hyp/ledger-latency, refuted");
+      expect(screen.queryByText(/Unrelated excerpt/)).toBeNull();
+    },
+  );
 
   it("names the upstream by its key when its text cannot be read", async () => {
     vi.mocked(getMemoryById).mockRejectedValue(new ApiError({ status: 404, code: "NOT_FOUND" }));

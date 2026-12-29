@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryDetail, MemoryHistoryEntry } from "../api";
 import { absoluteTime } from "../lib/format";
 import { useStore } from "../lib/state";
+import { writeSession } from "../lib/afterPaint";
+import { memoryEvidence } from "../api/memoryLifecycle";
 import { axeViolations } from "../test/axe";
 import { MemoryInspector } from "./MemoryInspector";
 import { RevisionCompare, versionInstant } from "./RevisionCompare";
@@ -76,6 +78,11 @@ const at = (version: string | undefined): MemoryDetail => {
     : { ...LIVE, value: held.value, verdict: "value", actor: held.actor, recorded_at: held.written_at };
 };
 
+vi.mock("../api/memoryLifecycle", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/memoryLifecycle")>()),
+  memoryEvidence: vi.fn(async () => ({ items: [] })),
+}));
+
 vi.mock("./Toast", () => ({
   toast: vi.fn(),
   toastError: vi.fn(),
@@ -134,6 +141,60 @@ const compareBox = (version: string) => screen.getByRole("checkbox", { name: `Co
 const occurrences = (text: string, part: string) => text.split(part).length - 1;
 
 describe("MemoryInspector compares two versions", () => {
+  it("waits for the linked ID before reading History or Evidence", async () => {
+    const url = window.location.href;
+    try {
+      window.history.replaceState(null, "", "/memories?memory=k&as_of=2026-01-01");
+      writeSession("loom_inspector_sections_v1", { history: true, evidence: true });
+      useStore.setState({ inspectedCompare: { key: "k", versions: [V1, V3] } });
+      vi.mocked(getMemory).mockResolvedValue({ ...LIVE, memory_id: "another" });
+      render(
+        <MemoryInspector
+          identity={identity}
+          memoryKey="k"
+          expectedId="recorded"
+          verifyWriter
+          onClose={() => {}}
+          onChanged={() => {}}
+        />,
+      );
+      await screen.findByText(/Memory not found.*Refresh the list/);
+      expect(memoryHistory).not.toHaveBeenCalled();
+      expect(memoryEvidence).not.toHaveBeenCalled();
+      expect(getMemory).toHaveBeenCalledTimes(1);
+      expect(getMemory).toHaveBeenCalledWith(identity, "k", expect.objectContaining({ include_shared: true }));
+    } finally {
+      window.history.replaceState(null, "", url);
+    }
+  });
+
+  it("loads the linked comparison only after the key resolves to the requested ID", async () => {
+    let resolve!: (detail: MemoryDetail) => void;
+    vi.mocked(getMemory).mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          resolve = r;
+        }),
+    );
+    useStore.setState({ inspectedCompare: { key: "k", versions: [V1, V3] } });
+    render(
+      <MemoryInspector
+        identity={identity}
+        memoryKey="k"
+        expectedId="linked"
+        verifyWriter
+        onClose={() => {}}
+        onChanged={() => {}}
+      />,
+    );
+    await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(1));
+    expect(memoryHistory).not.toHaveBeenCalled();
+    resolve({ ...LIVE, memory_id: "linked" });
+    expect(await screen.findByTestId("revision-compare")).toBeVisible();
+    expect(memoryHistory).toHaveBeenCalled();
+    expect(versionsRead()).toEqual([V1, V3]);
+  });
+
   it("reads both ticked versions and shows their headers and the difference of their texts", async () => {
     open();
     await userEvent.click(await screen.findByRole("button", { name: /History/ }));
