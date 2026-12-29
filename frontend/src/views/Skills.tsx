@@ -493,9 +493,9 @@ function SkillList() {
         </ListToolbarSearch>
       </ListToolbar>
       {/* A long namespace can fill the toolbar. Keep the filters in one place as results change. */}
-      <div role="group" aria-label="Skill filters" className="mb-3 flex flex-wrap items-center gap-2">
+      <fieldset aria-label="Skill filters" className="mb-3 flex min-w-0 flex-wrap items-center gap-2">
         {filter}
-      </div>
+      </fieldset>
       {!holdsSkills && (
         <div className="mb-3">
           <Alert
