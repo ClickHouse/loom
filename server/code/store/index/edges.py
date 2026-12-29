@@ -60,7 +60,7 @@ def _edge_values(incoming: bool, revision: bool, sites: bool) -> str:
     if revision:
         fields += ", toString(argMax(indexed_commit, version)) AS indexed_commit"
     if sites:
-        fields += ", argMax(arraySlice(site_ranges, 1, 33), version) AS site_ranges"
+        fields += " , argMax(arraySlice(site_ranges, 1, 33), version) AS site_ranges"
     return fields
 
 
@@ -680,10 +680,9 @@ class EdgesMixin(CodeRepoBase):
         line) ties whenever one call site has several callees (`a(b())`),
         and a tied sort under LIMIT is decided by merge order, so two
         identical reads could serve different callee slices. The two symbol
-        ids close it fully: template instantiations of one name at one call
-        line tie on every column above, and which of them a `LIMIT n BY`
-        keeps would otherwise depend on the statement's IN list, so a
-        per-file and a per-round read could differ.
+        ids distinguish template instantiations of one name at one call
+        line. A caller can both read and write a table at the same site.
+        The incoming order breaks that last tie by edge kind before the cap.
 
         Ordered compiler tier first, then by confidence, so when `limit`
         truncates, the parser tier's repo-wide name guesses (0.6) are what
@@ -742,10 +741,9 @@ class EdgesMixin(CodeRepoBase):
             per_match_sql = "LIMIT {caller_sites:UInt32} BY from_symbol_id"
         incoming = direction == "callers"
         values = _edge_values(incoming, with_revision, with_sites)
-        # Only sorting-key predicates belong before replacement.
-        selection = "FINAL PREWHERE" if incoming else "WHERE"
+        final = "FINAL" if incoming else ""
         live = (
-            "WHERE"
+            "AND"
             if incoming
             else "GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line HAVING"
         )
@@ -764,9 +762,10 @@ class EdgesMixin(CodeRepoBase):
         first_sql = "has({first_paths:Array(String)}, path) DESC," if first_paths else ""
         own_sql = f", {_OWN_TARGET_SQL} AS own" if own_first else ""
         own_order_sql = "own DESC," if own_first else ""
+        kind_order = ", edge_kind" if incoming else ""
         order = (
             f"""ORDER BY {first_sql} tier DESC, {own_order_sql} confidence DESC, path, line,
-                     to_qualified_name, from_qualified_name, to_symbol_id, from_symbol_id"""
+                 to_qualified_name, from_qualified_name, to_symbol_id, from_symbol_id{kind_order}"""
             if ordered
             else ""
         )
@@ -774,8 +773,8 @@ class EdgesMixin(CodeRepoBase):
             f"""
             SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line,
                    {values}{own_sql}
-            FROM loom.code_edges {selection}
-              org = {{org:String}} AND namespace = {{ns:String}}
+            FROM loom.code_edges {final}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND {match_col} IN {{ids:Array(String)}}
               AND edge_kind IN {{kinds:Array(String)}}
               {tests_sql}
@@ -821,8 +820,8 @@ class EdgesMixin(CodeRepoBase):
         """The `(from_symbol_id, to_symbol_id)` pairs of live call edges, either tier,
         whose caller and callee are both among the first EDGE_READ_IDS_MAX `symbol_ids`:
         the calls among a review brief's touched definitions, one row a pair, at most
-        `limit` pairs. A key read on `to_symbol_id` with liveness as `edges_for_symbols`
-        reads it: no FINAL and no predicate on a column ahead of the symbol id."""
+        `limit` pairs. The inner query checks the newest version of each site
+        before the outer query groups by caller and callee."""
         if not symbol_ids:
             return []
         return await self._ch.query_all(

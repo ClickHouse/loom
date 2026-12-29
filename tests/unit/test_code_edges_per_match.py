@@ -172,17 +172,18 @@ async def test_callers_filter_the_winning_version_before_ranking() -> None:
     )
     query, params = ch.calls[0]
     sql = _norm(query)
-    assert (
-        "FROM loom.code_edges FINAL PREWHERE org = {org:String} AND namespace = {ns:String}" in sql
-    )
+    assert "FROM loom.code_edges FINAL WHERE org = {org:String} AND namespace = {ns:String}" in sql
     assert "to_symbol_id IN {ids:Array(String)}" in sql
-    assert "argMax" not in sql and "GROUP BY" not in sql
+    assert "argMax" not in sql and "GROUP BY" not in sql and "PREWHERE" not in sql
     assert "arraySlice(site_ranges, 1, 33) AS site_ranges" in sql
     assert (
-        "WHERE is_live = 1 AND confidence >= {minc:Float32} AND indexed_commit = {source_revision:String} ORDER BY"
+        "AND is_live = 1 AND confidence >= {minc:Float32} AND indexed_commit = {source_revision:String} ORDER BY"
         in sql
     )
-    assert "LIMIT {caller_sites:UInt32} BY from_symbol_id LIMIT {limit:UInt32}" in sql
+    assert (
+        "from_symbol_id, edge_kind LIMIT {caller_sites:UInt32} BY from_symbol_id LIMIT {limit:UInt32}"
+        in sql
+    )
     assert "optimize_move_to_prewhere_if_final = 0" in sql
     assert params["caller_sites"] == 3 and params["ids"] == ["x", "y"]
 
@@ -234,3 +235,30 @@ async def test_a_newer_caller_can_disappear_change_commit_or_lose_confidence() -
     assert row["from_qualified_name"] == "after" and row["to_qualified_name"] == "current"
     assert row["indexed_commit"] == "a" * 40 and len(row["site_ranges"]) == 33
     assert all(tuple(site) == (7, 8) for site in row["site_ranges"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("per_match", [None, 1])
+async def test_incoming_read_and_write_at_the_same_site_have_a_stable_order(
+    per_match: int | None,
+) -> None:
+    # An insert can select rows from its own destination on the same line.
+    ch = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("code_edges"),
+        """
+        INSERT INTO loom.code_edges (org,namespace,tier,edge_kind,to_symbol_id,from_symbol_id,path,line)
+        VALUES ('o','n','treesitter','writes','table','query','update.sql',2),
+               ('o','n','treesitter','reads','table','query','update.sql',2)""",
+    )
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    rows = await repo.edges_for_symbols(
+        "o",
+        "n",
+        ["table"],
+        direction="callers",
+        edge_kinds=["writes", "reads"],
+        limit=2 if per_match else 1,
+        per_match=per_match,
+    )
+    assert [r["edge_kind"] for r in rows] == ["reads"]
