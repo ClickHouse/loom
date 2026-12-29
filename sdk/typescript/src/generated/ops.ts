@@ -17571,6 +17571,8 @@ export interface KnowledgeSourceUpdateOutput {
   preview_sha256?: string;
   /** Of a mail source whose mail fields the call set: each mailbox with its verdict; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
+  /** What the call stored that it did not ask for: an acknowledgement left due, `collection_wide_ack` with reason acknowledgement_due, when a card edit names a… */
+  applied?: Applied[];
   /** The link profile after an applied profile change; left out otherwise. */
   profile?: ProfileAnswer | null;
   /** With profile and dry_run: what the change would do to the source's stored items; left out otherwise. */
@@ -29391,7 +29393,7 @@ export interface ProfileRenderInput {
   user_id?: string;
   session_id?: string;
   run_id?: string;
-  format?: string;
+  format?: "xml" | "markdown";
   labels?: string[] | null;
   scope?: string;
   read_scope?: "namespace" | "own_user" | "own_session";

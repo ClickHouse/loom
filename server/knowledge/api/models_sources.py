@@ -5080,6 +5080,14 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         description="Of a mail source whose mail fields the call set: each mailbox with its "
         "verdict; left out otherwise.",
     )
+    applied: list[Applied] = Field(
+        default_factory=list,
+        description="What the call stored that it did not ask for: an acknowledgement left "
+        "due, `collection_wide_ack` with reason acknowledgement_due, when a card edit names "
+        "a mailbox the mail source's acknowledgement does not cover, which withholds the "
+        "source from every reader until a person renews it, or before every live process "
+        "keeps acknowledgements leaves it due with no deadline. [] for none.",
+    )
     profile: ProfileAnswer | None = Field(
         default=None,
         exclude_if=lambda value: value is None,

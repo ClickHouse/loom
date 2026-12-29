@@ -15758,6 +15758,9 @@ fn default_knowledge_source_update_output_preview_sha256() -> String {
 fn default_knowledge_source_update_output_mailboxes() -> Option<Vec<KnowledgeSourceMailbox>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_update_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_source_update_output_profile() -> Option<ProfileAnswer> {
     serde_json::from_str("null").expect("schema default")
 }

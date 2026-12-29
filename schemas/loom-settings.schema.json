@@ -4746,6 +4746,27 @@
           "type": "integer",
           "description": "How many of each leg's best a content search fuses by reciprocal rank, whatever the number of rescoring rounds (docs/architecture/content-shards.md#a-content-search)."
         },
+        "knowledge_content_grep_candidates": {
+          "default": 1000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Documents grep's narrowing statement finds on one content shard before the pages read their text; a grep that reads past them narrows again from the last (docs/architecture/content-shards.md#get-list-and-grep). Not measured."
+        },
+        "knowledge_content_grep_page_chars": {
+          "default": 16777216,
+          "maximum": 1073741824,
+          "minimum": 1024,
+          "type": "integer",
+          "description": "Characters of text one page of a content grep holds, all shards together: a page keeps its documents in key order while their text, sized before any is read, fits, and at least its first (docs/architecture/content-shards.md#get-list-and-grep). Not measured."
+        },
+        "knowledge_content_grep_page_documents": {
+          "default": 64,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Documents one page of a content grep sizes on each shard, or candidates of its narrowing, before it reads the text of those that fit the page (docs/architecture/content-shards.md#get-list-and-grep). Not measured."
+        },
         "knowledge_content_lexical_completion_more_namespaces": {
           "default": 1600,
           "maximum": 10000,
@@ -4794,6 +4815,13 @@
           "minimum": 1,
           "type": "number",
           "description": "The largest factor by which the lexical leg widens its read of a term for a caller who can read little of the search scope (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_list_scan_heads": {
+          "default": 5000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Heads one `knowledge.list` statement reads on a content shard, in key order from its cursor, before it answers: a page whose heads the caller cannot read answers short, with a cursor (docs/architecture/content-shards.md#get-list-and-grep). Not measured."
         },
         "knowledge_content_recount_behind_interval_seconds": {
           "default": 600,

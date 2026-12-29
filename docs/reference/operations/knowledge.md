@@ -2719,6 +2719,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `reads_as_preview` | `list[ReadsAsLabel] \| None` | A reads_as dry run: each label's targets with the source's copies whose access list names each (null when its mirror is too large to count); a user target that admits nothing has items 0 and refused reads_as_person (Loom knows it as a… |
 | `preview_sha256` | `str` | A reads_as dry run: send it with the same mapping to confirm it; '' otherwise. |
 | `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a mail source whose mail fields the call set: each mailbox with its verdict; left out otherwise. |
+| `applied` | `list[Applied]` | What the call stored that it did not ask for: an acknowledgement left due, `collection_wide_ack` with reason acknowledgement_due, when a card edit names a mailbox the mail source's acknowledgement does not cover, which withholds the source… |
 | `profile` | `ProfileAnswer \| None` | The link profile after an applied profile change; left out otherwise. |
 | `preview` | `ProfilePreview \| None` | With profile and dry_run: what the change would do to the source's stored items; left out otherwise. |
 | `group_evidence` | `KnowledgeSourceGroupEvidencePreview \| None` | With group_evidence and dry_run: what the change admits; left out otherwise. |

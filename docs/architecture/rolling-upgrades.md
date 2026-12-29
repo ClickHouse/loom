@@ -26379,16 +26379,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       refusal reads, so an offer can hold fewer than the source has to give. N-1's
       `live_promotion` pass over the source proposes no draft for its shape: while the
       shape is among the 20 with the most runs of the shapes past the thresholds that hold
-      a record a spec may copy and have no draft and no operation, it holds one of those
-      20 places at each pass. A code-only release leaves the workers with N-1's leader
-      until it stops (rule 6); N's pass proposes the shape by the rule of any other. N-1's
-      `learnings.list` serves a draft N proposed for such a shape with no hash to approve
-      it by, and N-1's `learnings.review` refuses its promotion with a 422 and withdraws
-      the pending spec an earlier approval of that draft set, with the reason `NO_RECORD`.
-      After a rollback such a draft stays pending until N serves again or an admin rejects
-      it. No stored row changes, so a rollback needs no step.
-      `tests/unit/test_live_proven_keep.py` and `tests/unit/test_live_proven_record.py`
-      check N's side, and the mixed-version gate does not check this rule.
+      a record a spec may copy and have no draft and no operation, it is read again at
+      each pass and, where more than 20 of those shapes exist, keeps another out. A
+      code-only release leaves the workers with N-1's leader until it stops (rule 6); N's
+      pass proposes the shape by the rule of any other. N-1's `learnings.list` serves a
+      draft N proposed for such a shape with no hash to approve it by, and N-1's
+      `learnings.review` refuses its promotion with a 422 and withdraws the pending spec
+      an earlier approval of that draft set, with the reason `NO_RECORD`. After a rollback
+      such a draft stays pending until N serves again or an admin rejects it. No stored
+      row changes, so a rollback needs no step. `tests/unit/test_live_proven_keep.py` and
+      `tests/unit/test_live_proven_record.py` check N's side, and the mixed-version gate
+      does not check this rule.
 
 1053. **A source's audience admission** (`517_audience_admission_gate.sql`,
       statement-free; `audience_admission.AUDIENCE_ADMISSION_MIGRATION`). A source read per
@@ -26545,7 +26546,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       removal timestamp, and the mixed-version gate checks that the stored entities are
       at N's version while both builds answer `insights.query`.
 
-1058. **A mail source is read per thread by its mailbox's delegates or members, and keeps
+1058. **`profile.render` takes `format` as `xml` or `markdown`** (no migration; a wire
+      field narrowed to its two words, and nothing stored changes form): N's input model
+      declares the two words, so N refuses a call that names another format before its
+      handler runs, with 422 `VALIDATION_FAILED` naming `format`, and the request ledger
+      row of that call holds no `format` entry. N-1 refuses the same call, once its
+      gates admit it, in its handler with 422 `INVALID_FORMAT`, a code N does not
+      answer, and fills the row's `args` by its own rule. A client that reads the code
+      of this refusal reads either while both builds serve; a call that names `xml`,
+      `markdown` or no format is answered alike by both. Neither build rewrites a row. A
+      rollback needs no step.
+      `tests/unit/test_profile_ops.py`, `tests/unit/test_event_args.py` and
+      `tests/unit/test_unchecked_namespace_admission.py` check N; the mixed-version gate
+      does not check this rule.
+
+1059. **A mail source is read per thread by its mailbox's delegates or members, and keeps
       what its provider's terms allow** (`519_mail_terms_gate.sql`, no statement;
       `mail_guard.MAIL_TERMS_MIGRATION`). N lists `mail_terms` among a claim's
       `server_features` only once `instances.fleet_at_cached` says every live process runs
@@ -26593,18 +26608,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no copy range for it, and N's next sweep stamps those decisions due at once, since
       no range keeps them: model calls spent on decisions N removes. A switch on that N-1
       takes over that default writes nothing, so N mines the source only once an admin
-      sends it to N. The answer fields `mail_terms_line`, `external_senders_effective`
-      and, on list and inspect, the stored sender fields, the commit counts and a thread
-      part's `omitted_bodies`, `external_left_out` and `excluded_left_out` are additive. A
-      rollback leaves the sender fields and `outside_bodies` stored, which N-1 ignores and
-      drops at its next write of the card, and the member reports in the sync state, which
-      N-1's commit keeps or replaces. N-1 ignores the whole sender block, so a thread it
-      writes after the rollback keeps outside bodies, the messages of `sender_exclusions`
-      senders and of outside senders under `external_senders: exclude`, and attachment
-      names under `attachment_names: off`, until N writes it again; N-1 also stops
-      sweeping worker-fed sources. `tests/unit/test_mail_access.py`,
-      `tests/unit/test_rolling_sweep.py` and `source_worker/tests/test_mail_members.py`
-      check the gate, and the mixed-version gate does not check this rule.
+      sends it to N. The answer fields `mail_terms_line`, `external_senders_effective`,
+      the `applied` of `knowledge.source.update`, which names the stamp of a card edit
+      that adds a mailbox and which N-1 leaves out, and, on list and inspect, the stored
+      sender fields, the commit counts and a thread part's `omitted_bodies`,
+      `external_left_out` and `excluded_left_out` are additive. A rollback leaves the
+      sender fields and `outside_bodies` stored, which N-1 ignores and drops at its next
+      write of the card, and the member reports in the sync state, which N-1's commit
+      keeps or replaces. N-1 ignores the whole sender block, so a thread it writes after
+      the rollback keeps outside bodies, the messages of `sender_exclusions` senders and
+      of outside senders under `external_senders: exclude`, and attachment names under
+      `attachment_names: off`, until N writes it again; N-1 also stops sweeping worker-fed
+      sources. `tests/unit/test_mail_access.py`, `tests/unit/test_rolling_sweep.py` and
+      `source_worker/tests/test_mail_members.py` check the gate, and the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

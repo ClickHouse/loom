@@ -191,7 +191,7 @@ delegates or members, as its access list names them, and by nobody else in the n
 A deployment that stores no mirrored source refuses such an assignment 422 `BAD_CONFIG`
 (`mirrored_sources_off`), as it refuses any mirrored source. One assigned
 `access: namespace` is read by every reader of the namespace, and since that widens who
-reads it, it is confirmed as a switch to the namespace is: the assignment is refused 412
+reads it, it is confirmed as a switch to the namespace is: the assignment is refused 409
 `PRECONDITION_FAILED` (`preview_required`) until it sends the `preview_sha256` its
 preview answered with the namespace's `readers`. So is an assigned source every reader of
 the namespace reads that an assignment makes a mail source, sent `shape: email_thread`
@@ -216,7 +216,9 @@ bot's assignment or a card edit stores the source withheld, so no reader reads i
 threads until a person renews the acknowledgement from the source card. Until every live
 process runs the build that keeps acknowledgements, either stores the source due with no
 deadline instead and drops the acknowledgement it outgrew ([the grace period of a due
-source](../features/knowledge.md#the-grace-period-of-a-due-source)).
+source](../features/knowledge.md#the-grace-period-of-a-due-source)). Either way the
+answer says so: the assignment's `applied`, or the card edit's `knowledge.source.update`
+answer's `applied`, has an entry `collection_wide_ack` with reason `acknowledgement_due`.
 
 The worker lists each mailbox's members at every pass, from the same call that reads its
 evidence, and sends the list with every put of one of its threads, as the thread's access

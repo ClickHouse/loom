@@ -653,17 +653,25 @@ async def regrown(
 
 async def stamp_mailboxes(
     src: KnowledgeSource, before: MailConfig | None, after: MailConfig
-) -> None:
+) -> list[Applied]:
     """Before a card write that changes the mail fields of `src` from `before` to `after`,
     under the sources lease its caller holds: store it due when the write names a mailbox
     its acknowledgement does not cover (`regrown`), which withholds it from every reader
     until a person renews the acknowledgement once every live process keeps
     acknowledgements. First, as an assignment stores its due row before its card: a card
     write that fails after the stamp leaves the source due, never one whose card names a
-    mailbox no acknowledgement covers."""
+    mailbox no acknowledgement covers. Answers the update's `applied` entry for it,
+    `collection_wide_ack` with reason `acknowledgement_due` as an add left due names it;
+    [] when it writes nothing."""
     row = await regrown(src, src, held_mailboxes=named_mailboxes(before), mailboxes=after.mailboxes)
-    if row is not src:
-        await _write(row)
+    if row is src:
+        return []
+    await _write(row)
+    return [
+        Applied(
+            field="collection_wide_ack", requested=None, served=None, reason="acknowledgement_due"
+        )
+    ]
 
 
 def declared(src: KnowledgeSource, rights: str | None) -> KnowledgeSource:
@@ -1210,6 +1218,19 @@ async def _mailed(
     return {s.name for s in asked if exposure.names_mail(mail.get((s.name, s.source_id), ""))}
 
 
+async def _card_names_mail(src: KnowledgeSource) -> bool:
+    """Whether the stored card of `src`, a source assigned to a worker read
+    collection-wide, names mail, decided as `_mailed` decides it (`exposure.names_mail`).
+    A card a later build wrote names mail here, where `stored_mail` refuses it 503, so
+    the stamp pass stamps that source rather than count it failed on every pass."""
+    if not domain.is_assigned(src) or src.access != domain.NAMESPACE_ACCESS:
+        return False
+    from server.knowledge.app import catalog_admin  # it imports the sources module
+
+    card = await catalog_admin.stored_card(src)
+    return card is not None and exposure.names_mail(card["mail"])
+
+
 def _due_unstamped(src: KnowledgeSource, *, mail: bool) -> bool:
     """Whether `src` is due an acknowledgement or a declaration with no deadline: a source
     assigned to a worker counted with its card's `mail`."""
@@ -1233,7 +1254,7 @@ async def _stamp_grace(
             fresh = await _held_now(src)
             if fresh is None:
                 return
-            if not _due_unstamped(fresh, mail=await stored_mail(fresh) is not None):
+            if not _due_unstamped(fresh, mail=await _card_names_mail(fresh)):
                 return
             due = (utc_now() + grace).isoformat(timespec="microseconds")
             await _write(exposure.with_ack(fresh, due=due))

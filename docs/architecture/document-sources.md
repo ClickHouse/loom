@@ -3950,18 +3950,17 @@ the public fallback. No reranking provider receives the provisional pools.
   tell existence. A count of the copies a call's per-item scope leaves out reads the
   mirror and is no mirror leg: it serves no copy, counts only copies the caller's own
   check admits, runs as private work, and its number reaches the answer's `applied`
-  entry alone, so it leaves the request unmarked whatever the mirror holds ([which reads
-  serve per-item
-  content](access-lists.md#which-reads-serve-per-item-content)). Nor is the check of a
-  row's per-item entries for a request that answers with no row another writer drew from
-  a copy (`include_per_item: "own"` or `false`, the scope a read that counts binds
-  included, `PerItemScope.checks_rows`): it serves no copy, runs as private work, and
-  decides only which rows the caller wrote are served and which rows are counted, so it
-  leaves the request unmarked too. A plan for that check that cannot be prepared marks
-  the request all the same, and a check whose read fails admits nothing. A call
-  addressed by a row's id that answers as for an id no namespace holds serves no row, so
-  the marks set since its lookup by the id began are dropped and its answer carries the
-  flag only for a mark set before that lookup
+  entry alone, so it leaves the request unmarked whatever the mirror holds
+  ([which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)).
+  Nor is the check of a row's per-item entries for a request that answers with no row
+  another writer drew from a copy (`include_per_item: "own"` or `false`, the scope a
+  read that counts binds included, `PerItemScope.checks_rows`): it serves no copy, runs
+  as private work, and decides only which rows the caller wrote are served and which
+  rows are counted, so it leaves the request unmarked too. A plan for that check that
+  cannot be prepared marks the request all the same, and a check whose read fails admits
+  nothing. A call addressed by a row's id that answers as for an id no namespace holds
+  serves no row, so the marks set since its lookup by the id began are dropped and its
+  answer carries the flag only for a mark set before that lookup
   ([which reads](access-lists.md#which-reads-serve-per-item-content)). The costs are
   accepted:
   - `knowledge.reads` names no address a marked request read, a namespace document's
@@ -5521,14 +5520,14 @@ is stored with until a person sends the hash, from the same decision
 source's channels) stamps the source due in the same row (`regrown`), since an update
 takes no acknowledgement beside another change; a card edit that adds a mailbox stamps
 it under the same lease, before its card write (`stamp_mailboxes`), so a card write that
-fails after the stamp leaves the source stamped. Removing roots keeps the
-acknowledgement. Every such stamp, a registration's and a grant's too, goes through
-`stored_due`: once every live process keeps acknowledgements it stores `ack_due_at` now,
-which withholds the source at once, so a card edit that adds a mailbox hides the source
-from every reader until a person renews the acknowledgement; before that it stores no
-deadline and drops the acknowledgement the source outgrew, since one held with no
-deadline reads `ok`, so no replica withholds a source an older one serves, and the first
-stamp pass after the mark gives it the grace deadline.
+fails after the stamp leaves the source stamped, and its answer's `applied` names the
+stamp. Removing roots keeps the acknowledgement. Every such stamp, a registration's and
+a grant's too, goes through `stored_due`: once every live process keeps acknowledgements
+it stores `ack_due_at` now, which withholds the source at once, so a card edit that adds
+a mailbox hides the source from every reader until a person renews the acknowledgement;
+before that it stores no deadline and drops the acknowledgement the source outgrew,
+since one held with no deadline reads `ok`, so no replica withholds a source an older
+one serves, and the first stamp pass after the mark gives it the grace deadline.
 
 `access_rule.acknowledgement` (`collection_wide_ack.state`) states, from the stored row
 alone, whether a collection-wide source takes an acknowledgement and where it stands:

@@ -32,6 +32,7 @@ from server.core.ch import sequential_reads
 from server.core.errors import BadConfigError, OverloadedError, ValidationError
 from server.core.listed_names import quoted_name
 from server.core.naming import fits_namespace
+from server.core.read_envelope import Applied
 from server.identity.app.namespace_lifecycle import reach_of
 from server.knowledge.api.models_catalog import CardLintFinding, SourceCardSummary
 from server.knowledge.api.models_contract import TERMS_NOTE_MAX
@@ -848,11 +849,14 @@ async def update_card(
             if ctx.mail is not None
             else ([], [])
         )
+        applied: list[Applied] = []
         if ctx.mail is not None:
             # A mailbox added to what an acknowledgement covered stores the source due,
             # before the card names it: withheld until a person renews the
             # acknowledgement once every live process keeps acknowledgements.
-            await collection_wide_ack.stamp_mailboxes(live, ctx.mail.before, ctx.mail.after)
+            applied = await collection_wide_ack.stamp_mailboxes(
+                live, ctx.mail.before, ctx.mail.after
+            )
         # A withdrawal is recorded before the card stops naming it, an attestation after.
         await governance_journal.record(restrictive)
         row = await write_changes(live, stored, changes)
@@ -884,6 +888,7 @@ async def update_card(
         card=shown,
         contract=contract,
         mailboxes=_mailboxes(ctx.mail),
+        applied=applied,
         **registration,
     )
 

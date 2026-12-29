@@ -984,6 +984,39 @@ async def test_a_mailbox_added_withholds_the_source_before_the_card_names_it(
 
 
 @pytest.mark.source_controls
+async def test_an_update_that_withholds_the_source_names_it_in_applied(
+    mail_world: CardWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a card edit that adds a mailbox to an acknowledged mail source, which
+    withholds the source until a person renews the acknowledgement, answers nothing of it,
+    or when an edit that stores the source as it was names an acknowledgement left due."""
+
+    async def kept() -> bool:
+        return True
+
+    monkeypatch.setattr(collection_wide_ack, "keeping", kept)
+    held = dataclasses.replace(
+        mail_world.sources["team-chat"], collection_wide_ack={"at": AT, "reader_count": 3}
+    )
+    mail_world.sources["team-chat"] = held
+    _store_mail(mail_world, _config(A), **{A: _evidence("shared")})
+    stamped: list[KnowledgeSource] = []
+
+    async def stamp(row: KnowledgeSource) -> None:
+        stamped.append(row)
+
+    monkeypatch.setattr(collection_wide_ack, "_write", stamp)
+    out = await catalog_admin.update_card(held, update(mailboxes=[A], description="Help"))
+    assert out.applied == [] and stamped == []
+    out = await catalog_admin.update_card(held, update(mailboxes=[A, B]))
+    [row] = stamped
+    assert row.ack_due_at and exposure.past_due(row.ack_due_at, utc_now())
+    assert [a.model_dump(exclude_none=True) for a in out.applied] == [
+        {"field": "collection_wide_ack", "reason": "acknowledgement_due"}
+    ]
+
+
+@pytest.mark.source_controls
 async def test_mail_fields_and_a_description_are_one_card_row(mail_world: CardWorld) -> None:
     _store_mail(mail_world, _config(A), **{A: _evidence("shared")})
     await catalog_admin.update_card(

@@ -83,7 +83,9 @@ class ProfileRenderInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     own sections.
     """
 
-    format: str = "xml"  # "xml" | "markdown"
+    # `xml` wraps each section in a `<section label=...>` tag; `markdown` puts it under a
+    # `## <label>` heading.
+    format: Literal["xml", "markdown"] = "xml"
     labels: list[str] | None = Field(
         default=None, fail_fast=True
     )  # if set, render only these labels in this order

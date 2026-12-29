@@ -393,7 +393,10 @@ def test_the_directory_refuses_a_move_of_an_org_that_is_not_active_and_placed_on
         (_found(state="deleting"), "is deleting: only an active org moves"),
         (_found(state=None), "is not in the directory"),
         (_found(move={**move, "to_cell": "eu-3"}), "goes elsewhere"),
-        (_found(move={**move, "state": "aborted"}), "loom cell move abort"),
+        (_found(move={**move, "state": "aborted"}), "run `loom cell move abort` to end it"),
+        (_found(move={**move, "state": "flipping"}), "run `loom cell move abort` to end it"),
+        # `abort` refuses a flipped move: removal ends it.
+        (_found(move={**move, "state": "flipped"}), "run `loom cell move remove` to end it"),
         (_found(cell="eu-3"), "placed on 'eu-3'"),
         # Before the first precopy, what the router's open would refuse.
         (_found(move=None, refusal="cell 'eu-2' is closed to new orgs"), "closed to new"),

@@ -1581,7 +1581,7 @@ async def test_a_card_write_adding_a_mailbox_withholds_the_source_until_renewed(
     acknowledgements the source is withheld until a person renews it, and before that it
     is due with no deadline and the acknowledgement dropped. Fails too when one that
     removes a mailbox, or adds one to a source holding no acknowledgement, writes the
-    source."""
+    source, or when a stamp answers no `applied` entry for the update to report."""
     written: list[KnowledgeSource] = []
 
     async def write(row: KnowledgeSource) -> None:
@@ -1591,10 +1591,12 @@ async def test_a_card_write_adding_a_mailbox_withholds_the_source_until_renewed(
     _gate(monkeypatch, person=False, keeping=True)
     ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
     acked = _assigned(collection_wide_ack=ack, upstream_rights={"value": "none"})
-    await cwa.stamp_mailboxes(acked, _HELP_SALES, _HELP)
-    await cwa.stamp_mailboxes(_assigned(upstream_rights={"value": "none"}), _HELP, _HELP_SALES)
+    assert await cwa.stamp_mailboxes(acked, _HELP_SALES, _HELP) == []
+    unacked = _assigned(upstream_rights={"value": "none"})
+    assert await cwa.stamp_mailboxes(unacked, _HELP, _HELP_SALES) == []
     assert written == []
-    await cwa.stamp_mailboxes(acked, _HELP, _HELP_SALES)
+    [applied] = await cwa.stamp_mailboxes(acked, _HELP, _HELP_SALES)
+    assert (applied.field, applied.reason) == ("collection_wide_ack", "acknowledgement_due")
     [row] = written
     assert cwa.state(row, mail=True) == "withheld" and row.collection_wide_ack == ack
     _gate(monkeypatch, person=False, keeping=False)

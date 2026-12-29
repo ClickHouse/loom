@@ -16379,6 +16379,7 @@ type KnowledgeSourceUpdateOutput struct {
 	ReadsAsPreview    Optional[[]ReadsAsLabel]                      `json:"reads_as_preview,omitempty"`
 	PreviewSHA256     *string                                       `json:"preview_sha256,omitempty"`
 	Mailboxes         Optional[[]KnowledgeSourceMailbox]            `json:"mailboxes,omitempty"`
+	Applied           *[]Applied                                    `json:"applied,omitempty"`
 	Profile           Optional[ProfileAnswer]                       `json:"profile,omitempty"`
 	Preview           Optional[ProfilePreview]                      `json:"preview,omitempty"`
 	GroupEvidence     Optional[KnowledgeSourceGroupEvidencePreview] `json:"group_evidence,omitempty"`
