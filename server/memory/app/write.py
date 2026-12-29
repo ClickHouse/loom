@@ -1290,23 +1290,26 @@ def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
 async def _class_as_read(w: _SetWrite) -> str:
     """The class a read of the version the request is served names with the people of its
     decision's active record (`decision_trust.class_with_people`), for a memory.pin that
-    restates a decision row (`_restating_pin`) and names another class than the row alone
-    is read by (`fenced_class`). A caller that pins a row it read sends that class back,
-    and `_stored_source` then keeps the stored one. This is the one record read of the
-    write path: '' for any other write, which reads none, a pin of another memory type
-    among them. '' too where the record's people were not read, for want of a record or
-    because the read failed (`decision_trust: people_unread` in `degraded`): the class
-    the request names is then stored, as on any write. Of the classes a read can name,
-    only `imported` over a stored `external` is looser than the stored one, since it ends
-    the row's hold (`probation`): a read names it where the record stores `imported` or
-    no known class, so a pin that names it keeps the stored class with no record read,
-    whatever the record stores now: a class a read may have named never ends a hold."""
+    restates a decision row (`_restating_pin`) and names a copied class the row alone is
+    not read by (`fenced_class`): a record adds a copied class to a read and no other,
+    and none to a row read as `imported`. A caller that pins a row it read sends that
+    class back, and `_stored_source` then keeps the stored one. This is the one record
+    read of the write path: '' for any other write, which reads none, a pin of another
+    memory type among them. '' too where the record's people were not read, for want of
+    a record or because the read failed (`decision_trust: people_unread` in `degraded`):
+    the class the request names is then stored, as on any write. Of the classes a read
+    can name, only `imported` over a stored `external` is looser than the stored one,
+    since it ends the row's hold (`probation`): a read names it where the record stores
+    `imported` or a class Loom does not know, so a pin that names it keeps the stored
+    class with no record read, whatever the record stores now: a class a read may have
+    named never ends a hold."""
     existing = w.existing
     requested = (getattr(w.input, "source_class", None) or "").strip()
     if (
         not _restating_pin(w)
         or existing.memory_type != "decision"
-        or requested in ("", _prov.fenced_class(existing.source_class))
+        or not _prov.names_copied(requested)
+        or _prov.fenced_class(existing.source_class) in (requested, "imported")
     ):
         return ""
     if (existing.source_class, requested) == ("external", "imported"):

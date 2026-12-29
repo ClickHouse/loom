@@ -25152,7 +25152,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the Postgres authority the commit stores the row N builds. **Rollback**: N-1 resets
       them on its next pin of a row and reads the versions N wrote; no step is needed.
       `tests/unit/test_pin_keeps_source.py` checks N's side; the mixed-version gate does
-      not check this rule.
+      not check this rule. A class the request sends back as a read of the row names it
+      is kept on N, not stored as sent (rule 1049).
 
 1009. **A tracker binding on Loom's store reads link tables**
       (`500_tracker_link_tables_gate.sql`, no statement;

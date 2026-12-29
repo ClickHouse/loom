@@ -245,7 +245,8 @@ def test_a_row_model_that_carries_a_records_people_names_the_records_copied_clas
         # A listing's row names the class it stores: one that stores none is read as
         # `imported` (`fenced_class`), under any record that stores a class.
         listing = model.names_stored_class
-        listings += [name.rsplit(".", 1)[1]] * listing
+        if listing:
+            listings.append(name.rsplit(".", 1)[1])
         for record_class in ("external", "imported"):
             served = _served_with_people(model, "", record_class)
             named = "imported" if listing else record_class

@@ -415,10 +415,10 @@ class MemoryGetOutput(
     # imported | external).
     actor: str = ""
     # The class the row is read by: asserted | extracted | observed | derived | imported |
-    # external, on a decision served with a copied record's people that record's copied
-    # class, whatever the row stores; '' when not found. A row that stores none or an
-    # unknown one is read as `imported`, and a `chunk:` key by its copied class, '' for
-    # Loom's own text.
+    # external, on a decision served with a copied record's people the copied class of
+    # the row and that record; '' for a `chunk:` of Loom's own text or no row. A row that
+    # stores none or an unknown one is read as `imported`, and a `chunk:` key by its
+    # copied class.
     source_class: str = ""
     # How the writer knows the fact: firsthand | reported | inferred; left out when the
     # writer stated none.
@@ -1956,9 +1956,9 @@ class MemoryGetByIdOutput(
     # Who wrote the live version and how it entered memory.
     actor: str = ""
     # The class the row is read by: asserted | extracted | observed | derived | imported |
-    # external, on a decision served with a copied record's people that record's copied
-    # class, whatever the row stores; '' when not found. A row that stores no class or an
-    # unknown one is read as `imported` (`provenance.fenced_class`).
+    # external; `imported` if it stores none; on a decision served with a copied record's
+    # people the copied class of the row and that record; '' when not found. A class
+    # Loom does not know is read as `imported` too (`provenance.fenced_class`).
     source_class: str = ""
     # The row's label, to a reader of the row: the namespaces it is hidden from readers
     # without, and the removals that lapsed. Absent for an unlabelled row.
