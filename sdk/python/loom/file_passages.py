@@ -145,14 +145,7 @@ _LIMITED = re.compile(
     r"without (?:opening|using|mentioning|checking|searching|reading|inspecting)"
     r" (?:the|this|that|your|my|our|their|an?)|"
     r"\w+\.(?:py|java|go|rs|[cm]?[jt]sx?))\b|"
-    # "The record does not include a stamp" reports a result. It limits nothing.
-    # The same words about the answer or the search itself do limit it.
-    r"\b(?:answers?|repl(?:y|ies)|results?|search(?:es)?) do(?:es)?(?: not|n['’]t) "
-    r"(?:open|search|check|include|want|need|show|list|look|mention|consider|access|inspect|touch|use)\b|"
-    r"\b(?:make sure|be sure|ensure)\b[^.?!]* do(?:es)?(?: not|n['’]t) "
-    r"(?:open|search|check|include|want|need|show|list|look|mention|consider|access|inspect|touch|use)\b|"
-    r"(?:(?<!\bdoes )(?<!\bdid )\b(?:not|never)|(?<!\bdoes)(?<!\bdid)n['’]t) "
-    r"(?:open|search|check|include|want|need|show|list|"
+    r"(?:\b(?:not|never)|n['’]t) (?:open|search|check|include|want|need|show|list|"
     r"look|mention|consider|access|inspect|touch|use)\b",
     re.I,
 )
@@ -179,17 +172,18 @@ _SEARCH_SCOPE = re.compile(
 )
 
 
-# "The receipts do not include a stamp" reports a result as "does not" does. The plural noun
-# opens its sentence, so "In all cases do not include it" stays a limit.
-_PLURAL_RESULT = re.compile(
-    r"(?:^|(?<=[.!?;] ))(?:the|my|our|some) (?:[a-z]+ )?"
-    r"(?!(?:answers|replies|results|searches) )[a-z]+s do(?: not|n['’]t) ",
+# "The record does not include a stamp" reports a result and limits nothing. The noun opens
+# its sentence, and it is neither the reply nor the search, whose content can be limited.
+_REPORTED_LACK = re.compile(
+    r"(?:^|(?<=[.!?;] ))(?:the|my|our|some|an?) (?:(?!(?:you|that|which|to)\b)[a-z-]+ ){0,2}"
+    r"(?!(?:answer|repl(?:y|ie)|response|result|search(?:e)?|suggestion|preview|list)s?\b)"
+    r"[a-z-]+ (?:does|did|do)(?: not|n['’]t) (?=(?:include|show|list|mention)\b)",
     re.I,
 )
 
 
 def _limited(context: str) -> bool:
-    return _LIMITED.search(_PLURAL_RESULT.sub("It does not ", context)) is not None
+    return _LIMITED.search(_REPORTED_LACK.sub("It would ", context)) is not None
 
 
 def restricted_report(query: str) -> bool:

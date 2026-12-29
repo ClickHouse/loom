@@ -1020,14 +1020,16 @@ def _claimed(query: str, catalog: FileCatalog) -> bool:
 
 
 def _can_rank_report(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
-    """Word ranking reads the checkout only for a request that no strict check claims."""
-    return (
-        (len(paths) >= 2 and bool(_report_question(query)))
-        or (
-            (file_passages.actions(query) is not None or bool(_aligned_question(query)))
-            and file_passage_links.covers(paths)
-        )
-    ) and not _claimed(query, catalog)
+    """Word ranking reads the checkout only for a request that no strict check claims. The
+    spelling check needs the same read and runs before a claim."""
+    pair = file_passages.actions(query)
+    covered = (pair is not None or bool(_aligned_question(query))) and file_passage_links.covers(
+        paths
+    )
+    if pair and covered and file_spelling_pairs.reported(pair[0]):
+        return True
+    ranks = covered or (len(paths) >= 2 and bool(_report_question(query)))
+    return ranks and not _claimed(query, catalog)
 
 
 def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
@@ -2595,23 +2597,22 @@ class SourceCatalog:
             return _locations(query, (chosen,))
         return self._report_paths(query)
 
+    def _spelling_paths(self, pair: tuple[str, str, str]) -> tuple[str, ...] | None:
+        if not self._spellings or not file_spelling_pairs.reported(pair[0]):
+            return None
+        ranked = file_passage_terms.ranked(self._passage_docs, pair, _digest)
+        return file_spelling_pairs.select(pair, self._spellings, ranked)
+
     def _action_paths(self, query: str, actions: tuple[str, str, str]) -> tuple[str, ...]:
         context, left, right = actions
 
         def ranked(*text: str) -> list[file_passages.Match]:
             return file_passage_terms.ranked(self._passage_docs, text, _digest)
 
-        whole = ranked(*actions)
-        if (
-            self._spellings
-            and (spelling := file_spelling_pairs.select(actions, self._spellings, whole))
-            is not None
-        ):
-            return spelling
         first = file_passage_terms.terms(left, _digest)
         second = file_passage_terms.terms(right, _digest)
         selected = file_passage_pairs.select(
-            whole,
+            ranked(*actions),
             ranked(left),
             ranked(right),
             ranked(context) if context else [],
@@ -2657,6 +2658,8 @@ class SourceCatalog:
         aligned = "" if paths or pair or question else _aligned_question(query)
         if not (pair or question or aligned):
             return paths
+        if pair and (spelling := self._spelling_paths(pair)) is not None:
+            return spelling
         # The strict checks have all declined by now. Ranking cannot overrule the one that owns it.
         if not paths and _claimed(query, self.catalog):
             return ()

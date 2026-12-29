@@ -186,6 +186,7 @@ ENDS_SEARCH = frozenset(
         "file_field_writes",
         "file_headers",
         "file_reported_owner",
+        "file_spelling_pairs",
         "file_writer_flags",
     }
 )

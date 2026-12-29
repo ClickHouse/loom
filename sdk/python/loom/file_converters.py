@@ -125,7 +125,8 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Request | None:
 _SCALED = re.compile(
     r"\b(?:before|after) (?:rescaling|scaling|conversion|converting)"
     r"(?:(?: (?:the |its )?(?:inputs?|values?|arguments?|it))?(?: (?:to|into) [a-z]+)?|"
-    r" (?:the |its )?[a-z]+ (?:to|into) [a-z]*(?:grams?|meters?|seconds?))(?= *(?:[,;?.]|and\b|$))",
+    r" (?:the |its )?[a-z]+ (?:to|into) (?:kilo|milli|micro|nano|centi)?"
+    r"(?:grams?|meters?|seconds?))(?= *(?:[,;?.]|and\b|$))",
     re.I,
 )
 
