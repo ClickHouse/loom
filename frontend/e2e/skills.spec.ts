@@ -305,8 +305,9 @@ test("a new skill is saved as a draft, reopened and deleted", async ({ page }) =
   const calls = await installSkills(page);
   await page.goto("/skills", { waitUntil: "domcontentloaded" });
 
-  // No namespace holds a skill yet: the empty state offers the one New skill.
-  await expect(page.getByText("No skills yet")).toBeVisible();
+  // The server includes one built-in skill and this namespace has none of its own.
+  await expect(page.getByText("1 built-in skill", { exact: true })).toBeVisible();
+  await expect(page.getByText("No skills saved in this namespace")).toBeVisible();
   await page.getByRole("button", { name: "New skill" }).click();
   const editor = page.getByRole("dialog", { name: "New skill" });
   await editor.getByLabel("SKILL.md").fill(TEXT);
@@ -360,7 +361,7 @@ test("a new skill is saved as a draft, reopened and deleted", async ({ page }) =
   await confirm.getByRole("button", { name: "Done" }).click();
 
   // Back on the list, which no longer holds it.
-  await expect(page.getByText("No skills yet")).toBeVisible();
+  await expect(page.getByText("No skills saved in this namespace")).toBeVisible();
   await expect(page.getByRole("list", { name: "Skills", exact: true })).toHaveCount(0);
 });
 
