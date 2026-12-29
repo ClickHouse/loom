@@ -26,7 +26,7 @@ from server.knowledge.domain.access_groups import AccessScope, HeadTerms, Mirror
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import access_groups as store
-from server.knowledge.store import group_members, mirrors, sources
+from server.knowledge.store import group_members, mirrors, permission_feeds, sources
 
 ORG = "fg-access"
 ANA = ReaderIdentity("ana", frozenset({"ana@fg.example"}), frozenset({"fg.example"}))
@@ -35,8 +35,10 @@ _CANDIDATES = "SELECT access_group FROM heads"
 
 
 async def _source(mirror: str, at: datetime) -> KnowledgeSource:
-    """A mirrored source with a current listing, in a namespace of its own, so a run on
-    stores an earlier run wrote finds its namespace with no other mirror."""
+    """A mirrored source with a current permissions listing, which a Drive source in a
+    content namespace dates its feed by (`permission_feeds.listed`), in a namespace of its
+    own, so a run on stores an earlier run wrote finds its namespace with no other
+    mirror."""
     namespace, name = f"docs-{mirror[-6:]}", f"drive-{mirror[-6:]}"
     await sources.insert_source(
         KnowledgeSource(
@@ -55,6 +57,8 @@ async def _source(mirror: str, at: datetime) -> KnowledgeSource:
     src = await sources.get_source(ORG, namespace, name)
     assert isinstance(src, KnowledgeSource), src
     await mirrors.record_listing(ORG, mirror, src.source_id, src.name, at)
+    key = permission_feeds.FeedKey(ORG, mirror, src.source_id)
+    await permission_feeds.listed(key, started_at=at, cursor="fault-gate")
     return src
 
 
