@@ -951,8 +951,9 @@ async def refuse_drawn_from_other_items(
     reads attribute it (`item_reads_for_write`, whose own refusals pass through) to any
     item but the one the decision is read through (`own`, asked only once the reads hold
     an item; None leaves every item another): 422 `derived_from_mirror` with
-    `DECISION_FROM_OTHER_ITEMS_TEXT` (`_refuse_drawn`), naming those items only to a
-    caller every one of their lists admits. Each read of the decision checks the list of
+    `DECISION_FROM_OTHER_ITEMS_TEXT` (`_refuse_drawn`), naming at most
+    `write_label_max_items` of those items and counting them all only to a caller every
+    one of their lists admits. Each read of the decision checks the list of
     its own item as it stands, and neither the decision nor its review records keep any
     other item, so text drawn from one is refused whatever its list admits now. Nothing
     with no writer."""
@@ -965,15 +966,18 @@ async def refuse_drawn_from_other_items(
         return
     shown = others[: int(settings.write_label_max_items)]
     named = [_item_ref(i) for i in shown] if await _caller_admitted(ctx.org, others) else None
-    _refuse_drawn(ctx, DECISION_FROM_OTHER_ITEMS_TEXT, items=named)
+    _refuse_drawn(ctx, DECISION_FROM_OTHER_ITEMS_TEXT, items=named, items_total=len(others))
 
 
-def _refuse_drawn(ctx: WriteContext, text: str, *, items: Sequence[str] | None = None) -> NoReturn:
-    """422 `derived_from_mirror` with `text` and `items`, counted as a refused write drawn
-    from a mirror unless it is a dry run, which stores nothing."""
+def _refuse_drawn(
+    ctx: WriteContext, text: str, *, items: Sequence[str] | None = None, items_total: int = 0
+) -> NoReturn:
+    """422 `derived_from_mirror` with `text`, and `items` with `items_total` when the
+    items are named, counted as a refused write drawn from a mirror unless it is a dry run,
+    which stores nothing."""
     if not ctx.dry_run:
         metrics.count_write_derived_from_mirror("refused", cast(Principal, ctx.principal).kind)
-    raise DerivedFromMirrorError(text, namespaces=(), items=items)
+    raise DerivedFromMirrorError(text, namespaces=(), items=items, items_total=items_total)
 
 
 async def _identity_held_s(ctx: WriteContext, ev: rules.ItemEvidence) -> int:

@@ -27561,7 +27561,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `labels.refuse_drawn_from_other_items`). N stores a correction, note or reason for
       a per-item decision in place when the reviewer's per-item reads hold only its own
       item, and refuses text drawn from any other item 422 `derived_from_mirror` with
-      `items`. N-1 refuses such text from a reviewer with any per-item read
+      `items` and `items_total`. N-1 refuses such text from a reviewer with any per-item read
       (`labels.refuse_drawn_from_items`), or answers the id as missing (rule 1040), so a
       review that lands on N-1 refuses where N stores: it writes nothing, and neither
       build stores text drawn from an item the decision's reads do not check. N-1 has no

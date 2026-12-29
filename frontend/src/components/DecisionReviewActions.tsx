@@ -82,6 +82,10 @@ export const REASON_DRAWN_FROM_ITEMS_LINE =
 /** Whether `e` refuses a review's text as drawn from restricted documents. */
 const drawnFromItems = (e: unknown): e is ApiError =>
   e instanceof ApiError && e.detail.reason === "derived_from_mirror";
+/** "Drawn from: …", the documents such a refusal names (at most `write_label_max_items`,
+ *  counted in `items_total`), only to a person every one of their lists admits. */
+const drawnFromLine = (e: ApiError) =>
+  keptItems(e.detail.items as string[] | undefined, e.detail.items_total as number | undefined);
 
 export interface ReviewFields {
   review_actions?: string[];
@@ -660,7 +664,7 @@ function EditDialog({
     } catch (e) {
       if (stop.signal.aborted || !drawnFromItems(e)) return; // the save answers any other refusal
       setNotice(true);
-      setDrawnFrom(keptItems(e.detail.items as string[] | undefined));
+      setDrawnFrom(drawnFromLine(e));
     }
   };
   const set = (name: keyof Draft) => (value: string) => {
@@ -686,7 +690,7 @@ function EditDialog({
         onRefused();
       } else if (drawnFromItems(e)) {
         setError(DRAWN_FROM_ITEMS_LINE);
-        setDrawnFrom(keptItems(e.detail.items as string[] | undefined));
+        setDrawnFrom(drawnFromLine(e));
       } else setError(refusalLine(e));
     }
   };

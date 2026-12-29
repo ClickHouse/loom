@@ -775,8 +775,9 @@ async def test_review_text_drawn_from_another_item_is_refused_whatever_its_list_
     """Fails when review text drawn from an item other than the one the decision is read
     through passes, even with every reader of the decision on that item's list: the
     decision keeps no record of that item, so no later read checks its list. Fails too
-    when the refusal is in another text, names the items to a caller one of their lists
-    leaves out or more of them than `write_label_max_items`, or is counted on a dry run."""
+    when the refusal is in another text, names or counts the items to a caller one of
+    their lists leaves out, names more of them than `write_label_max_items` or counts
+    fewer than all, or is counted on a dry run."""
     monkeypatch.setattr(settings, "write_label_max_items", 1)
     person_read(1, 2, 3)
     with pytest.raises(DerivedFromMirrorError) as e:
@@ -784,11 +785,14 @@ async def test_review_text_drawn_from_another_item_is_refused_whatever_its_list_
     detail = e.value.to_detail()
     assert detail["message"] == labels.DECISION_FROM_OTHER_ITEMS_TEXT
     assert detail["items"] == [f"knowledge:{MIRROR}/https://docs.example.com/2"]
+    assert detail["items_total"] == 2
     assert world.checks == [] and world.counted == [("refused", "person")]
     world.caller_admitted = False
     with pytest.raises(DerivedFromMirrorError) as e:
         await _refuse_other(dry_run=True)
-    assert "items" not in e.value.to_detail() and world.counted == [("refused", "person")]
+    detail = e.value.to_detail()
+    assert "items" not in detail and "items_total" not in detail
+    assert world.counted == [("refused", "person")]
 
 
 async def test_review_text_of_a_decision_read_through_no_item_is_refused_for_any_read(

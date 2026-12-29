@@ -461,7 +461,8 @@ class ValidationError(LoomServerError):
     `decision.review` correction, note or reject reason for text per-item reads attribute,
     which a decision and its reviews, stored in the namespace itself, cannot carry; for a
     per-item decision, only for reads of an item other than the one it is read through,
-    with `items` naming those items to a caller every one of their lists admits.
+    with `items` naming those items, at most `write_label_max_items`, and `items_total`
+    counting them, to a caller every one of their lists admits.
     `knowledge.source.worker.put` answers `derivation_required` (cause `derived_source`)
     for an upload its derived source needs a declaration for, `derived_from_mirror` for a
     mirror's copy whose label names or drops a namespace, and `label_too_wide` (cause
@@ -533,12 +534,18 @@ class DerivedFromMirrorError(ValidationError):
     A write that stores content takes such reads into its per-item entries instead
     (`PerItemLabelOverLimitError` past the most one row carries). `items` names, as
     `derived_from` does, the documents review text of a decision stored in a mirror drew on
-    beside the decision's own, sent only to a caller every one of their lists admits."""
+    beside the decision's own, at most `write_label_max_items` of them, and `items_total`
+    counts them all, both sent only to a caller every one of their lists admits."""
 
     def __init__(
-        self, message: str, *, namespaces: Sequence[str], items: Sequence[str] | None = None
+        self,
+        message: str,
+        *,
+        namespaces: Sequence[str],
+        items: Sequence[str] | None = None,
+        items_total: int = 0,
     ) -> None:
-        named = {} if items is None else {"items": list(items)}
+        named = {} if items is None else {"items": list(items), "items_total": items_total}
         super().__init__(
             message, reason="derived_from_mirror", namespaces=list(namespaces), **named
         )

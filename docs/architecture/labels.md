@@ -3217,9 +3217,10 @@ once the reads hold an entry. The text is stored in place when no entry is left.
 entry of any other item refuses it 422 `derived_from_mirror`, whatever that item's list
 admits now: neither the decision nor its review records keep the item, so no later read
 would check its list again, and no removal of it would find the text. The refusal says
-the decision is served by its own item's list alone, and `items` names the other items
-only to a caller every one of their lists admits (`labels._caller_admitted`). Nothing is
-kept or labelled: the decision has one row, read by one list. A correction's `dry_run`
+the decision is served by its own item's list alone, and `items` names the first
+`write_label_max_items` of the other items, with `items_total` counting them all, only to
+a caller every one of their lists admits (`labels._caller_admitted`). Nothing is kept or
+labelled: the decision has one row, read by one list. A correction's `dry_run`
 runs this check and what the correction changes (`decision_review._dry_correct`: no
 change, a key change, the people-field rollout gate) without the review lease, the
 served-row note or any write; the blacklist and the version's other checks run on the

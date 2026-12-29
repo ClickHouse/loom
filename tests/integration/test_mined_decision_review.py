@@ -8,8 +8,8 @@ reads no decision before or after. Its dry run, sent first, answers the decision
 stands and changes no row, record, review, label set, item set or run read. Once x also
 read `Q`, the correction and its dry run are refused 422 `derived_from_mirror`, naming
 `Q` to x, whom its list admits, and write nothing; `dry_run` with another action is
-refused before anything is read. The cases read the stored rows from ClickHouse, so they
-skip under the Postgres authority, as `served` does.
+refused before anything is written. The cases read the stored rows from ClickHouse, so
+they skip under the Postgres authority, as `served` does.
 """
 
 from __future__ import annotations
@@ -176,8 +176,8 @@ async def test_text_drawn_from_another_item_is_refused_and_writes_nothing(
 ) -> None:
     """Fails when a correction, or its dry run, drawn from an item other than the one the
     decision is read through is stored or answered as storable, when the refusal does not
-    name that item to a reviewer its list admits, or when it changes anything; and when
-    `dry_run` is taken with another action."""
+    name and count that item to a reviewer its list admits, or when it changes anything;
+    and when `dry_run` is taken with another action."""
     w = writes.w
     key, mid = await _mined(w)
     await writes.read(w.item_p, w.item_q)
@@ -190,8 +190,14 @@ async def test_text_drawn_from_another_item_is_refused_and_writes_nothing(
         assert r.status_code == 422, r.text[:400]
         refused = detail(r)
         assert (refused["code"], refused["reason"]) == ("VALIDATION_FAILED", "derived_from_mirror")
-        assert refused["items"] == named, refused
-    other = {"namespace": ENG, "memory_id": mid, "action": "confirm", "dry_run": True}
+        assert (refused["items"], refused["items_total"]) == (named, 1), refused
+    other = {
+        "namespace": ENG,
+        "memory_id": mid,
+        "action": "confirm",
+        "if_match_sha256": before["content_sha256"],
+        "dry_run": True,
+    }
     r = await _post(w, "xw", "decision.review", other)
     assert r.status_code == 422, r.text[:400]
     assert (detail(r)["reason"], detail(r)["field"]) == ("dry_run", "dry_run")

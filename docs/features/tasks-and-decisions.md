@@ -1269,7 +1269,8 @@ from, and a pending revision stated in another item shows only its origin, its q
   place, for the people its item's list admits. Text drawn from any other restricted document is refused 422
   `derived_from_mirror`, writing nothing, even when that document's list admits every reader of the decision today:
   the decision keeps no record of the other document, so a later change to its list could not be applied. The
-  refusal's `items` names those documents only to a caller every one of their lists admits.
+  refusal's `items` names at most `write_label_max_items` of those documents, and `items_total` counts them, only to a
+  caller every one of their lists admits.
 
 In the Review queue's **Decisions** tab the entry is the line **N private decisions have an owner who can no longer
 read them.** with **Show decisions**, which sets the filter (`kind=owner_unadmitted`, the chip **Owner can't read it:

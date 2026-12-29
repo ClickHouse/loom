@@ -1000,6 +1000,7 @@ async def _review(
         return decided, rule
     record = _repeated(action, records, actor, facts, offer.actions, mark=mark)
     changed = record is None
+    before = derive_confirmation(records, current_sha256=sha, head_actor=facts.head_actor)
     after: MemoryRow | None = head
     pending: PublicationPending | None = None
     if record is not None:
@@ -1014,9 +1015,7 @@ async def _review(
         # After the repeats: a retry is not refused by what changed since.
         _check_offered(action, head, reads, offer, origin=origin)
         if input.dry_run:
-            dry = await _dry_correct(
-                input, head, records, actor, sha, offer.participant, collection
-            )
+            dry = await _dry_correct(input, head, before, actor, sha, offer.participant, collection)
             return dry, rule
         record, after, pending = await _dispatch(
             input, head, records, actor, sha, offer.participant, mark=mark, collection=collection
@@ -1026,7 +1025,6 @@ async def _review(
         await _converge(after, stored, reads.edges, caller=actor, cause=action)
     if pending is not None:
         raise pending  # committed and converged; ClickHouse does not hold the version yet
-    before = derive_confirmation(records, current_sha256=sha, head_actor=facts.head_actor)
     out = await _answer(after or head, stored, record, changed=changed, sha=sha, action=action)
     if before.state not in _CHECKED and out.confirmation.state in _CHECKED:
         out.check_flags_reviewed = _flag_count(reads)
@@ -1465,7 +1463,7 @@ async def _correction(input: DecisionReviewInput, head: MemoryRow) -> _Correctio
 async def _dry_correct(
     input: DecisionReviewInput,
     head: MemoryRow,
-    records: Sequence[ReviewRecord],
+    confirmation: Confirmation,
     actor: str,
     sha: str,
     participant: bool,
@@ -1474,27 +1472,17 @@ async def _dry_correct(
     """A correction's dry run, past the checks the review made: whether its text may be
     stored (`_refuse_drawn_text`, refusing as the correction would) and what it changes
     (`_correction`: no_change, key_change, the people-field rollout gate), then the
-    decision as it stands, from the head and records already read. The checks of the
-    version itself (the blacklist, sensitivity and attribute screening, a per-item owner)
-    run on the save alone. Nothing is stored, and no row is noted as served: the answer
-    holds no text."""
+    decision as it stands, from the head read and the `confirmation` its records derive.
+    The checks of the version itself (the blacklist, sensitivity and attribute screening,
+    a per-item owner) run on the save alone. Nothing is stored, and no row is noted as
+    served: the answer holds no text."""
     await _refuse_drawn_text(input, head, collection)
     await _correction(input, head)
-    facts = row_facts(head, current_sha256=sha)
-    return DecisionReviewOutput(
-        changed=False,
-        memory_id=str(head.memory_id),
-        namespace=head.namespace,
-        source_class=copied_of(head.source_class),
-        version=int(head.version or 0),
-        content_sha256=sha,
-        status=str(head.status or "active"),
-        confirmation=derive_confirmation(records, current_sha256=sha, head_actor=facts.head_actor),
-        actor=actor,
-        sha256_before=sha,
-        participant=participant,
-        dry_run=True,
+    out = _stands(
+        head, sha, confirmation, changed=False, actor=actor, sha_before=sha, participant=participant
     )
+    out.dry_run = True
+    return out
 
 
 async def _live_writer(head: MemoryRow) -> WriterRecord:
@@ -2051,26 +2039,20 @@ async def _answer(
     confirmation: Confirmation = derive_confirmation(
         adopted(read, facts), current_sha256=now_sha, head_actor=facts.head_actor
     )
-    status = str(now.status or "active")
-    withdrawn = record if action == "withdraw" else None
-    out = DecisionReviewOutput(
+    out = _stands(
+        now,
+        now_sha,
+        confirmation,
         changed=changed,
-        memory_id=str(now.memory_id),
-        namespace=now.namespace,
-        source_class=copied_of(now.source_class),
-        version=int(now.version or 0),
-        content_sha256=now_sha,
-        status=status,
-        confirmation=confirmation,
-        review_id=record.review_id if record is not None else "",
         actor=record.actor if record is not None else trust.fold_principal(deciding_actor()),
-        sha256_before=sha,
+        sha_before=sha,
         participant=record.participant if record is not None else False,
-        reopened=withdrawn is not None
-        and status == "active"
-        and reopens(withdrawn, [*records, *read]),
-        as_admin=withdrawn is not None and AS_ADMIN in withdrawn.fields,
     )
+    if record is not None:
+        out.review_id = record.review_id
+        if action == "withdraw":
+            out.reopened = out.status == "active" and reopens(record, [*records, *read])
+            out.as_admin = AS_ADMIN in record.fields
     people = action in ("confirm", "correct", "accept") and now.sensitivity != "high"
     if people and await decision_gates.people_ready():
         active = await _active_record(now)
@@ -2086,6 +2068,34 @@ async def _answer(
             out.stored_people = DecisionPeopleOut()
             out.stored_people.set_people(served, addresses)
     return out
+
+
+def _stands(
+    row: MemoryRow,
+    sha: str,
+    confirmation: Confirmation,
+    *,
+    changed: bool,
+    actor: str,
+    sha_before: str,
+    participant: bool,
+) -> DecisionReviewOutput:
+    """A review's answer for the decision `row` as it stands, at content `sha` with
+    `confirmation`: whether the review `changed` it, by `actor`, over the content
+    `sha_before`, and whether the caller took part (`participant`)."""
+    return DecisionReviewOutput(
+        changed=changed,
+        memory_id=str(row.memory_id),
+        namespace=row.namespace,
+        source_class=copied_of(row.source_class),
+        version=int(row.version or 0),
+        content_sha256=sha,
+        status=str(row.status or "active"),
+        confirmation=confirmation,
+        actor=actor,
+        sha256_before=sha_before,
+        participant=participant,
+    )
 
 
 def review_audit_subject(inp: DecisionReviewInput, out: dict[str, Any]) -> dict[str, Any]:
