@@ -775,31 +775,34 @@ async def test_unchanged_material_is_not_shown_twice(world: _World) -> None:
 
 
 @pytest.mark.parametrize(
-    "metadata",
+    ("metadata", "remembered"),
     [
-        {"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"},
-        {"source_kind": "gdrive", "source_name": "plans"},
-        None,
+        ({"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"}, True),
+        ({"source_kind": "gdrive", "source_name": "plans"}, True),
+        (None, False),
     ],
     ids=["stamped", "drive-copy", "no-row"],
 )
 async def test_a_copy_of_a_rolling_source_is_not_drafted_from(
-    world: _World, metadata: dict[str, Any] | None
+    world: _World, metadata: dict[str, Any] | None, remembered: bool
 ) -> None:
     """Fails when a draft, which outlives its passages, is made from a copy Loom keeps
     only for its source's window: a Drive copy (stamped, or written before the stamp
     existed) or a document whose row is not read ends `rolling_source` with no call and
-    no candidate, and a second pass over the same material is `unchanged`."""
+    no candidate. A second pass over the same material is `unchanged` where the row's own
+    mark decided it, and checks a row not read again."""
     world.documents[DOC] = metadata
     gap = _gap()
     first = world.walk((gap, [_hit()]))
     work = await world.step(first)
     assert _codes(first) == ["rolling_source"] and world.prompts == [] and world.queue == {}
     assert world.document_reads == [[(NS, DOC)]] and work.llm_calls == 0
+    assert bool(first.shown) is remembered
     world.remember(first)
     second = world.walk((gap, [_hit()]))
     await world.step(second)
-    assert _codes(second) == ["unchanged"] and world.prompts == []
+    assert _codes(second) == ["unchanged" if remembered else "rolling_source"]
+    assert world.prompts == [] and len(world.document_reads) == (1 if remembered else 2)
 
 
 @pytest.mark.parametrize(
@@ -831,6 +834,25 @@ async def test_an_unstamped_worker_fed_copy_is_drafted_from_only_off_its_sources
     drafted = code == "drafted"
     assert len(world.prompts) == work.llm_calls == int(drafted) and bool(world.queue) is drafted
     assert bool(world.failures) is (code == "store_busy")
+
+
+async def test_a_copy_its_sources_window_no_longer_binds_is_drafted_from(world: _World) -> None:
+    """Fails when `rolling_source` that a source's window decided is remembered with the
+    material: an unstamped worker-fed copy is rolling only while its source's terms bind
+    its copies, so once they bind none the same material is drafted from at the next pass
+    rather than answered `unchanged`."""
+    world.documents[WORKER_COPY] = {"source_kind": "mcp", "source_name": "threads"}
+    world.window = Rolling(7, True, worker_fed=True)
+    gap = _gap()
+    first = world.walk((gap, [_hit(uri=WORKER_COPY)]))
+    await world.step(first)
+    assert _codes(first) == ["rolling_source"] and first.shown == {} and world.prompts == []
+    world.remember(first)
+    world.window = None
+    second = world.walk((gap, [_hit(uri=WORKER_COPY)]))
+    work = await world.step(second)
+    assert _codes(second) == ["drafted"] and work.llm_calls == 1 and len(world.queue) == 1
+    assert world.window_reads == [["threads"], ["threads"]]
 
 
 async def test_copies_of_rolling_sources_take_no_call_and_pass_no_gate(world: _World) -> None:
