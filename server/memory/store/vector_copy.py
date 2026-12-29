@@ -226,15 +226,16 @@ def _fact_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
 FactKey = tuple[str, str, str, str]
 
 
-def fact_key(row: Mapping[str, Any]) -> FactKey:
-    """The memory key of a candidate row of a graph or a copy: what a `memory_ivf`
-    candidate read proposes."""
+def fact_candidate_key(row: Mapping[str, Any]) -> FactKey:
+    """The memory key a candidate row of a graph or a copy proposes
+    (`Copy.candidate_key`): a `memory_ivf` row's key (`_fact_key`) without its scope,
+    version and leg."""
     return (str(row["agent"]), str(row["user_id"]), str(row["session_id"]), str(row["memory_key"]))
 
 
 def _fact_dead_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
     """A dead `memory_ivf` row's key within its scope (`_FACT_DEAD_KEY`)."""
-    return (*fact_key(row), int(row["version"]))
+    return (*fact_candidate_key(row), int(row["version"]))
 
 
 FACTS: Final = Copy(
@@ -305,7 +306,7 @@ FACTS: Final = Copy(
         f"DELETE FROM {COPY_TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
     ),
     key_of=_fact_key,
-    candidate_key=fact_key,
+    candidate_key=fact_candidate_key,
     dead_key=_fact_dead_key,
     # below every key: no memory key is empty
     first_dead=("", "", "", "", 0),

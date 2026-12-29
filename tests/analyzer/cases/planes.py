@@ -1211,8 +1211,8 @@ async def _memory_shadow_clusters(ch: RecordingCH, c: dict[str, Any]) -> None:
     rows by label set and cluster, the rows each set of its memories gives the copy, a
     training sample of one set, streamed, a set's rewrite batch, recall sample and kept
     vectors, and the read of its key ranges, each whole or within routed clusters, codes
-    first and at full precision; and the state of its build unit under its target and a
-    purge request of the shadow."""
+    first and at full precision; and the state of its build unit under its target, read
+    alone and as a pass reads every due target's, and a purge request of the shadow."""
     from unittest import mock
 
     from server.core.vectors.index import state as S
@@ -1251,6 +1251,7 @@ async def _memory_shadow_clusters(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     unit = MEMORY_INDEX.shadow_unit
     await S.build_state(unit, ORG, NS, ch=ch)
+    await S.build_states(unit, pairs=[(ORG, NS)], ch=ch)
     await S.request_purge(MEMORY_INDEX, ORG, shadow, actor="worker", ch=ch)
 
 

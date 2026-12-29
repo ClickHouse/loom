@@ -29,7 +29,8 @@ before no read routes by what it deletes; a failed build begun again before its 
 period, or a ready one that names no generation left as it is; an hourly look that
 misses a set grown, a fresh tier outgrown or a generation lost, or whose walk the budget
 cut starts again from the first key in the next pass or stamps the look done; a progress
-base that counts rows no rewrite moves; a failure not counted;
+base that counts rows no rewrite moves; a failure not counted; a pass that reads each
+due target's unit in a statement of its own;
 and a stamp that writes a fill's cursor or a check's recall reference, at a batch the
 fill copies, a check's end or a purge, or a cut check or fill whose reset moved that
 writes the row at all; a fill that ends past a batch it copied and leaves the next pass
@@ -48,7 +49,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from server.core import naming
+from server.core import instances, naming, org_registry
 from server.core.vectors.index import budget, build, methods, thresholds, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -1127,6 +1128,68 @@ async def test_a_settled_build_begins_again_after_a_failure_or_once_its_generati
 
     assert await world.turn(t) == ("begun" if begins else value)
     assert world.begun == int(begins) and world.writes == []
+
+
+async def test_a_pass_reads_every_due_target_s_unit_in_one_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pass reads the build units of all its due targets at once, however many
+    shadows are set to `ivf`: most are settled builds whose turn writes nothing, such as
+    a served shadow younger than its hourly look, and no unit is read alone."""
+    targets = [TARGET, "ops"]
+    slots = {
+        (ORG, ns, slot): {"org": ORG, "namespace": ns, "slot": slot, **row}
+        for ns in targets
+        for slot, row in (
+            (methods.MEMORY_SHADOW_METHOD_SLOT, {"value": vi.IVF, "detail": {}, "age_ms": 10**9}),
+            (methods.MEMORY_SHADOW_BUILD_SLOT, {"value": vi.READY, "detail": {}, "age_ms": 0}),
+            (methods.MEMORY_SHADOW_GENERATION_SLOT, _named(7)),
+        )
+    }
+    read: list[tuple[Any, list[tuple[str, str]] | None]] = []
+
+    async def read_slots(spec: Any, wanted: list[str], **_: Any) -> list[dict[str, Any]]:
+        assert spec is MEMORY_INDEX and wanted == list(app.SLOTS)
+        return list(slots.values())
+
+    async def build_states(spec: Any, *, pairs: Any = None, **_: Any) -> list[vi.IndexState]:
+        read.append((spec, pairs))
+        detail = {"method": vi.IVF, "reset": RESET, "model": MODEL, "generation": 7}
+        return [
+            vi.index_state(
+                {
+                    "org": org,
+                    "namespace": ns,
+                    "build": vi.READY,
+                    "build_detail": json.dumps(detail),
+                    "reset": RESET,
+                    "audited_at_age_ms": 0,
+                }
+            )
+            for org, ns in pairs
+        ]
+
+    async def build_state(*_: Any, **__: Any) -> vi.IndexState:
+        raise AssertionError("a pass reads no unit alone")
+
+    async def none_below(ch: Any, migration: int) -> tuple[int, bool]:
+        return 0, False
+
+    async def flights() -> budget.Flights:
+        return budget.Flights()
+
+    patch = monkeypatch.setattr
+    patch(index_state, "read_slots", read_slots)
+    patch(index_state, "build_states", build_states)
+    patch(index_state, "build_state", build_state)
+    patch(org_registry, "takes_work", lambda org, refused: True)
+    patch(instances, "read_below", none_below)
+    patch(app, "get_client", lambda: None)
+    patch(app, "get_embedder", lambda: types.SimpleNamespace(model_name=MODEL, dim=2))
+    after = build.AfterPass([], time.monotonic(), [], flights)
+
+    assert await app.run_once(after) == {"shadow_ivf.ready": 2}
+    assert read == [(app.UNIT, [(ORG, "ops"), (ORG, TARGET)])]
 
 
 @pytest.mark.parametrize(

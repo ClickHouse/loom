@@ -495,7 +495,7 @@ async def _shadow_keys(
         )
         _skips.put(_shadow_skip(q), True)
         return vi.SKIP_FAILED
-    return tuple(map(copy_repo.fact_key, rows)), sum(int(r["n"]) for r in rows) >= count
+    return tuple(map(copy_repo.fact_candidate_key, rows)), sum(int(r["n"]) for r in rows) >= count
 
 
 def _beside(q: SearchQuery, plan: MemoryLegPlan, shadow: ShadowKeys | str) -> MemoryLegPlan:
@@ -748,7 +748,9 @@ async def _graph(q: SearchQuery, count: int, fallback: str | None, scan: Method)
         return _scanned(q, scan, vi.SKIP_FAILED)
     full = sum(int(r["n"]) for r in rows) >= count
     leg = LegPlan(q.namespace, "hnsw", count=count, fallback=fallback)
-    return MemoryLegPlan(leg, scan, tuple(map(copy_repo.fact_key, rows)), full, scope=q.scope)
+    return MemoryLegPlan(
+        leg, scan, tuple(map(copy_repo.fact_candidate_key, rows)), full, scope=q.scope
+    )
 
 
 async def _narrowed_count(
@@ -855,7 +857,7 @@ async def _clustered(
     full = sum(int(r["n"]) for r in rows) >= count
     leg = LegPlan(q.namespace, "ivf", count=count, fallback=fallback)
     return MemoryLegPlan(
-        leg, scan, tuple(map(copy_repo.fact_key, rows)), full, clamped, scope=q.scope
+        leg, scan, tuple(map(copy_repo.fact_candidate_key, rows)), full, clamped, scope=q.scope
     )
 
 
@@ -1064,7 +1066,7 @@ def _peer_page(
             continue
         if not row_in_read_scope(read_scope, r["user_id"], r["session_id"]):
             continue
-        key = copy_repo.fact_key(r)
+        key = copy_repo.fact_candidate_key(r)
         if key in keys:
             continue
         if len(keys) == limit:

@@ -91,7 +91,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Final, cast
 
 from server.core import governance_journal, instances, naming, org_registry
-from server.core.background import bounded_gather, gather_or_cancel
+from server.core.background import gather_or_cancel
 from server.core.ch import get_client, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
@@ -136,7 +136,6 @@ RECALL_REFERENCE: Final = "recall_reference"
 # writes the row before it reads the reset that stops the turn, and an erasure may have
 # deleted the row since the pass read it, so a stamp writes neither.
 _MEMORY_KEYS: Final = (_CURSOR, RECALL_REFERENCE)
-_STATE_READS: Final = 8  # not a setting: targets' state reads a pass keeps in flight
 
 
 class _Turn:
@@ -297,9 +296,8 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
         flights=await after.flights(),
         started=after.started,
     )
-    states = await bounded_gather(
-        _STATE_READS, (index_state.build_state(UNIT, org, target) for org, target in due)
-    )
+    # One statement for every due target: most are settled builds a turn leaves as they are.
+    states = await index_state.build_states(UNIT, pairs=due)
     outcome: Counter[str] = Counter()
     for state in sorted(states, key=vector_ivf_build.turn_order):
         if env.spent():
@@ -632,7 +630,7 @@ def _neighbours(rows: Sequence[Mapping[str, Any]], own: Sequence[str]) -> Neighb
     each with its distance, the sampled row's own key left out."""
     out: Neighbours = {}
     for r in rows:
-        key = copy_repo.fact_key(r)
+        key = copy_repo.fact_candidate_key(r)
         if key == tuple(own):
             continue
         out[key] = float(r["distance"])

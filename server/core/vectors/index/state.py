@@ -219,8 +219,10 @@ def write_layered_sql(t: str, slot: str) -> str:
     )
 
 
-# The narrower scope of a read of the slots of the bound (org, namespace) pairs alone.
-OF_PAIRS: Final = " AND (org, namespace) IN {pairs:Array(Tuple(String, String))}"
+# The bound (org, namespace) pairs alone, the narrower scope of a read of their slots or
+# their build states.
+_PAIRS: Final = "(org, namespace) IN {pairs:Array(Tuple(String, String))}"
+OF_PAIRS: Final = f" AND {_PAIRS}"
 
 
 def read_slots_sql(t: str, *, detail: bool = True) -> str:
@@ -324,11 +326,13 @@ class StateSql(NamedTuple):
     # One row per namespace that holds a state row: the newest row of each slot, the
     # graph table its graph slot names (`placed`), and every age the build decides on,
     # computed from ClickHouse's own clock. Of every
-    # namespace of the deployment (the build is one worker for every org), of one, and
-    # of every namespace of one org (what a search reads before it trusts an index).
+    # namespace of the deployment (the build is one worker for every org), of one, of
+    # every namespace of one org (what a search reads before it trusts an index), and of
+    # the bound (org, namespace) pairs (`_PAIRS`).
     build_states: str
     build_state: str
     org_build_states: str
+    pairs_build_states: str
     # `build_states` of the build a process below `IndexSpec.scopes_migration` runs, which
     # fills each namespace whole under the namespace-wide rows: one row of scope '' per
     # namespace of the deployment (`budget_states`).
@@ -707,6 +711,7 @@ def sql(spec: IndexSpec) -> StateSql:
             "<where>", " WHERE org = {org:String} AND namespace = {ns:String}"
         ),
         org_build_states=build_state.replace("<where>", " WHERE org = {org:String}"),
+        pairs_build_states=build_state.replace("<where>", f" WHERE {_PAIRS}"),
         whole_build_states=_whole_build_state_sql(spec).replace("<where>", ""),
         copy_states=copied.replace("<where>", ""),
         copy_state=copied.replace(
@@ -981,13 +986,29 @@ async def slot_fill_wait_seconds(
     return int((row or {}).get("wait_ms") or 0) / 1000
 
 
-async def build_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[IndexState]:
-    """What the state table holds for every build unit of the deployment. Postgres
-    gives no state for a namespace that holds only postings rows, where ClickHouse gives
-    one with every slot empty: nothing acts on such a state."""
+async def build_states(
+    spec: IndexSpec,
+    *,
+    pairs: Sequence[tuple[str, str]] | None = None,
+    ch: _CHClient | None = None,
+) -> list[IndexState]:
+    """What the state table holds for every build unit of the deployment, or of the
+    (org, namespace) `pairs` alone, in one read: a pair that holds no row has no state.
+    Postgres gives no state for a namespace that holds only postings rows, where
+    ClickHouse gives one with every slot empty: nothing acts on such a state."""
+    if pairs is not None and not pairs:
+        return []
     if in_postgres(spec):
-        return await pg_state.build_states()
-    rows = await (ch or _default_client()).query_all(sql(spec).build_states)
+        states = await pg_state.build_states()
+        if pairs is None:
+            return states
+        asked = set(pairs)
+        return [s for s in states if (s.org, s.namespace) in asked]
+    client = ch or _default_client()
+    if pairs is None:
+        rows = await client.query_all(sql(spec).build_states)
+    else:
+        rows = await client.query_all(sql(spec).pairs_build_states, params={"pairs": list(pairs)})
     return [index_state(row) for row in rows]
 
 
