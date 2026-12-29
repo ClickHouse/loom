@@ -470,3 +470,129 @@ async def test_carry_forward_allowlist_batch_reconciles_concurrent_cluster_merge
     assert [(r["memory_key_a"], r["memory_key_b"]) for r in inserted] == [("canon", "canon2")]
     assert inserted[0]["content_sha256_a"] == ""
     assert inserted[0]["content_sha256_b"] == ""
+
+
+async def test_carried_text_specific_pair_exempts_peer_via_without_exempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Carried text-specific hashes must use `sha256_value_json` over stored value text
+    so `conflicts.without_exempt` actually exempts the unchanged peer after merge (and
+    still flags the peer if its text later changes)."""
+    from server.core.hashing import sha256_value, sha256_value_json
+    from server.memory.app.conflicts import without_exempt
+
+    old_text = "Dogs eat dry kibble."
+    summary_text = "Dogs eat kibble."
+    peer_text = "Dogs prefer wet food."
+    old_conflict_sha = sha256_value_json(old_text)
+    peer_conflict_sha = sha256_value_json(peer_text)
+    inserted: list[dict[str, Any]] = []
+
+    async def fake_peers(
+        org: str, namespace: str, memory_key: str, *, ch: Any = None
+    ) -> dict[str, tuple[str, str]]:
+        if memory_key == "dog_food":
+            return {"peer_diet": (old_conflict_sha, peer_conflict_sha)}
+        return {}
+
+    async def fake_insert(rows: list[dict[str, Any]], *, ch: Any = None) -> None:
+        inserted.extend(rows)
+
+    monkeypatch.setattr(conflicts_repo, "allowlisted_peers", fake_peers)
+    monkeypatch.setattr(conflicts_repo, "allowlist_insert", fake_insert)
+    monkeypatch.setattr(conflicts_repo, "allowlist_unstorable", lambda *_: False)
+
+    cluster = [
+        {
+            "memory_id": "id-food",
+            "memory_key": "dog_food",
+            "namespace": "team",
+            "value": old_text,
+            # Stored column holds JSON-quoted sha256_value, which differs from sha256_value_json.
+            "content_sha256": sha256_value(old_text),
+        }
+    ]
+    canonical_row = {
+        "memory_key": "dog",
+        "value": summary_text,
+        "content_sha256": sha256_value(summary_text),
+    }
+    now = datetime(2026, 12, 25, 12, 0, 0, tzinfo=UTC).replace(tzinfo=None)
+    await consolidate._carry_forward_allowlist(
+        object(),
+        _identity(),
+        cluster,
+        retired_ids={"id-food"},
+        canonical_key="dog",
+        canonical_sha256=consolidate._conflict_value_sha256(canonical_row),
+        now_naive=now,
+        namespace="team",
+    )
+    assert len(inserted) == 1
+    row = inserted[0]
+    assert (row["memory_key_a"], row["memory_key_b"]) == ("dog", "peer_diet")
+    # Build the allowlisted map as `allowlisted_peers(..., "dog")` serves it: (dog_sha, peer_sha).
+    allowlisted = {"peer_diet": (row["content_sha256_a"], row["content_sha256_b"])}
+    unchanged_peer = {"memory_key": "peer_diet", "value": peer_text}
+    changed_peer = {"memory_key": "peer_diet", "value": "Dogs only eat steak."}
+    assert without_exempt([unchanged_peer], allowlisted, summary_text) == []
+    assert without_exempt([changed_peer], allowlisted, summary_text) == [changed_peer]
+
+
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_sibling_failure_still_carries_committed_allowlist_entries_before_raising(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When one cluster retires and queues an allowlist carry while a concurrent sibling
+    raises an unexpected error, `handle_memory_consolidate` must wait for started merges
+    to settle, flush the committed allowlist carries, and then propagate the exception."""
+    import asyncio
+
+    from tests.unit.test_memory_consolidate_handler import (
+        _CH,
+        _dog_and_cat_rows,
+        _input,
+        _PerCluster,
+        _wire,
+    )
+
+    ch, llm = _CH(_dog_and_cat_rows()), _PerCluster()
+    _wire(monkeypatch, ch, llm)
+
+    dog_queued = asyncio.Event()
+    real_retire = consolidate._retire_merged
+    real_write = consolidate._write_canonical
+    inserted: list[dict[str, Any]] = []
+
+    async def spy_retire(*args: Any, **kwargs: Any) -> Any:
+        out = await real_retire(*args, **kwargs)
+        cluster = args[2]
+        if any(r["memory_key"] == "dog_food" for r in cluster):
+            dog_queued.set()
+        return out
+
+    async def failing_cat_write(*args: Any, **kwargs: Any) -> Any:
+        cluster = args[3]
+        if any(r["memory_key"] == "cat_food" for r in cluster):
+            await asyncio.wait_for(dog_queued.wait(), timeout=5.0)
+            raise RuntimeError("cat write boom")
+        return await real_write(*args, **kwargs)
+
+    async def fake_peers(
+        org: str, namespace: str, memory_key: str, *, ch: Any = None
+    ) -> dict[str, tuple[str, str]]:
+        return {"z": ("", "")} if memory_key == "dog_food" else {}
+
+    async def fake_insert(rows: list[dict[str, Any]], *, ch: Any = None) -> None:
+        inserted.extend(rows)
+
+    monkeypatch.setattr(consolidate, "_retire_merged", spy_retire)
+    monkeypatch.setattr(consolidate, "_write_canonical", failing_cat_write)
+    monkeypatch.setattr(conflicts_repo, "allowlisted_peers", fake_peers)
+    monkeypatch.setattr(conflicts_repo, "allowlist_insert", fake_insert)
+    monkeypatch.setattr(conflicts_repo, "allowlist_unstorable", lambda *_: False)
+
+    with pytest.raises(RuntimeError, match="cat write boom"):
+        await consolidate.handle_memory_consolidate(_input())
+
+    assert [(r["memory_key_a"], r["memory_key_b"]) for r in inserted] == [("dog", "z")]

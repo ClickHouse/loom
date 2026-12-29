@@ -33,7 +33,7 @@ from server.core.errors import (
     ValidationError,
     stored_caller_text,
 )
-from server.core.hashing import hash_text, sha256_value
+from server.core.hashing import hash_text, sha256_value, sha256_value_json
 from server.core.naming import named
 from server.core.per_item_scope import Rows
 from server.embedding.documents import document_vector
@@ -1326,6 +1326,19 @@ async def _retire_merged(
     )
 
 
+def _conflict_value_sha256(row: Mapping[str, Any]) -> str:
+    """Hash of `row`'s value in the form conflict allowlist checks compare
+    (`conflicts.without_exempt` / `conflicts_ops._value_sha256`):
+    `sha256_value_json` over the stored value text, never the row's JSON-quoted
+    `content_sha256` column when stored value text is present."""
+    raw = row.get("value_text")
+    if raw is None or raw == "":
+        raw = row.get("value")
+    if raw is not None and raw != "":
+        return sha256_value_json(str(raw))
+    return hash_text(row.get("content_sha256"))
+
+
 async def _carry_forward_allowlist(
     ch: Any,
     input: _Identity,
@@ -1390,7 +1403,7 @@ async def _carry_forward_allowlist_batch(
         for r in entry.sources:
             src_ns = target_of(str(r.get("namespace") or entry.namespace))
             old_key = str(r["memory_key"])
-            member_sha = hash_text(r.get("content_sha256"))
+            member_sha = _conflict_value_sha256(r)
             retired_to_canon[(src_ns, old_key)] = (
                 entry.canonical_key,
                 entry.canonical_sha256,
@@ -1440,7 +1453,7 @@ async def _carry_forward_allowlist_batch(
             canonical_sha256 = entry.canonical_sha256
             for r in entry.sources:
                 old_key = str(r["memory_key"])
-                member_sha = hash_text(r.get("content_sha256"))
+                member_sha = _conflict_value_sha256(r)
                 source_ns = target_of(str(r.get("namespace") or entry.namespace))
                 peers = await _peers(source_ns, old_key)
                 for peer_key, (old_sha, peer_sha) in peers.items():
@@ -1750,7 +1763,7 @@ async def handle_memory_consolidate(
                     input,
                     cluster,
                     canonical_key=canonical_key,
-                    canonical_sha256=str(canonical_row.get("content_sha256") or ""),
+                    canonical_sha256=_conflict_value_sha256(canonical_row),
                     now_naive=now_naive,
                     namespace=canonical_row["namespace"],
                     carry_allowlist=carry_entries,
@@ -1773,8 +1786,14 @@ async def handle_memory_consolidate(
                 ran_at=now_naive,
             )
 
-    await asyncio.gather(*[_merge_one(i, c) for i, c in enumerate(merge_clusters)])
+    results = await asyncio.gather(
+        *[_merge_one(i, c) for i, c in enumerate(merge_clusters)],
+        return_exceptions=True,
+    )
     await _carry_forward_allowlist_batch(ch, input, carry_entries)
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
     consolidated = [r for r in slots if r is not None]
     out.consolidated = consolidated
     out.tokens_in = tokens_in
