@@ -99,8 +99,9 @@ def test_a_per_item_key_carries_its_list_origin() -> None:
 
 def test_a_text_names_a_per_item_key_whole_or_within() -> None:
     """Fails when a per-item key, alone, disambiguated, in a decision's address (its `:`
-    percent-encoded, in either case), in a citation or in a sentence, does not read as
-    naming one, or a namespace decision's key, its address or a key in upper case does."""
+    and its `~` percent-encoded, in either case), in a citation or in a sentence, does
+    not read as naming one, or a namespace decision's key, its address or a key in upper
+    case does."""
     base = decision_key("deploy", "How releases roll out")
     item = item_key("deploy", "How releases roll out", "drive:folder-1")
     scope = Scope(namespace="team", list_origin="drive:folder-1", store="mirror")
@@ -110,6 +111,8 @@ def test_a_text_names_a_per_item_key_whole_or_within() -> None:
         disambiguated(item, scope),
         address,
         address.replace("%3A", "%3a"),
+        address.replace("~", "%7E"),
+        address.replace("~", "%7e"),
         decision_address("team", item, "v1"),
         f"memory:team/{item}",
         f"what did {item} decide",
