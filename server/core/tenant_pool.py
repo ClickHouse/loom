@@ -1,8 +1,8 @@
 """The reserve these per-process pools keep for light tenants (`TenantPool`): request and
 held slots, body and upload bytes and uploads (`server.core.admission`), ClickHouse
-statement and stream slots (`server.core.ch`), Postgres connections (`server.core.pg`),
-the document bucket's slots (`server.core.object_store`), the code index status slots and
-the turns of `curator.status`.
+statement and stream slots (`server.core.ch`), Postgres connections (`server.core.pg`), the
+document bucket's slots (`server.core.object_store`), the code index status slots, the turns
+of `curator.status` and the auth check slots (`server.auth.attempts`).
 
 A pool of S units keeps R of them in reserve, ceil(S x LOOM_TENANT_POOL_RESERVE) unless the
 pool says otherwise. Any key takes units while the pool, with them, holds at most S - R;
@@ -17,11 +17,12 @@ The key is the org of the running request's tenant slot (`current_key`), "-" for
 that holds none and outside a request, where a route or a task that works for one org may
 take that org's key (`set_key`), as the evidence pack route and the read of an org's
 namespace classification do. A code index status counts under the org of its namespace,
-whichever call started it. A unit taken before its request's key is known counts in the
-pool's total alone until the request claims it (`claim`), which the rule may refuse. Only a
-server process that serves traffic keeps the reserve: at 0, the default, in the workers
-child or a command, and in a process with LOOM_SERVES_TRAFFIC false, a pool admits as a
-plain counter or semaphore does, room only and first come first served.
+whichever call started it, and the auth check of a token exchange under the org of its
+trust. A unit taken before its request's key is known counts in the pool's total alone until
+the request claims it (`claim`), which the rule may refuse. Only a server process that
+serves traffic keeps the reserve: at 0, the default, in the workers child or a command, and
+in a process with LOOM_SERVES_TRAFFIC false, a pool admits as a plain counter or semaphore
+does, room only and first come first served.
 """
 
 from __future__ import annotations

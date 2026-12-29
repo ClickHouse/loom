@@ -3756,6 +3756,8 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.edges_of_decisions(ORG, [key], ch=ch)
     await store.edges_of_documents(ORG, NS, ["a.md"], namespace=NS, ch=ch)
     await store.edges_of_documents(ORG, NS, ["a.md"], ch=ch)
+    # A source's edges, a mirrored one's by the suffix its copies' addresses end in.
+    await store.edges_of_source(ORG, NS, "drive", limit=500, uri_suffix="#s1", ch=ch)
     await store.set_edge_state([edge], state="retired", cause="deleted", ch=ch)
     await store.set_edge_state(
         [edge], state="kept", kept_by="pinned", judged_version=3, scrub_text=True, ch=ch

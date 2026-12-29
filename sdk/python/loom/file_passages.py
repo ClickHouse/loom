@@ -395,12 +395,14 @@ class Match:
     windows: Mapping[int, float] = field(default_factory=dict, repr=False, compare=False)
 
     literals: int = 0
+    # Windows containing all the winning passage's code terms.
+    supported: frozenset[int] = field(default_factory=frozenset, repr=False, compare=False)
+
+    def peak(self, ranges: tuple[tuple[int, int], ...]) -> float:
+        return max((self.windows.get(i, 0.0) for a, b in ranges for i in range(a, b)), default=0.0)
 
     def near(self, ranges: tuple[tuple[int, int], ...]) -> float:
-        if self.score <= 0:
-            return 0.0
-        peak = max((self.windows.get(i, 0.0) for a, b in ranges for i in range(a, b)), default=0.0)
-        return min(1.0, peak / self.score)
+        return min(1.0, self.peak(ranges) / self.score) if self.score > 0 else 0.0
 
 
 def _eligible(path: str) -> bool:
@@ -434,6 +436,7 @@ def _score(doc: _Document | Document, weights: Mapping[bytes, float], *, code_on
     best, local, literals = 0.0, 0, 0
     peaks: dict[bytes, float] = {}
     windows = {}
+    winner = -1
     average = doc.layout.average
     for start, words in counts.items():
         left = ends[start - 1] if start else 0
@@ -448,13 +451,17 @@ def _score(doc: _Document | Document, weights: Mapping[bytes, float], *, code_on
             score += value
         windows[start] = score
         if score > best:
+            winner = start
             best, local = score, len(evidence[start])
             literals = len(body[start]) - local
     title = 0.0 if code_only else sum(w for k, w in weights.items() if k in doc.layout.title)
     # A coherent passage carries most of the weight. Give a repeated term
     # elsewhere in the file no more credit than its strongest occurrence.
     value = 0.85 * best + 0.15 * (sum(peaks.values()) + title)
-    return Match(doc.path, value * doc.layout.factor, local, windows, literals)
+    supported = (
+        frozenset(k for k, v in evidence.items() if evidence[winner] <= v) if local else frozenset()
+    )
+    return Match(doc.path, value * doc.layout.factor, local, windows, literals, supported)
 
 
 def ranked(documents: tuple[_Document, ...], words: set[bytes], literal: set[bytes]) -> list[Match]:

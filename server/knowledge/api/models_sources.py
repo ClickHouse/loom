@@ -1357,7 +1357,9 @@ class KnowledgeSourceTranscription(BaseModel):
     bounded by the probe's time: hours of audio, the namespace's daily quota, and the
     first sync's or backfill's hours, days and cost. A floor when `cut` is set, an
     estimate when `estimated` is set without `cut`, and a ceiling when
-    `meeting_transcripts` alone is; it never blocks an add."""
+    `meeting_transcripts` alone is; it never blocks an add. A connected source's projection
+    counts nothing: it names only a route of none (no transcriber takes its media) or
+    unpriced (a remote one with no price takes some of them, which are not transcribed)."""
 
     audio_hours_per_window: float | None = Field(
         default=None,
@@ -1441,7 +1443,9 @@ _TRANSCRIPTION = (
     "projection of what transcribing the source's audio and video takes, for a Drive source "
     "including audio or video or a recording source with transcribe: the hours a window "
     "transcribes, the daily quota and what the first sync or backfill takes; null for any "
-    "other source and when transcription_unread is set."
+    "other source and when transcription_unread is set. For a connected source, set only on "
+    "its owner's dry run or check when the route is none or unpriced, with nothing counted; "
+    "null otherwise."
 )
 _TRANSCRIPTION_UNREAD = (
     "the source transcribes audio or video but its projection could not be read (a listing "
@@ -6205,8 +6209,7 @@ class WorkerAssignFields(BaseModel):
         "assignment takes the default for the source's origin, reported in `applied`, and on "
         "a later change keeps the stored value. true is refused (BAD_CONFIG, the preview "
         "too) for a mirrored source whose terms in force bound how long its copies are kept, "
-        "whose decisions would outlive them in the namespace's mirror; send null to keep the "
-        "stored value on such a source.",
+        "which is not mined under them; send null to keep the stored value on such a source.",
     )
     collection_wide_ack: str | None = Field(
         default=None,
@@ -6588,10 +6591,10 @@ class ConsolidateGrantOffer(BaseModel):
     opens: list[ConsolidateOpened] = Field(
         default_factory=list,
         max_length=CONSOLIDATE_OPENS_MAX,
-        description="The other sources at and under the namespace that every reader of their "
-        "namespace reads, which the grant opens, each listed only where you read its "
-        "namespace, by namespace and name, at most 20; a source read per item or by its "
-        "owner alone is not listed.",
+        description="At most 20, by namespace and name, of the other sources the grant opens: "
+        "those at and under the namespace that every reader of their namespace reads, each "
+        "listed only where you read its namespace; a source read per item or by its owner "
+        "alone is not listed.",
     )
     opens_truncated: bool = Field(
         False,

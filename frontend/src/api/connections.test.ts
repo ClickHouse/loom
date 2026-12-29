@@ -51,7 +51,7 @@ describe("connected account API", () => {
               detail: {
                 code: "AUTH_INSUFFICIENT",
                 reason: "sign_in_session_required",
-                message: "connecting an account needs your own single sign-on session in the dashboard",
+                message: "connecting an account needs your own sign-in session, from signing in to the dashboard",
               },
             }),
             { status: 403, headers: { "X-Request-Id": "connect-refusal" } },
