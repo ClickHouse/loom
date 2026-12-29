@@ -26925,10 +26925,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       one row a spelling, and the token check of either build reads it by the exact
       subject, so the rows of one build hold on the other. A revocation a build before N
       recorded for a subject that more than eight accounts name, or that a stored handle
-      with no address is in another case, during the upgrade or earlier, holds under the
-      spellings that build read: send `/v1/admin/revoke_subject` again once every replica
-      runs N, which records the remaining spellings and handles and keeps the rows already
-      there. A session-revoked event such a build handled is not delivered again: send
+      with no address, or one that differs from the subject in a letter outside ASCII, is
+      in another case, during the upgrade or earlier, holds under the spellings that build
+      read: send `/v1/admin/revoke_subject` again once every replica runs N, which records
+      the remaining spellings and handles and keeps the rows already there. A
+      session-revoked event such a build handled is not delivered again: send
       `/v1/admin/revoke_subject` for its email with `issued_before` at the event's time. A
       user erasure such a build ran for a user id that more than eight accounts name
       selected among the spellings it read: request it again once N serves alone. A
