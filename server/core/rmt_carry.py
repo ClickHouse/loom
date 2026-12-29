@@ -145,11 +145,13 @@ _RELEASE_MARGIN_S = 5.0
 _server_anchor: tuple[float, float] | None = None
 _skew_due = -math.inf  # when (monotonic) the clock is measured again
 _SKEW_REFRESH_S = 60.0
-# A clock reading slower than this may be late by as much (`_measure_skew`).
+# A clock reading that took longer than this is slow: it may be late by all the time it took
+# (`_measure_skew`).
 # not a setting: it stays below `_TRANSIT_S`, past which a late reading refuses every send.
 _SLOW_SAMPLE_S = 5.0
 # When the clock is measured again after a slow or a failed reading.
-# not a setting: soon beside `_SKEW_REFRESH_S`, and it paces the repeats on a slow ClickHouse.
+# not a setting: after a late first reading the server refuses every carried send until the
+# next one, so it stays far below `_SKEW_REFRESH_S`.
 _SLOW_REFRESH_S = 5.0
 # The client the watcher runs on; the settle uses it too.
 _watch_ch: Any = None
