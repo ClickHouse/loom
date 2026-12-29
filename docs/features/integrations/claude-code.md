@@ -2523,6 +2523,14 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   call site agree with the returned path and all locations fit the same budget.
   A static path is a candidate to verify in the checkout. Runtime dispatch
   can differ.
+  For a Python traceback, try “A traceback says line 7 raised
+  `ValueError("bad width")`. It came from either `scan_row` or `read_row`.
+  Which file matches that line?” The code hook sends only the two function
+  names from the prompt in one `code.edit_context` batch.
+  The hook compares numbered source locally, counting blank lines. It shows a
+  candidate only when both definitions are complete and exactly one has the
+  matching `raise` on that line. The batch may omit revision identifiers.
+  Verify the location in your checkout.
   A code question without a clear target can still run a search with an embedding.
   The search asks for one candidate without a model pick or a cause sentence.
   The hook omits the test command and drops an answer over 480 UTF-8 bytes or two
