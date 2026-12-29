@@ -82,7 +82,9 @@ class CuratorProposals(BaseModel):
     unavailable: str = ""
     # Proposals accepted, and rejected, in the last 7 days: one for each decision the
     # audit log holds, whoever made it, except a rejection that was undone (reopened),
-    # whose proposal waits again and counts in `pending`. `decided_7d` is their sum.
+    # whose proposal waits again and counts in `pending`. `decided_7d` is their sum. A
+    # decision on a proposal stored with a label counts only when the caller's label
+    # scope admits the label, as for `pending` and `filed_7d`.
     accepted_7d: int = 0
     rejected_7d: int = 0
     # The same over the last 30 days.
@@ -91,7 +93,7 @@ class CuratorProposals(BaseModel):
     # Decisions a person made against the model's stored opinion, in the last 30 days
     # or since `overridden_since` when that is later: an acceptance of a proposal the
     # model said does not fit the guide, or a rejection of one it said fits that was not
-    # undone.
+    # undone, counted as the decisions above are.
     overridden_30d: int = 0
     # How far back the stored opinions behind `overridden_30d` reach, UTC to the
     # millisecond: a decision before it is not counted. Null when no stored opinion
@@ -708,7 +710,8 @@ class CuratorStatusOutput(AudienceEcho):
     mirrored_source_note: str = ""
 
     # The proposal queue in counts: how many wait, how long the oldest has waited, and how
-    # many were filed and decided in the last 7 days.
+    # many were filed and decided in the last 7 days, of the proposals the caller's label
+    # scope admits.
     proposals: CuratorProposals | None = None
     # Accepted facts with an open `incorrect` or `outdated` report, most open reports
     # first, then those with a harm report, most reports first, then those that runs

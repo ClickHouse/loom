@@ -12,6 +12,7 @@ skip without the `clickhouse` binary.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -21,7 +22,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core import audit_label, label_scope, naming
 from server.core.datetimes import utc_now
+from server.core.label_scope import LabelScope
 from server.core.past_time import KIND_LEVELS, record_bound_ns, settle_seconds
 from server.knowledge.api.models_knowledge import (
     KnowledgeDeleteInput,
@@ -334,6 +337,78 @@ async def test_a_namespace_holds_imported_while_a_row_of_it_has_the_class() -> N
         for ns in (NS, "synced", "both", "empty")
     }
     assert held == {NS: False, "synced": True, "both": True, "empty": False}
+
+
+# A document stored with a label, in the namespace's derived shadow, and one of the
+# namespace that carries a removal: the record of each one's restore carries its label.
+_SHADOW, _READ_SET, _REMOVAL = naming.shadow_of(NS), 7, "finance#0:default_label"
+_LABEL = {
+    "namespace": _SHADOW,
+    "input_namespaces": ["r1#0"],
+    "label_set_id": _READ_SET,
+    "reach_removed": [],
+}
+_REMOVED = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_removed": [_REMOVAL]}
+
+
+def _restored(uri: str, deleted_at: datetime, labels: Any = None) -> str:
+    """The record `knowledge.restore` writes of a delete made at `deleted_at`, undone by a
+    version written after any stamp a test asks at, with `labels` when the document is
+    stored with one."""
+    subject = {
+        "org": ORG,
+        "namespace": NS,
+        "source_uri": uri,
+        "revision": 1,
+        "deleted_at": deleted_at.isoformat() + "+00:00",
+        "restored_version": 2000,
+        **({} if labels is None else {audit_label.FIELD: labels}),
+    }
+    return (
+        "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject, request_id)"
+        f" VALUES (now64(3), 'knowledge.restore', '{ORG}', '{NS}', 'human:dana',"
+        f" '{json.dumps(subject, sort_keys=True)}', 'r')"
+    )
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("scope", "in_second"),
+    [
+        (LabelScope(targets=(NS,), shadows={_SHADOW: (_READ_SET,)}), {"a.md", "b.md", "c.md"}),
+        (LabelScope(targets=(NS,)), {"a.md", "c.md"}),
+        (LabelScope(targets=(NS,), unheld={NS: (_REMOVAL,)}), {"a.md"}),
+        (LabelScope(targets=(NS,), shadows_unread=True, summary_unread=True), {"a.md"}),
+    ],
+    ids=["admits the label", "no shadow set", "removal unheld", "label state unread"],
+)
+async def test_a_restore_counts_below_precision_only_for_a_reader_served_its_record(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope, in_second: set[str]
+) -> None:
+    """The statement on the real `loom.audit_log`: fails when the restore of a document
+    stored with a label counts in `in_second`, the restores a search's `below_precision`
+    counts across the namespace, for a reader whose label scope does not admit the
+    label, when it does not count for one whose scope does, or when a record whose labels
+    cannot be read counts for anyone. Every record still says its document was deleted at
+    the time asked (`absent`), whoever reads it: a hit of it is left out."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    k_s = utc_now().replace(microsecond=0, tzinfo=None) - timedelta(hours=1)
+    ch = LocalCH(
+        ddl("audit_log"),
+        _restored("a.md", k_s),
+        _restored("b.md", k_s, [_LABEL]),
+        _restored("c.md", k_s, [_REMOVED]),
+        _restored("d.md", k_s, _SHADOW),
+        _restored("e.md", k_s, [{"label_set_id": _READ_SET}]),
+    )
+    restores = past_time._Restores(await past_store.restores_after(ORG, NS, 1000, k_s, ch=ch))
+    assert restores.in_second == in_second
+    assert restores.absent == {"a.md", "b.md", "c.md", "d.md", "e.md"}
+    assert not restores.cut and not restores.unrecorded
 
 
 # --------------------------------------------------- a search and another embedding model

@@ -227,7 +227,8 @@ class _Restores:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.absent = {str(r["source_uri"]) for r in rows if int(r["absent"])}
         # Absent by a delete stamped in the very second asked: the restore removed the
-        # retirement rows that second is counted from.
+        # retirement rows that second is counted from. Counted only for the records the
+        # request is served (`store.restores_after`).
         self.in_second = {str(r["source_uri"]) for r in rows if int(r["in_second"])}
         self.unrecorded = {str(r["source_uri"]) for r in rows if int(r["unrecorded"])}
         self.cut = any(int(r["records"]) > store.RESTORES_BOUND for r in rows)

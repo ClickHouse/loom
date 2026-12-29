@@ -40,6 +40,10 @@ read under no audience, the one read a per-item decision is served to
 nobody. The item rides a label entry so that a build that does not read `ITEMS` judges it
 by its columns, which no label scope admits, serves the row to nobody, and serves no
 reader the entry (`without_labels`).
+
+A statement that counts audit rows reads each row's labels with `LABELS_SQL` and counts
+only the rows whose labels the request is served (`served_labels`), so a count tells a
+reader of no row it would not be served.
 """
 
 from __future__ import annotations
@@ -47,7 +51,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -67,6 +71,14 @@ FIELD: Final = "row_labels"
 # The key of a label entry that holds the items a per-item decision is read through
 # (`item_entry`): each item's mirror and its address there.
 ITEMS: Final = "items"
+# An audit row's labels as a statement that counts audit rows reads them (`served_labels`),
+# decided as `_entries` decides them: '' for a subject that carries none, the JSON of `FIELD`
+# for an object subject (empty when only a value holds the word), and `null`, which no
+# reader is served, for a subject whose labels cannot be read.
+LABELS_SQL: Final = (
+    f"multiIf(position(subject, '{FIELD}') = 0, '', JSONType(subject) = 'Object', "
+    f"JSONExtractRaw(subject, '{FIELD}'), 'null')"
+)
 # The columns that identify a noted row to an audit subject that names it.
 _IDENTIFIERS: Final = ("memory_key", "memory_id", "source_uri", "doc_id", "content_sha256")
 # Set inside `unnoted`: the rows written there are noted for no audit row.
@@ -313,6 +325,21 @@ async def served(org: str, subjects: Sequence[str]) -> list[bool]:
         and e.items <= admitted
         for e in parsed
     ]
+
+
+async def served_labels(org: str, labels: Iterable[str]) -> frozenset[str]:
+    """Those of `labels`, audit rows' labels of `org` as `LABELS_SQL` reads them, that the
+    current request is served (`served`), each judged once: '' always, the others only
+    when a row that carries them would be served, so a count of the rows whose labels are
+    here counts what the readers that serve audit rows would serve. A label that cannot be
+    read is not served. The judging runs as private work: whether a count read labelled
+    rows adds nothing to the answer's `Server-Timing`."""
+    judged = sorted({label for label in labels if label})
+    if not judged:
+        return frozenset({""})
+    with private_work():
+        shown = await served(org, [f'{{"{FIELD}": {label}}}' for label in judged])
+    return frozenset(["", *(label for label, kept in zip(judged, shown, strict=True) if kept)])
 
 
 # Whether the current request is its caller's own read of the collections named under no

@@ -15,7 +15,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope
+from server.core import audit_label, label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import SUPERSESSIONS_TABLE, live_chunk_at_sql
 from server.knowledge.store import lexical
@@ -44,17 +44,22 @@ REVISIONS_LISTED = 50  # not a setting: a bound on one report's rows, flagged wh
 async def restores_after(
     org: str, namespace: str, k: int, k_s: datetime, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The restores recorded at or after the second `k_s`, one row a document: `absent`
-    when one of them undid a delete made by `k_s` with a version written after the stamp
-    `k`, so the document was deleted at `k`; `in_second` when that delete was made in
-    the second `k_s` itself, where the restore left no retirement row to count;
-    `unrecorded` when one names no delete time and is no refusal, as a build that keeps
-    none writes it. `records` is the number of rows read, the same on every row; above
-    `RESTORES_BOUND` the read was cut. The table is ordered by
+    """The restores recorded at or after the second `k_s`, one row a document and a
+    label its restore records carry (`audit_label.LABELS_SQL`): `absent` when one of them
+    undid a delete made by `k_s` with a version written after the stamp `k`, so the
+    document was deleted at `k`; `in_second` when that delete was made in the second
+    `k_s` itself, where the restore left no retirement row to count; `unrecorded` when
+    one names no delete time and is no refusal, as a build that keeps none writes it.
+    `in_second` is counted across the namespace, so it holds only for a record the
+    request is served (`audit_label.served_labels`): a restore of a document stored with
+    a label counts for a reader whose label scope admits it. `absent` and `unrecorded`
+    hold whatever the label: each is read for a document the request serves, which it
+    leaves out or marks. `records` is the number of rows read, the same on every row;
+    above `RESTORES_BOUND` the read was cut. The table is ordered by
     (org, namespace, event_type, ts)."""
-    return await (ch or _default_client()).query_all(
+    rows = await (ch or _default_client()).query_all(
         """
-        SELECT JSONExtractString(subject, 'source_uri') AS source_uri,
+        SELECT JSONExtractString(subject, 'source_uri') AS source_uri, labels,
                max(JSONHas(subject, 'deleted_at')
                    AND parseDateTimeBestEffortOrZero(JSONExtractString(subject, 'deleted_at'))
                        <= {k_s:DateTime}
@@ -68,16 +73,24 @@ async def restores_after(
                             AND NOT JSONExtractBool(subject, 'restored'))) AS unrecorded,
                sum(count()) OVER () AS records
         FROM (
-            SELECT subject FROM loom.audit_log
+            SELECT subject, """
+        + audit_label.LABELS_SQL
+        + """ AS labels FROM loom.audit_log
             WHERE org = {org:String} AND namespace = {ns:String}
               AND event_type = 'knowledge.restore' AND ts >= {k_s:DateTime}
             ORDER BY ts
             LIMIT {cap:UInt32}
         )
-        GROUP BY source_uri
+        GROUP BY source_uri, labels
         """,
         params={"org": org, "ns": namespace, "k": k, "k_s": k_s, "cap": RESTORES_BOUND + 1},
     )
+    shown = await audit_label.served_labels(
+        org, (str(r["labels"]) for r in rows if int(r["in_second"]))
+    )
+    return [
+        {**r, "in_second": int(int(r["in_second"]) > 0 and str(r["labels"]) in shown)} for r in rows
+    ]
 
 
 async def passages_at(

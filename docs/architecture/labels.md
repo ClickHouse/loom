@@ -2189,6 +2189,15 @@ names a shadow. A page of `audit.list` is paged by the rows it read, served or n
 keeps its cursor when the caller is served none of its rows, and `erasure.export` counts
 the rows it serves.
 
+A count of audit rows counts only those its caller would be served: the proposal
+decisions of `curator.status` (its `proposals` counts and `overridden_30d`) and the restore
+records the `below_precision` gap of a document read or search at a past time counts. The
+statement reads each row's labels as the server judges them (`audit_label.LABELS_SQL`),
+none for a subject without `row_labels`, and the server judges each distinct label once,
+as it judges a row that carries it for `audit.list` (`audit_label.served`), as private work
+that adds nothing to `Server-Timing` (`audit_label.served_labels`). A label that cannot be
+read is counted for no caller.
+
 ### The request ledger of labelled rows
 
 A request's row in `loom.agent_events` is filed under the namespace the request names, the
