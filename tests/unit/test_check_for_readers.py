@@ -9,6 +9,7 @@ refuses, is not."""
 
 from __future__ import annotations
 
+import functools
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -356,3 +357,70 @@ async def test_an_item_of_an_observed_source_is_not_gone_and_a_check_for_readers
     store.superseded = set()
     store.source_active = False
     assert await item_check.gone(ORG, ITEMS) == set(ITEMS)
+
+
+async def test_the_group_reads_bind_the_groups_in_parts_that_fit() -> None:
+    """Fails when the (mirror, source, group) triples a check or a binding's dry run reads
+    are bound whole: past one form field's worth ClickHouse refuses the statement, and a
+    source with thousands of groups answers an error."""
+    from server.core import ch_params
+    from server.knowledge.store import source_access as store
+
+    groups = [(MIRROR, SID, f"team-{i:05d}") for i in range(3_000)]
+    sent: list[list[tuple[str, str, str]]] = []
+
+    class _Ch:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            part = params["groups"]
+            sent.append(part)
+            assert params["limit"] == len(part)
+            row = {"read_at": 0, "deleted": 0, "holds": False, "named": [], "everyone": 0}
+            return [{"namespace": m, "source_id": s, "group": g, **row} for m, s, g in part]
+
+    emails = frozenset({"ada@example.com"})
+    named = await store.named_group_members(ORG, groups[::-1], emails, ch=_Ch())
+    parts = len(sent)
+    listed = await store.group_member_lists(ORG, groups[::-1], most=50, ch=_Ch())
+    assert parts > 1 and len(sent) == 2 * parts
+    for read in (sent[:parts], sent[parts:]):
+        assert [g for part in read for g in part] == groups
+    assert all(ch_params.fits(part) for part in sent)
+    assert len(named) == len(listed) == len(groups)
+
+
+async def test_a_list_check_counts_each_persons_lists_and_group_rows_against_its_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a binding's dry run judges past its bound: each person costs every list
+    and every group row read for the people, so a source whose lists name many groups
+    judges nobody rather than hold a thread for the whole of it. Under the bound each
+    person is judged by their own identity, and one not resolved only by a list open to
+    anyone."""
+    from server.knowledge.domain.sources import GroupEvidence
+
+    async def resolve_readers(org: str, subjects: Any, **_: Any) -> dict[str, Any]:
+        return {
+            s: ReaderIdentity(s, frozenset({s}), frozenset()) if "@" in s else None
+            for s in subjects
+        }
+
+    rows: list[dict[str, Any]] = [{"group": f"team-{i}"} for i in range(3)]
+
+    async def group_rows(*_: Any) -> tuple[list[dict[str, Any]], list[Any]]:
+        return rows, []
+
+    monkeypatch.setattr(reader_identity, "resolve_readers", resolve_readers)
+    monkeypatch.setattr(item_check, "_group_rows", group_rows)
+    lists = [AccessList(emails=("ada@example.com",)), AccessList(anyone=True)]
+    people = ["ada@example.com", "bo@example.com", "zed"]
+    key, evidence = (MIRROR, SID), GroupEvidence()
+    # Three people, each judged against two lists and three group rows: fifteen steps,
+    # where the lists alone would be six.
+    judge = functools.partial(
+        item_check.lists_admitting, ORG, key, lists, people, evidence=evidence, bound_s=60
+    )
+    assert await judge(most=14) is None
+    rows.clear()
+    assert await judge(most=5) is None
+    judged = await judge(most=6)
+    assert judged == [frozenset({"ada@example.com"}), frozenset(people)]

@@ -15,6 +15,7 @@ import pytest
 
 from server.auth import tenancy
 from server.cli import cell_move, cell_move_copy
+from server.core import org_move
 from server.core.errors import OrgMovingError, PreconditionFailedError
 from server.core.schema.staging_tables import SOURCE_SQL
 from server.core.schema.vector_codec_ddl import CODEC_SETTINGS_SQL
@@ -31,6 +32,7 @@ TABLE = cell_move_copy.ChTable(
     staged=False,
 )
 STAGING = "dst._cell_move_oooooooooooo_t"
+DROP = f"DROP TABLE IF EXISTS {STAGING} SYNC SETTINGS max_table_size_to_drop = 0"
 
 
 class _CH:
@@ -105,7 +107,7 @@ class _PG:
 
     async def execute(self, sql: str, *args: Any) -> str:
         if sql.startswith("INSERT INTO loom.cell_move_units"):
-            self.log.append(("record", args[-1]))
+            self.log.append(("record", args[5]))
         elif sql.startswith("DELETE FROM loom.cell_move_units"):
             self.log.append(("unrecord", args[-1]))
         elif sql.startswith("DELETE"):
@@ -215,7 +217,7 @@ async def test_staged_units_go_through_their_owners_staging_table_created_once()
         "ALTER TABLE dst.t DELETE",
         f"ALTER TABLE {STAGING} DROP PARTITION ID '202602'",
         f"ALTER TABLE {STAGING} MOVE PARTITION ID '202602' TO TABLE dst.t",
-        f"DROP TABLE IF EXISTS {STAGING} SYNC",
+        DROP,
     ]
     assert target.sent == {create: {"enable_quantized_codec": 1}}
     assert [table for kind, table in log if kind == "fingerprint"].count("dst.t") == 2
@@ -238,7 +240,34 @@ async def test_a_replicated_cells_unit_is_staged_in_a_copy_of_its_engine() -> No
         "DELETE FROM dst.t",
         f"ALTER TABLE {STAGING} DROP PARTITION ID 'all'",
         f"ALTER TABLE {STAGING} MOVE PARTITION ID 'all' TO TABLE dst.t",
-        f"DROP TABLE IF EXISTS {STAGING} SYNC",
+        DROP,
+    ]
+
+
+class _MoveFails(_CH):
+    """A target whose move of a partition into place fails, after the insert."""
+
+    async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> int:
+        await super().execute(sql, params, settings=settings)
+        if " MOVE PARTITION " in sql:
+            raise ConnectionError("the connection was lost")
+        return 0
+
+
+@pytest.mark.asyncio
+async def test_a_failed_unit_drops_the_staging_table_it_may_have_filled() -> None:
+    # The insert landed in the staging table and its move into place failed: the org's rows
+    # there are in no table an erasure or a removal at C2 reads.
+    log: list[tuple[str, str]] = []
+    staged = dataclasses.replace(TABLE, staged=True)
+    source = _CH(log, ["1:1", "1:1"], partitions=["all"])
+    target = _MoveFails(log, written=[1])
+    with pytest.raises(ConnectionError):
+        await cell_move_copy.copy_ch_table(source, target, _PG(log), MOVE, staged, threads=1)
+    assert log[-3:] == [
+        ("insert", f"{TOKEN}/1"),
+        ("execute", f"ALTER TABLE {STAGING} MOVE PARTITION ID 'all' TO TABLE dst.t"),
+        ("execute", DROP),
     ]
 
 
@@ -257,7 +286,7 @@ async def test_a_clickhouse_unit_the_source_no_longer_lists_is_deleted_with_its_
         ("probe", "dst.t"),
         ("execute", "DELETE FROM dst.t"),
         ("unrecord", "202512"),
-        ("execute", f"DROP TABLE IF EXISTS {STAGING} SYNC"),
+        ("execute", DROP),
     ]
 
 
@@ -398,16 +427,16 @@ async def test_a_move_refuses_stores_that_are_not_the_cells_the_directory_record
     def cells(c1: _Store, c2: _Store) -> cell_move.Cells:
         return cell_move.Cells(source, c1, c2, c1, c2)
 
-    await cell_move._stores(cells(_Store("d1", "d1"), _Store("d2", "d2")), {"cells": recorded})
+    await cell_move.check_stores(cells(_Store("d1", "d1"), _Store("d2", "d2")), {"cells": recorded})
     for c1, c2, refused in (
         (_Store("d1", "d1"), _Store("d1", "d2"), "cell eu-2's Postgres"),
         (_Store("d1", "d2"), _Store("d2", "d2"), "cell eu-1's ClickHouse"),
         (_Store("d1", None), _Store("d2", "d2"), "cell eu-1's ClickHouse"),
     ):
         with pytest.raises(cell_move.Refused, match=refused):
-            await cell_move._stores(cells(c1, c2), {"cells": recorded})
+            await cell_move.check_stores(cells(c1, c2), {"cells": recorded})
     with pytest.raises(cell_move.Refused, match="no cell 'eu-2'"):
-        await cell_move._stores(
+        await cell_move.check_stores(
             cells(_Store("d1", "d1"), _Store("d2", "d2")), {"cells": {"eu-1": recorded["eu-1"]}}
         )
 
@@ -432,6 +461,45 @@ class _Killer:
     async def query_one(self, sql: str, params: Any) -> dict[str, Any]:
         self.sent.append(sql.split(" WHERE ")[0])
         return {"n": self.left}
+
+
+@pytest.mark.asyncio
+async def test_no_move_starts_until_every_process_sends_its_mutations_through_mutate_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Version:
+        async def query_one(self, sql: str) -> dict[str, Any]:
+            return {"v": "26.12.7.8"}
+
+    async def _major(conn: Any) -> int:
+        return 18
+
+    marker = org_move.READER_MIGRATION + 1
+    # Each cell's (newest age, later age, lowest live version below `marker`).
+    behind = {"c1": (0, 0, None), "c2": (0, 0, org_move.READER_MIGRATION)}
+
+    async def _below(migration: int, later: int, *, live_s: float, conn: Any) -> Any:
+        assert (migration, later) == (org_move.READER_MIGRATION, marker)
+        return behind[conn]
+
+    monkeypatch.setattr(cell_move.cell_move_copy, "pg_major", _major)
+    monkeypatch.setattr(cell_move.pg_instances, "below", _below)
+    monkeypatch.setattr(cell_move.settings, "cell", "eu-2")
+    source: Any = SimpleNamespace(cell="eu-1")
+    cells = cell_move.Cells(source, "c1", "c2", _Version(), _Version())
+    monkeypatch.setattr(org_move, "MUTATIONS_MIGRATION", None)
+    with pytest.raises(cell_move.Refused, match="MUTATIONS_MIGRATION"):
+        await cell_move.check_versions(cells)
+    monkeypatch.setattr(org_move, "MUTATIONS_MIGRATION", marker)
+    with pytest.raises(
+        cell_move.Refused, match=f"cell eu-2 runs a build before migration {marker}"
+    ):
+        await cell_move.check_versions(cells)
+    behind["c2"] = (0, 0, org_move.READER_MIGRATION - 1)
+    with pytest.raises(cell_move.Refused, match="which reads a move's states"):
+        await cell_move.check_versions(cells)
+    behind["c2"] = (0, 0, None)
+    assert (await cell_move.check_versions(cells))["pg_format"] == "binary"
 
 
 @pytest.mark.asyncio
@@ -497,7 +565,7 @@ async def test_an_abort_reads_the_target_again_until_nothing_of_the_org_is_left(
         return []
 
     monkeypatch.setattr(cell_move, "clear", clear)
-    monkeypatch.setattr(cell_move, "_drop_staging", no_staging)
+    monkeypatch.setattr(cell_move, "drop_staging_tables", no_staging)
     await cell_move._empty_target(None, MOVE)  # type: ignore[arg-type]
 
     async def still(cells: Any, move: Any) -> list[str]:
@@ -506,6 +574,27 @@ async def test_an_abort_reads_the_target_again_until_nothing_of_the_org_is_left(
     monkeypatch.setattr(cell_move, "clear", still)
     with pytest.raises(cell_move_copy.CopyFailed, match="still holds rows of 'x' in loom.memory"):
         await cell_move._empty_target(None, MOVE)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_a_table_of_either_cell_left_without_the_fence_stops_the_move(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The fence goes on C1's tables first; a table whose lock was not taken stops (exit 4).
+    tried: list[str] = []
+
+    async def put(conn: str) -> list[str]:
+        tried.append(conn)
+        return ["memory_current"] if conn == "c2" else []
+
+    monkeypatch.setattr(cell_move.cell_triggers, "put_fence", put)
+    monkeypatch.setattr(cell_move.cell_triggers, "drop_fence", put)
+    cells = cell_move.Cells(None, "c1", "c2", None, None)  # type: ignore[arg-type]
+    with pytest.raises(cell_move.FenceLeft, match="not on the target cell's memory_current"):
+        await cell_move.put_fences(cells)
+    assert tried == ["c1", "c2"]
+    with pytest.raises(cell_move.FenceLeft, match="still on the target cell's memory_current"):
+        await cell_move.drop_fences(cells)
 
 
 @pytest.mark.asyncio

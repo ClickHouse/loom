@@ -3350,6 +3350,27 @@ type KnowledgeSourceAssignedItem = wire.KnowledgeSourceAssignedItem
 // KnowledgeSourceAssignment is a model used by Loom operations.
 type KnowledgeSourceAssignment = wire.KnowledgeSourceAssignment
 
+// KnowledgeSourceAudienceAdmission is a model used by Loom operations.
+type KnowledgeSourceAudienceAdmission = wire.KnowledgeSourceAudienceAdmission
+
+// KnowledgeSourceAudienceBinding is a model used by Loom operations.
+type KnowledgeSourceAudienceBinding = wire.KnowledgeSourceAudienceBinding
+
+// KnowledgeSourceAudienceBindingPreview is a model used by Loom operations.
+type KnowledgeSourceAudienceBindingPreview = wire.KnowledgeSourceAudienceBindingPreview
+
+// KnowledgeSourceAudienceBindingStored is a model used by Loom operations.
+type KnowledgeSourceAudienceBindingStored = wire.KnowledgeSourceAudienceBindingStored
+
+// KnowledgeSourceAudienceBotPreview is a model used by Loom operations.
+type KnowledgeSourceAudienceBotPreview = wire.KnowledgeSourceAudienceBotPreview
+
+// KnowledgeSourceAudienceEnrolment is a model used by Loom operations.
+type KnowledgeSourceAudienceEnrolment = wire.KnowledgeSourceAudienceEnrolment
+
+// KnowledgeSourceAudienceEnrolmentStored is a model used by Loom operations.
+type KnowledgeSourceAudienceEnrolmentStored = wire.KnowledgeSourceAudienceEnrolmentStored
+
 // KnowledgeSourceBlockIssue is a model used by Loom operations.
 type KnowledgeSourceBlockIssue = wire.KnowledgeSourceBlockIssue
 

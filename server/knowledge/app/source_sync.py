@@ -967,10 +967,11 @@ class Pass:
     # runs no leg.
     leg_time: LegTime = field(default_factory=LegTime)
     # The request worker's pass (`source_requests`): its turns start from a request marker
-    # (`_prompt_start`), run as REQUEST_WORKER and are reduced turns, so the next pass still
-    # turns the source (`prompt_synced_at`, `_turned_lately`): together they handle one
-    # turn's documents a sync interval, their archive legs share ARCHIVE_PROMPT_LEG_MAX_S,
-    # and a github turn lists only the boards a sync interval old (`github_boards.step`).
+    # (`_prompt_start`), run as REQUEST_WORKER and are reduced turns (together they handle
+    # one turn's documents a sync interval, their archive legs share
+    # ARCHIVE_PROMPT_LEG_MAX_S, and a github turn lists only the boards a sync interval
+    # old, `github_boards.step`), so the next pass still turns the source
+    # (`prompt_synced_at`, `_turned_lately`).
     prompt: bool = False
 
     def cut_by(self) -> str:

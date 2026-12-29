@@ -69,6 +69,10 @@ async def _access(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await source_access.group_members(
         ORG, [(_MIRROR, _SOURCE, "group"), (_MIRROR, _SOURCE, "")], frozenset({"a@b.c"}), ch=ch
     )
+    # An audience admission's dry run: a bound group's members up to the most a binding
+    # admits, and the distinct lists of the source's copies.
+    await source_access.group_member_lists(ORG, [(_MIRROR, _SOURCE, "group")], most=50, ch=ch)
+    await source_access.distinct_lists(ORG, _MIRROR, _SOURCE, most=5_000, ch=ch)
     # The sources of the org's collections, which a user erasure's status examines.
     await sources.collection_sources(ORG, hidden=[NS], limit=1001, ch=ch)
     # The sources that map a bot's identity labels: by label alone, as the bots listing
@@ -437,6 +441,8 @@ async def _listing(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await presenters.delete_superseded(ORG, _SOURCE, before=_DATED, ch=ch)
     # A read of observed copies: which of their sets name the reader.
     await presenters.sets_naming(ORG, [_MIRROR], ["0" * 32], ["reader@example.com"], ch=ch)
+    # An audience admission's dry run: which of several people each set names.
+    await presenters.sets_holding(ORG, _MIRROR, ["0" * 32], ["reader@example.com"], ch=ch)
 
 
 def cases() -> list[Case]:

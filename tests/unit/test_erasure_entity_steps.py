@@ -496,7 +496,7 @@ async def test_a_user_census_binds_the_contact_keys_and_cannot_leave_them_out(
 
 class Directory:
     """One account's directory: `verified` are its verified emails, and `CLAIMED` an email
-    it stores that no provider vouched for. No other account holds a spelling of it."""
+    it stores unverified. No other account holds a spelling of it."""
 
     CLAIMED = "ana@old.example.com"
 

@@ -23,8 +23,8 @@ export const DISCLOSURE_OPTIONS = [
  * saved as soon as it is picked, alone, as the server takes it. A setting the server could
  * not read shows no choice, which the choices' description says: either pick is sent. A
  * choice saved here shows until a later read of the details reads the setting, and
- * `onSaved` has the details read again: a read that started before the save answers the
- * choice stored before it.
+ * `onSaved` hands it to the details, which hold it over a read that started before the
+ * save: that read answers the choice stored before it.
  */
 export function DisclosureSetting({
   org,
@@ -44,8 +44,9 @@ export function DisclosureSetting({
   unread: boolean;
   /** The number of the read of the details that answered `value` and `unread`. */
   readNumber: number;
-  /** The server stored a choice. */
-  onSaved: () => void;
+  /** The server stored a choice: the choice, reported whether or not the setting is still
+   *  on the page. */
+  onSaved: (choice: SourceDisclosure) => void;
 }) {
   const mounted = useMounted();
   // The choice saved here; until one is, the choice the server read, or none.
@@ -68,7 +69,7 @@ export function DisclosureSetting({
         governance: true,
         labels: SOURCE_FIELD_LABELS,
       });
-      onSaved();
+      onSaved(next);
       if (!mounted.current) return;
       setSaved(next);
       toast(next === "off" ? `Disclosure from ${name} turned off` : `Disclosure from ${name} allowed`, "ok");

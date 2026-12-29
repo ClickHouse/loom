@@ -1059,8 +1059,8 @@ class _CodeRepo:
             "labels": [],
         }
 
-    async def backport_prs_titled(self, org, ns, upstream, *, limit=8):
-        return []
+    async def backport_prs_titled(self, org, ns, upstreams, *, limit=8):
+        return {}
 
     async def symbol_names_present(self, org, ns, names):
         return {}

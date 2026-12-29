@@ -25,7 +25,8 @@ READER_MIGRATION = 502
 # The ClickHouse migration whose build sends every mutation of an org's rows through
 # `ch.mutate_org`, which a move also waits for: neither the mutation check nor the in-flight
 # count sees a mutation a process sends itself. None while a module still does (the census
-# in tests/unit/test_org_move.py lists them), so no move may start.
+# in tests/unit/test_org_move.py lists them), so no move may start
+# (`server.cli.cell_move.check_versions` refuses).
 MUTATIONS_MIGRATION: int | None = None
 
 HELD = "held"

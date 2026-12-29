@@ -3257,6 +3257,13 @@
           "type": "integer",
           "description": "Clusters merged concurrently by memory.consolidate; 1 = sequential."
         },
+        "content_codes_merge_share": {
+          "default": 0.0025,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Share of a `vector_codes` partition's rows outside its largest part past which the forced merge merges the partition into one part."
+        },
         "content_embedding_base_url": {
           "default": "",
           "type": "string",
@@ -3292,11 +3299,76 @@
           "type": "string",
           "description": "Content namespaces' embedding provider under the Postgres authority (docs/architecture/content-shards.md#the-content-embedder): \"\" is the embedding provider, cut to content_embedding_model's prefix; \"compatible\" is the OpenAI-compatible endpoint at content_embedding_base_url serving that model."
         },
+        "content_exhaustive_rows": {
+          "default": 1100000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Code rows a namespace's slice of a shard holds under a model before it is trained into IVF lists, read at each batch; a search scans every code row of a slice at or below it and probes the lists of a larger one, read at each search (docs/architecture/content-shards.md#training). Its rule: the largest count whose exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at least 0.995. The default is an estimate of it."
+        },
+        "content_list_min_rows": {
+          "default": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Fewest sample vectors a trained list keeps: a training merges a smaller list into its nearest, so no centre is one chunk's vector."
+        },
+        "content_list_rows": {
+          "default": 355,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Code rows a slice's IVF list holds at its training: a training gives the slice its rows over this many lists, fewer when its sample cannot hold them."
+        },
         "content_model_switches": {
           "default": 4,
           "minimum": 1,
           "type": "integer",
           "description": "Content namespaces of the cell that change embedding model at once (docs/architecture/content-shards.md#a-change-of-model): each holds both models' vectors and codes on its shards until its switch ends."
+        },
+        "content_probe_table": {
+          "default": "{\"lists\": [[64, 21], [128, 31], [256, 53], [512, 85], [1023, 123]], \"slope\": 0.75, \"shares\": [[1, 1.0], [0.3, 1.08], [0.1, 1.26], [0.01, 1.7], [0.001, 4.0]], \"slices\": [[1, 1.0], [3, 0.89], [6, 0.85], [12, 0.81]], \"coarse\": 64}",
+          "type": "string",
+          "description": "JSON: the IVF lists a search probes in a slice (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a lone slice read whole, interpolated in log space and grown at `slope` past its ends; `shares` and `slices`: [x, factor] on them by the caller's readable share and by the slices in scope, held at their ends; `coarse`: the coarse lists probed. Measured at shares down to 0.1; the factors below it are estimates."
+        },
+        "content_relist_page_rows": {
+          "default": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Code rows a training's re-list, a centre recompute and a coverage check read at a time, with their int8 vectors."
+        },
+        "content_rescore_limit": {
+          "default": 2000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most vector candidates a search rescores; a shard returns at most this many."
+        },
+        "content_rescore_margin": {
+          "default": 4.0,
+          "minimum": 0,
+          "type": "number",
+          "description": "Residual standard deviations of the code score's fit to the int8 score that the best unrescored candidate is given: rescoring stops once that estimate is less than the 10th rescored score. A calibration of the codes' error against int8."
+        },
+        "content_rescore_round": {
+          "default": 200,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Vector candidates a search rescores by their int8 vectors at a time, after the union of the shards' candidates."
+        },
+        "content_retrain_growth": {
+          "default": 2.0,
+          "exclusiveMinimum": 1,
+          "type": "number",
+          "description": "How many times its rows at training a trained slice holds before it is trained again, which bounds the rows a search scans to that many times the trained size."
+        },
+        "content_training_check_seconds": {
+          "default": 600.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds between a slice's training checks, each started by a batch of its namespace's lowest writer bucket on the shard, or at the end of this window for a batch inside it: a check counts the slice's code rows."
+        },
+        "content_training_sample_rows": {
+          "default": 1048576,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most vectors a training's sample holds, as int8 values in memory: 1 GiB at 1,024 dimensions. A training gives a slice at most one list per 76 of them. A server's processes run one sample and k-means at a time, which hold the sample and about half as much again: keep that within the memory a pod spares beside its web processes."
         },
         "content_writer_batch_seconds": {
           "default": 10.0,
@@ -4401,6 +4473,20 @@
           "minimum": 512,
           "type": "integer",
           "description": "Restricted items a kept row's label may carry; past it the write is refused (per_item_label_over_limit). Read at write time only."
+        },
+        "knowledge_audience_admission_max_members": {
+          "default": 50,
+          "maximum": 500,
+          "minimum": 2,
+          "type": "integer",
+          "description": "Most members such a group may resolve to; under a larger one, or one whose members cannot all be read, the bot reads no per-item item of the source. Below the fewest, no group qualifies. A runtime override is journalled: raising it widens."
+        },
+        "knowledge_audience_admission_min_members": {
+          "default": 2,
+          "maximum": 500,
+          "minimum": 2,
+          "type": "integer",
+          "description": "Fewest members a group audience bound to a bot enrolled on a source may resolve to (`audience_admission` on knowledge.source.update): under a smaller group the bot reads no per-item item of the source. A runtime override is journalled: lowering it widens."
         },
         "knowledge_bm25_capped_blocks_max": {
           "default": 10000,
@@ -5530,7 +5616,7 @@
           "default": 5000000,
           "minimum": 1,
           "type": "integer",
-          "description": "Rows of loom.documents one reads_as dry run may read to count a mirror's copies; past it that mirror's counts answer null and the dry run's hash still confirms."
+          "description": "Rows of loom.documents one reads_as or audience admission dry run may read to count a mirror's copies; past it that mirror's counts, or each binding's, answer null and the dry run's hash still confirms."
         },
         "knowledge_source_retire_documents_per_pass": {
           "default": 40,
@@ -5580,7 +5666,7 @@
         "knowledge_source_sync_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "The knowledge_source_sync worker: pulls each registered document source's changed files into its namespace's documents. Off by default: it needs each source's credential, spends embedding calls on every changed document and model calls mining it for decisions."
+          "description": "The knowledge_source_sync worker: pulls each registered document source's changed files into its namespace's documents. Off by default: it needs each source's credential and spends embedding calls on every changed document. The setting also switches on the decision_mining worker, which spends model calls mining the synced documents, and the uploads of each namespace whose mine_uploads is on, for decisions."
         },
         "knowledge_source_sync_full_interval_seconds": {
           "default": 86400,
