@@ -16,8 +16,8 @@ const ROWS = 100;
 // The count is of the elements under `<body>`: `<head>` holds one `<link>` for each chunk
 // the page preloads, which no row costs. The Memories count varies by a node between runs
 // and the Library count by none, so each budget sits close to what this spec measures (its
-// `dom_nodes` annotation: 3,199 for Memories, 3,548 for Library): about one and a third
-// more nodes per row trip the Memories budget, and eleven more nodes trip the Library
+// `dom_nodes` annotation: 3,199 for Memories, 3,523 for Library): about one and a third
+// more nodes per row trip the Memories budget, and 36 more nodes trip the Library
 // budget. Both pages draw the rail, whose Flow entry is 16 elements (its link, hint, icon
 // and label). A Library row's More button is always drawn, since its menu shows without a
 // hover.

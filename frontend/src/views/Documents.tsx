@@ -3169,6 +3169,7 @@ export function Documents() {
               active={!!previewEntry && rowKeyOf(previewEntry, across) === rowKeyOf(r, across)}
               checked={selected.has(rowKeyOf(r, across))}
               selecting={selected.size > 0}
+              phone={phone}
               showChunkCount={sortBy === "chunks"}
               activeTags={activeTags}
               actions={rowActions}
@@ -3916,6 +3917,7 @@ interface DocRowProps {
   checked: boolean;
   /** Some row is checked: a click on the row checks it instead of previewing it. */
   selecting: boolean;
+  phone: boolean;
   showChunkCount: boolean;
   activeTags: ReadonlySet<string>;
   actions: DocRowActions;
@@ -3979,6 +3981,7 @@ const DocRow = memo(function DocRow({
   active,
   checked,
   selecting,
+  phone,
   showChunkCount,
   activeTags,
   actions,
@@ -3998,6 +4001,7 @@ const DocRow = memo(function DocRow({
   const countId = useId();
   const chunks = `${(r.chunk_count ?? 0).toLocaleString()} chunk${r.chunk_count === 1 ? "" : "s"}`;
   const file = r.title ? r.original_filename || r.source_uri : "";
+  const description = phone && file ? "" : r.description;
   const { replace, edit, remove, move } = actions;
   const toggle = writeReason === null && !reviewOnly ? actions.toggle : undefined;
   const drags = draggable && !!toggle;
@@ -4097,86 +4101,86 @@ const DocRow = memo(function DocRow({
         type="button"
         data-row-open=""
         onClick={() => (selecting && toggle ? toggle(rowKey) : actions.open(r))}
-        className="list-row-open block w-full"
+        className="list-row-open flex w-full flex-wrap items-center gap-x-2 gap-y-1"
         aria-label={`Preview ${name}`}
         aria-describedby={countId}
       >
-        {/* The document, its state and its source or upload date. */}
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          {/* On phones a second line keeps similar file names distinguishable. */}
-          <span className="flex min-w-0 max-w-full items-center gap-2 max-sm:basis-full max-sm:flex-wrap">
-            <Icon name="document" size="sm" aria-hidden="true" className="hidden shrink-0 sm:block" />
-            {/* An untitled document is named by its file name or URI, an identifier. */}
-            {r.title ? (
-              <span className="min-w-0 max-sm:line-clamp-2 max-sm:wrap-anywhere sm:truncate text-text text-sm font-semibold">
-                {name}
-              </span>
-            ) : (
-              <code className="min-w-0 max-sm:line-clamp-2 max-sm:wrap-anywhere sm:truncate text-text font-mono text-xs">
-                {name}
-              </code>
-            )}
-            {r.superseded && (
-              <span className="inline-flex shrink-0">
-                <Badge text="Superseded" state="neutral" size="sm" aria-hidden="true" />
-                <span className="sr-only">, superseded: a newer version of this URI was uploaded</span>
-              </span>
-            )}
-            {r.holds_hidden_text && (
-              <span className="inline-flex shrink-0">
-                <Badge
-                  text={r.hidden_new_since_review ? "New hidden text" : "Hidden text"}
-                  state="warning"
-                  size="sm"
-                  aria-hidden="true"
-                />
-                <span className="sr-only">
-                  {r.hidden_new_since_review
-                    ? ", new hidden text since the last review"
-                    : ", holds text its original hid"}
-                </span>
-              </span>
-            )}
-            {r.hidden_checked === false && (
-              <span className="inline-flex shrink-0">
-                <Badge text="Not checked for hidden text" state="neutral" size="sm" aria-hidden="true" />
-                <span className="sr-only">, not checked for text its original hid</span>
-              </span>
-            )}
-            {r.protected && <LockBadge compact protection={r} />}
-            {(r.open_drafts?.length ?? 0) > 0 && (
-              <span className="inline-flex shrink-0">
-                <Badge text={docsText("ui.review.draft_waiting")} state="warning" size="sm" aria-hidden="true" />
-                <span className="sr-only">{docsText("ui.review.draft_waiting_sr")}</span>
-              </span>
-            )}
-          </span>
-          {/* A long date wraps before it crowds out the filename on a phone. */}
-          <span
-            title={showChunkCount ? undefined : chunks}
-            className="ml-auto text-xs text-text-muted tabular sm:shrink-0 max-sm:order-last"
-          >
-            <span id={countId} className={showChunkCount ? undefined : "sr-only"}>
-              {chunks}
+        {/* On phones a second line keeps similar file names distinguishable. */}
+        <span className="flex min-w-0 max-w-full items-center gap-2 max-sm:basis-full max-sm:flex-wrap">
+          <Icon name="document" size="sm" aria-hidden="true" className="hidden shrink-0 sm:block" />
+          {/* An untitled document is named by its file name or URI, an identifier. */}
+          {r.title ? (
+            <span className="min-w-0 max-sm:line-clamp-2 max-sm:wrap-anywhere sm:truncate text-text text-sm font-semibold">
+              {name}
             </span>
-            {showChunkCount && " · "}
-            {/* The date of its source when it has one, else when it was uploaded. */}
-            {r.source_modified_at ? (
-              <>
-                Source date <ListTime time={r.source_modified_at} quiet />
-              </>
-            ) : (
-              <ListTime time={r.ingested_at} quiet />
-            )}
-          </span>
-          {(file || r.description) && (
-            <span className="min-w-0 flex-1 basis-24 truncate text-xs text-text-muted sm:basis-full sm:text-sm">
-              {file && <span className="text-xs">{file}</span>}
-              {file && r.description ? <span className="hidden sm:inline"> · {r.description}</span> : r.description}
+          ) : (
+            <code className="min-w-0 max-sm:line-clamp-2 max-sm:wrap-anywhere sm:truncate text-text font-mono text-xs">
+              {name}
+            </code>
+          )}
+          {r.superseded && (
+            <span className="inline-flex shrink-0">
+              <Badge text="Superseded" state="neutral" size="sm" aria-hidden="true" />
+              <span className="sr-only">, superseded: a newer version of this URI was uploaded</span>
+            </span>
+          )}
+          {r.holds_hidden_text && (
+            <span className="inline-flex shrink-0">
+              <Badge
+                text={r.hidden_new_since_review ? "New hidden text" : "Hidden text"}
+                state="warning"
+                size="sm"
+                aria-hidden="true"
+              />
+              <span className="sr-only">
+                {r.hidden_new_since_review
+                  ? ", new hidden text since the last review"
+                  : ", holds text its original hid"}
+              </span>
+            </span>
+          )}
+          {r.hidden_checked === false && (
+            <span className="inline-flex shrink-0">
+              <Badge text="Not checked for hidden text" state="neutral" size="sm" aria-hidden="true" />
+              <span className="sr-only">, not checked for text its original hid</span>
+            </span>
+          )}
+          {r.protected && <LockBadge compact protection={r} />}
+          {(r.open_drafts?.length ?? 0) > 0 && (
+            <span className="inline-flex shrink-0">
+              <Badge text={docsText("ui.review.draft_waiting")} state="warning" size="sm" aria-hidden="true" />
+              <span className="sr-only">{docsText("ui.review.draft_waiting_sr")}</span>
             </span>
           )}
         </span>
-        {recordingLinks === false && <span className="mt-1 block text-xs text-text-muted">{RECORDING_LINKS_OFF}</span>}
+        {/* A long date wraps before it crowds out the filename on a phone. */}
+        <span
+          title={showChunkCount ? undefined : chunks}
+          className="ml-auto text-xs text-text-muted tabular sm:shrink-0 max-sm:order-last"
+        >
+          <span id={countId} className={showChunkCount ? undefined : "sr-only"}>
+            {chunks}
+          </span>
+          {showChunkCount && " · "}
+          {/* The date of its source when it has one, else when it was uploaded. */}
+          {r.source_modified_at ? (
+            <>
+              Source date <ListTime time={r.source_modified_at} quiet />
+            </>
+          ) : (
+            <ListTime time={r.ingested_at} quiet />
+          )}
+        </span>
+        {(file || description) && (
+          <span className="min-w-0 flex-1 basis-24 truncate text-xs text-text-muted sm:basis-full sm:text-sm">
+            {file && <span className="text-xs">{file}</span>}
+            {file && description && " · "}
+            {description}
+          </span>
+        )}
+        {recordingLinks === false && (
+          <span className="order-last basis-full text-xs text-text-muted">{RECORDING_LINKS_OFF}</span>
+        )}
       </button>
       <TrustLine parts={trust} className="mt-1" />
       <ReplacedByBadge
