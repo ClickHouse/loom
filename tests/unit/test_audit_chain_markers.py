@@ -69,8 +69,9 @@ MARKED_SITES = {
 # The sites that name a receipt table and delete other rows only, each with why.
 OTHER_DELETES: dict[str, str] = {
     "server.erasure.app.content_masking.mask_shard": (
-        "deletes from content shard tables, and for a dropped namespace its batch logs, term "
-        "statistics and lease rows on the cell"
+        "deletes from content shard tables, for a dropped namespace its batch logs, term "
+        "statistics, org list records and lease rows on the cell, and the org list records "
+        "of a model a namespace stopped serving"
     ),
     "server.erasure.app.content_compaction._rewrite": (
         "rewrites the content shard tables of `content_passes.DROPPED`"

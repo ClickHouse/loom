@@ -49,7 +49,7 @@ from server.core.errors import (
 )
 from server.core.vectors.prefix import CONTENT_DIMS
 from server.erasure.domain.scopes import ERASED
-from server.knowledge.app import content_quotas, writer_client, writer_listener
+from server.knowledge.app import content_quotas, org_lists, writer_client, writer_listener
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_metering as cm
@@ -159,6 +159,21 @@ def _head_row(version: int, state: str) -> dict[str, Any]:
             "access_group": GROUP.id,
         }
     )
+
+
+@pytest.fixture(autouse=True)
+def org_codes(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The org holds no IVF lists and no org check starts, unless a case says so: the org
+    lists' own cases are in test_org_lists.py. The chunks each batch asked org rows for."""
+    asked: list[Any] = []
+
+    async def code_rows(org_id: int, ns_id: int, chunks: Any) -> list[dict[str, Any]]:
+        asked.append(list(chunks))
+        return []
+
+    monkeypatch.setattr(org_lists, "code_rows", code_rows)
+    monkeypatch.setattr(org_lists, "start_check", lambda entry: None)
+    return asked
 
 
 @pytest.fixture(autouse=True)
@@ -3996,6 +4011,31 @@ async def test_a_returned_vectors_code_row_and_bitmap_rows_land_before_the_heads
     # The generations are read after the log, just before the code rows are sent.
     names = [n for n, _ in fakes.calls]
     assert names.index("log") < names.index("generations") < names.index("vector_codes")
+
+
+async def test_a_returned_vectors_org_rows_land_with_its_code_row_before_the_heads(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The org holds a set: each coded chunk's rows under its org lists go in the same send
+    as its code row, before the heads, and never in the log."""
+    asked: list[Any] = []
+
+    async def code_rows(org_id: int, ns_id: int, chunks: Any) -> list[dict[str, Any]]:
+        asked.append((org_id, ns_id, [(c.vector.content_version, c.group_index) for c in chunks]))
+        return [{"org_id": org_id, "ns_id": ns_id, "list": 1 << 24, "summed": 0}]
+
+    monkeypatch.setattr(org_lists, "code_rows", code_rows)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    assert await cw._batch(b, [_write("doc://b")], [_vector(100)]) == ([None], [True])
+    assert asked == [(7, NS_ID, [(100, 0)])]
+    order = _tables(fakes)
+    assert order.index("vector_codes_org") < order.index("heads")
+    assert _inserted(fakes)["vector_codes_org"] == [
+        {"org_id": 7, "ns_id": NS_ID, "list": 1 << 24, "summed": 0}
+    ]
+    [log] = _logs(fakes)
+    assert "vector_codes_org" not in cb.rows_of(log.payload)
 
 
 async def test_a_returned_vector_whose_group_the_shard_does_not_hold_gets_no_code_row(

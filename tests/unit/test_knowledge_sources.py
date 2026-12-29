@@ -1052,6 +1052,8 @@ def test_every_source_answer_states_its_access_rule(
             # deadline before every process keeps acknowledgements
             "acknowledgement": "ack_due",
             "acknowledgement_due_at": None,
+            # its kind's upstream can restrict items, so it needs one as it stands
+            "acknowledgement_needed": True,
             "public_grant": False,  # read only for an acknowledged source
             # only a source assigned to a worker declares its upstream's rights
             "upstream_rights": None,

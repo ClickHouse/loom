@@ -21,7 +21,7 @@ from server.core import pg
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import ValidationError
 from server.core.naming import NOT_RESERVED_PG
-from server.knowledge.domain.assigned_source import ASSIGNMENT
+from server.knowledge.domain.assigned_source import ASSIGNMENT, MAX_STORED_CONFIG_BYTES
 from server.knowledge.domain.source_bindings import (
     MERGED_KIND,
     SERVED_OR_MIRRORED_SLACK_ROW,
@@ -218,11 +218,14 @@ async def ack_due_in(org: str, namespaces: Sequence[str], *, limit: int) -> list
     return [_row(r) for r in found]
 
 
-# What a grant's check reads of an acknowledged source (`sources._ACKNOWLEDGED_COLUMNS`):
-# its address, kind, mode, worker and options; no secret, config or item.
+# What a grant's check and the stamp pass read of a source read collection-wide
+# (`sources._ACKNOWLEDGED_COLUMNS`): its address, kind, mode, worker, options and an
+# assigned one's config up to the longest a stored assignment holds; no secret or item.
 _ACKNOWLEDGED = (
     "org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
-    "credential_mode, worker_subject, options_json, active"
+    "credential_mode, worker_subject, options_json, active, "
+    f"CASE WHEN credential_mode = 'worker' AND octet_length(config_json) <= "
+    f"{MAX_STORED_CONFIG_BYTES} THEN config_json ELSE '' END AS config_json"
 )
 # The rows whose options can hold an acknowledgement; the caller reads each one's.
 _HOLDS_ACK = f"strpos(options_json, '\"{COLLECTION_WIDE_ACK}\"') > 0"

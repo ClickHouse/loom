@@ -795,12 +795,18 @@ def fence_data(label: str, text: str, nonce: str) -> str:
     return fence_block("data", label, link_text(text), nonce)
 
 
+# Every character `str.splitlines` ends a line at, each written as a blank by `one_line`.
+_LINE_BREAKS: Final = str.maketrans(dict.fromkeys("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029", " "))
+
+
 def one_line(text: str) -> str:
-    """`text` with each line break written as a blank: what a renderer that prints a
-    fenced text and its markers on one line fences. Joined after the fence read it, a
-    line break inside the text would bring two halves together into text shaped like a
-    marker, or into a link, that the fence never rewrote."""
-    return text.replace("\n", " ")
+    """`text` with each line break written as a blank, every character `str.splitlines`
+    ends a line at: what a renderer that prints a fenced text and its markers on one
+    line fences. Joined after the fence read it, a line break inside the text would
+    bring two halves together into text shaped like a marker, or into a link, that the
+    fence never rewrote; and a break left in the text, such as a carriage return or a
+    line separator, would put the markers on two lines."""
+    return text.translate(_LINE_BREAKS)
 
 
 def data_on_line(label: str, text: str, nonce: str) -> str:

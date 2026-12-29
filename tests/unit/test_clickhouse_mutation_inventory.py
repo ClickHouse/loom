@@ -1161,6 +1161,12 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # (`replace_centres`, on `vector_centres`). Outside the masking pass's hourly
         # mutations: one pair a training, one a recompute.
         ("server/knowledge/store/vector_codes.py", ""): 3,
+        # Module constants of the org lists on a content shard, on `vector_codes_org`, a
+        # table of the shard's database, which carries no projection: a re-list's or a
+        # move's rows of versions that ended, the rows a cut re-list left, a training's
+        # rows of every generation but those it keeps, an org's or a namespace's space
+        # under one model, and a move's old rows.
+        ("server/knowledge/store/org_lists.py", ""): 6,
         # The masking pass's deletes on a content shard, tables of the shard's database,
         # none of which carries a projection: its one delete on each table, from the table
         # its caller passes (`mask_sql`), and, module constants, the `placement` rows below

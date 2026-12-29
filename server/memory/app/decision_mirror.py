@@ -46,10 +46,16 @@ Every read made for that check runs as private work (`diagnostics.private_work`)
 statements counted nowhere, so an answer that serves no per-item decision, its
 `Server-Timing` included, is the same whether refused decisions match the read or not: the
 request is marked as one that read a mirror only once a decision is admitted.
+
+The audit row of a read of a per-item decision names the item it governs from by a keyed
+hash of its address (`item_hmac`), never the address, and the audit readers serve the row
+only to a caller the decision's own check admits while the decision governs from that item
+(`admitted_item_hmacs`, installed by `server.wiring`).
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -70,6 +76,7 @@ from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.decision_scope import scope_value
 from server.memory.domain.lineage import citation_prefix
 from server.memory.store import DecisionRecord, active_decision_records, any_decision_record
+from server.observability import audit
 from server.operations.base import Role
 
 # The `access` a per-item decision is served with.
@@ -85,6 +92,10 @@ MIRROR_FETCH_MAX: Final = 1_000
 # not a setting: the fewest mirror rows a read on reads (`read_on_size`), so a page of a
 # small limit reaches `MIRROR_FETCH_MAX` in three reads on at most
 READ_ON_MIN: Final = 64
+# The label of the keyed hash the audit row of a per-item decision's read names the item it
+# governs from by (`item_hmac`): a protocol constant, since another label gives every stored
+# row another value and every row written before matches no item.
+ITEM_AUDIT_LABEL: Final = b"per-item-read-audit"
 
 
 class _Keyed(Protocol):
@@ -638,12 +649,54 @@ async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] 
 
 async def admitted_item(org: str, collection: str, mirror: str, memory_key: str) -> str:
     """The item of `mirror` the per-item decision at `memory_key` governs from, when the
-    caller is admitted to it (`admit`); '' for any other key, its record read in one
-    statement as private work."""
-    records = await _records(org, mirror, [memory_key])
-    if memory_key not in await admit(org, collection, mirror, records):
+    caller is admitted to it (`admitted_items`); '' for any other key."""
+    return (await admitted_items(org, collection, mirror, [memory_key])).get(memory_key, "")
+
+
+async def admitted_items(
+    org: str, collection: str, mirror: str, keys: Sequence[str]
+) -> dict[str, str]:
+    """{key: the item of `mirror` its decision governs from} for each of `keys` whose
+    per-item decision in `mirror`, the live mirror of `collection`, the caller is admitted
+    to (`admit`), every key's record read in one statement as private work."""
+    records = await _records(org, mirror, keys)
+    admitted = await admit(org, collection, mirror, records)
+    return {key: governing_item(records[key]) for key in sorted(admitted)}
+
+
+def item_hmac(mirror: str, item: str) -> str:
+    """The keyed hash the audit row of a read of a per-item decision names `item`, the
+    address in `mirror` of the item it governs from, by (`audit_label.item_entry`):
+    `audit.keyed` of the compact JSON `[mirror, item]` under the label `ITEM_AUDIT_LABEL`.
+    An address can end in an upstream title's words, a person's name among them, and the
+    row outlives the item and every erasure, so it holds no address; without the root
+    secret a reader of the row can neither reverse the value nor confirm a guessed
+    address. No op answers the value (`audit_label.without_labels`) and no caller chooses
+    the item, so the value binds no org: an absorb under another org name keeps the row's
+    item when the deployment it comes from has the same root secret. A rotated root
+    secret gives every item another value, so a row written before the rotation, like one
+    an absorb brings from a deployment under another root secret, matches no item and is
+    served to nobody. '' for no item."""
+    if not item:
         return ""
-    return governing_item(records[memory_key])
+    scoped = json.dumps([mirror, item], separators=(",", ":"), ensure_ascii=False)
+    return audit.keyed(ITEM_AUDIT_LABEL, scoped)
+
+
+async def admitted_item_hmacs(
+    org: str, collection: str, mirror: str, keys: Sequence[str]
+) -> dict[str, str]:
+    """{key: `item_hmac` of the item its decision governs from} for each of `keys` whose
+    per-item decision in `mirror` a read of `collection` serves the caller now: `mirror` is
+    the collection's one live mirror read through its items (`item_mirror`), as `by_key`
+    and `collection_of_id` find it, and the decision's own check admits the caller
+    (`admitted_items`). What the audit row of a read of one is served by
+    (`audit_label.install_decision_items`); none, with no record read, for a mirror the
+    collection's reads no longer fold in."""
+    if await item_mirror(org, collection) != mirror:
+        return {}
+    items = await admitted_items(org, collection, mirror, keys)
+    return {key: item_hmac(mirror, item) for key, item in items.items()}
 
 
 async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
@@ -753,6 +806,7 @@ def reads_on(leg: Leg[Any], folded: Folded[Any]) -> bool:
 
 __all__ = [
     "DROPPED",
+    "ITEM_AUDIT_LABEL",
     "MIRROR_FETCH_MAX",
     "PER_ITEM",
     "POOL_MAX",
@@ -762,6 +816,8 @@ __all__ = [
     "Leg",
     "admit",
     "admitted_item",
+    "admitted_item_hmacs",
+    "admitted_items",
     "admitted_keys",
     "by_key",
     "collection_of_id",
@@ -771,6 +827,7 @@ __all__ = [
     "first_admitted",
     "fold",
     "governing_item",
+    "item_hmac",
     "item_mirror",
     "item_mirrors",
     "leg_size",

@@ -105,6 +105,7 @@ rebuilds them on its target.
 | `segments`                                           | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | the sealed [segment](#segments), its window's span, its end, its version's chunk count and its chunk's `hidden`, `hidden_passage` and `hidden_reason`    |
 | `vectors`                                            | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk, model)`                                                                 | rescoring and the masking pass, by key                                                                                                                   |
 | `vector_codes`                                       | ReplacingMergeTree(`ins_time`), `(…, model, list, doc_key, content_version, chunk)`                                                  | the code scan, one list's rows at a time                                                                                                                 |
+| `vector_codes_org`                                   | ReplacingMergeTree(`ins_time`), `(org_id, model, list, ns_id, doc_key, content_version, chunk, summed)`                              | a whole-org search's scan of its org's lists ([org lists](#org-lists))                                                                                   |
 | `vector_centres`                                     | MergeTree, `(…, model, generation, level, list)`                                                                                     | the list choice; a row marks a generation complete                                                                                                       |
 | `access_principal_groups`                            | AggregatingMergeTree, `(…, principal, source)`                                                                                       | withholding: `groupBitmap` states and row counts                                                                                                         |
 | `postings`, `term_df`                                | MergeTree `(…, term, level, doc_key8, content_version, chunk)`; SummingMergeTree `(…, term, level)`                                  | the lexical leg, filtered on the posting's access-group index as it scans                                                                                |
@@ -158,13 +159,15 @@ covers its originals with its other rows.
 `heads`, `segments`, `vectors`, `chunk_terms`, `vector_codes`, `postings` and
 `access_principal_groups` are partitioned by `ns_id % 64`, which ClickHouse prunes for
 `ns_id = X`, an `IN` list and a tuple `(org_id, ns_id) IN`, so a namespace's reads open only
-its partition's parts. `document_blobs` takes the same partition. `pass_sets` is partitioned
-by run, so a finished run's keys leave by `DROP PARTITION`, which is not a mutation; its
-30-day TTL removes an abandoned run's. Its partition 0 holds the restores' markers, which
-neither a `DROP PARTITION` nor the TTL removes: they leave with their namespace's drop ([the
-masking pass](#the-masking-pass)). `term_changes` is partitioned by hour, so an hour the
-term statistics refresh has copied leaves by `DROP PARTITION` too. Every other table is
-unpartitioned. No table has a projection.
+its partition's parts. `document_blobs` takes the same partition. `vector_codes_org` is
+partitioned by `list % 64` instead, so an org list lives in one partition and a probe of it
+opens that partition's parts alone, whichever namespaces hold its rows. `pass_sets` is
+partitioned by run, so a finished run's keys leave by `DROP PARTITION`, which is not a
+mutation; its 30-day TTL removes an abandoned run's. Its partition 0 holds the restores'
+markers, which neither a `DROP PARTITION` nor the TTL removes: they leave with their
+namespace's drop ([the masking pass](#the-masking-pass)). `term_changes` is partitioned by
+hour, so an hour the term statistics refresh has copied leaves by `DROP PARTITION` too.
+Every other table is unpartitioned. No table has a projection.
 
 `heads`, `vectors` and `chunk_terms` write compact parts (`min_bytes_for_wide_part` above
 any part they merge), so a key's check, a candidate's rescoring or its completion reads one
@@ -1012,7 +1015,9 @@ holds, on the warehouse's search service, as an arm of the shard's one candidate
 ([a content search](#a-content-search), `vector_codes.leg_parts`,
 `server/knowledge/app/vector_leg.py`). It reads `vector_codes`, `vector_centres` and
 `access_principal_groups`, and no table by key, so its code scan sets the server's default
-read settings again in its own `SETTINGS` (`ch.SHARD_SCAN_READ`).
+read settings again in its own `SETTINGS` (`ch.SHARD_SCAN_READ`). A whole-org search whose
+org holds a set reads the org's lists instead on each shard that holds them ([org
+lists](#org-lists)).
 
 The statement finds each slice's newest complete generation from the complete rows of
 `vector_centres`. A slice with no complete generation scores every code row of list 0, and
@@ -1095,6 +1100,153 @@ next due partition; as many or more mean the merge may be in flight, and the run
 merges of every replica are read through `clusterAllReplicas('default', …)`, those of the
 answering server alone only where it has no `default` cluster; any other failure, such as a
 replica that does not answer, ends the run with no merge.
+
+## Org lists
+
+A whole-org search over many small namespaces reads every slice's own lists, so its scan
+grows with the slices in scope. An org's lists put every namespace's rows under one set of
+lists per model, which a whole-org search probes once (`server/knowledge/app/org_lists.py`,
+`server/knowledge/store/org_lists.py`, `server/knowledge/domain/org_lists.py`). Under the
+Postgres authority alone: ClickHouse-only and Loom Lite have no content shard, write no org
+row and send no org statement.
+
+**Where the rows live.** Each chunk version's code row under its org list is a
+`vector_codes_org` row on its namespace's shard: the columns of `vector_codes`, the org list
+in place of the slice's, and `summed` set on a row its generation's re-list placed. The
+org's set is on the cell's ClickHouse, in `loom.content_org_lists`, an AggregatingMergeTree
+keyed by org, model, generation and level: a three-level tree (top and middle nodes, then
+the lists), each list's trained centre, each list's exact Int64 sums of its members' int8
+vectors with their count, and the records below. An insert adds its `delta` to `sums`
+(`sumForEach`), so the masking pass adds and subtracts with integer arithmetic and a sum
+holds its members exactly. A list id carries its generation in its top 8 bits, as a slice's
+does, and the lists under a middle node are consecutive, so a middle node holds one range.
+Generation and list counts follow a slice's: `content_list_rows` rows a list, trained on at
+most `content_training_sample_rows`. The table has an `org` column, so an org's deletion
+takes its rows, and no partition: one org's set is small beside its shards' rows.
+
+**Training.** A writer's training check (`content_training_check_seconds`) also starts a
+check of its org, under the org's lease `content-org-lists:<org_id>`. The check counts the
+org's code rows on each shard from the bitmaps (`COUNT` rows, zero for a shard the org
+left), deletes the set of a model no namespace serves any more with its shard rows, then
+does one step of what is due for each model its namespaces serve:
+
+1. a generation neither complete nor being built, which a stopped training or an older
+   complete one left, is deleted: first its own row and its `COMPLETE` record, which writers
+   and searches read, then, once `content_org_lists_state_ttl_s` and the send bound have
+   passed, its shard rows and the rest. A deletion cut short leaves rows with no generation
+   row, which the next check deletes;
+2. a generation being built re-lists each namespace serving the model on each of its shards.
+   The first check that leaves none to re-list records the namespaces serving it then
+   (`SWEPT`), and a later check turns the generation `COMPLETE` once the masking pass has
+   covered (`COVERED`) each of those still serving it, or each serving one when none of
+   those still does. The masking pass may cover a shard while the training still re-lists
+   the next; a namespace placed after the sweep waits for none, and a search reads the org's
+   lists for it once it is covered;
+3. a complete generation re-lists a namespace that came to serve the model or reached a
+   shard since;
+4. a new generation is trained once the org's code rows, as each slice's newest complete
+   generation holds them, pass `content_exhaustive_rows` with no set, or reach
+   `content_retrain_growth` times the rows the complete one was trained on: spherical
+   k-means on a sample across the org's namespaces, each slice's share by its rows, into
+   lists merged below `content_list_min_rows`, then k-means of the lists into about L^(2/3)
+   middle nodes and of those into about L^(1/3) top nodes. Shard rows of no generation the
+   cell holds go first, and the tree's rows go in one insert.
+
+Writers code each new row into the newest complete generation and the one being built
+(`org_lists.code_rows`), read from a cache of `content_org_lists_state_ttl_s`; a training
+waits that long and the send bound before it re-lists, so every batch that read the state
+before the new generation has landed by then. A row joins a list through the tree: the
+`content_org_tree_beam` best top nodes by dot product, the best middle nodes under them,
+then the nearest list under those, never one whose centre is zero.
+
+**The re-list** of a namespace on a shard reads its slice from the slice's newest complete
+generation, which holds a code row of every chunk, a page of `content_relist_page_rows` at a
+time, and inserts each chunk's summed row with its code row's group index and `ins_time`.
+After each page it reads the page's versions' heads by key and deletes the rows of each
+version superseded, erased or withdrawn since: the masking pass deletes those of a version
+that ends later. When the slice's training replaces that generation meanwhile, whose rows it
+then deletes, the re-list starts again from the new one. The summed rows an earlier attempt
+left, which no sum holds yet, go first, found for every namespace the check re-lists on the
+shard in one read. It records the namespace `RELISTED` on the shard with the rows it placed.
+
+**The sums.** A list's sums hold only its re-lists' members. A write joins the nearest list
+and adds nothing, and the retraining at `content_retrain_growth` bounds how far the rows
+drift from their centres. Every change to a sum runs in the masking pass on the shard's
+writer service, one run at a time, so no delete lands between a member's read and its sum:
+
+- after its deletes, a run adds the members of the namespaces re-listed on the shard and not
+  covered yet, a generation's together: it records them in its sum (`SUMMING`, with the
+  sum's `run`), finds their ranges of lists in one read, about `content_relist_page_rows`
+  members a range, and reads each range once for all of them, in list order. Each range's
+  deltas go in one insert with the record of how far the sum got (`SUMMED`), under a
+  deduplication token, and a member below where an earlier sum of its namespace got is left
+  out. It then records each namespace `COVERED` on the shard. A summed row whose vector is
+  gone was erased before the sums and never counts;
+- before its deletes, a run reads the summed rows its delete on `vector_codes_org` names,
+  with their vectors by key, a page of versions at a time, and subtracts each one whose
+  generation re-listed its namespace on the shard and whose list its namespace's sums have
+  reached there. That delete takes superseded, erased and withdrawn versions, never a
+  deleted one: a restore that lands between the subtraction and the delete would leave the
+  sums short. A deleted version's rows and members stay until it is erased, its namespace
+  dropped or its generation replaced, and the head check refuses them meanwhile;
+- after its deletes, a run also takes namespaces' members out of the sums of a model their
+  directory rows retire or no longer name, an org's namespaces under a model together. It
+  finds their versions from their vectors under the model, since a member counts only while
+  its vector is there, a page of `content_relist_page_rows` vectors at a time with each
+  version in one page: `vectors` leads with the content version, so the pages read the
+  namespaces' partitions once, each from where the last ended. It then deletes their rows of
+  that model on the shard, and their records with one statement. A change of model deletes
+  the old space once no set holds the namespace's members there (`org_lists.holds`), then
+  the namespace's org rows of that model.
+
+A page's deltas and its versions' `SUBTRACTED` records go in one insert under a token drawn
+from the run and its step, so a retried insert adds nothing twice, and a version with a
+record is skipped, so a run whose delete did not follow, or a replay after a restore of the
+shard, subtracts it once. A run with nothing to stage still sums and retires.
+
+A complete generation's list centres are the unit means of their sums, zero for a list with
+no member left, which no row joins and no search probes; until it is complete, writers join
+the trained centres. The compaction pass moves the rows of an emptied list of a complete
+generation, one whose sums count no member, writes since its re-list, to their nearest
+remaining lists, never another emptied one, and deletes the moved rows from the empty one by
+key. It reads which lists count a member with one statement over the generation's counts,
+not their sums.
+
+`vector_codes_org` is keyed by org, model and list, and the statements that name versions
+(the masking pass's delete and reads, a re-list's and a move's deletes) know their content
+versions and not their lists, so the table carries a set index on `content_version` and each
+such statement names the versions in a term of its own, which the index reads. A statement
+over namespaces reads the org's rows on the shard, since the namespace follows the list in
+the key, so it names every namespace it serves at once. A list of keys, versions, lists or
+namespaces is bound in as many parameters as one form field carries each.
+
+**The search.** A whole-org search whose slices serve one model reads the org's lists when
+the rows the caller reads, as the bitmaps count them, are at least
+`knowledge_content_org_lists_min_share` of the org's (`COUNT`): below that the org's lists
+scan more rows the caller does not read than the slices' own lists do. It takes the newest
+complete generation, its probes from `content_probe_table` at its list count and the
+caller's readable share as for one slice read whole, and the lists under enough middle nodes
+to hold twice them. On each shard where that generation covers every namespace the search
+reads, the candidate statement's vector leg scans those lists of `vector_codes_org` across
+the org's namespaces there, with the same code score, access test and order as a slice's
+scan; every other shard, and every shard when the org has no complete set or its read
+fails, reads its slices' own lists. The recall check samples only the shards that read their
+slices' own lists.
+
+**Erasure, restores and moves.** The masking pass deletes a version's `vector_codes_org`
+rows with its `vectors` rows and a dropped namespace's with its other rows, after taking
+them out of the sums, then deletes the dropped namespace's records on the shard. A restore
+of the cell's ClickHouse drops every set (`loom reconcile`, `org_lists_reset`), since its
+sums may predate subtractions whose records are gone; whole-org searches read the slices'
+own lists until each org trains again. A [restore](#restore) of a content shard, whole or
+one org, drops the sets of this cell's orgs with rows in its backup before any of them
+serves again (`org_lists.after_shard_restore`): their sums may count members the restored
+rows lack, and the restored org list rows lack the chunks the replay brings back. As when a
+check drops a generation, the sets' own and complete rows go first and the rest once every
+writer and search has read the state again, so a writer that read it before still finds
+its lists. A cell move refuses an org whose documents live in content shards, so a set
+never moves. The deletes of sets and org rows run under the housekeeping path
+`knowledge.org_lists` of the governance journal.
 
 ## A content search
 
@@ -1677,22 +1829,23 @@ random, then reads them back by kind under sequential consistency:
 
 Each table then gets one lightweight delete, with `allow_nondeterministic_mutations`, that
 reads the run's rows of the states it takes (`census.CONTENT_MASKS`) by its key's leading
-columns, and every row of a dropped namespace's `(org_id, ns_id)`:
+columns (on `vector_codes_org`, by the set index on `content_version`), and every row of a
+dropped namespace's `(org_id, ns_id)`:
 
 | Table                                                        | The versions whose rows go                                                 |
 | ------------------------------------------------------------ | -------------------------------------------------------------------------- |
 | `heads`                                                      | the head rows below the newest of an erased, scrubbed or withdrawn version |
 | `segments`, `held_keys`, the per-document tables of the cell | erased and withdrawn                                                       |
-| `vectors`                                                    | superseded, erased and withdrawn                                           |
+| `vectors`, `vector_codes_org`                                | superseded, erased and withdrawn                                           |
 | `vector_codes`, `chunk_terms`, `postings`, `embed_queue`     | superseded, deleted, erased and withdrawn                                  |
 
 A superseded version keeps its head rows and segments for history reads, and a deleted one
-its vectors and per-document rows, which `knowledge.restore` brings back with the code rows,
-chunk terms and postings it writes again. A delete that takes deleted versions leaves each
-one whose newest head is `live` when it reads it, or that a restore's marker names at its
-newest head while that restore's head can still land. A writer's restore of a deleted
-version inserts that marker, a `pass_sets` row in partition 0, which no run number takes,
-before the version's rows, and its head after them ([the
+its vectors, org list rows and per-document rows, which `knowledge.restore` brings back with
+the code rows, chunk terms and postings it writes again ([org lists](#org-lists)). A delete
+that takes deleted versions leaves each one whose newest head is `live` when it reads it, or
+that a restore's marker names at its newest head while that restore's head can still land. A
+writer's restore of a deleted version inserts that marker, a `pass_sets` row in partition 0,
+which no run number takes, before the version's rows, and its head after them ([the
 batch](content-writers.md#the-batch)). A delete takes only rows inserted before it reads its
 subquery, so one that could take a restore's rows finds its marker or its head. A delete
 counts only the markers inserted after its run's window end less the orphan lag, by when an
@@ -1709,15 +1862,19 @@ bytes, and a head row names no sync entry. The deletes on `heads`, `vectors` and
 patch part ([partitions and parts](#partitions-and-parts)); a posting's delete matches the
 staged keys' first 8 bytes, its `doc_key8`.
 
-Once every delete has returned, each dropped namespace's restore markers, its batch logs and
-term statistics (on the cell's service, [the batch log](content-writers.md#the-batch-log),
+Before the deletes, the members they name are taken out of the org lists' sums, while their
+vectors can still be read ([org lists](#org-lists)). Once every delete has returned, each
+dropped namespace's restore markers, its batch logs, term statistics and org lists' records
+on the shard (on the cell's service, [the batch log](content-writers.md#the-batch-log),
 [term statistics](#term-statistics)) and the old id's lease rows are deleted, its
 `placement` row turns `dropped` one generation up with its names cleared, and the rows below
-it are deleted, so a count without `FINAL` finds the `dropped` row alone. Then the run's
-partition is dropped (`DROP PARTITION`, not a mutation), and only then do the watermarks
-advance, to the window's end. A run cut short advances nothing: the next one stages the same
-versions again, and an abandoned run's rows leave with the table's 30-day TTL. A `dropped`
-row whose older rows a cut run left is found at the next run's start.
+it are deleted, so a count without `FINAL` finds the `dropped` row alone. The org lists'
+sums then lose the members of models namespaces no longer serve and gain those of namespaces
+re-listed on the shard, in a run with nothing to stage too. Then the run's partition is
+dropped (`DROP PARTITION`, not a mutation), and only then do the watermarks advance, to the
+window's end. A run cut short advances nothing: the next one stages the same versions again,
+and an abandoned run's rows leave with the table's 30-day TTL. A `dropped` row whose older
+rows a cut run left is found at the next run's start.
 
 The window ends the settle time before the shard's clock, so an ended version's postings
 stay at least that long, which the recount's check needs ([the daily
@@ -1728,9 +1885,10 @@ it when it is the earlier, and keeps the training's nonce on its own row, so no 
 goes back again. A version that ended during the re-list so loses the code row the re-list
 wrote for it.
 
-The deletes run under the housekeeping paths `content.masking` and, for the batch logs and
-term statistics, `content.namespace_drop` of the governance journal: the head check already
-refuses every row they remove, and the erasure, head or drop that ended them was recorded.
+The deletes run under the housekeeping paths `content.masking` and, for the batch logs, term
+statistics and org lists' records, `content.namespace_drop` of the governance journal: the
+head check already refuses every row they remove, and the erasure, head or drop that ended
+them was recorded.
 
 ## The compaction pass
 
@@ -1765,7 +1923,9 @@ run of a shard works on the namespaces the masking pass does:
    indexes is rebuilt ([bitmaps](#bitmaps)) before the leases go back. The groups no head
    row references now are recorded under a run of their own, up to
    `content_compaction_group_page` a namespace, and the records the run read are dropped.
-4. Each table with masked parts takes `ALTER TABLE … APPLY DELETED MASK`, but `segments`,
+4. The rows of each org list whose members were all erased, which no search probes, move to
+   their nearest remaining lists ([org lists](#org-lists)).
+5. Each table with masked parts takes `ALTER TABLE … APPLY DELETED MASK`, but `segments`,
    `document_blobs` and `held_keys`, whose masked rows are sealed and leave with merges. A
    part a patch part masks has no mask of its own, so on `heads`, `vectors` and
    `chunk_terms` the pass sends
@@ -1774,7 +1934,7 @@ run of a shard works on the namespaces the masking pass does:
    block, `content_compaction_part_batch` parts a statement: it applies the patches and
    drops the masked rows in one rewrite, and a rewrite of a whole table would run at the
    merge pool's pace.
-5. The forced merge of `vector_codes` ([the vector leg](#the-vector-leg)).
+6. The forced merge of `vector_codes` ([the vector leg](#the-vector-leg)).
 
 Each rewrite is waited for (`mutations_sync = 2`) before the next statement. A run cut short
 leaves its watermarks, and the next one repeats what it had not finished. The delete on
@@ -2311,13 +2471,13 @@ A whole shard restores into a new shard:
    the backup holds, those the directory no longer places on the shard (an erased
    namespace's old id, a deleted org's, one moved away) have their rows deleted, and their
    `placement` rows stay `dropped` with their names cleared; an id no directory row names
-   also loses its batch logs, term statistics and leases. Each namespace that comes back is
-   checked against its `placement` row (`content_placement.check_target`) and fenced
-   `restoring` one generation up, as on the lost shard, so the passes that read the `active`
-   row the backup brought leave it alone until it serves. Another cell's namespaces, which
-   that cell's directory still places on the lost shard, have their rows deleted too, and
-   their `placement` rows turn `dropped` with their cell kept: no directory, pass or erasure
-   of either cell would reach that copy.
+   also loses its batch logs, term statistics, [org lists](#org-lists)' records and leases.
+   Each namespace that comes back is checked against its `placement` row
+   (`content_placement.check_target`) and fenced `restoring` one generation up, as on the
+   lost shard, so the passes that read the `active` row the backup brought leave it alone
+   until it serves. Another cell's namespaces, which that cell's directory still places on
+   the lost shard, have their rows deleted too, and their `placement` rows turn `dropped`
+   with their cell kept: no directory, pass or erasure of either cell would reach that copy.
 3. Each namespace comes back on its own, smallest first, as below.
 4. The new shard takes new namespaces, and the lost one is `replaced`: no pass, backup or
    check reaches it again, and it is not restored again. Where its service still answers,
@@ -2351,6 +2511,11 @@ order, so the parts stay in write order), and drops it. The org's `metering` row
 count the usage that happened, and its running counts are moved to exact reads (below). A
 ClickHouse Cloud backup restores only into a new service, so one org of a shard on
 ClickHouse Cloud is refused: such a shard restores whole.
+
+Either way, once the rows are back and before any namespace serves, the sets of [org
+lists](#org-lists) of this cell's orgs with rows in the backup are dropped, and each org
+trains again. A whole shard's run drops them before any `placement` row changes, while
+each row still names its org.
 
 Each namespace, under its writer leases:
 

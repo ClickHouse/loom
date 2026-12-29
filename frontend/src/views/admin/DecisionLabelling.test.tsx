@@ -1107,7 +1107,7 @@ describe("Decision labelling, admin", () => {
         ? {
             ...REPORTED,
             figures: { meeting: originFigures({ decision_recall: figure({ value: 0.7, ci_low: 0.6, ci_high: 0.8 }) }) },
-            per_item_counted: 3,
+            caller_counted: 3,
           }
         : REPORTED,
     );
@@ -1130,7 +1130,7 @@ describe("Decision labelling, admin", () => {
       expect(row(name).getByText("Too few")).toBeInTheDocument();
     expect(screen.getByRole("table", { name: "Figures by source" })).toHaveTextContent("acme-meetings");
     expect(screen.getByText("Loom's public stratum passed: Meetings.")).toBeInTheDocument();
-    expect(screen.queryByText(/per-item/)).toBeNull();
+    expect(screen.queryByText(/also count/)).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
 
     await user.click(screen.getByRole("button", { name: "Report" }));
@@ -1138,11 +1138,11 @@ describe("Decision labelling, admin", () => {
       expect(within(screen.getByRole("table", { name: "Meetings figures" })).getByText("60%–80%")).toBeInTheDocument(),
     );
     expect(vi.mocked(decisionSample).mock.calls.at(-1)?.slice(1)).toEqual(["report", { taskId: "t-1" }]);
-    // The computed figures count per-item items and decisions the admin's list admits, which
-    // the stored report leaves out: the page says so.
+    // The computed figures count items and decisions the admin's access admits that not every
+    // admin reads, which the stored report leaves out: the page says so.
     expect(
       screen.getByText(
-        "These figures also count 3 per-item items and decisions your access admits. The stored report, which other admins and the alert read, leaves them out.",
+        "These figures also count 3 items and decisions your access admits that not every admin reads. The stored report, which other admins and the alert read, leaves them out.",
       ),
     ).toBeInTheDocument();
   });

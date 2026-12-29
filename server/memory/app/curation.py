@@ -643,8 +643,8 @@ async def _audit_high_history(
     same value unlabelled. So is every decision version of such a row whose statement is
     served, on the page's rows or not (`decision_history.audit_subjects`). `governed_by`:
     the item of `input`'s namespace, a mirror, that a per-item decision read there governs
-    from, which each subject names so only a reader that item's list admits is served it
-    (`audit_label.per_item_field`)."""
+    from, which each subject names by its keyed hash (`decision_mirror.item_hmac`) so only
+    a reader the decision is served to is served it (`audit_label.per_item_field`)."""
     import server.memory.store as memory_repo
 
     high_ids = {str(r.memory_id) for r in rows if r.sensitivity == "high"}
@@ -659,12 +659,13 @@ async def _audit_high_history(
         if str(r.memory_id) in high_ids and r.redacted_at is None and not guard.withholds(r)
     ]
 
+    item_hmac = decision_mirror.item_hmac(input.namespace, governed_by)
     audited: list[dict[str, Any]] = [
         {
             "memory_key": input.memory_key,
             "memory_id": str(r.memory_id),
             "version": r.version,
-            **audit_label.per_item_field(r, namespace, input.namespace, governed_by),
+            **audit_label.per_item_field(r, namespace, input.namespace, item_hmac),
         }
         for r in served
     ]
@@ -672,7 +673,7 @@ async def _audit_high_history(
         named = {r.version for r in served if str(r.memory_id) == decided.memory_id}
         # a version's subject carries the label of the row its versions are served under
         head = next(r for r in rows if str(r.memory_id) == decided.memory_id)
-        labels = audit_label.per_item_field(head, namespace, input.namespace, governed_by)
+        labels = audit_label.per_item_field(head, namespace, input.namespace, item_hmac)
         audited += [
             {**subject, **labels}
             for subject in decision_history.audit_subjects(input.memory_key, decided, named)
