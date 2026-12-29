@@ -3328,6 +3328,62 @@
           "type": "string",
           "description": "JSON: the IVF lists a search probes in a slice (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a lone slice read whole, interpolated in log space and grown at `slope` past its ends; `shares` and `slices`: [x, factor] on them by the caller's readable share and by the slices in scope, held at their ends; `coarse`: the coarse lists probed. Measured at shares down to 0.1; the factors below it are estimates."
         },
+        "content_recall_floor": {
+          "default": 0.95,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number",
+          "description": "Recall@10 below which the daily recall check raises a slice's probes."
+        },
+        "content_recall_min_samples": {
+          "default": 20,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Fewest samples a slice's window holds before the recall check judges it: 20 samples of 10 results put a recall of 0.95 within about 0.015 at one standard error. At about 10 samples a shard a day, a window of content_recall_window_days holds about 300 a shard, so a slice with under about 1/15 of its shard's sampled probing searches is not judged and keeps the probe table's probes; the daily pass counts those slices as `unjudged`."
+        },
+        "content_recall_pending": {
+          "default": 32,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Most samples a process holds in memory for the recall check while their exact top 10 waits; a slice sampled past it is not checked."
+        },
+        "content_recall_probe_growth": {
+          "default": 1.5,
+          "exclusiveMinimum": 1,
+          "type": "number",
+          "description": "How many times its samples' mean probes a slice below content_recall_floor is raised to; an estimate until the recall measurements set it."
+        },
+        "content_recall_sample_share": {
+          "default": 5e-05,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number",
+          "description": "Share of content searches a process samples for the recall check, chosen by request id (docs/architecture/content-shards.md#the-recall-check). The default samples about 10 searches a shard a day at the design's search rate, about 2x10^5 shard statements a shard a day. A sampled search samples each slice it probed, so a slice gathers samples in proportion to its share of its shard's searches that probe."
+        },
+        "content_recall_truth_rows": {
+          "default": 200000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows of a slice the recall check ranks for a sample's exact top 10. Its statement holds that many rows at once: this bounds its memory, not its scan, which reads the whole slice. A sample with fewer than 10 readable rows among them is not counted: at the default, one whose caller reads under about 5x10^-5 of the slice."
+        },
+        "content_recall_truth_seconds": {
+          "default": 3600.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds the recall check's exact top 10 may run, its scan of the slice. The default covers a slice of about 10^9 rows of 1,024 dimensions read from the cache on 4 threads, about 2.5 s a million rows; reads from object storage are slower. A sample past it is not counted."
+        },
+        "content_recall_truth_threads": {
+          "default": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Threads the recall check's exact top 10 runs on, a few of a search replica's cores, so the searches beside it keep the rest."
+        },
+        "content_recall_window_days": {
+          "default": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days of samples the daily recall check reads a slice's recall from, those since the slice's last training or raise."
+        },
         "content_relist_page_rows": {
           "default": 10000,
           "minimum": 1,

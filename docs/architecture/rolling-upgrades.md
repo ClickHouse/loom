@@ -26405,7 +26405,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_ledger_scrub_args.py` and `tests/unit/test_event_args.py` check
       N; the mixed-version gate does not check this rule.
 
-1055. **The removal timestamps in the analyst's grants** (no migration): N's grants for
+1055. **A cell a move touched, and a router that recorded a move or a retired cell, never
+      runs a build before the moves' readers** (`org_move.READER_MIGRATION`, migration
+      `502_org_move_readers.sql`, and router migrations `013_org_moves.sql` and
+      `014_org_move_removal.sql`): a build before them reads every `loom.tenancy` row as
+      held, so on a cell holding a row that is not `held`, or a row a move names, it would
+      serve an org the cell has sealed, moved away or not yet taken in; and a router before
+      them neither keeps a move's cells to one move nor reads a `retired` cell. Each step of
+      a move that writes a state is refused while a live process of either cell runs a build
+      before the reader migration, and `loom cell move remove`, `recover` and
+      `loom cell restore` read the move's records only through the router's routes of this
+      build. The floor is permanent: removal leaves the source's row `moved` and an abort
+      the target's, both kept for good, so no cell a move touched, and no router that
+      recorded a move, runs an earlier build again. The mixed-version gate does not check
+      this rule: it boots no cell.
+
+1056. **The removal timestamps in the analyst's grants** (no migration): N's grants for
       `insights.query` add the column that says a row is removed on each allowlisted
       table that has one, `tombstoned_at` of `loom.memory` and of
       `loom.memory_record_conflicts` and `superseded_at` of `loom.documents`, and the

@@ -215,16 +215,13 @@ def test_a_training_builds_the_generation_after_the_newest_and_never_generation_
     assert vl.newer(vl.next_generation(_gen(255)), 255)
 
 
-def test_a_slice_trains_past_the_exhaustive_rows_then_at_its_growth_or_raised_probes() -> None:
-    def due(rows: int, done: vl.Generation | None, raised: bool = False) -> bool:
-        return vl.due(rows, done, exhaustive_rows=1000, growth=2.0, probes_raised=raised)
+def test_a_slice_trains_past_the_exhaustive_rows_then_at_its_growth() -> None:
+    def due(rows: int, done: vl.Generation | None) -> bool:
+        return vl.due(rows, done, exhaustive_rows=1000, growth=2.0)
 
     trained = vl.Generation("m", 1, True, AT, rows=5000, lists=14)
     assert not due(1000, None) and due(1001, None)
-    # A raised probe count alone does not train a slice with no complete generation.
-    assert not due(10, None, raised=True)
     assert not due(9999, trained) and due(10_000, trained)
-    assert due(5000, trained, raised=True)
 
 
 def test_a_slice_gets_a_list_per_list_rows_within_what_its_sample_can_train() -> None:

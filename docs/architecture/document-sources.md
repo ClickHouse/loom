@@ -3366,11 +3366,11 @@ offers, and reads the item names, labelled rows and decisions only once its hash
   them (`item_check.check`) for a per-item copy, and to its namespace's admin for a
   collection-wide one, less those a read leaves out, as inspect names none: a source
   withheld past its deletion bound (`copy_freshness.served`) and a row the caller's label
-  condition hides (`documents.label_hidden`). They stay in the count; and for a per-item copy the labelled and kept rows carrying one of
-  them are counted (`labels.rows_carrying_items`), which are served to nobody once the
-  retiring copy goes and listed `label_item_gone`. Last, the decisions mined from its
-  copies in its namespace (`decision_lineage.source_decisions`): a mirror's documents are
-  never mined.
+  condition hides (`documents.label_hidden`). They stay in the count. For a per-item copy,
+  the labelled and kept rows carrying an item only it holds are counted
+  (`labels.rows_carrying_items`), which are served to nobody once the retiring copy goes
+  and listed `label_item_gone`. Last, the decisions mined from its copies in its namespace
+  (`decision_lineage.source_decisions`): a mirror's documents are never mined.
 
 A label entry names a per-item copy by its mirror, whose list the item check reads, and a
 collection-wide copy has no list to name. So a per-item retiring copy whose survivor is
