@@ -1011,7 +1011,9 @@ A deployment with content shards backs each shard up with its warehouse's servic
 ClickHouse Cloud warehouse by its service's own backups, whose configuration the start
 checks, any other by the `content_backups` worker to `LOOM_CONTENT_BACKUP_DESTINATION`, an
 S3 API bucket prefix without which the deployment refuses to start
-([backups](../architecture/content-shards.md#backups)).
+([backups](../architecture/content-shards.md#backups)). `loom content restore` brings back a
+lost shard, or one org's namespaces of a shard, from its backup and the batch logs written
+since ([restore](../architecture/content-shards.md#restore)).
 
 The legal holds are in both stores: ClickHouse `loom.legal_holds` serves every read, and
 each hold write also records its row in Postgres `loom.legal_holds`. After a restore of

@@ -287,7 +287,7 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     async def forget_cell_rows(orgs: Any, pairs: Any) -> None:
         calls.append(("forget_cell_rows", (sorted(orgs), sorted(pairs)), {}))
 
-    async def take(*_a: Any) -> None:
+    async def take(*_a: Any, **_kw: Any) -> None:
         raise AssertionError("a masking run stops no writer")
 
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
@@ -535,7 +535,7 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
     async def unreferenced(_c: Any, *_key: Any, **_kw: Any) -> list[bytes]:
         return k.unreferenced.pop(0) if k.unreferenced else []
 
-    async def take(_org: str, _ns: str, bucket: int) -> None:
+    async def take(_org: str, _ns: str, bucket: int, *, entry: object = None) -> None:
         calls.append(("take", bucket))
 
     async def hand_back(_org: str, _ns: str, bucket: int) -> None:

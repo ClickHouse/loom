@@ -1,0 +1,21 @@
+-- loom.content_restores: one row per restore of a content shard (org '') or of one org of
+-- a pooled shard, written by `loom content restore` (docs/architecture/content-shards.md
+-- #restore): its last finished step, so a run that stops resumes from it, the backup it
+-- restores and when that backup started, the shard a whole-shard restore registered for
+-- the restored database, and the time on that shard's clock when its replay began. At
+-- most one unfinished run a (shard, org). Ids, steps and times only: no memory or
+-- document content.
+CREATE TABLE IF NOT EXISTS loom.content_restores (
+    org text COLLATE "C" NOT NULL,
+    run_id uuid NOT NULL,
+    shard bigint NOT NULL CHECK (shard > 0),
+    step text NOT NULL,
+    started_at timestamptz NOT NULL DEFAULT now(),
+    backup text NOT NULL,
+    backup_started_at timestamptz NOT NULL,
+    target bigint NOT NULL DEFAULT 0,
+    replay_at timestamptz,
+    PRIMARY KEY (org, run_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS content_restores_open
+    ON loom.content_restores (shard, org) WHERE step <> 'done';

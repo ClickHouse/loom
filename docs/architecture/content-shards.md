@@ -1768,7 +1768,8 @@ receipt (`server/erasure/app/storage_clear.py`).
 Each shard is backed up whole by its warehouse's services: every table of its database,
 `postings`, `term_df`, the code rows and the holds among them, so a restored shard serves by
 both legs and keeps its holds and its embedding queue. No cell table records a backup: the
-listing of a shard's backups gives each one and its start.
+listing of a shard's backups gives each one and its start, from which a
+[restore](#restore) replays the batch logs.
 
 A warehouse whose registry row names its ClickHouse Cloud service (`cloud_service`, [the
 directory's tables](content-directory.md#the-tables)) is backed up by that service, on the
@@ -2126,6 +2127,102 @@ namespace takes no slot and is never paused.
 The sync and request workers and `loom knowledge sync` pass these as the pass's content gate
 (`source_sync.ContentGate`). ClickHouse-only and Lite have no content namespace, and the
 gate sends them no statement.
+
+## Restore
+
+`loom content restore --shard <id>` (`server/knowledge/app/content_restore.py`) brings a
+shard back from its backup and the [batch logs](content-writers.md#the-batch-log) written
+since, so no acknowledged write is lost and nothing erased comes back. A dry run, the
+default, prints the namespaces and the backup, and `--apply` runs it. A run records each
+step it finished in the Postgres row `loom.content_restores` (`started`, `fenced`,
+`restored`, `done`), at most one unfinished run a shard and org, and a run started again
+goes on after its last one. A namespace already back is `active` and is not restored twice.
+
+A whole shard restores into a new shard:
+
+1. The shard is closed to new namespaces, then every namespace on it is set `restoring`:
+   reads leave it out and name it in `coverage`, and a write answers 503
+   `namespace_restoring`. The run takes every writer lease of those namespaces at once,
+   each handed over by its live holder or taken after the full wait
+   ([leases](content-writers.md#leases)), then reads each bucket count again and takes the
+   leases of the buckets a change of count added meanwhile. Where the old service still
+   answers, each namespace's `placement` row there is fenced `restoring` one generation up,
+   so no holder lands a head insert after the replay starts.
+2. The backup is restored as a new database, registered as a new shard that stays `closed`
+   until the run ends. On a warehouse Loom backs up, the run restores the database as
+   `<database>_r<shard>` from the newest complete backup, or the one `--backup` names, on
+   the lost shard's warehouse or `--warehouse`; ClickHouse reads an increment's chain back
+   to its full backup. On ClickHouse Cloud the operator restores the service backup into a
+   new service, which `--warehouse` names (`--writer`, `--search` and `--cloud-service`
+   register it); `--backup` names the service backup, whose start the Cloud API gives, and
+   the run drops the other shards' databases the service brought along. The content
+   migrations bring the database to this build's schema. Of this cell's namespaces the
+   backup holds, those the directory no longer places on the shard (an erased namespace's
+   old id, a deleted org's, one moved away) have their rows deleted, and their `placement`
+   rows stay `dropped` with their names cleared; an id no directory row names also loses
+   its batch logs, term statistics and leases. Each namespace that comes back is checked
+   against its `placement` row (`content_placement.check_target`). Another cell's rows stay
+   as they are.
+3. Each namespace comes back on its own, smallest first, as below.
+
+One org of a shard restores in place while the shard's other orgs keep serving. Its
+namespaces are set `restoring` and fenced, and the run waits out the directory caches'
+staleness bound (`acl_watermark_max_stale_seconds`) and the read timeout, so no reader that
+still sees them `active` reaches a row the copy deletes. It restores the shard's backup into
+a scratch database on the shard's own service, deletes the org's rows from every table but
+`writer_epochs` and `placement`, copies them back from the scratch database (`vectors` in
+`content_version` order, so the parts stay in write order), and drops it. A ClickHouse Cloud
+backup restores only into a new service, so one org of a shard on ClickHouse Cloud is
+refused: such a shard restores whole.
+
+Each namespace, under its writer leases:
+
+- Each of its buckets' batch log rows since an hour before the backup started, a margin for
+  the writers' clocks, are read in one statement, in head order. A batch row is replayed
+  when the bucket's next row records that it reached its head insert, or when no row records
+  its outcome: its callers got no answer (`outcome_unknown`). One a record says did not land
+  is skipped, so a write answered with an error never appears, and so is one above its
+  epoch's lowest closing row. A closing row's `withdrawn` heads are inserted.
+- A backup copies the tables one at a time while writes go on, so a batch can be in some
+  restored tables and not in others. The replay inserts only what a table lacks: on a
+  MergeTree table (`segments`, `vectors`, `chunk_terms`, `postings`, `dataset_rows`) a row
+  whose key it does not hold; on `heads` a row whose key and `head_version` it does not
+  hold; on a table versioned by insert time (`sync_entries`, `held_keys`, `hold_waits`, the
+  access tables and the rest) each key's newest logged row, which a copy in the backup can
+  only trail; `access_principal_groups` rows whole, since their bitmaps only union. A run
+  started again counts the rows it inserted as held.
+- `term_df` is not replayed: a sum has no key to cut its copy by, so the namespace's counts
+  are recounted from its postings (`content_recount.recount_now`), and its [term
+  statistics](#term-statistics) are written whole before it serves, since the refresh
+  leaves out a namespace that is not `active`. `metering` is not replayed.
+- A user erasure that ran after a batch of unknown outcome may have found none of its heads.
+  For each such bucket the run reads the org's user and speaker erasures that are not failed
+  and did not complete before the batch was logged, and writes over the batch's versions
+  what the erasure's step would have: an `erased` head for a version whose head is an erased
+  user's, and `<erased>` in each person column that names an erased person.
+- Each bucket gets a `writer_epochs` row above every epoch the shard holds of the namespace
+  and every replayed head's, and the run's own heads go in that epoch, so the next holder's
+  heads outrank every replayed one.
+- Its masking, compaction and evidence watermarks start at the epoch, so the first masking
+  pass looks at every head the restore left: an erasure whose earlier rows the backup caught
+  before their mask is found by its erased head.
+- Its listings are written again with their start at the epoch, so the mirrored reads of a
+  source judged by its listings admit nobody until one completes; a worker-assigned
+  source's copies keep the list times the restore brought back.
+- Its spaces keep, under each model, only the newest generation whose complete row the
+  restore brought back, the others' centres and code rows deleted
+  (`vector_training.keep_complete`): a backup copies `vector_centres` and `vector_codes` at
+  different times. A version a replayed head moved to another group (a narrowing, a
+  widening, a restore) is coded again from its stored vectors, every live vector with no
+  code row gets one (`vector_training.cover`), and every bitmap row is rebuilt with its
+  count of code rows.
+- It is `active` two generations above the one it was restored at, in the directory and in
+  every `placement` row of it, on the new shard after a whole shard's restore, and its
+  leases are handed back.
+
+A failure leaves the namespaces not yet back `restoring` and named in `coverage`, and the
+run started again goes on. Every statement on a shard goes through its
+`ContentShardClient`, under the decision settings.
 
 ## Registries
 

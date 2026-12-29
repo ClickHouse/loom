@@ -299,6 +299,16 @@ async def writer_client(shard_id: int) -> ch.ContentShardClient:
     return await ch.content_shard_client(*writer_route(shard, warehouse))
 
 
+async def warehouse_client(name: str, database: str = "default") -> ch.ContentShardClient:
+    """The client of `database` on warehouse `name`'s writer service: a restore's reach to
+    a service before it names a shard, to restore a database into it or drop one."""
+    warehouse = await get_warehouse(name)
+    found = _endpoint(warehouse.writer)
+    if found is None:
+        raise BackendUnavailableError("a content warehouse service has no host:port endpoint")
+    return await ch.content_shard_client(*found, database)
+
+
 async def search_client(shard_id: int) -> ch.ContentShardClient:
     """The connected client of shard `shard_id` on its warehouse's search service."""
     shard = await get_shard(shard_id)
@@ -708,6 +718,70 @@ async def set_writer_buckets(w: Writing, entry: Entry, count: int) -> Entry:
     await leases.insert_released(w.conn, new.lease_names())
     await w.bump(entry.org)
     return new
+
+
+async def namespaces_on(conn: Any, shard_id: int) -> list[Entry]:
+    """The directory rows of every namespace whose writer buckets shard `shard_id` holds, of
+    every org, in (org, namespace) order: a restore's read of what it restores."""
+    rows = await conn.fetch(
+        f"SELECT n.org, o.org_id, {', '.join(f'n.{c}' for c in _ENTRY_COLUMNS.split(', '))} "
+        "FROM loom.content_namespaces n JOIN loom.content_orgs o ON o.org = n.org "
+        "WHERE n.shard @> jsonb_build_array(jsonb_build_object('shard', $1::bigint)) "
+        "ORDER BY n.org, n.namespace",
+        shard_id,
+    )
+    return [_entry(str(r["org"]), int(r["org_id"]), r) for r in rows]
+
+
+async def named_ns_ids(conn: Any, ns_ids: Collection[int]) -> set[int]:
+    """Of `ns_ids`, those a directory row of this cell names, wherever it places them."""
+    rows = await conn.fetch(
+        "SELECT ns_id FROM loom.content_namespaces WHERE ns_id = ANY($1::bigint[])",
+        sorted(ns_ids),
+    )
+    return {int(r["ns_id"]) for r in rows}
+
+
+async def end_restore(
+    w: Writing, entry: Entry, generation: int, *, lost: int = 0, into: int = 0
+) -> Entry:
+    """A restored namespace serves again: `active` at `generation`, the one its shards'
+    `placement` rows now hold, and after a whole shard's restore its writer buckets on the
+    `lost` shard held by shard `into`, the one the restore registered. ShardRefused when
+    the row is no longer `restoring` at `entry`'s ids and generation."""
+    row = await _row_for_update(w.conn, entry.org, entry.namespace)
+    if (str(row["state"]), int(row["ns_id"]), int(row["generation"])) != (
+        "restoring",
+        entry.ns_id,
+        entry.generation,
+    ):
+        raise ShardRefused("the namespace changed while it was being restored")
+    if generation <= entry.generation:
+        raise ShardRefused("a restored namespace serves at a later generation")
+    ranges = tuple(
+        ShardRange(r.first, r.last, into if into and r.shard == lost else r.shard)
+        for r in _ranges(row["shard"])
+    )
+    row = await w.conn.fetchrow(
+        "UPDATE loom.content_namespaces SET state = 'active', shard = $3, "
+        "generation = $4, version = version + 1 "
+        f"WHERE org = $1 AND namespace = $2 RETURNING {_ENTRY_COLUMNS}",
+        entry.org,
+        entry.namespace,
+        _ranges_json(ranges),
+        generation,
+    )
+    await w.bump(entry.org)
+    return await _entry_of(w.conn, entry.org, row)
+
+
+async def set_shard_state(w: Writing, shard_id: int, state: str) -> None:
+    """Set shard `shard_id` `closed`, so it takes no new namespace (a shard a restore
+    replaced, or registered and has not finished), or `active` again."""
+    await w.conn.execute(
+        "UPDATE loom.content_shards SET state = $2 WHERE shard = $1", shard_id, state
+    )
+    await w.bump("", REGISTRY_KIND)
 
 
 async def forget_leases(w: Writing, org_id: int, ns_id: int) -> None:

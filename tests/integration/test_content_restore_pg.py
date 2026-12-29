@@ -1,0 +1,407 @@
+"""A content shard's restore on a Postgres database and content shards of the test's own
+(LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#restore), from a full
+backup on the test ClickHouse's backup disk (dev/clickhouse-ci/backups.xml) and the
+batch logs written since: a whole shard comes back as a new shard with every write the
+writers acknowledged after the backup, less a namespace the directory no longer names;
+one org's namespaces come back in place while another org's rows on the shard stay as
+they were; a batch whose outcome no record names is replayed, and a user erasure that
+may have missed it ends its versions again."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from clickhouse_connect.driver.binding import quote_identifier
+
+from scripts.gates.testsupport.fault_gate import directory_cases
+from server.core import ch, content_directory, leases, pg
+from server.core import content_backups as backups
+from server.core.content_directory import Shard
+from server.knowledge.app import content_restore, content_term_stats, writer_client
+from server.knowledge.app import content_writer as cw
+from server.knowledge.domain import content_batch as cb
+from server.knowledge.domain.access_groups import namespace_group
+from server.knowledge.domain.content_batch import Entry, Op, Read, StoredHead
+from server.knowledge.domain.content_seal import DIRECT, doc_address
+from server.knowledge.domain.segments import Segment
+from server.knowledge.store import batch_logs, shard_writes
+from server.knowledge.store import content_backups as backup_store
+from server.knowledge.store import content_restores as restore_store
+from server.knowledge.store import content_term_stats as term_stats_store
+from server.settings import settings
+from tests.integration._content_shards import Shards, refresh_term_stats, writer_shards
+from tests.integration._resources import unique_org
+
+pytestmark = pytest.mark.asyncio
+
+FIRST, SECOND, THIRD = "doc://ann/first", "doc://ann/second", "doc://ann/third"
+BOB = "doc://bob/notes"
+
+
+@pytest.fixture
+async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
+    async with writer_shards(monkeypatch) as found:
+
+        async def ask_hand_over(
+            _address: str, lease: leases.RowLease, own: str
+        ) -> tuple[int, float] | None:
+            return await cw.hand_over(lease.name, lease.holder, lease.nonce, own)
+
+        monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
+        monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+        monkeypatch.setattr(content_restore, "POLL_S", 0.2)
+        yield found
+
+
+def _write(entry: content_directory.Entry, uri: str, text: str, user: str = "ann") -> Entry:
+    segment = Segment(chunk=0, chunk_count=1, window_start=0, window_end=len(text), text=text)
+    return Entry(
+        source_uri=uri,
+        op=Op.WRITE,
+        segments=(segment,),
+        contexts=("",),
+        group=namespace_group(entry.ns_id, DIRECT),
+        revision=1,
+        content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        head={"user_id": user},
+    )
+
+
+async def _client(entry: content_directory.Entry) -> ch.ContentShardClient:
+    return await content_directory.writer_client(entry.shard_of_bucket(0))
+
+
+async def _current(entry: content_directory.Entry, uri: str) -> StoredHead:
+    found = await shard_writes.heads_of(
+        await _client(entry), entry.org_id, entry.ns_id, [doc_address(uri)]
+    )
+    head = cb.current(found)
+    assert head is not None
+    return head
+
+
+async def _ended(c: ch.ContentShardClient, backup_id: str) -> dict[str, Any]:
+    """The `system.backups` row of `backup_id` once it is no longer being taken."""
+    for _ in range(1200):
+        row = await c.query_one(
+            "SELECT status, error FROM system.backups WHERE id = {id:String}", {"id": backup_id}
+        )
+        if row is not None and row["status"] != "CREATING_BACKUP":
+            return row
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"backup {backup_id} still running after 120 s")
+
+
+async def _backed_up(monkeypatch: pytest.MonkeyPatch, shard_id: int) -> None:
+    """A full backup of shard `shard_id` on the backup disk, the one its restore reads."""
+    c = await content_directory.writer_client(shard_id)
+    database = (await content_directory.get_shard(shard_id)).database
+    run = uuid.uuid4().hex[:8]
+    started = await backup_store.now(c)
+    name = backups.backup_name(started, full=True)
+    source = f"Disk('backups', 'content-{run}/{backups.shard_path(0, shard_id)}/{name}/')"
+    await backup_store.start(c, database, source, None, f"it-{run}")
+    taken = await _ended(c, f"it-{run}")
+    assert taken["status"] == "BACKUP_CREATED", taken["error"]
+
+    async def backup_of(_shard: Shard, _backup: str) -> tuple[str, datetime]:
+        return name, started
+
+    monkeypatch.setattr(content_restore, "_backup_of", backup_of)
+    monkeypatch.setattr(content_restore, "_source", lambda _shard, _name: source)
+
+
+# Each table a test compares, as read back but for when each row was inserted, which a
+# replayed row takes anew; `term_df` summed as its engine sums it.
+_NS = "org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
+_READ = {
+    "heads": f"SELECT * EXCEPT (ins_time) FROM heads FINAL WHERE {_NS}",
+    "segments": f"SELECT * EXCEPT (ins_time) FROM segments WHERE {_NS}",
+    "chunk_terms": f"SELECT * EXCEPT (ins_time) FROM chunk_terms WHERE {_NS}",
+    "postings": f"SELECT * FROM postings WHERE {_NS}",
+    "term_df": "SELECT term, level, sum(chunks) AS chunks, sum(postings) AS postings "
+    f"FROM term_df WHERE {_NS} GROUP BY term, level HAVING chunks != 0 OR postings != 0",
+}
+
+
+async def _rows(
+    c: ch.ContentShardClient,
+    entry: content_directory.Entry,
+    tables: tuple[str, ...] = ("heads", "segments"),
+) -> dict[str, list[dict[str, Any]]]:
+    """Every row of `entry` in each of `tables` on the shard behind `c` (`_READ`)."""
+    found = {}
+    for table in tables:
+        rows = await c.query_all(_READ[table], {"org_id": entry.org_id, "ns_id": entry.ns_id})
+        found[table] = sorted(rows, key=repr)
+    return found
+
+
+async def _rollup(entry: content_directory.Entry) -> list[dict[str, Any]]:
+    """The cell's term statistics rows of `entry`."""
+    return await ch.get_client().query_all(
+        "SELECT term, shard, chunks, postings FROM loom.content_term_stats FINAL "
+        f"WHERE {_NS} AND is_deleted = 0",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id},
+    )
+
+
+async def _placed(c: ch.ContentShardClient, entry: content_directory.Entry) -> tuple[str, int]:
+    row = await c.query_one(
+        "SELECT state, generation FROM placement FINAL "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id},
+    )
+    assert row is not None
+    return str(row["state"]), int(row["generation"])
+
+
+async def _run_row(shard_id: int, org: str) -> dict[str, Any]:
+    rows = await pg.fetch(
+        "SELECT step, target FROM loom.content_restores WHERE shard = $1 AND org = $2",
+        shard_id,
+        org,
+    )
+    assert len(rows) == 1
+    return dict(rows[0])
+
+
+def _as_bytes(value: Any) -> Any:
+    # A String column reads back as str or bytes by its content.
+    return value.encode() if isinstance(value, str) else value
+
+
+async def _drop(shard_id: int) -> None:
+    shard = await content_directory.get_shard(shard_id)
+    admin = await content_directory.warehouse_client(shard.warehouse)
+    await admin.execute(f"DROP DATABASE IF EXISTS {quote_identifier(shard.database)} SYNC")
+
+
+async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_write(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = unique_org("cr-shard")
+    lost = shards.pooled[0]
+    entry = await directory_cases.place(org, "docs", lost)
+    gone = await directory_cases.place(org, "gone", lost)
+    assert await cw.submit(entry, [_write(entry, FIRST, "first notes")]) == [None]
+    assert await cw.submit(gone, [_write(gone, FIRST, "gone notes")]) == [None]
+    await _backed_up(monkeypatch, lost)
+
+    # After the backup: a second document and the first one's delete, in the logs alone.
+    assert await cw.submit(entry, [_write(entry, SECOND, "second notes")]) == [None]
+    first = await _current(entry, FIRST)
+    over = Read(first.content_version, first.head_version)
+    delete = Entry(FIRST, Op.DELETE, over=over, content_version=first.content_version)
+    assert await cw.submit(entry, [delete]) == [None]
+    # `gone` loses its directory row, as a namespace an erasure gave a new id does.
+    await pg.execute(
+        "DELETE FROM loom.content_namespaces WHERE org = $1 AND namespace = 'gone'", org
+    )
+    old = await _client(entry)
+    served = await _rows(old, entry)
+    await refresh_term_stats([lost])
+    assert {r["shard"] for r in await _rollup(entry)} == {lost}
+
+    report = await content_restore.restore_shard(lost)
+    try:
+        assert report.target not in (0, lost)
+        assert (report.namespaces, report.dropped, report.unknown) == (1, 1, 0)
+        new = await content_directory.writer_client(report.target)
+        # Every head and segment the lost shard served, with every field.
+        assert await _rows(new, entry) == served
+        assert (await _current(entry, SECOND)).state == "live"
+        rows = await new.query_one(
+            "SELECT count() AS n FROM heads WHERE ns_id = {ns_id:UInt64}", {"ns_id": gone.ns_id}
+        )
+        assert rows is not None and rows["n"] == 0
+        assert (await _placed(new, gone))[0] == "dropped"
+
+        content_directory.clear()
+        back = await content_directory.read_for_write(org, "docs")
+        assert (back.state, back.generation) == ("active", entry.generation + 2)
+        assert {r.shard for r in back.shards} == {report.target}
+        assert await _placed(new, back) == ("active", entry.generation + 2)
+        assert await _placed(old, entry) == ("restoring", entry.generation + 1)
+        states = {
+            int(r["shard"]): str(r["state"])
+            for r in await pg.fetch(
+                "SELECT shard, state FROM loom.content_shards WHERE shard = ANY($1::bigint[])",
+                [lost, report.target],
+            )
+        }
+        assert states == {lost: "closed", report.target: "active"}
+        assert await _run_row(lost, "") == {"step": "done", "target": report.target}
+        # The term statistics are the new shard's, written whole before it served.
+        page = await term_stats_store.namespace_page(
+            new, entry.org_id, entry.ns_id, 0, content_term_stats.PAGE
+        )
+        assert page
+        rollup = await _rollup(entry)
+        assert {r["shard"] for r in rollup} == {report.target}
+        counted = {(r["term"], r["chunks"], r["postings"]) for r in rollup}
+        # A term the deleted document alone held counts nothing and is written deleted.
+        held = [r for r in page if r["term"] == 0 or r["chunks"] or r["postings"]]
+        assert counted == {(r["term"], r["chunks"], r["postings"]) for r in held}
+
+        # The next write lands on the new shard, in an epoch above every head it holds.
+        top = max(cb.epoch_of(h["head_version"]) for h in served["heads"])
+        assert await cw.submit(back, [_write(back, THIRD, "third notes")]) == [None]
+        third = await _current(back, THIRD)
+        assert third.state == "live" and cb.epoch_of(third.head_version) > top + 1
+        held = await shard_writes.heads_of(old, entry.org_id, entry.ns_id, [doc_address(THIRD)])
+        assert held == []
+    finally:
+        await cw.shut_down()
+        await _drop(report.target)
+
+
+async def test_one_orgs_namespaces_come_back_in_place_and_no_other_org_changes(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A per-org run waits out the directory caches and the longest read.
+    monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 0.5)
+    monkeypatch.setattr(settings, "ch_timeout_read_s", 5.0)
+    shard_id = shards.pooled[0]
+    a = await directory_cases.place(unique_org("cr-org-a"), "docs", shard_id)
+    b = await directory_cases.place(unique_org("cr-org-b"), "docs", shard_id)
+    for e in (a, b):
+        assert await cw.submit(e, [_write(e, FIRST, "first notes")]) == [None]
+    await _backed_up(monkeypatch, shard_id)
+    for e in (a, b):
+        assert await cw.submit(e, [_write(e, SECOND, "second notes")]) == [None]
+    c = await content_directory.writer_client(shard_id)
+    a_served, b_served = await _rows(c, a), await _rows(c, b)
+    b_placed = await _placed(c, b)
+    # A's rows lost on the shard: the backup brings the first back, the logs the second.
+    await restore_store.delete_pairs(c, ("heads", "segments"), {(a.org_id, a.ns_id)})
+    assert await _rows(c, a) == {"heads": [], "segments": []}
+
+    report = await content_restore.restore_org(shard_id, a.org)
+
+    assert (report.target, report.namespaces, report.dropped) == (shard_id, 1, 0)
+    assert report.batches >= 2
+    assert await _rows(c, a) == a_served
+    assert await _rows(c, b) == b_served
+    assert await _placed(c, b) == b_placed
+    assert await _placed(c, a) == ("active", a.generation + 2)
+    content_directory.clear()
+    back = await content_directory.read_for_write(a.org, "docs")
+    assert (back.state, back.generation, back.shards) == ("active", a.generation + 2, a.shards)
+    other = await content_directory.read_for_write(b.org, "docs")
+    assert (other.state, other.generation) == ("active", b.generation)
+    assert await _run_row(shard_id, a.org) == {"step": "done", "target": 0}
+    databases = await c.query_all("SELECT name FROM system.databases")
+    scratch = f"{(await content_directory.get_shard(shard_id)).database}_restore"
+    assert scratch not in {r["name"] for r in databases}
+
+    assert await cw.submit(back, [_write(back, THIRD, "third notes")]) == [None]
+    assert (await _current(back, THIRD)).state == "live"
+
+
+async def test_a_batch_the_backup_holds_in_part_comes_back_whole_and_term_df_is_recounted(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lost = shards.pooled[0]
+    entry = await directory_cases.place(unique_org("cr-part"), "docs", lost)
+    text = "ranking notes on lexical scoring and lexical ranking"
+    assert await cw.submit(entry, [_write(entry, FIRST, text)]) == [None]
+    old = await _client(entry)
+    tables = ("heads", "segments", "chunk_terms", "postings", "term_df")
+    served = await _rows(old, entry, tables)
+    assert served["postings"] and served["term_df"]
+    # The backup copied the batch's heads and none of its text, terms or counts, as a
+    # backup that copied those tables before the batch and `heads` after it does.
+    lexical = ("segments", "chunk_terms", "postings", "term_df")
+    await restore_store.delete_pairs(old, lexical, {(entry.org_id, entry.ns_id)})
+    await _backed_up(monkeypatch, lost)
+
+    report = await content_restore.restore_shard(lost)
+    try:
+        new = await content_directory.writer_client(report.target)
+        # The text and terms from the batch log; `term_df` recounted from the postings.
+        assert await _rows(new, entry, tables) == served
+        assert report.rows >= len(served["segments"]) + len(served["postings"])
+    finally:
+        await cw.shut_down()
+        await _drop(report.target)
+
+
+async def test_a_batch_of_unknown_outcome_ends_again_under_a_later_user_erasure(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lost = shards.pooled[0]
+    org = unique_org("cr-unknown")
+    entry = await directory_cases.place(org, "docs", lost)
+    await _backed_up(monkeypatch, lost)
+    assert await cw.submit(entry, [_write(entry, FIRST, "ann's notes")]) == [None]
+    assert await cw.submit(entry, [_write(entry, BOB, "bob's notes", user="bob")]) == [None]
+
+    # A holder one epoch up logged bob's batch again and stopped before any record of it.
+    cell = ch.get_client()
+    logs = await batch_logs.since(cell, entry.org_id, entry.ns_id, 0, datetime(2000, 1, 1))
+    newest = max((r for r in logs if r.kind == batch_logs.BATCH), key=lambda r: r.head_version)
+    version = cb.head_version(cb.epoch_of(max(r.head_version for r in logs)) + 1, 0)
+    rows = {
+        table: [{**r, "head_version": version} if "head_version" in r else r for r in found]
+        for table, found in cb.rows_of(newest.payload).items()
+    }
+    unknown = batch_logs.Log(
+        entry.org_id,
+        entry.ns_id,
+        0,
+        version,
+        batch_logs.BATCH,
+        True,
+        cb.payload(rows),
+        datetime.now(UTC),
+    )
+    await batch_logs.write(cell, unknown)
+    # Bob's erasure, still running when the restore starts.
+    await cell.insert(
+        "loom.erasure_requests",
+        [
+            {
+                "id": uuid.uuid4(),
+                "org": org,
+                "scope_type": "user_id",
+                "scope_value": "bob",
+                "requester": "it",
+                "status": "in_progress",
+                "version": 1,
+            }
+        ],
+    )
+
+    report = await content_restore.restore_shard(lost)
+    try:
+        assert report.unknown == 1
+        content_directory.clear()
+        back = await content_directory.read_for_write(org, "docs")
+        new = await content_directory.writer_client(report.target)
+        row = await new.query_one(
+            "SELECT * FROM heads FINAL WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
+            " AND doc_key = {doc:FixedString(16)}",
+            {"org_id": entry.org_id, "ns_id": entry.ns_id, "doc": doc_address(BOB)},
+        )
+        assert row is not None
+        # Above the unknown batch, at the epoch the restore gave the bucket.
+        erased_at = cb.head_version(cb.epoch_of(version) + 1, 0)
+        assert (row["state"], row["head_version"]) == ("erased", erased_at)
+        for column, value in cb.ERASED_COLUMNS.items():
+            assert _as_bytes(row[column]) == _as_bytes(value), column
+        assert (await _current(back, FIRST)).state == "live"
+
+        # The next holder starts above the erased head.
+        assert await cw.submit(back, [_write(back, THIRD, "third notes")]) == [None]
+        third = await _current(back, THIRD)
+        assert cb.epoch_of(third.head_version) > cb.epoch_of(erased_at)
+    finally:
+        await cw.shut_down()
+        await _drop(report.target)
