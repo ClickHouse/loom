@@ -827,7 +827,7 @@ async def test_the_preload_sends_a_call_the_servers_did_not_take_again(
             assert (await load._taken(send)).status == 200 and asked == 3
         else:
             monkeypatch.setattr(workload, "RESEND_S", 0.0)
-            with pytest.raises(RuntimeError, match=f"refused for 0 s: {refusal}"):
+            with pytest.raises(RuntimeError, match=f"took a preload call for 0 s: {refusal}"):
                 await load._taken(send)
     await load.client.close()
 

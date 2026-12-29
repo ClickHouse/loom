@@ -1127,7 +1127,7 @@ class Workload:
             if a.committed or not (a.refused_for_now or a.status >= 500):
                 return a
             if time.monotonic() > end:
-                raise RuntimeError(f"the preload was refused for {RESEND_S:.0f} s: {a}")
+                raise RuntimeError(f"no server took a preload call for {RESEND_S:.0f} s: {a}")
             await asyncio.sleep(2.0)
 
     async def _seed_quiet(self, gate: asyncio.Semaphore) -> None:
@@ -1157,8 +1157,7 @@ class Workload:
         200 and names a refused entry's reason in its verdict."""
         for w in self.ledger.writes[self._checked :]:
             if w.op == "memory.bulk_set":
-                skipped = any(n.startswith("skipped_") or n == "rejected_pinned" for n in w.lists)
-                nowhere = skipped or not (w.version or w.lists or w.keeper)
+                nowhere = w.entry_refused() or not (w.version or w.lists or w.keeper)
             else:
                 nowhere = not w.stored
             if refused_for_good(w) or (w.status == 200 and nowhere):

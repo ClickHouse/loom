@@ -1762,11 +1762,12 @@ share namespace names, user ids, session ids and memory keys, so a leak has some
 find, and every written text carries a sentinel naming its org and its write.
 
 The preload writes each org's memories, documents and turns, and a write of each kind in
-every scope erased while a fault holds; one the server refuses for its content, or for
-load for two minutes, fails the run. Then the writers and the readers send a request a
-second each over the four orgs, which the four CPUs of the runner answer while the workers
-run: past what they answer, the servers refuse most writes and the checks below have fewer
-acknowledged ones to judge. Before each kill of a store the gate sends twelve bulk writes
+every scope erased while a fault holds; one the server refuses for its content, or that no
+server takes for two minutes, fails the run. Then the writers and the readers send a request
+a second each over the four orgs, beside a search for the erased text of each erasure
+completed so far, about once a second. The four CPUs of the runner answer that while the
+workers run: past what they answer, the servers refuse most writes and the checks below have
+fewer acknowledged ones to judge. Before each kill of a store the gate sends twelve bulk writes
 over six seconds, so the kill cuts some, or on ClickHouse-only, where no server writes to
 replica 2, leaves parts it has yet to copy. Half of the reads of a key ask for one of its
 org's latest acknowledged writes, since a key drawn at random has seldom been written; the

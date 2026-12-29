@@ -30,8 +30,8 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     answers,
     wait_for,
 )
-from scripts.gates.testsupport.fault_gate.workload import Workload
-from server.core.errors import CLASS_BY_CODE
+from scripts.gates.testsupport.fault_gate.workload import TAKEN_S, TIMEOUT_S, Workload
+from server.core.errors import error_class
 from server.erasure.store import org_deletions
 
 T = TypeVar("T")
@@ -186,8 +186,11 @@ class Runner:
         self.fact("sagas_before_kill", await self._registered_sagas())
 
     async def _registered_sagas(self) -> dict[str, str]:
-        """The status of each saga this phase asked for, by scope type, once all have one."""
-        end = time.monotonic() + 180
+        """The status of each saga this phase asked for, by scope type, once all have one:
+        for as long as a refused request is sent again, and then as long as a status read may
+        take, so one that no server took is `refused` by the end."""
+        bound = TAKEN_S + TIMEOUT_S
+        end = time.monotonic() + bound
         while True:
             erasures = self.wl.ledger.erasures[self.erasures_from :]
             sent = [e for e in erasures if e.state != "refused"]
@@ -196,7 +199,7 @@ class Runner:
                 return {e.scope_type: s for e, s in zip(sent, states, strict=True)}
             if time.monotonic() > end:
                 missing = f"{states.count('')} of {len(sent)}"
-                raise GateError(f"{self.phase}: {missing} sagas not registered in 180 s")
+                raise GateError(f"{self.phase}: {missing} sagas not registered in {bound:.0f} s")
             await asyncio.sleep(0.2)
 
     async def until_org_d_left_wait(self) -> None:
@@ -953,12 +956,9 @@ def _met(w: oracle.Write, start: float, end: float) -> bool:
     The server that took it need not be one the fault stopped."""
     if w.sent > end or w.answered < start:
         return False
-    cut = w.sent <= start and w.status >= 500 and not _busy(w.code)
-    return w.acknowledged() or w.lost or cut
-
-
-def _busy(code: str) -> bool:
-    return CLASS_BY_CODE.get(code, ("",))[0] == "capacity"
+    if w.acknowledged() or w.lost:
+        return True
+    return w.sent <= start and w.status >= 500 and error_class(w.code, w.status)[0] != "capacity"
 
 
 def write_artifact(path: Path, runner: Runner) -> None:

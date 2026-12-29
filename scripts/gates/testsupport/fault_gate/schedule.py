@@ -36,7 +36,8 @@ PRELOAD_PG_MIN = 45
 
 
 class Preload(NamedTuple):
-    """The preload's memory.bulk_set calls in flight, and the memories of one."""
+    """The preload's calls in flight, of every kind, and the memories of one
+    memory.bulk_set."""
 
     calls: int
     entries: int

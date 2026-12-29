@@ -136,11 +136,15 @@ class Write:
             self.key if key is None else key,
         )
 
+    def entry_refused(self) -> bool:
+        """Whether memory.bulk_set answered that it stored nothing for this entry."""
+        return any(n.startswith("skipped_") or n == "rejected_pinned" for n in self.lists)
+
     def stored_at_key(self) -> bool:
         """Whether an acknowledged memory write stored a row at its own key."""
         if self.op == "memory.delete":
             return True
-        if any(name.startswith("skipped_") or name == "rejected_pinned" for name in self.lists):
+        if self.entry_refused():
             return False
         if self.verdict in NOT_STORED or "merged" in self.lists:
             return False
