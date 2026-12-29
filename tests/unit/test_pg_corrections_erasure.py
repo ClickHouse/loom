@@ -12,10 +12,8 @@ to rows is in tests/integration/test_pg_corrections_erasure.py."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -26,12 +24,11 @@ from server.core.errors import BackendUnavailableError
 from server.erasure.app import saga_steps
 from server.erasure.store import mutations, org_scope, steps_pg
 from server.settings import settings
+from tests.unit._erasure_steps import LISTED_BYTES, PageConn, serve_pages
 from tests.unit._pg_counts import counting, on_a_bitmap_read
 
 STEP = "pg_corrections.delete"
 LOCK = f"SELECT pg_advisory_xact_lock({pg.CORRECTIONS_LOCK_KEY})"
-# The bytes of the longest list of names a line holds, as `quoted_name` bounds one name.
-LISTED_BYTES = 2_046
 
 
 @pytest.mark.parametrize("steps", [saga_steps.USER_STEPS, saga_steps.NAMESPACE_STEPS])
@@ -59,60 +56,6 @@ def test_the_table_is_counted_held_dated_and_deleted_with_its_org() -> None:
     batch = next(b for b in org_scope.PG_ORG_BATCHES if b.table == "loom.corrections")
     assert batch.keys == (("namespace", "text"), ("correction_id", "text"))
     assert authority_copy.TABLE_CLASSES["corrections"] == "empty by design"
-
-
-class _Conn:
-    """A dedicated connection that records each transaction's statements and answers the
-    page reads from scripted pages, in order. `undone` holds the transactions an error
-    left: a connection commits a transaction block that ends and rolls back one an error
-    leaves."""
-
-    def __init__(self, pages: list[list[dict[str, Any]]]) -> None:
-        self.pages = pages
-        self.transactions: list[list[tuple[str, tuple[Any, ...]]]] = []
-        self.undone: list[list[tuple[str, tuple[Any, ...]]]] = []
-        self.in_tx = False
-
-    @contextlib.asynccontextmanager
-    async def _tx(self) -> AsyncIterator[None]:
-        assert not self.in_tx
-        self.in_tx = True
-        self.transactions.append([])
-        try:
-            yield
-        except BaseException:
-            self.undone.append(self.transactions[-1])
-            raise
-        finally:
-            self.in_tx = False
-
-    def transaction(self) -> contextlib.AbstractAsyncContextManager[None]:
-        return self._tx()
-
-    def _record(self, sql: str, args: tuple[Any, ...]) -> None:
-        assert self.in_tx, sql  # every statement of the step is in a page's transaction
-        self.transactions[-1].append((sql, args))
-
-    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-        self._record(sql, args)
-        return self.pages.pop(0) if self.pages else []
-
-    async def execute(self, sql: str, *args: Any) -> str:
-        self._record(sql, args)
-        return f"DELETE {len(args[-1])}" if sql.startswith("DELETE") else "OK"
-
-
-def _run(monkeypatch: pytest.MonkeyPatch, conn: _Conn) -> None:
-    @contextlib.asynccontextmanager
-    async def _dedicated(**kw: Any) -> AsyncIterator[_Conn]:
-        assert kw == {"session_class": "long"}
-        yield conn
-
-    async def _mark(c: Any, org: str) -> None:
-        await c.execute("MARK", org)
-
-    monkeypatch.setattr(pg, "dedicated", _dedicated)
-    monkeypatch.setattr(steps_pg, "_mark_step", _mark)
 
 
 def _locked(tx: list[tuple[str, tuple[Any, ...]]]) -> list[tuple[str, tuple[Any, ...]]]:
@@ -143,8 +86,8 @@ def test_a_namespace_run_cuts_each_page_at_its_bytes_and_goes_on_after_the_last_
     monkeypatch.setattr(settings, "pg_erasure_page_rows", 10)
     mib = 1024 * 1024
     big = [{"correction_id": "c9000", "size": 32 * mib}]
-    conn = _Conn([_ids(10, 2 * mib), [*_ids(2, 2 * mib, 8), *big], big, []])
-    _run(monkeypatch, conn)
+    conn = PageConn([_ids(10, 2 * mib), [*_ids(2, 2 * mib, 8), *big], big, []])
+    serve_pages(monkeypatch, conn)
     assert asyncio.run(steps_pg.delete_pg_corrections_by_namespace("o", "ns")) == 8 + 2 + 1
     pages = [_locked(tx) for tx in conn.transactions]
     (read, cursor), (drop, kept) = pages[0][0], pages[0][1]
@@ -161,8 +104,8 @@ def test_a_namespace_run_cuts_each_page_at_its_bytes_and_goes_on_after_the_last_
 def test_a_namespace_with_no_correction_takes_the_lock_and_marks_the_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    conn = _Conn([])
-    _run(monkeypatch, conn)
+    conn = PageConn([])
+    serve_pages(monkeypatch, conn)
     assert asyncio.run(steps_pg.delete_pg_corrections_by_namespace("o", ["a", "a\x00"])) == 0
     reads = [_locked(tx) for tx in conn.transactions]
     assert [s[0] for s in reads[0]] == [steps_pg._CORRECTIONS_NS_PAGE]
@@ -197,8 +140,8 @@ def test_a_user_page_deletes_what_rests_on_the_user_and_clears_the_user_from_the
         _correction("rejected", people=["kim"], decided_by="ÜNN"),
         _correction("cancelled", people=["kim", "zed"], decided_by="u1", state="cancelled"),
     ]
-    conn = _Conn([page])
-    _run(monkeypatch, conn)
+    conn = PageConn([page])
+    serve_pages(monkeypatch, conn)
     assert asyncio.run(steps_pg.delete_pg_corrections_by_user("o", ["u1", "ünn", "u\x00"])) == 5
     (read, drop, clear), mark = _planned(conn.transactions[0]), _locked(conn.transactions[1])
     assert read == (
@@ -222,8 +165,8 @@ def test_a_user_page_keeps_its_leading_rows_and_reads_the_rest_next(
 ) -> None:
     half = steps_pg.ERASE_PAGE_BYTES // 2
     rows = [_correction(f"c{i}", people=["u1"], size=half) for i in range(3)]
-    conn = _Conn([rows, rows[2:]])
-    _run(monkeypatch, conn)
+    conn = PageConn([rows, rows[2:]])
+    serve_pages(monkeypatch, conn)
     assert asyncio.run(steps_pg.delete_pg_corrections_by_user("o", ["u1"])) == 3
     first, second = (_planned(tx) for tx in conn.transactions[:2])
     mark = _locked(conn.transactions[2])
@@ -236,7 +179,7 @@ def test_a_full_user_page_goes_on_when_the_page_setting_rises_during_it(
 ) -> None:
     monkeypatch.setattr(settings, "pg_erasure_page_rows", 2)
     pages = [[_correction(f"c{i}", people=["u1"]) for i in ids] for ids in ([0, 1], [2, 3], [4])]
-    conn = _Conn(pages)
+    conn = PageConn(pages)
     read = conn.fetch
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -244,7 +187,7 @@ def test_a_full_user_page_goes_on_when_the_page_setting_rises_during_it(
         return await read(sql, *args)
 
     monkeypatch.setattr(conn, "fetch", fetch)
-    _run(monkeypatch, conn)
+    serve_pages(monkeypatch, conn)
     assert asyncio.run(steps_pg.delete_pg_corrections_by_user("o", ["u1"])) == 5
     limits = [
         args[-1]
@@ -257,11 +200,11 @@ def test_a_full_user_page_goes_on_when_the_page_setting_rises_during_it(
 
 def _failure(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, page: list[dict[str, Any]]
-) -> tuple[BackendUnavailableError, list[str], _Conn]:
+) -> tuple[BackendUnavailableError, list[str], PageConn]:
     """What a user's run over `page` fails with as a step of the erasure `e1`, the lines
     it logs and the connection it ran on."""
-    conn = _Conn([page])
-    _run(monkeypatch, conn)
+    conn = PageConn([page])
+    serve_pages(monkeypatch, conn)
     with (
         caplog.at_level(logging.WARNING, logger=steps_pg.log.name),
         mutations.saga_scope("e1"),
@@ -389,8 +332,8 @@ def test_the_line_names_the_leading_rows_and_counts_the_rest(
 def test_a_user_with_no_spelling_postgres_can_store_sends_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    conn = _Conn([])
-    _run(monkeypatch, conn)
+    conn = PageConn([])
+    serve_pages(monkeypatch, conn)
     assert asyncio.run(steps_pg.delete_pg_corrections_by_user("o", ["u\x00"])) == 0
     assert asyncio.run(steps_pg.delete_pg_corrections_by_user("o\x00", ["u1"])) == 0
     assert conn.transactions == []

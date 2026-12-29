@@ -916,3 +916,57 @@ async def test_a_shared_inspection_still_requires_the_same_query_scope_and_revis
     assert only_tests.inspect_preview(
         _QUERY, sources=sources, texts=_FILES, expected_commit=_HEAD
     ) == (None, ())
+
+
+@pytest.mark.parametrize(
+    ("note", "supported"),
+    [
+        ('message = "invoice amount"', False),
+        ("# invoice amount", False),
+        ("amount = round(parcel.invoice)", True),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("repeated", ["amount", "parcel amount", "handling charge"])
+async def test_unrelated_call_cannot_borrow_a_distant_implementation(
+    note: str, supported: bool, reverse: bool, repeated: str
+) -> None:
+    query = (
+        "I see a handling charge when I submit a parcel. Where does checkout add the weight, "
+        f"and how does the invoice calculation round the {repeated}?"
+    )
+    value = "amount + read_weight(parcel)" if supported else "read_weight(parcel)"
+    files = {
+        "src/client.py": (
+            "def submit(parcel):\n"
+            f"    {note}\n"
+            "    if parcel.handling_charge:\n"
+            f"        return {value}\n"
+            "    return 0\n"
+        ),
+        _TARGET: (
+            "def read_weight(parcel):\n"
+            "    if parcel.handling_charge is None:\n"
+            "        return 0\n"
+            "    return parcel.weight\n" + "\n" * 24 + "def checkout(parcel):\n"
+            "    amount = parcel.handling_charge + read_weight(parcel)\n"
+            "    return round(amount)\n"
+        ),
+        "src/spare.py": _FILES["src/spare.py"],
+    }
+    catalog = replace(_calls(files), org="org", namespace="code-a")
+    sources = catalog.with_sources(files, expected_commit=_HEAD)
+    results = []
+    for path in (_TARGET, "src/client.py") if reverse else ("src/client.py", _TARGET):
+        lines = files[path].splitlines()[:3]
+        body = "".join(f"{i}\t{s}\n" for i, s in enumerate(lines, 1))
+        results.append({**_row(_TARGET), "path": path, "body": body, "end_line": len(lines)})
+    choice = await _choice(query, results=results)
+    assert sources and sources._passage_links
+    assert not choice.shortlist
+    expected = LinkedPair("src/client.py", _TARGET, "indexed_call") if supported else None
+    assert choice.linked_pair(query, sources=sources, expected_commit=_HEAD) == expected
+    assert (
+        choice.inspect_preview(query, sources=sources, texts=files, expected_commit=_HEAD)[0]
+        == expected
+    )

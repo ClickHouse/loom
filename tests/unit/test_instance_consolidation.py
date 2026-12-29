@@ -2752,6 +2752,7 @@ _GROUPED = {
     "composite_reads",
     "tracker_sources",
     "model_calls_off",
+    "public_grants_on",
     "org_retention",
     "outbound_screen",
     "directory_erasures",
@@ -2766,11 +2767,12 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
     owner's namespace while it is not deleted; a stewardship target counts while its newest
     assignment names a review interval, the namespace's own while it names a steward; a
     composite read counts once while a version of it serves or waits for approval; a tracker
-    source, the model-call switch, the default retention, an outbound screen term or
-    detector action and an address kept out of the org's directory count with the org's own
-    settings (namespace '') while the source is active, the switch off, the retention set,
-    the term or action not removed and the address erased, and so does an address that was a
-    person's, once whichever stores saw it; a skill counts while its acts hold a revision
+    source, the model-call switch, the public grants switch, the default retention, an
+    outbound screen term or detector action and an address kept out of the org's directory
+    count with the org's own settings (namespace '') while the source is active, the
+    model-call switch off, the public grants switch on, the retention set, the term or action
+    not removed and the address erased, and so does an address that was a person's, once
+    whichever stores saw it; a skill counts while its acts hold a revision
     that is not void; a closed correction counts while its plan waits for review or was
     applied in part; a page's link counts when its writer named it in a field, not in the
     text's frontmatter; an item's link counts when an agent or a person asserted it, not a
@@ -2847,6 +2849,11 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
     setup.append(
         "INSERT INTO loom.org_model_calls (org, enabled, version) VALUES ('o', 1, 1), "
         "('o', 0, 2), ('p', 0, 1)"
+    )
+    # o's public grants went on after they were off; p is another org.
+    setup.append(
+        "INSERT INTO loom.org_public_grants (org, enabled, version) VALUES ('o', 0, 1), "
+        "('o', 1, 2), ('p', 1, 1)"
     )
     setup.append(
         "INSERT INTO loom.org_retention (org, retention_days, version) VALUES ('o', 0, 1), "
@@ -2944,6 +2951,7 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         ("model_calls_off", "", 1),
         ("org_retention", "", 1),
         ("outbound_screen", "", 2),
+        ("public_grants_on", "", 1),
         ("skills", "n", 1),
         ("skills", "other", 1),
         ("stewards", "n", 2),
@@ -2967,6 +2975,7 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         ("model_calls_off", "", 1),
         ("org_retention", "", 1),
         ("outbound_screen", "", 2),
+        ("public_grants_on", "", 1),
         ("skills", "n", 1),
         ("stewards", "n", 2),
         ("suites", "n", 2),

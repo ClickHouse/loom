@@ -57,7 +57,8 @@ export type IngestFileInput = Omit<IngestInput, "upload_id" | "title"> & {
   filename: string;
   contentType?: string;
   /** Default: the file name less its extension, as the ingest CLI titles it; for a
-   *  `.transcript.json` file, the file's own `title`, else its name. */
+   *  `.transcript.json` file, the file's own `title`, else its name; none for a `.eml` or
+   *  `.mbox` file, each of whose threads takes its subject. */
   title?: string;
   /** Wait for the job to end (default) or return `knowledge.ingest`'s answer. */
   wait?: boolean;
@@ -97,15 +98,17 @@ async function bytesOf(data: FileData): Promise<Uint8Array> {
   return new Uint8Array(await data.arrayBuffer());
 }
 
-/** The name of a transcript upload in Loom's JSON form, whose file carries its own title. */
-const TRANSCRIPT_JSON = ".transcript.json";
+/** The ends of the names of the files the server titles itself: a transcript in Loom's
+ *  JSON form by its own `title`, else by its name, and each thread of a mail file by its
+ *  subject. */
+const SERVER_TITLED = [".transcript.json", ".eml", ".mbox"];
 
 /** The title `ingestFile` gives a file when its caller gives none: its name less the
- *  extension; "" for a `.transcript.json` file, which the server titles by the file's own
- *  `title`, else by its name. */
+ *  extension; "" for a file the server titles itself (`SERVER_TITLED`). */
 function defaultTitle(filename: string): string {
   const name = filename.replace(/\\/g, "/").split("/").pop() ?? filename;
-  if (name.toLowerCase().endsWith(TRANSCRIPT_JSON)) return "";
+  const lower = name.toLowerCase();
+  if (SERVER_TITLED.some((end) => lower.endsWith(end))) return "";
   const dot = name.lastIndexOf(".");
   return dot > 0 ? name.slice(0, dot) : name;
 }

@@ -44,7 +44,7 @@ vi.mock("../api", async (importOriginal) => ({
 
 const ABSENT = "Copy rules are not available on this deployment yet.";
 const DESCRIPTION =
-  "A copy rule proposes each new memory it selects in another namespace to team for review: nothing lands until a reviewer approves it, and nobody gets access to the source. To write one memory's live copy here now, use Copy live to namespace… on the memory. To limit what agents may write here, use a guardrail policy.";
+  "A copy rule proposes each new memory it selects in another namespace to team for review. Team members get no new access to the source. Only eligible contributions can be published by a team rule. To write one memory's live copy here now, use Copy live to namespace… on the memory. To limit what agents may write here, use a guardrail policy.";
 const UNREADABLE = "This server cannot read what this rule selects.";
 const WITHHELD = "withheld";
 const SOURCE_UNNAMED = "This rule's source is not named to you, so you can't change the rule.";

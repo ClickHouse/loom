@@ -779,7 +779,7 @@ python scripts/codegen/docs_reference.py
 | `loom connect` | Print the dashboard link to connect your own Google, Notion or Linear account. | `<provider>`, `--profile`, `--server` |
 | `loom pointers` | Print the code pointer block for the task prompt on standard input. | `--namespace`, `--org`, `--top-k`, `--checkout-prefix`, `--server`, `--profile` |
 | `loom curator` | Report what in a namespace needs a person, ask a model about chosen proposals, set its curator mode and name its reminders inbox (`loom curator --help`). |  |
-| `loom curator run` | preview a team review or apply the changes you selected | `--namespace`, `--prefix`, `--merges-only`, `--weekly`, `--questions`, `--post`, `--json`, `--choose`, `--plan`, `--recover`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
+| `loom curator run` | preview a team review or apply the changes you selected | `--namespace`, `--prefix`, `--merges-only`, `--weekly`, `--questions`, `--post`, `--json`, `--rules`, `--choose`, `--plan`, `--recover`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
 | `loom curator status` | the proposal queue, the facts that need a second look and the startup budget | `--namespace`, `--section`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom curator opinions` | ask the deployment's model for its opinion on chosen pending proposals | `<KEY>`, `--id`, `--namespace`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
 | `loom curator mode` | set whether the curator's scheduled pass reads the namespace | `<mode>`, `--namespace`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
@@ -1186,7 +1186,7 @@ python scripts/codegen/docs_reference.py
 | `loom instance export` | Write the selected orgs' namespaces, accounts, grants, memories and documents into a new bundle directory. | `--org`, `--namespace`, `--out` |
 | `loom instance import` | Plan a bundle's import against this deployment and print it; with --apply and the plan's digest, write it. | `--bundle`, `--map`, `--expect-plan`, `--apply`, `--dry-run` |
 | `loom instance merge` | Bring another installation's orgs here in one command: fetch its bundle, plan the import, and with --apply and the plan's digest write it. | `--from-lite`, `--from-env`, `--from`, `--from-bundle`, `--from-token-file`, `--org`, `--namespace`, `--map`, `--work`, `--expect-plan`, `--apply`, `--dry-run` |
-| `loom instance absorb` | Bring every row of another deployment's orgs here, history included: copy while it serves (--live), then a last pass with it stopped lands its accounts and fences it. | `--from-clickhouse`, `--from-postgres`, `--org`, `--source-secret-file`, `--live`, `--abandon`, `--apply`, `--dry-run` |
+| `loom instance absorb` | Bring every row of another deployment's orgs here, history included: copy while it serves (--live), then a last pass with it stopped lands its accounts and fences it. | `--from-clickhouse`, `--from-postgres`, `--org`, `--as-org`, `--source-secret-file`, `--live`, `--abandon`, `--apply`, `--dry-run` |
 | `loom workers` | The background workers of a running server. |  |
 | `loom workers status` | Print each worker's state, its last pass and what the pass counted, and under the retirement of source copies its reading over 28 days (GET /v1/admin/workers.status; platform administrator). | `--worker`, `--failing`, `--json`, `--server`, `--token`, `--profile` |
 | `loom org` | An org's first admin and its deletion, on this cell or deployment. |  |

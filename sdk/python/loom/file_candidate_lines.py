@@ -260,6 +260,21 @@ def suggest(
     if not matches:
         return ()
     selected, code_path = _compare(request, matches, compound=compound)
+    if questions and not selected and len(preview) == 1:
+        from loom import file_field_comparison
+
+        if not (field := file_field_comparison.plan(request, questions)):
+            return ()
+        target = field.edge.target
+        visible = openings[target.path]
+        if visible["symbol"] or visible["kind"] != "other":
+            if (visible["start_line"], visible["end_line"]) != (target.start, target.end):
+                return ()
+        documents = [doc for doc in docs if doc.path in field.paths]
+        if not _supports_both(questions, documents):
+            return ()
+        verified = _verified(field.paths, docs, texts, openings)
+        return file_field_comparison.suggest(sources, field, verified)
     paths = tuple(m.path for m in selected)
     if len(paths) < 2 or not _locations(query, paths):
         return ()

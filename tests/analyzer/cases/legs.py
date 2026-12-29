@@ -1133,6 +1133,7 @@ async def _proposal_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     # memory.proposal_decide: every pending head of its keys, then the picked rows whole
     await pending_heads_by_keys(ORG, NS, ["k1", "k2"], cap=2000, ch=ch)
+    await pending_heads_by_keys(ORG, NS, ["k1", "k2"], cap=2000, unambiguous_only=True, ch=ch)
     head = {"memory_id": "00000000-0000-0000-0000-000000000001", "version": 1}
     await whole_rows(ORG, NS, [head], ch=ch)
 
