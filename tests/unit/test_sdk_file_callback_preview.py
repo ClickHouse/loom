@@ -187,6 +187,14 @@ func weigh(order *Parcel, weight int) error {
         LinkedPair("parcel.go", "limits.go", "indexed_call"),
         (),
     )
+    for before, after in (
+        ("weigh(next, weight)", "weigh(next, 0)"),
+        ("if next.Size == nil", "next = nil\n    if next.Size == nil"),
+    ):
+        changed = files | {"parcel.go": files["parcel.go"].replace(before, after)}
+        assert not choice.inspect_preview(
+            query, sources=_catalog(changed), texts=changed, expected_commit=_HEAD
+        )[0]
     for wrong in ("p, weigh(next", "next, weigh(p"):
         changed = files | {"parcel.go": files["parcel.go"].replace("next, weigh(next", wrong)}
         assert not choice.inspect_preview(
@@ -206,6 +214,10 @@ func weigh(order *Parcel, weight int) error {
         ("inspect(g, days)", "inspect(g, days...)"),
         ("days int) error\n", "days string) error\n"),
         ("if g.Pass == nil", "if g.Pass != nil"),
+        ("(g, days)", "(g, 0)"),
+        ("if g.Pass == nil", "g = nil\n    if g.Pass == nil"),
+        ("if g.Pass == nil", "days = 0\n    if g.Pass == nil"),
+        ("if g.Pass == nil", "g = other\n    if g.Pass == nil"),
         (
             "if g.Pass == nil",
             "g.Pass = func(g *Gate, d int) error {return nil}\n    if g.Pass == nil",
@@ -377,3 +389,55 @@ async def test_short_name_is_not_a_prefix_of_an_arbitrary_subject(subject: str) 
     assert not choice.inspect_preview(
         query, sources=_catalog(files), texts=files, expected_commit=_HEAD
     )[0]
+
+
+@pytest.mark.parametrize(
+    "condition", ["nil == g.Pass", "g.Pass==nil", "(g.Pass) == nil", "(g.Pass == nil)"]
+)
+async def test_an_alternative_spelling_cannot_hide_a_competing_method(condition: str) -> None:
+    extra = (
+        _CALLER[_CALLER.index("func ") :].replace("Admit", "Verify").replace("inspect", "validate")
+    )
+    alternate = _TARGET[_TARGET.index("func inspect") :].replace("inspect", "validate")
+    files = {
+        "entry.go": _CALLER + extra.replace("g.Pass == nil", condition),
+        "rules.go": _TARGET + alternate,
+    }
+    choice = await _selection(_QUERY)
+    assert not choice.inspect_preview(
+        _QUERY, sources=_catalog(files, rival=2), texts=files, expected_commit=_HEAD
+    )[0]
+
+
+@pytest.mark.parametrize("guard", ["nil == (g.Pass)", "(g.Pass==nil)"])
+async def test_nil_check_compares_the_same_selector_in_either_order(guard: str) -> None:
+    files = _FILES | {"entry.go": _CALLER.replace("g.Pass == nil", guard)}
+    choice = await _selection(_QUERY)
+    assert (
+        choice.inspect_preview(_QUERY, sources=_catalog(files), texts=files, expected_commit=_HEAD)[
+            0
+        ]
+        == _PAIR
+    )
+
+
+async def test_an_independent_function_call_with_the_same_field_name_is_not_a_guard() -> None:
+    caller = (
+        _CALLER
+        + """
+type Ticket struct {}
+func (t *Ticket) Pass() bool {return true}
+
+func (g *Gate) Book(t *Ticket) bool {
+    return t.Pass()
+}
+"""
+    )
+    files = _FILES | {"entry.go": caller}
+    choice = await _selection(_QUERY)
+    assert (
+        choice.inspect_preview(_QUERY, sources=_catalog(files), texts=files, expected_commit=_HEAD)[
+            0
+        ]
+        == _PAIR
+    )

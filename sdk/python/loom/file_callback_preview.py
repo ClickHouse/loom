@@ -118,34 +118,82 @@ def _guarded(branch: Node) -> list[Node]:
     return _items(values[0])
 
 
+def _unwrapped(node: Node | None) -> Node | None:
+    while node and node.type == "parenthesized_expression":
+        parts = _items(node)
+        node = parts[0] if len(parts) == 1 else None
+    return node
+
+
+def _nil_guard(node: Node | None, field: str, *, either: bool = False) -> str:
+    expr = _unwrapped(node)
+    options = ("==", "!=") if either else ("==",)
+    if not expr or expr.type != "binary_expression" or _child(expr, "operator") not in options:
+        return ""
+    left, right = (_unwrapped(expr.child_by_field_name(side)) for side in ("left", "right"))
+    if left and left.type == "nil":
+        left, right = right, left
+    if (
+        not right
+        or right.type != "nil"
+        or not left
+        or left.type != "selector_expression"
+        or _child(left, "field") != field
+    ):
+        return ""
+    return _child(left, "operand")
+
+
+def _forwarded(fn: Node, obj: str, value: Node, setup: list[Node]) -> bool:
+    # Require method inputs or a lookup result. A constant could make
+    # the reported guard unreachable even on the right receiver.
+    if not setup:
+        params = _items(fn.child_by_field_name("parameters"))
+        return value.type == "identifier" and any(_child(p, "name") == _text(value) for p in params)
+    lookup = setup[-1]
+    names = _items(lookup.child_by_field_name("left"))
+    source = _items(lookup.child_by_field_name("right"))
+    if (
+        lookup.type != "short_var_declaration"
+        or len(names) != 2
+        or _text(names[0]) != obj
+        or len(source) != 1
+        or source[0].type != "call_expression"
+        or any(step.type not in {"var_declaration", "assignment_statement"} for step in setup[:-1])
+        or any(
+            n.type == "composite_literal" or _text(n) in {obj, _text(names[1])}
+            for step in setup[:-1]
+            for n in _nodes(step, "identifier", "composite_literal")
+        )
+    ):
+        return False
+    name = _text(names[1])
+    if value.type == "identifier":
+        return _text(value) == name
+    return value.type == "call_expression" and [
+        _text(arg) for arg in _items(value.child_by_field_name("arguments"))
+    ] == [name, obj]
+
+
 def _fallback(fn: Node, owner: str, field: str) -> str:
     steps = _body(fn)
-    if (
-        len(steps) < 2
-        or any(
-            s.type not in {"var_declaration", "short_var_declaration", "assignment_statement"}
-            # A preceding assignment or a whole struct value can install the callback.
-            or any(
-                n.type == "composite_literal" or _text(n) == field
-                for n in _nodes(s, "composite_literal", "field_identifier")
-            )
-            for s in steps[:-2]
-        )
+    if len(steps) < 2 or any(
+        _text(n) == field for step in steps[:-2] for n in _nodes(step, "field_identifier")
     ):
         return ""
     branch, tail = steps[-2:]
     if (
         not (results := _guarded(branch))
-        or not (guard := re.fullmatch(rf"(\w+)\.{field} == nil", _child(branch, "condition")))
+        or not (obj := _nil_guard(branch.child_by_field_name("condition"), field))
         or (call := results[-1]).type != "call_expression"
         or not (name := _child(call, "function")).isidentifier()
         or len(args := _items(call.child_by_field_name("arguments"))) != 2
-        or _text(args[0]) != guard[1]
-        or args[1].type == "variadic_argument"
+        or args[0].type != "identifier"
+        or _text(args[0]) != obj
+        or not _forwarded(fn, obj, args[1], steps[:-2])
         or sum(_text(n) == name for n in _nodes(fn, "identifier")) != 1
     ):
         return ""
-    obj = guard[1]
     if len(results) == 1:
         callback = f"return {obj}.{field}{_child(call, 'arguments')}"
         if _receiver(fn) == (obj, owner) and _child(fn, "result") == "error":
@@ -259,9 +307,14 @@ def _matching_call(
     found = []
     checked_names: set[str] = set()
     for method in methods:
+        # Count the guard before verifying the method. A same-named field
+        # on another object can be used here without guarding a fallback.
+        if not any(_nil_guard(n, field, either=True) for n in _nodes(method, "binary_expression")):
+            continue
+        # An unrecognized guard cannot exclude a competing implementation.
         name = _fallback(method, owner.name, field)
         if not name:
-            continue
+            return None
         caller = decls.get(owner.name + "::" + _child(method, "name"))
         if not caller or caller.node != method:
             return None
@@ -277,8 +330,12 @@ def _matching_call(
         ):
             return None
         checked_names.add(name)
-        if _diagnostic(target.node, signature, owner.name, words, observed):
-            found.append((a, target.row))
+        steps = _body(target.node)
+        if len(steps) == 1 and _text(steps[0]) == "return nil":
+            continue
+        if not _diagnostic(target.node, signature, owner.name, words, observed):
+            return None
+        found.append((a, target.row))
     if len(found) != 1:
         return None
     return found[0]
