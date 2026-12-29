@@ -467,6 +467,68 @@ describe("AddSourceDialog", () => {
     expect(document.activeElement).toBe(field);
   });
 
+  // Fails when All readable file types sends a type out of the server's order, adds audio
+  // or video, or leaves the field empty when unticked, or when it stops reflecting the field.
+  it("All readable file types names every readable type, sends them all, and puts the defaults back", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const all = screen.getByRole("checkbox", { name: "All readable file types" });
+    const chips = within(screen.getByRole("group", { name: "Add a file type" }));
+    const every = "*.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv, *.html";
+    expect(all).toHaveAccessibleDescription(
+      "Images, archives and other files with no readable text are never pulled; audio and video only when named.",
+    );
+    // The four defaults are some of the readable types.
+    expect(all).toBePartiallyChecked();
+
+    fireEvent.click(all);
+    expect(field).toHaveValue(every);
+    expect(all).toBeChecked();
+    expect(chips.getByRole("button", { name: "Add *.html" })).toBeDisabled();
+    expect(chips.getByRole("button", { name: "Add *.mp3" })).toBeEnabled();
+    expect(chips.getByRole("button", { name: "Add *.mp4" })).toBeEnabled();
+
+    // The check sends each type by name, in the server's order.
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    const sent = vi.mocked(addKnowledgeSource).mock.calls[0]?.[1] as SourceForm;
+    expect(sourceAddBody("o", "code-x", sent, true)).toMatchObject({
+      config: {
+        folder_ids: [FOLDER],
+        include: ["docs", "slides", "pdf", "pptx", "docx", "sheets", "xlsx", "md", "txt", "csv", "html"],
+      },
+    });
+
+    // Unticked, the field holds the defaults, never nothing.
+    fireEvent.click(all);
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+    expect(field).not.toHaveAttribute("aria-invalid");
+    expect(all).toBePartiallyChecked();
+
+    // The checkbox follows what the field names, however it was typed.
+    fireEvent.change(field, { target: { value: "" } });
+    expect(all).not.toBeChecked();
+    expect(all).not.toBePartiallyChecked();
+    fireEvent.change(field, { target: { value: "HTML csv txt md xlsx gsheet docx pptx pdf gslides gdoc" } });
+    expect(all).toBeChecked();
+    fireEvent.click(chips.getByRole("button", { name: "Add *.mp3" }));
+    expect(all).toBeChecked();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it("shows All readable file types beside pasted Drive links too", () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Paste links" }));
+    expect(screen.getByRole("textbox", { name: "Content links (one per line)" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "All readable file types" }));
+    expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveValue(
+      "*.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv, *.html",
+    );
+  });
+
   it("shows a refused check, keeps Add off, and the key appears nowhere", async () => {
     vi.mocked(addKnowledgeSource).mockRejectedValue(refused());
     renderAdd();

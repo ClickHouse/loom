@@ -1,4 +1,5 @@
 import { useRef, type ReactNode } from "react";
+import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Link } from "@clickhouse/click-ui/Link";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
@@ -24,6 +25,7 @@ import {
   AUDIENCE_FIXED_TEXT,
   AUDIENCE_GROUPS_HELP,
   allDocumentsOnly,
+  allReadableChecked,
   ASSIGN_WORDS,
   credentialLabel,
   DEFAULT_FILE_TYPES,
@@ -49,6 +51,7 @@ import {
   notionWorkspace,
   parseFileTypes,
   PER_ITEM_MINING_LINE,
+  pressAllReadable,
   PRIVACY_WORDS,
   RECORDING_LINKS_HELP,
   RECORDING_LINKS_LABEL,
@@ -91,9 +94,14 @@ const FILE_TYPES_HELP =
   "Separate them with commas, semicolons or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet.";
 const FILE_TYPES_EXAMPLE = "*.pdf, *.gdoc";
 const USE_DEFAULT_FILE_TYPES = "Use the default file types";
+/** The checkbox that names every type with readable text, and what it says under it. */
+const ALL_READABLE_LABEL = "All readable file types";
+const ALL_READABLE_HELP =
+  "Images, archives and other files with no readable text are never pulled; audio and video only when named.";
 
-/** A Drive source's file types: patterns typed in one field, each type Loom reads as a chip
- *  that adds its pattern, and the action that puts the default types back. */
+/** A Drive source's file types: patterns typed in one field, a checkbox that names every
+ *  readable type or puts the defaults back, each type Loom reads as a chip that adds its
+ *  pattern, and the action that puts the default types back. */
 function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
   const field = useRef<HTMLInputElement>(null);
   const problem = fileTypesProblem(form.fileTypes);
@@ -127,6 +135,18 @@ function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
           {media}
         </p>
       )}
+      <div className="mt-1.5">
+        <Checkbox
+          id="ksrc-file-types-all"
+          label={ALL_READABLE_LABEL}
+          checked={allReadableChecked(form.fileTypes)}
+          onCheckedChange={() => set("fileTypes", pressAllReadable(form.fileTypes))}
+          aria-describedby="ksrc-file-types-all-help"
+        />
+        <p id="ksrc-file-types-all-help" className="mt-1 text-xs text-text-muted">
+          {ALL_READABLE_HELP}
+        </p>
+      </div>
       {/* A type the field names already is off: adding it again would change nothing. A chip
           pressed turns off with its pattern added, so the focus goes to the field it added to. */}
       <fieldset className="mt-1.5">

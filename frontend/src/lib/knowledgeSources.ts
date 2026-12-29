@@ -4282,6 +4282,31 @@ export function mediaKindsNotice(include: readonly string[]): string {
   return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed by a speech-to-text service this deployment runs or calls.`;
 }
 
+/** The types with readable text, in FILE_TYPES order: every type but audio and video, which
+ *  are transcribed, so a folder pulls them only once the field names them. */
+export const READABLE_FILE_TYPES: readonly string[] = FILE_TYPES.map((t) => t.value).filter(
+  (k) => !(MEDIA_KINDS as readonly string[]).includes(k),
+);
+
+/** The All readable file types checkbox as the File types field stands: checked when the
+ *  field names every readable type, mixed when it names some. */
+export function allReadableChecked(text: string): boolean | "indeterminate" {
+  const named = parseFileTypes(text).include.filter((k) => READABLE_FILE_TYPES.includes(k)).length;
+  if (named === READABLE_FILE_TYPES.length) return true;
+  return named > 0 ? "indeterminate" : false;
+}
+
+/** The File types field once All readable file types is pressed: each readable type's
+ *  pattern when it was unchecked or mixed, and the default types' when it was checked, so
+ *  the field never ends empty. Audio and video stay as the field named them. The field
+ *  holds each type by name, never one that stands for all: a type a later server reads
+ *  is pulled only once an admin names it. */
+export function pressAllReadable(text: string): string {
+  const media = parseFileTypes(text).include.filter((k) => !READABLE_FILE_TYPES.includes(k));
+  const readable = allReadableChecked(text) === true ? DEFAULT_INCLUDE : READABLE_FILE_TYPES;
+  return fileTypePatterns([...readable, ...media]);
+}
+
 /** The File types field's refusal when it names no type. */
 export const NO_FILE_TYPE = "Name at least one file type.";
 

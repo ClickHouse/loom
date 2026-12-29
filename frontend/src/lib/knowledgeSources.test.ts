@@ -30,6 +30,7 @@ import {
   copiesExpired,
   commentsChoice,
   addFileType,
+  allReadableChecked,
   DEFAULT_FILE_TYPES,
   containerLabel,
   containerLine,
@@ -72,6 +73,8 @@ import {
   NO_FILE_TYPE,
   mediaKindsNotice,
   parseFileTypes,
+  pressAllReadable,
+  READABLE_FILE_TYPES,
   kindLabel,
   laggingLine,
   databaseIds,
@@ -1332,6 +1335,41 @@ describe("the file types field", () => {
       ["video", "*.mp4"],
     ]);
     expect(DEFAULT_INCLUDE).toEqual(["docs", "slides", "pdf", "pptx"]);
+  });
+
+  // Fails when All readable file types names a type out of the server's order, adds audio
+  // or video, which transcribe every file of their kind, or leaves the field empty, which
+  // the server refuses.
+  it("All readable file types names every readable type in the server's order, and puts the defaults back", () => {
+    expect(READABLE_FILE_TYPES).toEqual([
+      "docs",
+      "slides",
+      "pdf",
+      "pptx",
+      "docx",
+      "sheets",
+      "xlsx",
+      "md",
+      "txt",
+      "csv",
+      "html",
+    ]);
+    const all = "*.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv, *.html";
+    expect(allReadableChecked(DEFAULT_FILE_TYPES)).toBe("indeterminate");
+    expect(pressAllReadable(DEFAULT_FILE_TYPES)).toBe(all);
+    expect(parseFileTypes(all).include).toEqual([...READABLE_FILE_TYPES]);
+    expect(allReadableChecked(all)).toBe(true);
+    // Typed in another order, the field still names them all.
+    expect(allReadableChecked("html csv txt md xlsx gsheet docx pptx pdf gslides gdoc")).toBe(true);
+    expect(pressAllReadable(all)).toBe(DEFAULT_FILE_TYPES);
+    expect(fileTypesProblem(pressAllReadable(all))).toBe("");
+    // A field that names no readable type is unchecked and takes them all.
+    for (const typed of ["", " ,, ", "*.zip", "*.mp3"]) expect(allReadableChecked(typed)).toBe(false);
+    expect(pressAllReadable("*.zip")).toBe(all);
+    // Audio and video stay as named, on and off.
+    expect(allReadableChecked(`${all}, *.wav`)).toBe(true);
+    expect(pressAllReadable("*.wav, *.pdf")).toBe(`${all}, *.mp3`);
+    expect(pressAllReadable(`*.mov, ${all}`)).toBe(`${DEFAULT_FILE_TYPES}, *.mp4`);
   });
 
   it("words a Drive filter's kinds as the field's patterns", () => {
