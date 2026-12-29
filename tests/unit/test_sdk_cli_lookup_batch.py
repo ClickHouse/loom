@@ -243,3 +243,33 @@ def test_an_older_per_file_revision_leaves_the_search_open(
     catalog.preview["results"][1]["next"] = "code.read expected_commit=" + "e" * 40
     code, out, _ = _run(capsys, "batch", "--search-misses", "--json", _QUERY)
     assert code == 4 and json.loads(out)["results"][0]["basis"] == "open"
+
+
+def test_unresolved_questions_print_function_names_and_line_numbers(
+    catalog: _Index, capsys: pytest.CaptureFixture[str]
+) -> None:
+    question = (
+        "A parcel amount turned negative. Where is the value checked? Which operation returns zero?"
+    )
+    status, out, err = _run(capsys, "batch", "--json", "--search-misses", question)
+    assert status == 0 and not err
+    row = json.loads(out)["results"][0]
+    assert row["basis"] == "compare"
+    assert row["files"] == [_ORIGIN, _TARGET]
+    assert row["symbols"] == [["submit"], ["tariff"]]
+    assert row["lines"] == [[1, 3, 4], [1, 2, 4]]
+    assert question not in out and "return round" not in out
+    assert [op for op, _ in catalog.calls] == ["code.files", "code.search"]
+    status, out, err = _run(capsys, "batch", "--search-misses", question)
+    assert status == 0 and not err
+    assert out.splitlines()[-2:] == [f"\t{_ORIGIN}:1,3,4\tsubmit", f"\t{_TARGET}:1,2,4\ttariff"]
+
+
+def test_a_restricted_answer_does_not_print_names(
+    catalog: _Index, capsys: pytest.CaptureFixture[str]
+) -> None:
+    question = "A parcel amount turned negative, output only line numbers. Where is the amount checked? Which operation returns zero?"
+    _, out, err = _run(capsys, "batch", "--json", "--search-misses", question)
+    assert not err
+    row = json.loads(out)["results"][0]
+    assert "symbols" not in row and row["basis"] != "compare"

@@ -289,25 +289,33 @@ it or a document under another active hold names it. An original no erasure wait
 stays while a live head names it, and is otherwise the original-blob GC's once the
 namespace has no active hold.
 
-Three passes of a source read the holds by address beside each batch they rewrite or purge
+Four passes of a source read the holds by address beside each batch they rewrite or purge
 (`legal_holds.held_documents`), whatever set each read at its start: the governance pass
 before it rewrites a chunk of at most 50 chat threads and before each purge call of at most
-1,000 addresses, the rolling sweep before each purge call of at most 1,000, and a rolling
-turn (a folder, mirror or crawl turn) before its purge of at most 200. The read is the
-namespace's active holds, at sequential consistency and as a
-[decision statement](clickhouse.md#decision-statements): one keyed statement, after one
-registry read in a mirror, which reads its namespace's source targets. Only where a hold
-names a source does it also read the head tags of the addresses asked and, under the
-Postgres authority, the source names of the heads committed in Postgres, each one statement
-per slice of the addresses. A hold covers an address by the address, by the repository it
-names, or by a source name of either head. A thread a hold covers at that read is left as it
-is and owes no purge. An address one covers before a governance purge keeps its versions,
-and its purge stays owed in the governance row for the next visit. One covered before a
-rolling sweep's purge counts in `rolling_deferred`, and one covered before a rolling turn's
-purge leaves the turn's queue. A hold placed after a batch's read is seen by the next batch:
-the window is one chunk of at most 50 rewrites, or one purge call. A thread rewritten in a
-chunk's window is not purged below its new head, since the purge call that follows reads
-the holds again.
+1,000 addresses, the rolling sweep before each purge call of at most 1,000, a rolling turn
+(a folder, mirror or crawl turn) before its purge of at most 200, and a
+[Slack turn](document-sources.md#governance-on-a-slack-turn) before each of its two purge
+calls of at most 100 addresses (older versions, then retired moved days whole) and before it
+writes a thread without its messages past retention: one read for each thread it is about to
+render that started before the cut-off and that its own set does not cover, and none for a
+thread that started at or after it. The read is the namespace's active holds, at sequential
+consistency and as a [decision statement](clickhouse.md#decision-statements): one keyed
+statement, after one registry read in a mirror, which reads its namespace's source targets.
+Only where a hold names a source does it also read the head tags of the addresses asked and,
+under the Postgres authority, the source names of the heads committed in Postgres, each one
+statement per slice of the addresses. A hold covers an address by the address, by the
+repository it names, or by a source name of either head; before a Slack turn's write also by
+the source's own name, which covers a thread with no stored copy. A thread a hold covers at
+the governance pass's read is left as it is and owes no purge, and one a hold covers at a
+Slack turn's read is written whole and owes none. An address one covers before a governance
+purge keeps its versions, and its purge stays owed in the governance row for the next visit.
+One covered before a rolling sweep's purge counts in `rolling_deferred`, and one covered
+before a rolling turn's purge leaves the turn's queue. One covered before a Slack turn's
+purge of older versions leaves the turn's queue, and a retired moved day one covers stays
+queued for its whole purge. A hold placed after a batch's read is seen by the next batch:
+the window is one chunk of at most 50 rewrites, one thread's write, or one purge call. A
+thread rewritten in a chunk's window is not purged below its new head, since the purge call
+that follows reads the holds again.
 
 When the holds can't be read, the org's namespaces of that batch purge nothing and the
 pass notes a failure. The old-tombstone purge and blob GC read them again at their next
@@ -317,7 +325,11 @@ check and before it reaches `loom.documents`, so it answers no address of the sl
 and its caller runs the slice again.
 Each of those passes that can't read them beside a batch rewrites and purges nothing of that
 batch: the thread leg's visit and the rolling sweep end as a failed one does, a governance
-purge call leaves its addresses owed, and a rolling turn keeps its queue.
+purge call leaves its addresses owed, a rolling turn keeps its queue, and a Slack turn keeps
+both queues beside a purge call and writes no thread before a cut. A thread the turn listed
+or reads again then ends the turn as a failed one, and a thread of an
+[archive import](document-sources.md#archive-import) fails that import's turn while the live
+turn goes on.
 
 ## The release leg
 

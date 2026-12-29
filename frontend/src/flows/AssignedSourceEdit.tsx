@@ -18,6 +18,10 @@
  * an edit changes it. When the declaration or the source's mail makes that reading need
  * an acknowledgement, the review shows what the source exposes and who reads it, and the
  * save sends its hash once the box is ticked.
+ * A switch to the people each list names reviews the kept decisions with a version that
+ * moves or is stated again: their versions only the source's documents support move to
+ * decisions only each document's readers see, and those another source supports stay,
+ * stated again from its words where a document gave them.
  * A changed declared rate alone saves with no review, since it changes no reader of the
  * copies. Loaded on first use, behind `lazy()`.
  */
@@ -36,6 +40,7 @@ import {
   previewAssignment,
   updateKnowledgeSource,
   type AccessLists,
+  type AffectedDecision,
   type AssignmentPreview,
   type SourceAssignment,
 } from "../api/knowledgeSources";
@@ -153,6 +158,10 @@ interface Shown {
   bounds: { min: number; max: number; fallback: number } | null;
   /** The acknowledgement the save sends; null when it takes none. */
   ack: AckAsked | null;
+  /** A narrowing's kept decisions with a version that moves or is stated again, as
+   *  listed, and how many there are. */
+  affected: AffectedDecision[];
+  affectedTotal: number;
 }
 
 /** The acknowledgement a review answered for a source every reader of the namespace
@@ -251,7 +260,18 @@ function decisionLines(out: AssignmentPreview, noun: PlaceNoun): string[] {
 
 function shownOf(held: SourceAssignment, body: SourceAssignment, out: AssignmentPreview, noun: PlaceNoun): Shown {
   // The source was removed after the dialog read it: a save would assign a new one.
-  if (out.created) return { body, lines: [GONE], savable: false, confirm: "", bounds: null, ack: null };
+  if (out.created)
+    return {
+      body,
+      lines: [GONE],
+      savable: false,
+      confirm: "",
+      bounds: null,
+      ack: null,
+      affected: [],
+      affectedTotal: 0,
+    };
+  const narrowing = out.switch === "narrow";
   const rule = accessRuleWords(out.access_rule, noun);
   return {
     body,
@@ -271,7 +291,29 @@ function shownOf(held: SourceAssignment, body: SourceAssignment, out: Assignment
     // sends the acknowledgement its review answers, which the server asks for again when
     // an edit adds an item. A mirrored source takes none.
     ack: body.access === "namespace" || body.upstream_rights ? ackOf(out) : null,
+    affected: narrowing ? (out.decisions?.affected ?? []) : [],
+    affectedTotal: narrowing ? (out.decisions?.affected_total ?? 0) : 0,
   };
+}
+
+/** The kept decisions with a version a narrowing moves or states again, each with how
+ *  many of its versions move, stay and are stated again, and how many more there are
+ *  than it lists. */
+function AffectedDecisions({ shown }: { shown: Shown }) {
+  const more = shown.affectedTotal - shown.affected.length;
+  return (
+    <div className="space-y-2 text-sm">
+      <p className="m-0">{ASSIGN_WORDS.affected(shown.affectedTotal)}</p>
+      <ul className="m-0 list-none space-y-1 p-0">
+        {shown.affected.map((d) => (
+          <li key={d.memory_key}>
+            {`${d.scenario || d.memory_key}: ${ASSIGN_WORDS.affectedVersions(d.moving.length, d.staying.length, d.rederive.length)}`}
+          </li>
+        ))}
+      </ul>
+      {more > 0 && <p className="m-0">{ASSIGN_WORDS.affectedMore(more)}</p>}
+    </div>
+  );
 }
 
 /** Whether a source may be assigned as mirrored (`accessListsState`), read once; `pending`
@@ -757,6 +799,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
             ))}
             {unserved && <p className="m-0">{UNSERVED}</p>}
           </div>
+          {shown && shown.affectedTotal > 0 && <AffectedDecisions shown={shown} />}
           {shown?.ack && (
             <AcknowledgementPanel
               exposure={shown.ack.exposure}

@@ -1930,6 +1930,10 @@ _UNNOTED_CALLERS = {
     ("server/identity/app/org_admin.py", "own_authority"): (
         "admits by the token's own flat role, which a stored answer does not record"
     ),
+    ("server/identity/app/org_owner.py", "_setter"): (
+        "admits by the token's own flat role (`holds_org_admin`), which a stored answer does "
+        "not record"
+    ),
     ("server/memory/app/blacklist.py", "_require_scope_authority"): (
         "admits by the token's own flat role, which a stored answer does not record"
     ),
@@ -2129,7 +2133,7 @@ _UNNOTED_CALLERS = {
     ("server/auth/namespace_labels.py", "_shared_read"): (
         "runs the read of `_caller_reads` in a task of its own"
     ),
-    ("server/auth/namespace_labels.py", "_grant_primitives"): (
+    ("server/auth/namespace_labels.py", "_read_primitives"): (
         "reads the grants of everyone and the public principal for a removal rule's facts; it "
         "judges no caller"
     ),

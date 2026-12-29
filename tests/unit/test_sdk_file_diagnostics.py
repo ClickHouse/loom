@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 
 import pytest
 
@@ -165,6 +166,158 @@ _PREFIX = {
 }
 _OBSERVED = "A parcel with a lone marker fails when I add a semicolon. "
 _REJECTED = "Where is this input rejected, and where is the error message formatted?"
+
+_DEBUG = """impl Debug for Issue {
+    fn fmt(&self, sink: &mut fmt::Formatter) -> fmt::Result {
+        sink.write_str("redacted")
+    }
+}
+"""
+
+
+def _formatters(debug_first=False):
+    writer = _PREFIX[_WRITE].replace("self, Display", "self, Debug, Display")
+    if debug_first:
+        writer = writer.replace("impl Display", _DEBUG + "impl Display")
+    else:
+        writer += _DEBUG
+    return {**_PREFIX, _WRITE: writer}
+
+
+@pytest.mark.parametrize("debug_first", [False, True])
+def test_diagnostic_uses_the_display_span_even_when_debug_has_the_same_method(debug_first):
+    texts = _formatters(debug_first)
+    _assert_paths(texts, _OBSERVED + _REJECTED, False)
+    _assert_paths(texts, _REPORT + _REVERSE, True)
+    catalog = _catalog(texts)
+    reordered = replace(catalog, _owners={**catalog._owners, "fmt": catalog._owners["fmt"][::-1]})
+    local = reordered.with_sources(texts, expected_commit=_HEAD)
+    assert local
+    assert local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD) == (_READ, _WRITE)
+
+
+@pytest.mark.parametrize("debug_first", [False, True])
+def test_an_unlisted_debug_body_does_not_hide_a_verified_display(debug_first: bool) -> None:
+    texts = _formatters(debug_first)
+    catalog = _catalog(texts)
+    display = catalog._owners["fmt"][int(debug_first)]
+    only_display = replace(catalog, _owners={**catalog._owners, "fmt": (display,)})
+    local = only_display.with_sources(texts, expected_commit=_HEAD)
+    assert local
+    assert local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD) == (_READ, _WRITE)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "missing",
+        "duplicate",
+        "other_span",
+        "wrong_start",
+        "wrong_end",
+        "wrong_path",
+        "wrong_kind",
+        "wrong_name",
+        "wrong_owner",
+        "compiler",
+        "stale_debug",
+    ],
+)
+def test_a_diagnostic_needs_the_display_declaration_and_matching_listed_spans(change):
+    texts = _formatters()
+    catalog = _catalog(texts)
+    display, debug = catalog._owners["fmt"]
+    assert display.qualified == debug.qualified and display.end < debug.start
+    rows = {
+        "missing": (debug,),
+        "duplicate": (display, display, debug),
+        "other_span": (debug, debug),
+        "wrong_start": (replace(display, start=display.start - 1), debug),
+        "wrong_end": (replace(display, end=display.end + 1), debug),
+        "wrong_path": (replace(display, path=_READ), debug),
+        "wrong_kind": (replace(display, kind="method"), debug),
+        "wrong_name": (replace(display, name="render"), debug),
+        "wrong_owner": (replace(display, qualified="crate::details::Other::fmt"), debug),
+        "compiler": (replace(display, tier="scip"), debug),
+        "stale_debug": (display, replace(debug, start=debug.start - 1)),
+    }[change]
+    catalog = replace(catalog, _owners={**catalog._owners, "fmt": rows})
+    local = catalog.with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+def test_two_formatters_on_one_line_cannot_reuse_one_matching_row():
+    texts = _formatters()
+    texts[_WRITE] = " ".join(texts[_WRITE].split()) + "\n"
+    catalog = _catalog(texts)
+    first, second = catalog._owners["fmt"]
+    assert first.start == second.start == first.end == second.end == 1
+    for other in (second, replace(second, start=2, end=2)):
+        checked = replace(catalog, _owners={**catalog._owners, "fmt": (first, other)})
+        local = checked.with_sources(texts, expected_commit=_HEAD)
+        assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        _DEBUG.replace("impl Debug", "impl Display"),
+        _DEBUG.replace("impl Debug for Issue", "impl Display for r#Issue"),
+        _DEBUG.replace("impl Debug", "impl Other"),
+        "trait Display {}",
+        "mod std {}",
+        "#[cfg(test)] use crate::other::Display;",
+        "#[cfg(test)] use crate::other as r#Display;",
+        "#[cfg(test)] use crate::other::*;",
+    ],
+)
+def test_another_formatter_or_a_shadowed_trait_cannot_prove_the_diagnostic(extra):
+    texts = {**_PREFIX, _WRITE: _PREFIX[_WRITE] + extra}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+def test_a_message_only_written_by_debug_is_not_the_diagnostic():
+    texts = _formatters()
+    texts[_WRITE] = (
+        texts[_WRITE]
+        .replace("impl Display", "impl Temporary")
+        .replace("impl Debug", "impl Display")
+        .replace("impl Temporary", "impl Debug")
+    )
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("impl Display", "#[cfg(test)] impl Display"),
+        ("impl Display for Issue {", "impl Display for Issue { #![cfg(test)]"),
+        ("impl Display for Issue {", "impl Display for Issue { #![r#cfg(any())]"),
+        ("impl Display for Issue {", "impl Display for Issue { #![cfg_attr(all(), r#cfg(any()))]"),
+        ("impl Debug for Issue {", "impl Debug for Issue { #![r#cfg_attr(all(), cfg(any()))]"),
+        ("impl Debug for Issue {", "impl Debug for Issue { #![cfg(test)]"),
+        ("fn fmt", "#[cfg(test)] fn fmt"),
+        ("self, Debug, Display", "self, Display"),
+    ],
+)
+def test_only_unconditional_imported_formatters_can_share_a_name(old, new):
+    texts = _formatters()
+    texts[_WRITE] = texts[_WRITE].replace(old, new)
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("trait", ["Display", "Debug"])
+def test_inner_condition_can_disable_a_formatter(trait: str) -> None:
+    texts = _formatters()
+    source = texts[_WRITE]
+    start = source.index("fn fmt", source.index(f"impl {trait} for"))
+    body = source.index("{", start) + 1
+    texts[_WRITE] = source[:body] + " #![cfg(any())] " + source[body:]
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
 
 
 @pytest.mark.parametrize(
@@ -1001,3 +1154,48 @@ def test_escapes_alone_are_not_words(fmt):
     texts = {**_PREFIX, _WRITE: _PREFIX[_WRITE].replace("marker {} must stand alone", fmt)}
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("proxy", [True, False])
+def test_the_import_must_identify_the_standard_formatter(proxy):
+    texts = _formatters()
+    shadow = """
+        pub mod fmt {
+            pub use ::std::fmt::{Formatter, Result, Debug};
+            pub trait Display { fn fmt(&self, sink: &mut Formatter) -> Result; }
+        }
+    """
+    if proxy:
+        texts[_LIB] += "pub mod proxy { pub mod std {" + shadow + "} }"
+        texts[_WRITE] = texts[_WRITE].replace(
+            "use std::fmt::{self, Debug, Display};",
+            "use crate::proxy::std::{self}; use std::fmt; use std::fmt::{Debug, Display};",
+        )
+        assert "use crate::proxy" in texts[_WRITE]
+    else:
+        texts[_LIB] += "extern crate self as core;" + shadow
+        texts[_WRITE] = texts[_WRITE].replace("std::fmt", "core::fmt")
+    texts[_LIB] += """
+        impl std::fmt::Display for intake::Issue {
+            fn fmt(&self,sink:&mut std::fmt::Formatter)->std::fmt::Result {
+                sink.write_str("actual error")
+            }
+        }
+    """
+    catalog = _catalog(texts)
+    eager = catalog.with_sources(texts, expected_commit=_HEAD)
+    lazy = catalog.defer_sources(lambda commit, paths: texts, expected_commit=_HEAD)
+    for local in (eager, lazy):
+        assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+def test_an_unrelated_module_can_import_itself() -> None:
+    writer = _PREFIX[_WRITE].replace(
+        "use std::fmt::{self, Display};",
+        "use std::fmt; use std::fmt::Display; use std::io::{self, Write};",
+    )
+    assert "use std::io" in writer
+    writer += """
+        pub fn log(out: &mut impl Write) -> io::Result<()> { out.write_all(b"logged") }
+    """
+    _assert_paths({**_PREFIX, _WRITE: writer}, _OBSERVED + _REJECTED, False)

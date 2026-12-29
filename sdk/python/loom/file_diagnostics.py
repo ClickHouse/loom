@@ -10,7 +10,16 @@ from loom.file_intent import paired_locations, sentences
 from loom.file_omissions import parsed_prefix
 from loom.file_rust import _code, _steps, ok_value
 from loom.file_selection import _locations, _ordered_anchors, _root, _spelling
-from loom.file_stage_links import ModuleLoader, _Module, _parser, _text, rust_package
+from loom.file_stage_links import (
+    ModuleLoader,
+    _conditional,
+    _items,
+    _Module,
+    _parser,
+    _text,
+    _verified,
+    rust_package,
+)
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -347,8 +356,81 @@ def _writes(value: Node | None, sink: str, binding: str = "") -> bool:
     return "\\" not in text and bool(text.strip())
 
 
+def _diagnostic_method(
+    catalog: FileCatalog, root: _Module, mod: _Module, owner: str
+) -> Node | None:
+    """Display and Debug share a qualified name. Match each span to its own trait."""
+    qualified = f"crate::{mod.path[4:-3]}::{owner}::fmt"
+    rows = [d for d in catalog._owners.get("fmt", ()) if d.qualified == qualified]
+    if not 1 <= len(rows) <= 2:
+        return None
+    plain = set(_items(mod.root))
+    display = mod.imports.get("Display", "")
+    namespace = display.partition("::")[0]
+    bindings = {namespace, "Display", "Debug", "fmt", owner}
+    # A self import binds the last component of the path.
+    imported = mod.imports.get("self", "")
+    local_name = imported.removesuffix("::").rpartition("::")[2]
+    if (
+        not display
+        or namespace in mod.imports
+        or (imported != display and local_name in bindings)
+        or namespace in root.imports
+        or root.imports.get("self", "").endswith(f"::{namespace}::")
+        or _shadowed(root.root, {namespace}, imports=set(_items(root.root)))
+        or mod.imports.get("fmt", namespace + "::") != namespace + "::"
+        or _shadowed(mod.root, bindings, imports=plain)
+    ):
+        return None
+    methods: dict[str, Node] = {}
+    for impl in mod.root.named_children:
+        if impl.type != "impl_item":
+            continue
+        receiver = _text(impl.child_by_field_name("type"))
+        body = impl.child_by_field_name("body")
+        if not body or receiver.removeprefix("r#") != owner:
+            continue
+        for fn in body.named_children:
+            if fn.type != "function_item":
+                continue
+            name = _text(fn.child_by_field_name("name"))
+            if name.removeprefix("r#") != "fmt":
+                continue
+            matching = [i for i, row in enumerate(rows) if _verified(fn, row, mod.path)]
+            trait = _trait(fn)
+            if (
+                receiver != owner
+                or impl not in plain
+                or _conditional(body)
+                or not (block := fn.child_by_field_name("body"))
+                or _conditional(block)
+                or fn not in _items(body)
+                or trait not in ("Display", "Debug")
+                or trait in methods
+                or mod.imports.get(trait) != display
+                or len(matching) > 1
+                or (trait == "Display" and not matching)
+            ):
+                return None
+            # Only Display renders the diagnostic. A separate Debug body
+            # need not be indexed, but every listed span must be verified.
+            if any(
+                (other.start_point.row, other.end_point.row)
+                == (fn.start_point.row, fn.end_point.row)
+                for other in methods.values()
+            ):
+                return None
+            if matching:
+                rows.pop(matching[0])
+            methods[trait] = fn
+    return None if rows else methods.get("Display")
+
+
 def display_method(mod: _Module, owner: str) -> tuple[str, list[Node]] | None:
-    method = mod.functions.get(owner + "::fmt")
+    return _formatter(mod, mod.functions.get(owner + "::fmt"))
+
+
+def _formatter(mod: _Module, method: Node | None) -> tuple[str, list[Node]] | None:
     if (
         not method
         or _trait(method) != "Display"
@@ -369,9 +451,13 @@ def display_method(mod: _Module, owner: str) -> tuple[str, list[Node]] | None:
     return params[1], _steps(method.child_by_field_name("body"))
 
 
-def _formats(mod: _Module, error: str, failure: _Failure) -> bool:
+def _formats(
+    catalog: FileCatalog, root: _Module, mod: _Module, error: str, failure: _Failure
+) -> bool:
     field, enum, variant, payload = failure
-    if variant not in mod.types.get(enum, set()) or not (display := display_method(mod, error)):
+    if variant not in mod.types.get(enum, set()) or not (
+        display := _formatter(mod, _diagnostic_method(catalog, root, mod, error))
+    ):
         return False
     sink, steps = display
     if (
@@ -770,7 +856,7 @@ def _trim(steps: list[Node], source: str) -> str:
     return source
 
 
-def _shadowed(scope: Node, names: set[str]) -> bool:
+def _shadowed(scope: Node, names: set[str], *, imports: set[Node] | None = None) -> bool:
     """Conditional imports and block items can bind names absent from the module index."""
     for item in scope.named_children:
         # A macro expansion at item scope can introduce a new binding.
@@ -784,7 +870,7 @@ def _shadowed(scope: Node, names: set[str]) -> bool:
             for field in ("name", "alias")
         ):
             return True
-        if item.type == "use_declaration":
+        if item.type == "use_declaration" and not (imports and item in imports):
             pending = [item]
             while pending:
                 node = pending.pop()
@@ -1017,7 +1103,13 @@ def _entrypoints(
 
 
 def _rendered(
-    root: _Module, mod: _Module, module: str, error: str, failure: _Failure, load: ModuleLoader
+    catalog: FileCatalog,
+    root: _Module,
+    mod: _Module,
+    module: str,
+    error: str,
+    failure: _Failure,
+    load: ModuleLoader,
 ) -> tuple[str, str] | None:
     target = re.fullmatch(r"crate::(\w+)::", mod.imports.get(failure.enum, ""))
     if (
@@ -1026,7 +1118,7 @@ def _rendered(
         or target[1] == module
         or not (other := load(target[1]))
         or other.imports.get(error) != f"crate::{module}::"
-        or not _formats(other, error, failure)
+        or not _formats(catalog, root, other, error, failure)
     ):
         return None
     if failure.payload:
@@ -1076,7 +1168,7 @@ def diagnostic_sites(
                 continue
             field, error, boundary = checked
             maximum, failure, separator = boundary
-            pair = _rendered(root, mod, module, error, failure, load)
+            pair = _rendered(catalog, root, mod, module, error, failure, load)
             names = _subjects(owner, decl)
             delimiters: tuple[str, ...] = (separator,)
             if maximum is not None:

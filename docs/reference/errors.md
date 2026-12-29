@@ -369,6 +369,7 @@ as `audience_not_permitted`, come only in its OAuth error body and name no step.
 | `audience_grants_entry_owned` | 409 | `PRECONDITION_FAILED` | no | Change the value in the operator entry. | - |
 | `public_grant_restricted` | 422 | `VALIDATION_FAILED` | no | Grant `public` only on content cleared for readers outside the org. | - |
 | `public_grant_admin` | 403 | `AUTH_INSUFFICIENT` | no | An admin of the collection who is also an org admin grants `public`. | - |
+| `public_grants_off` | 403 | `AUTH_INSUFFICIENT` | no | An org admin turns the org's public grants on (`org.set_public_grants`). | - |
 | `alias_taken` | 409 | `PRECONDITION_FAILED` | no | Remove the alias from the other person first. | - |
 | `limit_reached` | 422 | `VALIDATION_FAILED` | no | Stay under the limit, or a platform admin raises the setting. | - |
 | `reads_as_person` | 422 | `VALIDATION_FAILED` | no | Read as a person only through their consented delegation; map a service identity, shared identity or group. | - |

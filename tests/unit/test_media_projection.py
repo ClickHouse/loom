@@ -447,8 +447,9 @@ def test_the_route_decides_the_cost(
     count what a local or priced route transcribes, and every file when the route was not
     read; on `none` and `unpriced` no file is transcribed, none counts, and each kind is
     named with why (`untranscribed`). No kind is named when the route was not read, nor on
-    `none` before every replica transcribes a source's media: a turn then counts each item
-    `skipped`, not `no_extractor`, though a route takes it."""
+    `none` before every replica transcribes a source's media, when no route is read: a turn
+    then counts an item a route takes `skipped`, and one no route takes `no_extractor`. No
+    local route takes any of the hours, so the cost covers them all (`partly_local`)."""
     routed.update(backend=backend, gate=gate, down=down)
     monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", price)
     drive.files = [_video(f"v{n}", HOUR_MS) for n in range(10)]
@@ -464,6 +465,7 @@ def test_the_route_decides_the_cost(
     assert (got.cost_usd_per_window, got.backfill_cost_usd) == (
         (3.89, 3.6) if remote else (None, None)
     )
+    assert got.partly_local is False
     if gate and not down:
         assert routed["asked"] == [("audio", ""), ("video", "")]
 
@@ -510,9 +512,12 @@ def test_only_the_files_a_route_transcribes_are_counted(
 # Fails when the hours a local route takes are charged at the remote price: with its
 # audio on a local route and its video on a priced remote one, a source costs what its 10
 # hours of video do at 0.006 USD a minute, though it transcribes an hour of audio more.
-# With both on the remote route, both cost.
+# Fails too when that answer does not say its cost leaves the local hours out
+# (`partly_local`), as the clients' cost lines read it. With both on the remote route,
+# both cost, and the cost covers every hour.
 @pytest.mark.parametrize(
-    ("audio", "costs"), [("local", (3.89, 3.6)), ("openai_compatible", (4.25, 3.96))]
+    ("audio", "costs", "partly_local"),
+    [("local", (3.89, 3.6), True), ("openai_compatible", (4.25, 3.96), False)],
 )
 def test_only_the_hours_a_priced_remote_route_takes_cost(
     drive: Drive,
@@ -520,6 +525,7 @@ def test_only_the_hours_a_priced_remote_route_takes_cost(
     monkeypatch: pytest.MonkeyPatch,
     audio: str,
     costs: tuple[float, float],
+    partly_local: bool,
 ) -> None:
     routed["backend"] = {"audio": audio, "video": "openai_compatible"}
     monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", 0.006)
@@ -528,6 +534,22 @@ def test_only_the_hours_a_priced_remote_route_takes_cost(
     assert got is not None and (got.route, got.files_counted) == ("remote", 12)
     assert (got.audio_hours_per_window, got.backfill_hours) == (11.8, 11.0)
     assert (got.cost_usd_per_window, got.backfill_cost_usd) == costs
+    assert got.partly_local is partly_local
+
+
+# Fails when `partly_local` follows the routes set up rather than the hours counted: with
+# audio on a local route but only video listed, the priced remote route takes every hour
+# counted, so the cost covers them all.
+def test_a_local_route_that_takes_no_counted_hour_leaves_the_cost_whole(
+    drive: Drive, routed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    routed["backend"] = {"audio": "local", "video": "openai_compatible"}
+    monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", 0.006)
+    drive.files = [_video(f"v{n}", HOUR_MS) for n in range(10)]
+    got = _project(_drive())
+    assert got is not None and (got.route, got.files_counted) == ("remote", 10)
+    assert (got.cost_usd_per_window, got.backfill_cost_usd) == (3.89, 3.6)
+    assert got.partly_local is False
 
 
 # Fails when a source none of whose files is transcribed opens its gate, asks for a token
@@ -1210,7 +1232,7 @@ def test_a_meeting_an_unpriced_route_takes_is_not_counted(
     its job ends `stt_unpriced`, and its kind is named (`untranscribed`). A meeting with an
     audio file goes to the local route that takes audio, as a turn sends its audio before
     its video, and counts. Priced, the video meetings count too, and only their two hours
-    cost: the local route's hour costs nothing."""
+    cost: the local route's hour costs nothing, which the answer says (`partly_local`)."""
     s = store.store
     routed["backend"] = {"audio": "local", "video": "openai_compatible"}
     monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", price)
@@ -1221,6 +1243,7 @@ def test_a_meeting_an_unpriced_route_takes_is_not_counted(
     assert got is not None and (got.route, got.files_counted) == (route, files)
     assert (got.audio_hours_per_window, got.backfill_hours) == (files * 1.0, files * 1.0)
     assert (got.cost_usd_per_window, got.backfill_cost_usd) == costs
+    assert got.partly_local is (price is not None)
     assert _named(got) == ([("video", "unpriced")] if price is None else [])
 
 

@@ -32,8 +32,8 @@ from tests.unit.test_mcp_credential_ops_hidden import _never_run, _on_mcp
 
 # The org's admins, its sign-in connection and SCIM token, its token issuers, its mail
 # domains, its identity source, a person's email aliases, its platform grants and owner
-# address, the org's default retention, extraction rules and model-call switch, its
-# accounts, and its repair queue of failed projections.
+# address, the org's default retention, extraction rules, model-call switch and
+# public-grant switch, its accounts, and its repair queue of failed projections.
 ORG_ADMINISTRATION: tuple[str, ...] = (
     "admin.users",
     "extraction_policy.clear",
@@ -58,6 +58,7 @@ ORG_ADMINISTRATION: tuple[str, ...] = (
     "org.scim.revoke",
     "org.set_identity_source",
     "org.set_model_calls",
+    "org.set_public_grants",
     "org.set_retention",
     "org.sso.delete",
     "org.sso.get",
@@ -67,7 +68,7 @@ ORG_ADMINISTRATION: tuple[str, ...] = (
     "person.alias_remove",
 )
 
-# The ops the census counts that MCP serves, each with why an agent calls it: two read
+# The ops the census counts that MCP serves, each with why an agent calls it: three read
 # one value of the org, one lists its group consents in the caller's view, and none
 # changes it.
 AGENT_CALLABLE: dict[str, str] = {
@@ -98,6 +99,10 @@ AGENT_CALLABLE: dict[str, str] = {
     "org.retention": (
         "reads the org's default retention, which an agent tells the user before the user "
         "changes it outside the chat"
+    ),
+    "org.public_grants": (
+        "reads whether the org's grants to public are on, which an agent tells the user when "
+        "a grant to public answers that they are off"
     ),
 }
 

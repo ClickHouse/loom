@@ -1050,21 +1050,36 @@ stores no answer, so its answer is served to no later ask. Nor does the ask keep
 LLM response cache, a model response written from one of these turns, from a source
 passage (`bodies: "source"`), from the request's recent turns (`recent_messages`) or from
 the notes of the run it names (the run's working-memory blocks): a user erasure and
-`memory.redact` delete a cached response by the memory keys of the rows its prompt held,
-and a memory key names a memory row, never a raw turn, the evidence row a passage is the
-text of, a recent turn or a run's note. So a model call of the ask whose prompt holds one
-neither reads nor writes the cache: a synthesis whose window holds a turn or a fact shown
-as its source passage, that reads turns beside the window, or whose prompt holds the
-request's recent turns or the run's notes; the choice of the facts whose source turns to
-open, when a turn or a passage is among its candidates; and the consistency check
+`memory.redact` delete a cached response by the memory keys it lists, and a memory key
+names a memory row, never a raw turn, the evidence row a passage is the text of, a recent
+turn or a run's note. So a model call of the ask whose prompt holds one neither reads nor
+writes the cache: a synthesis whose window holds a turn or a fact shown as its source
+passage, that reads turns beside the window, or whose prompt holds the request's recent
+turns or the run's notes; the choice of the facts whose source turns to open, when a turn
+or a passage is among its candidates; and the consistency check
 (`LOOM_MEMORY_ASK_CONSISTENCY_CHECK`) of the answer once a synthesis of the ask read one.
 The premise check (`LOOM_MEMORY_ASK_PREMISE_CHECK`) reads no passage and no raw turn: it
 leaves out a pinned or verified fact the window shows as its source passage, since the
 pin or the attestation is on the fact's own text, and a turn that joined the window as a
 hit, since its key is made for the hit and a pin on a memory row stored under the same
-key is no pin on the turn. The other model calls of the ask, the premise check among
-them, are cached under the request's `llm_cache` and the rules of the
-[response cache](../../architecture/llm-architecture.md#response-cache).
+key is no pin on the turn; it leaves out a chunk and a current-state observation for the
+same reason, and a governed definition, whose text is the approved shared copy and no
+memory row's. It prints each trusted fact from the window's hit of that same stored row:
+one key holds a row for each writer and session, so when the window holds two rows of one
+key, a pin or an attestation on one marks no other. The other model calls of the ask, the
+premise check among them, are cached under the request's `llm_cache` and the rules of the
+[response cache](../../architecture/llm-architecture.md#response-cache). The ask
+publishes one list of keys when its window is settled, and every model response it caches
+from then on lists it: the keys of each row of the window and of each ranked row the
+window leaves out. A hit is listed under its own key and, where it carries them, under
+the keys of the memories it quotes: a chunk's parent memory (`parent_memory_key`), the
+memories a session digest compressed, and the memory a current-state observation repeats.
+A synthesis prompt stands for the ranked rows the window leaves out with one line (their
+count, a date span and some of their keys), the choice of the facts whose source turns to
+open prints them as candidates, and the consistency check reads an answer written from
+such a prompt. A hit that carries no key of a memory row (an entity summary, a computed
+row, a typed record or a session passage with no parent memory) is listed under its own
+key.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text

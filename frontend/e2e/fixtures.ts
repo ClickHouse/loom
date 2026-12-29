@@ -2141,6 +2141,8 @@ export interface InstallOptions {
   liveSources?: "absent" | Record<string, unknown>[];
   /** Sign in as a flat VIEWER instead of a platform admin. */
   viewer?: boolean;
+  /** Answer `org.public_grants` as off (default: on). */
+  publicGrantsOff?: boolean;
   /** The token's `namespaces` claim (default: `[NAMESPACE]`). */
   claims?: string[];
   /** The `namespace.list_mine` rows (default: `LIST_MINE.rows`, plus any joined tracker
@@ -2772,6 +2774,18 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json({ policy: "", updated_by: "", updated_at: null });
       case "/v1/org.model_calls":
         return json({ enabled: true, reason: "", updated_by: "", updated_at: null, locked: false, locked_by: "" });
+      // The org's public grants, on unless `publicGrantsOff`: on, the Share dialog and a
+      // repository's card offer a grant readable outside the org.
+      case "/v1/org.public_grants":
+        return json({
+          org: String(body.org ?? ""),
+          enabled: !options.publicGrantsOff,
+          reason: "",
+          updated_by: "",
+          updated_at: null,
+          collections: 0,
+          repositories: 0,
+        });
       case "/v1/webhook.list":
         return json({ webhooks: [] });
       case "/v1/facts.traverse":
