@@ -59,7 +59,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Protocol
@@ -490,14 +489,13 @@ async def counted_copies(
     never took as a refusal."""
     if plan is None or not copies:
         return CountedCopies()
-    asked = frozenset(copies)
     with coverage_tally.collect() as tally:
-        found = await source_documents.admitted_copies(plan, collection, sorted(asked))
+        found = await source_documents.admitted_copies(plan, collection, sorted(set(copies)))
     if _unread(plan):
         raise _unchecked()
     return CountedCopies(
         frozenset((str(a.document["namespace"]), str(a.document["source_uri"])) for a in found),
-        _unconfirmed(tally) & asked,
+        _unconfirmed(tally),
     )
 
 
@@ -652,15 +650,17 @@ async def _read_past[R](
     full, rows = len(rows) > size, rows[:size]
     records = await _records(org, mirror, [k for r in rows if (k := key_of(r))])
     items = _items(records)
-    tally = coverage_tally.Tally()
-    with coverage_tally.collect(tally) if counting else nullcontext():
-        admitted = (
-            await _admitted(plan, collection, mirror, items, counting=counting) if items else set()
-        )
+    if not items:
+        admitted: set[str] | None = set()
+    elif counting:
+        with coverage_tally.collect() as tally:
+            admitted = await _admitted(plan, collection, mirror, items, counting=True)
+        if _unconfirmed(tally):
+            per_item_scope.note_uncounted()
+    else:
+        admitted = await _admitted(plan, collection, mirror, items, counting=False)
     if admitted is None:
         raise _unchecked()
-    if _unconfirmed(tally):
-        per_item_scope.note_uncounted()
     held = {**leg.records, **{key: records[key] for key in admitted}}
     return Leg([*leg.rows, *rows], full, leg.admitted | admitted, plan, held)
 

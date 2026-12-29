@@ -66,7 +66,7 @@ function bySet(items: LabelItem[]): LabelItem[][] {
  *  yet." before the first. A computed report that counts items and decisions the admin's
  *  access admits and not every admin reads (per-item ones, and those that carry a label)
  *  says so: the stored one, which others read, leaves them out. So does one that left
- *  per-item items and decisions out because their copy's access could not be checked now. */
+ *  per-item items out because a copy's access could not be checked now. */
 function StoredReport({ sample }: { sample: DecisionSample }) {
   if (!sample.reported_at) return <p className="m-0 text-sm text-text-muted">No report yet.</p>;
   const added = sample.caller_counted;
@@ -83,7 +83,7 @@ function StoredReport({ sample }: { sample: DecisionSample }) {
       )}
       {unchecked > 0 && (
         <p className="m-0 text-sm text-text-muted">
-          {`${unchecked.toLocaleString()} per-item ${unchecked === 1 ? "item or decision could not be checked now and is" : "items and decisions could not be checked now and are"} left out. Run the report again after the source syncs.`}
+          {`${unchecked.toLocaleString()} per-item ${unchecked === 1 ? "item is" : "items are"} left out because an access check could not be made now. Run the report again after the source syncs.`}
         </p>
       )}
       <DecisionStrataReport sample={sample} />

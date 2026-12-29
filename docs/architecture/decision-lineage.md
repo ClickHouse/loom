@@ -1927,8 +1927,9 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   check and the people fields read. A check whose read failed refuses the report (503)
   before it stores anything. A copy past its source's recheck age with no live answer
   from that source (`ReadPlan.confirm` withholds it as `recheck_unavailable`) is neither
-  counted nor refused: the answer leaves out the per-item items drawn from it and the
-  per-item decisions governed from it, and counts them in `caller_unchecked`. No
+  counted nor refused: the answer leaves out the per-item items drawn from it and those
+  quoted by a per-item decision governed from it, whose gold reads neither as found nor
+  as missed, and counts in `caller_unchecked` those a figure might count. No
   progress count tells whether a per-item item's document was removed: `left` counts the
   namespace's own items alone
   ([decision strata](../features/memory/decision-strata.md#per-item-items)).

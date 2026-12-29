@@ -90,11 +90,13 @@ class MinedOn:
 @dataclass(frozen=True, slots=True)
 class PerItemOn:
     """`per_item_on_items`' answer: the per-item decisions the caller is admitted to, and
-    how many it left out because the copy of the item each governs from could not be
-    checked now (`decision_mirror.CountedRecords.unchecked`)."""
+    the (namespace, source URI) of each item quoted by one it left out because the copy of
+    the item that one governs from could not be checked now
+    (`decision_mirror.CountedRecords.unchecked`): whether such an item's gold is found is
+    not known."""
 
     found: list[MinedOn] = field(default_factory=list)
-    unchecked: int = 0
+    unchecked_on: frozenset[tuple[str, str]] = frozenset()
 
 
 async def _active(org: str, refs: Iterable[_Ref]) -> dict[_Ref, records.DecisionRecord]:
@@ -209,9 +211,10 @@ async def per_item_on_items(
     whose people fields are taken only for those the check admits. The check serves and
     marks nothing, so the request's statements and answer are the same whether refused
     per-item decisions quote `items` or not. A decision whose governing item's copy is
-    past its source's recheck age with no live answer from the source is left out and
-    counted in `unchecked`, not refused. Raises BackendUnavailableError when the check's
-    read failed: a count under it was never taken."""
+    past its source's recheck age with no live answer from the source is left out, not
+    refused, and the items it quotes are named in `unchecked_on`. Raises
+    BackendUnavailableError when the check's read failed: a count under it was never
+    taken."""
     if not mirror or not items or plan is None:
         return PerItemOn()
     with private_work():
@@ -223,7 +226,13 @@ async def per_item_on_items(
         plan, org, collection, mirror, sorted({key for _, key in quotes})
     )
     people = {(mirror, r.memory_key): _people_of(r) for r in counted.admitted}
-    return PerItemOn(_mined_on(quotes, people), len(counted.unchecked))
+    unchecked_on = frozenset(
+        (ns, uri)
+        for (_, key), located in quotes.items()
+        if key in counted.unchecked
+        for ns, uri, _, _ in located
+    )
+    return PerItemOn(_mined_on(quotes, people), unchecked_on)
 
 
 def _located(edges: Iterable[Mapping[str, Any]]) -> dict[_Ref, list[tuple[str, str, int, int]]]:

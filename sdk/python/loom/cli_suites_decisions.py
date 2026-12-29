@@ -454,11 +454,11 @@ def render_report(namespace: str, answer: Mapping[str, Any]) -> list[str]:
         else []
     )
     left = answer.get("caller_unchecked") or 0
-    held = ("item or decision", "is") if left == 1 else ("items and decisions", "are")
+    held = "item is" if left == 1 else "items are"
     unchecked = (
         [
-            f"{_line(left)} per-item {held[0]} could not be checked now and {held[1]} left "
-            "out; run the report again after the source syncs"
+            f"{_line(left)} per-item {held} left out because an access check could not be "
+            "made now; run the report again after the source syncs"
         ]
         if isinstance(left, int) and left > 0
         else []

@@ -3450,7 +3450,7 @@ Draw, read, report on or close a namespace's measurement task of mined decisions
 | `below_gate` | `list[str]` | The origins with a figure below the gate in the latest report. |
 | `reported_at` | `datetime \| None` | When the latest report was computed (UTC); null before the first. |
 | `caller_counted` | `int` | On a `report` answer: the per-item items and decisions, and those that carry a label, your access admits that its figures count. |
-| `caller_unchecked` | `int` | On a `report` answer: the per-item items and decisions it left out because their copy's access could not be checked now; `get` answers 0. |
+| `caller_unchecked` | `int` | On a `report` answer: the per-item items it left out because a copy's access could not be checked now, their own or that of the item a per-item decision quoting them governs from; `get` answers 0. |
 | `public_default_origins` | `list[str]` | The origins Loom ships decision mining on for, whose public stratum passed the gate. |
 
 ## `knowledge.suites.dismiss_drafts`

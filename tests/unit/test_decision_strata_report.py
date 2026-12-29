@@ -440,6 +440,10 @@ class World:
     # the per-item copies the caller's list admits, and what the report asked of each.
     mirror: str = ""
     copies: set[tuple[str, str]] = field(default_factory=set)
+    # The per-item copies the check could not confirm now, and the keys of the mirror's
+    # decisions whose governing item's copy it could not confirm now.
+    unconfirmed: set[tuple[str, str]] = field(default_factory=set)
+    unconfirmed_keys: set[str] = field(default_factory=set)
     copies_asked: list[list[tuple[str, str]]] = field(default_factory=list)
     per_item_asked: list[tuple[str, list[tuple[str, str, int]]]] = field(default_factory=list)
     plans: int = 0  # the counting plans prepared
@@ -565,7 +569,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     ) -> decision_sample.PerItemOn:
         assert (collection, mirror, plan) == (NS, w.mirror, PLAN)
         w.per_item_asked.append((mirror, sorted(items)))
-        return decision_sample.PerItemOn([d for d in w.mined if d.namespace == mirror])
+        held = [d for d in w.mined if d.namespace == mirror]
+        return decision_sample.PerItemOn(
+            [d for d in held if d.memory_key not in w.unconfirmed_keys],
+            frozenset(
+                (ns, uri)
+                for d in held
+                if d.memory_key in w.unconfirmed_keys
+                for ns, uri, _, _ in d.quotes
+            ),
+        )
 
     async def item_mirror(org: str, collection: str) -> str:
         return w.mirror if collection == NS else ""
@@ -580,7 +593,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     ) -> decision_mirror.CountedCopies:
         assert (plan, collection) == (PLAN, NS)
         w.copies_asked.append(list(copies))
-        return decision_mirror.CountedCopies(frozenset(copies) & w.copies)
+        asked = frozenset(copies)
+        return decision_mirror.CountedCopies(
+            asked & (w.copies - w.unconfirmed), asked & w.unconfirmed
+        )
 
     monkeypatch.setattr(app, "require_fleet", require_fleet)
     monkeypatch.setattr(app, "naive_utc_now_ms", lambda: T0.replace(tzinfo=None))
@@ -1473,7 +1489,7 @@ async def test_a_per_item_decision_counts_in_an_answer_only_while_its_items_list
     [
         (frozenset(), (1, 1), 2),
         (frozenset({(MIRROR, COPY)}), (0, 0), 0),
-        (frozenset({(MIRROR, GOVERNING)}), (0, 1), 1),
+        (frozenset({(MIRROR, GOVERNING)}), (0, 0), 0),
     ],
     ids=["checked", "copy unchecked", "governing item unchecked"],
 )
@@ -1488,8 +1504,9 @@ async def test_a_per_item_copy_the_check_could_not_confirm_now_is_left_out_and_c
     its source gave no live answer for (withheld as `recheck_unavailable`) refuses the
     report, is counted as admitted, is left out with no word of it, or has its head read;
     whether it is the copy of a per-item item or of the item a per-item decision governs
-    from. `caller_unchecked` counts the item, or the decision, it left out; the stored
-    report is the same in every case."""
+    from. A per-item item that such a decision quotes is left out too, its gold read as
+    neither found nor missed, though its own copy was admitted. `caller_unchecked` counts
+    the item it left out; the stored report is the same in every case."""
     _per_item_task(world)
     opened = {(MIRROR, COPY), (MIRROR, GOVERNING)}
     _real_checks(monkeypatch, governing=GOVERNING, opened=opened, unchecked=unchecked)
@@ -1502,6 +1519,53 @@ async def test_a_per_item_copy_the_check_could_not_confirm_now_is_left_out_and_c
     assert _stored(world)["figures"]["document"]["decision_recall"]["n"] == 0
     got = await app.handle_decision_sample(_input("get", task_id=TASK))
     assert (got.caller_counted, got.caller_unchecked) == (0, 0)
+
+
+async def test_caller_unchecked_counts_only_what_a_figure_might_count(world: World) -> None:
+    """Fails when `caller_unchecked` counts a precision item no review stands on, or an
+    item a per-item decision left out unchecked quotes whose settled gold is empty, which
+    no figure would count once the check answers, as `caller_counted` leaves them out; or
+    when it leaves out a reviewed precision item, a labelling item, or a quoted item whose
+    gold recall counts. A labelling item whose own copy went unchecked counts whatever its
+    gold: its head is not read. The quoted item with gold is read neither as found nor as
+    missed."""
+    world.mirror = MIRROR
+
+    def labelling(n: int) -> dict[str, Any]:
+        return _row(
+            "item", f"c{n}", origin="document", source_name="mirrored",
+            item_namespace=MIRROR, source_uri=f"doc://c{n}#src", per_item=1,
+        )  # fmt: skip
+
+    own_copy, quoted_empty, quoted_gold = labelling(1), labelling(2), labelling(3)
+    pending, reviewed = (
+        _precision(n, "document", "mirrored", per_item=1, item_namespace=MIRROR,
+                   source_uri=f"doc://p{n}#src")
+        for n in (1, 2)
+    )  # fmt: skip
+    world.add(own_copy, quoted_empty, quoted_gold, pending, reviewed)
+    world.reviews[(NS, reviewed["memory_id"])] = Review("correct")
+    world.rows += _labelled(own_copy, {ANA: [], BO: []})
+    world.rows += _labelled(quoted_empty, {ANA: [], BO: []})
+    golds = [ds.GoldDecision("d1", "c3", (ds.Span(0, 0, 9),))]
+    world.rows += _labelled(quoted_gold, {ANA: golds, BO: golds})
+    world.copies = {(MIRROR, f"doc://{n}#src") for n in ("c1", "c2", "c3", "p1", "p2")}
+    world.unconfirmed = {
+        (MIRROR, "doc://c1#src"),
+        (MIRROR, "doc://p1#src"),
+        (MIRROR, "doc://p2#src"),
+    }
+    world.mined += [
+        MinedOn(MIRROR, "decision:k2", ((MIRROR, "doc://c2#src", 2, 6),)),
+        MinedOn(MIRROR, "decision:k3", ((MIRROR, "doc://c3#src", 2, 6),)),
+    ]
+    world.unconfirmed_keys = {"decision:k2", "decision:k3"}
+
+    out = await app.handle_decision_sample(_input("report"))
+    assert out.caller_unchecked == 3, "the reviewed item, the labelling item, the quoted gold"
+    assert out.caller_counted == 0
+    assert out.figures["document"].decision_recall.n == 0
+    assert out.figures == (await app.handle_decision_sample(_input("get"))).figures
 
 
 @pytest.mark.parametrize("where", ["plan", "copy check", "decision check"])

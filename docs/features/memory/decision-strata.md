@@ -375,10 +375,13 @@ decisions included, are counted in no part of `Server-Timing`, so every caller t
 refuse gets the same answer whatever per-item decisions quote the task's documents. A
 check whose read fails answers 503 and stores no report: a count it did not take would
 read as a refusal. A copy past its source's recheck age that gets no live answer from its
-source is neither counted nor refused: the answer leaves out each per-item item drawn
-from it and each per-item decision governed from it, and names how many in
-`caller_unchecked`, which `get` answers 0. A report after the source syncs again counts
-them. No reply names a per-item item's address.
+source is neither counted nor refused. The answer leaves out each per-item item drawn
+from it, and each per-item item quoted by a per-item decision governed from it, whose
+gold then reads neither as found nor as missed. `caller_unchecked` counts them as
+`caller_counted` would: a precision item a review stands on, and a quoted item with a
+settled gold decision recall counts. A labelling item drawn from the copy counts whatever
+its gold, since its head is not read. `get` answers 0, and a report after the source
+syncs again counts them. No reply names a per-item item's address.
 
 The answer adds per-item items only from the namespace's one live mirror, the one whose
 per-item decisions a read of the namespace folds in, and per-item decisions only from

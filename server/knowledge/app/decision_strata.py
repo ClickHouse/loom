@@ -37,9 +37,9 @@ the same figures for every admin whoever reported, and none counts what any admi
 list or label condition could refuse. A report's own answer adds, for its caller alone,
 the per-item items whose copy the caller's list admits now, the per-item decisions the
 caller is admitted to, and the items and decisions that carry a label the caller's label
-condition admits, and names how many in `caller_counted`. The per-item items and
-decisions whose copy's access could not be checked now it leaves out and names in
-`caller_unchecked`.
+condition admits, and names how many in `caller_counted`. The per-item items whose
+copy's access could not be checked now, and those quoted by a per-item decision whose
+governing copy's could not, it leaves out and names in `caller_unchecked`.
 
 Every write waits until every live process runs `DECISION_STRATA_MIGRATION`: an older
 process's erasure and privacy purge have no step for the table.
@@ -883,8 +883,10 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     Those checks count and serve nothing, and one whose read failed, the label
     condition's included (`_require_label_state`), raises before anything is stored. A
     per-item copy past its source's recheck age with no live answer from the source is
-    left out of the answer, with each per-item item drawn from it and each per-item
-    decision governed from it, and the answer says how many in `caller_unchecked`."""
+    left out of the answer with each per-item item drawn from it, and so is each item a
+    per-item decision governed from it quotes; the answer says how many in
+    `caller_unchecked`: a precision item a review stands on, a labelling item drawn from
+    the copy, and a quoted item with a settled gold decision recall counts."""
     await require_fleet()
     org, namespace, task_id = input.org, input.namespace, str(row["task_id"])
     rule = rule_from_json(row["body"])
@@ -933,7 +935,18 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     }
     await store.insert_rows([reported])
     counted = sum(r.outcome != "pending" for r in added) + caller.added
-    unchecked = sum(bool(r["per_item"]) and ds.item_address(r) in adding.unchecked for r in items)
+
+    def unconfirmed(r: Mapping[str, Any]) -> bool:
+        """Whether item `r` is left out because its per-item copy could not be checked
+        now, where a figure might count it: a precision item a review stands on, as
+        `caller_counted` counts one, and a labelling item whatever its gold, whose head
+        is not read, so whether it is live and settled is not known."""
+        if not r["per_item"] or ds.item_address(r) not in adding.unchecked:
+            return False
+        precision = r["item_kind"] == "precision"
+        return not precision or reviews[review_ref(namespace, r)].outcome != "pending"
+
+    unchecked = sum(unconfirmed(r) for r in items)
     answered = (
         {**reported, "body": _report_body([*own, *added], caller, rule.origins)}
         if counted
@@ -1185,8 +1198,9 @@ class _Scored:
     # settled gold decision recall counts, and a decision paired with one. None in the
     # stored half.
     added: int = 0
-    # The per-item decisions left out because their governing item's copy could not be
-    # checked now (`decision_sample.PerItemOn.unchecked`). None in the stored half.
+    # The items with a settled gold decision recall counts that the half leaves out because
+    # a per-item decision that quotes them governs from a copy that could not be checked
+    # now (`decision_sample.PerItemOn.unchecked_on`). None in the stored half.
     unchecked: int = 0
 
 
@@ -1248,7 +1262,10 @@ async def _scored(
     gold, so adding it changes no other item's pairs; an item that carries a label may
     share a set, so its names settle that set in the second half alone. A per-item item
     the caller's list refuses, or an item whose label the caller's condition leaves out,
-    has no head here, so neither its turn map nor its text is read."""
+    has no head here, so neither its turn map nor its text is read. A per-item item that a
+    per-item decision quotes whose governing item's copy could not be checked now is left
+    out of the second half, its gold read neither as found nor as missed, and counted in
+    its `unchecked` when that gold counts in recall."""
     per_item_at = {ds.item_address(r) for r in rows if r["per_item"]}
     stored_heads = {
         a: h for a, h in caller_heads.items() if a not in carrying and a not in per_item_at
@@ -1355,17 +1372,23 @@ async def _scored(
         if per_item
         else decision_sample.PerItemOn()
     )
+    # A per-item decision left out unchecked might pair with the gold of an item it quotes,
+    # so such an item's gold is read neither as found nor as missed.
+    unknown = {i for i in per_item if ds.item_address(by_item[i]) in mirrored.unchecked_on}
+    checked = {i: item for i, item in caller_items.items() if i not in unknown}
     added_found = [
-        *_placed(labelled_found, by_item, caller_items, names),
-        *_placed(mirrored.found, by_item, caller_items, names),
+        *_placed(labelled_found, by_item, checked, names),
+        *_placed(mirrored.found, by_item, checked, names),
     ]
     caller_half = await half(
         caller_settled,
-        caller_items,
-        [*_placed(stored_found, by_item, caller_items, names), *added_found],
+        checked,
+        [*_placed(stored_found, by_item, checked, names), *added_found],
         {d.id for d in added_found},
     )
-    return stored_half, replace(caller_half, unchecked=mirrored.unchecked)
+    gold = caller_settled.gold
+    unchecked = sum(any(g.ref not in caller_settled.unknown for g in gold[i]) for i in unknown)
+    return stored_half, replace(caller_half, unchecked=unchecked)
 
 
 def _placed(
