@@ -13,10 +13,12 @@ import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from scripts.codegen import content_schema
 from server.code.domain.index.repo_documents import address_prefix
 from server.core import ch_params, content_directory, content_placement, pg
 from server.core.content_directory import Entry, ShardRange, doc_bucket
@@ -40,6 +42,7 @@ from server.knowledge.store import hold_keys, pg_legal_holds
 from server.knowledge.store import shard_holds as shard_store
 from server.knowledge.workers import source_governance
 from server.workers import pass_context
+from tests.unit import clickhouse_local
 
 TEAM = Entry("acme", "team", 7, 11, (ShardRange(0, 0, 1),), "active", 1, 2)
 MIRROR = Entry("acme", "acl-" + "a" * 24, 7, 12, (ShardRange(0, 0, 1),), "active", 1, 1)
@@ -179,9 +182,9 @@ def test_the_rules_parameters_name_each_holds_keys_and_a_bucket_its_range() -> N
     holds = ShardHolds(tags=(("source:drive", 1),), docs=((b"d" * 16, 2),))
     _, params = rule_statement("1", 7, 11, holds, [(SOURCE, 2), (SOURCE, 2)], [(SOURCE, 1, 1)])
     assert (params["org_id"], params["ns_id"]) == (7, 11) and "first" not in params
-    assert params["live"] == [(SOURCE, 2)] and params["kept"] == [(SOURCE, 1, 1)]
-    assert params["doc_holds"] == [2] and params["held_tags"] == [("source:drive", 1)]
-    assert params["held_docs"] == [(b"d" * 16, 2)] and params["held_repos"] == []
+    assert params["live0"] == [(SOURCE, 2)] and params["kept0"] == [(SOURCE, 1, 1)]
+    assert params["doc_holds"] == [2] and params["held_names0"] == [("source:drive", 1)]
+    assert params["held_docs0"] == [(b"d" * 16, 2)]
     first, last = bucket_range(1, 2)
     assert bucket_params(1, 2) == {"first": first, "last": last}
 
@@ -415,10 +418,10 @@ async def test_a_restore_applies_the_rule_unguarded_to_its_buckets_where_a_hold_
         return [(1, SOURCE, 1)]
 
     async def apply_rule(c: Any, sql: str, params: dict[str, Any]) -> int:
-        guarded = sql.rstrip().endswith(
+        unguarded = sql.rstrip().endswith(
             f"AND {content_holds.UNGUARDED}\nSETTINGS join_use_nulls = 0"
         )
-        calls.append(("rule", c, guarded, params["first"], params["live"], params["kept"]))
+        calls.append(("rule", c, unguarded, params["first"], params["live0"], params["kept0"]))
         return 3
 
     monkeypatch.setattr(pg, "connection", connection)
@@ -444,19 +447,20 @@ async def test_a_restore_applies_the_rule_unguarded_to_its_buckets_where_a_hold_
 
 
 def _joined(params: dict[str, Any], name: str) -> list[Any]:
-    """The list `ch_params.array` bound as `name`, `name_1`, ..., in order."""
-    found, n = list(params[name]), 1
-    while f"{name}_{n}" in params:
-        found += params[f"{name}_{n}"]
+    """The rows `ch_params.bound_rows` bound as `name0`, `name1`, ..., in order."""
+    found, n = [], 0
+    while f"{name}{n}" in params:
+        found += params[f"{name}{n}"]
         n += 1
     return found
 
 
 async def test_two_thousand_document_targets_bind_in_fields_that_each_fit() -> None:
     """Four holds of 500 documents each, beside 2,000 source targets and as many live and
-    kept keys: every list each statement binds fits one field. A statement over a bucket
-    binds each list whole; a read by document keys binds its own part of the document
-    targets, and every part together holds them all."""
+    kept keys: every list each statement binds fits one field. The rule binds each list
+    whole and the source key read every source target and no document target; a read by
+    document keys binds its own part of the document targets, and every part together
+    holds them all."""
     docs = tuple((n.to_bytes(16, "big"), 1 + n % 4) for n in range(2_000))
     tags = tuple((source_tag(f"shared-drive-of-the-matter-{n:04d}"), 5) for n in range(2_000))
     holds = ShardHolds(tags=tags, docs=docs)
@@ -482,27 +486,113 @@ async def test_two_thousand_document_targets_bind_in_fields_that_each_fit() -> N
     c: Any = Shard()
     assert await shard_store.source_keys(c, 7, 11, holds, 0, 1) == []
     [(sql, params)] = sent
-    assert fit(sent) and "arrayConcat({held_tags:" in sql
-    assert _joined(params, "held_tags") == list(tags) and _joined(params, "held_docs") == list(docs)
+    assert fit(sent) and "UNION ALL" in sql
+    assert _joined(params, "held_names") == list(tags) and _joined(params, "held_docs") == []
 
     sent.clear()
     assert await shard_store.lacking(c, 7, 11, holds) == []
     assert len(sent) > 1 and fit(sent)
-    assert [p for _, params in sent for p in params["held_docs"]] == list(docs)
-    assert all(params["held_tags"] == [] for _, params in sent)
+    assert [p for _, params in sent for p in _joined(params, "held_docs")] == list(docs)
+    assert all(_joined(params, "held_names") == [] for _, params in sent)
 
     sent.clear()
     assert await shard_store.named(c, 7, 11, holds, [k for k, _ in docs]) == {}
     assert len(sent) > 1 and fit(sent)
     assert [p for _, params in sent for p in _joined(params, "held_docs")] == list(docs)
-    assert all(_joined(params, "held_tags") == list(tags) for _, params in sent)
+    assert all(_joined(params, "held_names") == list(tags) for _, params in sent)
 
     sent.clear()
     sql, params = rule_statement("1", 7, 11, holds, live, kept)
     await shard_store.apply_rule(c, sql, {**params, **bucket_params(0, 1)})
-    assert fit(sent) and "arrayConcat({live:" in sql and "arrayConcat({kept:" in sql
+    assert fit(sent) and "{live1:" in sql and "{kept1:" in sql
     assert _joined(params, "live") == live and _joined(params, "kept") == kept
     assert _joined(params, "held_docs") == list(docs)
+
+
+# -- a bucket of many documents under many targets -----------------------------------------
+
+# A writer bucket's documents, about as many as one block of rows holds: a statement that
+# compared every head with every target held a copy of the target list for each of them.
+_DOCS = 65_536
+# The cap each statement runs under, a fraction of what that copy took at these counts.
+_CAPPED = {"max_memory_usage": 1 << 30}
+_KEY = uuid.UUID(int=0xABC)
+_REPO = "0123456789"
+
+
+class _Capped(clickhouse_local.KeptCH):
+    """A shard whose database is kept under its path, every statement under `_CAPPED`."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        return await super().query_all(sql, params, settings=_CAPPED)
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> int:
+        clickhouse_local.run([sql], "SELECT 1", params, path=self.path, settings=_CAPPED)
+        return 0
+
+
+def _shard_table(table: str) -> str:
+    return content_schema.tables()[table].render().split("\nSETTINGS ")[0]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_thousands_of_targets_over_a_bucket_of_65536_documents_fit_a_memory_cap(
+    tmp_path: Path,
+) -> None:
+    """2,000 document targets in four holds, 2,000 source targets and a repository target
+    over one bucket of 65,536 live documents, all sealed by one source: the even ones under
+    its live key 2, the odd ones under its deleted key 1, which the source and repository
+    holds keep. Every statement runs under a 1 GiB cap and finds what the targets name; the
+    rule ends each odd document no hold keeps, a document target's version without its
+    `held_keys` row included."""
+    drives = [source_tag(f"shared-drive-of-the-matter-{n:04d}") for n in range(2_000)]
+    docs = tuple(((5 + 16 * i).to_bytes(16, "big"), 1 + i % 4) for i in range(2_000))
+    holds = ShardHolds(
+        tags=tuple((t, 5) for t in drives), docs=docs, repos=((address_prefix(_REPO), 6),)
+    )
+    c = _Capped(tmp_path, _shard_table("heads"), _shard_table("held_keys"))
+    # Every 8th document from 1 carries a held source's tag, every 8th from 3 is in the
+    # held repository, and the even document targets have their `held_keys` row.
+    c.create(
+        "INSERT INTO heads (org_id, ns_id, doc_key, content_version, head_version, state, "
+        "source_uri, source_id, tags, wrapped_key, key_no) "
+        "SELECT 7, 11, unhex(leftPad(hex(number), 32, '0')), 1, 1, 'live', "
+        f"if(number % 8 = 3, concat('{address_prefix(_REPO)}', toString(number)), "
+        f"concat('doc://d/', toString(number))), toUUID('{_KEY}'), "
+        "if(number % 8 = 1, [concat('source:shared-drive-of-the-matter-', "
+        "leftPad(toString(intDiv(number, 8) % 2000), 4, '0'))], []), 'w', "
+        f"if(number % 2 = 0, 2, 1) FROM numbers({_DOCS})",
+        "INSERT INTO held_keys (org_id, ns_id, doc_key, content_version, hold_no, wrapped_key) "
+        "SELECT 7, 11, unhex(leftPad(hex(5 + 32 * number), 32, '0')), 1, "
+        "1 + (2 * number) % 4, 'h' FROM numbers(1000)",
+    )
+
+    def named_by(n: int) -> tuple[int, ...]:
+        """The holds that name document `n`: the source hold, the repository hold, or the
+        hold of document target `i`."""
+        if n % 8 == 1:
+            return (5,)
+        if n % 8 == 3:
+            return (6,)
+        i, rest = divmod(n - 5, 16)
+        return (1 + i % 4,) if rest == 0 and 0 <= i < 2_000 else ()
+
+    found = await shard_store.source_keys(c, 7, 11, holds, 0, 1)
+    assert sorted(found) == [(str(_KEY), 1, 5), (str(_KEY), 1, 6)]
+    keys = [n.to_bytes(16, "big") for n in range(4_000)]
+    named = await shard_store.named(c, 7, 11, holds, keys)
+    assert named == {k: named_by(n) for n, k in enumerate(keys) if named_by(n)}
+    lacking = await shard_store.lacking(c, 7, 11, holds)
+    assert sorted((x.doc_key, x.hold_no) for x in lacking) == sorted(docs[1::2])
+
+    live = [(_KEY, 2), *((uuid.UUID(int=n), 1) for n in range(1, 2_000))]
+    kept = [(_KEY, 1, 5), (_KEY, 1, 6), *((uuid.UUID(int=n), 1, 5) for n in range(1, 1_999))]
+    sql, params = rule_statement("1", 7, 11, holds, live, kept)
+    await shard_store.apply_rule(c, sql, {**params, **bucket_params(0, 1)})
+    erased = await c.query_all("SELECT hex(doc_key) AS k FROM heads WHERE state = 'erased'")
+    rowless = {int.from_bytes(k, "big") for k, _ in docs[1::2]}
+    unheld = {n for n in range(1, _DOCS, 2) if not named_by(n) or n in rowless}
+    assert {int(r["k"], 16) for r in erased} == unheld
 
 
 # -- a user erasure's waits ----------------------------------------------------------------

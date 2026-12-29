@@ -18,7 +18,6 @@ from server.core.ch import driver_params
 from server.core.ch_params import (
     FIELD_BYTES,
     any_one_of,
-    array,
     chunks,
     encodes,
     fits,
@@ -268,25 +267,6 @@ def test_the_set_form_tests_each_element_against_one_in_list_per_parameter() -> 
         "arrayExists(v -> v IN {hidden_1:Array(String)}, names))"
     )
     assert params == has_one_of("names", _LONG, "hidden")[1]
-
-
-def test_a_whole_array_is_one_parameter_or_an_arrayconcat_over_the_same_parameters() -> None:
-    """Fails when a list that fits is bound in another text than the bare parameter, or
-    when a longer one is cut differently from the other forms or joined another way."""
-    assert array(["a"], "held", of="String") == ("{held:Array(String)}", {"held": ["a"]})
-    assert array([], "held", of="String") == ("{held:Array(String)}", {"held": []})
-    sql, params = array(_LONG, "held", of="String")
-    assert sql == "arrayConcat({held:Array(String)}, {held_1:Array(String)})"
-    assert params == none_of("x", _LONG, "held")[1]
-
-
-@_binary
-def test_a_whole_array_in_parts_reads_as_the_list_in_its_order() -> None:
-    """Fails when `arrayConcat` drops, repeats or reorders a value of any parameter."""
-    sql, params = array(_THREE_FIELDS, "held", of="String")
-    assert len(params) == 3
-    [row] = clickhouse_local.run([], f"SELECT {sql} AS a", params)
-    assert row["a"] == _THREE_FIELDS
 
 
 def test_pairs_are_bound_as_tuples_in_parameters_that_each_fit() -> None:

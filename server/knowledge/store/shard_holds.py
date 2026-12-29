@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final
 from uuid import UUID
@@ -101,12 +101,14 @@ async def source_keys(
 ) -> list[tuple[UUID, int, int]]:
     """(source_id, key_no, hold_no) of each source key that seals a version of writer
     bucket `bucket` of `writer_buckets` that a source or repository target of `holds`
-    names, on the shard behind `c`."""
+    names, on the shard behind `c`. The document targets change none of its rows, so it
+    binds none."""
     if not holds.key_holds:
         return []
-    t = holds.bound()
-    params = {**_ids(org_id, ns_id), **t.params, **domain.bucket_params(bucket, writer_buckets)}
-    rows = await c.query_all(domain.source_keys_sql(t), params)
+    targets = replace(holds, docs=()).bound()
+    bounds = domain.bucket_params(bucket, writer_buckets)
+    params = {**_ids(org_id, ns_id), **targets.params, **bounds}
+    rows = await c.query_all(domain.source_keys_sql(targets), params)
     return [(r["source_id"], int(r["key_no"]), int(r["hold_no"])) for r in rows]
 
 
@@ -119,10 +121,10 @@ async def lacking(
     that name them by those targets, so the source and repository targets change none."""
     found: list[Lacking] = []
     for part in ch_params.chunks(holds.docs):
-        t = ShardHolds(docs=tuple(part)).bound()
+        targets = ShardHolds(docs=tuple(part)).bound()
         keys = sorted({k for k, _ in part})
-        params = {**_ids(org_id, ns_id), **t.params, "doc_keys": keys}
-        for r in await c.query_all(domain.lacking_sql(t), params):
+        params = {**_ids(org_id, ns_id), **targets.params, "doc_keys": keys}
+        for r in await c.query_all(domain.lacking_sql(targets), params):
             found.append(
                 Lacking(
                     bytes.fromhex(str(r["doc_key_hex"])),
@@ -168,9 +170,9 @@ async def named(
     if holds.empty() or not wanted:
         return found
     for part in ch_params.chunks(wanted):
-        t = holds.of_docs(set(part)).bound()
-        params = {**_ids(org_id, ns_id), **t.params, "doc_keys": part}
-        for r in await c.query_all(domain.named_read_sql(t), params):
+        targets = holds.of_docs(set(part)).bound()
+        params = {**_ids(org_id, ns_id), **targets.params, "doc_keys": part}
+        for r in await c.query_all(domain.named_read_sql(targets), params):
             numbers = {int(h) for h in (*r["by_key"], *r["by_doc"])}
             found[bytes.fromhex(str(r["doc_key_hex"]))] = tuple(sorted(numbers))
     return found

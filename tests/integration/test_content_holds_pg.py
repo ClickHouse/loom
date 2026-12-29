@@ -416,9 +416,10 @@ async def test_holds_that_name_more_targets_than_one_field_carries_keep_and_eras
     shards: Shards,
 ) -> None:
     """Four document holds of 500 targets each and a source hold of 500 long source names:
-    each list is more than one form field of the server carries. A user erasure skips the
-    held document and erases the other; a namespace erasure keeps the held one through its
-    `held_keys` row and erases the rest."""
+    each list is longer than one parameter takes (`ch_params.FIELD_BYTES`), and the 2,000
+    document targets are past the server's default field limit too. A user erasure skips
+    the held document and erases the other; a namespace erasure keeps the held one through
+    its `held_keys` row and erases the rest."""
     entry = await _namespace("ch-many")
     org = entry.org
     writes = [

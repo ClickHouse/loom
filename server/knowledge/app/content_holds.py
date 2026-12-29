@@ -300,8 +300,9 @@ async def rule_after_restore(c: Any, entry: Entry, buckets: Sequence[int]) -> in
 
 
 async def _rule(entry: Entry, holds: Holds, guard: str) -> tuple[str, dict[str, Any]]:
-    """The hold rule of `entry` under `guard` and its parameters but a writer bucket's
-    range, from one read of its live source keys and the source keys `holds` keep."""
+    """The hold rule of `entry` under `guard` and all its parameters except the bucket's
+    range (`bucket_params`), from one read of its live source keys and the source keys
+    `holds` keep."""
     async with pg.connection() as conn:
         live = await source_keys.live_keys(conn, entry.org, entry.namespace)
         kept = await hold_keys.kept_keys(
