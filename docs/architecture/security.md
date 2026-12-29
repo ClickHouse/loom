@@ -432,16 +432,18 @@ orgs, and one it may name loses their earlier tokens in each listed org that ver
 
 An event that fails a check answers 400 with its RFC 8935 code (`invalid_request`,
 `invalid_issuer`, `invalid_key`, `invalid_audience`); keys or stores that cannot be read
-answer 503 with `Retry-After: 30`, which the transmitter retries, and the setting unset
-answers 404. A session-revoked event naming an email is remembered by its issuer and `jti`
-once handled, for the day its `iat` lets it verify, in the sign-in state every replica
-shares: a replay answers 202 `ignored` and reads and audits nothing. A delivery that failed
-is not remembered, so the transmitter's retry finishes it. An `event_timestamp` later than
-the event's `iat` (with `jwt_leeway_seconds`) is refused, so even a redelivery's cutoff
-never passes the event's own time. The receiver reads no bearer and acts on no caller's org, and logs no subject or event:
-`loom.auth.security_events` counts each outcome. Each cell revokes only for the orgs it
-holds, so a deployment of several cells registers the receiver of each cell with the
-transmitter.
+answer 503 with `Retry-After: 30`, which the transmitter retries; an email that more pairs
+of handle and address name than a revocation reads answers 503 with `Retry-After: 3600`
+once every listed org is revoked in; and the setting unset answers 404. A session-revoked
+event naming an email is remembered by its issuer and `jti` once handled, for the day its
+`iat` lets it verify, in the sign-in state every replica shares: a replay answers 202
+`ignored` and reads and audits nothing. A delivery that failed is not remembered, so the
+transmitter's retry finishes it. An `event_timestamp` later than the event's `iat` (with
+`jwt_leeway_seconds`) is refused, so even a redelivery's cutoff never passes the event's
+own time. The receiver reads no bearer and acts on no caller's org, and logs no subject or
+event: `loom.auth.security_events` counts each outcome. Each cell revokes only for the
+orgs it holds, so a deployment of several cells registers the receiver of each cell with
+the transmitter.
 
 **A claim goes no further than the grant.** A token names namespaces, and a flat token's
 claim on one would otherwise admit it with the token's own role. Where the subject holds a
@@ -1817,13 +1819,14 @@ fails refuses without naming a cause
 That standing, and a person's standing behind their connected accounts
 (`connected_accounts._standing`), read the revocation list under each spelling of the
 account, so both take the spellings from a read that says when it may be short
-(`aliases.whole_ties`). The directory read takes at most eight accounts that name a
-subject, in no order. Sign-up and sign-in tie a subject to an account or two, and nothing
-in the store holds the count under eight, so a read that returns eight is taken as cut.
-The rule's standing then answers `unverified`, and the connected account is refused with
-`CONNECTION_UNAVAILABLE` as for a directory that could not be read, never as the confirmed
-loss that stops the account. No retry changes either answer: each stands until fewer than
-eight accounts name the subject.
+(`aliases.whole_ties`). That read takes at most eight accounts that name a subject, in no
+order; the read a revocation is written through takes every one (`aliases.spellings`).
+Sign-up and sign-in tie a subject to an account or two, and nothing in the store holds the
+count under eight, so a read that returns eight is taken as cut. The rule's standing then
+answers `unverified`, and the connected account is refused with `CONNECTION_UNAVAILABLE`
+as for a directory that could not be read, never as the confirmed loss that stops the
+account. No retry changes either answer: each stands until fewer than eight accounts name
+the subject.
 
 ### Restricted namespaces
 
@@ -3034,6 +3037,34 @@ the account's claims and is still reached by a subject revocation
 (`/v1/admin/revoke_subject`), where reaching further fails closed. So revoking the subject
 of an account that registered someone else's address also revokes that address; release
 such an account instead.
+
+A subject revocation, a user erasure and each other change keyed by exact spelling take
+the spellings from one read of every account that names the subject (`aliases.spellings`):
+each pair of handle and address once, its email verified or not, the subject first, then
+an email's lower case, then the tied spellings sorted. The read takes 1,000 pairs, and a
+subject that more pairs name raises (`aliases.TooManySpellings`). A subject revocation
+then records the subject as written, an email under its lower case too, each stored handle
+that is the subject in another case (`aliases.account_handles`), and each spelling, as
+stored, of the accounts that hold it as their handle or verified email (the same read over
+the verified pairs alone; past its bound too, none of those spellings), and fails:
+`/v1/admin/revoke_subject` answers 409 `PRECONDITION_FAILED` with `reason:
+"too_many_spellings"` and the `subjects` it revoked, and a session-revoked security event
+revokes in each of its orgs, answers 503 and is not marked handled, so the transmitter
+delivers it again. `audit.reads` answers the same 409 to a `person` filter, and
+`grants.revoke` to an address that no verified account holds and that never held a grant
+of its own in the namespace, taking no row. A `grants.revoke` that takes the address's own
+row revokes the grants of the tokens made under that row and under the address as written,
+and of no token the other accounts naming the address made. While a user erasure of the
+org is unfinished, a check of whether it names such a person answers that it does, so
+`assistant.feedback.close` is refused with `ERASURE_RUNNING`. `erasure.request` and
+`erasure.export` answer that 409 for such a user id before anything is recorded, the
+export before a section is read, and so does a review of a decision (`decision.review`,
+`memory.verify`, `stewardship.review`) that would store the record of such a person's
+earlier confirmation. The first boot's task copy under the Postgres authority leaves out
+the tasks that name such a user under the id alone. No other caller acts on a part of the
+spellings: a step of a user erasure recorded earlier fails. Release the accounts that
+store the address without holding it ([SSO](../operations/sso.md#accounts)) and send the
+call again.
 
 The mirrored-reader identity resolver reads verified contact rows without an alias
 cache. A canonical owner remains identifiable without a verified email; neither a raw

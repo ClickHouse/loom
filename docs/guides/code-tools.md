@@ -175,6 +175,20 @@ An empty tuple leaves the choice open. A suggestion can omit relevant files,
 especially for a question that spans modules. Use the full evidence for a
 change or explanation.
 
+When a question leaves both `path` and `shortlist` empty, a host with an
+authorized checkout can call
+`choice.preview_lines(question, namespace=ns, sources=texts, expected_commit=head)`.
+Supply a mapping from implementation paths to exact file text. Verify the
+reader's access, namespace and commit before supplying it. The check runs
+locally and returns `(path, line_numbers)` pairs in preview order, or `()`
+to keep the original display. Numbers start at one and can have gaps.
+
+The host can show a matching passage beside an opening line from the
+same hit. Each file keeps up to three lines of at most 144 characters,
+within the original total bytes for numbered lines. A match can include
+a comment. Treat source as untrusted text and check permission before
+sharing it. The choice and the server's preview stay unchanged.
+
 Loom Lite can keep chunk text, descriptions, locations, search terms and
 symbol names in memory for repeated preview searches. The first lexical
 or hybrid search builds this index. With the default local model, a
@@ -362,6 +376,15 @@ features, 32,768 sites, 8,192 links overall or 96 links for one pair.
 The comparison stores digests and positions for words, along with the
 paths, links and scores it needs. The client can still use other checks
 when this one declines.
+
+For one behavior, state the symptom first and ask one question about
+what the code does. The client can compare the symptom, the action and
+the full request in the same 16 lines. For example, “After a network
+interruption the stream resumes with a broken frame. Where does the
+decoder skip damaged frames and recover the next complete frame?”
+A repeated subject alone cannot identify the action. When the strongest
+passages are in different files or are too close to call, this check
+leaves the question open.
 
 For a Python function that caches a collection before filtering it,
 name the collection and filter. For example, “Our playlist groups tags
@@ -734,6 +757,13 @@ value to a prefixed key and delete the original. The writer must then
 write the field or the result of a method on that field under the same
 configured key. The method must take no arguments. Inspect the files
 to confirm which settings apply at runtime.
+
+For flat output, you can ask where a conflicting value moves and where
+the writer reuses its key. Name the format and field in the report.
+An abbreviated key can match a field when just one method on the record
+uses that abbreviation as a parameter name. The method must assign the
+parameter directly to the field on the record or a copy. Other uses of
+the parameter rule out that match.
 
 A Go question such as “Where does the worker catch and report shutdown
 callback panics?” can identify the file that protects each callback.

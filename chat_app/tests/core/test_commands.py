@@ -26,20 +26,12 @@ from loom_chat_app.loom_client import LoomClient
 from loom_chat_app.readiness import State
 from loom_chat_app.store.base import Store
 
-from core.catalogs import answer, card, lines, observed, replies
+from core.catalogs import SECTION, answer, card, catalogue, lines, observed, replies
 from core.turns import PERSON, both_passes, consented, in_channel, put, turn
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
 WELCOME = "Ask me about your organisation's sources. I answer with dated citations."
-# The sources command's second message: its observed sources, or why they are not listed.
-SECTION = frozenset({"sources_observed_heading", "sources_unavailable_line"})
-
-
-def catalogue(platform: MemoryPlatform) -> list[str]:
-    """The text of each post but the sources command's observed sources, one line a
-    block."""
-    return [lines(p.text) for p in platform.posts if p.payload.entry not in SECTION]
 
 
 async def test_help_replies_with_the_welcome_the_words_and_the_help_pointer(

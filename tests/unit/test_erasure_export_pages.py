@@ -12,8 +12,9 @@ from typing import Any
 import pytest
 from pydantic import ValidationError as PydanticError
 
+from server.auth.aliases import TooManySpellings
 from server.auth.context import set_current_auth
-from server.core.errors import ValidationError
+from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.key_range import key_json
 from server.erasure.api.erasure import ErasureExportInput
 from server.erasure.app import handlers as h
@@ -514,6 +515,46 @@ async def test_each_scope_reads_its_own_receipts(
     await h._receipts_page(x, None)
     [kw] = asked
     assert {k: kw[k] for k in expected} == expected and kw["as_of"] == AS_OF
+
+
+# The export's own receipts page, which the `held` fixture replaces.
+_RECEIPTS_PAGE = h._receipts_page
+
+
+async def _past_the_spellings_read(org: str, user: str) -> list[str]:
+    raise TooManySpellings
+
+
+async def test_a_user_id_past_the_spellings_read_refuses_the_export_before_any_section(
+    held: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`erasure.export` of a user id that more pairs of handle and address name than the
+    spellings read takes answers 409 `too_many_spellings` with what to do next. The
+    receipts are the first section read, so no other section's rows are read, no high row
+    is audited as read and no `erasure.exported` row is written."""
+    monkeypatch.setattr(h, "_receipts_page", _RECEIPTS_PAGE)
+    monkeypatch.setattr(h, "folded_spellings", _past_the_spellings_read)
+    with pytest.raises(PreconditionFailedError) as e:
+        await h.handle_erasure_export(_input())
+    assert e.value.extra["reason"] == "too_many_spellings"
+    assert "`loom claim-release`" in e.value.message
+    assert "nothing is read or recorded" in e.value.message
+    assert held["reads"] == [] and held["audit"] == []
+
+
+async def test_a_persons_receipts_refuse_a_loom_user_past_the_spellings_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The receipts of a person who is a Loom user answer the same 409 for a user id of
+    theirs past the read."""
+    monkeypatch.setattr(h.person_export, "folded_spellings", _past_the_spellings_read)
+    scope = {"preview_id": PREVIEW, "namespaces": ["ns"], "identifiers": {"emails": ["a@x"]}}
+    request = ErasureExportInput(
+        org=ORG, scope_type="speaker", scope_value=json.dumps(scope), requester="ops@example.com"
+    )
+    with pytest.raises(PreconditionFailedError) as e:
+        await h._receipts_page(replace(_person_export(), request=request), None)
+    assert e.value.extra["reason"] == "too_many_spellings"
 
 
 async def test_a_receipts_page_reads_the_callers_receipts_narrowed_and_resumes(

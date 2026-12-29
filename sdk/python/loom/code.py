@@ -211,7 +211,7 @@ class CodeClient:
                 paths = await sources._check_preview(query, scope["org"], namespace, preview)
             else:
                 paths = sources._check_preview(query, scope["org"], namespace, preview)
-        return FileSelection(None, definition, preview, paths)
+        return FileSelection(None, definition, preview, paths, _namespace=namespace)
 
     async def pointer_block(
         self,

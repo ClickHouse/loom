@@ -4,12 +4,14 @@ whose host context searches the answer's set before the model's one turn.
 
 An answer for a group, or for a person named by address, reads the results of its
 searches: each echoes the audience as the answer's token spells it and labels its items
-for it, so the answer's coverage counts nothing withheld for the audience, and nothing of
-a collection only the asker reads, or of another org's document with its own marker,
-reaches any surface. A collection whose settings carry a default label, which the group
-reads, is labelled `labelled` and read as the group by the search: its result is
-withheld whole and counted under `coverage.withheld.audience`, and the same answer to the
-asker alone counts none.
+for it, so no result is withheld, and nothing of a collection only the asker reads, or of
+another org's document with its own marker, reaches any surface. The asker's collection
+the audience does not read holds a document and a memory that match the question, so the
+answer's coverage counts them under `coverage.withheld.audience`, which tells the asker
+alone. A collection whose settings carry a default label, which the group reads, is
+labelled `labelled` and read as the group by the search: its result is withheld whole
+and counted under `coverage.withheld.audience`, and the same answer to the asker alone
+counts none.
 
 The test asks questions, so it runs only where `LOOM_TEST_ASSISTANT_OFFLINE=1` states
 that the server's assistant answers with its offline provider
@@ -18,6 +20,7 @@ that the server's assistant answers with its offline provider
 
 from __future__ import annotations
 
+import functools
 import os
 import uuid
 from collections.abc import Callable
@@ -35,6 +38,12 @@ QUESTION = "What changed in the quarterly renewal plan this week?"
 # One grant cache TTL (`grant_cache_ttl_seconds`) and the reads after it: every replica
 # reads a new label setting by then.
 _ADOPTED_S = float(os.environ.get("LOOM_GRANT_CACHE_TTL_SECONDS", "10")) + 50.0
+# The most times the question is asked for an answer that counts what the audience cut. A
+# count of the answer's cut is sent only into a ClickHouse pool with room, and read only
+# when it ends within `coverage_tally.COUNT_WAIT_S` of its page; one that does not, or
+# that fails, counts nothing and says nothing, so a loaded store can leave an answer short
+# of the count, never past it.
+_ASKS = 3
 
 
 @pytest.fixture(autouse=True)
@@ -95,12 +104,32 @@ def _withheld(answer: httpx.Response) -> int | None:
     return (coverage.get("withheld") or {}).get("audience")
 
 
+def _counted(
+    ask: Callable[[], httpx.Response], expected: int, checked: Callable[[httpx.Response], None]
+) -> None:
+    """Ask up to `_ASKS` times until an answer's coverage counts `expected` withheld for
+    the audience. Every answer is `checked` and counts no more than `expected`; one short
+    of it is asked again."""
+    counts: list[int | None] = []
+    for _ in range(_ASKS):
+        answer = ask()
+        checked(answer)
+        counts.append(_withheld(answer))
+        assert (counts[-1] or 0) <= expected, answer.json().get("coverage")
+        if counts[-1] == expected:
+            return
+    pytest.fail(f"no answer counted {expected} withheld for the audience: {counts}")
+
+
 def test_an_answer_for_a_group_or_a_person_reads_what_its_audience_reads(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
     """ana asks from K, naming S, which only she reads, and P, which everyone reads, for
-    the group `g` and for `bob` by address; both read K and P. Another org holds a
-    document of its own with a marker and the same words."""
+    the group `g` and for `bob` by address; both read K and P. S's one document and one
+    memory match the question, so an answer counts both withheld for the audience
+    without naming or quoting them, and no answer counts more (`_counted`); the same ask
+    naming P alone counts nothing. Another org holds a document of its own with a marker
+    and the same words."""
     world = audience_world(control_plane_url, mint_test_token, ch_client)
     other_org, marker = unique_org("sink-other"), f"zqsink{uuid.uuid4().hex[:10]}"
     holder = _session(mint_test_token, other_org, "ana", "writer")
@@ -110,18 +139,24 @@ def test_an_answer_for_a_group_or_a_person_reads_what_its_audience_reads(
     doc = {"org": other_org, "namespace": other, "source_uri": "doc/plan"}
     _ok(control_plane_url, holder, "knowledge.upsert", {**doc, "content": f"{marker} {PHRASE}"})
 
-    group, person = f"group:{world.group}", f"user:{OTHER}@example.com"
-    for audience in (group, person):
-        answer = _ask(
-            control_plane_url, world.token, world.org, world.k, [world.s, world.p], audience
-        )
+    def checked(audience: str, answer: httpx.Response) -> None:
         out = answer.json()
         assert (out["audience"], out["namespaces_read"]) == (audience, [world.k, world.p]), out
-        # Each result echoed the audience as the answer's token spells it, and labelled
-        # its items for it: nothing was withheld for the audience.
-        assert _withheld(answer) is None, out.get("coverage")
         leaked = [h for h in (world.s, world.words[world.s], other, marker) if h in answer.text]
         assert not leaked, f"the answer for {audience} names {leaked}"
+
+    group, person = f"group:{world.group}", f"user:{OTHER}@example.com"
+    for audience in (group, person):
+        ask = functools.partial(
+            _ask, control_plane_url, world.token, world.org, world.k, [world.s, world.p], audience
+        )
+        # Each result echoed the audience as the answer's token spells it and labelled its
+        # items for it, so none was withheld. The host context searches documents and
+        # memories of K and P, three of each at most, and the audience reads two of each:
+        # the pages are short, so S's document and its memory are both counted.
+        _counted(ask, 2, functools.partial(checked, audience))
+        alone = _ask(control_plane_url, world.token, world.org, world.k, [world.p], audience)
+        assert _withheld(alone) is None, alone.json().get("coverage")
 
 
 @pytest.mark.slow

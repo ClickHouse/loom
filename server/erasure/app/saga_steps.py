@@ -356,10 +356,17 @@ async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mappin
     registry and the links, whose copies and the aliases' run before the task copy: the
     holders read raises `mode_steps.StepOpen` until the links' and the aliases' copies
     have passed, the tie read of the registry head has no guard, so the caller requires
-    that copy passed, and a failed read raises. With no user, no directory read and no
-    task matches."""
-    spellings = sorted({s for user_id in user_ids for s in await folded_spellings(org, user_id)})
-    return pg_steps.names_the_user(spellings)
+    that copy passed, and a failed read raises. A user id that more pairs of handle and
+    address name than the spellings read takes (`aliases.TooManySpellings`) is matched
+    under the id alone, which every list of a user's spellings holds, so the boot goes
+    on. With no user, no directory read and no task matches."""
+    spellings: set[str] = set()
+    for user_id in user_ids:
+        try:
+            spellings.update(await folded_spellings(org, user_id))
+        except aliases.TooManySpellings:
+            spellings.add(user_id.lower())
+    return pg_steps.names_the_user(sorted(spellings))
 
 
 async def _step_delete_search_misses_by_user(org: str, user_id: str) -> int:

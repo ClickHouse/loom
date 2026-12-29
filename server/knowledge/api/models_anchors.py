@@ -145,9 +145,10 @@ class DraftOut(BaseModel):
     namespace: str
     source_uri: str
     title: str
-    # The source class the draft's write declared, which its publish stores: `imported` or
-    # `external` for text copied from outside Loom, whose title, note and text an MCP reply
-    # fences; '' when it declared none.
+    # The source class the draft's write would store over the live document, which its
+    # publish stores: `imported` or `external` for text copied from outside Loom, a draft
+    # that keeps the text of a live document of that class included, whose title, note and
+    # text an MCP reply fences; '' for a draft that stores none.
     source_class: str = ""
     # Who wrote the draft: `process:...` an agent, `human:...` a person.
     author: str
