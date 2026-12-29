@@ -47,15 +47,15 @@ from server.settings import settings
 from server.settings.catalog import parse_probe_table
 
 REACH = 0.99  # the records stop where the mean recall over the queries reaches it
-# A truth statement's batch of queries, and what bounds its memory. A row is scored by an
-# arrayMap over the batch, which copies every query's vector into each row of a block, and
-# on the compact parts `vectors` keeps a block runs to `max_block_size` rows (65,536 by
-# default) whatever its bytes. So the statement sends a block size (`block_rows`) that holds
-# those copies on its `TRUTH_THREADS` streams within `TRUTH_BYTES`; the rows it keeps, a
-# query's depth each, bound its ranking's state.
+# A truth statement's batch of queries, and what bounds its memory. Each query is a constant
+# the statement scores a row against, so a block holds its rows' vectors and a score a query
+# a row: about 50 MiB a stream at the default block and 32 queries, under 1 GiB in all. Each
+# of its `TRUTH_THREADS` streams ranks every query of the batch on its own and keeps up to
+# twice the query's depth of tuples, of about 160 B, before it sorts them down. So the
+# batch's depths summed over the streams stay within `KEPT_ROWS`, about 2 GiB of ranking
+# state: 10 queries a batch at the narrowest filtered reader's depth.
 TRUTH_QUERIES = 32
-TRUTH_BYTES = 1 << 30
-KEPT_ROWS = 1_600_000
+KEPT_ROWS = 6_400_000
 DEPTH_SLACK = 4  # a reader of share f is ranked 4 x 10 / f rows deep
 TRUTH_THREADS = 16
 # The bound of a statement that reads a slice's rows whole, a truth batch or a list count,
@@ -107,13 +107,6 @@ def depth_for(share: float) -> int:
     return max(rig.TOP, math.ceil(DEPTH_SLACK * rig.TOP / share))
 
 
-def block_rows(queries: int, dims: int) -> int:
-    """The rows of a truth statement's block whose copies of `queries` float32 vectors of
-    `dims` values, one in each row, stay within `TRUTH_BYTES` over its `TRUTH_THREADS`
-    streams: 512 for 32 queries of 1,024."""
-    return max(1, TRUTH_BYTES // (queries * dims * 4 * TRUTH_THREADS))
-
-
 def _slice(org_id: int, ns_id: int, model: str) -> dict[str, Any]:
     return {"org_id": org_id, "ns_id": ns_id, "model": model}
 
@@ -122,30 +115,37 @@ _WHERE = "org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND model = {model
 # The queries of a truth statement, sent as a table in the request's body.
 _QUERIES = ["i UInt32", "v Array(Float32)"]
 
-# Each query's best `depth` rows of the slice's `vectors`, scored as the recall check scores
-# them, with the list and group index of their code rows in generation [first, last]. The
-# queries are one constant, folded from their table by a scalar subquery; the scores are an
-# array a row, so the ranking carries a key and a score a query, not the vector; the ranked
-# rows are the join's small side, and the code rows stream past them.
-_RANKED = (
-    "SELECT qi, tupleElement(r, 2) AS doc_key, tupleElement(r, 3) AS content_version, "
-    "tupleElement(r, 4) AS chunk, -tupleElement(r, 1) AS score FROM "
-    "(SELECT qi, groupArraySorted({depth:UInt32})((-score, doc_key, content_version, chunk)) "
-    "AS best FROM (SELECT doc_key, content_version, chunk, "
-    "arrayJoin(arrayMap(q -> (tupleElement(q, 1), dotProduct(vector, tupleElement(q, 2)) "
-    "* scale), (SELECT groupArray((i, v)) FROM ladder_queries))) AS s, "
-    "tupleElement(s, 1) AS qi, tupleElement(s, 2) AS score "
-    f"FROM vectors WHERE {_WHERE}) GROUP BY qi) ARRAY JOIN best AS r"
-)
-_TOP_ROWS = (
-    "/* content:ladder_top_rows */ SELECT t.qi AS qi, t.score AS score, c.list AS list, "
-    f"c.group_index AS group_index FROM vector_codes AS c INNER JOIN ({_RANKED}) "
-    "AS t ON c.doc_key = t.doc_key AND c.content_version = t.content_version "
-    "AND c.chunk = t.chunk WHERE c.org_id = {org_id:UInt64} AND c.ns_id = {ns_id:UInt64} "
-    "AND c.model = {model:String} AND c.list BETWEEN {first:UInt32} AND {last:UInt32} "
-    "ORDER BY qi, score DESC, t.doc_key, t.content_version, t.chunk "
-    "LIMIT 1 BY qi, t.doc_key, t.content_version, t.chunk"
-)
+
+def top_rows_sql(queries: int) -> str:
+    """The statement that ranks, for each of a batch of `queries` queries, its best `depth`
+    rows of the slice's `vectors`, scored as the recall check scores them, with the list and
+    group index of their code rows in generation [first, last]. Each query is a constant,
+    folded from its row of the table by a scalar subquery, so no row holds a copy of it; the
+    scores are an array a row, so the ranking carries a key and a score a query, not the
+    vector; the ranked rows are the join's small side, and the code rows stream past them."""
+    scores = ", ".join(
+        f"dotProduct(vector, (SELECT v FROM ladder_queries WHERE i = {i})) * scale"
+        for i in range(queries)
+    )
+    ranked = (
+        "SELECT qi, tupleElement(r, 2) AS doc_key, tupleElement(r, 3) AS content_version, "
+        "tupleElement(r, 4) AS chunk, -tupleElement(r, 1) AS score FROM "
+        "(SELECT qi, groupArraySorted({depth:UInt32})((-score, doc_key, content_version, "
+        "chunk)) AS best FROM (SELECT doc_key, content_version, chunk, "
+        f"arrayJoin(arrayZip(range({queries}), [{scores}])) AS s, "
+        "tupleElement(s, 1) AS qi, tupleElement(s, 2) AS score "
+        f"FROM vectors WHERE {_WHERE}) GROUP BY qi) ARRAY JOIN best AS r"
+    )
+    return (
+        "/* content:ladder_top_rows */ SELECT t.qi AS qi, t.score AS score, c.list AS list, "
+        f"c.group_index AS group_index FROM vector_codes AS c INNER JOIN ({ranked}) "
+        "AS t ON c.doc_key = t.doc_key AND c.content_version = t.content_version "
+        "AND c.chunk = t.chunk WHERE c.org_id = {org_id:UInt64} AND c.ns_id = {ns_id:UInt64} "
+        "AND c.model = {model:String} AND c.list BETWEEN {first:UInt32} AND {last:UInt32} "
+        "ORDER BY qi, score DESC, t.doc_key, t.content_version, t.chunk "
+        "LIMIT 1 BY qi, t.doc_key, t.content_version, t.chunk"
+    )
+
 
 _LIST_ROWS = (
     "/* content:ladder_list_rows */ SELECT list, count() AS rows FROM vector_codes "
@@ -179,24 +179,20 @@ async def top_rows(
     depth: int,
 ) -> list[Ranked]:
     """Each query's best `depth` rows of the slice, best first, in batches of at most
-    `TRUTH_QUERIES` queries whose kept rows stay within `KEPT_ROWS`, in blocks of
-    `block_rows`, each statement bounded by `SCAN_S`. RuntimeError when a ranked row has no
+    `TRUTH_QUERIES` queries whose rows ranked over the statement's streams stay within
+    `KEPT_ROWS`, each statement bounded by `SCAN_S`. RuntimeError when a ranked row has no
     code row in the lists' generation: the slice's training has not settled."""
     org_id, ns_id, model = entry.org_id, entry.ns_id, entry.models[0]
     first, last = store.generation_range(lists.generation.generation)
-    batch = max(1, min(TRUTH_QUERIES, KEPT_ROWS // depth))
+    batch = max(1, min(TRUTH_QUERIES, KEPT_ROWS // (TRUTH_THREADS * depth)))
     params = {**_slice(org_id, ns_id, model), "depth": depth, "first": first, "last": last}
+    run = {**store.TRUTH_READ, "max_threads": TRUTH_THREADS}
     out: list[Ranked] = []
     for start in range(0, len(queries), batch):
         part = queries[start : start + batch]
-        run = {
-            **store.TRUTH_READ,
-            "max_threads": TRUTH_THREADS,
-            "max_block_size": block_rows(len(part), part.shape[1]),
-        }
         with ch.statement_timeout(SCAN_S):
             rows = await client.query_all(
-                _TOP_ROWS,
+                top_rows_sql(len(part)),
                 params,
                 settings=run,
                 external_data=query_table(part),

@@ -2426,13 +2426,14 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   probing the fine lists under each query's best coarse lists as the server does, with the
   active parts of the slice's partition beside them. The truth is the exact int8 top 10 of
   each query, ranked on the search service in one scan of the slice's vectors a batch of
-  at most 32 queries, the queries sent as a table in the request's body. Each row of a
-  block holds a copy of the batch's vectors, so the scan reads blocks small enough to keep
-  the copies of its 16 threads within 1 GiB: 512 rows at 1,024 dimensions. The load runs
-  with `content_exhaustive_rows` at 0, so a small slice has lists to measure. The records
-  go to the run's `.npz`, which the `growth` command fits with the rig's, pools the
-  generator only if the rig's check passed, and compares the generator's slope against
-  the self-hosted vectors' over the checkpoints.
+  at most 32 queries, the queries sent as a table in the request's body. Each query is a
+  constant the scan scores a row against, so a row holds a score a query and no copy of
+  the batch. Each of the scan's 16 threads ranks the whole batch, so a batch is cut to
+  keep its ranking within about 2 GiB: 10 queries at the narrowest filtered reader's
+  depth. The load runs with `content_exhaustive_rows` at 0, so a small slice has lists to
+  measure. The records go to the run's `.npz`, which the `growth` command fits with the
+  rig's, pools the generator only if the rig's check passed, and compares the generator's
+  slope against the self-hosted vectors' over the checkpoints.
 - `filtered`: on the first namespace (groups at a fixed count) and the last (one group a
   10 documents), each trained on its rows once the load is in, readers granted groups at
   each share from 0.3 to 0.001, as many draws as the share needs, rung `L`'s count at

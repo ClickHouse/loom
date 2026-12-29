@@ -545,19 +545,14 @@ async def _lists(run: Run, ns: str) -> tuple[content_directory.Entry, slices.Lis
 
 
 async def trained_at_rows(run: Run, namespaces: Sequence[str]) -> None:
-    """The slices of `namespaces` trained on the rows they hold, as the rig trains its
-    lists at each size, so where the writer last trained a slice, between 1 and
-    `content_retrain_growth` times its rows ago, leaves no mark on a figure. The load's
-    writes have drained, so no batch starts a check, and the checks its batches started in
-    every namespace, waiting for their time or running, end first at the catalog's growth,
-    so no other slice is trained at its rows. Then each named namespace's writer, which
-    holds its bucket through the load (`HOLD_S`), starts a training check of its slice at
-    once, as a batch starts one, with `content_retrain_growth` at `AT_ITS_ROWS`, and each
-    slice's training settles. RuntimeError for a writer that let its bucket go, or for
-    checks still running after `--training-wait`."""
+    """Train the slices of `namespaces` on the rows they hold, as the rig trains its lists
+    at each size, and wait for their training to settle. RuntimeError when a writer let its
+    bucket go, or when a check ran past `--training-wait`."""
     _, writer = await _clients(run)
     held = [_trainer_bucket(run, ns) for ns in run.entries]
     pending = {b.training for b in held if b is not None and b.training is not None}
+    # Let the checks the load left run at the catalog's growth first, so only the named
+    # slices train at their rows.
     if pending:
         wait_s = run.args.training_wait
         _, left = await asyncio.wait(pending, timeout=wait_s)

@@ -115,7 +115,8 @@ async def test_top_rows_ranks_queries_in_batches_within_the_kept_rows_and_the_qu
     monkeypatch, queries_cap, kept
 ) -> None:
     monkeypatch.setattr(slices, "TRUTH_QUERIES", queries_cap)
-    monkeypatch.setattr(slices, "KEPT_ROWS", kept)
+    # The rows kept a stream: each of the statement's streams ranks the whole batch.
+    monkeypatch.setattr(slices, "KEPT_ROWS", kept * slices.TRUTH_THREADS)
     first, last = store.generation_range(GENERATION.generation)
 
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -135,7 +136,7 @@ async def test_top_rows_ranks_queries_in_batches_within_the_kept_rows_and_the_qu
     # Each statement scans the slice whole, past the read class's bound.
     assert shard.bounds == [slices.SCAN_S] * 3
     for (sql, params, run), size in zip(shard.calls, [2, 2, 1], strict=True):
-        assert sql == slices._TOP_ROWS
+        assert sql == slices.top_rows_sql(size)
         assert params == {
             "org_id": 7,
             "ns_id": 9,
@@ -144,11 +145,7 @@ async def test_top_rows_ranks_queries_in_batches_within_the_kept_rows_and_the_qu
             "first": first,
             "last": last,
         }
-        assert run == {
-            **store.TRUTH_READ,
-            "max_threads": slices.TRUTH_THREADS,
-            "max_block_size": slices.block_rows(size, 2),
-        }
+        assert run == {**store.TRUTH_READ, "max_threads": slices.TRUTH_THREADS}
     assert [r.scores.tolist() for r in found] == [[q, q - 1] for q in range(5)]
     assert all(r.lists.tolist() == [first, first + 1] for r in found)
     assert all(r.groups.tolist() == [0, 1] for r in found)
@@ -173,16 +170,23 @@ async def test_a_truth_batch_holds_a_few_dozen_queries_at_any_depth(depth) -> No
     sizes = [len(_read_back(t)) for t in shard.tables]
     assert sum(sizes) == 100
     assert max(sizes) <= slices.TRUTH_QUERIES <= 40
-    assert max(sizes) * depth <= slices.KEPT_ROWS
+    # Each stream ranks the whole batch and holds up to twice each query's depth, of tuples
+    # of about 160 B: about 2 GiB over the statement's streams.
+    kept = max(sizes) * depth * slices.TRUTH_THREADS
+    assert kept <= slices.KEPT_ROWS
+    assert 2 * kept * 160 <= 2.1 * 2**30
+    assert max(sizes) == (32 if depth == rig.TOP else 10)
 
 
-@pytest.mark.parametrize(("queries", "dims"), [(32, 1024), (32, 3072), (1, 1024), (32, 10**9)])
-def test_a_truth_block_holds_its_queries_copies_within_the_memory_bound(queries, dims) -> None:
-    rows = slices.block_rows(queries, dims)
-    copies = queries * dims * 4 * slices.TRUTH_THREADS
-    assert rows == 1 or rows * copies <= slices.TRUTH_BYTES < (rows + 1) * copies
-    # Far below the 65,536 rows a compact part's block holds by default.
-    assert slices.block_rows(slices.TRUTH_QUERIES, 1024) == 512
+def test_a_truth_statement_scores_each_query_as_a_constant_and_copies_none_into_a_row() -> None:
+    sql = slices.top_rows_sql(3)
+
+    assert "arrayMap" not in sql
+    assert "groupArray(" not in sql
+    assert "arrayZip(range(3), [" in sql
+    for i in range(3):
+        assert f"dotProduct(vector, (SELECT v FROM ladder_queries WHERE i = {i})) * scale" in sql
+    assert "WHERE i = 3" not in sql
 
 
 def test_the_queries_table_reads_back_as_their_float32_values() -> None:
