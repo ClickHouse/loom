@@ -14,23 +14,22 @@ one that moves the other scope off the namespace-wide row it read, or a set of a
 the status lists and no set writes; a memory class listed with other scopes than its
 three; a class without its default, or a class that
 lists scopes where the namespace holds none of its vectors; a dry run's answer with
-another class; a deployment share shown to anyone but a platform admin; a budget refusal
-answered as a deployment state, or one of a router of no bytes; a move from a graph to a
-scan or to clusters that does not keep the graph serving until its check passes, or a
-failed one that does not name its recall; a set of a scope that follows a class default
-of `ivf` that moves from clusters its searches do not read; a dry run that prices a
-build no change starts, or another table's parts; a set that reads the budget again for
-its answer, or a failed write that leaves the cached state; a graph that follows the
-class default reported as coming; a scope whose `refused` leaves out a method the set
-refuses on it, or names one the set takes, or any on memory's `chunks`; a clustering
-build with no progress, or a memory scope on `ivf` with no progress or clusters of its
-copy build; a status field left outside its one home; a scope
-listed for the memory chunk index, which no setting names; a reason without its
-sentence, or a sentence that names a method by its id; a status whose `serving`
-disagrees with what a search does; a graph that waits for its copy's clusters reported
-in another phase, progress, recall or limit than their build's; and a copy whose
-progress is another figure than the one the CLI and the dashboard print.
-"""
+another class; a deployment share shown to anyone but a platform admin; a mirror's row
+count shown to a namespace admin; a budget refusal answered as a deployment state, or
+one of a router of no bytes; a move from a graph to a scan or to clusters that does not
+keep the graph serving until its check passes, or a failed one that does not name its
+recall; a set of a scope that follows a class default of `ivf` that moves from clusters
+its searches do not read; a dry run that prices a build no change starts, or another
+table's parts; a set that reads the budget again for its answer, or a failed write that
+leaves the cached state; a graph that follows the class default reported as coming; a
+scope whose `refused` leaves out a method the set refuses on it, or names one the set
+takes, or any on memory's `chunks`; a clustering build with no progress, or a memory
+scope on `ivf` with no progress or clusters of its copy build; a status field left
+outside its one home; a scope listed for the memory chunk index, which no setting names;
+a reason without its sentence, or a sentence that names a method by its id; a status
+whose `serving` disagrees with what a search does; a graph that waits for its copy's
+clusters reported in another phase, progress, recall or limit than their build's; and a
+copy whose progress is another figure than the one the CLI and the dashboard print."""
 
 from __future__ import annotations
 
