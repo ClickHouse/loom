@@ -7,8 +7,8 @@ no grant and never reads as the operator, nor the operator as the member.
 The census fails on a grant or alias read passed a token's `.subject` straight, on an
 `actor_for` call fed one outside `server/core/principals.py`, on a
 `getattr(<token>, "subject")` not listed below with why it is no grant read and no actor,
-and on a call of `person_behind` or `token_person` not listed below with what its person
-is for."""
+and on a call of `person_behind`, `token_person` or `reader_subject` not listed below with
+what its person is for."""
 
 from __future__ import annotations
 
@@ -472,15 +472,26 @@ SUBJECT_GETATTRS: dict[str, tuple[int, str]] = {
     ),
     "server/transport/mcp_runs.py::subject_of": (1, "the key of the caller's MCP session"),
 }
-# The org-scoped person helpers: an operator in another org is its `platform:` spelling in
-# both (`principals.in_org`, `subject_in`).
-PERSON_HELPERS = frozenset({"person_behind", "token_person"})
+# The person helpers. `person_behind` and `token_person` take the org, where an operator
+# from another org is its `platform:` spelling (`principals.in_org`, `subject_in`);
+# `reader_subject` takes none, and `reader_in` is its spelling in an org.
+PERSON_HELPERS = frozenset({"person_behind", "token_person", "reader_subject"})
 # Each call of a person helper under server/, by file and enclosing function, with how many
-# it holds and what the person it reads is for.
+# it holds and what the person it reads is for; for `reader_subject`, why the person needs
+# no spelling in an org.
 PERSON_CALLS: dict[str, tuple[int, str]] = {
     "server/assistant/app/feedback.py::_person_of": (
         1,
         "an answer's labeler, after `labeler_of` answered an operator with its spelling",
+    ),
+    "server/assistant/app/runtime.py::answer_token": (
+        1,
+        "whether an answer's token reads as its creator; `delegate` mints it in the "
+        "token's own org alone (`claims_org`)",
+    ),
+    "server/auth/context.py::principal_of": (
+        1,
+        "a claim of the token's principal-set digest, which a store keys by org too",
     ),
     "server/auth/namespace_labels.py::_person_context": (
         1,
@@ -491,9 +502,36 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
         "whose namespace it is; an operator in another org owns none and is refused first",
     ),
     "server/auth/own_namespace.py::creator_owns": (1, "only whether a person stands behind it"),
+    "server/auth/own_namespace.py::person_behind": (
+        1,
+        "spelled in the org by `in_org` before it is answered",
+    ),
+    "server/auth/reader_identity.py::bot_name": (
+        1,
+        "only whether the token reads as a person; a bot's reads as none",
+    ),
+    "server/auth/reader_identity.py::live_accounts_subject": (
+        1,
+        "a personal token's creator, whose connected accounts are read in the token's own "
+        "org (`connected_accounts.reading_subject`)",
+    ),
+    "server/auth/reader_identity.py::reader_in": (1, "spelled in the org by `in_org`"),
+    "server/auth/reader_identity.py::signed_in_subject": (
+        1,
+        "a sign-in session's person, whose connected accounts are driven in the session's "
+        "own org (`connected_accounts.own_subject`) and read by a live reach of that org",
+    ),
     "server/code/app/call_identity.py::own_principals": (
         1,
         "whose aliases and personal tokens are own, after an operator was answered alone",
+    ),
+    "server/identity/app/delegation.py::_person": (
+        1,
+        "whose consents are listed or revoked, read in the token's own org",
+    ),
+    "server/identity/app/me_service_accounts.py::me_personal_tokens_create": (
+        1,
+        "only whether a person's session asks; the token is minted in the session's org",
     ),
     "server/identity/app/namespace_autoregister.py::row_owner": (
         1,
@@ -512,9 +550,18 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
         1,
         "the writer of a report, correction or removal request",
     ),
+    "server/knowledge/app/source_access.py::could_present": (
+        1,
+        "only whether a person stands behind the token; `prepare` reads as `reader_in`",
+    ),
     "server/knowledge/app/writes.py::_person_behind": (
         1,
         "only whether a person stands behind the writer",
+    ),
+    "server/live/app/broker.py::request_reach": (
+        1,
+        "whom a live leg checks a mirrored list for; a live reach serves the token's own "
+        "org alone (`_classify`, `fresh.verify`)",
     ),
     "server/memory/app/labels.py::_person_writer": (
         1,
@@ -653,9 +700,10 @@ def test_every_getattr_of_a_tokens_subject_is_listed() -> None:
 
 
 def test_every_call_of_a_person_helper_is_listed() -> None:
-    """Fails on an unlisted call of `person_behind` or `token_person`, and on a listed site
-    that is gone or changed count: each is read for what its person is for in the org it
-    is passed, an operator's `platform:` spelling included."""
+    """Fails on an unlisted call of `person_behind`, `token_person` or `reader_subject`, and
+    on a listed site that is gone or changed count: each is read for what its person is for
+    in the org it is passed, an operator's `platform:` spelling included. A new read of
+    `reader_subject` in an org takes `reader_in`, or says here why it need not."""
     _, _, found = _census()
     _assert_listed(found, PERSON_CALLS)
 
