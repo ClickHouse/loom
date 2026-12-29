@@ -28,7 +28,7 @@ CASES = (
 )
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 360, "clickhouse": 325, "lite": 80, "content": 280}
+JOB_TIMEOUT_MIN = {"postgres": 345, "clickhouse": 325, "lite": 80, "content": 265}
 # The leakage file, serial, and the servers stopped and started before and after it. On
 # the gate's runner the file took 98 minutes under ClickHouse alone and 86 against a cell, and
 # the restarts 4.
@@ -46,9 +46,10 @@ LEAKAGE_CLICKHOUSE_ALONE = (
     "test_finding_confirm_hidden_record_answers_as_missing",
 )
 # The preload's minutes for 100,000 memories and 20,000 chunks on a runner's four CPUs, under
-# ClickHouse alone and under the Postgres authority, where the calls are smaller.
+# ClickHouse alone, where it took 21, and under the Postgres authority, where the calls are
+# smaller and it took 27.
 PRELOAD_MIN = 25
-PRELOAD_PG_MIN = 50
+PRELOAD_PG_MIN = 35
 
 
 class Preload(NamedTuple):
