@@ -583,15 +583,35 @@ class _Packs:
         }
 
 
+class _NoPack(_Packs):
+    """A code namespace that holds no stored pack of PR 42; `reads` keeps each point read."""
+
+    async def context_pack(self, org: str, ns: str, pr_number: int) -> Any:
+        self.reads.append(pr_number)
+        return None
+
+
 async def _pack(
-    mp: pytest.MonkeyPatch, org: str, ns: str, sections: list[str] | None = None
+    mp: pytest.MonkeyPatch,
+    org: str,
+    ns: str,
+    sections: list[str] | None = None,
+    *,
+    token_budget: int = 0,
+    stored: _Packs | None = None,
 ) -> tuple[Any, _Packs]:
     """What `code.context_pack` answers for PR 42 of `ns`, and the pack repository it read."""
-    stored = _Packs()
+    stored = stored or _Packs()
     mp.setattr(hc, "schedule_code_trace", lambda **kw: None)
     mp.setattr(hc, "CodeRepo", lambda: stored)
     out = await hc.handle_code_context_pack(
-        CodeContextPackInput(org=org, namespace=ns, pr_number=42, sections=sections or [])
+        CodeContextPackInput(
+            org=org,
+            namespace=ns,
+            pr_number=42,
+            sections=sections or [],
+            token_budget=token_budget,
+        )
     )
     return out, stored
 
@@ -682,7 +702,8 @@ async def _gaps(org: str, ns: str, branch: str = "") -> Any:
 
 
 def _no_report_row(out: Any) -> bool:
-    """Whether `out` is what `code.backport_gaps` answers for a trunk no pass has written."""
+    """Whether `out` is what `code.backport_gaps` answers when it reads no row of the
+    report: no row, zero counts, empty stamps and `stale`."""
     none = {"fixes": 0, "rows": 0, "first_computed": "", "last_computed": ""}
     return (
         out.rows == []
@@ -746,14 +767,53 @@ async def test_a_stored_pack_is_served_without_its_tracker_section_over_a_bindin
     assert on_loom.statements == [] and on_loom.edge_calls == []
 
 
+async def test_a_stored_pack_is_cut_before_the_budget_is_applied_over_a_binding_on_loom_s_store(
+    on_loom: tl.LoomGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token budget applies to the pack as served: under a budget the stored pack does
+    not fit and the pack without its tracker section does, `code.context_pack` answers
+    that pack whole and not truncated. The case fails when the budget is applied before
+    the tracker section is cut."""
+    budget = packs.estimate_tokens(PACK_OTHER)
+    assert budget < packs.estimate_tokens(PACK)
+    out, stored = await _pack(monkeypatch, tl.ORG, CODE, token_budget=budget)
+    assert out.context == PACK_OTHER and not out.truncated
+    assert out.tokens_used == budget and out.source == "precomputed"
+    assert stored.reads == [42]
+    assert on_loom.statements == [] and on_loom.edge_calls == []
+
+
+async def test_a_pull_request_with_no_stored_pack_is_answered_without_the_store_check(
+    on_loom: tl.LoomGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store check runs only on a pack that was found: for a pull request with no
+    stored pack `code.context_pack` answers `unavailable` after its one pack read. The
+    case fails when the check is asked for a pull request with no stored pack."""
+    asked: list[tuple[str, str]] = []
+
+    async def check(org: str, ns: str) -> bool:
+        asked.append((org, ns))
+        return True
+
+    monkeypatch.setattr(packs, "stored_tracker_rows_unread", check)
+    out, stored = await _pack(monkeypatch, tl.ORG, CODE)
+    assert out.context == PACK_OTHER and asked == [(tl.ORG, CODE)]  # asked for a pack found
+    out, stored = await _pack(monkeypatch, tl.ORG, CODE, stored=_NoPack())
+    assert out.source == "unavailable" and out.merge_commit_sha == "" and not out.truncated
+    assert out.context.startswith(f"No precomputed context pack for PR #42 in {CODE}.")
+    assert out.tokens_used == packs.estimate_tokens(out.context)
+    assert stored.reads == [42] and asked == [(tl.ORG, CODE)]
+    assert on_loom.statements == [] and on_loom.edge_calls == []
+
+
 @pytest.mark.parametrize("request_of", STORE_REQUESTS)
 @pytest.mark.parametrize("branch", ["", "26.6"], ids=["every_branch", "one_branch"])
 async def test_the_backport_report_reads_no_row_over_a_binding_on_loom_s_store(
     on_loom: tl.LoomGate, monkeypatch: pytest.MonkeyPatch, request_of: Any, branch: str
 ) -> None:
     """The nightly pass writes no row of such a trunk, so `code.backport_gaps` sends no
-    statement of the report and answers as for a trunk no pass has written, once every
-    branch namespace is authorized."""
+    statement of the report and answers no row, zero counts, empty stamps and `stale`,
+    once every branch namespace is authorized."""
     if request_of is not None:
         request_of(monkeypatch)
     world = _report_world(monkeypatch, tl.ORG, CODE)
@@ -826,6 +886,23 @@ async def test_a_process_with_no_read_of_the_tracker_links_reads_no_stored_track
     assert src.reads_loom_calls == 0
 
 
+async def test_a_stored_pack_is_served_without_its_tracker_section_while_the_registry_is_unread(
+    wired: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The operator's map binds through the repository registry, so while it is unread the
+    store check answers Loom's store and asks no source: `code.context_pack` for a named
+    namespace serves the stored pack without its tracker section. The case fails when the
+    pack is served whole or the source is asked for its store."""
+    from server.code.domain.index import repos
+
+    src = wired(_Source())
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(repos, "_registry_loaded", False)
+    out, stored = await _pack(monkeypatch, ORG, NS)
+    assert out.context == PACK_OTHER and out.source == "precomputed"
+    assert stored.reads == [42] and src.reads_loom_calls == 0
+
+
 @pytest.mark.parametrize("code_ns", [NS, "code-other"], ids=["external_binding", "no_binding"])
 async def test_stored_tracker_rows_are_read_over_an_external_binding_and_with_no_binding(
     wired: Any, monkeypatch: pytest.MonkeyPatch, code_ns: str
@@ -855,6 +932,35 @@ async def test_stored_tracker_rows_are_read_over_an_external_binding_and_with_no
         "namespace_stats",
     ]
     assert notes == [] and src.naming_calls == []
+    # the source is asked for its store once per build, per stored pack found and per report
+    # call; no source is built for a namespace with no binding
+    assert src.reads_loom_calls == (1 + 1 + 2 if code_ns == NS else 0)
+
+
+async def test_each_reader_asks_the_store_check_for_the_code_namespace_of_its_call(
+    wired: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With `NS` bound to a tracker on Loom's store and `code-other` bound to none, the
+    readers of `NS` read no row stored of its tracker (no fit, the pack without its tracker
+    section, no report row) and the readers of `code-other` read theirs. The case fails
+    when a reader asks the store check for another namespace than its call's."""
+    src = wired(_Source())
+    src.on_loom = True  # the tracker `NS` is bound to reads Loom's store
+    state = _State()
+    assert await _risk(ORG, NS, state) == NO_FIT and state.reads == []
+    out, stored = await _pack(monkeypatch, ORG, NS)
+    assert out.context == PACK_OTHER and stored.reads == [42]
+    world = _report_world(monkeypatch, ORG, NS)
+    assert _no_report_row(await _gaps(ORG, NS)) and world.report.calls == []
+
+    risk = await _risk(ORG, "code-other", state)
+    assert risk["status"] == rb.SERVED and state.reads == [risk_fit.STATE_KEY]
+    out, stored = await _pack(monkeypatch, ORG, "code-other")
+    assert out.context == PACK and stored.reads == [42]
+    world = _report_world(monkeypatch, ORG, "code-other")
+    report = await _gaps(ORG, "code-other")
+    assert [(r["pr_number"], r["title"]) for r in report.rows] == [(42, "a change title")]
+    assert world.report.calls == ["rows_for_namespace", "namespace_stats"]
 
 
 def test_a_pack_without_its_tracker_section_keeps_the_sections_the_build_names() -> None:

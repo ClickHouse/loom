@@ -99,7 +99,7 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
             row = await repo.context_pack(org, ns, input.pr_number)
             span_attrs(sp, results=int(row is not None))
         if row is not None:
-            # over a tracker on Loom's store its tracker section follows each caller's reach
+            # a stored pack is served without its tracker section over a tracker on Loom's store
             pack = await stored_pack_served(org, ns, str(row["pack"]))
             if input.sections:
                 from server.code.app.index.packs import filter_sections

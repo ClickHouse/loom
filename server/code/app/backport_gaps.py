@@ -11,8 +11,8 @@ per verdict and per branch, the pass's stamps, and `stale` when no pass has writ
 trunk or the last one is older than two intervals. Every branch namespace is authorized
 first, fail closed (the same read gate the other fan-outs share); rows of a branch the
 configuration no longer names are not served. Over a trunk whose tracker reads Loom's
-store, which the pass skips, the handler reads no row of the table and answers as for a
-trunk no pass has written.
+store, which the pass skips, the handler reads no row of the table and answers no row, zero
+counts, empty stamps and `stale`.
 """
 
 from __future__ import annotations

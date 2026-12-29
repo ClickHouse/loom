@@ -420,11 +420,13 @@ A process that holds no read of the repositories' tracker links cannot tell whic
 a code namespace is bound to. Until a read of them lands, a `code.review_brief` call
 there reads no stored brief and builds, a pull request's context pack leaves its tracker
 section out, the ingest builds no brief and the nightly backport report leaves the code
-namespace out. While the repository registry is unread, a `code.review_brief` call reads
-no stored brief either, and its build answers the registry's retryable 503.
-The binding keeps no copy of the documents, facets or links it reads; its registry row
-holds namespace names, kinds, facet fields, relation names, link attribute names and the
-targets of its link tables with the values an admin set for them, and no content.
+namespace out; a brief's `risk` section answers `no_fit` there, `code.context_pack`
+serves a stored pack without its tracker section and `code.backport_gaps` answers no row.
+While the repository registry is unread, a `code.review_brief` call reads no stored brief
+either, and its build answers the registry's retryable 503. The binding keeps no copy of
+the documents, facets or links it reads; its registry row holds namespace names, kinds,
+facet fields, relation names, link attribute names and the targets of its link tables
+with the values an admin set for them, and no content.
 
 ## Load
 
