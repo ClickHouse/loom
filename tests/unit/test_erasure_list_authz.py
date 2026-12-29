@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.auth.jwt import AuthInfo
+from server.core import request_work
 from server.core.errors import BACKEND_NOT_NOW
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE
@@ -895,7 +896,7 @@ def _speaker_world(monkeypatch, who: str) -> None:
     monkeypatch.setattr(sharing, "readable", _readable)
     monkeypatch.setattr(authz, "row_in_scope", _row_in_scope)
     monkeypatch.setattr(delegation, "creator_account_active", AsyncMock(return_value=True))
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     # The service-account registry answers with no row, or fails.
     registry = (
         AsyncMock(side_effect=OSError("registry unreachable"))

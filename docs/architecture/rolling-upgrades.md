@@ -27683,7 +27683,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_composite_run.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1087. **A write that cites a document stored under a label takes that label** (no
+1087. **The deep pass of `memory.ask` takes its row cap a row of each memory at a time**
+      (no migration; no wire field added or removed; no stored row changes shape). The
+      deep pass joins the evidence links of the memories it opens to their source turns,
+      the rows ordered by memory key, and of one memory its scoped turns first, then its
+      oldest. Of the rows probation does not hold, N keeps 400, taken one row of each
+      memory at a time, before the high-content check and the character bounds read them,
+      where N-1 keeps the first 400 in that order. N leaves the window turns of a memory
+      that has a scoped turn, which never open, out of that count; N-1 counts them. One
+      extraction call links a memory to every turn of its window when it finds no turn
+      that supports the memory, and a memory that later calls restate gains their links,
+      so one memory can hold 400 links or more. Where the memory whose key sorts first
+      holds that many, an ask whose deep pass runs on N-1 opens that memory's turns and
+      none of the memories sorted after it, and the same ask on N opens turns of those
+      memories too, inside the character bounds, so its answer and its `deep_chars` can
+      differ between the two builds while both serve. Where the memories an ask opens hold
+      400 such rows or fewer between them, both builds keep every row and open the same
+      turns. The read writes nothing, so a rollback needs no step, and no operator step is
+      needed. `tests/unit/test_memory_ask_deep_evidence.py` and
+      `tests/unit/test_ask_holds_out_external_turns.py` check N's side, and the
+      mixed-version gate does not check this rule.
+
+1088. **A write that cites a document stored under a label takes that label** (no
       migration, no setting, no wire field; `document_reads.readable_heads`). A write's
       label reads each `knowledge:` document its `derived_from` cites. N reads it under
       the cited namespace and the namespace's derived shadow, which holds the documents
