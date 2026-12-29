@@ -24,11 +24,109 @@ from server.code.domain.units import estimate_json_tokens
 from tests.unit.clock_fake import ManualClock
 
 FIXTURE = Path(__file__).parents[2] / "bench/fixtures/code_graph.jsonl"
+ROUTES = FIXTURE.with_name("code_graph_routes.jsonl")
 
 
 @pytest.fixture
 def capture() -> Capture:
     return Capture.model_validate_json(FIXTURE.read_text())
+
+
+@pytest.fixture
+def routes() -> dict[str, Capture]:
+    cases = [Capture.model_validate_json(line) for line in ROUTES.read_text().splitlines()]
+    return {c.id: c for c in cases}
+
+
+@pytest.mark.parametrize("arm", ["connections", "weighted", "ppr", "connections_delivery"])
+def test_complete_four_calls_in_search_order(routes: dict[str, Capture], arm: str) -> None:
+    case = routes["four-calls"]
+    case.ranked.reverse()
+    case.route = None
+    baseline = evaluate(case, "baseline", 400)
+    assert baseline["ids"] == case.ranked and baseline["line_recall"] == 2 / 5
+    result = evaluate(case, arm, 400)
+    assert result["ids"] == [
+        "writer",
+        "handler",
+        "convert",
+        "validate",
+        "serialize",
+        "write_record",
+    ]
+    assert result["graph_used"] and result["candidates"] == 3
+    assert result["line_recall"] == result["recall_at_5"] == 1
+    assert result["page_file_recall"] == 1
+    assert result["estimated_tokens"] <= 400
+
+
+@pytest.mark.parametrize(
+    "query", ["", "handler writer", "Trace writer to handler", "Trace Handler to writer"]
+)
+def test_flow_endpoints_cannot_give_search_a_direction(
+    routes: dict[str, Capture], query: str
+) -> None:
+    case = routes["four-calls"]
+    case.query = query
+    assert bundle(case, 900)["flow"]["state"] == "found"
+    assert evaluate(case, "connections", 400)["ids"] == [
+        "handler",
+        "writer",
+        "convert",
+        "write_record",
+    ]
+
+
+@pytest.mark.parametrize("gap", ["partial", "inbound", "not exact", "not function", "no lookup"])
+def test_incomplete_route_keeps_the_blend(routes: dict[str, Capture], gap: str) -> None:
+    case = routes["four-calls"]
+    if gap == "partial":
+        case.graph_partial = True
+    elif gap == "inbound":
+        case.edges[2].tier = "treesitter"
+    elif gap == "not exact":
+        case.visible()["handler"].exact = False
+    elif gap == "not function":
+        case.visible()["serialize"].kind = "class_skeleton"
+    else:
+        case.ranked.append("convert")
+    row = evaluate(case, "connections", 400)
+    assert row["graph_used"] and row["candidates"] == 1
+    assert "convert" in row["ids"]
+    assert not {"validate", "serialize"}.intersection(row["ids"])
+
+
+def test_frozen_controls_do_not_fill_a_tie_or_invent_evidence(routes: dict[str, Capture]) -> None:
+    rows = {key: evaluate(case, "connections", 400) for key, case in routes.items()}
+    assert rows["competing-routes"]["ids"] == ["handler", "writer", "convert", "write_record"]
+    assert rows["shared-hub"]["ids"][2] == "prepare"
+    assert not rows["shared-term"]["graph_attempted"]
+    for key in ("disconnected", "missing-tier", "seed-cap"):
+        assert rows[key]["graph_attempted"] and not rows[key]["graph_used"]
+        assert rows[key]["partial"] == (key != "disconnected")
+        assert rows[key]["ids"] == evaluate(routes[key], "baseline", 400)["ids"]
+
+
+def test_discarding_an_alternative_cannot_prove_a_unique_route(routes: dict[str, Capture]) -> None:
+    case = routes["competing-routes"]
+    case.edges[-1].verified = False
+    row = evaluate(case, "connections", 400)
+    assert row["ids"] == ["handler", "writer", "convert", "write_record"]
+
+
+def test_conflicting_targets_require_evidence_from_the_same_view(
+    routes: dict[str, Capture],
+) -> None:
+    case = routes["four-calls"]
+    other = case.visible()["write_record"]
+    other.symbol = "Other::validate"
+    site = case.edges[0].model_copy(
+        update={"to_symbol": other.symbol, "to_symbol_id": other.unit_id, "tier": "treesitter"}
+    )
+    case.edges.append(site)
+    assert evaluate(case, "connections", 400)["candidates"] == 1
+    site.stamp = case.stamp.model_copy(update={"scope": "other"})
+    assert evaluate(case, "connections", 400)["candidates"] == 3
 
 
 def test_hidden_helper_and_shared_sink(capture: Capture) -> None:
@@ -153,6 +251,7 @@ def test_missing_source_cannot_score_required_lines(capture: Capture) -> None:
     assert not bundle(capture, 400)["definitions"][1]["body"]
     result = evaluate(capture, "connections", 400)
     assert result["hit@5"] and result["line_recall"] == 0
+    assert result["page_file_recall"] == 1
     helper.source_blob = helper.blob
     helper.body += "a line outside the span\n"
     assert not helper.numbered()

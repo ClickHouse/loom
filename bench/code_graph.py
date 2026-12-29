@@ -89,6 +89,7 @@ class Capture(BaseModel, strict=True, extra="forbid", allow_inf_nan=False):
     edges: list[Site] = Field(max_length=2048)
     ranked: list[Name] = Field(max_length=512)
     gold: list[tuple[Name, PositiveInt]] = Field(min_length=1)
+    query: str = ""
     route: tuple[Name, Name] | None = None
     session: str = ""
     epoch: int = 0

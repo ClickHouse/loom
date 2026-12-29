@@ -11,6 +11,10 @@ after checking the caller, direct invocation and target at the cited site. Set g
 on missing coverage, read failures or clipping. A concept names a distinct matched query
 term. Gold pairs give a path and one required physical line.
 
+For an eligible search, supply the original query and function kinds to replay directed
+calls. The route IDs select a separate flow lookup and never supply search direction.
+The examples in bench/fixtures/code_graph_routes.jsonl are synthetic, with zero read times.
+
 Record only prior session events. Advance epoch on edit, compaction, revocation or reset.
 Use kind delivered only for confirmed client-visible lines. The collector must filter all
 input by the current grant and stamp the scope accordingly. Predictions contain identifiers
@@ -36,8 +40,9 @@ from bench.code_graph import (
     project,
 )
 from bench.swebench_localization import file_metrics, ranked_files
-from server.code.domain.connectivity import blend, personalized, support
-from server.code.domain.units import estimate_json_tokens
+from server.code.app.search import connectivity
+from server.code.domain.connectivity import Neighborhood, blend, personalized, support
+from server.code.domain.units import CodeUnit, estimate_json_tokens
 
 ARMS = ("baseline", "baseline_delivery", "connections", "ppr", "weighted", "connections_delivery")
 
@@ -64,6 +69,67 @@ def overlap(c: Capture, d: Definition) -> float:
     return covered / (d.end_line - d.start_line + 1)
 
 
+def _helpers(
+    c: Capture,
+    graph: Neighborhood,
+    nodes: dict[str, Definition],
+    base: list[str],
+    exact: set[str],
+    values: dict[str, float],
+) -> list[str]:
+    # Serving can fill a route only in a batch already fetching a scored definition.
+    if not c.query or graph.partial or not values.keys() - set(base):
+        return []
+    request = connectivity.directed_request(c.query, [nodes[u] for u in base])
+    if request is None:
+        return []
+    seeds: dict[str, CodeUnit] = {u: nodes[u] for u in graph.seeds}
+    units: dict[str, CodeUnit] = {u: nodes[u] for u in graph.adjacent}
+    spans = {
+        u: dict(
+            path=d.path,
+            qualified_name=d.symbol,
+            start_line=d.start_line,
+            end_line=d.end_line,
+            extent_commit=c.stamp.revision,
+        )
+        for u, d in units.items()
+    }
+    evidence = connectivity._RouteEvidence(request, {})
+    # The two reads cover outgoing calls from seeds and their immediate neighbors.
+    evidence.outgoing.update(seeds)
+    for u in seeds:
+        evidence.outgoing.update(graph.adjacent[u])
+    rows = []
+    for site in c.edges:
+        u, v = site.from_symbol_id, site.to_symbol_id
+        if (
+            site.stamp != c.stamp
+            or not site.current
+            or site.edge_kind != "calls"
+            or (u not in evidence.outgoing and v not in evidence.outgoing)
+        ):
+            continue
+        evidence.compiler_seen |= site.tier == "scip"
+        if not site.verified or not site.resolved or site.via or site.via_override:
+            evidence.skipped.add((u, v))
+            continue
+        rows.append(
+            site.model_dump()
+            | dict(
+                from_qualified_name=site.from_symbol,
+                to_qualified_name=site.to_symbol,
+                indexed_commit=site.stamp.revision,
+            )
+        )
+    calls: dict[tuple[str, str], str] = {}
+    connectivity._record(rows, spans, calls, evidence)
+    path = connectivity._helpers(evidence, graph, calls, spans, seeds, exact)
+    if not set(path).difference(values, base):
+        return []
+    return connectivity._complete(path, spans, seeds, units, None)
+
+
 def rank(
     c: Capture, nodes: dict[str, Definition], base: list[str], arm: str
 ) -> tuple[list[str], Row]:
@@ -76,6 +142,8 @@ def rank(
         return base, info
     delivery = arm in ("baseline_delivery", "connections_delivery")
     values: dict[str, float] = {}
+    exact = {u for u in base if nodes[u].exact}
+    helpers = []
     if arm != "baseline_delivery" and len({nodes[u].concept for u in base} - {""}) >= 2:
         info["graph_attempted"] = True
         if c.search_ms + c.graph_ms >= c.latency_ms:
@@ -83,10 +151,11 @@ def rank(
         n = neighborhood(project(c), base)
         # Only scores eligible to change the order contribute to the ranking.
         values = {u: score for u, score in support(n).items() if not nodes[u].exact}
+        helpers = _helpers(c, n, nodes, base, exact, values)
         info.update(
             partial=n.partial,
             graph_used=bool(values),
-            candidates=len(values),
+            candidates=len(values.keys() | set(helpers)),
             nodes=len(n.adjacent),
             edges=sum(map(len, n.adjacent.values())) // 2,
         )
@@ -95,14 +164,17 @@ def rank(
             values = {u: walk[u] for u in values}
     if not values and not delivery:
         return base, info
-    exact = {u for u in base if nodes[u].exact}
     discounts = {}
     if delivery:
         for u in (set(base) | values.keys()) - exact:
             if fraction := overlap(c, nodes[u]):
                 discounts[u] = fraction
         info["discounted"] = len(discounts)
-    return blend(base, exact, values, discounts), info
+    order = blend(base, exact, values, discounts)
+    if helpers:
+        helpers.sort(key=lambda u: u not in values)
+        order = order[: len(exact)] + helpers + [u for u in order[len(exact) :] if u not in helpers]
+    return order, info
 
 
 def pack(nodes: dict[str, Definition], order: list[str], budget: int) -> tuple[list[Row], int]:
@@ -146,6 +218,7 @@ def metrics(c: Capture, kept: list[Row]) -> Row:
     return dict(
         file_metrics(paths, sorted(required)),
         files=paths,
+        page_file_recall=len(set(paths) & required) / len(required),
         recall_at_5=len(set(paths[:5]) & required) / len(required),
         line_recall=len(found) / len(gold),
         first_line_rank=first_line,
@@ -186,6 +259,7 @@ def evaluate(c: Capture, arm: str, budget: int) -> Row:
 def summary(rows: list[Row]) -> Row:
     keys = (
         "hit@1",
+        "page_file_recall",
         "recall_at_5",
         "line_recall",
         "unrelated_source_tokens",
