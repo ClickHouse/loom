@@ -449,7 +449,15 @@ for (const scenario of [
   });
 }
 
-for (const scenario of ["two writers", "key reused", "unnamed writer", "empty key", "Graph", "restored writer"]) {
+for (const scenario of [
+  "two writers",
+  "key reused",
+  "unnamed writer",
+  "empty key",
+  "Graph",
+  "restored writer",
+  "restored original",
+]) {
   test(`the original of a duplicate stays bound to its ID (${scenario})`, async ({ page }) => {
     const replaced = scenario === "key reused";
     const graph = scenario === "Graph";
@@ -502,14 +510,21 @@ for (const scenario of ["two writers", "key reused", "unnamed writer", "empty ke
     );
     await page.route("**/v1/knowledge.dedup_list", (r) => r.fulfill({ json: { doc_clusters: [] } }));
     let copiesRead = 0;
+    let restoredAfterOpen = false;
+    const opened: string[] = [];
     await page.route("**/v1/memory.get_by_id", (r) => {
       const target = posted(r).memory_id === original.memory_id ? original : copy;
+      if (restoredAfterOpen && target === original)
+        return r.fulfill({ json: memoryDetail(key, { ...original, agent: "rebound", value: other }) });
       if (target === copy && ++copiesRead > 1 && scenario === "restored writer")
         return r.fulfill({ json: memoryDetail(copy.memory_key, { ...copy, agent: "rebound", value: other }) });
       return r.fulfill({ json: memoryDetail(target.memory_key, target) });
     });
     await page.route("**/v1/memory.get", (r) => {
       const body = posted(r);
+      if (body.memory_key === key) opened.push(String(body.agent));
+      if (restoredAfterOpen && body.agent === "rebound")
+        return r.fulfill({ json: memoryDetail(key, { ...original, agent: body.agent, value: other }) });
       if (body.memory_key === copy.memory_key) return r.fulfill({ json: memoryDetail(copy.memory_key, copy) });
       const exact =
         body.namespace === NAMESPACE &&
@@ -564,6 +579,17 @@ for (const scenario of ["two writers", "key reused", "unnamed writer", "empty ke
     }
     expect(await drawer.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await expect(redirect).toBeInViewport({ ratio: 1 });
+    if (scenario === "restored original") {
+      restoredAfterOpen = true;
+      await redirect.click();
+      await expect(page.getByText(/original.*changed|verify the original memory/i).first()).toBeVisible({
+        timeout: 3500,
+      });
+      await expect(drawer.getByText(copy.value, { exact: true })).toBeVisible();
+      await expect(drawer.getByText(other, { exact: true })).toHaveCount(0);
+      expect(opened).toEqual([]);
+      return;
+    }
     if (replaced || scenario === "two writers") {
       await drawer.getByRole("button", { name: /^History/ }).click();
       await expect.poll(() => historyKeys).toContain(copy.memory_key);

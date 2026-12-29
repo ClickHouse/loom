@@ -5,6 +5,7 @@ import * as api from "../../api";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast } from "../../components/Toast";
 import { useStore } from "../../lib/state";
+import { readPlace } from "../../lib/place";
 import { errorLine } from "../../lib/errorWords";
 import { ApiError } from "../../lib/errors";
 import { SENSITIVE_READ_BY_KEY } from "../../lib/format";
@@ -504,8 +505,15 @@ describe("DuplicatesPanel", () => {
     ]);
     await userEvent.click(within(texts).getByRole("button", { name: "Open memory user_city" }));
     await waitFor(() =>
-      expect(useStore.getState().inspectedScope).toEqual({ memoryId: "d1", namespace: "team", exact: true }),
+      expect(useStore.getState().inspectedScope).toEqual({
+        memoryId: "d1",
+        namespace: "team",
+        exact: true,
+        listedOriginal: { memoryId: "c1", memoryKey: "home_city", agent: "claude-code" },
+      }),
     );
+    const inspectedScope = useStore.getState().inspectedScope;
+    expect(readPlace({ loomPlace: { inspectedScope } })?.inspectedScope).toEqual(inspectedScope);
     expect(useStore.getState().inspectedAgent).toBe("cursor");
     expect(useStore.getState().inspectedOwner).toEqual({ user_id: "one", session_id: "previous" });
     expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();

@@ -317,11 +317,16 @@ export function usePastRead(
             key: memoryKey,
             memory_id: expectedId,
             agent,
-            user_id: user_id ?? "-",
-            session_id: session_id ?? "-",
+            user_id: user_id || "-",
+            session_id: session_id || "-",
           };
+          // An ID the reader can no longer resolve carries no namespace or value.
+          const unresolved =
+            !answer.found &&
+            coverage.namespace === "" &&
+            (answer.verdict === "no_recorded_assertion" || answer.verdict === "pending");
           if (
-            coverage.namespace !== namespace ||
+            (!unresolved && coverage.namespace !== namespace) ||
             (answer.found && (!("memory_key" in answer) || !matchesUpstream(answer, namespace, ref)))
           ) {
             setRead({

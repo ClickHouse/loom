@@ -68,7 +68,7 @@ import { LockMemoryDialog, RedactVersionDialog, RejectMemoryDialog } from "../fl
 import { navigationHref, reviewDecided, useStore } from "../lib/state";
 import { memoryReviewIssue } from "../lib/stewardship";
 import { actorName } from "../lib/grantSubject";
-import { keyedTarget, openerUsable } from "../lib/place";
+import { keyedTarget, openerUsable, type ListedOriginal } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
 import { ApiError, isPublicationPending } from "../lib/errors";
 import { AgentBadge, NameBadge } from "./AgentBadge";
@@ -120,7 +120,7 @@ import { PageLink } from "./PageLink";
 import { inFile, refPath, refRepo } from "../lib/instructionRefs";
 import { CODE_STATE, codeMark, hiddenForCode } from "../lib/codeState";
 import { useAbortableEffect } from "../lib/hooks";
-import { matchesMemoryId } from "../lib/useMemoryById";
+import { matchesMemoryId, sameMemoryOwner } from "../lib/useMemoryById";
 import { factScopeOf, scopeBadge, scopeTip, scopeWords } from "../lib/factScope";
 import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
@@ -385,6 +385,7 @@ interface InspectorProps {
   identity: Identity;
   verifyWriter?: boolean;
   expectedId?: string;
+  listedOriginal?: ListedOriginal;
   compareVersions?: [string, string];
   memoryKey: string;
   onClose: () => void;
@@ -469,6 +470,7 @@ export function SelectedMemory({ identity, memoryKey }: Pick<InspectorProps, "id
       identity={writer}
       verifyWriter={scope?.exact}
       expectedId={scope?.memoryId}
+      listedOriginal={scope?.listedOriginal}
       memoryKey={memoryKey}
       onClose={() => useStore.getState().inspect(null)}
       onChanged={() => useStore.getState().bumpMemoriesVersion()}
@@ -493,6 +495,7 @@ export function MemoryInspector({
   identity,
   verifyWriter,
   expectedId,
+  listedOriginal,
   compareVersions,
   memoryKey,
   onClose,
@@ -703,11 +706,7 @@ export function MemoryInspector({
       return verifyWriter ? NOT_FOUND : { ...NOT_FOUND, namespace, agent, user_id, session_id };
     }
     // A key lookup can fall back to a namesake if the selected writer's row disappeared.
-    if (
-      verifyWriter &&
-      row.found &&
-      (row.agent !== identity.agent || row.user_id !== identity.user_id || row.session_id !== identity.session_id)
-    ) {
+    if (verifyWriter && row.found && (row.agent !== identity.agent || !sameMemoryOwner(row, identity))) {
       return NOT_FOUND;
     }
     return row;
@@ -2285,8 +2284,10 @@ export function MemoryInspector({
                         detail.memory_id,
                         detail.duplicate_of,
                         detail.canonical_key,
+                        listedOriginal,
                       ])}
                       identity={identity}
+                      listedOriginal={listedOriginal}
                       canonicalId={detail.duplicate_of}
                       canonicalKey={detail.canonical_key ?? ""}
                       onFollow={openTarget}
@@ -4228,17 +4229,24 @@ function OriginalMemory({
   identity,
   canonicalId,
   canonicalKey,
+  listedOriginal,
   onFollow,
 }: {
   identity: Identity;
   canonicalId: string;
   canonicalKey: string;
+  listedOriginal?: ListedOriginal;
   onFollow: (key: string, target: RedirectTarget) => void;
 }) {
   const destination = useId();
   const [opening, setOpening] = useState(false);
   const request = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => request.current?.abort(), []);
+  if (listedOriginal && (listedOriginal.memoryId !== canonicalId || listedOriginal.memoryKey !== canonicalKey)) {
+    return (
+      <p className="text-sm text-text-muted">The link to the original changed. Refresh Duplicates to compare again.</p>
+    );
+  }
   const follow = async () => {
     const current = new AbortController();
     request.current = current;
@@ -4246,8 +4254,13 @@ function OriginalMemory({
     try {
       const row = await getMemoryById(identity.org, canonicalId, { omit_high_value: true, signal: current.signal });
       if (current.signal.aborted) return;
-      if (!matchesMemoryId(row, identity.namespace, canonicalId, canonicalKey)) {
-        toast("Could not verify the original memory. Reopen the copy to check its current link.", "error");
+      if (!matchesMemoryId(row, identity.namespace, canonicalId, canonicalKey, listedOriginal?.agent)) {
+        toast(
+          listedOriginal
+            ? "Could not verify the original memory. Refresh Duplicates to compare again."
+            : "Could not verify the original memory. Reopen the copy to check its current link.",
+          "error",
+        );
         return;
       }
       onFollow(canonicalKey, { identity: rowIdentity(identity, row), memoryId: canonicalId });

@@ -22,13 +22,18 @@ export function matchesMemoryId(
   );
 }
 
+type Owner = Pick<MemoryById, "user_id" | "session_id">;
+
+// An empty user or session denotes the absent one. An empty agent is a distinct writer.
+const ownerName = (name?: string) => (name === "" ? "-" : name);
+
+export function sameMemoryOwner(a: Owner, b: Owner) {
+  return ownerName(a.user_id) === ownerName(b.user_id) && ownerName(a.session_id) === ownerName(b.session_id);
+}
+
 /** Restoring a namespace can leave the same ID under a different namespace. */
 export function matchesUpstream(row: MemoryById, namespace: string, ref: RowRef): boolean {
-  return (
-    matchesMemoryId(row, namespace, ref.memory_id, ref.key, ref.agent) &&
-    row.user_id === ref.user_id &&
-    row.session_id === ref.session_id
-  );
+  return matchesMemoryId(row, namespace, ref.memory_id, ref.key, ref.agent) && sameMemoryOwner(row, ref);
 }
 
 export const upstreamIdentity = (org: string, namespace: string, ref: RowRef) =>

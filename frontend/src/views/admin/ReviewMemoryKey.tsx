@@ -3,6 +3,7 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { getMemoryById } from "../../api";
 import { toast, toastError } from "../../components/Toast";
 import { useMounted } from "../../lib/hooks";
+import type { ListedOriginal } from "../../lib/place";
 import { matchesMemoryId } from "../../lib/useMemoryById";
 import { useIdentity, useStore } from "../../lib/state";
 import { queueReadSignal } from "./queueReadSignal";
@@ -25,6 +26,7 @@ export function MemoryKey({
   memoryId,
   memKey,
   agent,
+  listedOriginal,
   beginLookup,
   kind,
   primary,
@@ -38,6 +40,7 @@ export function MemoryKey({
   memKey?: string;
   /** The writer from the list, including an unnamed writer. */
   agent?: string;
+  listedOriginal?: ListedOriginal;
   beginLookup: () => AbortSignal;
 }) {
   const { org, namespace } = useIdentity();
@@ -80,6 +83,7 @@ export function MemoryKey({
       }
       inspect(row.memory_key, {
         memoryId,
+        listedOriginal,
         agent: row.agent,
         userId: row.user_id,
         sessionId: row.session_id,

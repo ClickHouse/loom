@@ -23,6 +23,7 @@ import { deleteAdds, restingNow } from "../../lib/upstream";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { useRestingOn } from "../../lib/useRestingOn";
 import { useAbortableEffect } from "../../lib/hooks";
+import type { ListedOriginal } from "../../lib/place";
 import { matchesMemoryId, useMemoryById } from "../../lib/useMemoryById";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError } from "../../components/Toast";
@@ -424,6 +425,11 @@ function DuplicateRow({
             memoryId={d.memory_id}
             memKey={d.memory_key}
             agent={d.agent}
+            listedOriginal={{
+              memoryId: cluster.canonical_id,
+              memoryKey: cluster.canonical_key,
+              agent: cluster.canonical_agent,
+            }}
             displayKey={label}
             label="Duplicate"
             refocus={refocus}
@@ -442,6 +448,7 @@ const COMPARED_CHARS = 600;
  *  that reads nothing, or a row of another namespace, is not this pair's to show: the read
  *  answers nothing too when more than one namespace the caller reads holds the id. */
 function MemoryText({
+  listedOriginal,
   agent,
   displayKey,
   beginLookup,
@@ -456,6 +463,7 @@ function MemoryText({
   memoryId: string;
   memKey: string;
   agent: string;
+  listedOriginal?: ListedOriginal;
   displayKey: string;
   label: string;
   refocus: () => void;
@@ -478,6 +486,7 @@ function MemoryText({
           memoryId={memoryId}
           memKey={memKey}
           agent={agent}
+          listedOriginal={listedOriginal}
           includeId={displayKey !== memKey}
           beginLookup={beginLookup}
         />
