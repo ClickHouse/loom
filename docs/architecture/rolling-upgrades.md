@@ -24624,9 +24624,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      (`knowledge_mine_decisions_default_origins`; no migration). N stores the switch an
      add or the assignment that makes a worker source sends, and with none the default
      for the source's origin, off unless the setting lists it, and names the default in
-     the answer's `applied` and `mining_origin`. N-1 registers an added source that
-     sends no switch as mining (rule 110) and names `mine_decisions` in `ignored_args`
-     on `knowledge.source.worker_assign`, storing no switch, so that source reads off.
+     the answer's `applied` and `mining_origin`. A rolling source defaults off whatever
+     its origin, with reason `rolling` and no setting in `applied`; a build that does not
+     know that reason reads it as none (`mining_defaults.stored_reason`), so its card and
+     `inspect` show the switch alone. N-1 registers an added source that sends no switch
+     as mining (rule 110) and names `mine_decisions` in `ignored_args` on
+     `knowledge.source.worker_assign`, storing no switch, so that source reads off.
      While both serve, a source added through N-1 with no switch mines whatever its
      origin: an operator who wants such a source off reads `mine_decisions` from
      `knowledge.source.list` after the rollout and turns it off. N stores the reason the
@@ -25594,8 +25597,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       assistant sends each call with a reply budget of the bound less 512 characters, and
       the answer to a caller counted in every kind is over it on N-1, whose reply fit cuts
       the answer in its `kinds`: one reply carries the first of them and a continuation,
-      where N's carries every kind's total. An answer that lists rows is the same on both
-      builds, and so is the op over HTTP and on every other toolset. The reader is a
+      where N's carries every kind's total. Where every kind without those four fields is
+      still over the reply budget, N's reply fit pages `kinds` in that shape. A `cut.next`
+      names a position in `kinds` and the digest of that list (`reply_set`), so a
+      continuation of a page one build cut is served by the other from that position in
+      its own shape, with `set_changed: true`. An answer that lists rows is the same on
+      both builds, and so is the op over HTTP and on every other toolset. The reader is a
       model, which reads an absent count as it reads a null one, and a kind without its
       text as it reads one beside listed rows; N's listing of the tool says that an answer
       with no rows carries that text where it fits, and a client that N-1 listed keeps
@@ -26305,7 +26312,44 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_use_guidance.py` and `tests/unit/test_pin_keeps_source.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1051. **A request ledger row copies an argument under the name of a measurement, a
+1051. **A derived shadow's memory scope takes `ivf`, its memories copied by label set and
+      clustered within their label sets, once every live process runs migration 516**
+      (migration 516, a gate with no statement; no setting, no wire field added or
+      removed). N takes a set of the memory scope `derived` and writes the target's
+      `method/memory/derived` row; while it says `ivf`, every fact write of N copies a
+      shadow's memories into `loom.memory_ivf`, each row in its memory's label set
+      (`memory_ivf.set_id`), and N's build fills, clusters and checks the shadow's copy
+      under the target's `build/memory/derived` and `generation/memory/derived` rows and
+      its centroids of the scope `derived`, answering a purge request of the shadow
+      written on the target's `purge/memory/derived` row. N's memory search reads a
+      readable shadow's clusters beside the namespace's own graph or clusters. N-1 takes
+      no set of the scope (`scope_not_settable`) and lists it as the fact statement's
+      scan; it writes a shadow's memories with no copy row, which a clustered read of
+      the shadow would miss, writes no purge request for a shadow, and its user erasure
+      resets and deletes the shadow's copy rows under the shadow's own name and leaves
+      the centroids under the target, means of vectors it erased. N-1 scans a readable
+      shadow's memories in the fact statement, so it serves the rows N serves, by a
+      scan. So a set of `ivf` on the memory scope `derived` waits for every live process
+      to run 516 (`vector_copy.MEMORY_SHADOW_MIGRATION`), answering `rollout_incomplete`
+      until then; N's index worker fills, trains, moves, serves and retires no shadow's
+      memory clusters while a process below 516 is live (`shadow_clusters.run_once` of
+      the memory plane), and N's search reads no shadow's memory clusters then, reading
+      the fact statement's scan (`filtered`). A rollback to N-1 after a shadow's
+      memories were clustered needs a step first, before any N-1 process starts: set the
+      memory scope `derived` back to a scan and wait for N's index worker to empty the
+      target's `build/memory/derived` row, which it does once every write and every read
+      that took the `ivf` row has ended, deleting the shadow's copy rows and every
+      centroid of the scope. Without the step N-1's writes would leave the
+      copy short of the memories they store, its hourly sweep of the copies, which finds
+      a shadow under no state of its own, would delete the shadow's copy rows under a
+      serving generation, and its erasure would leave the centroids.
+      `tests/unit/test_memory_shadow_clusters.py`,
+      `tests/unit/test_memory_vector_leg_plan.py` and
+      `tests/unit/test_vector_search_derived_scope.py` check N's side, and
+      `tests/integration/test_derived_shadow_methods.py` its reads; the mixed-version
+      gate does not check this rule.
+
+1052. **A request ledger row copies an argument under the name of a measurement, a
       count, a flag, a mode or a fixed word only where its op declares the field and the
       field takes the value sent, and its `source_id` is the source the request proved**
       (no migration, no stored form or wire field changes): nothing is gated. Each build

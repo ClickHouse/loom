@@ -339,34 +339,38 @@ describe("NamespaceVectorSearchControl", () => {
   });
 
   // Fails when a row whose method follows other rows or is fixed offers a change, a
-  // documents shadow offers none, or the mirror's namespace name shows.
-  it("offers no change on the memory chunks, memory's derived shadow or the mirrored sources", async () => {
+  // documents or memory shadow offers none or withholds its clusters, or the mirror's
+  // namespace name shows.
+  it("offers no change on the memory chunks or the mirrored sources, and IVF on a derived shadow", async () => {
     const follows = "Follows Private and Shared memories; set those scopes to change it.";
     const fixed = "Mirrored sources keep compressed scan in this release.";
-    const ranked = "Ranked by the memory scan, in the statement that ranks the namespace's own memories.";
-    const graphless = { hnsw: "No graph.", ivf: "No clusters." };
+    const graphless = { hnsw: "No graph." };
     await show(
       answer({
         documents: [
           scope({ source: "override" }),
           scope({ scope: "derived", refused: graphless }),
-          scope({ scope: "mirror", detail: fixed, refused: graphless }),
+          scope({ scope: "mirror", detail: fixed, refused: { ...graphless, ivf: "No clusters." } }),
         ],
-        memory: [
-          scope({ scope: "chunks", detail: follows }),
-          scope({ scope: "derived", reason: "memory_scan", detail: ranked, refused: graphless }),
-        ],
+        memory: [scope({ scope: "chunks", detail: follows }), scope({ scope: "derived", refused: graphless })],
       }),
     );
     expect(within(row("Documents", "Mirrored sources")).queryByRole("button")).toBeNull();
     expect(within(row("Documents", "Mirrored sources")).getByText(fixed)).toBeInTheDocument();
     expect(within(row("Memory", "Memory chunks")).queryByRole("button")).toBeNull();
     expect(within(row("Memory", "Memory chunks")).getByText(follows)).toBeInTheDocument();
-    expect(within(row("Memory", "Derived shadow")).queryByRole("button")).toBeNull();
-    expect(within(row("Memory", "Derived shadow")).getByText(ranked)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Change method: Documents, Derived shadow" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: WHOLE })).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/acl-/);
+    await change("Change method: Memory, Derived shadow");
+    expect(within(dialog()).getByRole("radio", { name: "Graph index (HNSW)" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    await pick("Clusters (IVF)");
+    expect(sets()).toEqual([
+      { org: "dev", namespace: "docs", method: "ivf", vector_class: "memory", scope: "derived", dry_run: true },
+    ]);
   });
 
   // Fails when the copy's line, a held build's sentence or a warning is left out, or the

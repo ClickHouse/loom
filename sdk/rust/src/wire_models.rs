@@ -81521,6 +81521,8 @@ pub struct KnowledgeSourceMiningView {
     pub pending_notice: Option<KnowledgeSourceMiningNotice>,
     #[serde(default = "default_knowledge_source_mining_view_not_mined")]
     pub not_mined: String,
+    #[serde(default = "default_knowledge_source_mining_view_rolling")]
+    pub rolling: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

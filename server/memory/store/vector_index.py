@@ -442,16 +442,17 @@ class Targets(NamedTuple):
 async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
     """The index and copy targets of the orgs of a batch of `loom.memory_embeddings`
     rows, from each org's cached state (`index_state.index_targets`,
-    `copy_writes.ivf_bands`), the orgs read concurrently, and, when one takes rows, the
-    key leg's gate (`key_leg`). While a process that builds each namespace whole is live
-    (`index_state.whole_builds_live`, read once for the batch and only when an org has a
-    scope whose method is `hnsw`), a scope with no target of its own takes the one of the
-    graph that process serves for it, so that process's searches propose the batch's keys
-    too. An org whose state cannot be read takes none: the build's walk, and the `ivf`
-    build's audit, copy its rows. With the index turned off for the deployment the
-    copies' targets alone are read. A caller that holds locks to write the batch reads
-    these once before it takes them, to warm the caches, and again inside them right
-    before the index insert, which reads no state of its own."""
+    `copy_writes.ivf_bands`, derived shadows among the copy's), the orgs read
+    concurrently, and, when one takes rows, the key leg's gate (`key_leg`). While a
+    process that builds each namespace whole is live (`index_state.whole_builds_live`,
+    read once for the batch and only when an org has a scope whose method is `hnsw`), a
+    scope with no target of its own takes the one of the graph that process serves for
+    it, so that process's searches propose the batch's keys too. An org whose state
+    cannot be read takes none: the build's walk, and the `ivf` build's audit, copy its
+    rows. With the index turned off for the deployment the copies' targets alone are
+    read. A caller that holds locks to write the batch reads these once before it takes
+    them, to warm the caches, and again inside them right before the index insert, which
+    reads no state of its own."""
     orgs = sorted({str(r["org"]) for r in rows})
     copy_bands = await copy_writes.ivf_bands(rows, MEMORY_INDEX, band_slot=copy_writes.BAND_SLOT)
     targets: dict[str, dict[tuple[str, str], tuple[str, int]]] = {}
@@ -477,7 +478,8 @@ async def write_index_rows(
     names, with its key row when `targets` takes the key leg (`read_targets`,
     `vector_index.index_rows`), and of a namespace whose copy takes its rows
     (`vector_copy.copy_rows`). Copy rows go in the fresh tier, under the namespace's band,
-    and its `ivf` build moves them into its clusters."""
+    and its `ivf` build moves them into its clusters, a derived shadow's in their label
+    sets."""
     if targets.copy_bands:
         copies = copy_rows(rows, bands=targets.copy_bands, key_leg=targets.key_leg)
         await copy_writes.insert_copy_rows(COPY_TABLE, copies, ch=ch)
@@ -939,30 +941,34 @@ async def scope_rows(
 
 async def kept_count(
     org: str,
+    namespace: str,
     *,
     scope: str,
     model: str,
-    names: str,
     terms: Sequence[str],
     params: Mapping[str, Any],
     ch: _Reads | None = None,
 ) -> int:
-    """How many servable heads of `model` the scope holds under the namespace term
-    `names` that every one of a search's narrowing `terms` keeps, with the `params` they
-    name: identity in `PREWHERE`, row state and `terms` on each key's head, which FINAL
-    keeps here and the fact statement's head test there (`fact_sql.head_test_sql`). The
-    primary key still narrows the read to a sort-key term among them (the agent, the
-    user, the session), which every version of a key shares. It fails past
-    `FILTER_COUNT_SECONDS` (`FILTER_COUNT_SETTINGS`): the sort key leads with those
-    columns, so a count stopped part way would hold the rows of the agents and users
-    that sort first."""
+    """How many servable heads of `model` the namespace's scope holds that every one of a
+    search's narrowing `terms` keeps, with the `params` they name: identity in
+    `PREWHERE`, row state and `terms` on each key's head, which FINAL keeps here and the
+    fact statement's head test there (`fact_sql.head_test_sql`). The primary key still
+    narrows the read to a sort-key term among them (the agent, the user, the session),
+    which every version of a key shares. The counted namespace is bound as `counted_ns`:
+    `ns` stays the request's, which a term over the tables beside the rows names (a
+    category filter), so a count of a shadow's heads keeps what the fact statement keeps.
+    It fails past `FILTER_COUNT_SECONDS` (`FILTER_COUNT_SETTINGS`): the sort key leads
+    with those columns, so a count stopped part way would hold the rows of the agents and
+    users that sort first."""
     where = " AND ".join([SERVABLE, "embedding_dim > 0", *terms])
     sql = (
         "SELECT count() AS n FROM loom.memory_embeddings AS e FINAL "
-        f"PREWHERE e.org = {{org:String}} AND {names} AND e.scope = {{scope:String}} "
-        f"WHERE {where} {index_store.settings_clause(FILTER_COUNT_SETTINGS)}"
+        "PREWHERE e.org = {org:String} AND e.namespace = {counted_ns:String} "
+        f"AND e.scope = {{scope:String}} WHERE {where} "
+        f"{index_store.settings_clause(FILTER_COUNT_SETTINGS)}"
     )
-    return await index_store.count(sql, {**params, "org": org, "scope": scope, "model": model}, ch)
+    bound = {**params, "org": org, "counted_ns": namespace, "scope": scope, "model": model}
+    return await index_store.count(sql, bound, ch)
 
 
 async def graph_rows(

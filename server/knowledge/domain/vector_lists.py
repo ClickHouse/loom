@@ -19,10 +19,17 @@ newest complete one (`next_generation`), while writers code each new row into bo
 the square root of the lists' number above them. A centre recompute sets each fine centre
 to the unit mean of the rows its list keeps (`add_rows`, `unit_means`) and each coarse
 centre to its fine centres weighted by their rows (`coarse_centres`).
+
+A search (docs/architecture/content-shards.md#the-vector-leg) reads every code row of one
+generation of a slice with no complete generation or few rows, and the code rows of its
+`probes` best lists otherwise (`plan`); each shard returns its best `shard_keep`
+candidates, and the union is rescored by int8 until `rescoring_done`. The forced merge
+merges a codes partition once `merge_due`.
 """
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -34,6 +41,7 @@ import numpy as np
 from server.core.vectors.index import ivf
 from server.knowledge.domain.content_batch import WITHDRAWN, StoredHead, version_of
 from server.knowledge.domain.content_vectors import int8_of
+from server.settings.catalog import ProbeTable
 
 GENERATION_SHIFT: Final = 24
 GENERATIONS: Final = 1 << 8
@@ -84,16 +92,27 @@ class Generation:
     lists: int = 0
 
 
+def _newest_of[T](found: Iterable[T], generation: Callable[[T], int]) -> T | None:
+    """The one of `found` of the newest `generation`, None for none."""
+    best: T | None = None
+    for item in found:
+        if best is None or newer(generation(item), generation(best)):
+            best = item
+    return best
+
+
 def newest_complete(found: Iterable[Generation], model: str) -> Generation | None:
     """The generation of `model`'s space a batch assigns against and a search reads: the
     newest complete one, None for none. An incomplete one is never read."""
-    best: Generation | None = None
-    for g in found:
-        if g.model != model or not g.complete:
-            continue
-        if best is None or newer(g.generation, best.generation):
-            best = g
-    return best
+    complete = (g for g in found if g.model == model and g.complete)
+    return _newest_of(complete, lambda g: g.generation)
+
+
+def newest_lists(complete: Iterable[tuple[int, int]]) -> int:
+    """The lists of the newest of a slice's complete generations, given as (generation,
+    lists): those a search plans its probes by, 0 for none."""
+    newest = _newest_of(complete, lambda g: g[0])
+    return 0 if newest is None else newest[1]
 
 
 def training(found: Iterable[Generation], model: str) -> Generation | None:
@@ -102,15 +121,14 @@ def training(found: Iterable[Generation], model: str) -> Generation | None:
     stopped training's generation counts until the next training deletes it."""
     found = list(found)
     done = newest_complete(found, model)
-    best: Generation | None = None
-    for g in found:
-        if g.model != model or g.complete:
-            continue
-        if done is not None and not newer(g.generation, done.generation):
-            continue
-        if best is None or newer(g.generation, best.generation):
-            best = g
-    return best
+    building = (
+        g
+        for g in found
+        if g.model == model
+        and not g.complete
+        and (done is None or newer(g.generation, done.generation))
+    )
+    return _newest_of(building, lambda g: g.generation)
 
 
 def next_generation(done: Generation | None) -> int:
@@ -381,6 +399,171 @@ def group_of(
     return found
 
 
+# -- the vector leg ----------------------------------------------------------------------------
+
+# not a setting: the top 10 the stopping rule keeps and recall@10 measures, which
+# `content_rescore_margin` is calibrated at
+RESCORE_DEPTH: Final = 10
+
+
+@dataclass(frozen=True)
+class SliceStats:
+    """What a search plans a slice's probes by: the lists of its serving model's newest
+    complete generation (0: none), its code rows and the caller's readable rows as the
+    bitmaps count them, both upper bounds, and the probes the recall check raised it to
+    (0: none)."""
+
+    ns_id: int
+    model: str
+    lists: int
+    rows: int
+    readable: int
+    raised: int = 0
+
+    @property
+    def share(self) -> float:
+        """The caller's readable share of the slice, estimated: 1 for a slice the bitmaps
+        count no row of."""
+        return min(1.0, self.readable / self.rows) if self.rows else 1.0
+
+
+@dataclass(frozen=True)
+class Slice:
+    """A slice as the leg reads it: the namespace, its serving model, and the lists it
+    probes, 0 for every code row of one generation (the exhaustive path)."""
+
+    ns_id: int
+    model: str
+    probes: int
+
+
+def _log_along(points: Sequence[tuple[float, float]], x: float) -> float:
+    """log y at `x` on `points`, linear between them in log x and log y, held at the ends."""
+    xs = [math.log(p[0]) for p in points]
+    ys = [math.log(p[1]) for p in points]
+    at = math.log(x)
+    if at <= xs[0]:
+        return ys[0]
+    for (x0, y0), (x1, y1) in itertools.pairwise(zip(xs, ys, strict=True)):
+        if at <= x1:
+            return y0 + (y1 - y0) * (at - x0) / (x1 - x0)
+    return ys[-1]
+
+
+def probes(table: ProbeTable, *, lists: int, slice_count: int, share: float) -> int:
+    """The lists a slice of `lists` lists probes when the scope holds `slice_count` slices
+    and the caller reads a `share` of it: the table's probes for a lone slice read whole,
+    grown at its slope past its counts, times its factors for the share and the slices, at
+    least 1 and at most every list. A share of 0 takes the table's smallest. Worked in log
+    space and held to every list there, so no table the setting takes overflows."""
+    at = math.log(lists)
+    (x0, y0), (x1, y1) = table.lists[0], table.lists[-1]
+    if lists < x0:
+        base = math.log(y0) + table.slope * (at - math.log(x0))
+    elif lists > x1:
+        base = math.log(y1) + table.slope * (at - math.log(x1))
+    else:
+        base = _log_along(table.lists, lists)
+    smallest = table.shares[-1][0]
+    by_share = _log_along(table.shares[::-1], min(1.0, max(share, smallest)))
+    by_slices = _log_along(table.slices, max(1, slice_count))
+    found = math.exp(min(base + by_share + by_slices, at))
+    return max(1, min(lists, math.ceil(found)))
+
+
+def plan(
+    stats: SliceStats,
+    *,
+    slice_count: int,
+    filter_share: float,
+    table: ProbeTable,
+    exhaustive_rows: int,
+) -> Slice:
+    """How the leg reads a slice when the scope holds `slice_count` slices: every code row
+    of one generation when it has no complete generation or holds at most `exhaustive_rows`
+    rows, else its `probes` lists at the caller's readable share times the request's
+    filter's estimated share, raised to the recall check's probes where those are more."""
+    if not stats.lists or stats.rows <= exhaustive_rows:
+        return Slice(stats.ns_id, stats.model, 0)
+    share = stats.share * filter_share
+    found = probes(table, lists=stats.lists, slice_count=slice_count, share=share)
+    return Slice(stats.ns_id, stats.model, max(found, min(stats.raised, stats.lists)))
+
+
+def shard_keep(shards: int, *, round_: int, limit: int) -> int:
+    """The candidates a shard's statement returns when the scope spans `shards` shards:
+    twice the rescoring limit over the shards, at least a round, at most the limit, so a
+    one-shard scope can fill every round."""
+    return min(limit, max(round_, math.ceil(2 * limit / max(shards, 1))))
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """A code row the leg returned: its shard, namespace and serving model, its key, and its
+    code score."""
+
+    shard: int
+    ns_id: int
+    model: str
+    doc_key: bytes
+    content_version: int
+    chunk: int
+    code: int
+
+    @property
+    def key(self) -> tuple[int, bytes, int, int]:
+        return (self.ns_id, self.doc_key, self.content_version, self.chunk)
+
+
+def by_code(c: Candidate) -> tuple[int, tuple[int, bytes, int, int]]:
+    """The union's order: the best code score first, equal scores by key."""
+    return (-c.code, c.key)
+
+
+@dataclass(frozen=True)
+class Rescored:
+    """A candidate with its int8 score, the query's dot product with its vector of record,
+    and its chunk's `hidden` flag and passage, which the page's head check applies."""
+
+    candidate: Candidate
+    score: float
+    hidden: bool
+    hidden_passage: int
+
+
+def rescoring_done(
+    codes: Sequence[float],
+    scores: Sequence[float],
+    best: float | None,
+    *,
+    margin: float,
+    depth: int = RESCORE_DEPTH,
+) -> bool:
+    """Whether rescoring stops: no candidate is left (`best` None), or the best unrescored
+    candidate's code score `best`, through the least-squares line of the rescored rows'
+    int8 `scores` on their `codes` plus `margin` times that line's residual standard
+    deviation, is below the `depth`th rescored score. A margin in deviations never compares
+    a code score with an int8 score."""
+    if best is None:
+        return True
+    if len(scores) < max(depth, 3):
+        return False
+    x = np.asarray(codes, dtype=np.float64)
+    y = np.asarray(scores, dtype=np.float64)
+    spread = float(((x - x.mean()) ** 2).sum())
+    b = float(((x - x.mean()) * (y - y.mean())).sum()) / spread if spread else 0.0
+    a = float(y.mean()) - b * float(x.mean())
+    sd = math.sqrt(float(((y - a - b * x) ** 2).sum()) / (len(y) - 2))
+    kth = float(np.sort(y)[-depth])
+    return a + b * best + margin * sd < kth
+
+
+def merge_due(rows: int, largest: int, *, share: float) -> bool:
+    """Whether a `vector_codes` partition of `rows` rows whose largest part holds `largest`
+    is merged into one part: its rows outside that part pass `share` of its rows."""
+    return rows > 0 and rows - largest > share * rows
+
+
 __all__ = [
     "COARSE",
     "COMPLETE",
@@ -388,14 +571,20 @@ __all__ = [
     "GENERATIONS",
     "GENERATION_SHIFT",
     "LISTS_PER_GENERATION",
+    "RESCORE_DEPTH",
     "UNTRAINED",
     "UNTRAINED_LIST",
+    "Candidate",
     "Centres",
     "ChunkVector",
     "Generation",
+    "Rescored",
+    "Slice",
+    "SliceStats",
     "Trained",
     "add_rows",
     "assign",
+    "by_code",
     "centres_of",
     "coarse_centres",
     "coarse_count",
@@ -405,12 +594,18 @@ __all__ = [
     "groups_before",
     "list_id",
     "lists_for",
+    "merge_due",
     "miscoded",
     "newer",
     "newest_complete",
+    "newest_lists",
     "next_generation",
+    "plan",
+    "probes",
     "quantized",
     "recoded",
+    "rescoring_done",
+    "shard_keep",
     "train",
     "training",
     "unit_means",

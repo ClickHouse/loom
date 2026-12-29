@@ -3916,7 +3916,11 @@ the public fallback. No reranking provider receives the provisional pools.
   included, `PerItemScope.checks_rows`): it serves no copy, runs as private work, and
   decides only which rows the caller wrote are served and which rows are counted, so it
   leaves the request unmarked too. A plan for that check that cannot be prepared marks
-  the request all the same, and a check whose read fails admits nothing. The costs are
+  the request all the same, and a check whose read fails admits nothing. A call
+  addressed by a row's id that answers as for an id no namespace holds serves no row, so
+  the marks set since its lookup by the id began are dropped and its answer carries the
+  flag only for a mark set before that lookup
+  ([which reads](access-lists.md#which-reads-serve-per-item-content)). The costs are
   accepted:
   - `knowledge.reads` names no address a marked request read, a namespace document's
     included;

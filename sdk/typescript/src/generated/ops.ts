@@ -14613,7 +14613,7 @@ export interface KnowledgeSourceAddInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only, or as Editor for `access: mirrored`,  */
   credential?: string;
-  /** Shared credential only: whether decisions are mined from the source's documents; null takes the origin's default (reported in `applied`), and a rolling gdrive s */
+  /** Shared credential only: whether decisions are mined from the source's documents; null takes the origin's default (reported in `applied`), off for a rolling gdri */
   mine_decisions?: boolean | null;
   /** Shared credential only: the source's decision mining options, its daily budget, quiet period, the containers mined and the facet rules that exclude documents, s */
   mining?: KnowledgeSourceMiningOptions | null;
@@ -15720,6 +15720,8 @@ export interface KnowledgeSourceMiningView {
   pending_notice?: KnowledgeSourceMiningNotice | null;
   /** Why the source's documents are never mined; left out when they may be. */
   not_mined?: string;
+  /** Whether the source keeps its copies for a limited window, its decisions going with them unless an org admin attests the terms; left out when it does not. */
+  rolling?: boolean;
 }
 
 export interface KnowledgeSourceMiningSelected {
@@ -32791,8 +32793,11 @@ export interface WorkingMemoryAppendInput {
   block_key?: string;
   addition: string;
   separator?: string;
+  /** What an append that would pass the block's `char_limit` does: `error` (the default) refuses it with 422; `compact` archives the block's oldest text, leaves a po */
   on_overflow?: "error" | "compact";
+  /** One line on the text an overflowing append archives under `on_overflow: compact`, written after its pointer; empty (the default) takes the start of that text. */
   compact_summary?: string;
+  /** How long the text an overflowing append archives under `on_overflow: compact` stays fetchable, in seconds: 60 to 7,776,000 (90 days), 604,800 (7 days) by defaul */
   ttl_seconds?: number;
 }
 

@@ -13985,6 +13985,9 @@ fn default_knowledge_source_mining_view_pending_notice() -> Option<KnowledgeSour
 fn default_knowledge_source_mining_view_not_mined() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_mining_view_rolling() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_mining() -> Option<KnowledgeSourceMiningView> {
     serde_json::from_str("null").expect("schema default")
 }

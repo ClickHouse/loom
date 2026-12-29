@@ -6285,8 +6285,8 @@ async def _add_mining(
     (`mining_defaults.choose`), which a Slack add's notice names and its first sync state
     records, why its documents are never mined ('' when they may be, `mining.refusal`),
     and the `mining_enabled_at` it stores: the switch as sent, else the default for its
-    origin, and off with no default for a source never mined and for a rolling one, which
-    mines only once an admin turns mining on for it (`_mining_enabled_at`). Before any
+    origin, off for a rolling source, which mines only once an admin turns mining on for it
+    (`_mining_enabled_at`), and off with no default for a source never mined. Before any
     probe, the mining sent is checked (`_require_add_mining`) and options sent wait for
     every live process to mine within them (503 `rollout_incomplete`); a dry run stores
     nothing, so it does not wait."""
@@ -6297,8 +6297,9 @@ async def _add_mining(
     choice = mining_defaults.choose(
         mining_defaults.source_origin(kind),
         input.mine_decisions,
-        refused=bool(why) or window is not None,
+        refused=bool(why),
         listed=mining_defaults.listed_origins(settings.knowledge_mine_decisions_default_origins),
+        rolling=window is not None,
     )
     enabled_at = await _mining_enabled_at(window, input.mine_decisions, "", dry_run=input.dry_run)
     return choice, why, enabled_at
@@ -6378,12 +6379,11 @@ async def _added_mining_json(
     """The mining options a new source stores with its controls: the reason its switch
     holds (`choice`) and the options the add sent, which `_add_mining` waited for every
     live process to mine within; '' for a source whose documents are never mined
-    (`not_mined`), and for a switch that holds by no reason with no options sent (a
-    rolling source added without one). Without options the reason alone, which only the
-    source card and `inspect` read, is stored once this process last saw every live one
-    keep it (`fleet_at_cached`), since an older build's controls write drops it."""
+    (`not_mined`). Without options the reason alone, which only the source card and
+    `inspect` read, is stored once this process last saw every live one keep it
+    (`fleet_at_cached`), since an older build's controls write drops it."""
     sent = input.mining
-    if not_mined or (sent is None and not choice.reason):
+    if not_mined:
         return ""
     if sent is None and not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
         return ""
