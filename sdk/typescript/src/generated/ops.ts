@@ -15011,7 +15011,7 @@ export interface ConsolidateGrantOffer {
   role?: "viewer";
   /** The people named in losing_reach the grant keeps reading; a grant to everyone also keeps the org's other people. */
   keeps?: number;
-  /** The other sources at and under the namespace that every reader of their namespace reads, which the grant opens, each listed only where you read its namespace… */
+  /** At most 20, by namespace and name, of the other sources the grant opens: those at and under the namespace that every reader of their namespace reads, each… */
   opens?: ConsolidateOpened[];
   /** More such sources than `opens` lists: past 20. A source in a namespace you do not read, or read per item or by its owner alone, is not counted. */
   opens_truncated?: boolean;

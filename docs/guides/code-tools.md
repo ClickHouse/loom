@@ -43,12 +43,17 @@ make a bug report a literal-search task. Use local tools for an explicit literal
 request, uncommitted or unindexed files, or insufficient or abstaining results. Reuse
 sufficient evidence already supplied. Unrelated work needs no code lookup.
 
-| `kind`    | `target`                                               | Request bound                                                                     |
-| --------- | ------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| `symbol`  | Named definition, preferably qualified, or `path:line` | 2500 estimated tokens, body enabled; history, examples, lessons and uses disabled |
-| `search`  | Natural-language question about behavior               | 3 results, 2500 estimated tokens, lessons disabled                                |
-| `callers` | Symbol reference or `path:line`                        | `depth` 1–3, default 1; at most 20 edges, lessons disabled                        |
-| `impact`  | Symbol reference or `path:line`                        | `depth` 1–2, default 2; at most 20 impacted symbols per hop, lessons disabled     |
+| `kind`    | `target`                                               | Request                                                           |
+| --------- | ------------------------------------------------------ | ----------------------------------------------------------------- |
+| `symbol`  | Named definition, preferably qualified, or `path:line` | Include the body. Omit history, examples and uses.                |
+| `search`  | Natural-language question about behavior               | `top_k=3` for ordinary search, `top_k=8` for Python file previews |
+| `callers` | Symbol reference or `path:line`                        | `depth` 1–3, default 1, at most 20 edges across all hops          |
+| `impact`  | Symbol reference or `path:line`                        | `depth` 1–2, default 2, at most 20 impacted symbols per hop       |
+
+Both SDKs disable lessons and omit `token_budget`. By default, neither
+`code.symbol` nor `code.search` caps estimated tokens. The server can set
+a search budget with `LOOM_CODE_SEARCH_TOKEN_BUDGET`. The
+[client character limit](#read-bounded-results) applies after the server replies.
 
 Named lookups accept compact references such as `pkg.Reader.read`,
 `src.pkg::Reader::read`, `DB::Context::getSettingsRef`, `std::vector<int>::push_back`,
@@ -98,11 +103,60 @@ service (1, `unavailable`), fix invalid input (2, `usage`) or check access
 (3, `refused`). For exit 4 (`unresolved`), leave the question with the host
 for its usual investigation.
 
+## Suggest files for several questions at once
+
+In a trusted Git checkout, `loom lookup batch` can answer several file
+questions from one catalog. It reads regular Git blobs at the commit
+checked out when the command starts. Local edits and untracked files
+are outside that snapshot.
+
+```bash
+loom lookup batch --namespace code-repo --extension .py --json \
+  'Where is parse_record defined?' \
+  'Where is format_record defined?'
+```
+
+Pass up to 32 questions of 1 to 256 printable characters each. Omit
+`--namespace` to use the indexed repository for the checkout's origin.
+Choose a scope small enough for the [source limits](#use-local-source-with-a-file-catalog).
+The command requests declarations and links once. It reads the listed
+sources locally. If the catalog is incomplete, its commit differs from
+HEAD or the sources cannot be checked, the command stops before search.
+
+By default, the questions stay local. Add `--search-misses` to send a
+multiword question to search if the catalog has no suggestion. The search
+can embed the question. It covers the repository even when `--extension`
+limits the catalog and the files the command can print. Repeated
+identical questions share one lookup. A single word or identifier such
+as `parse_record` uses only the catalog in either mode. An unchanged
+file can still carry an older indexed revision. A preview that names a
+different revision can leave the question open.
+
+Each result names the evidence behind the suggestion. Inspect the files
+before drawing a conclusion.
+
+| Basis                         | What to inspect                                                                          |
+| ----------------------------- | ---------------------------------------------------------------------------------------- |
+| `catalog`                     | A local shortlist at the printed commit                                                  |
+| `preview`                     | A shortlist from the live preview                                                        |
+| `indexed_call`, `unique_name` | A possible caller and target in that order. A unique spelling alone cannot prove a call. |
+| `compare`                     | Alternative files with suggested line numbers                                            |
+| `hits`                        | Search hits in rank order when no file stands out                                        |
+| `open`                        | No suggestion. Continue with a separate lookup.                                          |
+
+With `--json`, `results` follows question order. `searched` indicates use of
+live search. For `compare`, each array in `lines` gives one-based line
+numbers for the corresponding path in `files`. The command prints neither
+the question nor source text. Exit 4 means the catalog was unavailable or
+at least one question stayed open. A batch with suggestions can still
+miss relevant files.
+
 ## Find files with the Python code tool
 
 The Python code tool requests one file preview for a question such as
 “Which files implement message dispatch?” or “Which file defines Reader?”
-Use `search` with a single name or a two-word topic.
+Use `search` with a question of up to 256 characters that asks which
+files define or implement a single name or a two-word topic.
 
 ```python
 result = await tools.execute(
@@ -113,8 +167,9 @@ result = await tools.execute(
 
 The tool searches the full question for a two-word topic. For a single name,
 it searches the name alone. Both searches turn off reranking and model legs.
-It asks for eight ranked hits and returns up to three files with up to three
-verified opening lines each. A file without verified source keeps its location.
+The server may embed the query. From the eight requested hits, the preview
+shows up to three files with up to three verified opening lines each.
+A file without verified source keeps its location.
 Check the revision hint before reading a larger range.
 
 The tool suggests files to check first with the optional
@@ -458,10 +513,13 @@ and full checkout commit first. Supply unmodified UTF-8 text with the
 original line endings. Byte and line counts can detect a truncated file
 but cannot prove that its contents match the commit.
 
-To defer the read, give the catalog a synchronous `read_at_commit`
-function. It takes the full commit hash and a tuple of paths. It checks
-access and returns a mapping from every requested path to its unmodified
-text. The reader must also work in a worker thread during a live lookup.
+Supply a synchronous `read_at_commit` function that takes the full commit
+hash and a tuple of paths. It checks access and returns a mapping from
+every requested path to its unmodified text.
+
+Use `defer_sources` to delay the read until a local question or a live
+preview needs source. The reader must also work in a worker thread during
+a live lookup.
 
 ```python
 local = catalog.defer_sources(read_at_commit, expected_commit=checkout_sha) if catalog else None
@@ -488,6 +546,12 @@ separately against the same checkout. For example, “An expired coupon
 still earns a credit. Where does checkout validate the coupon expiration,
 and where does the wallet apply the credit to the balance?” A nearby call
 or a write and read of the same field can support a second location.
+A single file must have support in code beyond repeated words from the
+observation. When the second question asks when a recipient from the
+observation gets a value, the same passage may call one helper to store
+it and another to send it. In a close comparison the recipient name
+alone cannot distinguish the helpers. Look for the action in the call
+name as well.
 This is a reading suggestion. Use a graph lookup to verify a call.
 The comparison requires at least two implementation files and supports
 Python, Java, Go, Rust, JavaScript and TypeScript. It skips incomplete
@@ -567,9 +631,10 @@ requires a single matching pair, up to 32 `.ts` files, at most 128 KiB
 of source and at most 128 links. Verify runtime changes to the array
 or its methods separately.
 
-For pairs inferred from search, the client
-waits for the live preview before it reads the checkout.
-It skips the read if the preview already answers or rules out a pair.
+With a deferred reader, `file_selection` waits for the live preview before
+reading the checkout. It skips the read for an exact definition or when
+no local check applies. Even a preview that suggests files can need source
+to verify a named class, a method's role or the use of a return value.
 The first successful read builds the full source index. Reuse it only for
 the same reader, grants, repository, index and checkout.
 
@@ -582,12 +647,46 @@ suggestion. A later lookup can retry either failure.
 
 To manage reads yourself, `source_paths_for(question, expected_commit=checkout_sha)`
 returns the entire eligible list or an empty tuple without making requests.
-It plans for a possible pair before the preview arrives. An empty tuple
-applies only to that question. To load the checkout before the first
-question, use `catalog.source_paths` directly.
+An empty tuple skips the local source read. A live preview can still supply
+enough evidence to trigger a deferred read.
 
-Call `shortlist(question, expected_commit=checkout_sha)` on the result as
-above. Named declarations usually take precedence. In a Python-only catalog,
+For `declaration_evidence`, `linked_pair` or `candidate_lines`, build a
+`SourceCatalog` with `with_sources`. These checks require a catalog without
+a directory filter. Keep the same text mapping for `candidate_lines`.
+After one catalog request, this example reads the Python files once.
+Only questions with an empty local shortlist go to the server.
+
+```python
+ns = "code-repo"
+catalog = await bot.code.file_catalog(namespace=ns, extension=".py", include_links=True)
+if catalog and catalog.commit == checkout_sha and catalog.source_paths:
+    texts = read_at_commit(checkout_sha, catalog.source_paths)
+    index = catalog.with_sources(texts, expected_commit=checkout_sha)
+    if index is not None:
+        for question in questions:
+            paths = index.shortlist(question, expected_commit=checkout_sha)
+            if paths:
+                print(paths)
+                continue
+            choice = await bot.code.file_selection(question, namespace=ns, sources=index)
+            if choice.shortlist:
+                print(choice.shortlist)
+                continue
+            pair = choice.linked_pair(question, sources=index, expected_commit=checkout_sha)
+            if pair:
+                print(pair)
+                continue
+            lines = choice.candidate_lines(
+                question, sources=index, texts=texts, expected_commit=checkout_sha
+            )
+            print(lines)
+```
+
+Inspect the suggested pair or lines before choosing a file. An empty result
+leaves the preview for the host to judge. If the catalog or source index
+is unavailable, use a live lookup for the question.
+
+Named declarations usually take precedence. In a Python-only catalog,
 the source index checks the operands for a default path built from a root
 and a field even when a filename matches. It also verifies supported pairs
 of constructor questions even when both class names identify files.
@@ -1349,8 +1448,8 @@ when answering. Parser-tier edges and lower-bound counts do not establish an exh
 call graph; an empty edge list does not prove that no callers exist.
 
 `max_result_chars` / `maxResultChars` defaults to 8000. With code lookup enabled it must
-be an integer of at least 256. The 12000-character example above leaves more room for a
-2500-token body response and its metadata; the character cap still applies.
+be an integer of at least 256. Both SDKs count UTF-16 code units in the JSON
+returned to the model. The examples above raise this limit to 12000.
 
 Code responses remain valid JSON. If needed, the client removes whole bodies, retaining
 their pointers and marking them `elided`, then removes whole evidence rows. A

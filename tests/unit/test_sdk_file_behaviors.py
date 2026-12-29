@@ -6,7 +6,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
-from loom.file_catalog import from_files
+from loom.file_catalog import FileCatalog, from_files
 
 _REV = "c" * 40
 _QUERY = (
@@ -33,7 +33,7 @@ def _fixture(
     bad_span: bool = False,
     tier: str = "treesitter",
     extra: dict[str, str] | None = None,
-) -> tuple[Any, dict[str, str], dict[str, Any]]:
+) -> tuple[FileCatalog, dict[str, str], dict[str, Any]]:
     texts = {"lib/help.py": _OTHER, "lib/jobs.py": source}
     if rival:
         texts["lib/alternate.py"] = _SOURCE
@@ -54,7 +54,8 @@ def _fixture(
         decls = [row]
         if first == 2:
             owner = text.split()[1].rstrip(":")
-            row["qualified_name"] = path[:-3].replace("/", ".") + "::" + owner + "::" + name
+            qualified = path[:-3].replace("/", ".") + "::" + owner
+            row["qualified_name"] = qualified + "::" + name
             decls.insert(
                 0,
                 dict(
@@ -62,7 +63,7 @@ def _fixture(
                     kind="class",
                     name=owner,
                     start_line=1,
-                    qualified_name=row["qualified_name"].rsplit("::", 1)[0],
+                    qualified_name=qualified,
                 ),
             )
         files.append(
@@ -107,7 +108,7 @@ def _fixture(
 
 
 async def _resolve(
-    fixture: tuple[Any, dict[str, str], dict[str, Any]],
+    fixture: tuple[FileCatalog, dict[str, str], dict[str, Any]],
     query: str = _QUERY,
     *,
     org: str = "org",
@@ -129,6 +130,10 @@ async def _resolve(
 
 async def test_one_branch_can_outrank_a_description_in_the_preview():
     assert await _resolve(_fixture(), reads=1) == ("lib/jobs.py",)
+    condition = _QUERY.replace(
+        "reports a damaged parcel", "reports trouble when a parcel is damaged"
+    )
+    assert await _resolve(_fixture(), condition, reads=1) == ("lib/jobs.py",)
 
 
 @pytest.mark.parametrize(
@@ -140,6 +145,14 @@ async def test_one_branch_can_outrank_a_description_in_the_preview():
         _QUERY.replace("dispatcher", "other.Dispatcher"),
         _QUERY.replace("reroute", "not reroute"),
         _QUERY.replace("backup carrier", "backup carrier and where is the label"),
+        _QUERY[:-1] + ", and when does the refund arrive?",
+        _QUERY[:-1] + " and when exactly does the refund arrive?",
+        _QUERY[:-1] + " and when’s the refund approved?",
+        _QUERY[:-1] + " and when?",
+        _QUERY[:-1] + ", when exactly?",
+        _QUERY[:-1] + " and when can the courier collect it?",
+        _QUERY[:-1] + " and When  Is the refund approved?",
+        _QUERY[:-1] + " and when has the depot been notified?",
         _QUERY.replace("backup carrier", "backup carrier, excluding jobs"),
         _QUERY.replace("A courier", "Which courier").replace("parcel.", "parcel?"),
         _QUERY.replace("A courier reports a damaged parcel.", ""),

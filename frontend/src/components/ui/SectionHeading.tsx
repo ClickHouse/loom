@@ -35,6 +35,8 @@ export interface SectionHeadingProps {
   fold?: { open: boolean; onToggle: () => void; controls: string };
   /** Let a script focus the heading (tabIndex -1), to move the focus to a section's answer. */
   focusable?: boolean;
+  /** The ids of the text that describes the heading (`aria-describedby`), read with it on focus. */
+  describedBy?: string;
 }
 
 export function SectionHeading({
@@ -48,6 +50,7 @@ export function SectionHeading({
   className = "",
   fold,
   focusable = false,
+  describedBy,
 }: SectionHeadingProps) {
   return (
     <div
@@ -59,6 +62,7 @@ export function SectionHeading({
         id={id}
         className="min-w-0 wrap-anywhere"
         tabIndex={focusable ? -1 : undefined}
+        aria-describedby={describedBy}
       >
         {fold ? (
           <button
