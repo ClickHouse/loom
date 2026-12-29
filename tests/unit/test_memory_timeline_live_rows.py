@@ -81,7 +81,8 @@ def test_a_fact_that_ended_with_no_start_sits_at_its_end() -> None:
             scope=WHOLE_NAMESPACE,
         )
     )
-    assert ch.sql[0].count(_EVENT_AT) == 3
+    # the time it answers, each end of the window and the order
+    assert ch.sql[0].count(_EVENT_AT) == 4
 
 
 @pytest.mark.parametrize(

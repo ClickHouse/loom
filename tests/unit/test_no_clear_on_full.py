@@ -167,6 +167,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/pg_mirrors.py::_mirrors": "code-keyed: one entry per registered mirror table",
     "server/core/pg_mirrors.py::_senders": "code-keyed: one entry per mirror table this process sends",
     "server/core/readiness.py::_CHECKS": _CODE_KEYED,
+    "server/core/rmt_carry.py::_LOCKS": "code-keyed: one lock per kind of work the module names",
     "server/core/rmt_carry.py::_TABLES": _CODE_KEYED,
     "server/core/rmt_carry.py::_WARNED": _CODE_KEYED,
     "server/core/rmt_carry.py::_prints": "in-flight: an entry leaves when its generation's writes end",
