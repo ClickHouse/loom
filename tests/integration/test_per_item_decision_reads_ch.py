@@ -192,6 +192,20 @@ async def test_a_full_read_of_refused_decisions_leaves_a_list_as_without_them(
     assert sorted(seen) == mine, seen
 
 
+async def test_audit_filters_that_exclude_sensitive_reads_keep_database_counts(
+    items: ItemDecisions,  # noqa: F811
+) -> None:
+    """The resolver, document and term queries cannot match a sensitive read."""
+    for who, filters in (
+        ("r", {"event_type": "memory.set"}),
+        ("r", {"resolver_memory_ids": ["missing"]}),
+        ("r", {"term_kind": "entity_type"}),
+        ("admin", {"document": items.a.uri}),
+    ):
+        page = await items.send(who, "audit.list", {"namespace": ENG, **filters})
+        assert page.status_code == 200 and store_parts(page), filters
+
+
 async def test_the_audit_rows_of_a_sensitive_per_item_read_are_listed_to_its_readers_alone(
     items: ItemDecisions,  # noqa: F811
 ) -> None:
@@ -199,7 +213,8 @@ async def test_the_audit_rows_of_a_sensitive_per_item_read_are_listed_to_its_rea
     decision, by key and by id, are listed by `audit.list` of `eng` to r, a viewer of `eng`
     whom no item's list names, to l, whom only the other item's list names, or to an admin
     of every namespace, or their key or id named to any of them. Or when x is not listed
-    both rows, or is served the mirror's name or the item's entry."""
+    both rows, or is served the mirror's name or the item's entry. Database counts
+    must be absent whether the query matches a hidden read or no rows at all."""
     from server.memory.store import lifecycle
 
     held = await items.decisions()
@@ -208,10 +223,15 @@ async def test_the_audit_rows_of_a_sensitive_per_item_read_are_listed_to_its_rea
     assert await lifecycle.write_versions_by_ids(
         items.org, [memory_id], lambda _r: {"sensitivity": "high"}, namespace=items.mirror
     )
+    listing = {"namespace": ENG, "event_type": "memory.sensitive_read", "limit": 100}
+    readers = ("r", "l", "admin")
+    for who in readers:
+        before = await items.send(who, "audit.list", listing)
+        assert before.status_code == 200 and not before.json()["rows"]
+        assert not store_parts(before), who
     asked = {"namespace": ENG, "agent": EXTRACTOR_AGENT, "memory_key": key}
     assert (await items.call("x", "memory.get", asked))["found"] is True
     assert (await items.call("x", "memory.get_by_id", {"memory_id": memory_id}))["found"]
-    listing = {"namespace": ENG, "event_type": "memory.sensitive_read", "limit": 100}
     listed: dict[str, Any] = {}
     for _ in range(25):
         listed = await items.call("x", "audit.list", listing)
@@ -222,10 +242,15 @@ async def test_the_audit_rows_of_a_sensitive_per_item_read_are_listed_to_its_rea
     assert sorted((s["memory_key"], s["memory_id"]) for s in subjects) == [(key, memory_id)] * 2
     assert all("row_labels" not in s for s in subjects), subjects
     assert items.mirror not in json.dumps(listed), listed
-    for who in ("r", "l", "admin"):
-        refused = await items.call(who, "audit.list", listing)
+    for who in readers:
+        response = await items.send(who, "audit.list", listing)
+        assert response.status_code == 200
+        refused = response.json()
         assert refused["rows"] == [], (who, refused)
+        assert not store_parts(response), who
         assert key not in json.dumps(refused) and memory_id not in json.dumps(refused), who
+    all_types = await items.send("r", "audit.list", {"namespace": ENG})
+    assert all_types.status_code == 200 and not store_parts(all_types)
 
 
 async def test_a_decided_in_link_to_a_per_item_decision_reaches_only_a_reader_its_item_admits(

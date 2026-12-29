@@ -3641,15 +3641,16 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   that answered does not have, the leg keeps the call's status, which the summary names
   under any audience. The call keeps its own status.
 - **The reply budget.** Each part runs under an equal share of the call's reply budget,
-  at least 2,000 characters. The entry then fits the call's share: while it is longer,
-  the result of the last part that still holds one is left out (`result` null,
-  `truncated` true), and the entry's `cut` names the reason and `dropped` the parts left
-  out, with no `next`; a call with a larger `reply_chars` reads them. An entry still
-  longer with every result left out is refused `reply_budget_too_small`, with
-  `rewrite.min_reply_chars`, the `reply_chars` that serves it sent alone whatever its
-  parts take then, and `rewrite.bound_by`. A `live` part stores no handle: rows past its
-  share answer with no `next`. Only a part whose result the entry keeps records its read
-  receipts.
+  at least 2,000 characters. The entry then fits the call's share, measured with every
+  time it names at its widest (six digits before any fraction), so the same entry is cut
+  alike whatever time its parts took: while it is longer, the result of the last part
+  that still holds one is left out (`result` null, `truncated` true), and the entry's
+  `cut` names the reason and `dropped` the parts left out, with no `next`; a call with a
+  larger `reply_chars` reads them. An entry still longer with every result left out is
+  refused `reply_budget_too_small`, with `rewrite.min_reply_chars`, the `reply_chars`
+  that serves it sent alone, and `rewrite.bound_by`. A `live` part stores no handle:
+  rows past its share answer with no `next`. Only a part whose result the entry keeps
+  records its read receipts.
 - During a rolling upgrade a replica of the previous release answers a composite call as
   an operation that does not exist; an entry without `composite` did not run as one.
 
@@ -4361,8 +4362,10 @@ the card words as nothing to acknowledge. Only a person ends that withhold: a pe
 the admin role declares `none` again, as the card's banner then says,
 `loom knowledge source update --namespace <ns> --name <source> --upstream-rights none`, or
 the person who assigned it sends its assignment again over HTTP (anyone else's assignment
-is refused 403 `SOURCE_MANAGED_BY_REGISTRANT`). The same assignment sent again by a bot, a
-service account or an agent over MCP is applied and leaves the source withheld.
+is refused 403 `SOURCE_MANAGED_BY_REGISTRANT`). That assignment's preview then answers
+`changed: true`, so the source's **Edit assignment** saves `none` declared again. The same
+assignment sent again by a bot, a service account or an agent over MCP is applied, changes
+nothing, as its preview answers, and leaves the source withheld.
 
 No acknowledgement can be given ahead of that first report to a table source that declares
 `none`, since until then it takes none: its update's dry run answers 422

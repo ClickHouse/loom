@@ -27,17 +27,18 @@ namespace it brought back is `active` again, so a run started again picks up the
    members the restored rows lack, and each org trains again
    (`org_lists.after_shard_restore`).
 3. Each namespace in turn, smallest first: its writer buckets' batch logs since an hour
-   before the backup started are replayed a page at a time, every bucket's in the order
-   they were logged (`content_replay`), and a user erasure that may have missed a batch of
+   before the backup started are replayed a page at a time, every bucket's in the order they
+   were logged (`content_replay`), and a user erasure that may have missed a batch of
    unknown outcome ends its versions again; each bucket gets an epoch above every head
-   replayed; its pass watermarks start at the epoch, so the first masking run looks at
-   every head the restore left; its listings are marked stale; its spaces keep their
-   newest complete generation and every vector without a code row gets one; its access
-   bitmaps are rebuilt; its `term_df` is recounted from its postings; its queue rows the
-   drain has nothing to send for are deleted and its counts of chunks without a vector
-   recounted from its chunks; its count of live documents is recounted from its heads; its
-   term statistics are written whole; then it is `active` two generations above the one it
-   was restored at, on the new shard after a whole shard's restore, and its leases go back.
+   replayed; its pass watermarks start at the epoch, so the first masking run looks at every
+   head the restore left; its listings are marked stale, and its permission feeds take a gap
+   (`permission_feeds.mark_restored`); its spaces keep their newest complete generation and
+   every vector without a code row gets one; its access bitmaps are rebuilt; its `term_df`
+   is recounted from its postings; its queue rows the drain has nothing to send for are
+   deleted and its counts of chunks without a vector recounted from its chunks; its count of
+   live documents is recounted from its heads; its term statistics are written whole; then
+   it is `active` two generations above the one it was restored at, on the new shard after a
+   whole shard's restore, and its leases go back.
 
 The shards a run restores or restores into are not backed up while it runs, and no backup
 of them that started before it ended is restored (`content_restores.restores`). A whole
@@ -85,6 +86,7 @@ from server.knowledge.store import (
     content_postings,
     embed_queue,
     mirrors,
+    permission_feeds,
     shard_writes,
     vector_codes,
 )
@@ -610,6 +612,7 @@ async def _bring_back(
     await _next_epochs(c, entry, replayed)
     await content_masking.start_over(c, [entry])
     await mirrors.stale_listings(entry.org, [entry.namespace])
+    await permission_feeds.mark_restored(entry.org, [entry.namespace], datetime.now(UTC))
     await _vectors(c, entry, replayed.recoded)
     await content_recount.recount_now(c, entry.org_id, entry.ns_id, str(run.run_id))
     await _settle_queue(c, entry)

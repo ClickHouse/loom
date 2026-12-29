@@ -197,12 +197,13 @@ POSTGRES: Mapping[str, Table] = {
         "mcp_worker_accounts mcp_worker_approvals mcp_worker_enrollment_challenges "
         "mcp_worker_source_readers org_oidc_connections org_token_issuers",
     ),
-    # The content directory, its shard keys and its shards' restores: an org whose
-    # documents live in content shards, which a move does not carry.
+    # The content directory, its shard keys, its shards' restores and its mirrored sources'
+    # permission feeds: an org whose documents live in content shards, which a move does not
+    # carry.
     **_all(
         "refused",
         "content_namespaces content_orgs content_restores content_shards content_source_keys "
-        "content_speaker_keys",
+        "content_speaker_keys permission_feeds",
     ),
     "content_warehouses": Table("cell", finder=_CELL),
 }

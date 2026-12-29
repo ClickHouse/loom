@@ -370,7 +370,8 @@ class EvidenceRef:
 
     @property
     def text(self) -> str:
-        """The reference as the write sends it and its audit row keeps it."""
+        """The reference as the write sends it. Its audit row keeps it, except a
+        document's when the write's label carries per-item items (`audited_refs`)."""
         return f"{self.kind}:{self.namespace}/{self.key}"
 
 
@@ -437,7 +438,8 @@ class Declared:
 
     @property
     def sent(self) -> tuple[str, ...]:
-        """The items as references, which the write's audit row keeps."""
+        """The items as references, which the write's audit row keeps
+        (`audited_refs`)."""
         return tuple(r.text for r in self.derived_from)
 
     @classmethod
@@ -3264,9 +3266,10 @@ def count_stored(op: str, label: LabelSet) -> None:
 def audit_fields(label: LabelSet | None) -> dict[str, Any]:
     """The label fields of a write's audit row, when its wire handler computed a label:
     the writer rule and kind, whether the label was computed, the declaration it rests on,
-    the run it cites, and, when there are any, the `derived_from` references it sent, the
-    namespaces only a bot's token run read (`token_run_excluded`), those a declared-complete
-    label leaves out (`excluded_reads`) and a public client's bot (`act`)."""
+    the run it cites, and, when there are any, the `derived_from` references it sent
+    (`audited_refs`), the namespaces only a bot's token run read (`token_run_excluded`),
+    those a declared-complete label leaves out (`excluded_reads`) and a public client's bot
+    (`act`)."""
     if label is None:
         return {}
     out: dict[str, Any] = {
@@ -3277,7 +3280,7 @@ def audit_fields(label: LabelSet | None) -> dict[str, Any]:
         "derived_from_run": label.derived_from_run,
     }
     if label.derived_from:
-        out["derived_from"] = list(label.derived_from)
+        out["derived_from"] = audited_refs(label)
     if label.token_run_excluded:
         out["token_run_excluded"] = list(label.token_run_excluded)
     if label.excluded_reads:
@@ -3285,6 +3288,22 @@ def audit_fields(label: LabelSet | None) -> dict[str, Any]:
     if label.act:
         out["act"] = label.act
     return out
+
+
+def audited_refs(label: LabelSet) -> list[str]:
+    """The `derived_from` references of `label` its write's audit row keeps: every one,
+    unless the label carries per-item items, when its documents' (`knowledge:`) are left
+    out. A stored write whose own read resolves a citation to a per-item item carries that
+    item (`resolve_outcome`); one it does not resolve, as of an item whose list no longer
+    admits the writer, adds no item, as a missing document adds none. A reference names
+    its document by an address, which can end in an upstream title's words, while
+    `loom.audit_log` outlives the item and every erasure. The label does not say which
+    reference reached which item, so every document reference of such a write is left
+    out; one of any other write stays, for the cited items of `governance.labelled_list`
+    (`declassify.cited`). A memory key stays."""
+    if not label.items:
+        return list(label.derived_from)
+    return [r for r in label.derived_from if parse_ref(r).kind != "knowledge"]
 
 
 # What `audit_fields` says, past the writer rule and kind, of a label computed from the

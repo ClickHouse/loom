@@ -5619,6 +5619,12 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "shard), its last finished step, its backup's name and start, the shard it restored "
         "into, and when it started and ended; no content."
     ),
+    "loom.permission_feeds": (
+        "a mirrored source's permission feed: its namespace and source id, the cursor its "
+        "upstream resumes from, and the times of its last permissions listing, of how far "
+        "it is drained and of a gap; no content. A namespace erasure deletes the rows of "
+        "the content namespaces it drops (`content_shards.drop`)."
+    ),
     "loom.pg_migrations": "the migration ledger; no tenant data.",
     "loom.idempotency_fences": (
         "when an erasure last removed an org's replay answers, the census's bound; no content."

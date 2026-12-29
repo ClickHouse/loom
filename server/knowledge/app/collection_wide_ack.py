@@ -730,11 +730,18 @@ async def stored_says(src: KnowledgeSource) -> CardSays:
     """What the stored card of `src`, a source assigned to a worker read collection-wide,
     says (`card_says`); nothing for any other source. A card that cannot be read raises,
     so no decision is made without it."""
+    return card_says(await _assigned_card(src))
+
+
+async def _assigned_card(src: KnowledgeSource) -> catalog_store.CardRow | None:
+    """The stored card of `src` when it is a source assigned to a worker read
+    collection-wide; None for any other source, or when it has no card. A card that
+    cannot be read raises."""
     if not domain.is_assigned(src) or src.access != domain.NAMESPACE_ACCESS:
-        return CardSays()
+        return None
     from server.knowledge.app import catalog_admin  # it imports the sources module
 
-    return card_says(await catalog_admin.stored_card(src))
+    return await catalog_admin.stored_card(src)
 
 
 async def table_reported(src: KnowledgeSource, acl_columns: str, *, done: bool) -> None:
@@ -1312,11 +1319,7 @@ async def _card_needs(src: KnowledgeSource) -> bool:
     (`exposure.card_needs_ack`: it names mail or ignored access columns). A card a later
     build wrote names mail here, where `stored_says` refuses it 503, so the stamp pass
     stamps that source rather than count it failed on every pass."""
-    if not domain.is_assigned(src) or src.access != domain.NAMESPACE_ACCESS:
-        return False
-    from server.knowledge.app import catalog_admin  # it imports the sources module
-
-    return exposure.card_needs_ack(await catalog_admin.stored_card(src))
+    return exposure.card_needs_ack(await _assigned_card(src))
 
 
 def _due_unstamped(src: KnowledgeSource, *, by_card: bool) -> bool:
