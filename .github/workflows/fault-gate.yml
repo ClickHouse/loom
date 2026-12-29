@@ -73,8 +73,8 @@ jobs:
             timeout: 360
           - profile: clickhouse # 271 minutes
             timeout: 360
-          - profile: content # 239 minutes
-            timeout: 340
+          - profile: content # 254 minutes
+            timeout: 360
     timeout-minutes: ${{ matrix.timeout }}
     env:
       PYTHONDONTWRITEBYTECODE: "1"

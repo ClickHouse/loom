@@ -18337,14 +18337,16 @@ def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
     # org. Which process takes a connection is the kernel's choice, so many reads at once
     # make it likely, not certain, that each has served one. A busy process refuses a read
     # with 503, and it is sent again.
-    def served() -> bool:
-        return _post(control_plane_url, admin, "code.repos", {"org": org}).status_code == 200
+    def answered() -> httpx.Response | None:
+        r = _post(control_plane_url, admin, "code.repos", {"org": org})
+        return None if r.status_code == 503 else r
 
     with ThreadPoolExecutor(20) as pool:
         for read in [
-            pool.submit(wait_until, served, max_wait=60.0, description="a read") for _ in range(40)
+            pool.submit(wait_until, answered, max_wait=60.0, description="a read")
+            for _ in range(40)
         ]:
-            read.result()
+            assert read.result().status_code == 200, read.result().text
     # The calls that name no session first, Alice's call in her session last: a call's row
     # takes its time when it is stored, which is after the call is answered.
     refused_call(bob, "")
