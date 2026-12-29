@@ -1933,11 +1933,12 @@ oracle's budget and the job timeout, each from a timed run of the rung; the gate
 rung without them. Each run names its orgs from its run id, since a cell keeps an earlier
 run's. Setup reads the cell's workers-lease term, which F1b, F5 and F6 time against, and its
 documents, and refuses a cell holding less than 90% of the row's, or running, or able to
-scale down to, fewer than the two web pods F4 needs. It waits until the deliveries owed stop growing at the rung's
-load, and the run fails when that steady phase offered less than 95% of the row's rate of
-writes, searches or gets, or left more than 1% of its requests unanswered; the report
-gives each phase's rate per op. Each quiesce is bounded by 600 s plus twice the time the
-rung's write rate takes to produce what was owed when the writers stopped.
+scale down to, fewer than the two web pods F4 needs. It waits until the deliveries owed
+stop growing at the rung's load, and the run fails when that steady phase offered less
+than 95% of the row's rate of writes, searches or gets, or left more than 1% of its
+requests unanswered; the report gives each phase's rate per op. Each quiesce is bounded by
+600 s plus twice the time the rung's write rate takes to produce what was owed when the
+writers stopped.
 
 The faults are the cell's own where it has them: F1 is the provider's failover call, after
 which the gate waits until another primary answers (its address and start time), F5 and

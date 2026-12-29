@@ -268,3 +268,27 @@ async def test_the_wait_for_the_sagas_asks_again_after_a_refused_list() -> None:
     runner.phase = "F5"
     await runner.until_sagas_registered()
     assert runner.report["faults"]["F5"]["sagas_at_kill"] == {"user_id": "in_progress"}
+
+
+async def test_the_wait_for_a_judged_read_ends_at_the_first_one_or_after_a_minute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run with none goes on: `unproven` reports it."""
+    judged: list[float] = []
+    slept: list[float] = []
+
+    async def sleep(s: float) -> None:
+        slept.append(s)
+        if len(slept) == 3 and not capped:
+            judged.append(1.0)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    runner = Runner(cast(Any, None), cast(Any, SimpleNamespace(judged=judged)), 1)
+    capped = False
+    await runner.wait_judged()
+    assert len(slept) == 3
+    capped = True
+    judged.clear()
+    slept.clear()
+    await runner.wait_judged()
+    assert sum(slept) == pytest.approx(60)
