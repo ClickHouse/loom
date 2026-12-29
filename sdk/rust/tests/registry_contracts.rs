@@ -4324,14 +4324,7 @@ fn memory_proposals() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.proposals:next_cursor"
     );
-    assert_eq!(
-        encoded["policy"],
-        serde_json::from_str::<serde_json::Value>(
-            "{\"mode\":\"manual\",\"min_passes\":2,\"max_fails\":0,\"reject_after_fails\":0}"
-        )
-        .unwrap(),
-        "memory.proposals:policy"
-    );
+    assert_eq!(encoded["policy"], serde_json::from_str::<serde_json::Value>("{\"mode\":\"manual\",\"min_passes\":2,\"max_fails\":0,\"reject_after_fails\":0,\"promotion\":null}").unwrap(), "memory.proposals:policy");
     assert_eq!(
         encoded["expiring_3d"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
@@ -27988,14 +27981,14 @@ fn knowledge_suites_decision_sample() {
         "knowledge.suites.decision_sample:reported_at"
     );
     assert_eq!(
-        encoded["per_item_counted"],
+        encoded["caller_counted"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
-        "knowledge.suites.decision_sample:per_item_counted"
+        "knowledge.suites.decision_sample:caller_counted"
     );
     assert_eq!(
-        encoded["per_item_unchecked"],
+        encoded["caller_unchecked"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
-        "knowledge.suites.decision_sample:per_item_unchecked"
+        "knowledge.suites.decision_sample:caller_unchecked"
     );
     assert_eq!(
         encoded["public_default_origins"],

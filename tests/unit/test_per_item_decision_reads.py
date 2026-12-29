@@ -381,7 +381,7 @@ async def test_a_copy_past_its_recheck_age_no_source_answers_for_is_counted_unch
     source (withheld as `recheck_unavailable`), as admitted, or as one the list refuses with
     no word of it, or refuses the whole count; whether it is a per-item item's copy or the
     copy of the item a per-item decision governs from. Such a copy is left out and named
-    unchecked, so the report can say so in `per_item_unchecked`. Within the age the same
+    unchecked, so the report can say so in `caller_unchecked`. Within the age the same
     copy counts."""
     from server.knowledge.app import permission_recheck, source_access
 

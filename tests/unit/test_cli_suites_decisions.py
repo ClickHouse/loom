@@ -951,37 +951,38 @@ def test_a_report_with_no_origin_below_the_gate_says_so() -> None:
     assert "by source" not in lines
 
 
-def test_a_report_that_counts_per_item_items_the_caller_is_admitted_to_says_so() -> None:
-    """Fails when a report's figures that count per-item items and decisions the caller's
-    access list admits print as the stored report, which leaves them out."""
-    lines = cli_suites_decisions.render_report("team", {**_report(), "per_item_counted": 3})
+def test_a_report_that_counts_items_only_its_caller_is_admitted_to_says_so() -> None:
+    """Fails when a report's figures that count items and decisions the caller's access
+    admits and not every admin reads, per-item ones or those that carry a label, print as
+    the stored report, which leaves them out."""
+    lines = cli_suites_decisions.render_report("team", {**_report(), "caller_counted": 3})
     assert lines[-2] == (
-        "these figures also count 3 per-item items and decisions your access admits; the "
-        "stored report leaves them out"
+        "these figures also count 3 items and decisions your access admits that not every "
+        "admin reads; the stored report leaves them out"
     )
-    one = cli_suites_decisions.render_report("team", {**_report(), "per_item_counted": 1})
+    one = cli_suites_decisions.render_report("team", {**_report(), "caller_counted": 1})
     assert one[-2] == (
-        "these figures also count 1 per-item item or decision your access admits; the stored "
-        "report leaves them out"
+        "these figures also count 1 item or decision your access admits that not every "
+        "admin reads; the stored report leaves them out"
     )
-    stored = cli_suites_decisions.render_report("team", {**_report(), "per_item_counted": 0})
-    assert not any("per-item" in line for line in stored)
+    stored = cli_suites_decisions.render_report("team", {**_report(), "caller_counted": 0})
+    assert not any("also count" in line for line in stored)
 
 
 def test_a_report_that_left_out_per_item_items_it_could_not_check_says_so() -> None:
     """Fails when a report that left out per-item items and decisions whose copy's access
     could not be checked now prints as one that counted every item the caller may read."""
-    lines = cli_suites_decisions.render_report("team", {**_report(), "per_item_unchecked": 2})
+    lines = cli_suites_decisions.render_report("team", {**_report(), "caller_unchecked": 2})
     assert lines[-2] == (
         "2 per-item items and decisions could not be checked now and are left out; run the "
         "report again after the source syncs"
     )
-    one = cli_suites_decisions.render_report("team", {**_report(), "per_item_unchecked": 1})
+    one = cli_suites_decisions.render_report("team", {**_report(), "caller_unchecked": 1})
     assert one[-2] == (
         "1 per-item item or decision could not be checked now and is left out; run the "
         "report again after the source syncs"
     )
-    none = cli_suites_decisions.render_report("team", {**_report(), "per_item_unchecked": 0})
+    none = cli_suites_decisions.render_report("team", {**_report(), "caller_unchecked": 0})
     assert not any("could not be checked" in line for line in none)
 
 

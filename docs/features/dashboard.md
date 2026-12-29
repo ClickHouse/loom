@@ -949,9 +949,10 @@ The **General** tab of a namespace you manage changes its description, visibilit
 caps, join rule and capture consent. On a memory namespace it also sets the
 [proposal policy](memory/writing.md#proposals): the counts of passed and failed graded
 runs that mark a proposal ready to accept, and the count of failed graded runs that marks
-one ready to reject, which also rejects it when rejecting is automatic. Loom never accepts
-a proposal; an admin of the namespace does, one who did not propose it while independent
-review is on. The same dialog sets
+one ready to reject, which also rejects it when rejecting is automatic. An admin
+can set up **Automatic publication** for [eligible team copies](../architecture/curator.md#publication-of-team-copies).
+Independent review requires a different administrator to accept the proposal.
+The same dialog sets
 the extraction
 [coverage sweep](memory/extraction.md#operator-extraction-policy) to always, never, or
 left to Loom, which runs it only on fact-dense turns. **Curator** sets the

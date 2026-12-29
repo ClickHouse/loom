@@ -95,8 +95,10 @@ and its state, never an item.
   closed one), with its stored [report](#the-report). With `include_items` it lists the
   sampled items, a page at a time. A namespace that never drew answers `state: "none"`.
 - `report` computes the task's figures, open or closed, stores them as its latest report
-  and answers as `get` does, with the per-item items and decisions the caller's access
-  list admits added for the caller alone ([per-item items](#per-item-items)).
+  and answers as `get` does, with the items and decisions that carry a label the caller's
+  label admits, and the per-item items and decisions the caller's access list admits,
+  added for the caller alone ([items that carry a label](#items-that-carry-a-label),
+  [per-item items](#per-item-items)).
 - `close` closes the task and keeps its rule, expiry and report. Closing a closed task
   answers it unchanged.
 
@@ -294,10 +296,37 @@ counts the namespaces whose open task's latest stored report has that origin bel
 gate, and
 [LoomDecisionQualityBelowGate](../../operations/alerts.md#loomdecisionqualitybelowgate)
 fires on it; closing the task, or its expiry, takes its namespace out of the count. The
-stored report counts no per-item item ([per-item items](#per-item-items)), so the gauge
-reads figures over the items drawn from the namespace's own documents alone: an origin
-whose sample holds per-item items measures fewer items than the rule states, and one
-whose drawn items are all per-item reads `too_few` and never fails.
+stored report counts no item that carries a label and no per-item item
+([items that carry a label](#items-that-carry-a-label),
+[per-item items](#per-item-items)), so the gauge reads figures over the items every admin
+of the namespace reads alone: an origin whose sample holds such items measures fewer items
+than the rule states, and one whose drawn items are all such items reads `too_few` and
+never fails.
+
+### Items that carry a label
+
+An item or decision carries a label when not every reader of the namespace reads it: its
+row is stored with a label set or in the namespace's shadow, or carries a removal
+([labels](../../architecture/labels.md#reading-labelled-rows)). A labelling item is judged
+by its document's head at the head's revision, and one whose label columns that read did
+not return counts as carrying a label. A precision item is judged by the head of the
+decision it sampled, and a mined decision by its record, under the Postgres memory
+authority by its writer's memory row. The stored report counts none of them: the gold of
+an item that carries a label counts neither as found nor as missed, a precision item whose
+decision carries one counts in no precision figure, and a mined decision that carries one
+pairs with no gold. Such an item's gold still settles where its two labels agree without
+reading a name, or by its adjudication, as a gone document's does. So the figures `get`
+answers, the gauge and the alert read are the same whichever admin reports, and count
+nothing an admin's label could refuse.
+
+The answer to `report` adds, for its caller alone, the items and decisions that carry a
+label the caller's label admits, read as the caller's other reads read them, and counts
+those that enter a figure in `caller_counted`, as it counts per-item items. A report whose
+caller's label rests on state it could not read (the org's removals, a shadow's label
+sets, an item list, or a grant the check needs) answers 503 `label_state_unavailable` and
+stores no report: the answer would read the gold of an item the caller reads as missed. A
+report an earlier build stored counts what its reporter read, items and decisions that
+carry a label included, until an admin of the namespace reports again.
 
 ### Per-item items
 
@@ -321,11 +350,11 @@ The answer to `report` adds, for its caller alone, the per-item items whose copy
 caller's access list admits now, by the check a get of the copy runs, and the per-item
 decisions the list of the item each governs from admits the caller to
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)). It
-names in `per_item_counted` how many of those items and decisions enter a figure: a
+names in `caller_counted` how many of those items and decisions enter a figure: a
 precision item a review stands on, a labelling item with a settled gold decision recall
 counts, and a per-item decision that pairs with one. A labelling item whose settled gold
 is empty, or a decision that pairs with no gold, moves no figure and is not counted.
-While `per_item_counted` is above 0, the answer's figures, `by_source` and `below_gate`
+While `caller_counted` is above 0, the answer's figures, `by_source` and `below_gate`
 count them and differ from the stored report's; at 0 they are the stored report's.
 Those checks count and serve nothing: they mark no answer, and their reads, the mirror's
 decisions included, are counted in no part of `Server-Timing`, so every caller the lists
@@ -334,7 +363,7 @@ check whose read fails answers 503 and stores no report: a count it did not take
 read as a refusal. A copy past its source's recheck age that gets no live answer from its
 source is neither counted nor refused: the answer leaves out each per-item item drawn
 from it and each per-item decision governed from it, and names how many in
-`per_item_unchecked`, which `get` answers 0. A report after the source syncs again counts
+`caller_unchecked`, which `get` answers 0. A report after the source syncs again counts
 them. No reply names a per-item item's address.
 
 The answer adds per-item items only from the namespace's one live mirror, the one whose

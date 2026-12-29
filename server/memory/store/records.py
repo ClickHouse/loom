@@ -15,7 +15,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import label_scope, naming, pg
+from server.core import audit_label, label_scope, naming, pg
 from server.core.ch import late_send, query_step_tag, start_guard, write_limit_s
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
@@ -208,14 +208,19 @@ KIND_RECORD_HISTORY_PER_WRITER = 200
 
 # The active decision records of several keys, each with its version's id and whether
 # its writer's live row records it as proposed: the stage is on the row, not the record.
-# `AS rid`, never `AS record_id`: the alias would shadow the column.
+# `/*carried*/` is the record's own label columns where a read asks whether it carries a
+# label (`_CARRIED`), else nothing. `AS rid`, never `AS record_id`: the alias would shadow
+# the column.
 _ACTIVE_DECISION_RECORDS = f"""
 SELECT memory_key, toString(record_id) AS rid, record_json, valid_at, created_at,
   identity_agent, user_id, session_id, source_class, version,
-  (memory_key, identity_agent, user_id, session_id) IN ({_PROPOSED_WRITERS}) AS proposed
+  (memory_key, identity_agent, user_id, session_id) IN ({_PROPOSED_WRITERS}) AS proposed/*carried*/
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE_SERVED}
   AND memory_key IN {{keys:Array(String)}}"""
+# The columns `audit_label.label_of` judges a record by: the name it is stored under and
+# its label set and removals, which the label condition tests it by.
+_CARRIED = ", namespace, label_set_id, reach_removed"
 
 
 # Decision record versions by (memory_key, record_id), active or superseded: a version a
@@ -488,6 +493,11 @@ class DecisionRecord(NamedTuple):
     # The record row's stored version, which an in-place rewrite of it is conditioned on
     # (`RecordChange.read_version`); 0 from a read that does not take it.
     version: int = 0
+    # Whether the record carries a label (`audit_label.label_of`), so not every reader of
+    # its namespace reads it: stored in a derived shadow or carrying a removal, judged by
+    # what the read's label condition judges it by. False from a read that does not ask
+    # (`active_decision_records` without `labels`).
+    carries_label: bool = False
 
     @property
     def made_at(self) -> datetime:
@@ -989,12 +999,18 @@ async def active_decision_records(
     namespace: str,
     keys: list[str],
     *,
+    labels: bool = False,
     ch: _CHClient | None = None,
 ) -> list[DecisionRecord]:
     """The active decision records under `keys`, each with its stored version, the keys
-    bound a slice at a time; under Postgres the keys' heads."""
+    bound a slice at a time; under Postgres the keys' heads. With `labels`, each says
+    whether it carries a label (`DecisionRecord.carries_label`), judged by the columns the
+    read's label condition tests: on ClickHouse the record's own, under Postgres those of
+    its writer's memory row at the key (`pg_records.kind_heads`)."""
     if pg.enabled():
-        rows = await pg_records.kind_heads(org, namespace, SCHEMA_NAME, keys, tag=PROPOSED_TAG)
+        rows = await pg_records.kind_heads(
+            org, namespace, SCHEMA_NAME, keys, tag=PROPOSED_TAG, labels=labels
+        )
     else:
         params: dict[str, Any] = {
             "org": org,
@@ -1003,7 +1019,10 @@ async def active_decision_records(
             "proposed": PROPOSED_TAG,
         }
         sql = await label_scope.filled(
-            _ACTIVE_DECISION_RECORDS, params, org=org, targets=[namespace]
+            _ACTIVE_DECISION_RECORDS.replace("/*carried*/", _CARRIED if labels else ""),
+            params,
+            org=org,
+            targets=[namespace],
         )
         rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
     return [
@@ -1017,6 +1036,7 @@ async def active_decision_records(
             r["valid_at"],
             str(r.get("source_class") or ""),
             int(r.get("version") or 0),
+            labels and audit_label.label_of({"namespace": namespace, **r}) is not None,
         )
         for r in rows
     ]

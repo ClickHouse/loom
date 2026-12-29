@@ -95578,10 +95578,10 @@ pub struct DecisionSampleOutput {
     pub below_gate: Vec<String>,
     #[serde(default = "default_decision_sample_output_reported_at")]
     pub reported_at: Option<String>,
-    #[serde(default = "default_decision_sample_output_per_item_counted")]
-    pub per_item_counted: Integer,
-    #[serde(default = "default_decision_sample_output_per_item_unchecked")]
-    pub per_item_unchecked: Integer,
+    #[serde(default = "default_decision_sample_output_caller_counted")]
+    pub caller_counted: Integer,
+    #[serde(default = "default_decision_sample_output_caller_unchecked")]
+    pub caller_unchecked: Integer,
     #[serde(default = "default_decision_sample_output_public_default_origins")]
     pub public_default_origins: Vec<String>,
 }
@@ -121951,6 +121951,17 @@ pub enum ProposalPolicyMode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct TeamPromotion {
+    pub key_prefix: String,
+    pub topic: String,
+    #[serde(default = "default_team_promotion_min_passes")]
+    pub min_passes: Integer,
+    #[serde(default = "default_team_promotion_min_contributors")]
+    pub min_contributors: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ProposalPolicy {
     #[serde(default = "default_proposal_policy_mode")]
     pub mode: ProposalPolicyMode,
@@ -121960,6 +121971,8 @@ pub struct ProposalPolicy {
     pub max_fails: Integer,
     #[serde(default = "default_proposal_policy_reject_after_fails")]
     pub reject_after_fails: Integer,
+    #[serde(default = "default_proposal_policy_promotion")]
+    pub promotion: Option<TeamPromotion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -137582,6 +137595,43 @@ pub enum NamespaceRegisterInputProposalPolicyMode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct NamespaceRegisterInputTeamPromotion {
+    pub key_prefix: String,
+    pub topic: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub min_passes: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub min_contributors: Option<Integer>,
+}
+impl NamespaceRegisterInputTeamPromotion {
+    pub fn new(key_prefix: impl Into<String>, topic: impl Into<String>) -> Self {
+        Self {
+            key_prefix: key_prefix.into(),
+            topic: topic.into(),
+            min_passes: None,
+            min_contributors: None,
+        }
+    }
+    pub fn min_passes(mut self, min_passes: impl Into<Integer>) -> Self {
+        self.min_passes = Some(min_passes.into());
+        self
+    }
+    pub fn min_contributors(mut self, min_contributors: impl Into<Integer>) -> Self {
+        self.min_contributors = Some(min_contributors.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct NamespaceRegisterInputProposalPolicy {
     #[serde(
         default,
@@ -137607,6 +137657,12 @@ pub struct NamespaceRegisterInputProposalPolicy {
         deserialize_with = "present_value"
     )]
     pub reject_after_fails: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub promotion: Option<Option<NamespaceRegisterInputTeamPromotion>>,
 }
 impl Default for NamespaceRegisterInputProposalPolicy {
     fn default() -> Self {
@@ -137620,6 +137676,7 @@ impl NamespaceRegisterInputProposalPolicy {
             min_passes: None,
             max_fails: None,
             reject_after_fails: None,
+            promotion: None,
         }
     }
     pub fn mode(mut self, mode: NamespaceRegisterInputProposalPolicyMode) -> Self {
@@ -137636,6 +137693,14 @@ impl NamespaceRegisterInputProposalPolicy {
     }
     pub fn reject_after_fails(mut self, reject_after_fails: impl Into<Integer>) -> Self {
         self.reject_after_fails = Some(reject_after_fails.into());
+        self
+    }
+    pub fn promotion(mut self, promotion: NamespaceRegisterInputTeamPromotion) -> Self {
+        self.promotion = Some(Some(promotion));
+        self
+    }
+    pub fn promotion_null(mut self) -> Self {
+        self.promotion = Some(None);
         self
     }
 }

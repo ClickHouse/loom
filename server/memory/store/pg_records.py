@@ -1225,24 +1225,35 @@ async def any_head(org: str, namespace: str, schema_name: str) -> bool:
 
 
 async def kind_heads(
-    org: str, namespace: str, schema_name: str, keys: Sequence[str], *, tag: str
+    org: str,
+    namespace: str,
+    schema_name: str,
+    keys: Sequence[str],
+    *,
+    tag: str,
+    labels: bool = False,
 ) -> list[dict[str, Any]]:
     """The heads of `keys` the request may read (`_served`), each with its version and
-    whether its writer's live row of the schema's kind carries `tag` (`proposed`)."""
+    whether its writer's live row of the schema's kind carries `tag` (`proposed`); with
+    `labels`, also the label columns of that writer's memory row at the key, which
+    `_served` judges the head by (`_WRITER_LABEL`)."""
     keys = _storable_only(keys)
     if not keys or not _storable(org, namespace, schema_name):
         return []
     tagged = _HEAD_WRITER_LIVE.format(kind="$3", also=" AND m.row->'tags' ? $5")
     args: list[Any] = [org, namespace, schema_name, keys, tag]
     served = await _served(org, namespace, args)
+    writer = f", w.* FROM loom.records r {_WRITER_LABEL}" if labels else " FROM loom.records r"
     rows = await pg.fetch(
         "SELECT r.memory_key, r.record_id::text AS rid, r.record_json, r.valid_at, "
         "r.created_at, r.identity_agent, r.user_id, r.session_id, r.source_class, r.version, "
-        f"{tagged} AS proposed "
-        "FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
+        f"{tagged} AS proposed{writer} "
+        "WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
         f"AND r.memory_key = ANY($4::text[]){served}",
         *args,
     )
+    if labels:
+        return [{**_times(r), **_writer_label(r)} for r in rows]
     return [_times(r) for r in rows]
 
 

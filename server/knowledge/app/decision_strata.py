@@ -28,13 +28,16 @@ A report scores the task against the decision quality gate, per origin and per s
 precision from the people's reviews of the precision sample, recall from the labelled
 documents' settled gold, each figure with its interval. The latest report is stored with
 the task and read back by `get`, and a report writes nothing else: whether mining stays on
-is the admin's call. The stored figures count no per-item item, one drawn from a mirror's
-document, and no per-item decision, which the namespace's mirror holds, so `get`, the
-gauge and the alert read the same figures for every admin, and none counts what any
-admin's list could refuse. A report's own answer adds, for its caller alone, the per-item
-items whose copy the caller's list admits now and the per-item decisions the caller is
-admitted to, and names how many in `per_item_counted`; those whose copy's access could not
-be checked now it leaves out and names in `per_item_unchecked`.
+is the admin's call. The stored figures count only what every admin's read serves: no
+per-item item, one drawn from a mirror's document, no per-item decision, which the
+namespace's mirror holds, and no item, sampled decision or mined decision whose row
+carries a label (`audit_label.label_of`). So `get`, the gauge and the alert read the same
+figures for every admin whoever reported, and none counts what any admin's list or label
+condition could refuse. A report's own answer adds, for its caller alone, the per-item
+items whose copy the caller's list admits now, the per-item decisions the caller is
+admitted to, and the items and decisions that carry a label the caller's label condition
+admits, and names how many in `caller_counted`. The per-item items and decisions whose
+copy's access could not be checked now it leaves out and names in `caller_unchecked`.
 
 Every write waits until every live process runs `DECISION_STRATA_MIGRATION`: an older
 process's erasure and privacy purge have no step for the table.
@@ -51,9 +54,9 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
-from server.auth import machines
+from server.auth import fail_closed, machines, namespace_labels
 from server.auth.context import current_auth
-from server.core import ch_params, leases
+from server.core import audit_label, ch_params, label_scope, leases
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client
 from server.core.datetimes import (
@@ -498,44 +501,60 @@ async def item_texts(org: str, items: Iterable[Mapping[str, Any]]) -> dict[ds.Ad
     return dict.fromkeys(at, ds.NO_TEXT) | await _per_namespace(kept, read)
 
 
+# What a report reads of a labelling item's head beside the heads: its revision, its
+# hidden-passage list and the label columns the label condition tests it by.
+_HEAD_COLUMNS: Final = ("revision", "hidden_json", *label_scope.DEPENDENT_COLUMNS)
+
+
 async def heads_and_hidden(
     org: str, items: Sequence[Mapping[str, Any]]
-) -> tuple[dict[ds.Address, documents.RevisionHead], set[ds.Address]]:
-    """The live head of each of `items` (`item_heads`), and the addresses of its
-    labelling items a report leaves out for a hidden passage: one withhold read for both
-    (`copy_freshness.kept_at`), then per namespace (`_per_namespace`) the heads and the
-    labelling items' revision and hidden-passage columns, no text, read together. Such an
-    item's head is at its pinned revision, and the columns read at that revision list a
-    detected passage (`ds.hides_passages`), or were read at another revision or not at
-    all: a revision that lands between the two reads is not known to hold none. One whose
-    head is gone or moved is left to the drift rules."""
+) -> tuple[dict[ds.Address, documents.RevisionHead], set[ds.Address], set[ds.Address]]:
+    """The live head of each of `items` (`item_heads`), the addresses of its labelling
+    items a report leaves out for a hidden passage, and those of its labelling items whose
+    head is not known to carry no label, which the stored report leaves out: one withhold
+    read for all three (`copy_freshness.kept_at`), then per namespace (`_per_namespace`)
+    the heads and the labelling items' revision, hidden-passage and label columns, no
+    text, read together. An item is hidden when its head is at its pinned revision, and
+    the columns read at that revision list a detected passage (`ds.hides_passages`), or
+    were read at another revision or not at all: a revision that lands between the two
+    reads is not known to hold none. One whose head is gone or moved is left to the drift
+    rules. An item with a head carries no label only when the columns, read at its head's
+    revision, carry none (`audit_label.label_of`): stored in the namespace with no label
+    set and no removal, which every admin's label condition admits."""
     at = {ds.item_address(r) for r in items}
     if not at:
-        return {}, set()
+        return {}, set(), set()
     pinned = {
         ds.item_address(r): int(r["revision"]) for r in items if r["item_kind"] == "labelling"
     }
     served = await copy_freshness.kept_at(org, sorted(at))
 
-    async def columns(ns: str, uris: list[str]) -> dict[str, tuple[int, str]]:
-        found = await documents.head_columns(
-            org, ns, uris, ("revision", "hidden_json"), deleted=False
-        )
-        return {u: (int(h["revision"]), str(h.get("hidden_json") or "")) for u, h in found.items()}
+    async def columns(ns: str, uris: list[str]) -> dict[str, dict[str, Any]]:
+        found = await documents.head_columns(org, ns, uris, _HEAD_COLUMNS, deleted=False)
+        return {u: {**h, "namespace": ns} for u, h in found.items()}
 
     heads, read = await asyncio.gather(
         _per_namespace(served, lambda ns, uris: documents.revision_heads(org, ns, uris)),
         _per_namespace((a for a in served if a in pinned), columns),
     )
     hidden: set[ds.Address] = set()
+    carrying: set[ds.Address] = set()
     for address, revision in pinned.items():
         head = heads.get(address)
-        if head is None or head.revision != revision:
+        if head is None:
             continue
+        pinned_head = head.revision == revision
         found = read.get(address)
-        if found is None or found[0] != revision or ds.hides_passages(found[1]):
+        if found is None or int(found["revision"]) != head.revision:
+            carrying.add(address)
+            if pinned_head:
+                hidden.add(address)
+            continue
+        if audit_label.label_of(found) is not None:
+            carrying.add(address)
+        if pinned_head and ds.hides_passages(str(found.get("hidden_json") or "")):
             hidden.add(address)
-    return heads, hidden
+    return heads, hidden, carrying
 
 
 def _key(org: str, uri: str) -> int:
@@ -703,8 +722,9 @@ async def get(
     input: DecisionSampleInput, row: dict[str, Any], *, read: _Read | None = None
 ) -> DecisionSampleOutput:
     """The task `row` reads, its progress per origin, its stored latest report, which
-    counts no per-item item or decision, and, with `include_items`, a page of the items
-    the caller's own read admits; from `read` when one is given, else from one `_read`."""
+    counts no per-item item or decision and none that carries a label, and, with
+    `include_items`, a page of the items the caller's own read admits; from `read` when
+    one is given, else from one `_read`."""
     rule = rule_from_json(row["body"])
     task_id = str(row["task_id"])
     if read is None:
@@ -849,18 +869,23 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     items, so no reply names a per-item item's address, and nothing but the report row is
     written.
 
-    The stored figures count no per-item item, one drawn from a mirror's document, and no
-    per-item decision: `get`, the gauge and the alert read them alike for every admin,
-    whatever each one's access lists admit. The answer adds, for its caller alone, the
-    per-item items whose copy the caller's list admits now and the per-item decisions the
-    caller is admitted to (`_caller_items`), and says how many in `per_item_counted`.
-    Those checks count and serve nothing. One whose read failed raises before anything is
-    stored. A copy past its source's recheck age with no live answer from the source is
+    The stored figures count only what every admin's read serves: no per-item item, one
+    drawn from a mirror's document, no per-item decision, and no item, sampled decision or
+    mined decision whose row carries a label (`audit_label.label_of`). So `get`, the gauge
+    and the alert read them alike for every admin, whatever each one's access lists and
+    label condition admit, and they are the same whoever reports. The answer adds, for its
+    caller alone, the per-item items whose copy the caller's list admits now and the
+    per-item decisions the caller is admitted to (`_caller_items`), and the items and
+    decisions that carry a label the caller's label condition admits, and says how many in
+    `caller_counted`. Those checks count and serve nothing, and one whose read failed, the
+    label condition's included (`_label_state_read`), raises before anything is stored. A
+    per-item copy past its source's recheck age with no live answer from the source is
     left out of the answer, with each per-item item drawn from it and each per-item
-    decision governed from it, and the answer says how many in `per_item_unchecked`."""
+    decision governed from it, and the answer says how many in `caller_unchecked`."""
     await require_fleet()
     org, namespace, task_id = input.org, input.namespace, str(row["task_id"])
     rule = rule_from_json(row["body"])
+    await _label_state_read(org, namespace)
     rows = await store.task_sets(org, namespace, task_id)
     items = [r for r in rows if r["row_kind"] == "item"]
     precision = [r for r in items if r["item_kind"] == "precision"]
@@ -875,10 +900,20 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     def reviewed(chosen: Iterable[Mapping[str, Any]]) -> list[ds.Reviewed]:
         return [_reviewed(r, reviews[review_ref(namespace, r)]) for r in chosen]
 
-    own = reviewed(r for r in precision if not r["per_item"])
-    added = reviewed(
-        r for r in precision if r["per_item"] and ds.item_address(r) in adding.admitted
+    def adds(r: Mapping[str, Any]) -> bool:
+        """Whether precision item `r` counts in the answer alone: a per-item one, while the
+        caller's list admits its copy, or one whose decision carries a label, which the
+        review read served the caller under its label condition."""
+        if r["per_item"]:
+            return ds.item_address(r) in adding.admitted
+        return reviews[review_ref(namespace, r)].carries_label
+
+    own = reviewed(
+        r
+        for r in precision
+        if not r["per_item"] and not reviews[review_ref(namespace, r)].carries_label
     )
+    added = reviewed(r for r in precision if adds(r))
     reported = {
         "org": org,
         "namespace": namespace,
@@ -894,7 +929,7 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
         "ts": naive_utc_now_ms(),
     }
     await store.insert_rows([reported])
-    counted = sum(r.outcome != "pending" for r in added) + caller.per_item
+    counted = sum(r.outcome != "pending" for r in added) + caller.added
     unchecked = sum(bool(r["per_item"]) and ds.item_address(r) in adding.unchecked for r in items)
     answered = (
         {**reported, "body": _report_body([*own, *added], caller, rule.origins)}
@@ -902,9 +937,32 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
         else reported
     )
     out = await get(input, row, read=_Read(rows, heads.keys(), reviews, answered))
-    out.per_item_counted = counted
-    out.per_item_unchecked = unchecked + caller.unchecked
+    out.caller_counted = counted
+    out.caller_unchecked = unchecked + caller.unchecked
     return out
+
+
+async def _label_state_read(org: str, namespace: str) -> None:
+    """Refuse a report (503 `label_state_unavailable`) whose caller's label condition over
+    the namespace rests on state it could not read: the org's removals (`summary_unread`
+    after a failed read), a shadow's label sets (`shadows_unread`), an item's list of a set
+    that carries items (`items_unchecked`), or a grant it needed (`fail_closed`). Under it
+    the answer would leave out items and decisions that carry a label the caller reads,
+    and read their gold as missed: a count it did not take. An org past
+    `label_removals_max`, whose every read leaves out each row carrying a removal, is
+    answered under that condition."""
+    scope, unverified = await fail_closed.noting_unverified(label_scope.scope(org, [namespace]))
+    removals = scope.summary_unread and namespace_labels.removals_unread(org)
+    if (
+        unverified
+        or fail_closed.answered_unverified()
+        or removals
+        or scope.shadows_unread
+        or scope.items_unchecked
+    ):
+        raise namespace_labels.LabelStateUnavailable(
+            "The label state of the namespace could not be read; no report was stored."
+        )
 
 
 def _report_body(reviewed: Sequence[ds.Reviewed], scored: _Scored, origins: Sequence[str]) -> str:
@@ -1059,6 +1117,55 @@ class _Names:
             return ds.person_named(span, "", self.turns(item_id))
         return self.named.get((item_id, span), "")
 
+    def within(self, items: Collection[str]) -> Callable[[str, ds.Span], str]:
+        """Who a span names to a read of `items` alone: no one in any other item, as a span
+        of an item never read names no one."""
+        return lambda item_id, span: self(item_id, span) if item_id in items else ""
+
+
+@dataclass(frozen=True, slots=True)
+class _Settled:
+    """The task's settled gold as one half of a report reads it (`_settled`)."""
+
+    # The items the half scores that have settled gold.
+    scored: frozenset[str]
+    # Each settled item's gold decisions, a label's refs prefixed with the item's id, which
+    # keeps them apart across the task.
+    gold: dict[str, list[ds.GoldDecision]]
+    # Every settled gold decision, which joins decisions within its set.
+    joining: list[ds.GoldDecision]
+    # The gold that counts in no figure: its `same_as` names an item with no settled gold.
+    unknown: frozenset[str]
+    # The sets whose every item has settled gold, which the lineage figures count.
+    complete: frozenset[str]
+    # Who a span names, to the half's own reads alone.
+    person: Callable[[str, ds.Span], str]
+
+
+def _settled(sets: Mapping[str, ds.SetRows], read: _ScoredSets, names: _Names) -> _Settled:
+    """The settled gold of every set of `sets` as a half that reads the items of `read`
+    settles it, naming a span of those items alone (`_Names.within`): an item it does not
+    read settles only where its labels agree without a name, or by its adjudication."""
+    person = names.within(read.read)
+    every: dict[str, tuple[ds.GoldDecision, ...]] = {}
+    for s in sets.values():
+        settled = ds.settled_set(s.claims, s.labels, s.adjudications, person=person)
+        # An item whose row a re-pin race or partial removal took is in no set, though its
+        # labels remain.
+        every |= {i: golds for i, golds in settled.items() if i in s.items}
+    gold = {i: [replace(g, ref=f"{i}/{g.ref}") for g in golds] for i, golds in every.items()}
+    joining = [g for golds in gold.values() for g in golds]
+    return _Settled(
+        scored=frozenset(i for i in read.scored if i in every),
+        gold=gold,
+        joining=joining,
+        unknown=frozenset(g.ref for g in joining if any(p.item not in every for p in g.same_as)),
+        complete=frozenset(
+            set_id for set_id, s in sets.items() if s.items and s.items.keys() <= every.keys()
+        ),
+        person=person,
+    )
+
 
 @dataclass(frozen=True, slots=True)
 class _Scored:
@@ -1071,9 +1178,10 @@ class _Scored:
     lineage: dict[str, dict[str, ds.Figure]]
     # Each settled gold decision's source, and whether a mined decision pairs with it.
     recalled: list[tuple[str, bool]]
-    # The per-item items and per-item decisions that enter a figure: an item with a settled
-    # gold decision recall counts, and a decision paired with one. None in the stored half.
-    per_item: int = 0
+    # The items and decisions the stored half leaves out that enter a figure: an item with a
+    # settled gold decision recall counts, and a decision paired with one. None in the
+    # stored half.
+    added: int = 0
     # The per-item decisions left out because their governing item's copy could not be
     # checked now (`decision_sample.PerItemOn.unchecked`). None in the stored half.
     unchecked: int = 0
@@ -1086,14 +1194,14 @@ async def _live_and_scored(
     items: Sequence[Mapping[str, Any]],
     adding: _Adding,
 ) -> tuple[dict[ds.Address, documents.RevisionHead], tuple[_Scored, _Scored]]:
-    """The live head of each of `items` of the namespace and of each per-item item whose
-    copy the caller's list admits (`adding`), and the labelling half scored over them
-    (`heads_and_hidden`): stored, and with those per-item items (`_scored`). No head of a
-    per-item item the list refuses is read: it counts in neither half."""
-    heads, hidden = await heads_and_hidden(
+    """The live head of each of `items` of the namespace the caller's read serves and of
+    each per-item item whose copy the caller's list admits (`adding`), and the labelling
+    half scored over them (`heads_and_hidden`): stored, and for the caller (`_scored`). No
+    head of a per-item item the list refuses is read: it counts in neither half."""
+    heads, hidden, carrying = await heads_and_hidden(
         org, [r for r in items if not r["per_item"] or ds.item_address(r) in adding.admitted]
     )
-    return heads, await _scored(org, namespace, rows, heads, hidden, adding)
+    return heads, await _scored(org, namespace, rows, heads, hidden, carrying, adding)
 
 
 async def _scored(
@@ -1102,6 +1210,7 @@ async def _scored(
     rows: Sequence[dict[str, Any]],
     heads: Mapping[ds.Address, documents.RevisionHead],
     hidden: Collection[ds.Address],
+    carrying: Collection[ds.Address],
     adding: _Adding,
 ) -> tuple[_Scored, _Scored]:
     """Score the mined decisions that quote the labelled documents against their settled
@@ -1119,16 +1228,26 @@ async def _scored(
     is not known, so a mined decision that quotes both would pair with one of them and
     read the other as missed.
 
-    It answers two halves. The first, which a report stores, counts no per-item item, so
-    its gold neither counts as found nor reads as missed, and no per-item decision. The
-    second, which the report answers its caller with, adds the per-item items whose copies
-    the caller's list admits (`adding`), and the per-item decisions of its mirror that
-    quote them and that the caller is admitted to (`decision_sample.per_item_on_items`);
-    it is the first when it adds no item. A per-item item is a set of its own and the
-    scope of its own gold, so adding it changes no other item's pairs. A per-item item
-    the caller's list refuses has no head here (`_live_and_scored`), so neither its turn
-    map nor its text is read."""
-    scoring = _scored_sets(rows, heads, hidden)
+    It answers two halves, each settled over the items it reads (`_settled`). The first,
+    which a report stores, reads no per-item item and no item whose head carries a label
+    (`carrying`): each is as an item with no live document, so its gold neither counts as
+    found nor reads as missed, and none of its names settles a set. No per-item decision,
+    and no decision whose record carries a label, pairs with any gold there. Every admin's
+    read serves what carries no label, so the first half is the same whoever reports. The
+    second, which the report answers its caller with, reads every item the caller's read
+    serves a head of, and so adds the per-item items whose copies the caller's list admits
+    (`adding`) and the items that carry a label the caller's label condition admits, the
+    per-item decisions of its mirror that quote them and that the caller is admitted to
+    (`decision_sample.per_item_on_items`), and the decisions that carry a label whose
+    record the caller's read returns (`decision_sample.mined_on_items`); it is the first
+    when it adds none. A per-item item is a set of its own and the scope of its own gold,
+    so adding it changes no other item's pairs; an item that carries a label may share a
+    set, so its names settle that set in the second half alone. A per-item item the
+    caller's list refuses, or an item whose label the caller's condition leaves out, has
+    no head here, so neither its turn map nor its text is read."""
+    per_item_at = {ds.item_address(r) for r in rows if r["per_item"]}
+    everyone = {a: h for a, h in heads.items() if a not in carrying and a not in per_item_at}
+    shared, scoring = _scored_sets(rows, everyone, hidden), _scored_sets(rows, heads, hidden)
     sets = scoring.sets
     by_item = {i: r for s in sets.values() for i, r in s.items.items()}
     settling = scoring.read & set().union(
@@ -1143,12 +1262,7 @@ async def _scored(
         {i: maps[k] for i, k in keys.items() if k in maps},
     )
     await names.read(set().union(*(ds.settling_people(s.claims, s.labels) for s in sets.values())))
-    every: dict[str, tuple[ds.GoldDecision, ...]] = {}
-    for s in sets.values():
-        settled = ds.settled_set(s.claims, s.labels, s.adjudications, person=names)
-        # An item whose row a re-pin race or partial removal took is in no set, though its
-        # labels remain.
-        every |= {i: golds for i, golds in settled.items() if i in s.items}
+    stored, caller = _settled(sets, shared, names), _settled(sets, scoring, names)
     labelled = {
         i: ds.label_item(
             i,
@@ -1158,75 +1272,91 @@ async def _scored(
             turns=names.turns(i),
             text_chars=0,  # `match` and `figures` never read `turn_chars`
         )
-        for i in every
-        if i in scoring.scored
+        for i in stored.scored | caller.scored
     }
-    own = {i: item for i, item in labelled.items() if not by_item[i]["per_item"]}
+    own = {i: labelled[i] for i in stored.scored}
+    counted_items = {
+        i: labelled[i]
+        for i in caller.scored
+        if not by_item[i]["per_item"] or ds.item_address(by_item[i]) in adding.admitted
+    }
     added = {
-        i: item
-        for i, item in labelled.items()
-        if by_item[i]["per_item"] and ds.item_address(by_item[i]) in adding.admitted
+        i
+        for i in counted_items
+        if by_item[i]["per_item"] or ds.item_address(by_item[i]) in carrying
     }
-    counted_items = own | added
-    # A label's refs are its own; the item's id keeps them apart across the task.
-    renamed = {i: [replace(g, ref=f"{i}/{g.ref}") for g in golds] for i, golds in every.items()}
-    joining = [g for golds in renamed.values() for g in golds]
-    unknown = {g.ref for g in joining if any(p.item not in every for p in g.same_as)}
-    complete = {set_id for set_id, s in sets.items() if s.items and s.items.keys() <= every.keys()}
 
     def pinned(chosen: Iterable[str]) -> list[tuple[str, str, int]]:
         return [(*ds.item_address(by_item[i]), int(by_item[i]["revision"])) for i in chosen]
 
     async def half(
+        settled: _Settled,
         items: Mapping[str, ds.Item],
         found: Sequence[ds.MinedDecision],
-        per_item_ids: Collection[str] = frozenset(),
+        added_ids: Collection[str] = frozenset(),
     ) -> _Scored:
-        """The figures over `items` and the decisions of `found`, and how many per-item
-        items and per-item decisions (by id, `per_item_ids`) enter them: an item with a gold
-        decision recall counts, and a decision paired with one. A per-item item enters no
-        lineage figure: alone in its set, it forms no pair."""
-        gold = [g for i in items for g in renamed[i]]
-        counted = [g for g in gold if g.ref not in unknown]
+        """The figures over `items` and the decisions of `found` as `settled` settles their
+        gold, and how many of the items and decisions (by id, `added_ids`) the stored half
+        leaves out enter them: an item with a gold decision recall counts, and a decision
+        paired with one. A per-item item enters no lineage figure: alone in its set, it
+        forms no pair."""
+        gold = [g for i in items for g in settled.gold[i]]
+        counted = [g for g in gold if g.ref not in settled.unknown]
         mined = _per_set(found, items)
-        m = ds.match(items, joining, mined, unchecked=unknown)
+        m = ds.match(items, settled.joining, mined, unchecked=settled.unknown)
         await names.read(ds.recall_people(counted, mined, m))
         missed = set(m.missed)
         recalled = {g.ref for g in counted}
         # `_per_set` names a decision's part in a set `{id}#{set id}`.
         paired = {d.rpartition("#")[0] for d, ref in m.pairs if ref in recalled}
-        whole = {i: item for i, item in items.items() if item.set_id in complete}
-        whole_gold = [g for g in joining if str(by_item[g.item]["set_id"]) in complete]
+        whole = {i: item for i, item in items.items() if item.set_id in settled.complete}
+        whole_gold = [
+            g for g in settled.joining if str(by_item[g.item]["set_id"]) in settled.complete
+        ]
         whole_mined = [d for d in mined if d.quotes[0][0] in whole]  # each quotes one set
         return _Scored(
-            labelled=ds.figures(items, joining, mined, m, person=names, unchecked=unknown),
+            labelled=ds.figures(
+                items, settled.joining, mined, m, person=settled.person, unchecked=settled.unknown
+            ),
             lineage=ds.figures(
                 whole,
                 whole_gold,
                 whole_mined,
-                ds.match(whole, whole_gold, whole_mined, unchecked=unknown),
+                ds.match(whole, whole_gold, whole_mined, unchecked=settled.unknown),
                 person=ds.nobody,
-                unchecked=unknown,
+                unchecked=settled.unknown,
             ),
             recalled=[(str(by_item[g.item]["source_name"]), g.ref not in missed) for g in counted],
-            per_item=len({g.item for g in counted if by_item[g.item]["per_item"]})
-            + len(paired & set(per_item_ids)),
+            added=len({g.item for g in counted if g.item in added}) + len(paired & set(added_ids)),
         )
 
-    found = await decision_sample.mined_on_items(org, namespace, pinned(counted_items))
-    stored = await half(own, _placed(found, by_item, own, names))
-    if not added:
-        return stored, stored
-    on_items = await decision_sample.per_item_on_items(
-        org, namespace, adding.mirror, pinned(added), adding.plan
+    found = await decision_sample.mined_on_items(
+        org, namespace, pinned(own.keys() | counted_items.keys())
     )
-    per_item = _placed(on_items.found, by_item, added, names)
-    caller = await half(
+    everyones = [d for d in found if not d.carries_label]
+    first = await half(stored, own, _placed(everyones, by_item, own, names))
+    labelled_decisions = [d for d in found if d.carries_label]
+    if everyone.keys() == heads.keys() and not labelled_decisions:
+        return first, first
+    per_item = [i for i in counted_items if by_item[i]["per_item"]]
+    mirrored = (
+        await decision_sample.per_item_on_items(
+            org, namespace, adding.mirror, pinned(per_item), adding.plan
+        )
+        if per_item
+        else decision_sample.PerItemOn()
+    )
+    more = [
+        *_placed(labelled_decisions, by_item, counted_items, names),
+        *_placed(mirrored.found, by_item, counted_items, names),
+    ]
+    second = await half(
+        caller,
         counted_items,
-        [*_placed(found, by_item, counted_items, names), *per_item],
-        {d.id for d in per_item},
+        [*_placed(everyones, by_item, counted_items, names), *more],
+        {d.id for d in more},
     )
-    return stored, replace(caller, unchecked=on_items.unchecked)
+    return first, replace(second, unchecked=mirrored.unchecked)
 
 
 def _placed(

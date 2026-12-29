@@ -16646,10 +16646,10 @@ fn default_decision_sample_output_below_gate() -> Vec<String> {
 fn default_decision_sample_output_reported_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_decision_sample_output_per_item_counted() -> Integer {
+fn default_decision_sample_output_caller_counted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_decision_sample_output_per_item_unchecked() -> Integer {
+fn default_decision_sample_output_caller_unchecked() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_decision_sample_output_public_default_origins() -> Vec<String> {
@@ -20743,11 +20743,17 @@ fn default_proposal_policy_max_fails() -> Integer {
 fn default_proposal_policy_reject_after_fails() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_team_promotion_min_passes() -> Integer {
+    serde_json::from_str("2").expect("schema default")
+}
+fn default_team_promotion_min_contributors() -> Integer {
+    serde_json::from_str("1").expect("schema default")
+}
+fn default_proposal_policy_promotion() -> Option<TeamPromotion> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_proposals_output_policy() -> ProposalPolicy {
-    serde_json::from_str(
-        "{\"mode\":\"manual\",\"min_passes\":2,\"max_fails\":0,\"reject_after_fails\":0}",
-    )
-    .expect("schema default")
+    serde_json::from_str("{\"mode\":\"manual\",\"min_passes\":2,\"max_fails\":0,\"reject_after_fails\":0,\"promotion\":null}").expect("schema default")
 }
 fn default_memory_proposals_output_expiring_3d() -> Integer {
     serde_json::from_str("0").expect("schema default")

@@ -34543,8 +34543,8 @@ class KnowledgeSuitesDecisionSampleOutput(TypedDict, total=False):
     by_source: NotRequired[dict[str, "SourceFigures"]]
     below_gate: NotRequired[list[str]]
     reported_at: NotRequired[Optional[str]]
-    per_item_counted: NotRequired[int]
-    per_item_unchecked: NotRequired[int]
+    caller_counted: NotRequired[int]
+    caller_unchecked: NotRequired[int]
     public_default_origins: NotRequired[list[str]]
 
 
@@ -41724,6 +41724,16 @@ class ProposalPolicy(TypedDict, total=False):
     min_passes: NotRequired[int]
     max_fails: NotRequired[int]
     reject_after_fails: NotRequired[int]
+    promotion: NotRequired[Optional["TeamPromotion"]]
+
+
+class TeamPromotion(TypedDict, total=False):
+    "Publish eligible team copies on a passing grade. Omit to keep review manual."
+
+    key_prefix: Required[str]
+    topic: Required[str]
+    min_passes: NotRequired[int]
+    min_contributors: NotRequired[int]
 
 
 class MemoryProvenanceInput(TypedDict, total=False):

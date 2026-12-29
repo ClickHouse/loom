@@ -7493,6 +7493,9 @@ type TaxonomyCommunity = wire.TaxonomyCommunity
 // TaxonomyEntry is a model used by Loom operations.
 type TaxonomyEntry = wire.TaxonomyEntry
 
+// TeamPromotion is a model used by Loom operations.
+type TeamPromotion = wire.TeamPromotion
+
 // TemplateGeneration is a model used by Loom operations.
 type TemplateGeneration = wire.TemplateGeneration
 
