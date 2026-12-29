@@ -1368,6 +1368,7 @@ def _emit_mcp_event(
     )
 
     answer = team_part(result)
+    keep_names = ledger_keeps_result_names(op_name)
     emit_agent_event(
         op_name=op_name,
         identity=connection_identity(raw_args)
@@ -1383,10 +1384,11 @@ def _emit_mcp_event(
         error=error,
         answered=answered,
         keep_error_message=ledger_keeps_error_message(op_name),
-        keep_result_names=ledger_keeps_result_names(op_name),
+        keep_result_names=keep_names,
         impersonated_by=acting_party(current_auth()),
         server_fault=answered_unverified(),
-        withhold_args=not connection and ledger_withholds_arguments(raw_args, answer),
+        withhold_args=not connection
+        and ledger_withholds_arguments(raw_args, answer, keep_result_names=keep_names),
         **sli_columns(op_name, "mcp"),
     )
 

@@ -1,12 +1,14 @@
-"""The ledger row of a call whose arguments or answer name a per-item decision's key keeps no
-argument of the call: its `memory_key` column is empty, and its `args` hold no entry, digest,
-answer field or error message of the call, and say `args_withheld`, so a history policy leaf
-that compares arguments counts the row as a call it may ask about. That holds for a served
-call, one answered as for a missing key, one addressed by id whose answer names the key, a
-validation refusal and a call whose handler failed, over HTTP and MCP alike. A per-item key
-carries a digest of the list origin of the item its decision was mined from, and the row's
-readers are every reader of the collection it is filed in. A call of an ordinary key, a
-decision's of the whole collection included, keeps its key and its arguments."""
+"""The ledger row of a call whose arguments, or the answer fields the row copies, name a
+per-item decision's key keeps no argument of the call: its `memory_key` column is empty, and
+its `args` hold no entry, digest, answer field or error message of the call, and say
+`args_withheld`, so a history policy leaf that compares arguments counts the row as a call it
+may ask about. That holds for a served call, one answered as for a missing key, one addressed
+by id whose answer names the key, a validation refusal and a call whose handler failed, over
+HTTP and MCP alike. A per-item key carries a digest of the list origin of the item its
+decision was mined from, and the row's readers are every reader of the collection it is filed
+in. A call of an ordinary key, a decision's of the whole collection included, keeps its key
+and its arguments, and so does a call whose answer names a per-item key only in a field the
+row keeps a count of, such as the keys a `memory.ask` answer cites."""
 
 from __future__ import annotations
 
@@ -17,7 +19,9 @@ from pydantic import BaseModel
 
 from server.core.errors import register_exception_handler
 from server.core.event_source import ARGS_WITHHELD
+from server.memory.api.models_ask import MemoryAskOutput
 from server.memory.domain.decision_scope import decision_key, item_key
+from server.observability import event_args
 from server.operations import registry
 from server.transport import _common
 from tests.unit.nesting_transports import IDENT, Transports, probe, wire
@@ -64,14 +68,16 @@ class _Answer(BaseModel):
             id="answer-model",
         ),
         pytest.param({**IDENT, "memory_id": MEMORY_ID}, {"memory_key": ITEM}, id="answer-object"),
-        pytest.param({**IDENT}, {"found_keys": (PLAIN, ITEM)}, id="answer-list"),
+        pytest.param({**IDENT}, {"removed": (PLAIN, ITEM)}, id="answer-list"),
+        pytest.param({**IDENT}, {"prompt_blocks": {PLAIN: 3, ITEM: 120}}, id="answer-map-key"),
     ],
 )
 def test_a_call_that_names_a_per_item_key_keeps_no_argument(
     args: dict[str, Any], result: Any
 ) -> None:
     """Fails when a per-item key in an argument, at any depth or as an object's key, or in
-    a top-level field of the answer, a string or a list's, leaves the row its arguments."""
+    a top-level identifier field of the answer the row copies, a string, a list's or a
+    numeric map's key, leaves the row its arguments."""
     assert _common.ledger_withholds_arguments(args, result)
 
 
@@ -87,6 +93,16 @@ def test_a_call_that_names_a_per_item_key_keeps_no_argument(
         pytest.param({**IDENT, "query": f"what did {ITEM} decide"}, None, id="in-a-text"),
         # A row keeps no entry of an answer's nested fields, only counts of them.
         pytest.param({**IDENT}, {"results": [{"memory_key": ITEM}]}, id="answer-hit"),
+        # Nor of a top-level field outside `IDENTIFIER_KEYS`, such as the keys an ask cites.
+        pytest.param({**IDENT}, MemoryAskOutput(memory_keys=[PLAIN, ITEM]), id="answer-cited"),
+        pytest.param({**IDENT}, {"found_keys": (PLAIN, ITEM)}, id="answer-other-list"),
+        # A row keeps a list's first items, and a map's keys only when its values are numbers.
+        pytest.param(
+            {**IDENT},
+            {"removed": [PLAIN] * event_args._MAX_LIST_ITEMS + [ITEM]},
+            id="answer-past-list",
+        ),
+        pytest.param({**IDENT}, {"prompt_blocks": {ITEM: "text"}}, id="answer-text-map"),
         pytest.param({**IDENT, "memory_key": ITEM.upper()}, None, id="upper-case"),
     ],
 )
@@ -95,8 +111,20 @@ def test_a_call_that_names_no_per_item_key_keeps_its_arguments(
 ) -> None:
     """Fails when a call whose arguments and answer's fields name only ordinary keys, a
     decision's of the whole collection and a disambiguated one among them, or name a per-item
-    key only inside a text or a nested answer field, is filed with no argument."""
+    key only inside a text or in an answer field the row copies none of, is filed with no
+    argument."""
     assert not _common.ledger_withholds_arguments(args, result)
+
+
+def test_an_unplaced_row_reads_only_the_answer_fields_it_keeps() -> None:
+    """Fails when the answer of a call no check placed in a namespace, whose row keeps none
+    of the answer's names, withholds the arguments for a per-item key in a name field, or
+    keeps them for one in a field such a row keeps (`ledger_keeps_result_names`)."""
+    named = {"memory_key": ITEM}
+    assert not _common.ledger_withholds_arguments(IDENT, named, keep_result_names=False)
+    assert _common.ledger_withholds_arguments(IDENT, named)
+    mapped = {"prompt_blocks": {ITEM: 120}}
+    assert _common.ledger_withholds_arguments(IDENT, mapped, keep_result_names=False)
 
 
 @pytest.fixture
@@ -115,11 +143,17 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def _fail(inp: _Keyed) -> _Answer:
         raise RuntimeError(f"no row at {inp.memory_key}")
 
+    async def _cite(_inp: _Keyed) -> MemoryAskOutput:
+        return MemoryAskOutput(
+            answer="a", memory_keys=[PLAIN, ITEM], memory_key_versions=["1", "1"]
+        )
+
     ops = {
         "served": probe("test.item_key_get", _Keyed, _Answer, _get, writes=False),
         "missing": probe("test.item_key_miss", _Keyed, _Answer, _miss, writes=False),
         "by_id": probe("test.item_key_by_id", _ById, _Answer, _by_id, writes=False),
         "failed": probe("test.item_key_fails", _Keyed, _Answer, _fail, writes=False),
+        "cited": probe("test.item_key_cite", _Keyed, MemoryAskOutput, _cite, writes=False),
     }
     wired = wire(monkeypatch, list(ops.values()), rows)
     register_exception_handler(wired.app)
@@ -185,3 +219,18 @@ def test_the_row_of_a_call_naming_an_ordinary_key_keeps_it(
     assert row.args["memory_key"] == row.args["out_memory_key"] == PLAIN
     assert row.args["out_memory_id"] == MEMORY_ID
     assert "_sha256" in row.args
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_the_row_of_an_answer_citing_a_per_item_key_keeps_its_arguments(
+    env: dict[str, Any], transport: str
+) -> None:
+    """Fails when a call whose answer names a per-item key only among the keys a
+    `memory.ask` answer cites, of which its row keeps no entry, is filed with no argument,
+    or its row holds the key or its list origin's digest in any field."""
+    body = {**IDENT, "memory_key": PLAIN, "note": "n"}
+    row = _row(env, "cited", transport, body)
+    assert ARGS_WITHHELD not in row.args
+    assert row.args["memory_key"] == PLAIN
+    assert "_sha256" in row.args
+    assert ORIGIN_DIGEST not in repr(row)

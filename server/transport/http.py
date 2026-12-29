@@ -1348,6 +1348,7 @@ def _emit_event(
     # without one, for a key the row does not take and on a row that keeps no argument.
     memory_key = filed.get("memory_key", "")
     answer = private_notes.team_part(result)
+    keep_names = ledger_keeps_result_names(op.name)
     from server.auth.context import current_auth as _current_auth
 
     emit_agent_event(
@@ -1363,10 +1364,10 @@ def _emit_event(
         result=answer,
         error=error,
         keep_error_message=ledger_keeps_error_message(op.name),
-        keep_result_names=ledger_keeps_result_names(op.name),
+        keep_result_names=keep_names,
         answered=answered,
         server_fault=answered_unverified(),
-        withhold_args=ledger_withholds_arguments(raw_body, answer),
+        withhold_args=ledger_withholds_arguments(raw_body, answer, keep_result_names=keep_names),
         **sli_columns(op.name, "http"),
     )
 

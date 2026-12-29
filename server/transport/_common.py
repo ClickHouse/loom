@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
-from pydantic import BaseModel
 
 from server.auth.context import current_auth
 from server.auth.single_user import single_user_subject
@@ -31,7 +30,7 @@ from server.identity.domain.read_scope import ReadFilters, request_read_filters
 from server.memory.domain.decision_schema import is_item_key
 
 if TYPE_CHECKING:
-    from collections.abc import Container, Iterable
+    from collections.abc import Container
 
     from server.auth.jwt import AuthInfo
     from server.core.request_work import RequestWork
@@ -469,39 +468,34 @@ def ledger_keeps_result_names(op_name: str) -> bool:
     return not _unplaced(op_name)
 
 
-def ledger_withholds_arguments(args: Any, result: Any = None) -> bool:
+def ledger_withholds_arguments(
+    args: Any, result: Any = None, *, keep_result_names: bool = True
+) -> bool:
     """Whether the ledger row of a call keeps no argument of it, as the row of a call that
     touched a labelled row keeps none (`ledger.emit_agent_event`'s `withhold_args`): its
-    arguments `args` or its answer `result` name a per-item decision's key
-    (`decision_schema.is_item_key`). Such a key carries a digest of the list origin of the
-    item its decision was mined from, and the row's readers are every reader of the
-    namespace it is filed in, admitted to that item or not. So the row keeps no
+    arguments `args`, or the fields of its answer `result` the row copies, name a per-item
+    decision's key (`decision_schema.is_item_key`). Such a key carries a digest of the list
+    origin of the item its decision was mined from, and the row's readers are every reader
+    of the namespace it is filed in, admitted to that item or not. So the row keeps no
     `memory_key`, argument entry, digest of its arguments, answer field or error message,
     any of which could hold the key, and says so (`ARGS_WITHHELD`), so a history policy
     leaf that compares arguments counts it as a call it may ask about.
 
     The arguments are read at any depth, an object's keys among them: the digest covers
-    them all. The answer is read in its top-level fields, a string or a list's string, the
-    fields the row's answer entries come from (`event_args.project_result`). The key's
-    form alone decides, so the call of a served decision, of a refused one and of a kept
-    decision a widening moved into its collection with its key are filed alike."""
-    if _holds_item_key(args):
-        return True
-    if isinstance(result, BaseModel):
-        fields: Iterable[Any] = (getattr(result, name, None) for name in type(result).model_fields)
-    elif isinstance(result, dict):
-        fields = result.values()
-    else:
-        return False
-    return any(
-        _is_item_key(value)
-        or (isinstance(value, list | tuple) and any(_is_item_key(v) for v in value))
-        for value in fields
+    them all. The answer is read only in the texts its row's answer entries hold
+    (`event_args.result_identifier_texts`, with `keep_result_names` as the row takes it,
+    `ledger_keeps_result_names`): the strings of its top-level identifier fields such as
+    `memory_key`, a list's among them, and a numeric map's keys. A key elsewhere, such as among
+    the keys a `memory.ask` answer cites (`memory_keys`), leaves the row a count at most,
+    and withholding the arguments for it would make every history policy leaf that compares
+    them count the call as one it may ask about. The key's form alone decides, so the call
+    of a served decision, of a refused one and of a kept decision a widening moved into its
+    collection with its key are filed alike."""
+    from server.observability.event_args import result_identifier_texts
+
+    return _holds_item_key(args) or any(
+        is_item_key(text) for text in result_identifier_texts(result, names=keep_result_names)
     )
-
-
-def _is_item_key(value: Any) -> bool:
-    return isinstance(value, str) and is_item_key(value)
 
 
 def _holds_item_key(value: Any) -> bool:
@@ -515,7 +509,7 @@ def _holds_item_key(value: Any) -> bool:
             pending.extend(node.values())
         elif isinstance(node, list | tuple):
             pending.extend(node)
-        elif _is_item_key(node):
+        elif isinstance(node, str) and is_item_key(node):
             return True
     return False
 

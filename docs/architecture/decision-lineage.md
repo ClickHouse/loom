@@ -1859,13 +1859,17 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
 - **The request ledger.** A per-item key carries its list origin's digest, and a call's
   row in `loom.agent_events` is read by every reader of the collection it is filed in,
   admitted to the item or not. So the row of a call whose arguments, at any depth, or
-  whose answer's top-level fields name a per-item key
+  the answer fields the row copies name a per-item key
   (`decision_schema.is_item_key`, `_common.ledger_withholds_arguments`) keeps no argument
   of the call, as the row of a call that touched a labelled row keeps none: its
   `memory_key` is empty, its `args` hold no argument entry, digest, answer field or error
   message, and they say `args_withheld = "true"`, so a history policy leaf that compares
   arguments counts the row as a call it may ask about
   ([the request ledger of labelled rows](labels.md#the-request-ledger-of-labelled-rows)).
+  The answer fields a row copies are the strings of its top-level identifier fields, such
+  as `memory_key`, a list's among them, and a numeric map's keys
+  (`event_args.result_identifier_texts`). A key elsewhere in the answer, such as among the
+  keys a `memory.ask` answer cites, leaves the row a count at most and withholds nothing.
   The key's form decides, so a served call, a refused one and a call of a kept decision a
   widening moved into the collection with its key are filed alike, over HTTP and MCP.
 - **Item gone.** When the item a decision governs from leaves every read (its head in the
