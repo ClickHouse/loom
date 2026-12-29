@@ -1578,9 +1578,9 @@ def _readable_sets(
     shadows: dict[str, tuple[int, ...]] = {}
     kept_person_entries: dict[str, frozenset[str]] = {}
     for shadow, held in entered.items():
-        admitted = per_item.get(shadow, frozenset())
+        any_row = per_item.get(shadow, frozenset())
         own = own_only.get(shadow, frozenset())
-        readable = [s for s in held if not s.item_set_id or s.label_set_id in admitted]
+        readable = [s for s in held if not s.item_set_id or s.label_set_id in any_row]
         if readable:
             shadows[shadow] = tuple(s.label_set_id for s in readable)
         # A set read on the reader's own rows alone serves the reader's kept rows too: the
