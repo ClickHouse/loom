@@ -5268,6 +5268,7 @@ export interface ConflictRow {
   content_sha256?: string;
   sensitivity?: string;
   capture_origin?: string;
+  source_class?: string;
 }
 
 export interface ClaimOrder {
@@ -5323,6 +5324,7 @@ export interface ConflictCandidateMemory {
   value: Record<string, unknown> | unknown[] | string | number | boolean | null;
   pinned: boolean;
   created_at: string; // date-time
+  source_class?: string;
 }
 
 export interface ConflictRevisionSuggestion {

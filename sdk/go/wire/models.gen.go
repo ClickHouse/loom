@@ -6135,12 +6135,13 @@ type ConflictBulkResult struct {
 
 // ConflictCandidateMemory is a model used by Loom operations.
 type ConflictCandidateMemory struct {
-	LocalID   int64           `json:"local_id"`
-	MemoryID  string          `json:"memory_id"`
-	MemoryKey string          `json:"memory_key"`
-	Value     json.RawMessage `json:"value"`
-	Pinned    bool            `json:"pinned"`
-	CreatedAt string          `json:"created_at"`
+	LocalID     int64           `json:"local_id"`
+	MemoryID    string          `json:"memory_id"`
+	MemoryKey   string          `json:"memory_key"`
+	Value       json.RawMessage `json:"value"`
+	Pinned      bool            `json:"pinned"`
+	CreatedAt   string          `json:"created_at"`
+	SourceClass *string         `json:"source_class,omitempty"`
 }
 
 // ConflictRevisionSuggestion is a model used by Loom operations.
@@ -6177,6 +6178,7 @@ type ConflictRow struct {
 	ContentSHA256      *string                  `json:"content_sha256,omitempty"`
 	Sensitivity        *string                  `json:"sensitivity,omitempty"`
 	CaptureOrigin      *string                  `json:"capture_origin,omitempty"`
+	SourceClass        *string                  `json:"source_class,omitempty"`
 }
 
 // ConflictSourceCounts is a model used by Loom operations.

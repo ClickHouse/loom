@@ -54,7 +54,8 @@ async def list_conflicted(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Operator-surface listing: every conflicted row in the namespace that its label
-    scope admits, newest first. `before_version` cursor for pagination.
+    scope admits, newest first, each with the class it stores (`source_class`).
+    `before_version` cursor for pagination.
 
     Every located row is returned, so the caller's cursor is that of the located page.
     `value` is None for a high row, whose value is not fetched, and for a row whose
@@ -82,7 +83,7 @@ async def list_conflicted(
     located = await ch.query_all(
         f"""
         SELECT memory_id, memory_key, memory_type, version, agent, user_id, session_id,
-               pinned, created_at, valid_at, conflict_with, sensitivity,
+               pinned, created_at, valid_at, conflict_with, sensitivity, source_class,
                {CAPTURE_ORIGIN_SQL} AS capture_origin
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
@@ -408,7 +409,8 @@ async def revision_rows(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The target first, then its visible peers, newest first."""
+    """The target first, then its visible peers, newest first, each with the class it
+    stores (`source_class`)."""
     if pg.enabled():
         heads = await pg_memory.revision_heads(
             org, namespace, memory_id, peer_id=peer_id, scope=scope
@@ -427,10 +429,10 @@ async def revision_rows(
     return await ch.query_all(
         f"""
         SELECT toString(memory_id) AS mid, memory_key, value,
-               pinned, created_at, status, requires_review, conflict_with
+               pinned, created_at, status, requires_review, conflict_with, source_class
         FROM (
             SELECT memory_id, memory_key, value, pinned, created_at, status,
-                   requires_review, conflict_with
+                   requires_review, conflict_with, source_class
             FROM loom.memory FINAL
             WHERE org = {{org:String}}
               AND {names}

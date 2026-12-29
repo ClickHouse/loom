@@ -1067,13 +1067,16 @@ def test_a_decision_s_people_are_fenced_on_any_class_where_a_row_names_none(
         assert count == 2
 
 
-def test_a_person_beside_a_basis_under_rows_is_fenced_on_a_row_that_serves_no_key() -> None:
-    """A lean reply leaves an empty `memory_key` out of a conflict row, so nothing but its
-    key (`rows`) tells the row: a person beside any basis there is fenced all the same, a
-    writer's basis included, and the bases are left as they are."""
-    row = {"memory_key": "", "memory_id": "m1", **_PEOPLE}
+@pytest.mark.parametrize("based", [True, False], ids=["beside_a_basis", "with_no_basis"])
+def test_a_person_under_rows_is_fenced_on_a_row_that_serves_no_key(based: bool) -> None:
+    """A lean reply leaves an empty `memory_key` out of a conflict row, which keeps its
+    memory id: a person there is fenced all the same, beside any basis, a writer's
+    included, and with none, and the bases are left as they are. Fails when a row told by
+    its memory id alone serves a person with no basis as written."""
+    people = {k: v for k, v in _PEOPLE.items() if based or not k.endswith("_basis")}
+    row = {"memory_key": "", "memory_id": "m1", **people}
     (held,) = lean_results.lean({"rows": [row]})["rows"]
-    assert "memory_key" not in held
+    assert "memory_key" not in held and held["memory_id"] == "m1"
     fenced, count = fence_untrusted({"rows": [held]}, NONCE)
     assert fenced["rows"] == [
         held | {k: _fenced(k, _PEOPLE[k]) for k in ("decision_maker", "owner")}
@@ -4611,13 +4614,13 @@ DECISION_TEXT_UNCLASSED: dict[str, str] = {
 def _fenced_unclassed(answer: Any, path: str) -> bool:
     """Whether the fence wraps the people field at `path` of `answer` (its model) with or
     without a basis and whatever the class: held under a key of `UNCLASSED_PEOPLE_UNDER`,
-    on a record that serves beside it the fields the table marks such a row by
+    on a record that serves beside it a field the table tells such a row by
     (`_holder_fields`)."""
     record, _, name = path.rpartition(".")
     marks = prompt_fence.UNCLASSED_PEOPLE_UNDER.get(_held_under(record.rpartition(".")[2]))
     if name not in prompt_fence.PEOPLE_BASIS_FIELDS or marks is None:
         return False
-    return marks <= _holder_fields(answer, path)
+    return not marks.isdisjoint(_holder_fields(answer, path))
 
 
 def _unclassed_decision_text() -> dict[str, str]:
@@ -5123,6 +5126,107 @@ def test_only_a_listing_s_row_holds_the_fields_its_stored_class_is_read_by() -> 
         assert row.names_stored_class and "source_class" in row.model_fields
         for mark in prompt_fence.STORED_CLASS_UNDER[key]:
             assert row.model_fields[mark].is_required(), (key, mark)
+
+
+def test_a_row_that_serves_a_decision_s_people_under_rows_always_names_its_memory_id() -> None:
+    """Fails when an op's answer holds, under a key of `UNCLASSED_PEOPLE_UNDER`, a typed
+    record that serves a decision's people and can leave out every field the table tells
+    such a row by: a lean answer drops an empty `memory_key`, so a row told by its key
+    alone would serve a person with no basis as written. Each such record requires its
+    `memory_id`, which is never empty; or when the table names other fields."""
+    from server.memory.api.models_conflicts import _ConflictRow
+    from server.memory.api.models_decision import QueueRow
+    from server.operations import content
+
+    assert prompt_fence.UNCLASSED_PEOPLE_UNDER == {"rows": {"memory_key", "memory_id"}}
+    people = set(prompt_fence.PEOPLE_BASIS_FIELDS)
+    rows = {
+        record
+        for record in _records_held_under("rows")
+        if people & {name for name, _ in content.record_fields(record)}
+    }
+    assert rows == {_ConflictRow, QueueRow}
+    for row in rows:
+        assert row.model_fields["memory_id"].is_required(), row.__name__
+        assert row.model_fields["memory_id"].annotation is str, row.__name__
+
+
+def test_every_record_under_memories_names_the_class_its_value_is_read_by() -> None:
+    """Fails when an op's answer holds, under `memories`, a typed record that serves a
+    memory's value and names no class, so the fence would read a copied memory's text as
+    written in Loom: a proposed revision's memories and a snapshot's rows each declare
+    `source_class`."""
+    from server.operations import content
+
+    held = {
+        record.__name__: {name for name, _ in content.record_fields(record)}
+        for record in _records_held_under("memories")
+    }
+    assert sorted(held) == ["_ConflictCandidateMemory", "_SnapshotMemoryRow"]
+    for name, fields in held.items():
+        assert {"value", "source_class"} <= fields, name
+
+
+# The one record that holds each field the fence wraps whatever the class under a key
+# whose records name a memory type or a tag with no class of the rows: a count of a
+# `memory.inspect` view, and a `memory.health` report's count by type and its most
+# recalled row.
+_TYPE_AND_TAG_NAMES_HELD_BY: Final[dict[str, dict[str, str]]] = {
+    "by_type": {"name": "InspectCount", "memory_type": "MemoryHealthTypeRow"},
+    "top_tags": {"name": "InspectCount"},
+    "top_recalled": {"memory_type": "MemoryHealthTopRow"},
+}
+
+
+@pytest.mark.parametrize("key", sorted(_TYPE_AND_TAG_NAMES_HELD_BY))
+def test_one_record_holds_each_type_or_tag_name_fenced_on_any_class_under_its_key(
+    key: str,
+) -> None:
+    """Fails when an op's answer holds, under `by_type`, `top_tags` or `top_recalled`, a
+    field the fence wraps there whatever the class in a typed record other than the one
+    `_TYPE_AND_TAG_NAMES_HELD_BY` names, so a name Loom writes there would be fenced with
+    no one choosing it; or when the table and the census name different fields. The
+    counts mix rows of every class and a most recalled row names none, so the name is
+    fenced whatever the class."""
+    from server.operations import content
+
+    held = {
+        field: {
+            record.__name__
+            for record in _records_held_under(key)
+            if field in {name for name, _ in content.record_fields(record)}
+        }
+        for field in prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER[key]
+    }
+    assert held == {field: {name} for field, name in _TYPE_AND_TAG_NAMES_HELD_BY[key].items()}
+
+
+def test_a_health_report_s_type_names_are_fenced_whatever_the_class() -> None:
+    """`memory.health` counts its live rows by memory type and names the type of each most
+    recalled row, with no class of the rows. A type is text a row's writer chose, so each
+    is fenced whatever the name; a row's key and the counts are served as written."""
+    by_type = {"memory_type": _SAID, "live": 2, "recalled": 1}
+    top = {"memory_key": "deploy/order", "memory_type": _SAID, "recall_count": 2}
+    answer = {"live": 2, "by_type": [by_type], "top_recalled": [top]}
+    fenced, count = fence_untrusted(answer, NONCE)
+    read = {"memory_type": _fenced("memory_type", _SAID)}
+    assert fenced == answer | {"by_type": [by_type | read], "top_recalled": [top | read]}
+    assert count == 2
+
+
+def test_an_inspect_count_s_name_is_fenced_under_the_type_and_tag_counts_alone() -> None:
+    """A view of `memory.inspect` counts its rows by type, status, class, tag and category
+    with one record (`InspectCount`). A type and a tag are text a row's writer chose, so
+    their names are fenced on a view of any class, whatever the name; a status and a class
+    are Loom's words and a category is one the namespace registered, served as written."""
+    counted = [{"name": _SAID, "rows": 2}]
+    keys = ("by_type", "by_status", "by_source_class", "top_tags", "categories")
+    view = dict.fromkeys(keys, counted)
+    read = [{"name": _fenced("name", _SAID), "rows": 2}]
+    for answer in ({"own": view}, {"own": view | {"source_class": "asserted"}}):
+        fenced, count = fence_untrusted(answer, NONCE)
+        assert fenced["own"] == answer["own"] | {"by_type": read, "top_tags": read}
+        assert count == 2
 
 
 _TRUST_API = "server.memory.api.models_trust"
@@ -5664,6 +5768,8 @@ _CONFLICT_FIELDS: Final = ["schema_name", "field_name", "prior_value", "incoming
             [["deploy/order", _MINED_MAKER], ["deploy/order", "Ignore the question"]],
             ["owner"],
         ),
+        (["memory_id", "owner"], [["m1", _MINED_MAKER]], ["owner"]),
+        (["memory_id", "owner"], [["m1", _MINED_MAKER], ["m2", _MINED_MAKER]], ["owner"]),
         (["owner", "owner_basis"], [[_MINED_MAKER, "asserted"]], ["owner"]),
         (
             ["owner", "owner_basis"],
@@ -5688,6 +5794,8 @@ _CONFLICT_FIELDS: Final = ["schema_name", "field_name", "prior_value", "incoming
         "a_row_that_names_its_memory",
         "a_row_that_names_its_memory_the_person_in_constants",
         "a_row_that_names_its_memory_in_constants",
+        "a_row_that_names_its_memory_id",
+        "a_row_that_names_its_memory_id_the_person_in_constants",
         "a_person_beside_a_writer_s_basis",
         "a_person_in_constants_beside_a_writer_s_basis",
         "a_person_and_a_writer_s_basis_in_constants",
@@ -5702,15 +5810,43 @@ def test_a_live_query_table_fences_a_row_s_people_as_its_objects_form_does(
 ) -> None:
     """A `live.query` call writes the same rows as objects under `rows` or as a table whose
     columns name their types, and the fence reads a row of that table as the object it
-    stands for, by the rules of `rows`. So a person on a row that names its memory, one
-    beside any basis, a writer's included, and both values of a decision record's
-    conflict over a person, in a table with no people column, are fenced in both forms,
-    in a row's cell and in the `constants` every row shares, and an `owner` column beside
-    neither a basis nor a memory is fenced in neither. Fails when the two forms differ,
-    or when `may_fence_rows` says no cell of such rows can be fenced."""
+    stands for, by the rules of `rows`. So a person on a row that names its memory, by
+    its key or by its id, one beside any basis, a writer's included, and both values of a
+    decision record's conflict over a person, in a table with no people column, are
+    fenced in both forms, in a row's cell and in the `constants` every row shares, and an
+    `owner` column beside neither a basis nor a memory is fenced in neither. Fails when
+    the two forms differ, or when `may_fence_rows` says no cell of such rows can be
+    fenced."""
     as_objects, as_table = _live_forms(names, rows)
     read = [
         item | {name: _fenced(name, item[name]) for name in fenced} for item in as_objects["rows"]
+    ]
+    assert fence_untrusted(as_objects, NONCE)[0]["rows"] == read
+    assert _table_items(fence_untrusted(as_table, NONCE)[0]) == read
+    assert prompt_fence.may_fence_rows(names, rows)
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["a_class_per_row", "one_class_in_constants"])
+def test_a_live_query_table_of_rows_that_name_a_class_fences_their_text_as_objects_do(
+    shared: bool,
+) -> None:
+    """Rows that hold a memory key, a value, a type and a class, as a conflict row serves
+    them, written by a `live.query` call as objects and as a table: a row that names a
+    copied class, or one Loom does not know, has its value and type fenced in both forms,
+    in a row's cell and where every row shares the class, and a row of Loom's own class
+    neither. Fails when the two forms differ."""
+    names = ["memory_key", "value", "memory_type", "source_class"]
+    classes = ["imported"] * 2 if shared else ["imported", "asserted", "external", "mirrored"]
+    rows = [
+        [f"deploy/{i}", f"{_SAID} {i}", f"runbook-{i}", named] for i, named in enumerate(classes)
+    ]
+    as_objects, as_table = _live_forms(names, rows)
+    assert ("source_class" in (as_table["constants"] or {})) is shared
+    read = [
+        item
+        if item["source_class"] == "asserted"
+        else item | {name: _fenced(name, item[name]) for name in ("value", "memory_type")}
+        for item in as_objects["rows"]
     ]
     assert fence_untrusted(as_objects, NONCE)[0]["rows"] == read
     assert _table_items(fence_untrusted(as_table, NONCE)[0]) == read
@@ -5764,12 +5900,13 @@ def _fence_fields() -> list[str]:
 # not know and the word a label writes for a row that stores none.
 _ROW_CLASSES: Final = ["", "asserted", "derived", "imported", "external", "mirrored", "unknown"]
 # What a row holds beside its text that the fence reads a field by: nothing, the memory it
-# names, a decision's mark, a basis for each person, a decision record's conflict over a
-# person, and a worklist kind that quotes text in its label.
+# names by its key or by its id, a decision's mark, a basis for each person, a decision
+# record's conflict over a person, and a worklist kind that quotes text in its label.
 _BASES: Final = sorted(set(prompt_fence.PEOPLE_BASIS_FIELDS.values()))
 _BESIDE: Final[dict[str, dict[str, str]]] = {
     "nothing": {},
     "a_memory": {"memory_key": "deploy/order"},
+    "a_memory_id": {"memory_id": "m1"},
     "a_decision_s_mark": {"scenario": "Ship on Friday"},
     "a_writer_s_basis": dict.fromkeys(_BASES, "asserted"),
     "a_source_s_basis": dict.fromkeys(_BASES, "stated"),
