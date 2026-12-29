@@ -1065,6 +1065,22 @@ uses that abbreviation as a parameter name. The method must assign the
 parameter directly to the field on the record or a copy. Other uses of
 the parameter rule out that match.
 
+For a Go list that stays unchanged after a conversion fails, give the
+integer type and the comma-separated input. For example, “My list of
+unsigned 8-bit levels stays unchanged after I enter 4,256. Where is the
+update deferred, and how does the error distinguish overflow from
+invalid syntax?” The last number must be outside the stated range and
+the earlier numbers must fit.
+
+With the Python SDK's `scip` extra, the local catalog can suggest the
+reader and the error formatter in another file. It checks that the
+reader fills a temporary slice, publishes it only after the loop and
+returns the failed element and its parse error together. The formatter
+must check that error for `strconv.ErrRange`. The catalog declines a
+competing conversion or a collection name that points elsewhere. It
+checks one Go package of up to 64 implementation files and 256 KiB of
+source.
+
 A Go question such as “Where does the worker catch and report shutdown
 callback panics?” can identify the file that protects each callback.
 With `include_links=True` and the Python SDK's `scip` extra, the catalog checks

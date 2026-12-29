@@ -1284,6 +1284,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "ranked: `decision_mirror.Admission.admit` judges each one against its item's list; it returns "
         "no row"
     ),
+    "server.memory.store.proposals:promotion_groups": (
+        "the groups of identical shared proposals the team publication rule judges, at "
+        "selection and again under the rule claim: the owner's rule decides for the namespace "
+        "whichever grade or curator pass runs it, so a fact, a rejected copy or a copy the "
+        "grader is not served still holds or joins its group; the write accepts only each "
+        "group's first key, carrying that row's label columns, and checks the others "
+        "unchanged, and `run.grade` answers that key alone, one its graded runs used"
+    ),
 }
 
 # The exempt functions that call the label condition only to order the rows they read, never
