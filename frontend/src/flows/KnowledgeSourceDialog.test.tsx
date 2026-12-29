@@ -1768,6 +1768,40 @@ describe("CheckSourceDialog", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
+  // Fails when a check at a daily allowance of 0, under which nothing is transcribed,
+  // shows that line as plain text rather than as the warning the File types line promises.
+  it("shows a daily allowance of 0 as a warning on a source's check", async () => {
+    vi.mocked(checkKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      reachable: true,
+      documents: 40,
+      more: false,
+      sample: ["Storage design"],
+      summary: "",
+      checked_at: "2026-11-01T00:00:00Z",
+      // A source that transcribes each file once fits any quota, so no other line warns.
+      transcription: {
+        ...TRANSCRIPTION,
+        audio_hours_per_window: null,
+        window_days: null,
+        daily_quota_hours: 0,
+        fits: true,
+        backfill_days_at_quota: null,
+      },
+    });
+    render(<CheckSourceDialog open onOpenChange={() => {}} {...NS} name="design-docs" />);
+    expect(await screen.findByText(/Reachable: it lists 40 documents/)).toBeInTheDocument();
+    const quota = screen.getByText(/^Each audio or video file is transcribed once/);
+    expect(quota.closest("[data-testid='click-alert']")).toBeNull();
+    const warning = screen.getByText(
+      "First sync: about 30.0 h of audio, and this namespace transcribes nothing until " +
+        "knowledge_stt_daily_audio_seconds is raised.",
+    );
+    expect(warning.closest("[data-testid='click-alert']")).not.toBeNull();
+    expect(screen.getAllByTestId("click-alert")).toHaveLength(1);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
   it("says when a source's transcription projection could not be read", async () => {
     vi.mocked(checkKnowledgeSource).mockResolvedValue({
       name: "design-docs",

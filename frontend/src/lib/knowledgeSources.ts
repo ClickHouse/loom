@@ -4296,8 +4296,9 @@ const MEDIA_KINDS = ["audio", "video"] as const;
  *  deployment has a transcriber it can run or pay for and a daily allowance for it (a
  *  namespace whose daily quota is 0 transcribes nothing). Check's transcription lines warn
  *  when it has no transcriber (`route` none or unpriced), for a shared source and a
- *  connected one alike; a connected one's Check counts nothing, so it shows no estimate.
- *  "" when the field names neither kind. */
+ *  connected one alike, and, for a shared one, when the namespace's daily quota is 0; a
+ *  connected one's Check counts nothing, so it shows no estimate. "" when the field names
+ *  neither kind. */
 export function mediaKindsNotice(include: readonly string[]): string {
   const kinds = MEDIA_KINDS.filter((k) => include.includes(k));
   if (!kinds.length) return "";
@@ -4351,7 +4352,7 @@ export function allFileTypesChecked(text: string): boolean | "indeterminate" {
  *  later server reads is pulled only once an admin names it. Unticked, it holds `before`,
  *  the field as it stood at the tick, when that passes the field's checks, and the default
  *  types otherwise, so it never ends empty. */
-export function pressAllFileTypes(text: string, before = ""): string {
+export function pressAllFileTypes(text: string, before: string): string {
   if (allFileTypesChecked(text) !== true) return fileTypePatterns(ALL_FILE_TYPES);
   return fileTypesProblem(before) ? DEFAULT_FILE_TYPES : before;
 }
@@ -6245,8 +6246,9 @@ const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_c
 /** What a transcription projection says, the CLI's sentences (`_projection_lines`): the
  *  hours a window transcribes against the namespace's daily quota (for a Drive source that
  *  transcribes each file once, that it does), the first sync's (Drive) or backfill's
- *  (recording) hours, days and cost, and a warning when the quota does not cover a window;
- *  in place of them one warning when no transcriber, or no price, would take the media.
+ *  (recording) hours, days and cost, a warning at a daily quota of 0, which transcribes
+ *  nothing, and a warning when the quota does not cover a window; in place of them one
+ *  warning when no transcriber, or no price, would take the media.
  *  "At least" in place of "about" for a floor (`cut`), "about" for an estimate
  *  (`estimated`), else "at most" for a recording source that keeps the store's own meeting
  *  transcripts, with a line saying why. With none, the one line saying it could not be
@@ -6309,7 +6311,7 @@ export function transcriptionLines(
       t.backfill_days_at_quota == null
         ? `${first}${cost}, and this namespace transcribes nothing until knowledge_stt_daily_audio_seconds is raised.`
         : `${first}, about ${projectedDays(t.backfill_days_at_quota)} at the daily quota${cost}.`,
-    warning: false,
+    warning: t.backfill_days_at_quota == null,
   });
   if (t.meeting_transcripts)
     lines.push({
