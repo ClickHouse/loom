@@ -318,8 +318,10 @@ def _supported_call(
             and _mentions(target, b)
             and not _in_code(caller, call, (a | b) - report - edge.terms)
             and any(
-                not _in_code(caller, call, part) and not _in_code(target, definition, part)
-                for part in (a, b)
+                _mentions(target, part)
+                and not _in_code(caller, call, part)
+                and not _in_code(target, definition, part)
+                for part in (a - report, b - report)
             )
         )
     # A caller outside the preview needs independent support on

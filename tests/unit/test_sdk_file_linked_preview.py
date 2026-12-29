@@ -927,12 +927,13 @@ async def test_a_shared_inspection_still_requires_the_same_query_scope_and_revis
     ],
 )
 @pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("repeated", ["amount", "parcel amount", "handling charge"])
 async def test_unrelated_call_cannot_borrow_a_distant_implementation(
-    note: str, supported: bool, reverse: bool
+    note: str, supported: bool, reverse: bool, repeated: str
 ) -> None:
     query = (
         "I see a handling charge when I submit a parcel. Where does checkout add the weight, "
-        "and how does the invoice calculation round the amount?"
+        f"and how does the invoice calculation round the {repeated}?"
     )
     value = "amount + read_weight(parcel)" if supported else "read_weight(parcel)"
     files = {
