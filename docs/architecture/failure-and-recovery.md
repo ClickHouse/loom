@@ -1922,11 +1922,11 @@ clears the mark, and leaves `term_df` equal to the recount from live postings ([
 recount](content-shards.md#the-daily-recount)).
 
 The full timelines run each night and on dispatch. Each phase has a budget
-(`schedule.py`), which adds up to an hour on Lite and two and a half to four and a half hours on the others. A
-pull request that changes the gate runs `--self-check` on each profile, which plants a
-violation of each invariant and of the store comparison the profile checks, a cold
-search included on content shards, and passes only when the gate names each of them and
-nothing else.
+(`schedule.py`), which adds up to an hour on Lite and two and a half to just over four
+hours on the others. A pull request that changes the gate runs `--self-check` on each
+profile, which plants a violation of each invariant and of the store comparison the
+profile checks, a cold search included on content shards, and passes only when the gate
+names each of them and nothing else.
 
 ### Hosted rungs
 
