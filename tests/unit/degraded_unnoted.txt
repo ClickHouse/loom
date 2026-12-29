@@ -951,7 +951,7 @@ server/memory/app/search/telemetry.py::_staged::1                               
 server/memory/app/search/telemetry.py::_start_actual_work::1                           telemetry
 server/memory/app/search/telemetry.py::_trace_operation::1                             telemetry
 server/memory/app/search/telemetry.py::search_shape_sha256::1                          telemetry
-server/memory/app/search/term_leg.py::named_definitions::timeout::1                    noted_by_caller  # returns timed_out: term_leg._read notes memory.search: term_definitions_withheld, glossary_search._outcome notes knowledge.search: glossary_withheld
+server/memory/app/search/term_leg.py::named_definitions::timeout::1                    noted_by_caller  # returns timed_out: term_leg._read notes memory.search: term_definitions_withheld, glossary_search.outcome notes knowledge.search: glossary_withheld
 server/memory/app/search/type_check.py::_read_sets::1                                  noted_by_caller  # past its row cap every namespace's legs read every type: TypeScope.answer names each in type_check.ranked_only (taken_up.finish and private.name_home add those read beside the search) and the home search's score_explanation says so; any other failure raises entity_types_unread
 server/memory/app/search/user_contradicted.py::_load::1                                logged_only_nonanswer  # the deferred load of the contradicted map, shared by the namespace's readers and bound to no op: a failed read marks nothing and is not cached
 server/memory/app/search/verdict.py::_flag_below_threshold::1                          full_answer_fallback

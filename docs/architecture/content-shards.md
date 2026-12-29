@@ -1130,6 +1130,44 @@ no Keeper for a statement across it, is one server and kills it itself, as it do
 `ch_cluster` of '', and a statement it finds already ended needs no kill. A hedge never goes
 to the writer service.
 
+### The glossary leg
+
+A content search matches its query against governed definitions as knowledge.search's
+glossary pass does ([matching the namespace's
+glossary](../features/knowledge.md#matching-the-namespaces-glossary)) when its request sends
+`glossary: true`, or sends none while `content_search_glossary` is on
+(`server/knowledge/app/content_glossary.py`). It compares the definitions of
+`glossary_namespaces`, or of the addressed namespace, and checks each as a read before
+anything is read: one the caller may not read refuses the search with 403. The match
+(`named_definitions`, under the term leg's limits) starts with the search, beside its scope
+resolution and its embeds, and the candidate statements wait for it at most
+`memory_term_leg_wait_ms` after the embeds are done, and never past their cut-off. A match
+not done by then is cancelled: the statements go without the names, the answer's `glossary`
+block says `timed_out`, and the coverage's knowledge entry says the deadline cut the answer.
+The pass's own rules decide the block's status, its receipts and the other names
+(`glossary_search.decide`), so the two searches agree on what a query names. An answer whose
+scope resolved no namespace searched nothing and carries no block.
+
+Under `expanded`, the lexical leg of each shard's one candidate statement also looks for the
+first `content_glossary_names_max` of the other names, leaving out a name too short to index
+(`content_glossary.synonyms`). The query is scored as though it named the definition's term:
+the term's words take the place of the name the query holds, and in a passage each
+occurrence of another name counts as one occurrence of each of the term's words, so a
+passage that says another name twice scores as one that says the term twice. A name of
+several words occurs as often as its rarest word, as a posting holds no positions. Each of
+the term's words takes its document frequency plus each name's, and the names' words are
+read in the term statistics and the postings as the query's are (`content_glossary.summed`).
+Completion counts the names the same way from `chunk_terms`.
+
+A passage that holds none of the query's own words was found by the names alone; with no
+vector rank in fusion it is glossary-only. It must hold every word of a name the query does
+not hold, and each statement returns at most `glossary_search.glossary_room` of them, a
+quarter of the page and at least one, beside its best lexical candidates. The page serves at
+most that many, walking past the others. A glossary-only passage is served with
+`glossary_name`, the first name its opened text holds whole, as the pass serves its own; one
+whose text holds none is dropped, and the page walks on once from where it stopped and reads
+the source keys of what it then serves.
+
 ## Get, list and grep
 
 A content namespace's reads by address (`server/knowledge/app/shard_reads.py`) run under the

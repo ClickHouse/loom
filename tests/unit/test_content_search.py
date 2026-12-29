@@ -1128,7 +1128,7 @@ async def test_the_source_key_read_answers_by_the_deadline(
     lost = app._Lost()
     by_ns = {NS: _entry("docs", NS, 1)}
     at = asyncio.get_running_loop().time() + 0.05
-    assert await app._hits("acme", page, by_ns, lost, at) == []
+    assert await app._hits("acme", page, by_ns, lost, at) == ([], set())
     assert lost.cut and not lost.failed
 
 
