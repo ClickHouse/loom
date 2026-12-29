@@ -734,9 +734,11 @@ that org's admins gave it, audited in the org.
 - **The deployment's own reads are platform ops.** `audit.mirror_purges` lists a mirror's
   purge rows (`audit.list` no longer takes a `mirror_purges` field and names it in
   `ignored_args`), `/v1/admin/credentials.list` lists the deployment's own credentials and
-  no org's, which `credentials.list` no longer does, and `/v1/admin/model_calls.set` sets an
-  org's model-call lock, which `org.set_model_calls` no longer takes. `/v1/admin/bots.list`
-  admits an org admin of the org or a platform admin.
+  no org's, which `credentials.list` no longer does, `/v1/admin/vector_search.report` lists
+  every org's vector scopes past their method's threshold, which
+  `knowledge.vector_search_report` lists of one org alone, and `/v1/admin/model_calls.set`
+  sets an org's model-call lock, which `org.set_model_calls` no longer takes.
+  `/v1/admin/bots.list` admits an org admin of the org or a platform admin.
 - **Instance transfers still carry whole orgs.** `instance.export`, `instance.import`, their
   parts (`instance.bundle.get_part` and `.put_part`) and `instance.transfer.get` and `.list`
   are platform ops ([sensitivity](#sensitivity)): a bundle holds every row of the
@@ -805,47 +807,47 @@ A closed namespace takes no join, and to a caller with no grant or request there
 `namespace.browse` leave it out, but for a flat admin (the adopt path; a delegated token
 only where its creator holds an admin grant in the org, `authz.lists_as_flat_admin`). So
 a closed repository's refusals carry no join hint, and a token whose claim does not cover
-it is refused in a missing name's words. A scoped token's grant hint stays where its claim names the repository, since a
-grant admits there. The gate reads the rule from the org's classification snapshot, read
-before the refusal, which notes each closed row (`directory().may_be_closed`). With no
-snapshot held, or one whose read began `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` or longer
-ago, every repository may be closed: no repository's refusal has the join hint, and a
-token whose claim does not cover the repository is refused in a missing name's words.
-Under Postgres so may a repository a notice named since the snapshot was read, and every
-repository while a move that names no row has left the head with no snapshot of the org,
-until the row is read again. The MCP namespace screen keeps a closed namespace from such
-a caller as it keeps a restricted one, unless the token's claim names it, which the
-gate's refusal answers (`namespace_membership.kept_from`): a near name or a branch
-spelling resolves past it. A missing name's suggestions leave a closed or restricted
-namespace out unless the claim names it or the caller's own sign-in holds a live grant there
-(`authz.naming_predicate`), for a member's other tokens too, which find it in `code.repos`
-(`namespace_resolve.suggestable`), and past that staleness limit they leave out every
-namespace the claim does not name and the caller's sign-in holds no live grant on. Only a
-code read of a missing name that is near no suggestion is offered such a namespace: the
-repository of its own connection (`X-Loom-Code-Scope`, else `X-Loom-Repo`), where the caller
-is told of it (`source.resolve_code_source`). A code call that names no namespace, where the
-deployment sets no default one, is refused naming the code namespaces the caller reads in
-the org the call acts in: the entries `code.repos` lists to it as readable
-(`repos.readable_namespaces`), never one it lists request-only or leaves out. The directory
-is read for that org's entries alone: no statement of the lookup names another org's. A call
-that names no namespace draws no rate-limit bucket, so the lookup draws `code.repos`'
-buckets itself before it reads anything, from a slot of its own per caller and in that org
-(`source.code_names_rate_limit`). With those empty, or the limiter failing, nothing is read:
-the refusal points to `code.repos` and carries no `namespaces`, where an empty list says the
-caller reads none. For an MCP connection that says nothing of its checkout the same lookup,
-under the same buckets, also gives the repositories its startup instructions name and the
-only readable one, which answers its code reads (`source.readable_code`). It is kept for 60
-seconds per org, token and subject, never when it is empty or a read of it failed, and
-decides no access: the gate authorizes each call on the namespace it gives, so a grant
-revoked since is refused. What is kept is the caller's own. A default of the deployment that
-such a connection's caller cannot read is passed over: its only readable repository answers,
-or the refusal names those it reads (`gates._default_not_read`), and a caller that reads
-none is refused on the default. A call with no token gets a repository this way only on a
-single-user server, where it reads them all; a server that signs its callers in gives it
-none, its MCP endpoint in `open` mode included. A call for an audience is never answered
-from the only readable repository, and its refusal looks up the namespaces both the caller
-and the audience read. A token bound to an audience, and a bot that must name one, are told
-of no repository at startup.
+it is refused in a missing name's words. A scoped token's grant hint stays where its claim
+names the repository, since a grant admits there. The gate reads the rule from the org's
+classification snapshot, read before the refusal, which notes each closed row
+(`directory().may_be_closed`). With no snapshot held, or one whose read began
+`LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` or longer ago, every repository may be closed: no
+repository's refusal has the join hint, and a token whose claim does not cover the
+repository is refused in a missing name's words. Under Postgres so may a repository a notice
+named since the snapshot was read, and every repository while a move that names no row has
+left the head with no snapshot of the org, until the row is read again. The MCP namespace
+screen keeps a closed namespace from such a caller as it keeps a restricted one, unless the
+token's claim names it, which the gate's refusal answers (`namespace_membership.kept_from`):
+a near name or a branch spelling resolves past it. A missing name's suggestions leave a
+closed or restricted namespace out unless the claim names it or the caller's own sign-in
+holds a live grant there (`authz.naming_predicate`), for a member's other tokens too, which
+find it in `code.repos` (`namespace_resolve.suggestable`), and past that staleness limit
+they leave out every namespace the claim does not name and the caller's sign-in holds no
+live grant on. Only a code read of a missing name that is near no suggestion is offered such
+a namespace: the repository of its own connection (`X-Loom-Code-Scope`, else `X-Loom-Repo`),
+where the caller is told of it (`source.resolve_code_source`). A code call that names no
+namespace, where the deployment sets no default one, is refused naming the code namespaces
+the caller reads in the org the call acts in: the entries `code.repos` lists to it as
+readable (`repos.readable_namespaces`), never one it lists request-only or leaves out. The
+directory is read for that org's entries alone: no statement of the lookup names another
+org's. A call that names no namespace draws no rate-limit bucket, so the lookup draws
+`code.repos`' buckets itself before it reads anything, from a slot of its own per caller and
+in that org (`source.code_names_rate_limit`). With those empty, or the limiter failing,
+nothing is read: the refusal points to `code.repos` and carries no `namespaces`, where an
+empty list says the caller reads none. For an MCP connection that says nothing of its
+checkout the same lookup, under the same buckets, also gives the repositories its startup
+instructions name and the only readable one, which answers its code reads
+(`source.readable_code`). It is kept for 60 seconds per org, token and subject, never when
+it is empty or a read of it failed, and decides no access: the gate authorizes each call on
+the namespace it gives, so a grant revoked since is refused. What is kept is the caller's
+own. A default of the deployment that such a connection's caller cannot read is passed over:
+its only readable repository answers, or the refusal names those it reads
+(`gates._default_not_read`), and a caller that reads none is refused on the default. A call
+with no token gets a repository this way only on a single-user server, where it reads them
+all; a server that signs its callers in gives it none, its MCP endpoint in `open` mode
+included. A call for an audience is never answered from the only readable repository, and
+its refusal looks up the namespaces both the caller and the audience read. A token bound to
+an audience, and a bot that must name one, are told of no repository at startup.
 
 So no refusal offers a remedy that would not admit the call, with three windows. The join
 hint reads a namespace's kind from this process's snapshot

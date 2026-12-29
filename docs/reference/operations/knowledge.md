@@ -3772,7 +3772,7 @@ List the vector scopes past their method's report share, or whose graph is not h
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `org` | `str \| None` | `None` | The org whose scopes are listed; null lists every org's, for a platform admin only. |
+| `org` | `str \| None` | `None` | The org whose scopes are listed, which the op requires; null (every org's) is served only by /v1/admin/vector_search.report, to a platform admin. |
 | `vector_class` | `Literal['documents', 'memory', 'code', 'conversations', 'entities', 'tracker', 'other'] \| None` | `None` | Only this vector class's scopes; null lists every class. |
 | `cursor` | `str \| None` | `None` | `next_cursor` of the page before; null for the first page. |
 | `page_size` | `int` | `50` | Entries a page holds, 1 to 200. |

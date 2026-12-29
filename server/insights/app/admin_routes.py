@@ -94,7 +94,8 @@ from server.insights.app.admin_models import (
     WorkersStatusOutput,
 )
 from server.insights.store import admin as admin_repo
-from server.observability import audit
+from server.knowledge.api.models_vector_search import VectorSearchReportInput
+from server.observability import audit, degradations
 from server.operations.base import Role
 from server.settings import settings
 
@@ -1343,6 +1344,33 @@ async def admin_fleet_cost(
             "top_n": top_n,
         }
     )
+
+
+@admin_router.post("/v1/admin/vector_search.report")
+async def admin_vector_search_report(
+    input: VectorSearchReportInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> dict[str, Any]:
+    """`knowledge.vector_search_report` of every org, or of the one `org` names, for a
+    platform admin: the orgs that refuse the subject the token acts for are left out, and
+    each restricted namespace the caller cannot read, as `fleet.cost` leaves them out. An
+    org admin reads its own org's with the op. Answered as a plain object, the op's fields
+    with its `degraded` notes, which the op's transport would add."""
+    from server.knowledge.app import vector_search_report as report
+
+    set_query_tag("admin.vector_search_report")  # this route is not under the transports
+    org = input.org or None
+    if org is not None:
+        await admit_org(info, org, "read the vector search report of", platform=True)
+    with degradations.scoped():
+        summary = await report.watch_summary()
+        listed = await report.rows(org, input.vector_class)
+        if info is not None:
+            readable = set(await admitted_orgs(info, (e.org for e in listed)))
+            hidden = set(await hidden_namespaces(info, readable))
+            listed = [e for e in listed if e.org in readable and (e.org, e.namespace) not in hidden]
+        answer = report.paged(input, listed, summary, info).model_dump(mode="json")
+        noted = degradations.current()
+    return answer | ({"degraded": noted} if noted else {})
 
 
 # ============================================================

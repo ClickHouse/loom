@@ -489,7 +489,8 @@ class VectorSearchReportInput(BaseModel):
     """List the vector scopes past their method's report share, or whose graph is not
     helping their searches, ranked by their share of the deployment's scan CPU."""
 
-    # The org whose scopes are listed; null lists every org's, for a platform admin only.
+    # The org whose scopes are listed, which the op requires; null (every org's) is served
+    # only by /v1/admin/vector_search.report, to a platform admin.
     org: str | None = Field(default=None, max_length=128)
     # Only this vector class's scopes; null lists every class.
     vector_class: VectorClass | None = None

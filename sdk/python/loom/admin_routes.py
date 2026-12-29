@@ -345,6 +345,12 @@ class AdminRoutes:
             "POST", "/v1/admin/token.mint", json=body or {}
         )
 
+    async def vector_search_report(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/vector_search.report` (platform_admin). `knowledge.vector_search_report` of every org, or of the one `org` names, for a platform admin: the orgs that refuse the subject the token acts for are left out, and each restricted namespace the caller cannot read, as `fleet.cost` leaves them out."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/vector_search.report", json=body or {}
+        )
+
     async def workers_status(self, params: dict[str, Any] | None = None) -> Any:
         """`GET /v1/admin/workers.status` (platform_admin). Each background worker's configuration, state and most recent pass. `params` are its query parameters."""
         return await self._agent.transport.request_json(

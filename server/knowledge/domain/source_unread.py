@@ -270,8 +270,8 @@ def person_lines(held: Mapping[str, int], dated: Mapping[str, str]) -> list[Pers
 
 def merged(a: Part, b: Part) -> Part:
     """`a` and `b` as one part, as the listing metric counts them: a reason uncounted in
-    either is uncounted and left out of the counts, every other reason's counts summed, truncated
-    when either is, the lines of both, oldest first, and the rows both stored."""
+    either is uncounted and left out of the counts, every other reason's counts summed,
+    truncated when either is, the lines of both, oldest first, and the rows both stored."""
     uncounted = set(a.uncounted) | set(b.uncounted)
     counts = {
         r: a.counts.get(r, 0) + b.counts.get(r, 0)

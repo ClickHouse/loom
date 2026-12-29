@@ -4075,6 +4075,9 @@
             "validate_model_configuration": [
               "body"
             ],
+            "vector_search_report": [
+              "body"
+            ],
             "workers_status": [
               "params"
             ]

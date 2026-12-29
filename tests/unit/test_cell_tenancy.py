@@ -639,6 +639,7 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
         {"org": "beta", "per_process": 10},
     ),
     "admin_content_embedding_set": (_INSIGHTS, "ContentEmbeddingSetInput", {"org": "beta"}),
+    "admin_vector_search_report": (_INSIGHTS, "VectorSearchReportInput", {"org": "beta"}),
 }
 
 
@@ -1012,6 +1013,9 @@ _EVERY_ORG_LISTINGS = {
     "bots_list": "test_the_bot_listing_keeps_to_the_orgs_that_admit_the_caller",
     "revocations": "test_the_revocations_leave_out_the_rows_that_name_a_refusing_org",
     "admin_tenant_quota_list": "test_the_quota_listing_leaves_out_an_org_that_refuses_the_caller",
+    "admin_vector_search_report": (
+        "test_the_vector_search_report_keeps_to_the_orgs_that_admit_the_caller"
+    ),
 }
 
 
@@ -1562,7 +1566,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/tenant_quota.list POST": "every org",
     "/v1/admin/tenant_quota.set POST": "named",
     "/v1/admin/tenant_inflight.set POST": "named",
-    "/v1/admin/content_embedding.set POST": "named",
+    "/v1/admin/vector_search.report POST": "named",
     "/v1/admin/sso.adopt POST": "named",
     "/v1/admin/sso.link POST": "named",
     "/v1/admin/sso.password_link POST": "named",
@@ -1680,6 +1684,7 @@ _ORG_OPTIONAL = {
     "/v1/admin/sso.adopt POST": _ACTION_ON_EACH_ORG,
     "/v1/admin/sso.password_link POST": _ACTION_ON_EACH_ORG,
     "/v1/admin/sso.unlink POST": _ACTION_ON_EACH_ORG,
+    "/v1/admin/vector_search.report POST": "every org",
     "/v1/auth/agent-signup POST": _SIGN_UP,
     "/v1/auth/self-signup POST": _SIGN_UP,
 }
@@ -2084,8 +2089,8 @@ _FORGE = (
     "which keeps the stored value"
 )
 _ORG_READABLE = (
-    "a flag, not an org: whether every member of the entry's own org reads the index; a "
-    "platform admin's to turn on, and on `code.repo.update` to name "
+    "a flag, not an org: whether every member of the entry's own org reads the index; an "
+    "org admin's to turn on, and on `code.repo.update` to name "
     "(repo_admin._require_reach_admin)"
 )
 # Every op input field other than `org` whose name holds `org`, and how it is checked.

@@ -416,18 +416,19 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
 _NAMES_GIT_PROXY_IDENTITY = "git_proxy_identity is a platform admin's to set"
 
 
-def _require_reach_admin(named: bool) -> None:
-    """`org_readable` is the deployment's to decide, as the operator's configuration treats
-    it: only a platform admin (`_is_platform_admin`) names it (`named`), whatever
-    LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY says. Anyone else is refused, before any
-    remote job."""
+def _require_reach_admin(named: bool, org: str) -> None:
+    """`org_readable` lets every member of the org read the index, an access decision the
+    org's own admins make: only an org admin of `org` (`authz.org_reach`) names it
+    (`named`), whatever LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY says. Anyone else, a
+    platform admin included, is refused before any remote job. A call without a principal
+    names it only where auth is off."""
     auth = current_auth()
-    if named and not _is_platform_admin(auth):
-        raise AuthInsufficientError(
-            authz.unwielded_note(
-                "org_readable: a platform admin's to set", authz.holds_unwielded(auth), auth
-            )
-        )
+    if auth is None:
+        admitted = not settings.auth_actually_required()
+    else:
+        admitted = authz.org_reach(auth, org)
+    if named and not admitted:
+        raise AuthInsufficientError("org_readable: an org admin's to set")
 
 
 async def _reuse_from(org: str, namespace: str) -> str:
@@ -1151,9 +1152,9 @@ def unnamed_add_row() -> dict[str, Any]:
 
 
 def _require_reach(input: CodeRepoAddInput) -> None:
-    """What an add names of its reach, before any remote job: a platform
-    admin's (`_require_reach_admin`), never an org-readable restricted repository."""
-    _require_reach_admin(input.org_readable)
+    """What an add names of its reach, before any remote job: an org admin's
+    (`_require_reach_admin`), never an org-readable restricted repository."""
+    _require_reach_admin(input.org_readable, input.org)
     if input.org_readable and input.classification == "restricted":
         raise ValidationError(
             "a restricted repository is never org-readable", code="RESTRICTED_NOT_ORG_READABLE"
@@ -1484,7 +1485,7 @@ async def _require_updatable(input: CodeRepoUpdateInput) -> Any:
         raise ValidationError(
             f"send at least one of {', '.join(_UPDATABLE)}", reason="nothing_to_change"
         )
-    _require_reach_admin(input.org_readable is not None)
+    _require_reach_admin(input.org_readable is not None, input.org)
     await reg.refresh_db_repos(force=True)
     cfg: Any = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
@@ -2268,7 +2269,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     _require_same_org(input.org)
     from server.code.store.index import CodeRepo
 
-    _require_reach_admin(input.org_readable)
+    _require_reach_admin(input.org_readable, input.org)
     listed, src, current, stem = await _branch_source(input)
     reuse_from = (
         input.namespace

@@ -404,9 +404,9 @@ async def _mirror_links(
     most `MATCHES_MAX + 1` a link in address order. The stream is read in order and each
     `CHECK_BATCH` rows checked; a row whose link's pool is full, or that a link form of the
     entry already names, is skipped unchecked, and the stream closes once every pool is
-    full. A check that fails, or a row the stream
-    cut or garbled, answers 503 at once. The stream reads each `(link, address)` once
-    (`link_copies`), and for a call about one source only that source's copies."""
+    full. A check that fails, or a row the stream cut or garbled, answers 503 at once. The
+    stream reads each `(link, address)` once (`link_copies`), and for a call about one
+    source only that source's copies."""
     plan = view.plan
     if not (view.mirror and links) or (plan is not None and not plan.sources):
         return {}  # no copy in the mirror, or none the caller may read

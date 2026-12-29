@@ -34,7 +34,7 @@ from server.insights.app.compliance_sections import project  # noqa: E402
 from server.insights.domain.compliance import SCOPE_STATEMENT  # noqa: E402
 from tests.integration import _in_process  # noqa: E402
 from tests.integration._eventually import acl_change_adopted, wait_until  # noqa: E402
-from tests.integration._resources import unique_org  # noqa: E402
+from tests.integration._resources import seed_namespaces, unique_org  # noqa: E402
 
 ORG = unique_org("evidence")
 OTHER_ORG = unique_org("evidence-other")
@@ -308,9 +308,10 @@ def _receipt(namespace: str, n: int, **values: Any) -> list[Any]:
 def org_shape(control_plane_url: str, ch_client: Any, mint_test_token: Mint) -> dict[str, str]:
     """An org whose admin holds only a viewer grant on collection c1, which another admin
     made; c1 and an ordinary namespace each hold read receipts of the last minutes, and a
-    mirror and a code store one private receipt each. The org is made once per server;
-    each test gets a fresh token of its admin (`org_admin`) and of an org admin who also
-    holds the platform role (`platform`)."""
+    mirror and a code store one private receipt each; its bot holds a role on the ordinary
+    namespace and one on a restricted namespace that neither admin holds a grant on. The
+    org is made once per server; each test gets a fresh token of its admin (`org_admin`)
+    and of an org admin who also holds the platform role (`platform`)."""
     if control_plane_url not in _SHAPES:
         _SHAPES[control_plane_url] = _made_shape(control_plane_url, ch_client, mint_test_token)
     shape = _SHAPES[control_plane_url]
@@ -328,15 +329,45 @@ def org_shape(control_plane_url: str, ch_client: Any, mint_test_token: Mint) -> 
 
 
 def _made_shape(control_plane_url: str, ch_client: Any, mint_test_token: Mint) -> dict[str, str]:
-    """The org of `org_shape`, made: its collection c1, its namespace `team` and the
-    subjects of its two admins."""
+    """The org of `org_shape`, made: its collection c1, its namespace `team`, its restricted
+    namespace `vault`, its bot and the subjects of its two admins. The directory rows are
+    written before any request names the org, so its first snapshot holds them."""
     tag = uuid.uuid4().hex[:6]
     shape = {
         "c1": f"col-c1-{tag}",
         "team": f"team-{tag}",
+        "vault": f"vault-{tag}",
+        "bot": f"shapebot{tag}",
         "admin_subject": f"shape-admin-{tag}",
         "platform_subject": f"shape-platform-{tag}",
     }
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    seed_namespaces(
+        ch_client,
+        [
+            {
+                "org": SHAPE_ORG,
+                "namespace": shape[name],
+                "owner_email": "ops@example.com",
+                "description": "",
+                "active": True,
+                "visibility": "private",
+                "classification": classification,
+                "created_at": now,
+                "updated_at": now,
+            }
+            for name, classification in (("team", "standard"), ("vault", "restricted"))
+        ],
+    )
+    operator = mint_test_token(org=SHAPE_ORG, roles=["platform_admin"], subject=f"shape-ops-{tag}")
+    bot = {
+        "name": shape["bot"],
+        "org": SHAPE_ORG,
+        "namespace_roles": [f"{shape['team']}=viewer", f"{shape['vault']}=viewer"],
+        "generate_key": True,
+    }
+    made = _post(control_plane_url, operator, "/v1/admin/bots.create", bot)
+    assert made.status_code == 200, made.text
     owner = mint_test_token(
         org=SHAPE_ORG, roles=["writer", "admin", "org_admin"], subject=f"shape-owner-{tag}"
     )

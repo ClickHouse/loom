@@ -2394,11 +2394,16 @@ what your operators rely on:
 - `erasure.request` refuses a mirror, a code store or a derived shadow to every caller, and
   an erasure receipt that touched a mirror answers every caller codes only, with no mirror
   count.
-- Three reads moved: `audit.list` no longer takes `mirror_purges` (use
+- Four reads moved: `audit.list` no longer takes `mirror_purges` (use
   `audit.mirror_purges`), `credentials.list` refuses `scope: deployment` (use
   `POST /v1/admin/credentials.list`, which lists the deployment's own credentials and no
-  org's), and `org.set_model_calls` no longer takes `locked`
-  (use `POST /v1/admin/model_calls.set`). A removed field is named in `ignored_args`.
+  org's), `knowledge.vector_search_report` refuses a call that names no org (use
+  `POST /v1/admin/vector_search.report` for every org's), and `org.set_model_calls` no
+  longer takes `locked` (use `POST /v1/admin/model_calls.set`). A removed field is named
+  in `ignored_args`.
+- `org_readable` on `code.repo.add`, `code.repo.add_branch` and `code.repo.update` is an
+  org admin's to name, on a token of the org that its principal uses itself; a platform
+  admin's call that names it is refused.
 - The evidence pack is an org admin's: an org admin who is also a platform admin exports
   the org admin's pack, and no pack has a `canaries` section (`compliance.export` answers
   422 to `sections` naming it). A round's checks are on

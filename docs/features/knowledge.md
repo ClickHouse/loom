@@ -5925,12 +5925,13 @@ address.
 
 The items of a mirrored source and of a Slack source that reads private channels are
 private entries: for such a source an admin gets `private_only: true` and no counts,
-never a record that reads as nothing missed. A Slack listing, a `notion` workspace's reading and a `github` source's
-repository listings span many turns, and their counts of items kept out one by one
-(`excluded`, `ignored_label`, `creator_excluded`) cover only what the turn that ended the
-listing kept out; when that Slack turn could not list every channel of the follow item,
-`excluded` is in `uncounted`. A summary that could not be read answers `null` and names `unread_failed` in
-`degraded`. `loom knowledge source list --unread` prints one row a source:
+never a record that reads as nothing missed. A Slack listing, a `notion` workspace's reading
+and a `github` source's repository listings span many turns, and their counts of items kept
+out one by one (`excluded`, `ignored_label`, `creator_excluded`) cover only what the turn
+that ended the listing kept out; when that Slack turn could not list every channel of the
+follow item, `excluded` is in `uncounted`. A summary that could not be read answers `null`
+and names `unread_failed` in `degraded`. `loom knowledge source list --unread` prints one
+row a source:
 
 ```text
 SOURCE       LISTING                    NOT READ
@@ -6950,8 +6951,8 @@ A document source's row holds:
   ([Coverage: passes and backfill progress](#coverage-passes-and-backfill-progress)). The
   times are empty, and `last_good_pass` is `[]`, for a source whose `sync` that entry does
   not show the caller; a source whose counts not every reader of its namespace sees
-  answers `progress` scope `admitted`. A page reads the pass records of the rows it keeps, once for
-  each of their namespaces.
+  answers `progress` scope `admitted`. A page reads the pass records of the rows it keeps,
+  once for each of their namespaces.
 - `lagging_container`: the channel, project, repository or board past `lag_bound_s`
   longest, as the source's `knowledge.source.list` entry names it in
   `sync.lagging_container` (a Linear project by its id, a GitHub board by

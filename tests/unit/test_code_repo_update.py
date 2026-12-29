@@ -1,7 +1,7 @@
 """Per-repository settings on the registry row: `code.repo.add` and `code.repo.add_branch` take
 the fields only the operator's configuration set (forge, depends_on, further compiler tiers,
 the mirror's further branches and PR heads, the trunk mark, the vector source, and
-org_readable, a platform admin's), a registry row reads them into its `RepoConfig`, a row
+org_readable, an org admin's), a registry row reads them into its `RepoConfig`, a row
 written restricted is never org-readable, and `code.repo.update` refuses what it does not
 change before any write."""
 
@@ -64,10 +64,21 @@ def _maintainer() -> AuthInfo:
     )
 
 
+def _org_admin() -> AuthInfo:
+    """An org admin of the entry's org on its own token: who decides `org_readable`."""
+    return AuthInfo(
+        subject="lee@x",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+    )
+
+
 async def test_an_add_stores_what_only_the_configuration_set(plane: Any) -> None:  # noqa: F811
     from tests.unit.principals import acting_as
 
-    with acting_as(_platform_admin()):
+    with acting_as(_org_admin()):
         await admin.handle_code_repo_add(
             CodeRepoAddInput(org=ORG, repo=ELSEWHERE, branch="main", org_readable=True, **FIELDS)
         )
@@ -86,11 +97,14 @@ async def test_a_restricted_row_is_never_org_readable() -> None:
     assert restricted.org_readable is False
 
 
-async def test_only_a_platform_admin_names_org_readable(plane: Any) -> None:  # noqa: F811
+@pytest.mark.parametrize("caller", [_member(), _platform_admin()], ids=["member", "platform admin"])
+async def test_only_an_org_admin_names_org_readable(plane: Any, caller: AuthInfo) -> None:  # noqa: F811
+    """Whether every member of the org reads the index is the org's own admins' decision: a
+    platform admin of the org is refused as a member is."""
     from tests.unit.principals import acting_as
 
-    with acting_as(_member()):
-        with pytest.raises(AuthInsufficientError, match="org_readable"):
+    with acting_as(caller):
+        with pytest.raises(AuthInsufficientError, match="org_readable: an org admin's to set"):
             await admin.handle_code_repo_add(
                 CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", org_readable=True)
             )
@@ -100,7 +114,7 @@ async def test_only_a_platform_admin_names_org_readable(plane: Any) -> None:  # 
 async def test_a_restricted_add_is_never_org_readable(plane: Any) -> None:  # noqa: F811
     from tests.unit.principals import acting_as
 
-    with acting_as(_platform_admin()):
+    with acting_as(_org_admin()):
         with pytest.raises(ValidationError, match="never org-readable"):
             await admin.handle_code_repo_add(
                 CodeRepoAddInput(
@@ -233,7 +247,7 @@ async def test_an_add_stores_a_setting_only_once_the_whole_fleet_has_its_column(
     from server.code.domain.index.repos import CODE_REPO_SETTINGS_MIGRATION
     from tests.unit.principals import acting_as
 
-    with acting_as(_platform_admin()):
+    with acting_as(_org_admin()):
         with pytest.raises(OverloadedError) as refused:
             await admin.handle_code_repo_add(
                 CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", **setting)
@@ -259,7 +273,7 @@ async def test_a_branch_add_stores_a_setting_only_once_the_whole_fleet_has_its_c
 ) -> None:
     from tests.unit.principals import acting_as
 
-    with acting_as(_platform_admin()):
+    with acting_as(_org_admin()):
         await admin.handle_code_repo_add(
             CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main")
         )
@@ -345,11 +359,11 @@ async def test_an_update_leaves_an_operators_entry_to_the_configuration(
     assert _registered(plane) == []
 
 
-async def test_only_a_platform_admin_updates_org_readable(plane: Any) -> None:  # noqa: F811
+async def test_only_an_org_admin_updates_org_readable(plane: Any) -> None:  # noqa: F811
     from tests.unit.principals import acting_as
 
-    with acting_as(_member()):
-        with pytest.raises(AuthInsufficientError, match="org_readable"):
+    with acting_as(_maintainer()):
+        with pytest.raises(AuthInsufficientError, match="org_readable: an org admin's to set"):
             await admin.handle_code_repo_update(
                 CodeRepoUpdateInput(org=ORG, namespace="code-widgets", org_readable=True)
             )

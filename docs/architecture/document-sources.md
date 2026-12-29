@@ -3869,12 +3869,12 @@ is private, listing state and withheld count): every team of a source in the mir
 private, counted from the catalogue's `team:<id>` rows, which group a tracker issue's
 copies by their `source_container`; on another source a private team it withholds, or
 one the key's account no longer sees (`linear.team_held`), is private, shown by name to a
-namespace admin, and every other team shows to every reader, counted as the source's last turn counted it. A team item is projected as its
-team is; on a source in the mirror one whose team no state names, before the first turn
-or when the mirror's state row cannot be read, is projected as a private team whose
-copies admit no one. The mirror's state rows of a page's tracker sources are read in one
-statement. The catalogue's team items take the same privacy and tags that reach their
-issues' copies.
+namespace admin, and every other team shows to every reader, counted as the source's last
+turn counted it. A team item is projected as its team is; on a source in the mirror one
+whose team no state names, before the first turn or when the mirror's state row cannot be
+read, is projected as a private team whose copies admit no one. The mirror's state rows of a
+page's tracker sources are read in one statement. The catalogue's team items take the same
+privacy and tags that reach their issues' copies.
 
 The counts are the catalogue's count rows: a namespace-wide source's from the namespace, a
 mirrored source's from its mirror, read once per answer after the request's mirror plan is

@@ -1070,7 +1070,7 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         1,
         "a source worker's own, in its own org alone (`auth.org != org` answers '')",
     ),
-    "server/knowledge/app/vector_search_report.py::handle_vector_search_report": (
+    "server/knowledge/app/vector_search_report.py::paged": (
         1,
         "a cursor's caller key, for a report a platform admin reads across orgs",
     ),

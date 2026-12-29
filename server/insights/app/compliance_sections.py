@@ -21,7 +21,6 @@ settings name them (`residency_places`), the same in every pack.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import aclosing
@@ -682,9 +681,7 @@ class _Bots(_Listing):
 
     async def _rows(self, org: str) -> AsyncGenerator[list[dict[str, Any]], None]:
         registered = [r for r in await machines.listed() if r["org"] == org]
-        auth = current_auth()
-        as_org_admin = None if auth is None else dataclasses.replace(auth, roles=auth.tenant_roles)
-        bots = await account_admin.registry_bots(as_org_admin, registered)
+        bots = await account_admin.registry_bots(current_auth(), registered, platform=False)
         yield [project("bots", b) for b in bots]
         consents = _paged("delegation.list", org, None, "delegations", scope="org")
         async with aclosing(consents) as pages:

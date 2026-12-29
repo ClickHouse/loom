@@ -326,7 +326,6 @@ NOTE_SITES = {
     ("server/auth/tenancy.py", "refused_because"),  # another org
     ("server/code/app/repo_admin.py", "_require_platform_admin"),
     ("server/code/app/repo_admin.py", "_require_git_proxy_admin"),
-    ("server/code/app/repo_admin.py", "_require_reach_admin"),
     ("server/insights/app/admin_routes.py", "_verified_admin"),
     ("server/insights/app/admin_routes.py", "refuse_foreign_org"),  # another org
     ("server/memory/app/blacklist.py", "_require_scope_authority"),  # a global pattern

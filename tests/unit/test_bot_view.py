@@ -36,17 +36,17 @@ def _auth(role: Role) -> AuthInfo:
     )
 
 
-def test_a_platform_admin_reads_every_registered_role_a_hidden_one_included() -> None:
-    assert bot_view.roles_in_view(_auth(Role.PLATFORM_ADMIN), ROLES, VIEW) == ROLES
+def test_the_platform_view_reads_every_registered_role_a_hidden_one_included() -> None:
+    assert bot_view.roles_in_view(ROLES, VIEW, platform=True) == ROLES
 
 
-def test_an_org_admin_reads_only_the_roles_its_view_reaches() -> None:
-    assert bot_view.roles_in_view(_auth(Role.ORG_ADMIN), ROLES, VIEW) == [("triage", "writer")]
+def test_any_other_reads_only_the_roles_its_view_reaches() -> None:
+    assert bot_view.roles_in_view(ROLES, VIEW, platform=False) == [("triage", "writer")]
 
 
 def test_no_view_admits_every_namespace() -> None:
     assert all(bot_view.in_view(ns, None) for ns, _ in ROLES)
-    assert bot_view.roles_in_view(None, ROLES, None) == ROLES
+    assert bot_view.roles_in_view(ROLES, None, platform=False) == ROLES
 
 
 def test_a_view_admits_what_the_org_wide_view_admits() -> None:

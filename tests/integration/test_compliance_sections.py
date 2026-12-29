@@ -1,13 +1,14 @@
 # ruff: noqa: F811 — the fixtures are imported and named in signatures
-"""The evidence pack's access sections against a live server: for an org
-admin, with or without the platform role, the `credentials` and `bots` files hold the
-allowlisted projection of the same listings the same token reads, every file keeps the
-allowlisted fields alone, the `grants` file lists the collection the org admin holds a
-viewer grant on, and the manifest names the caller's reach in the org admin's fixed
-sentence; the access files of two adjacent one-hour windows are the same bytes; and, on the server in this
-process, the governance file holds a source's tier check, its override's reason for the
-namespace's admin alone. Needs a server that enforces auth, as `test_compliance_export.py`
-does."""
+"""The evidence pack's access sections against a live server: for an org admin, with or
+without the platform role, the `credentials` file holds the allowlisted projection of the
+listing the same token reads, and the `bots` file that of the org admin's bot listing,
+each bot's roles cut to the org admin's view, where the listing answers the platform role
+every registered role; every file keeps the allowlisted fields alone, the `grants` file
+lists the collection the org admin holds a viewer grant on, and the manifest names the
+caller's reach in the org admin's fixed sentence; the access files of two adjacent one-hour
+windows are the same bytes; and, on the server in this process, the governance file holds
+a source's tier check, its override's reason for the namespace's admin alone. Needs a
+server that enforces auth, as `test_compliance_export.py` does."""
 
 from __future__ import annotations
 
@@ -64,7 +65,9 @@ def test_each_access_file_holds_the_allowlisted_rows_of_the_callers_own_reads(
         "credentials",
     )
     assert _rows(files["credentials.jsonl"]) == [project("credentials", c) for c in credentials]
-    bots = _listing(control_plane_url, token, "/v1/admin/bots.list", {"org": SHAPE_ORG}, "bots")
+    # The pack is an org admin's, so each bot reads as the org admin's listing shows it.
+    listed = "/v1/admin/bots.list", {"org": SHAPE_ORG}, "bots"
+    bots = _listing(control_plane_url, org_shape["org_admin"], *listed)
     consents = _listing(
         control_plane_url,
         token,
@@ -74,6 +77,14 @@ def test_each_access_file_holds_the_allowlisted_rows_of_the_callers_own_reads(
     )
     expected = [project("bots", b) for b in bots] + [project("bots", d) for d in consents]
     assert _rows(files["bots.jsonl"]) == expected
+    # Its role on the restricted namespace, which neither admin holds a grant on, is left
+    # out of the pack; the token's own listing shows it to the platform role alone.
+    vault = f"{org_shape['vault']}=viewer"
+    [packed] = [b for b in _rows(files["bots.jsonl"]) if b.get("name") == org_shape["bot"]]
+    assert packed["namespace_roles"] == [f"{org_shape['team']}=viewer"]
+    own_bots = _listing(control_plane_url, token, *listed)
+    [own] = [b for b in own_bots if b["name"] == org_shape["bot"]]
+    assert (vault in own["namespace_roles"]) is (who == "platform")
     grants = _rows(files["grants.jsonl"])
     namespaces = [g["namespace"] for g in grants]
     assert namespaces == sorted(namespaces)

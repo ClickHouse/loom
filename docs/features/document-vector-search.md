@@ -975,6 +975,9 @@ Where to read it:
   namespace section of the same page;
 - `loom knowledge vector-search report` (`--every-org` for a platform admin, `--all` for
   every page, `--json`);
+- every org's list, for a platform admin, on `POST /v1/admin/vector_search.report`, which
+  takes the op's body and leaves out the orgs that refuse the caller and each restricted
+  namespace it cannot read; the op answers one org's, and refuses a call that names none;
 - `loom doctor --capacity --check` (`--capacity-org <org>` for one org's scopes), which
   fails while a scope reads `over`, while the watch's state cannot be read or its stores
   are not the deployment's (checked as the capacity read checks them), or when the watch
