@@ -3,16 +3,17 @@ withheld whole when it serves an item the answer's destination may not read, or 
 answers content without echoing the destination it was read for.
 
 An item's audience label (`server.core.ifc`, the tool result's `_meta.ifc`) decides by a
-closed order. `public` reaches anyone and `internal` any member of the org. A label a read
-for the destination gives a namespace the destination reads (its target: `group:<id>` or
-`user:<person>` as the answer's token spells it) reaches it, but for a namespace the read
-refined from `labelled`, which reads `labelled` here. `members` and
+closed order. `public` reaches anyone and `internal` any member of the org. A label a
+read for the destination gives a namespace the destination reads (its target:
+`group:<id>` or `user:<person>` as the answer's token spells it) reaches it, but for a
+namespace the read refined from `labelled`, which reads `labelled` here. `members` and
 `restricted:<namespace>` reach a group or a person only when the destination reads the
-namespace, which the app layer asks. `personal`, `item_access`, `labelled` and `unknown`
-never reach a shared destination, nor does a label this build does not know: a labelled
-row's label set is not in `_meta.ifc`, so nothing here can show the destination reads it.
-An item a content result serves with no label is admitted: the read was answered under the
-token's audience, as the echo shows. Pure
+namespace, which the app layer asks. `item_access` reaches a group only from a namespace
+whose items the read judged for it, each by its own list for every member. `personal`,
+`labelled` and `unknown` never reach a shared destination, nor does a label this build
+does not know: a labelled row's label set is not in `_meta.ifc`, so nothing here can
+show the destination reads it. An item a content result serves with no label is
+admitted: the read was answered under the token's audience, as the echo shows. Pure
 (docs/architecture/security.md#sinks-for-shared-destinations).
 """
 
@@ -34,8 +35,8 @@ from server.core.ifc import (
     UNKNOWN,
 )
 
-# The labels no shared destination reads: one person's, one item list's, a label set's,
-# or one Loom could not read.
+# The labels that alone reach no shared destination: one person's, one item list's, a label
+# set's, or one Loom could not read.
 NARROWER_ALWAYS: Final = frozenset({PERSONAL, ITEM_ACCESS, LABELLED, UNKNOWN})
 # The metric label of a content result withheld whole for its missing echo.
 NO_ECHO: Final = "no_echo"
@@ -113,6 +114,7 @@ def check(
     content_op: bool,
     allowed: AbstractSet[str] = frozenset(),
     refined: AbstractSet[str] = frozenset(),
+    judged: AbstractSet[str] = frozenset(),
 ) -> SinkCheck:
     """What a tool result labelled `ifc` (None for no `_meta.ifc`) that echoed `echoed`
     holds that `destination` may not read. A result not read for the destination
@@ -121,7 +123,8 @@ def check(
     `allowed`, the namespaces of `pending` the destination reads, holds it. An item
     labelled the destination's target in one of `refined`, the namespaces whose `labelled`
     label the read refined for the destination, reads `labelled`; one that names no
-    namespace reads so whenever the read refined any."""
+    namespace reads so whenever the read refined any. An `item_access` item is admitted to a
+    group in one of `judged`, the namespaces whose items the read judged for it."""
     items = _items(ifc)
     if unechoed(echoed, destination, content_op=content_op):
         unlabelled = _count(ifc.get("unlabelled")) if isinstance(ifc, Mapping) else 0
@@ -135,6 +138,8 @@ def check(
         admits = label_admits(label, destination)
         if admits is None:
             admits = namespace in allowed
+        if label == ITEM_ACCESS and destination.kind == "group":
+            admits = namespace in judged
         if not admits:
             labels.append(metric_label(label))
     return SinkCheck(len(labels), tuple(labels)) if labels else ADMITTED

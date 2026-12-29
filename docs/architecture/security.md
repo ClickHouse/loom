@@ -4791,7 +4791,8 @@ served past that bound still never reaches the answer:
   | `internal`                                                        | withheld | read       | read                                                                        |
   | `group:<id>` or `user:<person>`, refined for the audience         | withheld | withheld   | read when it is the audience's own spelling, unless refined from `labelled` |
   | `members`, `restricted:<namespace>`                               | withheld | withheld   | read when the audience reads the namespace                                  |
-  | `labelled`, `item_access`, `personal`, `unknown`, any other label | withheld | withheld   | withheld                                                                    |
+  | `item_access`                                                     | withheld | withheld   | read by a group when the read judged the item for it; else withheld         |
+  | `labelled`, `personal`, `unknown`, any other label                | withheld | withheld   | withheld                                                                    |
 
   A label refined from `labelled` reads `labelled`, whichever audience it names: a read
   names a derived shadow's row, or a row of a namespace whose settings carry a default
@@ -4801,6 +4802,13 @@ served past that bound still never reaches the answer:
   read notes each namespace it refined so, and an item labelled the audience's target in
   one of them, or naming no namespace while the read noted any, is withheld as
   `labelled`.
+
+  An `item_access` item is a per-item copy. Only a bot's read under a group its
+  [audience admission](#per-item-content-under-an-audience-bound-to-a-bot) names serves
+  one to an answer for a group, once its list admits every member, the accountable person
+  and the person the bot acts for. The read notes each namespace whose copies it judged so
+  (`audience_label.note_judged_items`), and an `item_access` item of any other namespace is
+  withheld.
 
   Whether the audience reads a namespace is looked up once per result for all its
   `members` and restricted items (`reach.audience_allows`). A lookup that fails ends the

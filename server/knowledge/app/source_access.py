@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from server.auth import reach
+from server.auth import audience_label, reach
 from server.auth.aliases import canonical_subject
 from server.auth.answer_tokens import is_answer_token
 from server.auth.authz import check_authorized
@@ -1620,9 +1620,10 @@ async def _bind_audience(plan: ReadPlan, rows: list[dict[str, Any]], read: Audie
     """Bind the bindings of each source `_prepare` mapped for a bot's read under a group
     audience (`audience_admission.bind`), each read from the source's latest registration,
     the conversations and accountable people its sources share read once, and keep in the
-    plan only the sources whose bindings hold: no copy of another is read. The identities
-    the bindings read of their accountable people go to the plan's discovery keys. A read
-    that fails raises, and `prepare` serves no copy."""
+    plan only the sources whose bindings hold: no copy of another is read. A caller that
+    checks the reply's labels learns their namespaces (`audience_label.watch_judged_items`).
+    The identities the bindings read of their accountable people go to the plan's discovery
+    keys. A read that fails raises, and `prepare` serves no copy."""
     from server.knowledge.app import audience_admission
 
     names = {(r["namespace"], r["source_id"]): str(r["name"]) for r in rows}
@@ -1643,6 +1644,7 @@ async def _bind_audience(plan: ReadPlan, rows: list[dict[str, Any]], read: Audie
     plan.audience_identities.update({p: reads.people.get(p) for p in accountable})
     plan.admission = bound
     plan.sources = {key: ns for key, ns in plan.sources.items() if bound[key].code is None}
+    audience_label.note_judged_items(plan.sources.values())
 
 
 def _bind(plan: ReadPlan) -> None:

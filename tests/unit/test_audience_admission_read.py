@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import reach, reader_identity, scim
+from server.auth import audience_label, reach, reader_identity, scim
 from server.auth.jwt import AuthInfo
 from server.auth.reach import Audience, Reach
 from server.auth.reader_identity import ReaderIdentity
@@ -734,8 +734,10 @@ def prepared(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 async def test_a_bots_plan_under_a_group_audience_reads_only_the_sources_that_bind_it(
     prepared: dict[str, Any],
 ) -> None:
-    with _bound_reach():
+    with _bound_reach(), audience_label.watch_judged_items() as judged:
         plan = await source_access.prepare(ORG, [NS], keeps_stale=True, counts_left_out=True)
+    # An answer for the group may read the namespace's per-item copies.
+    assert judged == {NS}
     # Only the bound source is mapped, read as no reader, with its options read.
     assert prepared["prepared"] == [([SOURCE], "")]
     assert prepared["asked"][0]["mappings"] is True
@@ -753,9 +755,9 @@ async def test_a_bots_plan_under_a_group_audience_reads_only_the_sources_that_bi
 
 async def test_a_source_whose_bindings_fail_joins_no_plan(prepared: dict[str, Any]) -> None:
     prepared["code"] = "conversation_unverified"
-    with _bound_reach():
+    with _bound_reach(), audience_label.watch_judged_items() as judged:
         plan = await source_access.prepare(ORG, [NS])
-    assert plan.sources == {}
+    assert plan.sources == {} and judged == set()
     assert plan.admission == {(MIRROR, SOURCE): app.Bound(code="conversation_unverified")}
     assert plan.audience_identities == {} and plan.discovery_keys() == ["anyone"]
 
