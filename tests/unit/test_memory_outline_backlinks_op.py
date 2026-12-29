@@ -586,7 +586,7 @@ async def test_backlinks_of_a_decision_key_list_its_resting_documents_or_none(
 ) -> None:
     from server.knowledge.app.resting_documents import RestingDocuments
     from server.memory.api.models_decision import RestingDocumentOut
-    from server.memory.app import decisions as svc
+    from server.memory.domain.decision_scope import decision_key
     from server.observability import degradations
 
     doc = RestingDocumentOut(namespace="docs", source_uri="runbook.md", title="Rollback runbook")
@@ -599,7 +599,7 @@ async def test_backlinks_of_a_decision_key_list_its_resting_documents_or_none(
     ch = _RoutedCH({"loom.memory_versions": [{"version": 1, "status": "active"}]})
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(cur, "resting_documents", resting)
-    key = svc.decision_key("deploy", "Roll back or hotfix the image?")
+    key = decision_key("deploy", "Roll back or hotfix the image?")
     inp = MemoryBacklinksInput(org="o", namespace="n", agent="a", memory_key=key, limit=5)
     out = await cur.handle_memory_backlinks(inp)
     assert asked == [([key], 5)]

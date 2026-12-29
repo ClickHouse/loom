@@ -720,7 +720,7 @@ module ClickHouse
         "knowledge.source.list" => { "unresolved" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "knowledge.source.push_configure" => { "scheme" => "" }.freeze,
         "knowledge.source.sync_now" => { "qualify" => "", "profile_digest" => "" }.freeze,
-        "knowledge.source.update" => { "disclosure" => "", "repo" => "", "config" => "", "members_notified" => "", "read_again" => "", "backfill_days" => "", "recording_links" => "", "confirm" => "", "optout_reaction" => "", "archived_on" => "", "authority" => "card", "description" => "card", "examples" => "", "item_descriptions" => "card", "item_tags" => "card", "kind_options" => "", "preferred_sources" => "", "tags" => "card", "discover_org_wide" => "", "modes" => "contract", "lag_bounds" => "contract", "terms" => "contract", "deletion_lag_action" => "contract", "reads_as" => "reads_as", "profile" => "", "dry_run" => "", "mining" => "", "tier" => "tier_check", "tier_override_reason" => "tier_check", "audience" => "audience" }.freeze,
+        "knowledge.source.update" => { "disclosure" => "", "repo" => "", "config" => "", "members_notified" => "", "read_again" => "", "backfill_days" => "", "recording_links" => "", "confirm" => "", "optout_reaction" => "", "archived_on" => "", "authority" => "card", "description" => "card", "examples" => "", "item_descriptions" => "card", "item_tags" => "card", "kind_options" => "", "preferred_sources" => "", "tags" => "card", "discover_org_wide" => "", "modes" => "contract", "lag_bounds" => "contract", "terms" => "contract", "deletion_lag_action" => "contract", "reads_as" => "reads_as", "profile" => "", "dry_run" => "", "mining" => "", "tier" => "tier_check", "tier_override_reason" => "tier_check", "external_senders" => "", "sender_exclusions" => "", "automated_senders" => "", "attachment_names" => "", "audience" => "audience" }.freeze,
         "knowledge.source.list_org" => { "kinds" => "", "states" => "" }.freeze,
         "knowledge.add" => { "change_note" => "", "decisions" => "", "derived_from" => "", "expected_draft_sha256" => "", "expected_revision" => "outcome", "replaces" => "", "audience" => "audience" }.freeze,
         "knowledge.bulk_add" => { "entries[].derived_from" => "sources_linked", "entries[].derived_from_complete" => "labels_applied", "entries[].derived_from_run" => "labels_applied", "entries[].expected_revision" => "outcomes", "entries[].labels" => "labels_applied", "entries[].replaces" => "replaces_linked", "per_item_outcome" => "", "audience" => "audience", "entries" => "", "include_per_item" => "", "replace" => "", "source_class" => "" }.freeze,
@@ -734,8 +734,8 @@ module ClickHouse
         "knowledge.ingest" => { "recheck_hidden" => "", "transcription" => "" }.freeze,
         "knowledge.outline" => { "include_hidden" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "knowledge.search" => { "citation_prior" => "", "collapse_documents" => "", "contains_whole" => "", "date" => "", "exclude" => "", "exclude_tags" => "", "expand" => "", "facet_counts" => "", "facet_values" => "", "facets" => "", "include_hidden" => "", "include_turns" => "", "kinds" => "", "lifecycle" => "", "linked_to" => "", "machine_authored" => "", "not_linked" => "", "page" => "", "recheck_permissions" => "", "reply_chars" => "", "sources" => "", "audience" => "audience" }.freeze,
-        "knowledge.source.worker_assign" => { "access" => "", "permission_lag_bound_s" => "", "discover_org_wide" => "", "modes" => "contract", "lag_bounds" => "contract", "terms" => "contract", "deletion_lag_action" => "contract", "audience" => "audience" }.freeze,
-        "knowledge.source.worker_assign_preview" => { "access" => "", "permission_lag_bound_s" => "", "discover_org_wide" => "", "modes" => "", "lag_bounds" => "", "terms" => "", "deletion_lag_action" => "", "audience" => "audience" }.freeze,
+        "knowledge.source.worker_assign" => { "access" => "", "permission_lag_bound_s" => "", "discover_org_wide" => "", "modes" => "contract", "lag_bounds" => "contract", "terms" => "contract", "deletion_lag_action" => "contract", "external_senders" => "", "sender_exclusions" => "", "automated_senders" => "", "attachment_names" => "", "audience" => "audience" }.freeze,
+        "knowledge.source.worker_assign_preview" => { "access" => "", "permission_lag_bound_s" => "", "discover_org_wide" => "", "modes" => "", "lag_bounds" => "", "terms" => "", "deletion_lag_action" => "", "external_senders" => "", "sender_exclusions" => "", "automated_senders" => "", "attachment_names" => "", "audience" => "audience" }.freeze,
         "knowledge.synthesize" => { "include_hidden" => "", "include_turns" => "", "audience" => "audience" }.freeze,
         "knowledge.update_metadata" => { "auto_anchors" => "", "check" => "", "confirm" => "confirm_results", "expected_revision" => "outcome", "hidden_visible" => "hidden_visible", "replaces" => "", "protected" => "protected", "audience" => "audience" }.freeze,
         "knowledge.upsert" => { "change_note" => "", "decisions" => "", "derived_from" => "", "derived_from_complete" => "label_checked", "derived_from_run" => "label_checked", "expected_draft_sha256" => "", "expected_revision" => "outcome", "labels" => "label_checked", "replaces" => "", "per_item_outcome" => "", "audience" => "audience" }.freeze,
@@ -1752,7 +1752,7 @@ module ClickHouse
         end
 
         # `collection.list` (viewer, read-only, experimental).
-        # List the collections the caller can read, by name.
+        # Find document collections and their namespaces for knowledge.list.
         # Required: org.
         def list(body = nil, request_options: nil, **fields)
           call_op("collection.list", body, fields, request_options)
@@ -2846,7 +2846,7 @@ module ClickHouse
         end
 
         # `knowledge.list` (viewer, read-only).
-        # Paginated listing of the documents of one namespace or several, for curation tools.
+        # Browse stored documents by namespace or collection.
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("knowledge.list", body, fields, request_options)
@@ -3034,7 +3034,7 @@ module ClickHouse
         end
 
         # `knowledge.source.list` (viewer, read-only, experimental).
-        # A namespace's document sources, each with its sync state and who reads its copies.
+        # List document connections and sync status in a namespace or collection.
         # Required: org, namespace.
         def source_list(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.list", body, fields, request_options)

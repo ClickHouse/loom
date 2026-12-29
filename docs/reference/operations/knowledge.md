@@ -1233,7 +1233,7 @@ Confirm an agent's finding: the link gains the calling admin's decided assertion
 
 ## `knowledge.list`
 
-Paginated listing of the documents of one namespace or several, for curation tools.
+Browse stored documents by namespace or collection.
 
 `POST /v1/knowledge.list` · MCP `loom_knowledge_list` · role `viewer` · read · stable
 
@@ -1882,7 +1882,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `access` | `Literal['namespace', 'mirrored', 'observed'] \| None` | `None` | Who reads the copies, fixed at add: `namespace`, every reader of the namespace; `mirrored`, each copy only the readers its upstream permission list admits (with a shared credential, gdrive and recording only); or `observed`, each copy only… |
 | `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: delegation identity and explicit people or groups; default none. |
 | `credential` | `str` | `''` | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only, or as Editor for `access: mirrored`, which reads who each file is shared with; github: a GitHub App's {app_id… |
-| `mine_decisions` | `bool \| None` | `None` | Shared credential only: whether decisions are mined from the source's documents; null takes the origin's default (reported in `applied`), off for a rolling gdrive source whatever its origin (reason rolling, no setting), and a rolling… |
+| `mine_decisions` | `bool \| None` | `None` | Shared credential only: whether decisions are mined from the source's documents, a mirrored or observed source's read only by the people each item's list admits; null takes the origin's default (reported in `applied`), off for a rolling… |
 | `mining` | `KnowledgeSourceMiningOptions \| None` | `None` | Shared credential only: the source's decision mining options, its daily budget, quiet period, the containers mined and the facet rules that exclude documents, stored as sent and changed later by knowledge.source.update. |
 | `repo` | `str` | `''` | A shared source read by the namespace only, never a mirrored one: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it, so the names it writes as code… |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | `None` | Shared credential and a native kind only: the kind's options (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value its option refuses); default each kind's. |
@@ -2132,7 +2132,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `managed_by` | `str` | The subject that assigned the source, which alone changes it; '' for every other source. |
 | `max_documents` | `int` | The documents an assigned source keeps, at most; 0 for every other source. |
 | `uri_prefix` | `str` | The start of the `source_uri` of every copy an assigned source keeps, `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with the SHA-256 hex of a document id a copy's address; '' for every other source. |
-| `mine_decisions` | `bool` | Whether decisions are mined from the source's documents: a source shown to every reader of its namespace, native or assigned to a worker (mapped, table and push sources included), with mining turned on, and a rolling Drive source only once… |
+| `mine_decisions` | `bool` | Whether decisions are mined from the source's documents, with mining turned on: a native source, one assigned to a worker (mapped, table and push sources included), and a mirrored or observed source, whose decisions only the people each… |
 | `mining` | `KnowledgeSourceMiningView \| None` | The source's decision mining state, as its card shows it, to a caller shown its sync block; null otherwise. |
 | `discover_org_wide` | `bool` | Whether search and listing show the source's org-wide and link-shared copies to every reader their access list admits (`discover_org_wide`); false while they show them only to a reader the list names. |
 | `reads_as` | `dict[str, list[str]] \| None` | The bot identity labels the source maps to principals its lists name (`reads_as`), answered to a namespace administrator alone; None for a source that maps none, and to anyone else. |
@@ -2219,7 +2219,7 @@ One document source: its items, sync state, documents and who reads its copies.
 
 ## `knowledge.source.list`
 
-A namespace's document sources, each with its sync state and who reads its copies.
+List document connections and sync status in a namespace or collection.
 
 `POST /v1/knowledge.source.list` · MCP `loom_knowledge_source_list` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -2628,7 +2628,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: replace the explicit delegation selectors; default unchanged. |
 | `include` | `list[str] \| None` | `None` | gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video, replacing the stored ones; default unchanged. |
 | `config` | `dict[str, Any] \| None` | `None` | Recording only: the whole config, replacing the stored one and checked as on add (scope, ids, users, exclude_users, backfill_days, participants_notified, transcripts, summaries, transcribe); default unchanged. |
-| `mine_decisions` | `bool \| None` | `None` | Turn decision mining of the source's documents on or off; default unchanged. |
+| `mine_decisions` | `bool \| None` | `None` | Whether decisions are mined from the source's documents: a native source, one assigned to a worker (mapped, table and push sources included), and a mirrored or observed source, whose decisions only the people each item's list admits read. |
 | `mining` | `KnowledgeSourceMiningOptions \| None` | `None` | The source's decision mining options: its daily budget, quiet period, the containers mined and the facet rules that exclude documents. |
 | `paused` | `bool \| None` | `None` | true pauses the source's sync and false resumes it; default unchanged. |
 | `repo` | `str \| None` | `None` | Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. |
@@ -3609,7 +3609,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `source_uris` | `list[str]` | *(computed)* | The documents to read in full (up to 50; this, `datasets` or both); unknown URIs contribute nothing. |
 | `datasets` | `list[QueryDataset]` | *(computed)* | Up to four ingested datasets. |
 | `task` | `str` | required | What to do with the documents and datasets: a question to answer or a summary to write. |
-| `window_chars` | `int` | `24000` | Characters of document text per map call; the reduce folds notes into batches of the same size, and a calculation's note is at most half of it. |
+| `window_chars` | `int` | `24000` | Characters of document text per map call, each chunk counted with the markers it is read between; the reduce folds notes into batches of the same size, counted the same way, and a calculation's note is at most half of it. |
 | `max_answer_chars` | `int` | `8000` | Cap on the answer's length in characters; a longer answer is cut and ends with `…`. |
 | `max_windows` | `int` | `64` | Cap on map calls; a corpus needing more is answered from the first `max_windows` windows and `truncated` is set. |
 | `include_turns` | `bool` | `False` | List every turn each cited chunk of a meeting or chat covers, up to 20, in `cited_chunks[i].discussion`, instead of the first and last; default false. |
@@ -3619,14 +3619,14 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `answer` | `str` | The task's answer, citing chunks as `[source#idx]` and the calculation as `[knowledge.query#1]`; empty when it abstained. |
+| `answer` | `str` | The task's answer, citing a chunk as `[source#idx]` by its document's address as stored, the index after the last `#`, and the calculation as `[knowledge.query#1]`; empty when it abstained. |
 | `windows` | `int` | How many windows were read (one LLM map call each). |
 | `chunks_read` | `int` | How many chunks the read windows covered. |
 | `documents` | `int` | How many of the named documents had chunks to read. |
 | `reduce_rounds` | `int` | How many fold rounds merged the notes into the answer; 1 when they fit one call. |
-| `citations` | `list[str]` | Distinct `source#idx` (or `source#a-b`, or a list of them for a window spanning documents) citations in the answer, and `knowledge.query#1`, in the order found; each names chunks the passes read or the calculation run. |
-| `cited_chunks` | `list[_CitedChunk]` | Each chunk the kept `citations` name, once, in the order first cited: its revision and its locator, so a caller can open the passage the answer came from. |
-| `unsupported_citations` | `list[str]` | Citations the model wrote naming a chunk the passes did not read, or a calculation not run; removed from `answer`. |
+| `citations` | `list[str]` | Distinct citations in `answer`, in the order found, as `source#idx`, `source#a-b` or a list of them, each source an address as stored with the index or range after its last `#`, and `knowledge.query#1`. |
+| `cited_chunks` | `list[_CitedChunk]` | Each chunk the kept `citations` name, once, in the order first cited: its address as stored, its revision and its locator, so a caller can open the passage the answer came from. |
+| `unsupported_citations` | `list[str]` | Citations removed from `answer`: of a chunk the passes did not read, an address two of the documents named print alike, an address that holds a blank, `,`, `;`, `[`, `]` or a character a reader does not see, or a calculation not run. |
 | `truncated` | `bool` | True when the documents needed more than `max_windows` windows and only the first were read. |
 | `abstain` | `bool` | True when there is no answer to give; `abstain_reason` says why. |
 | `abstain_reason` | `str` | Why it abstained: `budget_capped` (over the cost cap), `llm_disabled` (LOOM_LLM_PROVIDER=none), `no_chunks` (nothing to read), `needs_clarification`, `ambiguous`, `invalid_plan` (see `clarification`) or `empty_answer`. |

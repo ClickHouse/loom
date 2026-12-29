@@ -23,6 +23,7 @@ from typing import Final, Literal
 from server.code.domain.run_links import TRAILER_IDS, trailer_run_ids
 from server.core.html_comments import OPEN, comment_close
 from server.knowledge.domain.section_split import closes_fence, fence_marker
+from server.memory.domain.decision_schema import DECISION_KEY
 from server.memory.domain.decision_statement import collapse_ws
 from server.memory.domain.sensitivity import mask_high
 
@@ -105,7 +106,7 @@ class Spliced:
     error: Literal["", "body_too_long", "block_markers_broken"] = ""
 
 
-_KEY = r"decision:[0-9a-f]{16}"
+_KEY = DECISION_KEY.pattern
 _MARKER_WORDS = "<!-- loom:decisions-"
 _START_WORDS = _MARKER_WORDS + "start"
 _END_WORDS = _MARKER_WORDS + "end"

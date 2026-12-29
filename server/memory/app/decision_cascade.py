@@ -48,6 +48,7 @@ from server.core import leases, namespace_write_marks, org_registry
 from server.core.background import bounded_gather
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
+from server.core.naming import is_mirror_name
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.assigned_source import is_copy_address
@@ -57,6 +58,7 @@ from server.memory.app import (
     decision_backfill,
     decision_causes,
     decision_gates,
+    decision_governing,
     decision_lineage,
     decision_lineage_links,
     decision_owners,
@@ -597,7 +599,9 @@ async def cascade_namespace(
     org: str, namespace: str, doc_namespaces: Sequence[str], counts: Counter[str]
 ) -> SweepResult:
     """Decide and act on the namespace's candidate keys, at most ROWS_PER_NAMESPACE, in
-    batches of CASCADE_BATCH; one audit insert per batch."""
+    batches of CASCADE_BATCH; one audit insert per batch. In a mirror, a per-item decision
+    the act leaves whose governing item left every read is handed to the item that governs
+    it now (`decision_governing.reassign`), whose handoffs take one more audit insert."""
     rows = await store.candidates(
         org,
         namespace,
@@ -619,6 +623,18 @@ async def cascade_namespace(
             actor=CASCADE_ACTOR,
             subjects=batch.batch.subjects,
         )
+        if is_mirror_name(namespace):
+            # After the batch's audit: a failed handoff leaves no landed act unaudited.
+            b = batch.batch
+            await decision_governing.reassign(
+                org,
+                namespace,
+                [r.memory_key for r in part],
+                b.edges,
+                b.heads,
+                batch.facts,
+                pass_id=pass_id,
+            )
     return res
 
 
@@ -627,15 +643,16 @@ class _Read(NamedTuple):
     records: Mapping[tuple[str, str], Sequence[Removal]]
     authors: Mapping[str, str]
     others: set[str]
+    facts: Mapping[tuple[str, str], HeadFacts]
 
 
 async def _read_batch(
     org: str, namespace: str, rows: Sequence[Candidate], pass_id: str, counts: Counter[str]
 ) -> _Read:
     """Everything a batch decides on: the keys' edges as stored, their heads, the
-    documents they cite where the last write is (any owner), the removal records of the
-    gone ones, each gone edge's cause, the served heads' authors, and for each revive
-    candidate whether another writer holds the key."""
+    documents they cite where the last write is (any owner, `facts`), the removal records
+    of the gone ones, each gone edge's cause, the served heads' authors, and for each
+    revive candidate whether another writer holds the key."""
     keys = [(namespace, EXTRACTOR_AGENT, "-", "-", r.memory_key) for r in rows]
     with own_write_reads():
         stored = await store.edges_of_decisions(org, keys)
@@ -681,7 +698,7 @@ async def _read_batch(
         for key in _revive_candidates(batch)
         if await decision_lineage.other_writer(org, namespace, key)
     }
-    return _Read(batch, removed, authors, others)
+    return _Read(batch, removed, authors, others, facts)
 
 
 def _address(e: LineageEdge) -> tuple[str, str]:

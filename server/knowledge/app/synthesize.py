@@ -49,7 +49,7 @@ from server.observability.genai import llm_stage
 from server.settings.budgets import llm_max_tokens
 
 if TYPE_CHECKING:
-    from server.memory.domain.corpus_synthesis import CorpusChunk
+    from server.memory.domain.corpus_synthesis import CorpusChunk, ReadChunks
 
 _PLAN_TRIES = 2  # not a setting: one plan, and one more told why the first was refused
 
@@ -59,13 +59,16 @@ async def handle_knowledge_synthesize(
 ) -> KnowledgeSynthesizeOutput:
     """Map-reduce over every served chunk of the named documents: windows by section and
     size, one LLM note per window with chunk citations, notes folded into the answer
-    (hierarchically when they do not fit one call). With datasets, a calculation over
-    them (`_calculate`) is one more note the answer cites. Cost-cap gated like memory.ask;
-    abstains, never guesses, when no server-side LLM runs (LOOM_LLM_PROVIDER=none, before
-    any read), there is nothing to read, the namespace is capped, a
-    dataset's schema needs an answer, the model would need to ask first or proposes no
-    plan that holds, or the answer is empty as written or once citations of what it did
-    not read are removed."""
+    (hierarchically when they do not fit one call). Each chunk and each note is data in
+    its prompt (`corpus_synthesis.map_prompt`, `reduce_prompt`), where a citation names
+    a chunk by its document's address as the prompt printed it; the answer names it by
+    the address as stored (`_grounded`). With datasets, a calculation over them
+    (`_calculate`) is one more note the answer cites. Cost-cap gated like memory.ask;
+    abstains, never guesses, when no server-side LLM runs (LOOM_LLM_PROVIDER=none,
+    before any read), there is nothing to read, the namespace is capped, a dataset's
+    schema needs an answer, the model would need to ask first or proposes no plan that
+    holds, or the answer is empty as written or once citations of what it did not read
+    are removed, or still changes on the last pass that grounds it."""
     if any(d.kind == "documents" for d in input.datasets):
         raise ValidationError("count documents with knowledge.query", reason="documents_not_served")
     if any(d.kind == "facets" for d in input.datasets):  # before any read
@@ -145,8 +148,11 @@ async def _synthesize(
     chunks, code_states = await _marked(
         input.org, input.namespace, await _unclassed(input.org, input.namespace, chunks)
     )
-    wins = cs.windows(chunks, window_chars=input.window_chars)
+    wins = cs.map_windows(chunks, window_chars=input.window_chars)
     truncated = len(wins) > input.max_windows
+    # Which chunks a citation can name is decided over every document of the call, as the
+    # windows were, so a read that `max_windows` cuts leaves it as it was.
+    nameable_chunks = cs.printed_chunks([c for w in wins for c in w.chunks])
     wins = wins[: input.max_windows]
     note_tokens = max(256, min(2000, input.window_chars // 12))
 
@@ -159,26 +165,15 @@ async def _synthesize(
         answer, rounds = await _reduce(input, generation_llm, notes, note_tokens)
     if proofs is not None:
         await proofs.check()
-    # Grounded before the cut, so removed citations take no room; a kept citation the
-    # cut halves is no longer one, so `citations` is read again from what is returned.
+    # A citation is read against the addresses as the prompts printed them (`_grounded`).
     by_key = {(c.source_uri, c.idx): c for w in wins for c in w.chunks}
-    read = set(by_key) | ({(ap.CALCULATION_SOURCE, 1)} if calculation is not None else set())
-    answer, cited, unsupported = cs.ground_citations(answer, read)
-    if len(answer) > input.max_answer_chars:
-        answer = answer[: input.max_answer_chars].rstrip() + "…"
-        cited = cs.ground_citations(answer, read)[1]
-    # Punctuation or list markers left by the removed citations are no answer either.
-    if not any(ch.isalnum() for ch in answer):
-        answer = ""
-    located = await _discussed(
-        input,
-        _located(
-            input.namespace,
-            by_key,
-            [k for k in cs.cited_chunks(cited, read) if k in by_key],
-            code_states,
-        ),
-    )
+    read: dict[tuple[str, int], tuple[str, int] | None] = {
+        shown: at for shown, at in nameable_chunks.items() if at in by_key
+    }
+    if calculation is not None:
+        read[(ap.CALCULATION_SOURCE, 1)] = None
+    answer, cited, unsupported, named = _grounded(answer, read, input.max_answer_chars)
+    located = await _discussed(input, _located(input.namespace, by_key, named, code_states))
     from server.knowledge.app import source_publication
 
     source_publication.retain(proofs)
@@ -198,6 +193,31 @@ async def _synthesize(
         model=model,
         hidden_omitted=hidden_omitted,
     )
+
+
+def _grounded(
+    answer: str, read: ReadChunks, max_chars: int
+) -> tuple[str, list[str], list[str], list[tuple[str, int]]]:
+    """`answer` less its citations of what was not read, each citation it keeps written
+    by its document's address as stored (`corpus_synthesis.stored_citations`), cut to
+    `max_chars`; the citations it keeps, in that form; the ones removed, as the model
+    wrote them; and the chunks the kept ones name. Grounded before the cut, so removed
+    citations take no room, and written by the stored addresses before it too, so the
+    bound holds for what is returned; a kept citation the cut halves is no longer one,
+    so the kept ones are read again from what is returned. Punctuation or list markers
+    left by the removed citations are no answer, and neither is one that still changes on
+    the last pass that grounds it (`corpus_synthesis.ground_citations` returns it
+    empty)."""
+    from server.memory.domain import corpus_synthesis as cs
+
+    answer, cited, unsupported = cs.ground_citations(answer, read)
+    answer, cited, stored = cs.stored_citations(answer, cited, read)
+    if len(answer) > max_chars:
+        answer = answer[:max_chars].rstrip() + "…"
+        cited = cs.ground_citations(answer, stored)[1]
+    if not any(ch.isalnum() for ch in answer):
+        answer = ""
+    return answer, cited, unsupported, cs.cited_chunks(cited, stored)
 
 
 async def _map_notes(

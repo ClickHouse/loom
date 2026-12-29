@@ -78,7 +78,8 @@ export const MAIL_WORDS = {
     "The server that answered does not read mail sources yet, so no guard would check these mailboxes. Try again once every Loom process runs this release.",
   unappliedSaved: (name: string) =>
     `${name} was assigned without its mailboxes: the server that took the save does not read mail sources yet, so no guard checks it. Pause or remove the source, then assign it again once every Loom process runs this release.`,
-  sendersThen: (name: string) => `Set them on ${name} once every Loom process runs this release.`,
+  sendersThen: (name: string, count: number) =>
+    `Set ${count === 1 ? "it" : "them"} on ${name} once every Loom process runs this release.`,
 } as const;
 
 // The fields the mailbox guard reads, which a server that runs no guard names in
@@ -229,7 +230,11 @@ export function sendersUnapplied(sent: Partial<SourceAssignment>, out: { ignored
 export function sendersLine(missed: readonly string[], saved?: string): string {
   return saved === undefined
     ? notAppliedLine(missed, { labels: SENDER_LABELS })
-    : notAppliedLine(missed, { stored: "Added", labels: SENDER_LABELS, then: MAIL_WORDS.sendersThen(saved) });
+    : notAppliedLine(missed, {
+        stored: "Added",
+        labels: SENDER_LABELS,
+        then: MAIL_WORDS.sendersThen(saved, missed.length),
+      });
 }
 
 /** Whether the guard refuses any mailbox an answer names. */

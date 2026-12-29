@@ -26,6 +26,7 @@ import {
   mailFields,
   mailUnapplied,
   MAIL_WORDS,
+  sendersLine,
   type MailDraft,
 } from "./MailSourceFields";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
@@ -588,5 +589,14 @@ describe("the mail fields", () => {
     expect(mailUnapplied(mail, { mailboxes: [], ignored_args: ["paused"] })).toBe(false);
     // A server that runs the guard but not the sender rules ignores only those.
     expect(mailUnapplied(mail, { mailboxes: [], ignored_args: ["external_senders", "attachment_names"] })).toBe(false);
+  });
+
+  it("word the sender rules a save was added without", () => {
+    expect(sendersLine(["attachment_names"], "help")).toBe(
+      "Added without the attachment-names setting. Set it on help once every Loom process runs this release.",
+    );
+    expect(sendersLine(["sender_exclusions"])).toBe(
+      "Not applied by this server: the sender exclusions. Try again after the upgrade.",
+    );
   });
 });

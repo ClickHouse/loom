@@ -486,6 +486,7 @@ def _helpers(
     nodes: dict[str, _Row],
     seeds: dict[str, CodeUnit],
     exact: set[str],
+    scores: dict[str, float],
 ) -> tuple[str, ...]:
     if evidence is None or len(seeds) != 2 or exact != {u.unit_id for u in seeds.values()}:
         return ()
@@ -509,7 +510,11 @@ def _helpers(
     ):
         return ()
     path = unique_interior(graph, calls, source, target)
-    if path and evidence.conflicts((source, *path, target), calls, nodes):
+    # A retrieved step can rank below unrelated callers if only one seed
+    # reaches it. Keep the ordinary blend when every step has graph support.
+    if all(s in scores for s in path):
+        return ()
+    if evidence.conflicts((source, *path, target), calls, nodes):
         return ()
     return path
 
@@ -650,10 +655,7 @@ async def rank_connected(
         if scores and method != "support":
             walk = personalized(graph, weighted=method == "weighted")
             scores = {u: walk[u] for u in scores}
-        path = _helpers(evidence, graph, calls, nodes, seeds, exact)
-        # Preserve each method's blend when it already has all the path candidates.
-        if path and not set(path).difference(scores, ids.values()):
-            path = ()
+        path = _helpers(evidence, graph, calls, nodes, seeds, exact, scores)
         units = await _candidates(repo, org, ns, st.model, nodes, scores, ranked, ids, path)
         values = {
             u.unit_id: scores[s] for s, u in units.items() if s in scores and u.unit_id not in exact

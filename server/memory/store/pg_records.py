@@ -1122,6 +1122,22 @@ async def live_writer_head(
     return None if row is None else _times(row)
 
 
+async def any_head(org: str, namespace: str, schema_name: str) -> bool:
+    """Whether the namespace holds a head of the schema: one read on the primary key's
+    (org, namespace, schema_name) prefix that stops at the first row."""
+    if not _storable(org, namespace, schema_name):
+        return False
+    return bool(
+        await pg.fetchval(
+            "SELECT 1 FROM loom.records WHERE org = $1 AND namespace = $2 AND schema_name = $3 "
+            "LIMIT 1",
+            org,
+            namespace,
+            schema_name,
+        )
+    )
+
+
 async def kind_heads(
     org: str, namespace: str, schema_name: str, keys: Sequence[str], *, tag: str
 ) -> list[dict[str, Any]]:

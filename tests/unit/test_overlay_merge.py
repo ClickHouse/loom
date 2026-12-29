@@ -918,8 +918,8 @@ class Job(Mid):
 def test_a_call_of_an_inherited_constructor_stays() -> None:
     """The text names neither the class nor, through `Mid`, where its constructor is."""
     root, lock = "pkg.root::Root::__init__", "pkg.lock::Lock::__init__"
-    calls = [("m::Job::__init__", root, 3), ("m::Job::__init__", lock, 4)]
-    heir = ("m::Job", "pkg.mid::Mid", 1, "inherits")
+    calls = [("/m.py::Job::__init__", root, 3), ("/m.py::Job::__init__", lock, 4)]
+    heir = ("/m.py::Job", "pkg.mid::Mid", 1, "inherits")
     m = _merge("m.py", SUPER, "# a note\n" + SUPER, [*calls, heir])
     assert _changes(m) == [("moved", root, 3, 4), ("moved", lock, 4, 5)]
     without = SUPER.replace("        self.lock = Lock()\n", "")

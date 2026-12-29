@@ -43,9 +43,9 @@ def doc(outcome: str) -> str:
 
 def key() -> str:
     """The key the extractor writes the retries decision under."""
-    from server.memory.app import decisions as svc
+    from server.memory.domain.decision_scope import decision_key
 
-    return svc.decision_key("design:fake", SECTION)
+    return decision_key("design:fake", SECTION)
 
 
 def open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
