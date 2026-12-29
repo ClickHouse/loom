@@ -140,9 +140,10 @@ def test_a_run_fails_on_a_fault_no_write_met_and_on_no_judged_read() -> None:
     # One the fault cut: open as it began, then failed.
     cut = _write(6, 29.8, 503)
     assert unproven(marks, {"F3": 35.0}, [*writes, cut], [1.0]) == []
-    # A server refuses for load without a fault too.
-    busy = dataclasses.replace(cut, code="OVERLOADED")
-    assert unproven(marks, {"F3": 35.0}, [*writes, busy], [1.0]) == [unmet]
+    # A server refuses for capacity without a fault too.
+    for code in ("OVERLOADED", "PROJECTION_BEHIND"):
+        busy = dataclasses.replace(cut, code=code)
+        assert unproven(marks, {"F3": 35.0}, [*writes, busy], [1.0]) == [unmet], code
 
 
 async def test_a_write_after_the_step_that_ends_an_outage_does_not_prove_the_fault() -> None:
@@ -267,7 +268,7 @@ async def test_the_wait_for_the_sagas_asks_again_after_a_refused_list() -> None:
     runner = Runner(_Replicas({}), cast(Workload, workload), 0)
     runner.phase = "F5"
     await runner.until_sagas_registered()
-    assert runner.report["faults"]["F5"]["sagas_at_kill"] == {"user_id": "in_progress"}
+    assert runner.report["faults"]["F5"]["sagas_before_kill"] == {"user_id": "in_progress"}
 
 
 async def test_the_wait_for_a_judged_read_ends_at_the_first_one_or_after_a_minute(

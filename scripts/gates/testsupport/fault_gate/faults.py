@@ -31,6 +31,7 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     wait_for,
 )
 from scripts.gates.testsupport.fault_gate.workload import Workload
+from server.core.errors import CLASS_BY_CODE
 from server.erasure.store import org_deletions
 
 T = TypeVar("T")
@@ -180,8 +181,9 @@ class Runner:
     async def until_sagas_registered(self) -> None:
         """Each erasure this phase sent has its saga row, so a kill now cuts a saga, not a
         request that no server registered; the oracle reports one refused. Their
-        states at the kill go in the report."""
-        self.fact("sagas_at_kill", await self._registered_sagas())
+        states go in the report: Lite's kill follows by the length of a burst, in which one
+        can end."""
+        self.fact("sagas_before_kill", await self._registered_sagas())
 
     async def _registered_sagas(self) -> dict[str, str]:
         """The status of each saga this phase asked for, by scope type, once all have one."""
@@ -947,12 +949,16 @@ def unproven(
 def _met(w: oracle.Write, start: float, end: float) -> bool:
     """Whether the deployment served or lost `w` while a fault held from `start` to `end`: a
     server took it, or it was open as the fault began and failed. One sent later and refused
-    shows nothing, nor does one refused for load, which a server answers without the fault.
+    shows nothing, nor does one refused for capacity, which a server answers without the fault.
     The server that took it need not be one the fault stopped."""
     if w.sent > end or w.answered < start:
         return False
-    cut = w.sent <= start and w.status >= 500 and w.code != "OVERLOADED"
+    cut = w.sent <= start and w.status >= 500 and not _busy(w.code)
     return w.acknowledged() or w.lost or cut
+
+
+def _busy(code: str) -> bool:
+    return CLASS_BY_CODE.get(code, ("",))[0] == "capacity"
 
 
 def write_artifact(path: Path, runner: Runner) -> None:
