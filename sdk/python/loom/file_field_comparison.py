@@ -5,20 +5,22 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from math import isclose
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from loom import file_linked_preview as preview
 from loom import file_passage_links as links
 from loom import file_passage_terms as terms
 from loom.file_catalog import FileCatalog, _Declaration
 from loom.file_links import Link
+from loom.file_options import _child, _items, _nodes, _parser, _rebound, _receiver, _text
 from loom.file_passage_pairs import competing_caller
 from loom.file_passages import SECTION_LINES, Match
 from loom.file_selection import _locations
 from loom.file_sources import _FILE_BYTES, SourceCatalog, _digest
 
-_HEADER = re.compile(r"(?:(?:export )?function |func (?:\((\w+) \*?(\w+)\) )?)(\w+)\s*\(\s*(\w*)")
-_EXIT = re.compile(r"\b(?:return|break|continue|goto|throw|panic)\b")
+if TYPE_CHECKING:
+    from tree_sitter import Node
+
 _BIND = r"(?:(?:const|let|var) )?"
 _Lines = tuple[int, int, int]
 
@@ -87,6 +89,7 @@ class Comparison(NamedTuple):
     writer: range
     reader: range
     prefixes: tuple[str, ...]
+    compounds: set[str]
     actions: set[str]
     report: set[str]
 
@@ -128,169 +131,245 @@ def plan(request: preview.Assessment, questions: tuple[str, str]) -> Comparison 
     actions = (second - first) & lead.words
     if not prefixes or not actions:
         return None
-    result = Comparison(edge, other.lines, lead.lines, prefixes, actions, report)
+    words = re.findall(r"\b[a-z]+\b", questions[0].lower())
+    compounds = {a + b for a, b in zip(words, words[1:], strict=False) if a in prefixes}
+    result = Comparison(edge, other.lines, lead.lines, prefixes, compounds, actions, report)
     return result if _locations(request.query, result.paths) else None
 
 
-class _Body(NamedTuple):
-    code: dict[int, str]
-    receiver: str
-    owner: str
-    argument: str
+def _parse(text: str, go: bool) -> Node | None:
+    if go:
+        parser = _parser()
+    else:
+        try:
+            import tree_sitter_javascript
+            from tree_sitter import Language, Parser
 
-
-class _Page:
-    """Mask literals and comments once per verified file, including multiline regions."""
-
-    def __init__(self, path: str, text: str) -> None:
-        self.lines = text.split("\n")
-        self.regions = links._Regions(text)
-        for _ in links._words(path, text, self.regions):
-            pass
-
-    def body(self, d: _Declaration) -> _Body | None:
-        # A typed link covers at most the first 64 lines of its target.
-        if d.end - d.start >= 64 or not 1 <= d.start <= d.end <= len(self.lines):
+            parser = Parser(Language(tree_sitter_javascript.language()))
+        except (ImportError, OSError, TypeError, ValueError):
             return None
-        code = {}
-        depth = 0
-        for n in range(d.start, d.end + 1):
-            line = self.lines[n - 1]
-            if len(line) > terms._MAX_LINE:
-                return None
-            off = self.regions.starts[n - 1]
-            masked = "".join(
-                c if self.regions.mask[off + k] == 1 else " " for k, c in enumerate(line)
+    if not parser:
+        return None
+    try:
+        root = parser.parse(text.encode()).root_node
+    except (ValueError, OverflowError):
+        return None
+    return None if root.has_error else root
+
+
+def _routine(root: Node, row: _Declaration) -> Node | None:
+    if row.end - row.start >= 64:
+        return None
+    for item in _items(root):
+        if item.type == "export_statement":
+            item = item.child_by_field_name("declaration") or item
+        if (
+            item.type in {"method_declaration", "function_declaration"}
+            and (item.type == "function_declaration" or bool(_receiver(item)[0]))
+            and item.start_point.row + 1 == row.start
+            and item.end_point.row + 1 == row.end
+            and _child(item, "name") == row.name
+            and not any(len(s) > terms._MAX_LINE for s in _text(item).split("\n"))
+            and not next(
+                _nodes(item, "arrow_function", "func_literal", "function_expression"), None
             )
-            code[n] = masked.strip().removesuffix(";")
-            if (
-                ";" in code[n]
-                or n > d.start
-                and (depth <= 0 or re.search(r"\b(?:func|function)\b|=>", code[n]))
-            ):
-                return None
-            depth += code[n].count("{") - code[n].count("}")
-        header = _HEADER.match(code[d.start])
-        if not header or header[3] != d.name:
-            return None
-        if depth or not code[d.start].endswith("{") or code[d.end] != "}":
-            return None
-        return _Body(code, header[1] or "", header[2] or "", header[4])
-
-    def fits(self, numbers: _Lines) -> bool:
-        rows = [self.lines[n - 1].strip() for n in numbers]
-        return sum(len(r.encode()) for r in rows) <= 124 and all(
-            len(r) >= 3 and r.replace("\t", "").isprintable() for r in rows
-        )
+        ):
+            return item
+    return None
 
 
-def _rebound(code: dict[int, str], name: str, after: int, before: int) -> bool:
-    return any(
-        re.search(rf"\b{name}(?:\s*,\s*\w+)*\s*[:+*/&|?-]{{0,2}}=(?![=>])", line)
-        for n, line in code.items()
-        if after < n < before
+def _steps(fn: Node, field: str = "body") -> list[Node]:
+    body = _items(fn.child_by_field_name(field))
+    return _items(body[0]) if body and body[0].type == "statement_list" else body
+
+
+def _line(node: Node) -> str:
+    return _text(node).removesuffix(";") if node.start_point.row == node.end_point.row else ""
+
+
+def _early(node: Node, ref: str) -> bool:
+    if node.type != "if_statement":
+        return False
+    guard = _child(node, "condition")
+    branch = _steps(node, "consequence")
+    return (
+        guard in {f'{ref} == ""', f"(!{ref})"}
+        and len(branch) == 1
+        and _line(branch[0]) == "return"
+        and not node.child_by_field_name("alternative")
     )
 
 
-def _consumer(body: _Body, case: Comparison) -> tuple[str, _Lines] | None:
-    target = case.edge.target
-    code, receiver = body.code, body.argument
-    if not receiver:
+def _unchanged(steps: list[Node], receiver: str, field: str) -> bool:
+    for step in steps:
+        if _early(step, f"{receiver}.{field}"):
+            continue
+        for node in _nodes(step, "identifier"):
+            if _text(node) != receiver:
+                continue
+            parent = node.parent
+            if parent and parent.type in ("selector_expression", "member_expression"):
+                # Passing a field by value in Go reads the field.
+                args = parent.parent
+                if args and args.type == "argument_list" and _text(parent) == f"{receiver}.{field}":
+                    continue
+                if not re.fullmatch(rf"{receiver}\.(?!{field}\b)\w+", _text(parent)):
+                    return False
+            elif not parent or parent.type not in ("argument_list", "expression_list"):
+                return False
+            elif _rebound(step, receiver):
+                return False
+    return True
+
+
+def _consumer(fn: Node, case: Comparison) -> tuple[str, _Lines] | None:
+    args = _items(fn.child_by_field_name("parameters"))
+    if len(args) != 1:
         return None
-    # A field of the same name on a different object is not a use of the argument.
+    receiver = _child(args[0], "name") or _text(args[0])
+    if not receiver.isidentifier():
+        return None
+    steps = _steps(fn)
     read = re.compile(rf"{_BIND}(\w+)\s*:?=\s*{receiver}\.(\w+)(?:\[\d+\])?")
     reads = [
-        (n, m[1], m[2])
-        for n, line in code.items()
-        if n in case.reader
-        and (m := read.fullmatch(line))
+        (i, m[1], m[2])
+        for i, s in enumerate(steps)
+        if s.start_point.row + 1 in case.reader
+        and (m := read.fullmatch(_line(s)))
         and m[2].lower().startswith(case.prefixes)
         and m[2].lower() not in case.prefixes
     ]
     if len(reads) != 1:
         return None
-    n, local, field = reads[0]
-    if _rebound(code, rf"{receiver}(?:\.{field})?", target.start, n):
+    i, local, field = reads[0]
+    if i + 2 >= len(steps) or not _unchanged(steps[:i], receiver, field):
         return None
-    # The local must feed a lookup whose result guards the requested call.
-    lookup = code.get(n + 1, "")
-    binding = re.fullmatch(
-        rf"{_BIND}(?:\w+,\s*)?(\w+)\s*:?=\s*[\w.]+(?:\[{local}\]|\({local}\))", lookup
-    )
-    if (
-        not binding
-        or not case.report.intersection(terms._parts(lookup))
-        or not re.fullmatch(rf"if\s*(?:{binding[1]}|\({binding[1]}\))\s*\{{", code.get(n + 2, ""))
+    # A shared prefix alone does not identify the option. Require the full
+    # compound spelling or an independent exit on the same field.
+    if field.lower() not in case.compounds and not any(
+        _early(s, f"{receiver}.{field}") for s in steps[:i]
     ):
         return None
-    for i in range(n + 3, min(target.end, case.reader.stop)):
-        line = code[i]
-        if (op := re.fullmatch(r"(\w+)\([^()]*\)", line)) and terms._base(
-            op[1].lower()
-        ) in case.actions:
-            return (field, (n, n + 1, i)) if code[i + 1] == "}" else None
-        if "{" in line or "}" in line or _EXIT.search(line):
-            break
-    return None
+    lookup, guard = steps[i + 1 : i + 3]
+    m = re.fullmatch(
+        rf"{_BIND}(?:\w+,\s*)?(\w+)\s*:?=\s*[\w.]+(?:\[{local}\]|\({local}\))", _line(lookup)
+    )
+    if (
+        not m
+        or not case.report.intersection(terms._parts(_line(lookup)))
+        or guard.type != "if_statement"
+        or _child(guard, "condition") not in (m[1], f"({m[1]})")
+    ):
+        return None
+    branch = _steps(guard, "consequence")
+    if not branch or any(
+        s.type not in {"short_var_declaration", "assignment_statement", "lexical_declaration"}
+        for s in branch[:-1]
+    ):
+        return None
+    op = re.fullmatch(r"(\w+)\([^()]*\)", _line(branch[-1]))
+    if (
+        not op
+        or terms._base(op[1].lower()) not in case.actions
+        or branch[-1].start_point.row + 1 not in case.reader
+    ):
+        return None
+    return field, (
+        steps[i].start_point.row + 1,
+        lookup.start_point.row + 1,
+        branch[-1].start_point.row + 1,
+    )
+
+
+def _unique(fn: Node, name: str) -> bool:
+    return sum(_text(n) == name for n in _nodes(fn, "identifier", "field_identifier")) == 1
+
+
+def _write(body: list[Node], name: str, field: str, case: Comparison) -> tuple[int, int] | None:
+    # Limit the object to one top-level declaration. Before it is passed
+    # or returned, allow member access but no shadow, alias or second write.
+    if not body or not re.match(
+        rf"(?:var {name}\s+|(?:const|let|var) {name}\s*=|{name}\s*:=)", _text(body[0])
+    ):
+        return None
+    hits = []
+    for step in body[1:]:
+        if next(
+            _nodes(
+                step,
+                "return_statement",
+                "throw_statement",
+                "goto_statement",
+                "break_statement",
+                "continue_statement",
+            ),
+            None,
+        ):
+            return None
+        for node in _nodes(step, "identifier"):
+            if _text(node) != name:
+                continue
+            obj = node.parent
+            if not obj or obj.type not in {"selector_expression", "member_expression"}:
+                return None
+            if _text(obj) == f"{name}.{field}":
+                hits.append(step)
+            elif not re.fullmatch(rf"{name}\.\w+", _text(obj)):
+                return None
+    if len(hits) != 1 or hits[0].type != "if_statement":
+        return None
+    branch = _steps(hits[0], "consequence")
+    if len(branch) != 1 or not re.match(rf"{name}\.{field}\s*=(?![=>])", _line(branch[0])):
+        return None
+    a, b = hits[0].start_point.row + 1, branch[0].start_point.row + 1
+    if (
+        b not in case.writer
+        or b != a + 1
+        or not case.report.intersection(
+            terms._parts(_child(hits[0], "condition")), terms._parts(_line(branch[0]))
+        )
+    ):
+        return None
+    return a, b
 
 
 def _producer(
-    catalog: FileCatalog, page: _Page, case: Comparison, owner: str, field: str
+    catalog: FileCatalog, root: Node, case: Comparison, owner: str, field: str
 ) -> _Lines | None:
     edge = case.edge
-    body = page.body(edge.caller)
-    if not body or owner and body.owner != owner:
+    fn = _routine(root, edge.caller)
+    if not fn or _receiver(fn)[1] != owner or not _unique(fn, edge.target.name):
         return None
-    code = body.code
+    body = _steps(fn)
+    if len(body) < 2:
+        return None
+    call = body.pop()
     name = re.escape(edge.target.name)
-    calls = [n for n, s in code.items() if re.search(rf"\b{name}\s*\(", s)]
-    if len(calls) != 1 or calls[0] >= case.writer.stop + SECTION_LINES:
+    callee = rf"{_receiver(fn)[0]}\.{name}" if owner else name
+    arg = re.fullmatch(rf"{callee}\((\w+)\)", _line(call))
+    line = call.start_point.row + 1
+    if not arg or line >= case.writer.stop + SECTION_LINES:
         return None
-    call = calls[0]
-    callee = rf"{body.receiver}\.{name}" if owner else name
-    argument = re.fullmatch(rf"{callee}\((\w+)\)", code[call])
-    if not argument or _rebound(code, callee, edge.caller.start, call):
-        return None
-    receiver, stop = argument[1], call
-    # Also accept a single local factory immediately supplying the argument.
-    factory = re.fullmatch(rf"{_BIND}{receiver}\s*:?=\s*(\w+)\(\w*\)", code.get(call - 1, ""))
+    obj = arg[1]
+    factory = re.fullmatch(rf"{_BIND}{obj}\s*:?=\s*(\w+)\(\w*\)", _line(body[-1]))
     if factory:
-        owners = catalog._owners.get(factory[1], ())
-        if (
-            len(owners) != 1
-            or owners[0].path != edge.caller.path
-            or _rebound(code, factory[1], edge.caller.start, call)
-        ):
+        rows = catalog._owners.get(factory[1], ())
+        if len(rows) != 1 or rows[0].path != edge.caller.path or not _unique(fn, factory[1]):
             return None
-        made = page.body(owners[0])
-        if not made or made.owner:
+        source = _routine(root, rows[0])
+        if not source or source.type != "function_declaration":
             return None
-        code = made.code
-        returns = [(n, s) for n, s in code.items() if re.search(r"\breturn\b", s)]
-        if len(returns) != 1 or not (obj := re.fullmatch(r"return (\w+)", returns[0][1])):
+        body = _steps(source)
+        if not body or not (ret := re.fullmatch(r"return (\w+)", _line(body.pop()))):
             return None
-        stop, receiver = returns[0][0], obj[1]
-    writes = [n for n, s in code.items() if re.match(rf"{receiver}\.{field}\s*=(?![=>])", s)]
-    if len(writes) != 1:
-        return None
-    n = writes[0]
-    # An intervening exit, use of the object itself or another access to the
-    # chosen field makes the handoff uncertain. Other fields may be initialized.
-    touched = re.compile(rf"\b{receiver}\b(?!\.(?!{field}\b)\w+)")
-    if (
-        n not in case.writer
-        or n >= min(stop, call)
-        or any(_EXIT.search(code[i]) or touched.search(code[i]) for i in range(n + 1, stop))
-        or not case.report.intersection(terms._parts(code.get(n - 1, "")), terms._parts(code[n]))
-    ):
-        return None
-    return n - 1, n, call
+        obj = ret[1]
+    found = _write(body, obj, field, case)
+    return (*found, line) if found and found[1] < line else None
 
 
 def suggest(
     sources: SourceCatalog, comparison: Comparison, checked: Mapping[str, str]
 ) -> tuple[tuple[str, tuple[int, ...]], ...]:
-    """Inspect the supplier before the consumer, using the already verified text."""
     if (
         checked.keys() != set(comparison.paths)
         or sum(len(s.encode()) for s in checked.values()) > _FILE_BYTES
@@ -298,13 +377,22 @@ def suggest(
     ):
         return ()
     caller, path = comparison.paths
-    target = _Page(path, checked[path])
-    body = target.body(comparison.edge.target)
-    if not body:
+    go = path.endswith(".go")
+    target = _parse(checked[path], go)
+    if not target or not (fn := _routine(target, comparison.edge.target)):
         return ()
-    found = _consumer(body, comparison)
-    if not found or not target.fits(found[1]):
+    found = _consumer(fn, comparison)
+    if not found or not (source := _parse(checked[caller], go)):
         return ()
-    source = _Page(caller, checked[caller])
-    setup = _producer(sources.catalog, source, comparison, body.owner, found[0])
-    return ((caller, setup), (path, found[1])) if setup and source.fits(setup) else ()
+    setup = _producer(sources.catalog, source, comparison, _receiver(fn)[1], found[0])
+    if not setup:
+        return ()
+    result = ((caller, setup), (path, found[1]))
+    for p, numbers in result:
+        lines = checked[p].split("\n")
+        rows = [lines[i - 1].strip() for i in numbers]
+        if sum(len(r.encode()) for r in rows) > 124 or any(
+            not r or not r.replace("\t", " ").isprintable() for r in rows
+        ):
+            return ()
+    return result

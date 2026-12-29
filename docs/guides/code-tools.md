@@ -335,12 +335,12 @@ option while iterating over entries for that key. This compares source
 lines. Check the registration and the reader before inferring which
 handlers run.
 
-For two related questions about a field in Go or JavaScript, a preview
-may show the function that reads the field. If the catalog has one
-matching caller, the comparison can show the assignment and the call
-beside the read and the guarded action. A second caller or a conflicting
-assignment can rule out the comparison. Inspect both excerpts before
-deciding whether the field has that value at runtime.
+With the optional parser grammars in the `scip` extra, a Go or JavaScript
+preview can compare a field assignment in a caller with the read and a
+guarded action in the target. This requires two related questions and one
+matching indexed call between files. A conflicting assignment can rule
+out the comparison. Inspect both excerpts before deciding whether the
+field has that value at runtime.
 
 A quoted message can score higher than the code that produces it. When
 that happens, the comparison can reserve a slot for the strongest match

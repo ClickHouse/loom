@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import replace
 from math import nextafter
 from typing import Any
 
 import pytest
 from loom.file_candidate_lines import _compare, _supports_both
+from loom.file_candidate_lines import suggest as inspect
 from loom.file_catalog import from_files
 from loom.file_field_comparison import Comparison, plan, suggest
 from loom.file_linked_preview import Assessment, _questions
@@ -143,6 +145,10 @@ def test_inspect_the_writer_before_the_short_consumer(
     ("before", "after"),
     [
         ("dispatch(item)", "dispatch(parcel)"),
+        ("submit(parcel Parcel)", "submit(parcel Parcel, prepare Builder)"),
+        ("job.Postcode =", "job := makeJob(parcel.Zone)\n        job.Postcode ="),
+        ("region :=", "delivery .Postcode = other\n    region :="),
+        ("Postcode", "Postage"),
         ("item := prepare(parcel)", "prepare := other\n    item := prepare(parcel)"),
         ("return job", "if skip { return Label{} }\n    return job"),
         ("region :=", "delivery.Postcode, ok = defaults()\n    region :="),
@@ -178,6 +184,12 @@ def test_require_the_same_field_and_an_operation_inside_the_guard(before: str, a
     ("before", "after"),
     [
         ("dispatch(job)", "dispatch(original)"),
+        ("submit(parcel)", "submit(parcel, dispatch)"),
+        ("job.postcode =", "const job = makeJob(parcel.zone)\n        job.postcode ="),
+        ("const region =", "delete delivery.postcode\n    const region ="),
+        ("const region =", 'delivery["postcode"] = other\n    const region ='),
+        ("postcode", "postage"),
+        ("postcode", "postmark"),
         ("dispatch(job)", "other.dispatch(job)"),
         ("dispatch(job)", "const dispatch = other\n    dispatch(job)"),
         ("job.postcode = parcel.zone", "job.postcode = parcel.zone\n        return"),
@@ -279,3 +291,50 @@ def test_a_compound_question_with_a_supported_pair_keeps_it() -> None:
 def test_other_grammars_do_not_inherit_braced_function_checks() -> None:
     texts = {p.replace(".js", ".ts"): text for p, text in _SCRIPT.items()}
     assert not _plan(_case(texts))
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "symbol", "kind", "allowed"),
+    [
+        (1, 7, "dispatch", "function", True),
+        (8, 10, "dispatch", "function", False),
+        (1, 3, "", "other", True),
+    ],
+)
+def test_a_declaration_preview_must_describe_the_actual_reader(
+    start: int, end: int, symbol: str, kind: str, allowed: bool
+) -> None:
+    texts = _SCRIPT | {
+        "screen.js": _SCRIPT["screen.js"] + "export function elsewhere() {\n    return true\n}\n"
+    }
+    request = replace(_case(texts), preview={"screen.js": symbol})
+    lines = texts["screen.js"].splitlines()
+    opening = dict(
+        start_line=start,
+        end_line=end,
+        kind=kind,
+        symbol=symbol,
+        body="".join(f"{n}\t{lines[n - 1]}\n" for n in range(start, start + 3)),
+    )
+    assert bool(inspect(request, texts, {"screen.js": opening})) == allowed
+
+
+@pytest.mark.parametrize(
+    ("texts", "module"), [(_GO, "tree_sitter_go"), (_SCRIPT, "tree_sitter_javascript")]
+)
+def test_a_missing_grammar_leaves_the_preview_alone(
+    texts: dict[str, str], module: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = _case(texts)
+    monkeypatch.setitem(sys.modules, module, None)
+    assert _empty(request, texts)
+
+
+def test_length_guard_before_an_indexed_field_read() -> None:
+    texts = _GO | {
+        "screen.go": _GO["screen.go"].replace(
+            "region := delivery.Postcode",
+            "if len(delivery.Postcode) == 0 {\n        log(delivery.Postcode)\n        return\n    }\n    region := delivery.Postcode[0]",
+        )
+    }
+    assert not _empty(_case(texts), texts)
