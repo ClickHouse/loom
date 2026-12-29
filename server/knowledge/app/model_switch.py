@@ -20,15 +20,16 @@ time:
   space.
 
 A boot decides, under the switches' lock (`start_at_boot`): every switching row is pointed
-at the configured content model, the model it switched to retired, and the rows that are
-not switching start, while at most `content_model_switches` rows switch. A step that
-leaves a row serving one model and retiring none starts the next row, toward the model
-that row now serves, which is the one the last boot configured. Each directory write
-compares the row it read and the queue and the deletes are idempotent, so a step is safe
-to repeat or to run twice at once. The `metering` counts of chunks without a vector it
-writes are approximate: the next exact read narrows a drift, and at the flip only the step
-whose compare-and-set wins writes the new model's count. ClickHouse-only and Lite have no
-content namespace and read nothing here.
+at the configured content model, the model it switched to retired, and the rows that are not
+switching start, while at most `content_model_switches` rows switch. A step that leaves a
+row serving one model and retiring none starts the next row, toward the model that row now
+serves, which is the one the last boot configured. Each directory write compares the row it
+read, and the queue and the deletes are idempotent, so a step is safe to repeat; two steps
+at once may each queue a chunk at their own time while this process cannot embed the serving
+model, and the drain may then embed it twice. The `metering` counts of chunks without a
+vector it writes are approximate: the next exact read narrows a drift, and at the flip only
+the step whose compare-and-set wins writes the new model's count. ClickHouse-only and Lite
+have no content namespace and read nothing here.
 
 Each pass of the embedding drain steps every switching row of the cell (`step_all`), under
 one lease, so a namespace with no writes still takes its steps: its backfill is queued,

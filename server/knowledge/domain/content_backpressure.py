@@ -91,13 +91,12 @@ def backlog_hours(
     """Hours the drain takes for an org's queued rows at its share. Each of `shards` holds
     the org's backlog rows queued on a shard (`backlog_models`), those of them the drain
     settled there from `counted_from` and when its oldest such row there was queued. The
-    drain could take each such row, or its chunk's row under the serving model beside it,
-    from its queued time, and takes the newest first, so its rows there have waited since
-    then, and rows settled before then belong to a backlog that had drained. A shard's rate
-    is its settled rows over the time since `counted_from`; one read over less than
-    `judged_after_s` is left out, as its rows may wait for the drain's next turn there. The
-    queued rows over the rows settled per hour, summed over the shards; infinite when they
-    settled none."""
+    drain could take each such row from its queued time, and takes the newest first, so its
+    rows there have waited since then, and rows settled before then belong to a backlog that
+    had drained. A shard's rate is its settled rows over the time since `counted_from`; one
+    read over less than `judged_after_s` is left out, as its rows may wait for the drain's
+    next turn there. The queued rows over the rows settled per hour, summed over the shards;
+    infinite when they settled none."""
     queued, per_s = 0, 0.0
     for rows, settled, oldest in shards:
         seconds = (now - counted_from(oldest, now)).total_seconds()

@@ -1502,11 +1502,12 @@ model, retiring the space built so far, and the next boot on the new setting poi
 forward again. After a rollout, restarting one replica starts any switch the old replicas
 left behind.
 
-A step (`advance`) takes the next of these, and is safe to repeat or to run twice at once.
-Each pass of the embedding drain steps every switching row of the cell, one at a time under
-the `content-model-switch` lease, skipping the orgs the cell takes no work from
-(`step_all`), so a namespace with no writes still takes its steps. A step runs its
-statements on each shard's writer service ([warehouse
+A step (`advance`) takes the next of these, and is safe to repeat; two steps at once may
+each queue a chunk at their own time while the process cannot embed the serving model, and
+the drain may then embed it twice. Each pass of the embedding drain steps every switching
+row of the cell, one at a time under the `content-model-switch` lease, skipping the orgs the
+cell takes no work from (`step_all`), so a namespace with no writes still takes its steps. A
+step runs its statements on each shard's writer service ([warehouse
 services](content-directory.md#warehouse-services)), since it writes what its reads decide:
 
 1. A row that retires models: once a read of the row confirms it still retires them, the
@@ -2087,14 +2088,13 @@ a bound (`server/knowledge/app/content_sync.py`):
   queues its own at its step's time), and a namespace waiting for its switch counts none
   (`content_backpressure.backlog_models`). On each shard the rate counts the minutes that
   began since its oldest such row there was queued, over the last hour at most: the drain
-  could take each such row, or its chunk's row under the serving model beside it, from its
-  queued time and takes an org's newest rows first, so the org has had rows waiting there
-  since then, and rows settled before then belong to a backlog that had drained. A shard
-  read over less than a drain pass (`content_embed_drain_pass_seconds`) is left out, as its
-  rows may wait for the drain's next turn there. Rows the drain settles none of make the
-  backlog unbounded, so with the embedder down the org's turns wait until it answers. An org
-  whose daily token budget is spent is not paused for it: its chunks wait for the next day
-  and stay lexical;
+  could take each such row from its queued time and takes an org's newest rows first, so the
+  org has had rows waiting there since then, and rows settled before then belong to a
+  backlog that had drained. A shard read over less than a drain pass
+  (`content_embed_drain_pass_seconds`) is left out, as its rows may wait for the drain's
+  next turn there. Rows the drain settles none of make the backlog unbounded, so with the
+  embedder down the org's turns wait until it answers. An org whose daily token budget is
+  spent is not paused for it: its chunks wait for the next day and stay lexical;
 - its oldest open job of the ingest and transcribe lanes has waited
   `content_extract_backlog_pause_hours` (1).
 
