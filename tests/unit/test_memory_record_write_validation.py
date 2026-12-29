@@ -6,14 +6,13 @@ non-'value' state never records a concrete value, and the refusals of an
 undeclared field and of a missing required one, which name the schema as
 one quoted name. A refusal lists the undeclared fields together by the rule
 for a listed name or counts them, and quotes a value it refuses cut as an
-error's text is; those are held through the op's handler over a recording
-ClickHouse fake. The coercion cases are pure functions — no CH.
+error's text is. The refusals are held through the op's handler over a
+recording ClickHouse fake. The coercion cases are pure functions — no CH.
 """
 
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -22,12 +21,7 @@ from fastapi import HTTPException
 
 from server.memory.api.models_records import MemoryRecordWriteInput
 from server.memory.app import records
-from server.memory.domain.record_values import (
-    _check_record_fields,
-    _coerce_bool,
-    _coerce_number,
-    coerce_record_value,
-)
+from server.memory.domain.record_values import _coerce_bool, _coerce_number, coerce_record_value
 from tests.unit.ch_fake import RecordingCH
 
 
@@ -222,11 +216,9 @@ def test_an_undeclared_field_refusal_names_the_schema_as_one_quoted_name(
     name outside `quoted_name`: the message holds it whole between single quotes with a
     quote mark written as its escape, or says the name is not shown. The fields beside
     it read as the list the answer's `fields` holds."""
-    record = SimpleNamespace(schema_name=schema, fields={"total": 1, "extra": 2})
-    with pytest.raises(HTTPException) as refused:
-        _check_record_fields(record, [], {"total": {}})
-    assert refused.value.status_code == 400
-    assert refused.value.detail == {
+    refused = _refused({"total": {"value": 1}, "extra": {"value": 2}}, schema=schema)
+    assert refused.status_code == 400
+    assert refused.detail == {
         "code": "UNKNOWN_FIELD",
         "message": f"fields not in schema {written}: ['extra']",
         "fields": ["extra"],
@@ -241,13 +233,9 @@ def test_a_missing_required_field_refusal_names_the_schema_as_one_quoted_name(
     schema's name outside `quoted_name`: the message holds it whole between single quotes
     with a quote mark written as its escape, or says the name is not shown. The fields
     beside it read as the list the answer's `fields` holds."""
-    total = {"field_name": "total", "required": True}
-    note = {"field_name": "note", "required": False}
-    record = SimpleNamespace(schema_name=schema, fields={})
-    with pytest.raises(HTTPException) as refused:
-        _check_record_fields(record, [total, note], {"total": total, "note": note})
-    assert refused.value.status_code == 400
-    assert refused.value.detail == {
+    refused = _refused({}, schema=schema)
+    assert refused.status_code == 400
+    assert refused.detail == {
         "code": "MISSING_REQUIRED_FIELD",
         "message": f"required fields missing for {written}: ['total']",
         "fields": ["total"],
