@@ -4520,6 +4520,41 @@ class KnowledgeSettings(BaseModel):
     # Seconds before the next term statistics refresh pass when a pass ran out of time with
     # hours left to copy (docs/architecture/content-shards.md#term-statistics).
     knowledge_content_term_stats_behind_interval_seconds: int = Field(default=60, ge=10)
+    # Seconds between passes of the content metering worker, which writes each content
+    # shard's stored bytes once an hour and its search CPU for each full hour of the query
+    # log; a pass with nothing due reads one row a shard
+    # (docs/architecture/content-shards.md#metering). At least 300, so each pass may run 900
+    # seconds, the most a worker's pass runs.
+    content_metering_interval_seconds: int = Field(default=300, ge=300, le=3600)
+    # Seconds after an hour ends before the content metering worker reads its statements
+    # from a shard's query log: longer than the log takes to flush an hour's last rows.
+    content_metering_log_lag_seconds: Annotated[int, LIVE] = Field(default=300, ge=0, le=3600)
+    # Hours of a shard's query log the content metering worker reads in one pass, and how
+    # far back its first pass on a shard starts: a shard's hours older than that while no
+    # pass ran stay unmetered.
+    content_metering_backfill_hours: Annotated[int, LIVE] = Field(default=24, ge=1, le=720)
+    # Seconds the content metering worker's read of one shard table's bytes by namespace may
+    # run: a read past it leaves the shard's stored bytes of that hour unmetered, tried
+    # again the next hour, and the search CPU is metered whatever it does. A read starts
+    # only while the pass has this long left, so it is at most 600, below the 900 seconds a
+    # pass runs (docs/architecture/content-shards.md#metering).
+    content_metering_scan_seconds: Annotated[int, LIVE] = Field(default=300, ge=30, le=600)
+    # Seconds a process keeps its read of an org's usage, which its content writers check
+    # their quotas against with what they committed since: an org can pass a quota by what
+    # other processes write in that time (docs/architecture/content-shards.md#quotas).
+    content_quota_read_seconds: Annotated[float, LIVE] = Field(default=3600.0, gt=0, le=86_400)
+    # Seconds after a failed read of an org's usage before a process reads it again, twice
+    # that after each further failure, up to content_quota_read_seconds: a shard that does
+    # not answer costs no statement a batch.
+    content_quota_retry_seconds: Annotated[float, LIVE] = Field(default=60.0, gt=0, le=3600)
+    # Bytes one org's content namespaces may hold on disk, summed over each shard's newest
+    # metered hour: past it a writer refuses a write that adds text with QUOTA_EXCEEDED.
+    # 0: no limit.
+    content_org_max_bytes: Annotated[int, LIVE] = Field(default=0, ge=0)
+    # Text bytes one org's content writers may write in a UTC hour: a write that adds text
+    # is refused with QUOTA_EXCEEDED once what the org wrote in the hour and the write's own
+    # bytes pass it. 0: no limit.
+    content_org_max_written_bytes_per_hour: Annotated[int, LIVE] = Field(default=0, ge=0)
     # Seconds between passes of the recount that corrects the term counts of each content
     # namespace marked after a retried or lost count write
     # (docs/architecture/content-shards.md#the-daily-recount).
@@ -4926,7 +4961,11 @@ class KnowledgeSettings(BaseModel):
     # linear in them. `settings.set` refuses a value above 200,000 until every live
     # process runs this release, and until then a repository's documents read such a
     # value as 50,000. A repository's checked-in documents and a source assigned to a
-    # worker stay at most 200,000 whatever the value.
+    # worker stay at most 200,000 whatever the value. In a content namespace a source's
+    # documents have no such bound, its org's quotas holding them
+    # (docs/architecture/content-shards.md#quotas), though a Notion workspace source still
+    # records at most this many page ids in its sync state, and a Slack source keeps at most
+    # this many of the bot threads it left out.
     knowledge_source_max_documents: Annotated[int, LIVE] = Field(default=500_000, ge=1)
     # Most active users the account of a recording source with an account scope may have,
     # excluded users included. An account with more is refused at add and check, and ends
