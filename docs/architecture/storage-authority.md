@@ -1273,8 +1273,8 @@ an SQL function, as `loom.task_stamp()` takes one, are left to review. The drive
 session starts with `jit` off, so neither changes it.
 
 Since a release sends nothing, a checkout costs no round trip, and the cost of a request's
-Postgres work is its statements. A request's `Server-Timing` `pg` metric, sent when the
-request reads the whole namespace and is not [marked](live-broker.md#marked-requests), and
+Postgres work is its statements. A request's `Server-Timing` `pg` metric, when [the response
+includes database details](../reference/http-api.md#headers), and
 its ledger row's `out_pg_statements` and `out_pg_elapsed_ms` give the statements it ran on
 pooled connections and their time, each from send to answer as the driver measures it. The
 ledger row's `out_pg_wait_ms` is the request's time getting a pooled connection: the wait

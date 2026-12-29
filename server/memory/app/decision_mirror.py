@@ -43,8 +43,8 @@ there (`said_in_item`, `withhold_words`; `decision_trust.keep_item_words` for a 
 serves its quote and its proposed revision).
 
 Every read made for that check runs as private work (`diagnostics.private_work`), its
-statements counted nowhere, and a request that looks for a collection's one live mirror
-and finds it leaves the store parts out of its `Server-Timing`
+statements counted nowhere. Outside private work, a request that finds a collection's
+one live mirror leaves the store parts out of its `Server-Timing`
 (`request_work.withhold_store_parts`), since the collection's own statements read more
 bytes where a refused decision passes their skip indexes. So an answer that serves no
 per-item decision is the same whether refused decisions match the read or not: the request
@@ -67,7 +67,7 @@ from typing import Any, Final, Protocol
 from server.auth import namespace_labels, reach
 from server.core import per_item_scope, request_work
 from server.core.ch import get_client
-from server.core.diagnostics import private_work
+from server.core.diagnostics import codes_only, private_work
 from server.core.errors import BackendUnavailableError
 from server.core.naming import is_mirror_name
 from server.knowledge.app import mirrors, source_access, source_documents
@@ -115,7 +115,7 @@ async def item_mirrors(org: str, collections: Iterable[str]) -> dict[str, str]:
     if not names or not await decision_gates.per_item_ready():
         return {}
     found = await mirrors.single_live_mirrors(org, names)
-    if found:
+    if found and not codes_only():
         request_work.withhold_store_parts()
     return found
 
@@ -128,7 +128,9 @@ async def item_mirror(org: str, collection: str) -> str:
     if is_mirror_name(collection) or not await decision_gates.per_item_ready():
         return ""
     mirror = await mirrors.single_live_mirror(org, collection)
-    if mirror:
+    # A private check, such as the one for an audit row, must not reveal that
+    # it ran by changing which diagnostics the outer request returns.
+    if mirror and not codes_only():
         request_work.withhold_store_parts()
     return mirror
 
