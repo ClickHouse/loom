@@ -19,7 +19,7 @@ from bench.code_graph import (
     witness,
 )
 from bench.code_graph_replay import ARMS, evaluate, main, overlap
-from server.code.domain.connectivity import personalized, support
+from server.code.domain.connectivity import Neighborhood, personalized, support
 from server.code.domain.units import estimate_json_tokens
 from tests.unit.clock_fake import ManualClock
 
@@ -584,14 +584,18 @@ def test_flow_and_ranking_include_render_time(
     monkeypatch.setattr(code_graph, "perf_counter", clock)
     monkeypatch.setattr(code_graph_replay, "perf_counter", clock)
     numbered = Definition.numbered
+    delay = 0.001
 
     def slow_body(d: Definition) -> str:
-        clock.advance(0.001)
+        clock.advance(delay)
         return numbered(d)
 
     monkeypatch.setattr(Definition, "numbered", slow_body)
     capture.latency_ms = capture.search_ms + capture.graph_ms + 2.5
     assert bundle(capture, 400) == {"state": "deadline"}
+    # The graph fits. Rendering the page exhausts the time kept for it.
+    capture.latency_ms += 50
+    delay = 0.02
     row = evaluate(capture, "connections_delivery", 400)
     assert row["deadline"] and row["partial"] and row["ids"] == capture.ranked
     assert row["graph_attempted"] and not row["graph_used"] and row["discounted"] == 0
@@ -673,3 +677,76 @@ def test_missing_path_boundaries_do_not_depend_on_frontier_choice(capture: Captu
     )
     capture.edges.append(unrelated)
     assert bundle(capture, 400) == straight
+
+
+@pytest.mark.parametrize("arm", ["connections", "weighted", "ppr", "connections_delivery"])
+@pytest.mark.parametrize(
+    ("available", "read", "fits"),
+    [
+        (900, 149.9, True),
+        (900, 150, False),
+        (900, 165, False),
+        (70, 19.9, True),
+        (70, 20, False),
+        (50, 0, False),
+        (35, 1, False),
+    ],
+)
+def test_replay_honors_both_walk_deadlines(
+    capture: Capture,
+    monkeypatch: pytest.MonkeyPatch,
+    arm: str,
+    available: float,
+    read: float,
+    fits: bool,
+) -> None:
+    monkeypatch.setattr(code_graph_replay, "perf_counter", ManualClock())
+    capture.latency_ms = capture.search_ms + available
+    capture.graph_ms = read
+    row = evaluate(capture, arm, 400)
+    assert row["graph_attempted"]
+    assert row["recorded_ms"] == capture.search_ms + read
+    assert row["graph_used"] is fits
+    assert bool(row.get("deadline")) is not fits
+    if not fits:
+        assert row["partial"] and row["ids"] == capture.ranked and row["discounted"] == 0
+    baseline = evaluate(capture, "baseline", 400)
+    assert baseline["ids"] == capture.ranked and not baseline.get("deadline")
+
+
+@pytest.mark.parametrize("available", [100, 500])
+def test_replay_charges_local_graph_work_before_rendering(
+    capture: Capture, monkeypatch: pytest.MonkeyPatch, available: int
+) -> None:
+    clock = ManualClock()
+    monkeypatch.setattr(code_graph_replay, "perf_counter", clock)
+
+    def slow(graph: Neighborhood) -> dict[str, float]:
+        clock.advance(0.012)
+        return support(graph)
+
+    monkeypatch.setattr(code_graph_replay, "support", slow)
+    capture.latency_ms = capture.search_ms + available
+    capture.graph_ms = min(available - 50, 150) - 10
+    row = evaluate(capture, "connections_delivery", 400)
+    assert row["deadline"] and row["partial"] and not row["graph_used"]
+    assert row["ids"] == capture.ranked and row["discounted"] == 0
+    assert row["recorded_ms"] == capture.search_ms + capture.graph_ms
+
+
+def test_local_setup_reduces_the_time_left_for_the_walk(
+    capture: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ManualClock()
+    monkeypatch.setattr(code_graph_replay, "perf_counter", clock)
+    original = Capture.visible
+
+    def slow(c: Capture) -> dict[str, Definition]:
+        clock.advance(0.01)
+        return original(c)
+
+    monkeypatch.setattr(Capture, "visible", slow)
+    capture.latency_ms = capture.search_ms + 70
+    capture.graph_ms = 15
+    row = evaluate(capture, "connections", 400)
+    assert row["deadline"] and not row["graph_used"] and row["ids"] == capture.ranked
