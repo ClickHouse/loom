@@ -67,6 +67,10 @@ _SCOPED: dict[str, tuple[str, str]] = {
         "dependency_checks.down on a re-strip's failure: it fetches nothing, so none names the "
         "upstream",
     ),
+    "server.knowledge.app.catalog_admin": (
+        _NONE,
+        "collection_wide_ack's due stamp of a mail source's mailboxes, from its own rows",
+    ),
     "server.knowledge.app.catalog_stats": (_NONE, "a notice's digest: namespace title, controls"),
     "server.knowledge.app.collection_wide_ack": (_UNDER, "exposure_of: sources' add and update"),
     "server.knowledge.app.connected_accounts": (_NONE, "account sign-in: connected_oauth"),
