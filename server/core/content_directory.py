@@ -150,12 +150,14 @@ class Warehouse:
     (docs/architecture/content-directory.md#warehouse-services): `writer`, a read-write
     service that takes every insert, merge, masking pass, compaction and mutation of its
     shards, and `search`, a read-only service that takes every search statement and merges
-    nothing. A single-service warehouse names one endpoint in both: that service merges and
-    takes every search."""
+    nothing, and the least and the most replicas its autoscaling is set to, a record no
+    process reads. A single-service warehouse names one endpoint in both: that service
+    merges and takes every search."""
 
     name: str
     writer: str
     search: str
+    search_replicas: tuple[int, int] = (1, 1)
 
 
 @dataclass(frozen=True)
@@ -335,21 +337,36 @@ async def writing() -> AsyncIterator[Writing]:
     await pg_generations.notify(w.notices)
 
 
-async def register_warehouse(w: Writing, name: str, writer: str, search: str) -> Warehouse:
+async def register_warehouse(
+    w: Writing,
+    name: str,
+    writer: str,
+    search: str,
+    *,
+    search_replicas: tuple[int, int] = (1, 1),
+) -> Warehouse:
     """Register warehouse `name` with the endpoints (`host:port`) of its writer service,
-    `writer`, and its read-only search service, `search`. A single-service warehouse names
-    its one endpoint in both."""
+    `writer`, and its read-only search service, `search`, and records the least and the
+    most replicas the search service's autoscaling is set to. A single-service warehouse
+    names its one endpoint in both, and its one service's replicas."""
     if not name:
         raise ShardRefused("a warehouse needs a name")
     if not (_endpoint(writer) and _endpoint(search)):
         raise ShardRefused("a warehouse service's endpoint is host:port")
+    least, most = search_replicas
+    if not 1 <= least <= most:
+        raise ShardRefused("a search service's replicas are at least 1, the most no fewer")
     await w.conn.execute(
-        "INSERT INTO loom.content_warehouses (warehouse, services) VALUES ($1, $2)",
+        "INSERT INTO loom.content_warehouses "
+        "(warehouse, services, search_replicas_min, search_replicas_max) "
+        "VALUES ($1, $2, $3, $4)",
         name,
         [writer, search],
+        least,
+        most,
     )
     await w.bump("", REGISTRY_KIND)
-    return Warehouse(name, writer, search)
+    return Warehouse(name, writer, search, (least, most))
 
 
 async def register_shard(
@@ -393,6 +410,7 @@ async def register_shard(
 
 
 _SHARD_COLUMNS = "shard, kind, org, warehouse, database, state, target_bytes"
+_WAREHOUSE_COLUMNS = "warehouse, services, search_replicas_min, search_replicas_max"
 
 
 def _shard(row: Mapping[str, Any]) -> Shard:
@@ -491,7 +509,7 @@ async def _refuse_held(conn: Any, shard: Shard, org_id: int, ns_ids: Sequence[in
     again. The warehouse's row is read in the caller's transaction `conn`, and the shard on
     its writer service, since the check decides a placement."""
     row = await conn.fetchrow(
-        "SELECT warehouse, services FROM loom.content_warehouses WHERE warehouse = $1",
+        f"SELECT {_WAREHOUSE_COLUMNS} FROM loom.content_warehouses WHERE warehouse = $1",
         shard.warehouse,
     )
     if row is None:
@@ -951,7 +969,7 @@ _READ_REGISTRY = (
     "(SELECT coalesce(json_agg(s), '[]') FROM "
     f"(SELECT {_SHARD_COLUMNS} FROM loom.content_shards) AS s) AS shards, "
     "(SELECT coalesce(json_agg(w), '[]') FROM "
-    "(SELECT warehouse, services FROM loom.content_warehouses) AS w) AS warehouses"
+    f"(SELECT {_WAREHOUSE_COLUMNS} FROM loom.content_warehouses) AS w) AS warehouses"
 )
 
 
@@ -959,7 +977,8 @@ def _warehouse(row: Mapping[str, Any]) -> Warehouse:
     # `services` is the writer's endpoint, then the search service's; a row of another
     # length raises, as only `register_warehouse` writes one.
     writer, search = row["services"]
-    return Warehouse(str(row["warehouse"]), str(writer), str(search))
+    replicas = (int(row["search_replicas_min"]), int(row["search_replicas_max"]))
+    return Warehouse(str(row["warehouse"]), str(writer), str(search), replicas)
 
 
 async def registry() -> _Registry:

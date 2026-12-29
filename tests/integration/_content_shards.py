@@ -3,7 +3,8 @@ as shards in the content directory, with the content migrations applied, then cl
 dropped afterwards. The pooled shards' warehouse has a writer and a search service, the test
 ClickHouse under its two loopback names (`127.0.0.1` and `localhost`), as a warehouse's
 services share its storage; on any other host, which has no second name, and for the
-dedicated shard, the warehouse has one service in both roles. `shards` registers them in the
+dedicated shard, the warehouse has one service in both roles. The pooled warehouse's search
+service has 2 to 4 replicas, the dedicated one's 1. `shards` registers them in the
 Postgres the process is configured with; `own_shards` first gives the test a Postgres
 database of its own (LOOM_PG_DSN) as the cell's."""
 
@@ -57,6 +58,9 @@ class Shards:
             await conn.close()
 
 
+# The pooled warehouse's search service's least and most replicas.
+SEARCH_REPLICAS = (2, 4)
+
 # The test ClickHouse's other name, the pooled warehouse's search service.
 _LOOPBACK = {"127.0.0.1": "localhost", "localhost": "127.0.0.1"}
 # A namespace's term counts, by term: its chunks, postings and crossings.
@@ -76,7 +80,9 @@ async def shards(dsn: str) -> AsyncIterator[Shards]:
     found = None
     try:
         async with content_directory.writing() as w:
-            await content_directory.register_warehouse(w, f"{prefix}-pooled", writer, search)
+            await content_directory.register_warehouse(
+                w, f"{prefix}-pooled", writer, search, search_replicas=SEARCH_REPLICAS
+            )
             await content_directory.register_warehouse(w, f"{prefix}-dedicated", writer, writer)
             for kind, org, warehouse, database in (
                 ("pooled", "", "pooled", databases[0]),
@@ -229,3 +235,27 @@ async def own_shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
             namespace_creation.clear()
             grant_cache.clear()
             await pg.close_pool()
+
+
+@contextlib.asynccontextmanager
+async def writer_shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
+    """`own_shards` with content writers in this process: synchronous durability, no
+    renewal tick during a test, a listener address and the cell's ClickHouse connected;
+    every writer is shut down afterwards."""
+    from server.knowledge.app import content_writer as cw
+
+    async with own_shards(monkeypatch) as found:
+        monkeypatch.setattr(settings, "pg_durability", "synchronous")
+        # Renewal ticks a sixth of the TTL apart, none of them during a test.
+        monkeypatch.setattr(settings, "content_writer_lease_ttl_seconds", 600)
+        monkeypatch.setattr(settings, "content_writer_secret", "it-writer-secret")
+        # A process takes writer leases only with a listener address; a test that forwards
+        # starts a listener of its own.
+        monkeypatch.setattr(cw, "_writers", cw._Writers(pod_address="127.0.0.1:1"))
+        cell = ch.get_client()
+        await cell.connect()
+        try:
+            yield found
+        finally:
+            await cw.shut_down()
+            await cell.disconnect()

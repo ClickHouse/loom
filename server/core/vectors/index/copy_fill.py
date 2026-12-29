@@ -2,7 +2,8 @@
 copied inside ClickHouse along the chunks' key: the walk, the chunk rows the copy can
 hold, the set id a filled row takes, and the read of the width the copy's vector column
 is coded at. The upgrade's back-fill (`prechecks.FILL_COPY`) and a derived shadow's fill
-(`vector_copy.FILL_SHADOW`) share them; each spells out its own insert's columns.
+(`vector_copy.FILL_SHADOW`) share them; each spells out its own insert's columns. The
+memory fact copy's fill (`server.memory.store.vector_copy.FACTS`) takes the set id too.
 
 Pure: no I/O.
 """
@@ -50,8 +51,8 @@ FILL_UPTO: Final = (
     f"WHERE {FILL_NS} AND {FILL_AFTER} AND {FILLABLE} "
     "ORDER BY source_uri, chunk_idx LIMIT {n:UInt32})"
 )
-# The set id a filled copy row takes (`copy_set_id`): its chunk's label set in a derived
-# shadow, else 0, which an access mirror's audit stamps.
+# The set id a filled copy row takes (`copy_set_id`): its source row's label set in a
+# derived shadow, else 0, which an access mirror's audit stamps.
 FILL_SET_ID: Final = copy_set_id_sql("namespace", label="label_set_id", other="0")
 # What a fill statement selects its columns from: one row a key of each fillable chunk
 # row of the range whose vector is whole and that has no copy row at its key, a retired

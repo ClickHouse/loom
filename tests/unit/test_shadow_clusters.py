@@ -51,6 +51,7 @@ from server.erasure.app import saga_steps
 from server.knowledge.app import (
     search,
     shadow_copy,
+    shadow_routers,
     vector_index_build,
     vector_ivf_build,
     vector_ivf_maintenance,
@@ -182,6 +183,52 @@ def test_more_clustered_sets_than_the_sample_give_one_each_of_the_largest() -> N
     assert domain.sample_shares(runs, sizes, 0) == {}
 
 
+def _sized(*sizes: int) -> ivf.Centroids:
+    """Clusters 1 on of the given rows each, with an empty fresh tier."""
+    return ivf.Centroids(
+        generation=7,
+        matrix=np.eye(len(sizes), 4, dtype=np.float32),
+        ids=np.arange(1, len(sizes) + 1, dtype=np.uint32),
+        sizes={0: 0, **dict(enumerate(sizes, start=1))},
+        band=0,
+    )
+
+
+def test_a_recall_check_reads_again_only_the_sets_doubled_probes_widen() -> None:
+    """A set whose read twice the probes widens short of the clamp is read again; one
+    the clamp would cut, one whose probes already cover every cluster, and one not
+    clustered are not."""
+    clusters = domain.ShadowClusters(
+        7, {1: _sized(10, 10, 10, 10), 2: _sized(60, 60, 60), 3: _sized(10, 10)}
+    )
+    assert domain.widened(clusters, [1, 2, 3, 4], 2, 100) == {1}
+    assert domain.widened(clusters, [2, 3, 4], 2, 100) == set()
+
+
+def test_the_hourly_look_names_the_sets_grown_and_outgrown_since_the_build() -> None:
+    """A set the plan clusters now that no run takes has grown; a clustered set whose
+    fresh tier holds more rows than its clusters, or leaves the clamp fewer probes than
+    it left the recall check's read beside the fresh tier that read found, has outgrown
+    them. Each list is sorted."""
+    planned = [domain.SetRun(4, 1, 2), domain.SetRun(1, 3, 4), domain.SetRun(2, 5, 6)]
+    sizes = {
+        1: {3: 40, 4: 40, 0: 10},  # within both
+        2: {5: 30, 6: 30, 0: 70},  # a fresh tier past its clusters' rows
+        3: {7: 40, 8: 40, 0: 30},  # one probe kept where the check's read kept two
+    }
+    rows = domain.rows_by_set(sizes)
+    checked = {1: 10, 3: 0}
+
+    grown, outgrown = domain.outgrown_sets(
+        planned, {3, 2, 1}, sizes, rows, checked, probes=2, scan_rows=100
+    )
+
+    assert (grown, outgrown) == ([4], [2, 3])
+    assert domain.outgrown_sets(
+        planned[1:2], {1}, sizes, rows, checked, probes=2, scan_rows=100
+    ) == ([], [])
+
+
 # --- The read: the clusters a search routes a shadow's label sets by ---
 
 
@@ -199,7 +246,7 @@ class _Served:
         # The `generation` row's value read now, and the build row's detail.
         self.now = named
         self.built: dict[str, Any] = {}
-        app.reset_cache()
+        shadow_routers.reset_cache()
         patch = monkeypatch.setattr
         patch(app.index_state, "slot_values", self.slot_values)
         patch(app.index_state, "read_slots", self.read_slots)
@@ -214,7 +261,7 @@ class _Served:
         held = {
             methods.SHADOW_GENERATION_SLOT: {
                 "value": self.now,
-                "detail": {domain.SETS: [[1, 10, 11]], app.FRESH: [[1, 3]]},
+                "detail": {domain.SETS: [[1, 10, 11]], domain.FRESH: [[1, 3]]},
             },
             methods.SHADOW_BUILD_SLOT: {"value": vi.READY, "detail": self.built},
         }
@@ -269,17 +316,17 @@ async def test_a_search_clamps_by_the_fresh_tier_the_build_row_counted_last(
     """The hourly look counts each set's fresh tier again into the build row: a load takes
     that count while the build row is of the serving generation, else the serve's."""
     served = _Served(monkeypatch, method=vi.IVF, named=methods.generation_value(4, "ab"))
-    served.built = {"generation": 4, app.FRESH: [[1, 50]]}
+    served.built = {"generation": 4, domain.FRESH: [[1, 50]]}
 
     held = await app.serving(ORG, [SHADOW], model=MODEL)
 
     assert held[SHADOW].by_set[1].sizes[0] == 50
-    record = {app.FRESH: [[1, 3]]}
-    assert app.fresh_rows(record, served.built, 4) == {1: 50}
+    record = {domain.FRESH: [[1, 3]]}
+    assert domain.fresh_rows(record, served.built, 4) == {1: 50}
     # A build row of another generation, or one that counted none, such as a queued
     # rebuild's, leaves the serve's count.
-    assert app.fresh_rows(record, {"generation": 5, app.FRESH: [[1, 50]]}, 4) == {1: 3}
-    assert app.fresh_rows(record, {vi.LIMIT: VECTOR_ORG_BUILDS_SETTING}, 4) == {1: 3}
+    assert domain.fresh_rows(record, {"generation": 5, domain.FRESH: [[1, 50]]}, 4) == {1: 3}
+    assert domain.fresh_rows(record, {vi.LIMIT: VECTOR_ORG_BUILDS_SETTING}, 4) == {1: 3}
 
 
 @pytest.mark.parametrize("asks", ["brute_force", "filter", "routed"])
@@ -1236,7 +1283,9 @@ async def test_a_training_stamps_its_start_before_it_writes_its_generation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The write of a trained generation follows a stamp of its start on the build row,
-    which the row written after it keeps, so an erasure waits the write out."""
+    which the row written after it keeps, so an erasure waits the write out. The row
+    records the rows of the sets the generation clusters, the base of the rewrite's
+    progress, and not those of set 0, which no rewrite moves."""
     monkeypatch.setattr(thresholds, "scan_rows", lambda cls: 4)
     monkeypatch.setattr(settings, "vector_ivf_target_cluster_rows", 2)
     world = _World(
@@ -1246,7 +1295,7 @@ async def test_a_training_stamps_its_start_before_it_writes_its_generation(
             methods.SHADOW_GENERATION_SLOT: _named(0, age_ms=UNREAD_MS),
         },
     )
-    world.sizes = {1: {0: 8}}
+    world.sizes = {0: {0: 5}, 1: {0: 8}}
     vectors = _unit(*([1.0, i / 10] for i in range(4)), *([i / 10, 1.0] for i in range(4)))
 
     async def sample_set(org: str, shadow: str, **_: Any) -> np.ndarray:
@@ -1262,7 +1311,7 @@ async def test_a_training_stamps_its_start_before_it_writes_its_generation(
 
     assert world.events == ["stamp", "centroids"] and len(world.generations) == 1
     value, detail = world.written(methods.SHADOW_BUILD_SLOT)[-1]
-    assert (value, detail["phase"]) == (vi.CLUSTERING, vi.PHASE_REWRITE)
+    assert (value, detail["phase"], detail["rows"]) == (vi.CLUSTERING, vi.PHASE_REWRITE, 8)
     assert vi.FILL_STARTED_AT in world.rows[methods.SHADOW_BUILD_SLOT]["detail"]
 
 
@@ -1446,8 +1495,8 @@ async def test_a_served_or_failed_check_drops_its_kept_reference(
     )
     world.generations = {6: _generation(10, 11, 12, 13)}
 
-    async def check_recall(*_: Any, **__: Any) -> app.Recall:
-        return app.Recall(2, 0.97 if verdict == vector_ivf_build.PASSED else 0.5, verdict)
+    async def check_recall(*_: Any, **__: Any) -> domain.Recall:
+        return domain.Recall(2, 0.97 if verdict == vector_ivf_build.PASSED else 0.5, verdict)
 
     monkeypatch.setattr(app, "check_recall", check_recall)
 
@@ -1458,7 +1507,7 @@ async def test_a_served_or_failed_check_drops_its_kept_reference(
     if value == vi.READY:
         # The serve's count of each set's fresh tier goes on the build row as well.
         named = world.written(methods.SHADOW_GENERATION_SLOT)[-1][1]
-        assert detail[app.FRESH] == named[app.FRESH] == [[1, 0], [3, 0]]
+        assert detail[domain.FRESH] == named[domain.FRESH] == [[1, 0], [3, 0]]
 
 
 async def test_a_failed_build_begins_again_a_day_after_its_last_write(
@@ -1578,7 +1627,7 @@ async def test_the_hourly_look_begins_again_once_a_set_grows_into_clusters(
                 vi.READY, age_ms=vi.AUDIT_SECONDS * 1000, generation=7, sets=[[1, 10, 11]]
             ),
             methods.SHADOW_GENERATION_SLOT: _named(
-                7, sets=[[1, 10, 11]], **{app.FRESH: [[1, checked]]}
+                7, sets=[[1, 10, 11]], **{domain.FRESH: [[1, checked]]}
             ),
         },
     )
@@ -1602,7 +1651,7 @@ async def test_the_hourly_look_begins_again_once_a_set_grows_into_clusters(
                     "model": MODEL,
                     "generation": 7,
                     "sets": [[1, 10, 11]],
-                    app.FRESH: [[1, sizes[1][0]]],
+                    domain.FRESH: [[1, sizes[1][0]]],
                 },
             )
         ]

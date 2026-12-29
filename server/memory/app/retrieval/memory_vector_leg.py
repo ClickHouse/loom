@@ -25,11 +25,30 @@ a graph's. Its refusals are a graph's, its shares weighed against the copy's row
 scope; while a process below the copies' migration is live it is scanned
 (`unverified`).
 
+A request that reads a readable shadow beside its namespace takes the same path when
+the shadow's derived scope serves its clusters (`shadow_clusters`, its build `ready`
+under the target's current reset): beside the keys of the namespace's graph or copy,
+the shadow's copy rows of the scope propose theirs, read within the key ranges of the
+label sets the reader holds there (`access_sets.shadow_ranges`), set 0 whole, each
+clustered set within its fresh tier and the clusters nearest the query
+(`shadow_clusters.routed`), every other set whole, nothing for a shadow with no
+readable set, codes first; and the fact statement ranks every key's rows of the
+namespace and the shadow under its label condition. Each side's share is weighed on
+its own rows: the namespace's counts read its own heads alone, and the shadow's read
+asks for the candidates of the share of the heads the reader may read there that the
+request's filters keep (`_shadow_count`), which turns the request to the scan as the
+namespace's does. A read of the shadow that fails is answered by the scan (`failed`).
+
 The scan serves, and the leg is named with why, when:
 
 - the request's mode ranks by more than the vector distance or adds a predicate of its
   own, it reads statuses or types the index does not hold, or rows of a namespace
-  beside its own, a readable shadow (`filtered`);
+  beside its own: a readable shadow whose derived scope does not serve its clusters,
+  one the read would take whole (`access_sets.shadow_ranges`: the copy carries no label
+  column, so such a read would rank rows the reader may not read and leave readable
+  ones out), one whose sets the caller reads on its own rows alone
+  (`LabelScope.own_only`), or while a process below
+  `vector_copy.MEMORY_SHADOW_MIGRATION` is live (`filtered`);
 - the graph is not built (`building`), no `ready` row vouches for it (`unverified`), or
   this process saw a read of it fail in the last 30 s (`failed`);
 - the statement's rows pass half `vector_index_candidate_ceiling`, which a read whose
@@ -39,13 +58,13 @@ The scan serves, and the leg is named with why, when:
   `vector_filter_postfilter_min_share` of the scope's index rows (`permission`), or
   its filters and those removals together do (`filtered`). The base is the scope's
   value rows in the index, the rows its graph proposes from (`vector_index.scope_rows`),
-  and the share is a count of the heads the removals keep, sent beside the base's, then
-  one of those every term keeps (`vector_index.kept_count`), each kept
-  `FILTER_SHARE_SECONDS` and sent once at a time. A count that fails, or a scope with
-  no index row, gives no share (`filtered`, or `permission` under removals alone). A
-  count that cannot read its rows in `FILTER_COUNT_SECONDS` leaves its share unknown:
-  the graph serves with the larger candidate count, and a page left short falls to the
-  scan;
+  and the share is a count of the namespace's own heads the removals keep, sent beside
+  the base's, then one of those every term keeps (`vector_index.kept_count`), each kept
+  `FILTER_SHARE_SECONDS` and sent once at a time for the reads of one scan slot account
+  (`scan_slots.current_account`). A count that fails, or a scope with no index row, gives
+  no share (`filtered`, or `permission` under removals alone). A count that cannot read
+  its rows in `FILTER_COUNT_SECONDS` leaves its share unknown: the graph serves with the
+  larger candidate count, and a page left short falls to the scan;
 - the ranked page is shorter than the statement's limit while the graph had more
   candidates to give (`permission` under removals alone, else `filtered`).
 
@@ -106,7 +125,7 @@ import re
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any, Final, NamedTuple, Protocol
 
-from server.core import instances, label_scope, request_work
+from server.core import instances, label_scope, naming, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE
 from server.core.ch_errors import error_code as ch_error_code
@@ -114,7 +133,14 @@ from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import MISS, TtlCache
-from server.core.vectors.index import budget, copy_routers, ivf, methods, thresholds
+from server.core.vectors.index import (
+    access_sets,
+    budget,
+    copy_routers,
+    ivf,
+    methods,
+    thresholds,
+)
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import CHUNKS_SCOPE, Method
@@ -122,6 +148,7 @@ from server.core.vectors.patch_parts import fact_codes_first
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_where
 from server.knowledge.app import vector_index_read
 from server.knowledge.app.vector_index_read import LegPlan
+from server.memory.app import shadow_clusters
 from server.memory.app.retrieval.fact_sql import candidate_params, fact_limit
 from server.memory.app.retrieval.retry import _spanned
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
@@ -132,12 +159,11 @@ from server.memory.domain.search_sql import (
     hard_tag_filter,
     identity_bounds,
     label_of,
-    names_key_sql,
     names_sql,
 )
 from server.memory.domain.search_types import SearchQuery, _CHClient
 from server.memory.domain.temporal_sql import served_status_sql
-from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION
+from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION, MEMORY_SHADOW_MIGRATION
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX, fact_candidates
 from server.memory.store import chunk_vector_index as chunk_repo
 from server.memory.store import vector_copy as copy_repo
@@ -147,8 +173,6 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# A memory key a graph proposes: (agent, user_id, session_id, memory_key).
-FactKey = tuple[str, str, str, str]
 # The modes whose fact statement orders by the vector distance and adds no predicate
 # of its own: the order a graph's candidates serve.
 GRAPH_MODES: Final = frozenset({"semantic", "hybrid", "rrf"})
@@ -189,6 +213,9 @@ _CountKey = tuple[str, str, str, str, str]
 _PeerRows = tuple[list[dict[str, Any]], int]
 # What this process's caches name a scope's coded copy by, apart from its graph's.
 IVF_SCOPE: Final = "ivf:"
+# What they name the readable shadow's copy of a namespace by, and its counts by, before
+# the scope they weigh.
+SHADOW_SCOPE: Final = "shadows"
 # The memory scope a write's conflict read ranks (`peer_keys`): the namespace's own rows,
 # as its scan reads them.
 PEER_SCOPE: Final = "private"
@@ -222,7 +249,7 @@ class MemoryLegPlan:
     # The scan the leg names while no graph serves it, as the fact statement reads it.
     scan: Method
     # The keys the graph proposed, nearest first; None for the scan.
-    fact_keys: tuple[FactKey, ...] | None = None
+    fact_keys: tuple[copy_repo.FactKey, ...] | None = None
     # The graph gave every candidate asked for: more keys lie past them.
     full: bool = False
     # The probes a clustered read routed and kept, when the scan threshold cut them.
@@ -303,9 +330,13 @@ _kept: TtlCache[_CountKey, int | None] = TtlCache(
 _writer_rows: TtlCache[_CountKey, int | None] = TtlCache(
     vi.FILTER_SHARE_SECONDS, name="memory.index_writer_rows", maxsize=10_000
 )
-# The counts running, by the cache they fill and their key: searches that miss a count
-# while it runs wait for it rather than send it again.
-_running: SingleFlight[tuple[str, _CountKey], int | None] = SingleFlight()
+# The counts running, by the scan slot account their reads count on, the cache they fill
+# and their key: reads of one account that miss a count while it runs wait for it rather
+# than send it again. A search's count counts on its own account, so no search waits for
+# another's claim or takes its refusal; reads on no account share one.
+_running: SingleFlight[tuple[scan_slots.Account | None, str, _CountKey], int | None] = (
+    SingleFlight()
+)
 
 
 def reset_caches() -> None:
@@ -351,15 +382,186 @@ def _widened(q: SearchQuery) -> bool:
     )
 
 
-def _request_reason(q: SearchQuery) -> str:
-    """Why no graph serves this request, whatever its scope's state; '' when one may."""
+class ShadowRead(NamedTuple):
+    """The readable derived shadow of a request's namespace, read through its coded copy
+    beside the namespace's index: its name, the (shadow, set id) key ranges of the label
+    sets the reader holds there, set 0 among them (`access_sets.shadow_ranges`), and the
+    value of its target's `generation` row the read routes by
+    (`shadow_clusters.serving`)."""
+
+    shadow: str
+    pairs: list[tuple[str, int]]
+    generation: str
+
+
+# The keys a read of a shadow proposes, nearest first, and whether it gave every
+# candidate asked for.
+ShadowKeys = tuple[tuple[copy_repo.FactKey, ...], bool]
+
+
+def _shadow_ranges(q: SearchQuery) -> tuple[str, list[tuple[str, int]]] | str | None:
+    """The readable shadow the request reads beside its namespace, with the (shadow, set
+    id) key ranges of its copy a read of it takes (`access_sets.shadow_ranges`): None
+    when it reads none; `filtered` when it reads rows of another namespace, the label
+    sets of its shadow could not be read, it reads the caller's own rows of a set read
+    on those alone (`LabelScope.own_only`), whose range a read of the readable sets does
+    not take, or the read would take the shadow whole: the graph and the copies hold no
+    row of a shadow beside them, and a copy row carries no label column, so a whole
+    read's candidates would be the nearest rows of every label set, of which the reader
+    may read few; the scan serves."""
+    label = label_of(q)
+    names = label_scope.read_names(label, table=EMBEDDINGS)
+    if names == [q.namespace]:
+        return None
+    shadow = naming.shadow_of(q.namespace)
+    if names != [q.namespace, shadow] or label.shadows_unread or label.own_only.get(shadow):
+        return vi.SKIP_FILTERED
+    pairs, whole = access_sets.shadow_ranges(label.shadows, [shadow], capped=label.capped)
+    return vi.SKIP_FILTERED if whole else (shadow, pairs)
+
+
+async def _request_read(
+    q: SearchQuery, values: index_state.SlotValues | None
+) -> ShadowRead | str | None:
+    """Why no graph serves this request, whatever its scope's state; else how its
+    readable shadow is read beside the namespace's index, None when it reads none. No
+    index holds a shadow's rows, so a request that reads one is scanned (`filtered`)
+    unless the shadow's copy may propose them (`_shadow_ranges`), every process is past
+    `MEMORY_SHADOW_MIGRATION` and its derived scope serves its clusters in the org's
+    state `values`. The shadow's counts, clusters and candidates are read beside the
+    namespace's plan, and stopped when that plan turns to the scan (`_plan_leg`)."""
     if q.search_mode not in GRAPH_MODES or _widened(q):
         return vi.SKIP_FILTERED
-    # The graph holds the namespace's own rows: a readable shadow's are in no partition, nor
-    # are the caller's rows of a shadow's sets read on those alone (`LabelScope.own_only`).
-    if label_scope.read_names(label_of(q), table=EMBEDDINGS) != [q.namespace]:
+    ranges = _shadow_ranges(q)
+    if ranges is None or isinstance(ranges, str):
+        return ranges
+    shadow, pairs = ranges
+    if not await instances.fleet_at_cached(MEMORY_SHADOW_MIGRATION):
         return vi.SKIP_FILTERED
-    return ""
+    generation = shadow_clusters.serving(shadow, values)
+    return vi.SKIP_FILTERED if generation is None else ShadowRead(shadow, pairs, generation)
+
+
+def _shadow_skip(q: SearchQuery) -> tuple[str, str, str]:
+    """The key this process skips the reads of the request's shadow by."""
+    return (q.org, q.namespace, f"{IVF_SCOPE}{SHADOW_SCOPE}")
+
+
+async def _shadow_keys(
+    q: SearchQuery,
+    read: ShadowRead,
+    where: Sequence[str],
+    params: Mapping[str, Any],
+    ch: _CHClient,
+) -> ShadowKeys | str:
+    """The keys the readable shadow's copy rows of the scope propose (`ShadowRead`), as
+    many as the shadow's own share asks for (`_shadow_count`), routed by the clusters its
+    `generation` row names, codes first at the multiplier its check settled on, and
+    whether the read gave every candidate asked for; or why the scan serves instead.
+    Where the request's filters have the shadow's heads of the scope counted, a reader
+    of none of them is proposed no key, with no read of the copy; with no filter the
+    copy is read, and the fact statement's label condition keeps what it may rank. A
+    read that fails is answered by the scan (`failed`), and the shadow is read so for
+    `INDEX_SKIP_SECONDS`."""
+    count = await _shadow_count(q, read.shadow, where, params, ch)
+    if isinstance(count, str):
+        return count
+    if not count:
+        return (), False
+    try:
+        clusters = await shadow_clusters.clusters_of(
+            q.org, read.shadow, model=q.embedding_model, value=read.generation
+        )
+        pairs, probed = await shadow_clusters.routed(read.shadow, read.pairs, clusters, q.query_vec)
+        rows = await _spanned(
+            "ch.query.memory_ivf",
+            copy_repo.shadow_candidates(
+                q.org,
+                model=q.embedding_model,
+                scope=q.scope,
+                vector=q.query_vec,
+                pairs=pairs,
+                clusters=probed,
+                count=count,
+                multiplier=shadow_clusters.multiplier_of(clusters),
+                seconds=vi.SEARCH_READ_SECONDS,
+            ),
+        )
+    except Exception as e:  # noqa: BLE001 — a failed read of the shadow is answered by the scan
+        log.warning(
+            "memory shadow clustered read failed for org %s; its scope is scanned: %s",
+            log_value(q.org),
+            error_summary(e),
+        )
+        _skips.put(_shadow_skip(q), True)
+        return vi.SKIP_FAILED
+    return tuple(map(copy_repo.fact_candidate_key, rows)), sum(int(r["n"]) for r in rows) >= count
+
+
+def _beside(q: SearchQuery, plan: MemoryLegPlan, shadow: ShadowKeys | str) -> MemoryLegPlan:
+    """`plan`, which proposes keys, with the keys of the shadow's read (`_shadow_keys`)
+    after its own; the scan when the shadow's read turned to it."""
+    assert plan.fact_keys is not None  # `plan_leg` joins only a plan with keys
+    if isinstance(shadow, str):
+        return _scanned(q, plan.scan, shadow)
+    keys, full = shadow
+    merged = tuple(dict.fromkeys((*plan.fact_keys, *keys)))
+    return dataclasses.replace(plan, fact_keys=merged, full=plan.full or full)
+
+
+async def _shadow_count(
+    q: SearchQuery, shadow: str, where: Sequence[str], params: Mapping[str, Any], ch: _CHClient
+) -> int | str:
+    """The candidates a read of the shadow asks for: the statement's
+    (`_candidate_count`), raised as a filtered read of the namespace's is
+    (`_share_count`) while the request's filters keep less than all of the shadow's heads
+    of the scope the reader may read (`_shadow_heads`), and none when the reader may read
+    none of them; with no filter, the statement's, with no head counted. Or why the scan
+    serves instead: `page_size` for a statement past half the ceiling, `filtered` when
+    the filters keep less than `vector_filter_postfilter_min_share` of those heads or a
+    count failed."""
+    wanted = _candidate_count(fact_limit(q.top_k))
+    if wanted is None:
+        return vi.SKIP_PAGE_SIZE
+    filters = _narrowing(q, where).filters
+    if not filters:
+        return wanted
+    try:
+        readable, kept = await _spanned(
+            "ch.query.memory_vector_counts", _shadow_heads(q, shadow, filters, params, ch)
+        )
+    except CountFailed:
+        return vi.SKIP_FILTERED
+    if readable == 0:
+        return 0
+    share = None if readable is None else _share(kept, readable)
+    asked = _share_count(share, wanted)
+    return vi.SKIP_FILTERED if asked is None else asked
+
+
+async def _shadow_heads(
+    q: SearchQuery,
+    shadow: str,
+    filters: Sequence[str],
+    params: Mapping[str, Any],
+    ch: _CHClient,
+) -> tuple[int | None, int | None]:
+    """The shadow's heads of the scope that the request's label condition admits, then
+    those its `filters` keep too, with the values of `params` they name: two counts of
+    the shadow's heads (`vector_index.kept_count`), sent together and kept as the
+    namespace's are (`_counted`), under the scope `shadows:<scope>`. The read covers set
+    0 and the label sets the reader holds alone (`_shadow_ranges` scans a shadow it would
+    read whole), so its rows are about those the label condition admits, and a share of
+    the filters is of them, not of every head of the shadow. None for a count that passed
+    its time limit. Raises `CountFailed` when one failed."""
+    label = names_sql(q, {}, table=fact_table(q))
+    terms = [label, *filters]
+    of = (q.org, q.namespace, f"{SHADOW_SCOPE}:{q.scope}", q.embedding_model)
+    readable, kept = await gather_or_cancel(
+        _counted(_kept, of, [label], params, _heads(q, shadow, [label], ch)),
+        _counted(_kept, of, terms, params, _heads(q, shadow, terms, ch)),
+    )
+    return readable, kept
 
 
 def _narrowing(q: SearchQuery, where: Sequence[str]) -> Narrowing:
@@ -384,33 +586,68 @@ async def plan_leg(
     q: SearchQuery, where: Sequence[str], params: Mapping[str, Any], *, ch: _CHClient
 ) -> MemoryLegPlan:
     """How the fact statement whose WHERE is `where`, with its `params`, ranks the
-    request's scope, with why a graph could not serve it whatever the scope's method
-    (`LegPlan.would_skip`): on a scope a scan serves, the request's own reason or what its
-    filters and label removals narrow; on one whose graph serves, only the filter that
-    sent the read to the scan. An unreadable state serves the scan."""
-    state = await methods.method_for(q.org, q.namespace, "memory", q.scope, spec=MEMORY_INDEX)
-    plan = await _plan_leg(q, state, where, params, ch=ch)
+    request's scope, its readable shadow read beside it (`_beside`), with why a graph
+    could not serve it whatever the scope's method (`LegPlan.would_skip`): on a scope a
+    scan serves, the request's own reason (`_request_read`, a readable shadow whose
+    clusters do not serve among them) or what its filters and label removals narrow; on
+    one whose graph serves, only the filter that sent the read to the scan. An
+    unreadable state serves the scan."""
+    values = await index_state.slot_values(MEMORY_INDEX, q.org)
+    state = methods.method_from(values, q.namespace, "memory", q.scope)
+    request = await _request_read(q, values)
+    plan = await _plan_leg(q, state, request, where, params, ch=ch)
     would = ""
     if budget.switched_off() or state.serving != "hnsw":
         narrowing = _narrowing(q, where)
-        would = _request_reason(q) or (narrowing.reason() if narrowing.terms() else "")
+        reason = request if isinstance(request, str) else ""
+        would = reason or (narrowing.reason() if narrowing.terms() else "")
     return dataclasses.replace(plan, leg=vector_index_read.with_would_skip(plan.leg, would))
 
 
 async def _plan_leg(
     q: SearchQuery,
     state: methods.MethodState,
+    request: ShadowRead | str | None,
     where: Sequence[str],
     params: Mapping[str, Any],
     *,
     ch: _CHClient,
 ) -> MemoryLegPlan:
+    """The plan of the scope whose state is `state` for the request, as `_request_read`
+    weighed it (`request`): a shadow whose reads this process skips (`_shadow_keys`) is
+    scanned (`failed`)."""
     scan = await _scan(ch)
     serves, reason = _index_serves(state)
     if not serves:
         return _scanned(q, scan, reason)
-    if reason := _request_reason(q):
-        return _scanned(q, scan, reason)
+    if isinstance(request, str):
+        return _scanned(q, scan, request)
+    if request is None:
+        return await _indexed(q, state, where, params, scan, ch)
+    if _shadow_skip(q) in _skips:
+        return _scanned(q, scan, vi.SKIP_FAILED)
+    # The shadow's read starts once the plan first waits on a statement, so a plan that
+    # scans on what the process holds sends none of it, and one that scans later stops it.
+    # Its count and candidate read run beside the namespace's plan, so they add no round
+    # trip.
+    keys = asyncio.ensure_future(_shadow_keys(q, request, where, params, ch))
+    try:
+        plan = await _indexed(q, state, where, params, scan, ch)
+        return plan if plan.fact_keys is None else _beside(q, plan, await keys)
+    finally:
+        keys.cancel()
+        await asyncio.gather(keys, return_exceptions=True)
+
+
+async def _indexed(
+    q: SearchQuery,
+    state: methods.MethodState,
+    where: Sequence[str],
+    params: Mapping[str, Any],
+    scan: Method,
+    ch: _CHClient,
+) -> MemoryLegPlan:
+    """The plan of a scope whose graph or clusters serve, for a request one may serve."""
     if state.serving == "ivf":
         return await _clustered(q, where, params, scan, ch)
     verified = await index_state.verified_states(MEMORY_INDEX, q.org)
@@ -466,11 +703,6 @@ def _merging(graph: vi.IndexState, count: int) -> bool:
     return vi.rescored_by(graph.rescored_rows(), count) >= vi.RESCORING_BOUND_ROWS
 
 
-def _fact_key(r: Mapping[str, Any]) -> FactKey:
-    """The memory key of a row of an index read."""
-    return (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
-
-
 def _graph_read(
     read: _GraphRead,
     org: str,
@@ -516,7 +748,9 @@ async def _graph(q: SearchQuery, count: int, fallback: str | None, scan: Method)
         return _scanned(q, scan, vi.SKIP_FAILED)
     full = sum(int(r["n"]) for r in rows) >= count
     leg = LegPlan(q.namespace, "hnsw", count=count, fallback=fallback)
-    return MemoryLegPlan(leg, scan, tuple(map(_fact_key, rows)), full, scope=q.scope)
+    return MemoryLegPlan(
+        leg, scan, tuple(map(copy_repo.fact_candidate_key, rows)), full, scope=q.scope
+    )
 
 
 async def _narrowed_count(
@@ -622,14 +856,16 @@ async def _clustered(
         return _scanned(q, scan, vi.SKIP_FAILED)
     full = sum(int(r["n"]) for r in rows) >= count
     leg = LegPlan(q.namespace, "ivf", count=count, fallback=fallback)
-    return MemoryLegPlan(leg, scan, tuple(map(_fact_key, rows)), full, clamped, scope=q.scope)
+    return MemoryLegPlan(
+        leg, scan, tuple(map(copy_repo.fact_candidate_key, rows)), full, clamped, scope=q.scope
+    )
 
 
 class PeerKeys(NamedTuple):
     """The memory keys an index proposed for a write's conflict read, nearest first by
     the distance of their value vectors, and where the keys it did not propose begin."""
 
-    keys: tuple[FactKey, ...]
+    keys: tuple[copy_repo.FactKey, ...]
     # The distance from which the index holds keys of the read it did not propose: the
     # nearest such key's, or the farthest row's of a read that gave every row it asked
     # for. None when it proposed every key of the read it holds.
@@ -779,7 +1015,8 @@ async def _writer_candidates(
     key narrows to the writer's own rows, below `vector_filter_postfilter_min_share`,
     when a count failed, or when the index holds no row of the scope. Both counts read
     the index's own value rows (`scope_rows`), each kept `FILTER_SHARE_SECONDS` and sent
-    once at a time; the scope's total is a search's base count too."""
+    once at a time for the reads of one scan slot account; the scope's total is a
+    search's base count too."""
     if not read_scope.narrowed:
         return count
     params: dict[str, Any] = {}
@@ -823,13 +1060,13 @@ def _peer_page(
     nothing, a key outside the writer's `read_scope` or `skipped` takes no place, and a
     key that older versions propose again keeps its first, nearest one. With where the
     keys the read did not propose begin (`PeerKeys.beyond`)."""
-    keys: dict[FactKey, None] = {}
+    keys: dict[copy_repo.FactKey, None] = {}
     for r in rows:
         if r["leg_name"] != "value" or r["memory_key"] in skipped:
             continue
         if not row_in_read_scope(read_scope, r["user_id"], r["session_id"]):
             continue
-        key = _fact_key(r)
+        key = copy_repo.fact_candidate_key(r)
         if key in keys:
             continue
         if len(keys) == limit:
@@ -879,24 +1116,14 @@ async def _kept_shares(
     through FINAL, shared by every set of filters searched under them and sent beside
     the base; the heads every term keeps are another, which the primary key narrows to
     the request's agent, user or session, and which is not read without filters or under
-    removals that already keep less than the cut (`vector_index.kept_count`). A share
-    whose count passed its time limit is None. The graph proposes from the index rows,
-    dead versions among them until the audit, so the share is that of its candidates the
-    terms keep."""
+    removals that already keep less than the cut (`vector_index.kept_count`). Both count
+    the namespace's own heads alone, as the base holds its own rows alone, whatever
+    shadow the request reads beside it (`_shadow_heads` counts that one), so their keys
+    need not name the shadow. A share whose count passed its time limit is None. The
+    graph proposes from the index rows, dead versions among them until the audit, so the
+    share is that of its candidates the terms keep."""
     removals = narrowing.removals
     of = (q.org, q.namespace, q.scope, q.embedding_model)
-
-    def heads(terms: list[str]) -> Callable[[dict[str, Any]], Awaitable[int]]:
-        return lambda bound: repo.kept_count(
-            q.org,
-            scope=q.scope,
-            model=q.embedding_model,
-            names=names_key_sql(q, bound),
-            terms=terms,
-            params=bound,
-            ch=ch,
-        )
-
     rows_of = (q.org, q.namespace, base_scope, q.embedding_model)
     rows_count = _counted(_rows, rows_of, [], params, lambda _bound: base(q, ch))
     try:
@@ -904,7 +1131,8 @@ async def _kept_shares(
             # The removals' count does not need the base: sent together, they hold the
             # fact leg back by one round trip.
             rows, removed = await gather_or_cancel(
-                rows_count, _counted(_kept, of, [removals], params, heads([removals]))
+                rows_count,
+                _counted(_kept, of, [removals], params, _heads(q, q.namespace, [removals], ch)),
             )
         else:
             rows, removed = await rows_count, None
@@ -917,10 +1145,28 @@ async def _kept_shares(
         if not narrowing.filters or (readable is not None and readable < cut):
             return Shares(readable, readable)
         terms = narrowing.terms()
-        kept = _share(await _counted(_kept, of, terms, params, heads(terms)), rows)
+        kept = _share(
+            await _counted(_kept, of, terms, params, _heads(q, q.namespace, terms, ch)), rows
+        )
     except CountFailed:
         return None
     return Shares(readable, kept)
+
+
+def _heads(
+    q: SearchQuery, namespace: str, terms: list[str], ch: _CHClient
+) -> Callable[[dict[str, Any]], Awaitable[int]]:
+    """The count of `namespace`'s heads of the request's scope that `terms` keep, with the
+    values `_counted` binds (`vector_index.kept_count`)."""
+    return lambda bound: repo.kept_count(
+        q.org,
+        namespace,
+        scope=q.scope,
+        model=q.embedding_model,
+        terms=terms,
+        params=bound,
+        ch=ch,
+    )
 
 
 def _share(kept: int | None, rows: int) -> float | None:
@@ -959,9 +1205,10 @@ async def _counted(
 ) -> int | None:
     """`count`'s answer for the scope `of` names under `terms`, which it takes with the
     values of `params` they name, kept in `cache` under the terms and those values, and
-    sent once at a time for them. None when it passed its time limit, which is kept as
-    an answer is, so a scope too large to count costs one count a period. Raises
-    `CountFailed` on any other failure, which is kept for no later read."""
+    sent once at a time for them and the scan slot account its reads count on. None when
+    it passed its time limit, which is kept as an answer is, so a scope too large to
+    count costs one count a period. Raises `CountFailed` on any other failure, which is
+    kept for no later read."""
     bound = _bound(terms, params)
     # `since` and `until` are the request's own instants, the same at each request that
     # sends them: the key takes their values as they are.
@@ -985,7 +1232,7 @@ async def _counted(
         cache.put(key, answer)
         return answer
 
-    return await _running.run((cache.name, key), once)
+    return await _running.run((scan_slots.current_account(), cache.name, key), once)
 
 
 async def fact_rows(

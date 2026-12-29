@@ -12,7 +12,13 @@ request checks again that the bot, the person and the consent still stand.
 ## The consent
 
 A bot registered with `delegation: consented` and its redirect URIs asks for a link
-(`delegation.consent_link`) and sends it to the person. The authorization page the link
+(`delegation.consent_link`) and sends it to the person. Before it offers that step, the
+bot can ask `GET /v1/whoami?delegation=true` on its own token whether it may. The
+deployment can issue links when delegation is on and it names a public address for the
+authorization page (`deployment_enabled`). The bot is registered when, besides, it holds
+`delegation: consented`, and the answer then lists its redirect URIs. An unread
+registration answers not registered, so the bot falls back as for none
+([HTTP API](../reference/http-api.md#operations-and-discovery)). The authorization page the link
 opens (`/oauth/delegate`) names the bot, its org, the namespaces it asks for with a role
 on each, and the expiry: the bot's roles on the namespaces the person reads themself, each
 at the lower of the bot's role and the person's, so a namespace the person cannot read is
