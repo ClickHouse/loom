@@ -11,9 +11,11 @@ import type { HeldRole } from "../lib/namespaceRole";
 /** Every kind the Review queue counts, in the worklist's order: the badge sums the kinds the
  *  caller's role settles, and each To decide tab sums its own, so each thing that waits is
  *  counted once. A decision waiting for a person counts under `discussion_decision`, a
- *  departed owner of open decisions under `decision_owner_inactive`, once per person, and a
- *  collection's decisions no one can read under `decision_orphaned`, once per collection. A
- *  server a release behind names the kinds it does not know in `unknown_kinds`. */
+ *  departed owner of open decisions under `decision_owner_inactive`, once per person, a
+ *  collection's decisions no one can read under `decision_orphaned`, once per collection, and
+ *  the private decisions whose owner can no longer read them under
+ *  `decision_owner_unadmitted`, once per collection. A server a release behind names the
+ *  kinds it does not know in `unknown_kinds`. */
 export const REVIEW_KINDS = [
   "conflict",
   "definition_dispute",
@@ -30,6 +32,7 @@ export const REVIEW_KINDS = [
   "discussion_decision",
   "decision_owner_inactive",
   "decision_orphaned",
+  "decision_owner_unadmitted",
   "proposal",
   "change_request",
   "duplicate",

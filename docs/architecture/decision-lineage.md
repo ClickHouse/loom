@@ -1776,10 +1776,13 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   (`decision_mirror.said_in_item`): `memory.get` and `memory.get_by_id` serve its outcome
   quote and check flags only when the quote was read said in that item, and its proposed
   revision's source title, link, quotes and changed text only when the revision was
-  stated there, else its origin and the fields it changes alone; `memory.list` and
-  `memory.timeline`, which read no quoted document, serve neither; and `memory.history`
-  names a source's title, address, link, speaker and place in a recording only for a
-  source in that item, every other source by its origin, said time and stance alone.
+  stated there, else its origin and the fields it changes alone; a `decision.review_queue`
+  row does the same, and serves its other quotes and its item's title, link and address
+  only when its speaking edge quotes that item (`decision_trust.keep_item_words`);
+  `memory.list` and `memory.timeline`, which read no quoted document, serve neither; and
+  `memory.history` names a source's title, address, link, speaker and place in a
+  recording only for a source in that item, every other source by its origin, said time
+  and stance alone.
 - **By key and by id.** A per-item key (its `~` and 16 hex) names a row of the collection
   only once a widening moved a kept decision there with its key and id
   ([path changes](#path-changes)), while its copy in the mirror waits for the move's purge,
@@ -1803,7 +1806,9 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   viewer on that collection as any holder of an id is reached
   (`id_namespace.one_reached_holder`, so a soft-deleted collection or an unverified grant
   refuses) and admits the row, else answers missing. `namespace_for_id` itself is
-  unchanged, so an update, verify or review by id answers a mirror decision as missing.
+  unchanged, so an update or verify by id answers a mirror decision as missing; a review
+  reads it as `memory.get_by_id` does
+  ([reviewing per-item decisions](#reviewing-per-item-decisions)).
 - **Sensitive reads.** The `memory.sensitive_read` row of a read of a `high` per-item
   decision by key, by id or through its history is filed under the collection, and its
   `row_labels` names the item it governs from (`audit_label.item_entry`). `audit.list`,
@@ -2272,6 +2277,133 @@ reader still reads, so it is split by version rather than moved whole.
   switch's entry retires the copies at once without running the split; the owed mark the
   switch wrote with the entry, or an earlier retirement run wrote for an entry with none,
   still has the copy age scan of a build N run the split again.
+
+## Reviewing per-item decisions
+
+Who reviews a per-item decision is decided by its item's list first and the caller's
+role second (`decision_review_rights`), so a writer of the collection the list refuses
+sees nothing rather than a refusal.
+
+- **The rules.** `decision.review` by id reads a mirror decision through
+  `decision_mirror.collection_of_id`, as private work until the list admits the caller,
+  and answers a caller the list does not admit as missing. An
+  admitted caller reviews it as a writer of the collection (`review_rule: writer`, an
+  admin among them, since admin outranks writer) or as a person who took part in the item
+  the decision governs from (`participant`), with every action, reassignment included.
+  The rule is on the review's audit row. Anyone else the list admits reads the decision
+  with every action refused.
+- **One item for the participant rule.** A decision keyed by its list origin gathers
+  edges from several items of that origin, and a later item may state its current
+  version. The participant rule is still judged on the governing item alone (the
+  record's `origin_item`, whose list admits the reader), from that item's recorded
+  participants (`discussion_reads.participants_of`). `decision.review`, the trust fields,
+  the queue's leg and the worklist listers all call `decision_review_rights.reviewers`,
+  so a person is a reviewer on every surface or on none. A participant of a later item
+  only confirms as the shared confirm rule lets any participant of the quoted item.
+- **Judging other people.** Whether the list admits someone other than the caller (a
+  writer, a participant or the owner) is read by `item_check.readers_by_item`. It reads
+  each item's evidence once for all the people asked, and judges each person once per
+  distinct list, so the statements grow with neither the items nor the people. It judges
+  the items of a source read under a shared credential, and of a crawl-credential source
+  whose approval a read still honours with a listing of its current generation, as a
+  read's plan admits that source's copies. It leaves any other item out. It names apart,
+  for each item, the people its list refuses whose identity could not be resolved (past
+  the identity read's row bound, or rows of several people), since such a person is
+  admitted only by a list open to anyone: a refusal of them proves nothing, so a check
+  that rests on one of them claims nothing, and leaves the other people asked about the
+  same item judged. A left-out item, a failed read, or a collection whose writers cannot
+  all be named (`readers.people_holding` answers None) claims nothing. Every rule below
+  therefore fails toward serving less: a decision is never withheld from a reviewer on a
+  guess, and an owner is never linked on one.
+- **No reviewer.** A decision whose list admits none of the collection's writers and no
+  participant who reads the collection has no reviewer (`unreviewed`,
+  `review_state.NO_REVIEWER`). A participant reads it when the account that holds their
+  recorded email verified has a grant on the collection (`readers.holding`); the list
+  check is asked about no one else, since a person with no grant reaches none of its
+  decisions whatever the list says. Its readers see each action refused `no_reviewer`,
+  the queue's default view and every count leave it out, and `memory_key` still lists it.
+  An item with a participant known only by a person key that none of its recorded emails
+  gives (a chat handle with no email) claims nothing, since no list check can ask after
+  that person. The queue reads a mirror leg of at most `decision_mirror.leg_size(limit)`
+  rows a page, so its `total` counts the per-item decisions only as far as that leg read.
+  A page that leg would leave empty reads on from where the leg stopped, twice as many
+  rows each time, until it holds a row, the mirror ends or it read
+  `decision_mirror.MIRROR_FETCH_MAX` rows; only then is a page empty with a next page,
+  which the dashboard and the CLI word as a part of the list with nothing in it. The
+  `discussion_decision` count and a collection admin's `no_reviewer_count` read at most
+  `decision_mirror.MIRROR_FETCH_MAX` mirror rows; past that the kind is `capped`, and the
+  admin's count `no_reviewer_capped`, a floor, once its per-item part counted a decision,
+  since a caller it counted none for would learn of rows their items' lists refuse them.
+  The worklist's `discussion_decision` entries are the newest of the rows both parts
+  read: a worklist has no next page, so no row is left past the mirror part's bound. The
+  admin's count is served on the first page of a list that names no kind, `memory_key` or
+  `source_uri`, over the default view at every date whatever the list's other filters, so
+  no filter narrows it to tell the decisions apart. Every read these rules make, the
+  mirror's key pages, owned rows, records and participants and the reviewers' grants,
+  runs as private work, as the list check's own do, so an answer that serves no per-item
+  decision is the same, its statement count and bytes read included, whatever the mirror
+  holds. The queue's leg, the admin's count and the worklist's per-item listers read none
+  of them for a request no per-item decision can be served to (an audience, a scope that
+  serves no per-item content, a read outside a request: `decision_mirror.serves_items`),
+  and their list check raises when its plan's read failed rather than list none. The
+  records and participants that decide who reviews are read as decision statements
+  (`ch.decision_reads`).
+- **The owner.** A write of a per-item decision that sets its owner (`_write_decision`,
+  and `_write_history` for a version said before the current one, in a mirror namespace,
+  naming an owner other than the one the active record stores) keeps the owner's person
+  keys only when the list admits a reader of the collection who holds one of them
+  (`owner_for_write`); otherwise the owner is stored as a name alone
+  (`decision_people.owner_name_only`). A write that keeps the stored owner, such as a
+  correction of another field or an outcome, leaves it as stored: the reads judge it, so
+  such a write never unlinks an owner no one replaced. The holder is found among the
+  item's recorded participants, by the email whose key the owner holds, and checked as a
+  reader of the collection by the account that holds that email verified
+  (`readers.holding`), so an org-wide collection links an owner who took part. Only an
+  owner no such email names as a reader of the collection, such as one who took part
+  under an account with no grant there and reads it through another, is looked for among
+  the collection's readers (`readers.people_reading`), which cannot be named for a grant
+  to everyone, a group of groups or past `readers.READERS_EXPAND_MAX` people: such an
+  owner is stored as a name alone. A read applies the same check (`served_owners`), so an
+  owner the list stops admitting is served as a name alone at once, with nothing
+  rewritten, and a filter by `owner` on `memory.list` or `decision.precedents`, or the
+  queue's `participant_mine`, does not reach the decision through that owner
+  (`owners_unserved`). The row's served `tags` still hold the people tag such an earlier
+  write stored, a keyed person key and no address; nothing is rewritten to remove it.
+  Decisions whose owner was judged refused are listed to their reviewers under the queue
+  kind `owner_unadmitted` and counted by the worklist kind `decision_owner_unadmitted`,
+  both from `unadmitted_owners`, which reads the mirror's open owned rows newest first
+  from a cursor: the entry counts the newest `decision_mirror.MIRROR_FETCH_MAX`, `capped`
+  when more are, and the queue reads as many a page, so its first page reaches what the
+  entry counts and its pages reach every one. An owner who left is `owner_inactive`'s,
+  and an owner who cannot be judged is served as a name alone and listed by neither.
+  Neither lists an owner a write stored as a name alone: the record then names no person
+  a read can judge, as for an owner name no person was ever found for, and telling the
+  two apart would take a mark stored on the record, where these rules store nothing else
+  and decide from the list as it stands at each read. A reviewer links such an owner
+  through `decision.review correct`, as any owner who names no person.
+- **Departed owners.** `decision_owner_inactive` counts a collection's own decisions for
+  its writers and, for any caller, the per-item decisions of the mirror that caller
+  reviews (`inactive_owned`), each person's counts summed. That read takes the newest
+  `decision_mirror.MIRROR_FETCH_MAX` of the departed owners' open decisions, and the kind
+  is `capped`, its counts floors, when more are and the read counted one the caller
+  reviews: a caller it counted none for is not told of rows their item lists refuse them.
+  Both per-item kinds read the caller's spellings only for a collection with a live
+  mirror.
+- **Shared reads.** The worklist's listers and the queue's legs read the same mirror rows
+  in one request, so each decision's record and each item's participants are read once
+  per request (`records_by_id`), and each item's list is checked once per principal of
+  the request under its per-item scope and audience (`decision_mirror.admit`); a failed
+  check is made again. The collection a mirror mirrors, its readers by person key and the
+  caller's spellings and person keys (`decision_trust.caller_ids`) are read once per
+  request too. A write's owner check reads the item's participants again, since a worker
+  pass that indexes items and writes their decisions shares one request context. A
+  worklist read of a kind that reads its caller is shared only by calls of one principal
+  under one per-item scope and audience.
+- **Limits.** The Marked wrong view folds no per-item decision. A writer whose role comes
+  from a token claim alone is not among the people a no-reviewer check names, so a
+  decision such a writer could review may be counted as having no reviewer. That writer
+  still reviews it, since a caller's own rights come from their token and are checked
+  first.
 
 ## Retiring one source of a decision
 

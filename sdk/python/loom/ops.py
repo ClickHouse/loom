@@ -20819,6 +20819,7 @@ class DecisionReviewOutput(TypedDict, total=False):
     participant: NotRequired[bool]
     reopened: NotRequired[bool]
     as_admin: NotRequired[bool]
+    review_rule: NotRequired[Literal["", "writer", "participant"]]
     stored_people: NotRequired[Optional["DecisionPeopleOut"]]
 
 
@@ -20833,7 +20834,14 @@ class DecisionReviewQueueInput(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "email", "issue", "document"]]]
     kind: NotRequired[
         Optional[
-            Literal["proposed_revision", "returned", "unconfirmed", "people_lead", "owner_inactive"]
+            Literal[
+                "proposed_revision",
+                "returned",
+                "unconfirmed",
+                "people_lead",
+                "owner_inactive",
+                "owner_unadmitted",
+            ]
         ]
     ]
     source: NotRequired[str]
@@ -20861,7 +20869,14 @@ class DecisionReviewQueueBody(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "email", "issue", "document"]]]
     kind: NotRequired[
         Optional[
-            Literal["proposed_revision", "returned", "unconfirmed", "people_lead", "owner_inactive"]
+            Literal[
+                "proposed_revision",
+                "returned",
+                "unconfirmed",
+                "people_lead",
+                "owner_inactive",
+                "owner_unadmitted",
+            ]
         ]
     ]
     source: NotRequired[str]
@@ -20884,6 +20899,8 @@ class DecisionReviewQueueOutput(TypedDict, total=False):
     total: Required[int]
     participant_items: Required[int]
     older_total: NotRequired[int]
+    no_reviewer_count: NotRequired[int]
+    no_reviewer_capped: NotRequired[bool]
     next_cursor: NotRequired[str]
     degraded: NotRequired[list[str]]
 
@@ -20926,6 +20943,7 @@ class QueueRow(TypedDict, total=False):
     kinds: NotRequired[list[str]]
     proposed_revision: NotRequired[Optional["ProposedRevisionOut"]]
     returned: NotRequired[Optional["ReturnedOut"]]
+    access: NotRequired[Literal["", "per_item"]]
 
 
 class QueueItem(TypedDict, total=False):

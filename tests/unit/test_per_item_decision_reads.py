@@ -249,6 +249,29 @@ async def test_an_ids_holders_are_read_once_a_request(monkeypatch: pytest.Monkey
     assert reads == [memory_id]
 
 
+async def test_a_mirrors_collection_is_read_once_a_request_as_private_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `collection_of` reads the registry again for a mirror the request
+    already resolved, as the review rights, the trust fields and a read by id each ask
+    for it, or counts its read in the request's statements."""
+    from server.core import request_work
+    from server.core.diagnostics import codes_only
+    from server.knowledge.app import mirrors
+
+    reads: list[bool] = []
+
+    async def home_of(org: str, mirror: str) -> str:
+        reads.append(codes_only())
+        return COLLECTION
+
+    monkeypatch.setattr(mirrors, "home_of", home_of)
+    with request_work.bind(request_work.RequestWork()):
+        for _ in range(3):
+            assert await decision_mirror.collection_of(ORG, MIRROR) == COLLECTION
+    assert reads == [True]
+
+
 async def test_a_row_read_by_id_in_a_mirror_is_served_only_as_an_admitted_decision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
