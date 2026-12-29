@@ -1741,19 +1741,21 @@ what an earlier one left.
   `INSERT ... SELECT` that reads its rows in an inner query and is counted first: one
   that writes fewer rows than the count stops the move (`failed`) before the edges. Then
   the lineage link set is sent under the decision's owner in the namespace, with the
-  scope links it held. A decision's address names the namespace that stores it, so it
-  changes from `decision:<mirror>/<key>` to `decision:<namespace>/<key>`: a link to
-  another decision of the same move is sent with that decision's new address, and sent
-  again with its mirror address, under the lease the move holds, when that decision's
-  copy is removed (its link set not sent, or its mirror head written since the copy),
-  since the removal drops every link to its address in the namespace. Only for a key
-  whose set was sent (else `busy`) the decision purge removes every row of the key from
-  the mirror with cause `moved`, which also erases the links the mirror's owner held and
-  sends the set of each decision linking to it without that link, under the review lease
-  the move holds when it is one of its own. Its names are pruned and its deletes run
-  only while the mirror's head stands at the newest version the copy read, checked
-  before the prune and again inside the fence that holds the key's writes back: a pin or
-  an outcome, which take no review lease, written since the copy leaves the key `busy`.
+  scope links it held. Only for a key whose set was sent (else `busy`) the decision purge
+  removes every row of the key from the mirror with cause `moved`, which also erases the
+  links the mirror's owner held. A decision's address names the namespace that stores
+  it, so it changes from `decision:<mirror>/<key>` to `decision:<namespace>/<key>`: the
+  purge sends the set of each decision linking to the mirror address once, that link
+  naming the namespace address by the same relation (`purge_keys`'s `moved_to`), under
+  the review lease the move holds when it is one of its own and under one it takes
+  otherwise. So a link between two decisions of one source holds whether the other one
+  moves with it, in a later purge or assignment, or stays in the mirror: one that moves
+  later carries the namespace address with it, and its own purge names it in the
+  namespace in the set of the one that moved first. The purge's names are pruned and its
+  deletes run only while the mirror's head stands at the newest version the copy read,
+  checked before the prune and again inside the fence that holds the key's writes back:
+  a pin or an outcome, which take no review lease, written since the copy leaves the key
+  `busy`.
   The purge is called again while its mutations run, for up to 30 seconds or the rest of
   the widening's budget (else `purging`). A confirmed move leaves one hash-only
   `decision.version` audit row in the namespace (action `moved`). A key left is named
@@ -1764,15 +1766,16 @@ what an earlier one left.
   the key hold, which no other decision's rows do, or a live or kept edge under the
   mirror head's memory id, which a removal whose rows went leaves until its edges are
   written `deleted`. A head in the namespace past the mirror's version, a write made
-  there since the copy, keeps its rows. The removal is purged again while it is not
-  confirmed, as the mirror's purge is. A widening also looks for such a copy of a
-  decision that stays in the mirror (one about to retire, one a person deleted, one
-  another source also supports) and removes it under the decision's review lease, so no
-  copy a move is still writing is taken for one. A decision whose copy is not removed by
-  the end of the widening (its removal unconfirmed, or its lease busy) does not retire
-  yet, since the retire drops the edges by which the next widening finds the copy, and
-  is named `purging`. A key with no row in the mirror whose namespace edges have no head
-  beside them is such a removal, finished there, never a landed move.
+  there since the copy, keeps its rows. A link another decision holds to the copy names
+  the decision at its mirror address again, where it stays. The removal is purged again
+  while it is not confirmed, as the mirror's purge is. A widening also looks for such a
+  copy of a decision that stays in the mirror (one about to retire, one a person
+  deleted, one another source also supports) and removes it under the decision's review
+  lease, so no copy a move is still writing is taken for one. A decision whose copy is
+  not removed by the end of the widening (its removal unconfirmed, or its lease busy)
+  does not retire yet, since the retire drops the edges by which the next widening finds
+  the copy, and is named `purging`. A key with no row in the mirror whose namespace edges
+  have no head beside them is such a removal, finished there, never a landed move.
 - **Budget.** A widening starts retires and moves for 20 seconds (`WIDEN_BUDGET_S`) and
   names the rest `later` in its `left`, so an assignment's call does not wait for every
   decision of a large source; the next assignment moves them.
@@ -2195,8 +2198,10 @@ the decision's next lineage event, which sends the whole set again.
   the decision's edges `deleted`, under the review lease of the row the key held before
   its deletes, and keeps a key whose delete failed (the lease busy, the key taken again,
   the write failed) for its next call. It then sends, with `erase`, the set of each
-  decision whose `restates` or `revises` link names a purged one, without that link; a
-  holder's set that is not sent is logged, and its link names a key no read resolves.
+  decision whose `restates` or `revises` link names a purged one, once for all its links
+  to the purged keys, without those links, or, for a decision a move took to another
+  namespace, with the link naming it there ([path changes](#path-changes)); a holder's
+  set that is not sent is logged, and its link names a key no read resolves.
 - **`decision.outcome` and a reviewer's correction or accept** send the set of a mined
   decision once they wrote its new version, after the review lease the review held is
   released, so the version's `supersedes` link is in place. The answer waits for no other

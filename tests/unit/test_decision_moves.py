@@ -97,9 +97,9 @@ class _World:
     confirmed, at the source and at the target (`undo_confirmed_after`), the keys whose
     head a purge finds moved on its first call (`moved_first`) and whether it finds every
     head moved on a later one (`moved_later`), the keys whose link set is not sent
-    (`unsent`) and the scope links each key's sets hold at the target (`sets`), whether
-    the target's blacklist refuses the decision, and, under Postgres, the versions only
-    the journal holds."""
+    (`unsent`) and the scope links each decision's set holds, by its store and key
+    (`links`), whether the target's blacklist refuses the decision, and, under Postgres,
+    the versions only the journal holds."""
 
     log: list[tuple[Any, ...]] = field(default_factory=list)
     target_edges: bool = False
@@ -117,7 +117,9 @@ class _World:
     short: list[str] = field(default_factory=list)
     edges_short: bool = False
     unsent: set[str] = field(default_factory=set)
-    sets: dict[str, list[ScopeLink]] = field(default_factory=dict)
+    links: dict[tuple[str, str], list[ScopeLink]] = field(
+        default_factory=lambda: {(MIRROR, KEY): [LINK]}
+    )
     blacklisted: bool = False
     pg: bool = False
     journal_only: list[int] = field(default_factory=list)
@@ -163,7 +165,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.log.append(("audit", namespace, subject["action"], subject["memory_id"]))
 
     async def scope_links(org: str, namespace: str, memory_key: str) -> list[ScopeLink]:
-        return [LINK] if namespace == MIRROR else []
+        return list(w.links.get((namespace, memory_key), []))
 
     async def copy_records(org: str, memory_key: str, **kw: Any) -> int:
         if w.copy_fails is not None:
@@ -238,9 +240,20 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             w.log.append(("links", self.namespace, add))
             if self.memory_key in w.unsent:
                 raise OverloadedError("the decision changed since its lease was taken")
-            held = w.sets.get(self.memory_key, [])
-            w.sets[self.memory_key] = merged(held, add, kw.get("drop", ()))
+            owner = (self.namespace, self.memory_key)
+            w.links[owner] = merged(w.links.get(owner, []), add)
             return []
+
+    def erase_links(namespace: str, keys: list[str], moved_to: str | None) -> None:
+        """The purge's link step (`decision_lineage_links.erase_purged`): the purged
+        decisions' sets erased, and each link another decision holds to one of them named
+        where it moved, or dropped."""
+        gone = {decision_address(namespace, k): k for k in keys}
+        to = {a: decision_address(moved_to, k) for a, k in gone.items()} if moved_to else {}
+        for k in keys:
+            w.links.pop((namespace, k), None)
+        for owner, held in w.links.items():
+            w.links[owner] = merged(held, drop=() if to else gone.keys(), moved=to)
 
     async def purge_keys(org: str, keys: list[Any], **kw: Any) -> list[Any]:
         namespaces = sorted({k[0] for k in keys})
@@ -249,8 +262,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             w.log.append(("undo", [k[4] for k in keys]))
             if w.undos <= w.undo_confirmed_after:
                 return []
-            # Confirmed: nothing of the copy is left, its history and edges included.
+            # Confirmed: nothing of the copy is left, its history, edges and links included.
             w.target_versions, w.target_edges, w.records_there = [], False, False
+            erase_links(COLLECTION, [k[4] for k in keys], kw["moved_to"])
             return list(keys)
         w.purges += 1
         w.log.append(("purge", namespaces, kw["cause"], kw.get("held_at")))
@@ -258,7 +272,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             raise decision_purge.HeadsMoved(moved)
         if w.moved_later and w.purges > 1:
             raise decision_purge.HeadsMoved([k[4] for k in keys])
-        return list(keys) if w.purges > w.confirmed_after else []
+        if w.purges <= w.confirmed_after:
+            return []
+        erase_links(MIRROR, [k[4] for k in keys], kw["moved_to"])
+        return list(keys)
 
     async def ids_of(org: str, namespace: str, keys: list[str], **_: Any) -> dict:
         if namespace == COLLECTION:
@@ -539,19 +556,12 @@ def test_a_move_past_its_budget_takes_no_lease(
     assert world.log == []
 
 
-def _move_two(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """`KEY` and `OTHER_KEY` moved together, each linking to the other in the source and
-    to `LINK`, a decision that does not move."""
-
-    async def scope_links(org: str, namespace: str, memory_key: str) -> list[ScopeLink]:
-        to = OTHER_KEY if memory_key == KEY else KEY
-        return [ScopeLink("restates", decision_address(MIRROR, to)), LINK]
-
-    monkeypatch.setattr(decision_moves.decision_lineage_links, "scope_links", scope_links)
+def _move_keys(*keys: str) -> dict[str, str]:
+    """`keys` moved together, their leases held at once, with one purge of the source."""
     return asyncio.run(
         decision_moves._move_keys(
             ORG,
-            [KEY, OTHER_KEY],
+            keys,
             from_store=MIRROR,
             to_store=COLLECTION,
             set_keys=decision_moves.WIDENED,
@@ -560,38 +570,71 @@ def _move_two(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     )
 
 
-def test_a_link_between_two_decisions_of_one_move_names_where_they_land(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a moved decision's link to another decision of the same move keeps that
-    decision's address in the source, which its purge erases, so the link would be lost;
-    or when a link to a decision that does not move is rewritten."""
+def _linked_pair(world: _World) -> None:
+    """`KEY` and `OTHER_KEY` in the source, each linking to the other there and to
+    `LINK`, a decision that does not move."""
     world.there = _row(namespace=COLLECTION)
-    assert _move_two(monkeypatch) == {KEY: "", OTHER_KEY: ""}
-    assert world.sets == {
-        KEY: sorted([ScopeLink("restates", decision_address(COLLECTION, OTHER_KEY)), LINK]),
-        OTHER_KEY: sorted([ScopeLink("restates", decision_address(COLLECTION, KEY)), LINK]),
+    world.links = {
+        (MIRROR, KEY): sorted([ScopeLink("restates", decision_address(MIRROR, OTHER_KEY)), LINK]),
+        (MIRROR, OTHER_KEY): sorted([ScopeLink("restates", decision_address(MIRROR, KEY)), LINK]),
+    }
+
+
+def _linking(store: str, to: str) -> list[ScopeLink]:
+    return sorted([ScopeLink("restates", decision_address(store, to)), LINK])
+
+
+def test_a_link_between_two_decisions_of_one_move_names_where_they_land(
+    world: _World,
+) -> None:
+    """Fails when a link between two decisions moved together is lost, or keeps an address
+    in the source, which the purge erases; or when a link to a decision that does not move
+    is rewritten."""
+    _linked_pair(world)
+    assert _move_keys(KEY, OTHER_KEY) == {KEY: "", OTHER_KEY: ""}
+    assert world.links == {
+        (COLLECTION, KEY): _linking(COLLECTION, OTHER_KEY),
+        (COLLECTION, OTHER_KEY): _linking(COLLECTION, KEY),
+    }
+
+
+def test_a_link_between_two_decisions_moved_apart_names_where_they_land(world: _World) -> None:
+    """Fails when the links between two decisions moved by two calls (two purges of a
+    widening, or two assignments) are lost: the first purge must name the moved decision
+    in the collection in the set of the one that stays, which the second move copies,
+    and the second purge the other in the set of the first, now in the collection."""
+    _linked_pair(world)
+    assert _move_keys(KEY) == {KEY: ""}
+    assert world.links == {
+        (MIRROR, OTHER_KEY): _linking(COLLECTION, KEY),
+        (COLLECTION, KEY): _linking(MIRROR, OTHER_KEY),
+    }
+    assert _move_keys(OTHER_KEY) == {OTHER_KEY: ""}
+    assert world.links == {
+        (COLLECTION, KEY): _linking(COLLECTION, OTHER_KEY),
+        (COLLECTION, OTHER_KEY): _linking(COLLECTION, KEY),
     }
 
 
 @pytest.mark.parametrize("stopped", ["links not sent", "written since the copy"])
-def test_a_link_to_a_decision_of_the_move_whose_copy_is_removed_names_it_where_it_stays(
-    world: _World, monkeypatch: pytest.MonkeyPatch, stopped: str
+def test_a_link_to_a_decision_of_the_move_that_stays_names_it_where_it_stays(
+    world: _World, stopped: str
 ) -> None:
-    """Fails when a moved decision keeps its link to where another decision of the same
-    move would land once that one stops after its copy: the removal of that copy drops
-    every link to its address in the collection, and the purge erased the moved
-    decision's links in the source, so the link would be lost while the other decision
-    stays in the source; or when the link is named there again only after the removal."""
-    world.there = _row(namespace=COLLECTION)
+    """Fails when the move of one of two linked decisions loses a link between them once
+    the other stops after its copy and stays in the source: the purge must name the moved
+    one in the collection in the set the staying one keeps, and the moved one must keep
+    naming the staying one in the source, with nothing left of the removed copy's set."""
+    _linked_pair(world)
     if stopped == "links not sent":
         world.unsent = {OTHER_KEY}
     else:
         world.moved_first = {OTHER_KEY}
-    assert _move_two(monkeypatch) == {KEY: "", OTHER_KEY: "busy"}
-    stays = ScopeLink("restates", decision_address(MIRROR, OTHER_KEY))
-    assert world.sets[KEY] == sorted([stays, LINK])
-    assert world.log.index(("links", COLLECTION, [stays])) < world.log.index(("undo", [OTHER_KEY]))
+    assert _move_keys(KEY, OTHER_KEY) == {KEY: "", OTHER_KEY: "busy"}
+    assert ("undo", [OTHER_KEY]) in world.log
+    assert world.links == {
+        (MIRROR, OTHER_KEY): _linking(COLLECTION, KEY),
+        (COLLECTION, KEY): _linking(MIRROR, OTHER_KEY),
+    }
 
 
 def test_a_decision_rewritten_before_its_lease_is_busy(world: _World) -> None:

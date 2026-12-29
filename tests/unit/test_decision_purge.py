@@ -449,14 +449,21 @@ async def test_a_purge_under_the_callers_leases_deletes_only_the_heads_it_read(
     decision move) prunes the names of a key whose head moved past the version the caller
     read, or deletes it, which would lose a write the caller never copied; reads that head
     only outside the fence that holds the key's writes back; erases the links under a
-    lease it takes again, rather than under those the caller names; or refuses a key whose
-    head is gone already, as a call after its deletes finds it."""
-    erased: list[Collection[str]] = []
+    lease it takes again, rather than under those the caller names, or drops the links
+    others hold to a decision the caller moved rather than naming it where it moved; or
+    refuses a key whose head is gone already, as a call after its deletes finds it."""
+    erased: list[tuple[Collection[str], str | None]] = []
 
     async def erase_purged(
-        org: str, ns: str, keys: list[str], ids: dict[str, str], *, leased: Collection[str]
+        org: str,
+        ns: str,
+        keys: list[str],
+        ids: dict[str, str],
+        *,
+        leased: Collection[str],
+        moved_to: str | None,
     ) -> list[str]:
-        erased.append(leased)
+        erased.append((leased, moved_to))
         return list(keys)
 
     monkeypatch.setattr(app.decision_lineage_links, "erase_purged", erase_purged)
@@ -470,6 +477,7 @@ async def test_a_purge_under_the_callers_leases_deletes_only_the_heads_it_read(
         "pass_id": "p",
         "vectors": "now",
         "leased": {"m-a"},
+        "moved_to": "docs",
     }
     keys = [_key("team", "decision:a")]
     with pytest.raises(app.HeadsMoved) as moved:
@@ -497,7 +505,7 @@ async def test_a_purge_under_the_callers_leases_deletes_only_the_heads_it_read(
     world.log.clear()
     world.heads = {ident: _head("m-a")}
     assert await app.purge_keys(ORG, keys, **args, held_at={"decision:a": 7}) == keys
-    assert "pg@fence" in world.log and erased == [{"m-a"}]
+    assert "pg@fence" in world.log and erased == [({"m-a"}, "docs")]
     world.heads = {}
     assert await app.purge_keys(ORG, keys, **args, held_at={"decision:a": 7}) == keys
 
@@ -1083,9 +1091,15 @@ async def test_a_key_whose_lineage_links_are_not_erased_stays_unconfirmed(
     asked: list[tuple[list[str], dict[str, str]]] = []
 
     async def erase_purged(
-        org: str, ns: str, keys: list[str], ids: dict[str, str], *, leased: Collection[str]
+        org: str,
+        ns: str,
+        keys: list[str],
+        ids: dict[str, str],
+        *,
+        leased: Collection[str],
+        moved_to: str | None,
     ) -> list[str]:
-        assert not leased
+        assert not leased and moved_to is None
         asked.append((list(keys), dict(ids)))
         return [k for k in keys if k != "decision:b"]
 

@@ -11,14 +11,14 @@ Postgres the wait for the namespace's content sends in flight, and then every ot
 ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads
 too, and only for the keys with nothing left, once each one's lineage links are deleted
 under the review lease of the row it held (`decision_lineage_links.erase_purged`, which
-also sends the set of each decision that links to it without that link), are the lineage
-edges written `deleted`. A key whose rows are still readable (a running mutation, a fence
-that was busy, a delivery that landed during the deletes) or whose links were not deleted
-keeps its edges and is answered unconfirmed, for the caller's next call, as is the group
-while a content send of its namespace may still land. No content
-refusal is recorded: a purged decision is not refused. Under Postgres the keys' content keys
-go with their rows and mark the org owed a retirement: they are unreadable after its next
-one, which no edge waits for.
+also sends the set of each decision that links to it without that link, or with the link
+naming it where a move put it), are the lineage edges written `deleted`. A key whose rows
+are still readable (a running mutation, a fence that was busy, a delivery that landed
+during the deletes) or whose links were not deleted keeps its edges and is answered
+unconfirmed, for the caller's next call, as is the group while a content send of its
+namespace may still land. No content refusal is recorded: a purged decision is not
+refused. Under Postgres the keys' content keys go with their rows and mark the org owed a
+retirement: they are unreadable after its next one, which no edge waits for.
 
 `purge_derived` runs the same group steps over the rows any writer derived from a decision
 a provider's terms purge (`removals.TERMS_CAUSES`), each group one identity's keys, with
@@ -246,6 +246,7 @@ async def purge_keys(
     tag: str = "",
     held_at: Mapping[str, int] | None = None,
     leased: Collection[str] = (),
+    moved_to: str | None = None,
 ) -> list[MemoryKey]:
     """`purge_decisions` for the keys of `identity`: a key of another identity raises
     ValueError. `lineage` (the extractor's decisions, which alone have lineage edges and
@@ -260,7 +261,10 @@ async def purge_keys(
     HeadsMoved names the keys that moved and the group deletes nothing. `leased`: the
     memory ids whose review leases the caller holds, the purged keys' or others': the
     link set of a purged decision, or of one holding a link to it, is sent under such a
-    lease, never by taking it again. Answers the keys confirmed."""
+    lease, never by taking it again. `moved_to`: the namespace a move put the purged
+    decisions in, where a link another decision holds to one of them names it again
+    rather than being dropped (`decision_lineage_links.erase_purged`). Answers the keys
+    confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     confirmed: list[MemoryKey] = []
@@ -283,7 +287,7 @@ async def purge_keys(
                 )
                 if done and lineage:
                     done = await decision_lineage_links.erase_purged(
-                        org, namespace, done, head_ids, leased=leased
+                        org, namespace, done, head_ids, leased=leased, moved_to=moved_to
                     )
                     if done:
                         clean = [(namespace, *identity, k) for k in done]
@@ -634,21 +638,9 @@ async def _purge_group(
         )
     if head_ids is not None:
         head_ids.update((store.key_of(ident), str(row.memory_id)) for ident, row in heads.items())
-    ids = await store.incarnations(org, namespace, group, identity=identity)
-    for ident, row in heads.items():
-        ids.setdefault(store.key_of(ident), set()).add(str(row.memory_id))
-    if pg.enabled() and identity == store.SHARED:
-        # A promoted row's head has its own id, which no memory row holds.
-        for key, head in (await pg_shared.promoted_heads(org, namespace, group)).items():
-            ids.setdefault(key, set()).add(head.memory_id)
-    records = await store.record_ids(org, namespace, group, identity=identity, derived=derived)
-    if pg.enabled():
-        # A record whose send is pending is in no ClickHouse table yet.
-        pending = await pg_records.record_ids_of(
-            org, namespace, group, writer=identity, schemas=schemas
-        )
-        for key, held in pending.items():
-            records.setdefault(key, set()).update(held)
+    ids, records = await _held_ids(
+        org, namespace, identity, group, heads, derived=derived, schemas=schemas
+    )
     shared = await store.shared_keys(org, namespace, group, identity=identity)
     rows = _rows(org, namespace, [(*identity, k) for k in group])
     # The group's keys in parts whose keys, ids and record ids each fit one form field;
@@ -721,6 +713,37 @@ async def _purge_group(
         )
         return []
     return await _clean(org, namespace, identity, parts, ids, identities, schemas=schemas)
+
+
+async def _held_ids(
+    org: str,
+    namespace: str,
+    identity: store.Identity,
+    group: list[str],
+    heads: Mapping[IdentityKey, MemoryRow],
+    *,
+    derived: bool,
+    schemas: tuple[str, ...] | None,
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """Every memory id each key of `group` ever held, its newest row's (`heads`)
+    included, and every record id it holds: under the Postgres authority a promoted
+    head's id and a record whose send is pending too."""
+    ids = await store.incarnations(org, namespace, group, identity=identity)
+    for ident, row in heads.items():
+        ids.setdefault(store.key_of(ident), set()).add(str(row.memory_id))
+    if pg.enabled() and identity == store.SHARED:
+        # A promoted row's head has its own id, which no memory row holds.
+        for key, head in (await pg_shared.promoted_heads(org, namespace, group)).items():
+            ids.setdefault(key, set()).add(head.memory_id)
+    records = await store.record_ids(org, namespace, group, identity=identity, derived=derived)
+    if pg.enabled():
+        # A record whose send is pending is in no ClickHouse table yet.
+        pending = await pg_records.record_ids_of(
+            org, namespace, group, writer=identity, schemas=schemas
+        )
+        for key, held in pending.items():
+            records.setdefault(key, set()).update(held)
+    return ids, records
 
 
 async def _unmoved(identities: Sequence[IdentityKey], held_at: Mapping[str, int]) -> None:
