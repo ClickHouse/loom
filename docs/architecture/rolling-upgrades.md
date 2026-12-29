@@ -21204,10 +21204,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      (rule 598). `tests/unit/test_public_grant.py` checks N's refusals, the fleet gate
      and the stored subjects; the mixed-version gate checks N-1's refusals of a grant to
      `public` and of its dry run, N's 503 while a base build without migration 347
-     serves, and beside one with it N's grant, which the base build's read for the
-     audience `public` serves on the collection and never on its child, and the base
-     build's `audit.list` of the dry run's record, which holds no field the caller's
-     reach, read scope or removal entries decide and not the hash N answered.
+     serves, and beside one with it N's grant, in an org whose public grants N turned on
+     (rule 1079), which the base build's read for the audience `public` serves on the
+     collection and never on its child, and the base build's `audit.list` of the dry
+     run's record, which holds no field the caller's reach, read scope or removal entries
+     decide and not the hash N answered.
 
 868. **A person erasure shows a per-item row only to a requester every item's list
      admits, once every process tells such rows apart**
@@ -23353,34 +23354,43 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 949. **A user erasure rewrites the `subject` and `impersonated_by` columns and the
      `subject` and `read_user_id` entries that name the user on every ledger row of the
-     org, by the statement of the build that runs its step** (no migration; the stored
-     form is a `loom.agent_events` or `loom.agent_events_private` row): N's step selects
-     a row by the `user_id` that is the user's id, the `subject` `user:<id>` or the
-     `audience` that names the user, as N-1's does, and also by a `subject` that does
-     not start with `user:` and is a spelling that names the user and nobody else (the
-     user's id, the login handle of their account, active or deactivated, or, where
-     their id is that handle, a verified email of that account that no other account
-     holds, or, while their account holds a verified email, an address they hold as a
-     verified alias that no other account holds; an email their account stores
-     unverified is one only as such an alias), in any letter case, by an
-     `impersonated_by` that is such a spelling on a row whose `subject` is the user's
-     own `user:<id>` or no end user's, and by an entry under `subject`, `read_user_id`,
-     `out_subject` or `out_read_user_id` whose value is such a spelling, alone or after
-     `user:`, in any letter case, whole or as the ledger stored it (the first 199
-     characters and `…` of a value of more than 200). On a row it selects by its
-     `subject` or its `impersonated_by`, N writes `<erased>` over that column and over
-     what the row pointed at, and keeps a `user_id` that is not the user's id. On a row
-     it selects by an entry alone, N writes `<erased>` over each such entry and over
-     `_sha256`, and keeps the caller's `user_id` and `subject`, the `memory_key` and
-     every other entry. N-1's step selects by the `user_id`, the `subject` `user:<id>`
-     and the `audience`. Each build's step runs its own statement and both builds read a
-     rewritten column or entry as any other value: nothing is gated. Where N's form is
-     wanted for an erasure, request it once every replica runs N: a request made after
-     an erasure of the same user selects by the spellings its step reads when it runs. A
-     rollback needs no step and rewrites nothing back.
-     `tests/unit/test_ledger_scrub_args.py`, `tests/unit/test_alias_erasure.py` and
-     `tests/integration/test_erasure.py` check N; the mixed-version gate does not check
-     this rule.
+     org, and deletes the newest-call rows of the subjects that name them, by the
+     statement of the build that runs its step** (no migration; the stored form is a
+     `loom.agent_events` or `loom.agent_events_private` row and a
+     `loom.subject_last_seen` row): N's step selects a row by the `user_id` that is the
+     user's id, the `subject` `user:<id>` or the `audience` that names the user, as
+     N-1's does, and also by a `subject` that does not start with `user:` and is a
+     spelling that names the user and nobody else (the user's id, the login handle of
+     their account, active or deactivated, or, where their id is that handle, a verified
+     email of that account that no other account holds, or, while their account holds a
+     verified email, an address they hold as a verified alias that no other account
+     holds; an email their account stores unverified is one only as such an alias), in
+     any letter case, by an `impersonated_by` that is such a spelling on a row whose
+     `subject` is the user's own `user:<id>` or no end user's, and by an entry under
+     `subject`, `read_user_id`, `out_subject` or `out_read_user_id` whose value is such
+     a spelling, alone or after `user:`, in any letter case, whole or as the ledger
+     stored it (the first 199 characters and `…` of a value of more than 200). On a row
+     it selects by its `subject` or its `impersonated_by`, N writes `<erased>` over that
+     column and over what the row pointed at, and keeps a `user_id` that is not the
+     user's id. On a row it selects by an entry alone, N writes `<erased>` over each
+     such entry and over `_sha256`, and keeps the caller's `user_id` and `subject`, the
+     `memory_key` and every other entry. N-1's step selects by the `user_id`, the
+     `subject` `user:<id>` and the `audience`. N's `subject_last_seen.delete` deletes
+     the rows of `loom.subject_last_seen` whose `subject` is `user:<id>` or does not
+     start with `user:` and is, in any letter case, such a spelling, and runs before the
+     steps that delete the user's aliases, while the list holds them; N-1's deletes the
+     row of `user:<id>` and runs after them. The saga records a step by its name, so a
+     saga one build began and the other resumes runs the step once, by the statement of
+     the build that runs it; where N resumes a saga that N-1 carried past the steps that
+     delete the user's aliases, N's step reads the list as the directory holds it then,
+     with no alias address. Each build's step runs its own statement and both builds
+     read a rewritten column or entry as any other value: nothing is gated. Where N's
+     form is wanted for an erasure, request it once every replica runs N: a request made
+     after an erasure of the same user selects by the spellings its step reads when it
+     runs. A rollback needs no step and rewrites nothing back.
+     `tests/unit/test_ledger_scrub_args.py`, `tests/unit/test_alias_erasure.py`,
+     `tests/unit/test_erasure_repo.py` and `tests/integration/test_erasure.py` check N;
+     the mixed-version gate does not check this rule.
 
 950. **Citation credits** (`loom.citation_credits`, migration `476_citation_credits.sql`):
      N-1's erasure saga has no step for the table, and neither its census nor its
@@ -27121,19 +27131,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       terms, which N-1's closed terms model refuses, and a commit's `mailbox_members`, each
       thread's list from its own listing of the mailbox, which N-1's commit model ignores,
       so no N-1 process would check a thread against it; below it N's worker sends neither.
-      N holds a mirrored thread's put to its mailbox's member report and answers
-      `mailbox_members_unknown`, `access_mismatch` and `acl_too_large` only past the gate,
-      since below it no worker reports members, and only on a turn whose claim lists
-      `mail_members` among its `features`, which N's worker sends and N's claim records in
-      the sync state (`mail_access.MEMBERS_TURN_KEY`); it refuses such a put 503
-      `fleet_unread` while it cannot read the live processes rather than skip the check. A
-      worker deploys apart from the servers and the gate does not count it, so an N-1
-      worker may run turns past the gate: it lists no `mail_members`, reports no members
-      and fails its turn on a put status it does not know, so N writes each of its threads
-      as below the gate, with the list its mapping's fetch names unchecked, answers a list
-      past the cap `access_missing`, and a thread written so keeps that list until N's
-      worker sends it again, when the thread changes or its list comes due. The card
-      fields `external_senders`, `sender_exclusions`, `automated_senders` and
+      N holds a mirrored thread's put to its mailbox's latest member report, when that
+      listing was complete, and answers `mailbox_members_unknown`, `access_mismatch` and
+      `acl_too_large` only past the gate, since below it no worker reports members, and
+      only on a turn whose claim listed `mail_members` among its `features`, which N's
+      worker sends and N's claim records in the sync state (`mail_access.MEMBERS_TURN_KEY`);
+      it refuses such a put 503 `fleet_unread` while it cannot read the live processes
+      rather than skip the check. A worker deploys apart from the servers and the gate does
+      not count it, so an N-1 worker may run turns past the gate. It lists no
+      `mail_members`, so N checks none of its threads and answers it none of those statuses,
+      any of which would end its turn with the last commit's error `internal`. N writes
+      each of its threads as below the gate, with the list its mapping's fetch names
+      unchecked, answers a list past the cap `access_missing`, and a thread written so keeps
+      that list until N's worker sends it again, when the thread changes or its list comes
+      due. The card fields `external_senders`, `sender_exclusions`, `automated_senders` and
       `attachment_names`, and terms that state `outside_bodies`, are taken on
       `knowledge.source.worker_assign`, its preview and `knowledge.source.update` only past
       the gate (503 `OVERLOADED`, `reason: "rollout_incomplete"`): N-1 reads the mail
@@ -27159,31 +27170,52 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       nothing, so its acknowledgement stands for a mailbox N-1 added during the roll. On a
       turn N does not check, below the gate or from an N-1 worker past it, a mirrored mail
       source writes no thread while its puts carry no list, and one whose mapping's fetch
-      names access paths writes that list unchecked, as N-1 writes it.
-      N's rolling leg sweeps a worker-fed source whose terms in force bound its copies,
-      purging each copy past its expire age with no fetch, and N writes a put of such a
-      copy past its re-derive age anew; N-1's leg skips worker-fed sources and N-1 answers
-      such a put `unchanged`, so a copy N-1 kept is purged by N's next sweep and written
-      again by the worker's next put. A copy of such a source a legal hold kept gets a
-      deferred record from N's sweep, which N's release leg judges by the source's window
-      and N-1's removes whatever the copy's age, since N-1 reads no window for a worker-fed
-      source; the worker's next put writes it again. N mines a worker-fed source under a
-      window only on a switch an admin set, and a mirrored one not at all, refusing its
-      switch on (`BAD_CONFIG` naming `mine_decisions`), since its decisions live in the
-      mirror, which the window's purge does not reach; N-1 reads no window when it mines,
-      so during the roll it mines a namespace one on its origin's default and records no
-      copy range for it, and N's next sweep stamps those decisions due at once, since no
-      range keeps them: model calls spent on decisions N removes. A switch on that N-1
-      takes over that default writes nothing, so N mines the source only once an admin
-      sends it to N. N-1 also mines a mirrored one on its switch, into the mirror; N's
-      sweep stamps no decision in a mirror, so those, like a mirrored source's decisions
-      mined before a window bounded its copies, stay: once a copy is purged, the decision
-      cascade hands each to an item of the list that still cites it, or keeps it with no
-      governing item. The answer fields `mail_terms_line`, `external_senders_effective`,
-      the `applied` of `knowledge.source.update`, which names the stamp of a card edit that
-      adds a mailbox and which N-1 leaves out, and, on list and inspect, the stored sender
-      fields, the commit counts and a thread part's `omitted_bodies`, `external_left_out`
-      and `excluded_left_out` are additive. A rollback leaves the sender fields and
+      names access paths writes that list unchecked, as N-1 writes it. N's rolling leg
+      sweeps a worker-fed source whose terms in force bound its copies, purging each copy
+      past its expire age with no fetch, and N writes a put of such a copy past its
+      re-derive age anew; N-1's leg skips worker-fed sources and N-1 answers such a put
+      `unchanged`, so a copy N-1 kept is purged by N's next sweep and written again by the
+      worker's next put. A copy N-1 writes carries no rolling stamp, as does one written
+      before the source's terms bound its copies: N judges a suite pin of a copy,
+      `loom decisions extract` of one and the decision mining worker's pass over one by
+      the window of the source that wrote it whatever its stamp, reading the active source
+      a copy's address names, and puts a copy whose source it does not find, a removed
+      source's included, under the default window. N-1 reads no window for a worker-fed
+      source and publishes such a pin and its mining worker mines such a copy, and its
+      `loom decisions extract` refuses a copy stamped while its source's terms bound its
+      copies once they bind none, which N mines. N also counts such an unstamped copy as
+      rolling while its source's terms bound its copies or once its source is removed,
+      reading the source's window only where text derived from the copy would be kept and
+      never on a search, so an ask over one skips the response cache and stores no
+      precedent, the curator drafts nothing from one and the restatement search of a
+      decision mined from one stores no statement. N-1 still judges a copy by its stamp
+      and kind alone, so an ask, a curator pass or a restatement search N-1 serves during
+      the roll keeps text derived from an unstamped one as from any other document: a
+      response cache row until the cache's 7-day TTL, a precedent until its 30-day TTL,
+      the restatement's query in the search trace log until its 180-day TTL and in a query
+      node with no TTL, and a curator draft with no TTL, which its review keeps; an
+      erasure of their namespace removes any of them sooner. A copy of such a source a
+      legal hold kept gets a deferred record from N's sweep, which N's release leg judges
+      by the source's window and N-1's removes whatever the copy's age, since N-1 reads no
+      window for a worker-fed source; the worker's next put writes it again. N mines a
+      worker-fed source under a window only on a switch an admin set, and a mirrored one
+      not at all, refusing its switch on (`BAD_CONFIG` naming `mine_decisions`); N-1 reads
+      no window when it mines, so during the roll it mines a namespace one on its origin's
+      default and a mirrored one on its switch, into the mirror, and records no copy range
+      for either. While an N-1 process may write, judged by the heartbeats of processes
+      below the gate, kept once they stop, plus the live window and the shutdown drain,
+      N's sweep counts no read of a worker-fed source's edges as complete, so a read that
+      reaches the last edge, in the namespace or the mirror, is followed by another from
+      the first, and N stamps those decisions due at once, since no range keeps them:
+      model calls spent on decisions N removes. A switch on that N-1 takes over that
+      default writes nothing, so N mines the source only once an admin sends it to N. N's
+      sweep also stamps the decisions a mirrored source mined into the mirror before a
+      window bounded its copies, and the decision cascade purges them with the window. The
+      answer fields `mail_terms_line`, `external_senders_effective`, the `applied` of
+      `knowledge.source.update`, which names the stamp of a card edit that adds a mailbox
+      and which N-1 leaves out, and, on list and inspect, the stored sender fields, the
+      commit counts and a thread part's `omitted_bodies`, `external_left_out` and
+      `excluded_left_out` are additive. A rollback leaves the sender fields and
       `outside_bodies` stored, which N-1 ignores and drops at its next write of the card,
       the member reports in the sync state, which N-1's commit keeps or replaces, and a
       claim's `mail_members_turn` record, which N-1 reads nowhere. N-1 ignores the whole
@@ -27195,6 +27227,198 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `source_worker/tests/test_mail_members.py` and
       `source_worker/tests/test_sync_qualify_turn.py` check the gate, and the mixed-version
       gate does not check this rule.
+
+1075. **A password sign-in to the dashboard starts a sign-in session** (no migration,
+      setting or stored column; `POST /v1/auth/login` and `POST /v1/auth/self-signup` add
+      `refresh_token` to their answers, and the sign-up serves `ttl_days`, ignores it and
+      names it in `ignored_args`). N's sign-in, and N's sign-up for the account it creates,
+      mint the access token the identity provider's dashboard sign-in mints
+      (`oauth.session_access_token`: `sid`, `fps`, the dashboard's `cl`, the access-token
+      lifetime) and save a `session_refresh` grant of the client `loom-dashboard`, a
+      record N-1 reads; N-1's sign-in and sign-up mint a token with no session, 365 days
+      long or the sign-up's `ttl_days`, and answer no `refresh_token`. N counts each such
+      session, and each password sign-in of its authorize form and its device page, in
+      `loom.auth_attempts` under the kinds `signin.session.account` and
+      `signin.session.address`, which N-1 neither writes nor reads and keeps and sweeps as
+      any kind of an hour's window; N-1's sign-in writes no sign-in state key, so it needs
+      no such limit, and N-1's authorize form and device page count nothing: while N-1
+      serves, the sessions they start are under no such limit. N-1 refreshes such a grant
+      as any client's, rotating it and ending the session on a replay as N does, but mints
+      `fps` for the device client alone and `cl` for none: until the next refresh on N, at
+      most one access-token lifetime, the
+      session's token reads as before, while what needs a first-party or dashboard session
+      (connecting an account, a personal agent token, `platform_admin` wielded as the
+      person's own, the per-item facts and disclosures a person's dashboard session is
+      shown) refuses it or counts it lower, which fails closed. N-1 ends such a session at `/oauth/revoke` as N does. N's dashboard
+      stores an answer with no `refresh_token` as a token with no session, which it never
+      refreshes; it keeps a refresh token with the session id it refreshes and refreshes
+      only the stored token of that session, so a token an N-1 dashboard stored over it is
+      never refreshed into it. N-1's dashboard keeps only the access token of N's answer:
+      that session ends with its access token, and its sign-out revokes the access token,
+      which ends the session on either build. A token N-1 or an earlier build minted at a
+      password sign-in verifies on N until it expires and does what it did, holding no
+      session: connecting an account and a personal agent token are refused with the words
+      to sign out and sign in again, and its sign-out only forgets it in the browser, as
+      before. N files an `auth.password_signin` audit row under `-` and answers its
+      `namespaces` as a sign-in row's, those the caller's read of the org shows
+      (`audit_naming`); N-1 knows no such event and answers its subject as stored, the
+      whole list, to an `audit.list` or `erasure.export` it serves, while both builds serve
+      and after a rollback. A rollback needs no step: N-1 refreshes and ends N's sessions as above, and
+      each lapses 30 days after its last refresh.
+      `tests/unit/test_password_sign_in_session.py`,
+      `tests/unit/test_org_admin_issue_time.py`, `tests/unit/test_sign_in_client.py` and
+      `frontend/src/api.sessionRefresh.test.ts` check N's side; the mixed-version gate does
+      not check this rule.
+
+1076. **The audit row of a per-item decision's read names the item it governs from** (no
+      migration; a stored form: a `row_labels` entry with `items`). N's
+      `memory.sensitive_read` row of a read of a per-item decision by key, by id or
+      through its history, filed under the collection, carries in `row_labels` an entry
+      of the collection's shadow with no label set and, under `items`, the mirror and the
+      address of the item the decision governs from
+      ([labels](labels.md#audit-rows-of-labelled-rows)). N's `audit.list`,
+      `erasure.export`, namespace snapshot audit tail and `memory.lineage` audit chain
+      serve that row only to a caller the item's current list admits, and never the
+      entry. N-1 writes the row with no entry, which both builds serve to every reader of
+      the collection, as N-1 serves its own rows. N-1 judges N's entry by its columns
+      alone, which no label scope admits: it serves N's row to nobody and never the entry,
+      so no reader reads on N-1 a row N refuses it, and a reader N admits finds the row on
+      N alone. A rollback leaves N's rows stored, which N-1 serves to nobody until N serves
+      again. `tests/unit/test_audit_label.py` checks both readings of the entry; the
+      mixed-version gate does not check this rule.
+
+1077. **A `.eml` or `.mbox` upload is threaded into one document a thread**
+      (`526_mail_upload_gate.sql`, no statement; `mail_ingest.MAIL_UPLOAD_MIGRATION`). N's
+      `knowledge.ingest` reads such a file as the server format `mail` and queues its job,
+      with `format: mail` and the mailbox it is written for in its options, only once
+      `machines.fleet_at` says every live process runs the gate; below it the ingest is
+      refused 503 `OVERLOADED` (`reason: "rollout_incomplete"`) with no job written, and
+      `knowledge.formats` lists mail as not available. N-1 ingests a `.eml` or `.mbox`
+      upload sent to it as one text document every reader of the namespace reads: one a
+      client retries there after N's 503, and one sent during the roll or after a
+      rollback. N refuses a mail file sent without `mailbox` and `mail_source` or
+      `own_mail` (422 `mail_owner_needed`), so every mail upload a client sends names one
+      of them, which N-1 names in its answer's `ignored_args`; the applied-fields table
+      lists all three for `knowledge.ingest`, so each SDK raises its not-applied error and
+      the dashboard cancels the job, the job already queued. Such a job declares no
+      format and holds no mail options, and N's worker reads it as N-1 queued it, as text
+      (`job_routes.job_declared_format`), so it ends as one text document whichever
+      build's worker takes it. N-1 fails a job whose options declare `mail`, a format it
+      does not know, `unsupported_format`, so no N-1 worker runs N's job as anything else;
+      N fails one declared `mail` with no mail options, which only N-1 queues, the same
+      way. A mail upload for a mailbox writes the source's copies under the source's turn
+      lease, as a worker original's media write does; each holds `mail_upload_mailbox` in its
+      metadata, which N's `knowledge.source.worker.stored` reads to leave the copy out of
+      the worker's listing, and the job names the mailbox in the source's sync state
+      (`mail_uploaded_mailboxes`) with the hash of the members its copies' lists name and
+      the time the oldest of those lists was read. N's turn end skips a mailbox whose
+      member report has that hash while that time is within half the source's bound, and
+      otherwise renews the list of a page of its uploaded copies, those off the members
+      first, then the oldest; it drops a mailbox the card no longer names, whose copies
+      keep their lists until they are past the bound, and one with no uploaded copy
+      left. A turn N-1 commits keeps that key, as it keeps every key of the state it does
+      not write. N-1 lists such a copy, so a worker's complete listing served by N-1 reports it absent
+      and N-1 retires it, and N-1 renews no uploaded copy's list, which is then withheld
+      once it is past the source's bound: the same file uploaded again under the same
+      `source_uri` writes it again. A person's own thread is a labelled document in the
+      namespace's derived shadow, which N-1 serves by its label as it serves any labelled
+      document. A rollback leaves the labelled threads and the jobs as they are, and N-1
+      runs no mail job left pending, which ends `unsupported_format`. It does not keep the
+      uploaded copies: the first complete listing of the source it serves retires them,
+      and it withholds each one left once its list is past the source's bound, until the
+      file is uploaded again under the same `source_uri` on N.
+      `tests/unit/test_mail_ingest.py` checks the gate and N's worker taking N-1's job,
+      and the mixed-version gate does not check this rule.
+
+1078. **The report phase of an accepted correction resolves a report on the head of the
+      row its item published while that head is the plan's own write** (no migration; no
+      field and no reason code added). A memory row stored again keeps its text and its
+      trace at a later version, and a write that finds a conflicting peer stores its own
+      row a second time, flagged `conflicted`, before it answers, and each peer: the
+      head of a row a `revise` or an `add` item published can stand past the `version`
+      the item's outcome holds, at once or after a later item of the same plan is
+      written. For a report such an item fixes, N's `knowledge.corrections.apply` reads
+      the head at the item's key by the row's own read, which serves nothing. While that
+      head carries the item's trace and the hash of the item's value, N resolves the
+      report on the head's version. Over any other head N names the outcome's version
+      for a report about a target, which the report record refuses with its own code,
+      and for a report with no target stores the line `open` with `not_served_revision`
+      and calls no `knowledge.reports.update`. N-1 names the outcome's version, and for
+      a report with no target reads the head through `memory.get`, which records the
+      reviewer's read, and compares its id and version with the outcome's: over a later
+      copy of the plan's own row it stores the line `open` with `not_served_revision` at
+      every accept, and the plan stays `partly_applied`. While both serve, a repeat of
+      the accept that reaches N resolves a report N-1 left open over such a copy, and an
+      accept that reaches N-1 stores `not_served_revision` where N resolves; both builds
+      keep a line stored `resolved` or `dismissed` as it is, so N-1 opens no report N
+      resolved. Over a head at the outcome's version, and over another writer's row, the
+      two builds store the same line. Both builds store an item's outcome with the
+      version its write answered, and N stores nothing N-1 does not read: after a
+      rollback N-1 serves a report N resolved on a copy's version as any resolved report
+      and keeps its line. `tests/unit/test_knowledge_reports.py` and
+      `tests/integration/test_corrections_apply.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1079. **An org's public grants switch** (`527_org_public_grants.sql`, the table
+      `loom.org_public_grants`, backed up with the governance group at backup layout
+      2, the path tag `-g2`; `backup_groups.MOVES`). N serves a grant to `public` only
+      while the org's switch is on, and an org with no row is off, so after the
+      upgrade every org's public grants open nothing on N until an org admin turns
+      them on (`org.set_public_grants`). Meanwhile N refuses a new one sent through an
+      op with 403 `public_grants_off`, and stores a `public` a repository's operator
+      entry names, which opens nothing. N-1 neither reads nor writes the table and
+      serves every public grant, so while both builds run a public grant stays served
+      on N-1 whatever the switch says; the switch takes effect fleet-wide once no N-1
+      process is live, and N asks for no fleet mark, since N-1 serving a grant it
+      always served widens nothing. A grant N-1 makes while the switch is off is
+      stored and opens nothing on N. A rollback leaves the table in place; N-1 ignores
+      it and N reads it again on the next upgrade. N's `loom backup run` backs the
+      table up with the governance group as well as the content group and tags its
+      paths `-g2`; N-1's, at layout 1, backs it up with content alone and tags `-g1`,
+      so N's restore takes it from a governance path tagged `-g2`, else from the
+      content path, and until every `loom backup run` is N's its recovery point stays
+      the content group's 24 hours. N-1's `loom backup restore` refuses a path tagged
+      `-g2` as a layout newer than its own: restore such a set with N, also after a
+      rollback. The switch is one row per org, written whole by its builder
+      (`tests/unit/test_org_public_grants.py`); the mixed-version gate turns the
+      switch on before it checks rule 867, and does not check this rule.
+
+1080. **A cached response of `memory.ask` lists the memory keys its hits quote, and the
+      premise check prints a trusted row from the window's hit of that row** (no
+      migration; no wire field added or removed; a cache row keeps its shape). On N an ask
+      publishes one list of keys when its window is settled, and every row of
+      `loom.llm_response_cache` it stores from then on lists it (`window_keys`): the keys
+      of each row of the window and of each ranked row the window leaves out. A hit is
+      listed under its own key and, where it carries them, under the keys of the memories
+      it quotes: a chunk's parent memory (`parent_memory_key`), the memories a session
+      digest compressed, and the memory a current-state observation repeats. A synthesis
+      prompt stands for the ranked rows the window leaves out with one line (their count,
+      a date span and some of their keys), the choice of the facts whose source turns to
+      open prints them as candidates, and the consistency judge reads an answer written
+      from such a prompt. A hit that carries no key of a memory row (an entity summary, a
+      computed row, a typed record or a session passage with no parent memory) is listed
+      under its own key. N-1 lists a hit's own key only, and no ranked row the window
+      leaves out. A user erasure and `memory.redact` delete a cache row by the memory keys
+      it lists, by the same predicates on both builds, and the cache key of a call does
+      not change, so each build reads, serves and deletes the rows the other stored. A
+      delete by a memory's key finds a row N-1 wrote from a chunk, an observation or a
+      digest of that memory, or from a ranked row the window left out, only through the
+      other keys the row lists, on either build; otherwise the row expires by the table's
+      TTL, at a merge once 7 days have passed since it was written. N's premise check
+      prints each pinned or human-verified row from the window's hit of that same stored
+      row (namespace, agent, user, session and key), and leaves out a chunk, a
+      current-state observation, a governed definition's shared copy, a hit whose leg read
+      no identity or no namespace of its row, and a hit whose own row the trust read did
+      not return. N-1 matches the trust read to the window by key, so an ask can name a
+      premise conflict on an N-1 replica that N does not where the window holds a hit of a
+      trusted row's key that is not that row (another row of the key, a chunk, an
+      observation, a governed definition's shared copy, or a typed record keyed by it), or
+      that is that row while its leg read no identity or no namespace of it. No operator
+      step is needed. After a rollback N-1 lists a hit's own key in the rows it stores,
+      and serves and deletes the rows N stored by the keys they list; a rollback needs no
+      step. `tests/unit/test_ask_cache_window_keys.py` and
+      `tests/unit/test_ask_premise_check.py` check N's side, and the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 
@@ -27437,15 +27661,16 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   writes a class and a role change it writes keeps it, and once the base build serves
   again a grant it revokes and writes again lists no class (`grant_field_classes_across`,
   rule 777; skipped where the base build has the column);
-- a grant of a collection to `public` is refused by a base build as a grant to the
-  reserved subject, 422 `public_reserved`, and its dry run with a 422; while a base build
-  without the audience gate serves, this build refuses the dry run with a 503
-  `rollout_incomplete` and a 30-second retry, and beside one with the gate it grants the
-  collection after its dry run, which the base build serves, and never its child, to a
-  read for the audience `public`, and the base build's `audit.list` answers the dry run's
-  record with no field the caller's reach, read scope or removal entries decide and not
-  the hash this build answered (`public_grant_across`, rule 867; a base build that
-  answers the dry run itself is printed and not judged);
+- in an org whose public grants this build turned on, a grant of a collection to `public`
+  is refused by a base build as a grant to the reserved subject, 422 `public_reserved`,
+  and its dry run with a 422; while a base build without the audience gate serves, this
+  build refuses the dry run with a 503 `rollout_incomplete` and a 30-second retry, and
+  beside one with the gate it grants the collection after its dry run, which the base
+  build serves, and never its child, to a read for the audience `public`, and the base
+  build's `audit.list` answers the dry run's record with no field the caller's reach,
+  read scope or removal entries decide and not the hash this build answered
+  (`public_grant_across`, rule 867; a base build that answers the dry run itself is
+  printed and not judged);
 - an assistant chat answer whose `loom` object names a namespace its asker cannot read
   is answered by this build over the home namespace, with `namespaces_read` and the
   name counted in `namespaces_unread_count`, and by a base build that does not read the

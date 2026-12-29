@@ -790,6 +790,54 @@ async def chosen_rows(
     ]
 
 
+async def publication_keys(
+    org: str,
+    namespace: str,
+    *,
+    prefix: str,
+    tags: list[str],
+    limit: int,
+    offset: int,
+    ch: _CHClient | None = None,
+) -> tuple[dict[str, int], int]:
+    """Return each first key's reservation in the page and the next group offset."""
+    params: dict[str, Any] = {
+        "org": org,
+        "prefix": prefix,
+        "tags": tags,
+        "lim": limit,
+        "offset": offset,
+    }
+    sql = await label_scope.filled(
+        """
+        SELECT min(memory_key) AS first_key, count() AS members
+        FROM loom.memory FINAL
+        WHERE org = {org:String} AND /*label*/
+          AND tombstoned_at IS NULL AND status = 'proposed'
+          AND agent = '-' AND user_id = '-' AND session_id = '-'
+          AND sensitivity = '' AND redacted_at IS NULL
+          AND startsWith(memory_key, {prefix:String}) AND hasAll(tags, {tags:Array(String)})
+        GROUP BY content_sha256
+        HAVING count() <= {lim:UInt32}
+        ORDER BY max(created_at) DESC, first_key DESC, content_sha256
+        LIMIT {lim:UInt32} + 1 OFFSET {offset:UInt64}
+        """,
+        params,
+        org=org,
+        targets=[namespace],
+    )
+    rows = await (ch or _default_client()).query_all(sql, params=params)
+    page: dict[str, int] = {}
+    remaining = limit
+    for index, row in enumerate(rows):
+        size = int(row["members"])
+        if size > remaining:
+            return page, offset + index
+        remaining -= size
+        page[str(row["first_key"])] = size
+    return page, 0
+
+
 async def opinion_rows(
     org: str,
     namespace: str,

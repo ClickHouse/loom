@@ -428,6 +428,7 @@ UNTIMED_CACHES: dict[str, str] = {
     "identity.autoregistered": "none: the namespaces registered",
     "identity.vocabulary_generations": "none: a generation count per namespace",
     "insights.incident_locks": "none: a lock per incident read",
+    "knowledge.content_quota_usage": "none: an org's usage counts and when they were read",
     "knowledge.mirror_owners": "none: the namespace a mirror belongs to, fixed when it is made",
     "knowledge.query_history_breakers": "none: a circuit per source",
     "live.breakers": "none: a circuit per source",

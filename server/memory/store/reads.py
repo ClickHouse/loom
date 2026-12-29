@@ -5,6 +5,7 @@ entity-overlap neighbours. Outputs are `MemoryRow`s or plain row dicts.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from itertools import groupby, islice
@@ -1937,6 +1938,7 @@ async def pending_heads_by_keys(
     *,
     cap: int,
     status: str = "proposed",
+    unambiguous_only: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Every live row in `status` (pending proposals by default; `rejected` for a reopen)
@@ -1944,7 +1946,8 @@ async def pending_heads_by_keys(
     `content_sha256`, the writer's `actor` and the row's `source_class`, with no value. At
     most `cap + 1` rows, so the caller can tell that the keys hold more than `cap`.
     Sequentially consistent, since a decision is written from the answer; under Postgres,
-    the authority's heads, which are whole rows."""
+    the authority's heads, which are whole rows. Publication excludes ambiguous
+    keys before applying the cap so their identities cannot displace other keys."""
     keys = sorted({k for k in memory_keys if k})
     if not keys:
         return []
@@ -1952,8 +1955,12 @@ async def pending_heads_by_keys(
         rows = await pg_memory.live_key_heads(
             org, namespace, keys, scope=WHOLE_NAMESPACE, status=status
         )
+        if unambiguous_only:
+            counts = Counter(r["memory_key"] for r in rows)
+            rows = [r for r in rows if counts[r["memory_key"]] == 1][: cap + 1]
     else:
         ch = ch or _default_client()
+        unique = "QUALIFY count() OVER (PARTITION BY memory_key) = 1" if unambiguous_only else ""
         rows = await ch.query_all(
             f"""
             SELECT {_LOCATE_COLUMNS}, content_sha256, actor, source_class
@@ -1963,6 +1970,7 @@ async def pending_heads_by_keys(
               AND memory_key IN {{keys:Array(String)}}
               AND tombstoned_at IS NULL
               AND status = {{status:String}}
+            {unique}
             LIMIT {{cap:UInt32}}
             {_SEQUENTIAL if read_your_writes_enabled() else ""}
             """,

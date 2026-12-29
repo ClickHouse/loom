@@ -383,8 +383,10 @@ QUESTION_BLACKLISTED = "blacklisted"
 QUESTION_KEY_HOLDS_FACT = "key_holds_fact"
 QUESTION_PINNED_CONFLICT = "pinned_conflict"
 QUESTION_WRITE_REFUSED = "write_refused"
-# The material is a document that may be a copy of a rolling source, derived again
-# within its window: no draft derived from it is kept (`rolling.may_be_rolling`).
+# The material is a copy of a rolling source, derived again within its window, or a
+# document whose row is not read: no draft derived from it is kept
+# (`hit_documents.rolling_rows`). Its hash is kept only when the row's own mark decided
+# it, since a source's window may stop binding the copy with the material unchanged.
 QUESTION_ROLLING_SOURCE = "rolling_source"
 # A code of the second group says why the step did not finish with the question in this
 # pass. No hash is kept with one, so the next pass takes the question up again.
@@ -437,7 +439,8 @@ QUESTION_TITLES: dict[str, str] = {
     QUESTION_REPORT_CLOSED: "The report is no longer open",
 }
 # The codes the draft step records with a hash of the material the question was decided
-# on. Any other code it records is not remembered.
+# on, `rolling_source` only when the row's own mark decided it. Any other code it records
+# is not remembered.
 DRAFT_DECIDED: frozenset[str] = frozenset(
     {
         QUESTION_DRAFTED,

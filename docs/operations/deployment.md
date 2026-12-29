@@ -1620,7 +1620,7 @@ claims and grants are in [tokens and grants](../guides/tokens-and-grants.md).
 | Mode            | Who authenticates people                          | Tokens come from                           | Account lifecycle                   | Use for                        |
 | --------------- | ------------------------------------------------- | ------------------------------------------ | ----------------------------------- | ------------------------------ |
 | `single-user`   | nobody                                            | none; every call is the default identity   | n/a                                 | one person on one machine      |
-| `trust-network` | Loom (email + argon2id password in the dashboard) | sign-in (365-day token), `loom mint-token` | first claim wins; operator releases | a team that trusts its members |
+| `trust-network` | Loom (email + argon2id password in the dashboard) | sign-in (a session), `loom mint-token`     | first claim wins; operator releases | a team that trusts its members |
 | `gateway`       | your identity layer                               | your minter, signed with the shared secret | yours                               | an organisation with SSO       |
 
 ### Trust-network: self-signup

@@ -1201,9 +1201,11 @@ def _init_lineage_instruments(meter: Any) -> None:
     )
     _decision_rederive = meter.create_counter(
         name="loom.decision.rederive",
-        description="Decision versions a privacy removal stripped while another source "
-        "still supports them that ended, by outcome: done (stated again from the remaining "
-        "sources) or purged (in the removal's pass, past the deadline or gone meanwhile)",
+        description="Decision versions a privacy removal or a narrowing stripped while "
+        "another source still supports them that ended, by outcome: done (stated again from "
+        "the remaining sources), moved (a narrowing's version not stated again, whose copy "
+        "the mirror holds) or purged (in the removal's pass, past the deadline or gone "
+        "meanwhile)",
         unit="1",
     )
 

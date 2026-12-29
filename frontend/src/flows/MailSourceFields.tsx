@@ -10,6 +10,9 @@
  * release behind answers no verdicts, and the review saves nothing it answered. The texts
  * are the server's (`sdk/testdata/refusals/mail_guard.json`), never written here.
  *
+ * Beside "Mailbox or list archive", Upload opens the Library's upload for mail already
+ * exported as `.eml` or `.mbox` files, its threads for a mailbox a mail source names.
+ *
  * The sender options say what a thread keeps of outside senders, excluded senders,
  * automated mail and attachment names; each is sent only when it differs from the
  * server's default, so a source that keeps the defaults saves while a replica is a release
@@ -17,6 +20,7 @@
  * (`mail_terms_line`), unchanged: no client words a source's terms.
  */
 import { useId } from "react";
+import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -45,6 +49,9 @@ export const MAIL_WORDS = {
   documents: "Documents",
   mail: "Mailbox or list archive",
   mailHint: "A shared, group or list mailbox, each thread one document. A person's mailbox is refused.",
+  upload: "Upload .eml or .mbox files",
+  uploadNote:
+    "Mail already exported as files goes to the Library instead, one document a thread, for a mailbox a mail source here names or as your own.",
   mailboxes: "Mailboxes",
   mailboxesNote: "One address a line: a shared, group, list or resource mailbox, never a person's.",
   mailboxesWrong: "Each line is one email address.",
@@ -258,15 +265,18 @@ export function mailboxRefusals(e: unknown): string[] | null {
     .filter(Boolean);
 }
 
-/** The mail fields of the worker-subject form. */
+/** The mail fields of the worker-subject form; `onUpload`, when the page can open the
+ *  Library's upload, offers it for mail already exported as files. */
 export function MailSourceFields({
   draft,
   onDraft,
   disabled,
+  onUpload,
 }: {
   draft: MailDraft;
   onDraft: (next: MailDraft) => void;
   disabled: boolean;
+  onUpload?: () => void;
 }) {
   const id = useId();
   const change = (next: Partial<MailDraft>) => onDraft({ ...draft, ...next });
@@ -291,6 +301,22 @@ export function MailSourceFields({
       />
       {draft.on && (
         <>
+          {onUpload && (
+            <div>
+              <Button
+                type="secondary"
+                htmlType="button"
+                onClick={onUpload}
+                disabled={disabled}
+                aria-describedby={`${id}-upload-note`}
+              >
+                {MAIL_WORDS.upload}
+              </Button>
+              <p id={`${id}-upload-note`} className="mt-1 text-xs text-text-muted">
+                {MAIL_WORDS.uploadNote}
+              </p>
+            </div>
+          )}
           <div>
             <TextAreaField
               label={MAIL_WORDS.mailboxes}

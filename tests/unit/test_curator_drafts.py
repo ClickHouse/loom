@@ -22,12 +22,14 @@ import pytest
 from fastapi import HTTPException
 
 from server.core import lease_writes
-from server.knowledge.app import report_questions
+from server.knowledge.app import report_questions, source_windows
 from server.knowledge.app.gap_drafts import BuiltGap
 from server.knowledge.app.report_questions import ReportQuestion
 from server.knowledge.domain import citation_pointer
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.gaps import gap_id
-from server.knowledge.domain.rolling import may_be_rolling
+from server.knowledge.domain.rolling import Rolling
+from server.knowledge.domain.sources import KnowledgeSource
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import (
     curator_draft_review,
@@ -51,6 +53,18 @@ pytestmark = pytest.mark.asyncio
 ORG, NS = "acme", "team"
 STARTED = 1_800_000_000
 DOC = "kb://returns.md"
+# A worker-fed source, and an unstamped copy at its addresses: one written before its terms
+# bound its copies, or by an earlier build.
+THREADS = KnowledgeSource(
+    ORG,
+    NS,
+    "threads",
+    "mcp",
+    "7d9c1b0e-4f3a-4c2d-9e8b-1a2b3c4d5e6f",
+    credential_mode="worker",
+    worker_subject="sa:mail",
+)
+WORKER_COPY = assigned_uri(THREADS.source_id, "conv-1")
 PASSAGE = (
     "Returns are accepted within thirty days of delivery. Send the parcel back with the "
     "prepaid label from https://returns.example/label and keep the receipt."
@@ -127,6 +141,12 @@ class _World:
         self.documents: dict[str, dict[str, Any] | None] = {}
         self.documents_raise: Exception | None = None
         self.document_reads: list[list[tuple[str, str]]] = []
+        # The window of the worker-fed source `THREADS` (an exception fails its read), and
+        # each registry read (the source ids it asked) and windows read the rolling check
+        # makes.
+        self.window: Rolling | Exception | None = None
+        self.source_reads: list[list[str]] = []
+        self.window_reads: list[list[str]] = []
 
     def walk(
         self, *questions: tuple[BuiltGap | ReportQuestion, list[Any]]
@@ -250,16 +270,35 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             raise w.persist_raises
         w.queue[row["candidate_id"]] = row
 
-    async def rolling_rows(org: str, keys: Any) -> dict[tuple[str, str], bool]:
+    async def page_rows(org: str, keys: Any) -> list[dict[str, Any]]:
+        # The rows the rolling check (`hit_documents.rolling_rows`) reads: a document the
+        # test names None has no row, and one it does not name an ordinary one.
         assert org == ORG
         w.document_reads.append(list(keys))
         if w.documents_raise is not None:
             raise w.documents_raise
         found = {k: w.documents.get(k[1], {}) for k in keys}
-        return {k: may_be_rolling(meta) for k, meta in found.items() if meta is not None}
+        return [
+            {"namespace": ns, "source_uri": uri, "metadata": json.dumps(meta)}
+            for (ns, uri), meta in found.items()
+            if meta is not None
+        ]
+
+    async def latest_by_id(org: str, ids: Any) -> list[KnowledgeSource]:
+        assert org == ORG
+        w.source_reads.append(list(ids))
+        return [THREADS] if THREADS.source_id in ids else []
+
+    async def windows(srcs: Any) -> dict[str, Rolling | None]:
+        w.window_reads.append([s.name for s in srcs])
+        if isinstance(w.window, Exception):
+            raise w.window
+        return {s.source_id: w.window for s in srcs}
 
     d = curator_drafts
-    monkeypatch.setattr(d.hit_documents, "rolling_rows", rolling_rows)
+    monkeypatch.setattr(d.hit_documents, "page_rows", page_rows)
+    monkeypatch.setattr(source_windows.store, "latest_by_id", latest_by_id)
+    monkeypatch.setattr(source_windows, "windows", windows)
     monkeypatch.setattr(curator_draft_review, "fleet_ready", fleet_ready)
     monkeypatch.setattr(gates, "provider", provider)
     monkeypatch.setattr(curator_opinions.store, "pass_mode", pass_mode)
@@ -736,38 +775,121 @@ async def test_unchanged_material_is_not_shown_twice(world: _World) -> None:
 
 
 @pytest.mark.parametrize(
-    "metadata",
+    ("metadata", "remembered"),
     [
-        {"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"},
-        {"source_kind": "gdrive", "source_name": "plans"},
-        None,
+        ({"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"}, True),
+        ({"source_kind": "gdrive", "source_name": "plans"}, True),
+        (None, False),
     ],
     ids=["stamped", "drive-copy", "no-row"],
 )
 async def test_a_copy_of_a_rolling_source_is_not_drafted_from(
-    world: _World, metadata: dict[str, Any] | None
+    world: _World, metadata: dict[str, Any] | None, remembered: bool
 ) -> None:
     """Fails when a draft, which outlives its passages, is made from a copy Loom keeps
     only for its source's window: a Drive copy (stamped, or written before the stamp
     existed) or a document whose row is not read ends `rolling_source` with no call and
-    no candidate, and a second pass over the same material is `unchanged`."""
+    no candidate. A second pass over the same material is `unchanged` where the row's own
+    mark decided it, and checks a row not read again."""
     world.documents[DOC] = metadata
     gap = _gap()
     first = world.walk((gap, [_hit()]))
     work = await world.step(first)
     assert _codes(first) == ["rolling_source"] and world.prompts == [] and world.queue == {}
     assert world.document_reads == [[(NS, DOC)]] and work.llm_calls == 0
+    assert bool(first.shown) is remembered
     world.remember(first)
     second = world.walk((gap, [_hit()]))
     await world.step(second)
+    assert _codes(second) == ["unchanged" if remembered else "rolling_source"]
+    assert world.prompts == [] and len(world.document_reads) == (1 if remembered else 2)
+
+
+@pytest.mark.parametrize(
+    ("window", "code"),
+    [
+        (Rolling(7, True, worker_fed=True), "rolling_source"),
+        (None, "drafted"),
+        (RuntimeError("cards unread"), "store_busy"),
+    ],
+    ids=["bounded", "unbounded", "unreadable"],
+)
+async def test_an_unstamped_worker_fed_copy_is_drafted_from_only_off_its_sources_window(
+    world: _World, window: Rolling | Exception | None, code: str
+) -> None:
+    """Fails when the material's rolling check reads the copy's stamp and kind alone, or
+    counts every copy at a worker-fed source's addresses as rolling: such a copy carries
+    neither when written before its source's terms bound its copies, or by an earlier
+    build, so its source's window decides. A copy under one is not drafted from, as a
+    draft would outlive its window, one of a source whose terms bound nothing is, and a
+    window that cannot be read drafts nothing in this pass. One registry read and one
+    windows read for the source, after the one read of the rows."""
+    world.documents[WORKER_COPY] = {"source_kind": "mcp", "source_name": "threads"}
+    world.window = window
+    walked = world.walk((_gap(), [_hit(uri=WORKER_COPY)]))
+    work = await world.step(walked)
+    assert _codes(walked) == [code]
+    assert world.document_reads == [[(NS, WORKER_COPY)]]
+    assert world.source_reads == [[THREADS.source_id]] and world.window_reads == [["threads"]]
+    drafted = code == "drafted"
+    assert len(world.prompts) == work.llm_calls == int(drafted) and bool(world.queue) is drafted
+    assert bool(world.failures) is (code == "store_busy")
+
+
+async def test_a_copy_its_sources_window_no_longer_binds_is_drafted_from(world: _World) -> None:
+    """Fails when `rolling_source` that a source's window decided is remembered with the
+    material: an unstamped worker-fed copy is rolling only while its source's terms bind
+    its copies, so once they bind none the same material is drafted from at the next pass
+    rather than answered `unchanged`."""
+    world.documents[WORKER_COPY] = {"source_kind": "mcp", "source_name": "threads"}
+    world.window = Rolling(7, True, worker_fed=True)
+    gap = _gap()
+    first = world.walk((gap, [_hit(uri=WORKER_COPY)]))
+    await world.step(first)
+    assert _codes(first) == ["rolling_source"] and first.shown == {} and world.prompts == []
+    world.remember(first)
+    world.window = None
+    second = world.walk((gap, [_hit(uri=WORKER_COPY)]))
+    work = await world.step(second)
+    assert _codes(second) == ["drafted"] and work.llm_calls == 1 and len(world.queue) == 1
+    assert world.window_reads == [["threads"], ["threads"]]
+
+
+async def test_a_stamped_worker_fed_copy_is_rolling_by_its_mark(world: _World) -> None:
+    """Fails when a copy at a worker-fed source's addresses that carries the rolling stamp
+    is judged by its source's window: the stamp stays with the row whatever the source's
+    terms become, so the row reads `marked` with no registry or window read, even with a
+    window that binds nothing, its question ends `rolling_source` remembered with the
+    material, and a second pass over the same material is `unchanged`."""
+    world.documents[WORKER_COPY] = {
+        "source_kind": "mcp",
+        "source_name": "threads",
+        "source_terms": "rolling",
+    }
+    read = await curator_drafts.hit_documents.rolling_rows(ORG, [(NS, WORKER_COPY)])
+    assert read == {(NS, WORKER_COPY): "marked"}
+    assert world.document_reads == [[(NS, WORKER_COPY)]]
+    gap = _gap()
+    first = world.walk((gap, [_hit(uri=WORKER_COPY)]))
+    work = await world.step(first)
+    assert _codes(first) == ["rolling_source"] and first.shown != {}
+    assert world.prompts == [] and work.llm_calls == 0 and world.queue == {}
+    assert world.document_reads == [[(NS, WORKER_COPY)]] * 2
+    world.remember(first)
+    second = world.walk((gap, [_hit(uri=WORKER_COPY)]))
+    await world.step(second)
     assert _codes(second) == ["unchanged"] and world.prompts == []
+    # The remembered answer stands on its material: the second pass reads no row.
+    assert world.document_reads == [[(NS, WORKER_COPY)]] * 2
+    assert world.source_reads == [] and world.window_reads == []
 
 
 async def test_copies_of_rolling_sources_take_no_call_and_pass_no_gate(world: _World) -> None:
     """Fails when a question drafted from no rolling copy loses its call to one that is:
     in a namespace of mostly Drive documents, one read of every material's row ends
     those questions `rolling_source` before any gate or call, so the pass's calls go to
-    the rest, and a spent cost cap stops only the questions that would call."""
+    the rest, and a spent cost cap stops only the questions that would call. Material
+    with no copy at a worker-fed source's addresses reads no source."""
     drive = [f"https://docs.example.com/document/d/plan-{n}/edit" for n in range(5)]
     for uri in drive:
         world.documents[uri] = {"source_kind": "gdrive", "source_name": "plans"}
@@ -776,7 +898,8 @@ async def test_copies_of_rolling_sources_take_no_call_and_pass_no_gate(world: _W
     work = await world.step(walked)
     assert _codes(walked) == ["rolling_source"] * 5 + ["drafted"] * 2
     assert len(world.prompts) == 2 == work.llm_calls
-    assert world.document_reads == [[*((NS, uri) for uri in drive), (NS, DOC), (NS, DOC)]]
+    assert world.document_reads == [[*((NS, uri) for uri in drive), (NS, DOC)]]
+    assert world.source_reads == [] and world.window_reads == []
 
     world.under_cap, world.rows = False, []
     walked = world.walk(*asked)

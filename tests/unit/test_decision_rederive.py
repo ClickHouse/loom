@@ -154,6 +154,10 @@ def test_a_removal_s_versions_are_due_a_day_after_it_and_its_cap_bounds_them() -
     assert not rd.was_queued(rd.PURGED, rd.NOTICE)
     assert not rd.was_queued(rd.PURGED, rd.REMOVAL_CAP)
     assert not rd.was_queued(rd.PURGED, rd.DELETED)
+    # A narrowing's row ends `moved` as a removal's ends `purged`, and counts the same.
+    assert rd.ended_state(rd.ON_FAIL_MOVE) == rd.MOVED
+    assert rd.ended_state(rd.ON_FAIL_PURGE) == rd.PURGED
+    assert rd.was_queued(rd.MOVED, rd.DEADLINE) and not rd.was_queued(rd.MOVED, rd.NOTICE)
 
 
 def test_a_stripped_version_keeps_its_keys_and_states_nothing() -> None:
@@ -304,6 +308,39 @@ async def test_a_version_is_queued_only_with_the_remaining_sources_whose_people_
     assert q.removal_id == "rm-1" and q.due_at == T0 + timedelta(hours=24)
     assert q.sources == {"v2": (TICKET,), "v3": (CHAT,)}
     assert q.purged == {"v1": rd.NOTICE}
+
+
+async def test_a_narrowings_versions_are_queued_to_move_when_not_stated_again(
+    judged: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a narrowing's version is queued to be purged rather than moved, when its
+    cap counts other than per change, or when one whose sources' people were never told is
+    queued."""
+    monkeypatch.setattr(settings, "memory_decision_rederive_max_per_removal", 1)
+    monkeypatch.setattr(store, "removal_count", _async(0))
+    candidates = {"v1": (MEETING,), "v2": (TICKET,), "v3": (CHAT,)}
+    q = await app.for_change(ORG, KEY, candidates, [], "narrowed:s1:2")
+    assert q is not None and q.on_fail == rd.ON_FAIL_MOVE
+    assert q.removal_id == "narrowed:s1:2"
+    assert q.sources == {"v2": (TICKET,)}
+    assert q.purged == {"v1": rd.NOTICE, "v3": rd.REMOVAL_CAP}
+
+
+async def test_a_narrowings_replay_ends_a_queued_version_that_now_moves_as_gone(
+    judged: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a replay of a narrowing keeps pending the row of a version an earlier run
+    queued that this run moves instead (its other source's edge went since), as a
+    removal's replay ends it, or keeps one queued that it still states again."""
+    monkeypatch.setattr(store, "removal_count", _async(2))
+    change = "narrowed:s1:2"
+    judged["mine"] = [
+        _row(record_id="v1", removal_id=change, sources=(MEETING,)),
+        _row(record_id="v2", removal_id=change),
+    ]
+    q = await app.for_change(ORG, KEY, {"v2": (TICKET,)}, [], change, purging=("v1",))
+    assert q is not None
+    assert (q.sources, q.purged) == ({"v2": (TICKET,)}, {"v1": app.GONE})
 
 
 async def test_past_the_removal_s_cap_a_version_is_purged_and_at_zero_every_one(
@@ -493,6 +530,21 @@ async def test_a_queued_row_waits_for_the_removal_s_purge_with_what_it_redacts(
     assert (audit["decision_versions_rederived"], audit["decision_versions_purged"]) == (1, 2)
     assert (audit["decision_versions_pending"], audit["decision_rederive_usd"]) == (3, 0.25)
     assert written["counted"] == [rd.PURGED]
+
+
+async def test_a_narrowings_row_keeps_the_memory_versions_of_its_own_version(
+    written: dict[str, list[Any]],
+) -> None:
+    """Fails when a narrowing's row keeps the memory versions the plan redacts for another
+    version, whose content hashes would name the confirmer of that version as the
+    confirmer of this one in the Review queue, or one of its own the plan does not redact
+    (it holds the text of a version that stays)."""
+    q = app.Queueing("narrowed:s1:2", T0, {"v2": (TICKET,)}, {}, on_fail=rd.ON_FAIL_MOVE)
+    plan = SimpleNamespace(rederived=(V2,), scrub=(2, 3, 4))
+    held = {"v1": (2,), "v2": (3, 4, 5)}
+    await app.queue(ORG, KEY, plan, q, "narrowed", held=held)  # type: ignore[arg-type]
+    (queued,) = written["rows"]
+    assert (queued.record_id, queued.on_fail, queued.scrub) == ("v2", rd.ON_FAIL_MOVE, (3, 4))
 
 
 async def test_a_replay_writes_no_row_over_a_queued_or_ended_version(
@@ -1032,6 +1084,25 @@ async def test_an_expired_version_is_purged_with_its_last_failure_or_the_deadlin
     ]
     assert [a["action"] for _ns, a in written["audits"]] == ["rederive_purged"] * 2
     assert written["counted"] == [rd.PURGED] * 2
+
+
+async def test_a_narrowings_row_ended_by_its_decision_or_deadline_turns_moved(
+    written: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A narrowing's version (`on_fail` move) has its copy in the mirror already. Fails
+    when its row, ended as purged because its decision went or past its deadline, turns
+    `purged` rather than `moved`, or is audited or counted as a purge."""
+    await app._end(ORG, _row(record_id="v1", on_fail=rd.ON_FAIL_MOVE), rd.PURGED, app.GONE)
+    monkeypatch.setattr(decision_purge, "mutations_behind", _async(False))
+    monkeypatch.setattr(app, "_expire_key", _purging)
+    late = [(ORG, _row(record_id="v2", on_fail=rd.ON_FAIL_MOVE))]
+    await app.expire(late, app.PassResult(), deadline=1e12)
+    assert [(r.record_id, r.state, r.reason) for r in written["rows"]] == [
+        ("v1", rd.MOVED, app.GONE),
+        ("v2", rd.MOVED, rd.DEADLINE),
+    ]
+    assert [a["action"] for _ns, a in written["audits"]] == ["rederive_moved"] * 2
+    assert written["counted"] == [rd.MOVED] * 2
 
 
 async def test_each_removal_s_late_rows_of_a_decision_are_purged_under_its_own_receipt(

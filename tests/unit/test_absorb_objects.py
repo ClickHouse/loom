@@ -279,3 +279,8 @@ def test_an_offload_copied_again_once_its_row_landed_goes_beside_the_originals(
     clock[0] += 6
     assert r.landed() == 1
     assert copies == ["s3://central/loom-offloads/acme/docs/alice/" + "0" * 32] * 2
+
+
+def test_a_renamed_copy_uses_the_new_org_in_the_object_key() -> None:
+    r = ao.Relocation("s3://central/loom", new_org="west")
+    assert r.target(SOURCES[0]) == f"s3://central/loom/west/docs/{SHA}/w1"

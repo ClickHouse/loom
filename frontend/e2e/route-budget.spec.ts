@@ -18,7 +18,9 @@ const LONG_TASK_BUDGET_MS = 1500;
 // counts, two calls since one names at most 20 kinds, the budget, the new clients, whether
 // the namespace holds a watched edge, and the Runs badge). The most a route outside
 // `ROUTE_CALL_BUDGET` reads is 17 times, four of them its own: Usage and Health read that
-// many. The budget is that ceiling, so one more read on it fails here.
+// many, and so does Guardrails (the org's and the namespace's extraction rules, the model-call
+// switch and the public grants switch). The budget is that ceiling, so one more read on it
+// fails here.
 const CALL_BUDGET = 17;
 // An empty Documents page reads 18 times: it also reads the kinds of file the server takes
 // (`knowledge.formats`), which its text names. Its Sources panel open on the Live tab reads

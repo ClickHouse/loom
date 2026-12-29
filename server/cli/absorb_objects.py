@@ -51,6 +51,10 @@ CH_TARGET = (
     "if(t.location = '', '', concat({root:String}, '/', "
     "arrayStringConcat(arraySlice(splitByChar('/', t.location), -4), '/')))"
 )
+CH_RENAMED = (
+    "if(t.location = '', '', concat({root:String}, '/', {new_org:String}, '/', "
+    "arrayStringConcat(arraySlice(splitByChar('/', t.location), -3), '/')))"
+)
 # A location's root (`s3://<bucket>/<prefix>`) in ClickHouse.
 CH_ROOT = (
     "arrayStringConcat(arraySlice(splitByChar('/', location), 1, "
@@ -86,9 +90,13 @@ class Relocation:
     root: str
     copied: set[str] = field(default_factory=set)
     unlanded: dict[str, tuple[str, float]] = field(default_factory=dict)
+    new_org: str = ""
 
     def target(self, uri: str, kind: str = "") -> str:
-        return f"{self.root}{kind}/{'/'.join(uri.split('/')[-TAIL:])}"
+        tail = uri.split("/")[-TAIL:]
+        if self.new_org:
+            tail[0] = self.new_org
+        return f"{self.root}{kind}/{'/'.join(tail)}"
 
     def copy(self, uri: str, kind: str = "") -> None:
         """Copy the object at `uri` to its place here, once a run."""

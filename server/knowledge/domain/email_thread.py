@@ -336,7 +336,26 @@ def compose(
     for a record of more than MAX_PARTS parts, before any is composed: the composition is
     the costly step, and such a record is sent again at every full turn."""
     conversation = record.conversation_id or document_id
-    kept = apply_senders(messages_of(record, conversation), senders)
+    return compose_messages(
+        messages_of(record, conversation),
+        mailbox_of(record),
+        window_days=window_days,
+        per_thread_max=per_thread_max,
+        senders=senders,
+    )
+
+
+def compose_messages(
+    messages: Sequence[mail.EmailMessage],
+    mailbox: str,
+    *,
+    window_days: int,
+    per_thread_max: int,
+    senders: SenderRules,
+) -> Thread | None:
+    """`messages`, one conversation, as the parts of a thread of `mailbox` (`compose`): a
+    source's record, or a thread of a mail upload. None for more than MAX_PARTS parts."""
+    kept = apply_senders(messages, senders)
     records = mail.thread_records(
         kept.messages,
         window_days=window_days,
@@ -346,7 +365,7 @@ def compose(
     if len(records) > MAX_PARTS:
         return None
     return Thread(
-        mailbox=mailbox_of(record),
+        mailbox=mailbox,
         parts=tuple(Part(r, mail.compose_thread(_quoting(r, kept.left_out))) for r in records),
         external_left_out=kept.external,
         excluded_left_out=kept.excluded,
@@ -374,6 +393,7 @@ __all__ = [
     "Thread",
     "apply_senders",
     "compose",
+    "compose_messages",
     "later_part",
     "later_part_fields",
     "mailbox_kept",

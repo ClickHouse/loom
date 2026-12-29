@@ -1579,6 +1579,170 @@ def test_a_resolution_names_a_published_correcting_revision(
     assert _update(report_id=rid, action="resolve", resolution_revision="9").state == "resolved"
 
 
+# The text the plan item of the cases below publishes, the id of its row and its trace.
+PUBLISHED, ROW_ID, OWN_TRACE = "The plan is $12.", str(uuid.UUID(int=7)), "correction:c1:price"
+
+
+def _planned(store: _Store, monkeypatch: pytest.MonkeyPatch, *, added: bool) -> SimpleNamespace:
+    """A report and the stored item `price` of correction `c1` that fixes it: a `revise`
+    of the reported row or, with `added`, an `add` at `pricing/refund` for every reader
+    of the namespace, which fixes a report with no target. What an accept reads and
+    writes of the item's row is stubbed. `memory.set` answers version 8. The row's own
+    read finds `at["head"]`, which a case sets, for the plan and for the report record
+    alike. `memory.get` answers that head too, and each call is kept in `served`."""
+    from server.observability import audit
+
+    read_target = reports_app._target_now
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, None if added else (3, "a" * 64))
+    missing = {"kind": "missing", "target_kind": "", "target_key": ""}
+    rid = _submit(**(missing if added else {})).report_id
+    monkeypatch.setattr(reports_app, "_target_now", read_target)
+    _as(monkeypatch, "maria", Role.ADMIN)
+    scope = {"agent": "claude-code", "user_id": "-", "session_id": "-"}
+    target: dict[str, Any] = {"memory_key": "pricing/plan", "memory_type": "semantic", **scope}
+    target |= {"memory_id": ROW_ID, "version": 3, "content_sha256": "a" * 64}
+    if added:
+        target = {"memory_key": "pricing/refund", "memory_type": "semantic", **scope}
+    item = {"item": "price", "action": "add" if added else "revise", "target": target}
+    item |= {"value": PUBLISHED, "citations": [], "conflicting": [], "supports": []}
+    item["resolves"] = [rid]
+    at: dict[str, ReadableRow | None] = {"head": None}
+    served: list[str] = []
+    audited: list[str] = []
+
+    async def write(_: Any) -> SimpleNamespace:
+        took = served_content_sha256(PUBLISHED)
+        return SimpleNamespace(memory_id=ROW_ID, version=8, content_sha256=took, noop=False)
+
+    async def readable(_: Any, *, exact: bool = False) -> ReadableRow | None:
+        return at["head"]
+
+    async def get(asked: Any) -> SimpleNamespace:
+        served.append(asked.memory_key)
+        head = at["head"]
+        if head is None:
+            return SimpleNamespace(found=False)
+        return SimpleNamespace(found=True, memory_id=ROW_ID, version=head.version, **scope)
+
+    async def emit(event_type: str, **_: Any) -> None:
+        audited.append(event_type)
+
+    monkeypatch.setattr("server.memory.app.write.handle_memory_set", write)
+    monkeypatch.setattr("server.memory.app.handlers.readable_version", readable)
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", get)
+    monkeypatch.setattr(audit, "emit", emit)
+    carried = {"memory_type": "semantic", "tags": [], "entities": [], "confidence": 1.0}
+    carried |= {"char_limit": None, "pinned": False, "valid_at": None, "valid_to": None}
+    plan = SimpleNamespace(report_id=rid, report=dict(store.rows[rid]), item=item, at=at)
+    plan.existing = None if added else SimpleNamespace(**scope, **carried)
+    plan.served, plan.audited = served, audited
+    return plan
+
+
+def _row_at(
+    version: int, status: str = "active", *, trace: str = OWN_TRACE, text: str = PUBLISHED
+) -> ReadableRow:
+    """The row at the item's key as its own read finds it: the plan's own write unless
+    `trace` or `text` say another writer's."""
+    took = served_content_sha256(text)
+    written = took if trace == OWN_TRACE else ""
+    return ReadableRow(version, took, "claude-code", "-", "-", status, False, trace, written)
+
+
+def _plan_line(plan: SimpleNamespace, *heads: ReadableRow | None) -> dict[str, Any]:
+    """The line of the report after an accept of the plan: the accept's read after its
+    write finds `heads[0]` at the item's key, and its report phase `heads[-1]`. The
+    outcome holds the version the write answered."""
+    from server.knowledge.app import corrections_apply
+
+    row = {"org": ORG, "namespace": NS, "correction_id": "c1"}
+    plan.at["head"] = heads[0]
+    outcome = asyncio.run(corrections_apply._publish(row, plan.item, plan.existing))
+    assert (outcome["state"], outcome["memory_id"], outcome["version"]) == ("applied", ROW_ID, 8)
+    plan.at["head"] = heads[-1]
+    line = corrections_apply._report_line(row, [plan.item], [outcome], plan.report_id, plan.report)
+    return asyncio.run(line)
+
+
+def _resolved_on(store: _Store, plan: SimpleNamespace, line: dict[str, Any]) -> tuple[Any, ...]:
+    """What a line and its report hold once the plan resolved the report: the line's
+    state, reason and revision, then the report's state, revision and reference."""
+    stored = store.rows[plan.report_id]
+    reference = (stored["resolution_kind"], stored["resolution_key"], stored["resolution_agent"])
+    return (
+        (line["state"], line["reason"], line["resolution_revision"]),
+        (stored["state"], stored["resolution_revision"]),
+        reference,
+    )
+
+
+@pytest.mark.parametrize("added", [False, True], ids=["revise", "add"])
+def test_a_plan_item_whose_write_is_answered_conflict_resolves_its_report(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, added: bool
+) -> None:
+    """A `memory.set` that finds a conflicting peer stores its own row a second time,
+    flagged `conflicted`, before it answers (`set_commit._set_dual_write`): readers are
+    served that copy, at a later version than the write answers, with the text and the
+    trace the plan published. Fails when the report phase of the accept names the
+    version the write answered, which the report record refuses as
+    `not_served_revision` at this accept and at every repeat, when a report with no
+    target stays open over the copy of the added row, or when the report phase reads
+    the row through `memory.get`, which serves it to the reviewer."""
+    plan = _planned(store, monkeypatch, added=added)
+    line = _plan_line(plan, _row_at(9, "conflicted"))
+    reference = ("memory", "pricing/refund", "claude-code") if added else ("", "", "")
+    assert _resolved_on(store, plan, line) == (("resolved", "", "9"), ("resolved", "9"), reference)
+    assert (plan.served, plan.audited) == ([], ["knowledge.reports.update"])
+
+
+@pytest.mark.parametrize("added", [False, True], ids=["revise", "add"])
+def test_a_later_item_that_marks_a_published_row_leaves_its_report_resolved(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, added: bool
+) -> None:
+    """A later item of the same plan whose write finds the row an earlier item published
+    as a conflicting peer stores that row again, flagged `conflicted`, with its text and
+    trace: the accept's read after the earlier item's write found the version the write
+    answered, and the report phase finds the copy. Fails when the report of the earlier
+    item stays open, or is resolved on the version its write answered."""
+    plan = _planned(store, monkeypatch, added=added)
+    line = _plan_line(plan, _row_at(8), _row_at(9, "conflicted"))
+    reference = ("memory", "pricing/refund", "claude-code") if added else ("", "", "")
+    assert _resolved_on(store, plan, line) == (("resolved", "", "9"), ("resolved", "9"), reference)
+
+
+@pytest.mark.parametrize(
+    ("added", "head", "reason"),
+    [
+        (False, _row_at(9, trace="session:42"), "not_served_revision"),
+        (False, _row_at(9, text="The plan is $15."), "not_served_revision"),
+        (False, None, "target_gone"),
+        (True, _row_at(9, trace="session:42"), "not_served_revision"),
+        (True, _row_at(9, text="The plan is $15."), "not_served_revision"),
+        (True, None, "not_served_revision"),
+    ],
+    ids=["revise-trace", "revise-text", "revise-gone", "add-trace", "add-text", "add-gone"],
+)
+def test_a_head_that_is_not_the_plan_s_own_write_keeps_the_report_open(
+    store: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    added: bool,
+    head: ReadableRow | None,
+    reason: str,
+) -> None:
+    """Fails when the report phase of an accept resolves a report over a head at the
+    item's key that is not the plan's own write: a row with another trace, a row with
+    another text, or no row. A report about a target keeps the reason its record
+    refuses the published version with; a report with no target is `not_served_revision`
+    with no call of its record. Neither gains a version or an audit row, and the row is
+    not read through `memory.get`."""
+    plan = _planned(store, monkeypatch, added=added)
+    line = _plan_line(plan, _row_at(8), head)
+    assert (line["state"], line["reason"], line["resolution_revision"]) == ("open", reason, "")
+    assert (store.rows[plan.report_id]["state"], len(store.inserts)) == ("open", 1)
+    assert (plan.served, plan.audited) == ([], [])
+
+
 def _unread(*_a: Any, **_k: Any) -> Any:
     raise AssertionError("read before the refusal")
 

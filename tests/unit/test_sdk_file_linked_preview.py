@@ -6,15 +6,18 @@ from collections import ChainMap
 from copy import deepcopy
 from dataclasses import replace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from loom import file_linked_preview, file_passage_terms
 from loom.code import CodeClient
 from loom.file_candidate_lines import _compare
 from loom.file_catalog import from_files
 from loom.file_passages import Match
 from loom.file_selection import FileSelection, LinkedPair
 from loom.file_sources import SourceCatalog
+
+from tests.unit.test_sdk_file_handoffs import _catalog as _calls
 
 pytestmark = pytest.mark.asyncio
 _HEAD = "a" * 40
@@ -122,6 +125,9 @@ async def test_pair_distinguishes_an_indexed_call_from_a_unique_spelling(linked:
     assert selection.linked_pair(_QUERY, sources=catalog, expected_commit=_HEAD) == LinkedPair(
         _ORIGIN, _TARGET, "indexed_call" if linked else "unique_name"
     )
+    assert selection.inspect_preview(
+        _QUERY, sources=catalog, texts=_FILES, expected_commit=_HEAD
+    ) == (LinkedPair(_ORIGIN, _TARGET, "indexed_call" if linked else "unique_name"), ())
     assert selection == before and _QUERY not in repr(selection)
 
 
@@ -130,6 +136,166 @@ async def test_pair_may_step_outside_the_preview_along_an_indexed_call() -> None
     assert selection.linked_pair(_QUERY, sources=_catalog(), expected_commit=_HEAD) == LinkedPair(
         _ORIGIN, _TARGET, "indexed_call"
     )
+
+
+@pytest.mark.parametrize("caller", [_ORIGIN, "src/begin.py"])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where does checkout apply the tariff, and how does the calculation round the amount?",
+        "How does the calculation round the amount, and where does checkout apply the tariff?",
+    ],
+)
+async def test_a_caller_outside_the_preview_has_evidence_of_its_own(
+    caller: str, question: str
+) -> None:
+    query = "A parcel has a weight and a handling charge. " + question
+    files = {
+        caller: _FILES[_ORIGIN].replace(
+            "    return tariff", "    charge = checkout.apply(charge)\n    return tariff"
+        ),
+        _TARGET: _FILES[_TARGET],
+        "src/spare.py": _FILES["src/spare.py"],
+    }
+    choice = await _choice(query, paths=(_TARGET,))
+    pair = choice.linked_pair(query, sources=_catalog(text=files), expected_commit=_HEAD)
+    assert pair == LinkedPair(caller, _TARGET, "indexed_call")
+
+
+@pytest.mark.parametrize(
+    "detail",
+    ["# checkout applies the tariff", 'note = "checkout applies the tariff"', "pass"],
+)
+async def test_repeating_the_called_name_cannot_nominate_an_unseen_caller(detail: str) -> None:
+    query = (
+        "A parcel has a weight and a handling charge. Where does checkout apply the tariff, "
+        "and how does the calculation round the amount?"
+    )
+    files = {
+        **_FILES,
+        _ORIGIN: _FILES[_ORIGIN].replace("    return tariff", f"    {detail}\n    return tariff"),
+    }
+    choice = await _choice(query, paths=(_TARGET,))
+    assert choice.linked_pair(query, sources=_catalog(text=files), expected_commit=_HEAD) is None
+
+
+async def test_a_distant_action_cannot_nominate_an_unseen_caller() -> None:
+    query = (
+        "A parcel tariff rounds a handling charge. Where does checkout add the weight "
+        "to the amount, and how is the receipt saved?"
+    )
+    files = {
+        **_FILES,
+        _ORIGIN: _FILES[_ORIGIN].replace(
+            "    charge =", "    parcel.save_receipt()\n" + "\n" * 24 + "    charge ="
+        ),
+    }
+    choice = await _choice(query, paths=(_TARGET,))
+    assert choice.linked_pair(query, sources=_catalog(text=files), expected_commit=_HEAD) is None
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "indexed",
+        "different owner",
+        "missing symbol",
+        "different work",
+        "rival",
+        "indexed rival",
+        "shared noun",
+        "helper only",
+        "wrapped rival",
+        "interpolation",
+        "normalized rival",
+        "long combining sequence",
+        "long rival",
+        "nearby noun",
+        "split rival",
+        "report noun",
+        "name only",
+        "comment",
+        "literal",
+    ],
+)
+async def test_a_previewed_operation_can_identify_its_caller_by_a_shared_operand(
+    variant: str,
+) -> None:
+    query = (
+        "A parcel carries a handling charge. What triggers rounding, and who sets the precision?"
+    )
+    files = {
+        _ORIGIN: (
+            "class Scale:\n"
+            "    def parcel_weight(self, parcel):\n"
+            "        if parcel.charge:\n"
+            "            return round_parcel_weight(parcel, self.digits)\n"
+            "        return parcel.weight\n" + "\n" * 24 + "    def set_precision(self, digits):\n"
+            "        self.digits = digits\n"
+        ),
+        _TARGET: (
+            "def round_parcel_weight(parcel, digits):\n"
+            "    if parcel.charge:\n"
+            "        return round(parcel.weight, digits)\n"
+            "    return parcel.weight\n"
+        ),
+    }
+    if variant == "report noun":
+        query = "A parcel carries a handling charge. What triggers rounding, and who encrypts the charge?"
+        files[_ORIGIN] = (
+            files[_ORIGIN]
+            .replace("if parcel.charge:", "if parcel.weight:")
+            .partition("def set_precision")[0]
+            + "def inspect(self, charge): return charge\n"
+        )
+    if variant == "normalized rival":
+        files["src/spare.py"] = (
+            "from . import collect\n\ndef other(box): return collect.\uff52ound_parcel_weight(box, 1)\n"
+        )
+    if variant == "long combining sequence":
+        files["src/spare.py"] = "def history(): return 42\n# " + "\u0300" * 512 + "\n"
+    if variant == "interpolation":
+        files["src/spare.py"] = (
+            "from . import collect\n\ndef other(box): return f'{collect.round_parcel_weight(box, 1)}'\n"
+        )
+    if variant == "long rival":
+        files["src/spare.py"] = (
+            "def other(box): return " + " " * 2100 + "(round_parcel_weight)(box, 1)\n"
+        )
+    if variant == "nearby noun":
+        query = "A parcel carries a handling charge. What triggers rounding, and who encrypts the charge?"
+    if variant == "wrapped rival":
+        files["src/spare.py"] = "def other(box): return (round_parcel_weight)(box, 1)\n"
+    if variant == "split rival":
+        files["src/spare.py"] = "def other(box): return (round_parcel_weight\n    (box, 1))\n"
+    if variant == "shared noun":
+        query = "A parcel carries a handling charge. What triggers parcel rounding, and who encrypts the parcel?"
+    if variant == "helper only":
+        query = "A parcel carries a handling charge. What triggers rounding, and who records the weight?"
+        files[_ORIGIN] = (
+            files[_ORIGIN]
+            .replace("def parcel_weight", "def process_parcel")
+            .replace("return parcel.weight", "return 0")
+        )
+    symbol = "src.collect.round_parcel_weight"
+    if variant == "different owner":
+        symbol = "src.collect.Other.round_parcel_weight"
+    if variant == "missing symbol":
+        symbol = ""
+    if variant == "different work":
+        files[_ORIGIN] = files[_ORIGIN].replace("def parcel_weight", "def parcel_cost")
+    if variant in ("comment", "literal"):
+        detail = "# set precision" if variant == "comment" else 'note = "set precision"'
+        files[_ORIGIN] = files[_ORIGIN].partition("def set_precision")[0] + detail + "\n"
+    if variant in ("rival", "indexed rival"):
+        files["src/spare.py"] = "def other(box): return round_parcel_weight(box, 1)\n"
+    links: tuple[tuple[int, int, int, int], ...] = () if variant == "name only" else ((0, 1, 1, 0),)
+    if variant == "indexed rival":
+        links += ((2, 0, 1, 0),)
+    sources = _calls(files, links).with_sources(files, expected_commit=_HEAD)
+    assert sources and sources._passage_links
+    pair = file_linked_preview.Assessment(query, sources, {_TARGET: symbol}).pair
+    assert pair == (LinkedPair(_ORIGIN, _TARGET, "indexed_call") if variant == "indexed" else None)
 
 
 @pytest.mark.parametrize(
@@ -281,6 +447,106 @@ async def test_tied_callers_outside_the_preview_do_not_inherit_file_order(altern
 
 
 _COMPARE = "A parcel carries a handling charge. Where does the tariff round the weight and amount?"
+
+
+@pytest.mark.parametrize(
+    ("first", "other", "keep"),
+    [
+        ({"vector_rank": 1}, 4, True),
+        ({"vector_rank": 1, "body": "1\tdef tariff(\ud800):\n"}, 4, False),
+        ({"vector_rank": 2}, 1, False),
+        ({"vector_rank": 1}, 1, False),
+        ({"vector_rank": 1, "via": "vector"}, 4, False),
+        ({"vector_rank": True}, 4, False),
+        ({"vector_rank": 1, "lexical_rank": 0}, 4, False),
+    ],
+)
+async def test_only_a_shared_search_and_vector_leader_keeps_a_comparison_slot(
+    first: dict[str, Any], other: int, keep: bool
+) -> None:
+    query = "A parcel carries a handling charge. How does parcel weight affect the final amount?"
+    files = _FILES | {
+        "src/price.py": "def price(parcel, amount):\n    return amount + parcel.handling_charge + parcel.weight\n",
+        "src/estimate.py": "def estimate(parcel, amount):\n    return amount + parcel.handling_charge\n",
+    }
+    catalog = _catalog(linked=False, text=files)
+    ordinary = await _choice(query, paths=(_TARGET, _ORIGIN))
+    local = ordinary.candidate_lines(query, sources=catalog, texts=files, expected_commit=_HEAD)
+    assert len(local) == 3 and _TARGET not in dict(local)
+    rows = [
+        dict(_row(_TARGET), lexical_rank=7) | first,
+        dict(_row(_ORIGIN), lexical_rank=2, vector_rank=other),
+    ]
+    choice = await _choice(query, results=rows)
+    before = deepcopy(choice)
+    pair, lines = choice.inspect_preview(query, sources=catalog, texts=files, expected_commit=_HEAD)
+    assert pair is None and not choice.shortlist and choice == before
+    if keep:
+        assert lines[:2] == local[:2] and lines[2][0] == _TARGET and 4 in lines[2][1]
+        stale = files | {_TARGET: files[_TARGET].replace("round", "floor")}
+        assert not choice.candidate_lines(
+            query, sources=catalog, texts=stale, expected_commit=_HEAD
+        )
+    else:
+        assert lines == local
+
+
+@pytest.mark.parametrize(("compound", "third"), [(False, 0.8), (True, 0.6)])
+async def test_vector_leader_cannot_split_a_tie_or_displace_a_compound_match(
+    compound: bool, third: float
+) -> None:
+    local = _catalog(linked=False, text=_FILES | {"src/value.py": "def value(): return 1\n"})
+    request = file_linked_preview.Assessment(
+        _ACTIONS if compound else _COMPARE, local, {_TARGET: ""}
+    )
+    ranked = [
+        Match(_ORIGIN, 1, 3),
+        Match("src/value.py", 0.8, 2),
+        Match("src/spare.py", third, 1),
+        Match(_TARGET, 0.2, 1, {0: 0.2}),
+    ]
+    assert _compare(request, ranked, compound=compound, vector_head=_TARGET) == (ranked[:3], "")
+
+
+@pytest.mark.parametrize(
+    ("comment", "reserve"),
+    [
+        ("", False),
+        (" # amount " + "x" * 125, True),
+    ],
+)
+async def test_leading_vector_hit_does_not_empty_the_comparison(
+    comment: str, reserve: bool
+) -> None:
+    query = "A parcel carries a handling charge. How does parcel weight affect the final amount?"
+    path = "src/adjust_amount.py"
+    body = "def tariff(value):\n    return round(value)" + comment + "\n"
+    files = _FILES | {
+        path: body,
+        "src/price.py": "def price(parcel, amount):\n    return amount + parcel.handling_charge + parcel.weight\n",
+        "src/estimate.py": "def estimate(parcel, amount):\n    return amount + parcel.handling_charge\n",
+    }
+    del files[_TARGET]
+    index = _catalog(linked=False, text=files)
+    row = dict(
+        _row(_TARGET),
+        path=path,
+        end_line=2,
+        lexical_rank=7,
+        vector_rank=1,
+        body="1\tdef tariff(value):\n",
+    )
+    choice = await _choice(query, results=[row, _row(_ORIGIN)])
+    lines = choice.candidate_lines(query, sources=index, texts=files, expected_commit=_HEAD)
+    assert len(lines) == 3
+    if reserve:
+        assert lines[2] == (path, (1,))
+        stale = await _choice(
+            query, results=[dict(row, body=row["body"].replace("value", "money")), _row(_ORIGIN)]
+        )
+        assert not stale.candidate_lines(query, sources=index, texts=files, expected_commit=_HEAD)
+    else:
+        assert path not in dict(lines)
 
 
 async def test_compare_one_question_in_the_verified_catalog() -> None:
@@ -454,6 +720,9 @@ async def test_only_tests_in_the_preview_can_support_a_local_comparison() -> Non
     candidates = choice.candidate_lines(
         _TEST_QUERY, sources=_catalog(), texts=_FILES, expected_commit=_HEAD
     )
+    assert choice.inspect_preview(
+        _TEST_QUERY, sources=_catalog(), texts=_FILES, expected_commit=_HEAD
+    ) == (None, candidates)
     assert candidates and candidates[0][0] == _ORIGIN
     assert all(p in _FILES for p, _ in candidates)
     assert not choice.shortlist
@@ -578,7 +847,9 @@ async def test_a_literal_only_leader_leaves_room_for_code() -> None:
         Match("src/spare.py", 0.8, 1),
     ]
     local = _catalog(text=files)
-    comparison, code_path = _compare(_TEST_QUERY, local, preview, ranked, compound=False)
+    comparison, code_path = _compare(
+        file_linked_preview.Assessment(_TEST_QUERY, local, preview), ranked, compound=False
+    )
     assert code_path == _ORIGIN
     assert comparison[0].path == _ORIGIN
     assert comparison[0].local > 0
@@ -586,7 +857,10 @@ async def test_a_literal_only_leader_leaves_room_for_code() -> None:
     assert len({m.path for m in comparison}) == 3
     ranked[0] = Match("src/events.py", 1, 1, literals=3)
     assert _ORIGIN not in {
-        m.path for m in _compare(_TEST_QUERY, local, preview, ranked, compound=False)[0]
+        m.path
+        for m in _compare(
+            file_linked_preview.Assessment(_TEST_QUERY, local, preview), ranked, compound=False
+        )[0]
     }
 
 
@@ -630,14 +904,17 @@ async def test_reserving_a_code_match_must_not_split_a_tie() -> None:
     assert not comparison or {"src/aaa.py", "src/bbb.py"} <= set(dict(comparison))
 
 
-async def test_the_reserved_slot_must_show_the_code_even_when_a_comment_scores_higher() -> None:
+@pytest.mark.parametrize("ranks", [{}, {"lexical_rank": 3, "vector_rank": 1}])
+async def test_the_reserved_slot_must_show_the_code_even_when_a_comment_scores_higher(
+    ranks: dict[str, int],
+) -> None:
     files = _messages("A parcel has an extra handling charge and a weight and a monetary amount")
     files[_ORIGIN] = (
         "def total():\n"
         "    # parcel weight handling charge added amount\n"
         "    return parcel.weight + parcel.amount + parcel.handling_charge + order.shipping_and_insurance\n"
     )
-    choice = await _choice(_TEST_QUERY, paths=(_TARGET,))
+    choice = await _choice(_TEST_QUERY, results=[_row(_TARGET) | ranks])
     comparison = choice.candidate_lines(
         _TEST_QUERY, sources=_catalog(linked=False, text=files), texts=files, expected_commit=_HEAD
     )
@@ -671,3 +948,128 @@ async def test_a_report_detail_or_name_only_match_cannot_choose_between_callers(
     catalog = _catalog(text=files, linked=linked)
     choice = await _choice(query)
     assert choice.linked_pair(query, sources=catalog, expected_commit=_HEAD) is None
+
+
+async def test_a_repeated_report_noun_alone_cannot_support_the_other_action() -> None:
+    query = "A parcel has a weight and a handling charge. Where is the charge encrypted, and how does the tariff round the amount?"
+    choice = await _choice(query, paths=(_TARGET,))
+    assert choice.linked_pair(query, sources=_catalog(), expected_commit=_HEAD) is None
+
+
+@pytest.mark.parametrize("adverb", ["how", "when"])
+async def test_a_weaker_name_match_cannot_add_a_second_answer(adverb: str) -> None:
+    query = _QUERY.replace("how does", f"{adverb} does")
+    files = _FILES | {
+        _ORIGIN: _FILES[_ORIGIN].replace(
+            "    return tariff", "    charge += parcel.amount\n    return tariff"
+        ),
+        _TARGET: "def tariff(amount):\n    return amount + parcel.weight\n",
+    }
+    choice = await _choice(query)
+    sources = _catalog(text=files, linked=False)
+    assert choice.linked_pair(query, sources=sources, expected_commit=_HEAD) is None
+
+
+async def test_one_inspection_ranks_the_question_and_each_action_once() -> None:
+    files = {
+        **_FILES,
+        _ORIGIN: _FILES[_ORIGIN].replace("tariff(charge)", "charge"),
+        "src/record.py": "def idle():\n    return history()\n",
+    }
+    local = _catalog(linked=False, text=files)
+    assert local._passage_links
+    choice = await _choice(_ACTIONS, paths=(_TARGET,))
+    earlier = deepcopy(choice)
+    ranking = file_passage_terms.ranked
+    with patch.object(file_passage_terms, "ranked", wraps=ranking) as calls:
+        pair, lines = choice.inspect_preview(
+            _ACTIONS, sources=local, texts=files, expected_commit=_HEAD
+        )
+        assert pair is None and set(dict(lines)) == {_ORIGIN, _TARGET}
+        assert calls.call_count == 3
+        assert len({c.args[1] for c in calls.call_args_list}) == 3
+        assert not choice.linked_pair(_ACTIONS, sources=local, expected_commit=_HEAD)
+        assert calls.call_count == 6
+        assert (
+            choice.candidate_lines(_ACTIONS, sources=local, texts=files, expected_commit=_HEAD)
+            == lines
+        )
+        assert calls.call_count == 9
+    assert choice == earlier
+    edited = files | {_ORIGIN: "def submit(parcel):\n    return 0\n"}
+    assert choice.inspect_preview(_ACTIONS, sources=local, texts=edited, expected_commit=_HEAD) == (
+        None,
+        (),
+    )
+
+
+async def test_a_shared_inspection_still_requires_the_same_query_scope_and_revision() -> None:
+    choice = await _choice()
+    sources = _catalog()
+    for question, local, commit in (
+        (_ACTIONS, sources, _HEAD),
+        (_QUERY, sources, "b" * 40),
+        (_QUERY, replace(sources, catalog=replace(sources.catalog, namespace="code-b")), _HEAD),
+        (_QUERY, replace(sources, catalog=replace(sources.catalog, org="elsewhere")), _HEAD),
+    ):
+        assert choice.inspect_preview(
+            question, sources=local, texts=_FILES, expected_commit=commit
+        ) == (None, ())
+    only_tests = await _choice(_QUERY, results=[_test_hit("tests/test_submit.py")])
+    assert only_tests.inspect_preview(
+        _QUERY, sources=sources, texts=_FILES, expected_commit=_HEAD
+    ) == (None, ())
+
+
+@pytest.mark.parametrize(
+    ("note", "supported"),
+    [
+        ('message = "invoice amount"', False),
+        ("# invoice amount", False),
+        ("amount = round(parcel.invoice)", True),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("repeated", ["amount", "parcel amount", "handling charge"])
+async def test_unrelated_call_cannot_borrow_a_distant_implementation(
+    note: str, supported: bool, reverse: bool, repeated: str
+) -> None:
+    query = (
+        "I see a handling charge when I submit a parcel. Where does checkout add the weight, "
+        f"and how does the invoice calculation round the {repeated}?"
+    )
+    value = "amount + read_weight(parcel)" if supported else "read_weight(parcel)"
+    files = {
+        "src/client.py": (
+            "def submit(parcel):\n"
+            f"    {note}\n"
+            "    if parcel.handling_charge:\n"
+            f"        return {value}\n"
+            "    return 0\n"
+        ),
+        _TARGET: (
+            "def read_weight(parcel):\n"
+            "    if parcel.handling_charge is None:\n"
+            "        return 0\n"
+            "    return parcel.weight\n" + "\n" * 24 + "def checkout(parcel):\n"
+            "    amount = parcel.handling_charge + read_weight(parcel)\n"
+            "    return round(amount)\n"
+        ),
+        "src/spare.py": _FILES["src/spare.py"],
+    }
+    catalog = replace(_calls(files), org="org", namespace="code-a")
+    sources = catalog.with_sources(files, expected_commit=_HEAD)
+    results = []
+    for path in (_TARGET, "src/client.py") if reverse else ("src/client.py", _TARGET):
+        lines = files[path].splitlines()[:3]
+        body = "".join(f"{i}\t{s}\n" for i, s in enumerate(lines, 1))
+        results.append({**_row(_TARGET), "path": path, "body": body, "end_line": len(lines)})
+    choice = await _choice(query, results=results)
+    assert sources and sources._passage_links
+    assert not choice.shortlist
+    expected = LinkedPair("src/client.py", _TARGET, "indexed_call") if supported else None
+    assert choice.linked_pair(query, sources=sources, expected_commit=_HEAD) == expected
+    assert (
+        choice.inspect_preview(query, sources=sources, texts=files, expected_commit=_HEAD)[0]
+        == expected
+    )

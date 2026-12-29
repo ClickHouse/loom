@@ -1168,6 +1168,15 @@ can say what was used. These lists travel on `run.complete`:
   and Codex plugins stash them from `loom_search` and `memory.get` results and send them
   at session end). They are recorded for `run.get` and never credited.
 
+**Per-item decisions.** A run's row never names a
+[per-item decision](../architecture/decision-lineage.md#per-item-decisions) that its
+namespace does not hold, whoever begins or closes the run: its key is taken out of every list above, of
+`metadata.recalled_keys` and of `reflection.evidence`. Such a decision is served only to the
+people its item's list admits, and a run is read by every viewer of the namespace. `run.get`
+and `run.list` serve no such key that a stored row holds unless the namespace holds a row at
+it that you read. The plugins send no key served with `access: "per_item"` in
+`recalled_keys` or `memories_likely_used`.
+
 **Your private notes.** A run's row names the memories of its namespace alone. A key of your
 own [private notes](namespaces-and-sharing.md#private-notes) is taken out of every list
 above, of `metadata.recalled_keys` and of `reflection.evidence`, and so is a key neither the
@@ -1410,9 +1419,12 @@ nothing. A record, grant or item that cannot be read refuses the write 503
 
 In **Audit log → Exposure**, a namespace admin can compare recorded reads across
 readers and agents. One reader using two agents has two rows. Read the distinct
-key count beside the number of calls. The percentage compares keys read in the
-selected window with the number of live memories now. Removing a key can push
-the percentage above 100%. If the namespace is empty, there is no percentage.
+key count beside the number of calls. A per-item decision a read serves is recorded in
+no exposure row, so no count here includes one: the list of the item it governs from may
+leave the admin out
+([per-item decisions](../architecture/decision-lineage.md#per-item-decisions)). The
+percentage compares keys read in the selected window with the number of live memories
+now. Removing a key can push the percentage above 100%. If the namespace is empty, there is no percentage.
 The last read hour marks the start of the UTC hour containing the most recent
 recorded read. The server updates the summary every minute. If the list is empty
 after a recent read, wait a minute and select **Refresh summary** to check the same
@@ -2428,9 +2440,11 @@ current text was first written; the earlier ones are counted in `graded_set_asid
 (`ready`); the listing's `advice` is `ready` with `accept` withheld while a recorded conflict, a
 harm report, unread usage counters or a `high` value blocks it, with the
 [reasons](memory/writing.md#proposals) beside it. When the namespace owner
-sets `proposal_policy.mode` to `auto`, failed counts can reject a proposal. Acceptance
-requires an independent human administrator using `memory.proposal_decide` with the hash
-of the reviewed content. See [writing memory](memory/writing.md).
+sets `proposal_policy.mode` to `auto`, failed counts can reject a proposal.
+A separate [team publication rule](../architecture/curator.md#publication-of-team-copies)
+can publish eligible copies after passing grades. Independent review requires a
+human administrator other than the proposer to use `memory.proposal_decide` with
+the hash of the reviewed content. See [writing memory](memory/writing.md).
 
 `run.list(grade="ungraded")` lists the runs that hold no grade, the open ones included.
 

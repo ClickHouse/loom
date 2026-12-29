@@ -732,13 +732,10 @@ const DEFINITION_SOURCE_RE =
 // is. A file indexed as text (by a server without the lane, or before it and
 // not re-read since) is line windows, all `other`, with no header.
 const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift|scala|sc)$/i;
-// The hook's own reading of a test path: a test, tests, __tests__, spec, specs
-// or test data (`test-data`, `testdata`, `test_data`) directory, or a
-// test-named file in any language. The index's ranking demotes test
-// directories and C++ test files only, and examples, fuzzers and benchmarks
-// with them.
+// Only TypeScript files count by their test-d/ directory. Check the
+// directory and extension once each, even with repeated components.
 const TEST_PATH_RE =
-  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$|[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$/;
+  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$|[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$|^(?=(?:.*\/)?test-d\/).*[.](?:[cm]?ts|tsx)$/;
 // HTML outside a published documentation tree can be a template or an application page.
 // CHANGES, HISTORY and NEWS are case sensitive because bin/history can be a script.
 const DOCUMENT_RES = [

@@ -5,10 +5,12 @@ columns by key afterwards (server/memory/app/review_queue.py).
 
 S-Q1 lists each decision once with every review kind it holds (`review_state.REVIEW_KINDS`):
 the mined decisions no person stands behind (`unconfirmed`, the CTEs `n`, `e`, `m`, `k`),
-and the decisions with a pending proposed revision, an owner or decision maker no person
-confirmed, or an open decision whose owner left (`x`, `xe`, `xm`, `xk`). Each kind's arm
-applies its own window: an unconfirmed decision by its item's time, a proposed revision by
-when it was said, a people lead by its record's time, and an owner who left at every date.
+and the decisions with a pending proposed revision, an active version a narrowing stated
+again from the collection's sources that no person confirmed since, an owner or decision
+maker no person confirmed, or an open decision whose owner left (`x`, `xe`, `xm`, `xk`).
+Each kind's arm applies its own window: an unconfirmed decision by its item's time, a
+proposed revision by when it was said, a people lead by its record's time, and a version
+stated again and an owner who left at every date.
 A mined decision with no live edge of a listed origin is left out; any other decision with
 none is listed as `recorded`. The kinds are grouped by decision (`g`), which takes its edge,
 origin and time from its first kind, and whether it is the caller's: they took part in its
@@ -145,8 +147,8 @@ def _rank(column: str) -> str:
 
 
 # Each kind of `x`: the identities of the decisions holding it in its window, and its
-# time. A pending proposal by when it was said; a lead by its record's time; a departed
-# owner's decision at every date.
+# time. A pending proposal by when it was said; a lead by its record's time; a version a
+# narrowing stated again and a departed owner's decision at every date.
 _X_ARMS: Final = {
     "proposed_revision": f"""SELECT agent, user_id, session_id, memory_key,
            'proposed_revision' AS kind, max(said_at) AS at
@@ -154,6 +156,20 @@ _X_ARMS: Final = {
     WHERE org = {{org:String}} AND namespace = {{ns:String}} AND state = 'pending'{_KEY_AT}
       AND {_WINDOW.format(at="said_at")}
     GROUP BY agent, user_id, session_id, memory_key""",
+    "returned": f"""SELECT agent, user_id, session_id, memory_key,
+           'returned' AS kind, {_ROW_AT} AS at
+    FROM loom.memory FINAL
+    WHERE org = {{org:String}} AND /*names*/ AND namespace = {{ns:String}}{_KEY_AT}
+      AND memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'active'
+      AND NOT (startsWith(verified_by, 'human:') AND {attested_sql()})
+      AND (agent, user_id, session_id, memory_key) IN (
+          SELECT identity_agent, user_id, session_id, memory_key
+          FROM loom.memory_records FINAL
+          WHERE org = {{org:String}} AND /*names*/ AND schema_name = '{SCHEMA_NAME}'
+            AND status = 'active' AND tombstoned_at IS NULL
+            AND (identity_agent, user_id, session_id, memory_key, record_id)
+                IN ({decision_rederivations.RETURNED_SQL})
+      )""",
     "people_lead": f"""SELECT identity_agent AS agent, user_id, session_id, memory_key,
            'people_lead' AS kind, {_ROW_AT} AS at
     FROM loom.memory_records FINAL

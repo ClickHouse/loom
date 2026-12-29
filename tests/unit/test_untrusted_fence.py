@@ -5020,7 +5020,8 @@ def test_a_field_fenced_on_any_class_under_a_key_is_held_by_one_model(key: str) 
 
 # The one field of each name `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER` fences whatever the
 # class on a record under a pair of keys, by its census key: a proposed revision's changed
-# fields, its quotes' words and speakers and its source document's title.
+# fields, its quotes' words and speakers and its source document's title, and the scenario
+# of a kept decision a narrowing's preview lists.
 ANY_CLASS_HELD_AT_BY: dict[tuple[str, str], dict[str, str]] = {
     ("proposed_revision", "changes"): {
         name: f"{_M}.models_trust:RevisionChange.{name}" for name in ("current", "proposed")
@@ -5029,6 +5030,9 @@ ANY_CLASS_HELD_AT_BY: dict[tuple[str, str], dict[str, str]] = {
         name: f"{_M}.models_trust:QuoteOut.{name}" for name in ("text", "speaker")
     },
     ("proposed_revision", "source"): {"title": f"{_M}.models_trust:RevisionSource.title"},
+    ("decisions", "affected"): {
+        "scenario": "server.knowledge.api.models_sources:AffectedDecision.scenario"
+    },
 }
 
 

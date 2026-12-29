@@ -1263,6 +1263,7 @@ async def test_a_grant_to_everyone_adds_the_people_no_grant_on_the_place_names(
     assert (w.after.count, w.added) == (1, frozenset())
 
 
+@pytest.mark.usefixtures("public_grants_on")
 async def test_a_public_grant_opens_only_the_collection_it_names(org: _Org) -> None:
     """Fails when a `public` grant on a collection above counts as opening the one under
     it, which would let any grant there add readers past its acknowledgement unchecked and

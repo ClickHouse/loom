@@ -2341,11 +2341,7 @@ async def _sources_and_states(
 async def handle_knowledge_source_list(
     input: KnowledgeSourceListInput,
 ) -> KnowledgeSourceListOutput:
-    from server.knowledge.app import (  # they import this module
-        presenters,
-        slack_sources,
-        tracker_sources,
-    )
+    from server.knowledge.app import presenters  # it imports this module
 
     ch.set_query_tag("knowledge.source.list")
     if input.presentable:
@@ -2399,14 +2395,9 @@ async def handle_knowledge_source_list(
         assigned, assignment = _assignment(s, detail)
         registration = await _worker_registration(s, viewer, states.get(s.name))
         excluded = _exclusions(s, lists.get(s.name))
-        # A slack or tracker source answers the items its viewer is shown.
-        shown = (
-            await slack_sources.listed(s, states.get(s.name), titles, views.get(s.name), seen)
-            | await tracker_sources.listed(s, states.get(s.name), seen)
-            if details
-            else {}
+        shown, items = await _items_listed(
+            s, details, states.get(s.name), titles, views.get(s.name), seen
         )
-        items = shown.pop("items", s.items) if details else []
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
@@ -2505,6 +2496,26 @@ async def handle_knowledge_source_list(
         admin=lambda: viewer.admin(found[0]),
     )
     return await _list_answer(input, found, entries, applied, viewer, now)
+
+
+async def _items_listed(
+    s: KnowledgeSource,
+    details: bool,
+    state: dict[str, str] | None,
+    titles: dict[str, str | None],
+    view: GovernanceView | None,
+    seen: source_items_view.Seen,
+) -> tuple[dict[str, Any], list[Any]]:
+    """What a slack or tracker source answers of the items its viewer is shown, and the
+    items the entry lists; nothing for a viewer not shown the source's details."""
+    from server.knowledge.app import slack_sources, tracker_sources  # they import this module
+
+    if not details:
+        return {}, []
+    shown = await slack_sources.listed(s, state, titles, view, seen) | await tracker_sources.listed(
+        s, state, seen
+    )
+    return shown, shown.pop("items", s.items)
 
 
 async def _list_answer(
@@ -4000,29 +4011,31 @@ async def _add_shared(
             input.org, input.namespace, config["team_id"], private=bool(private), name=name
         )
     tenant = await _added_tenant(kind, input.credential, config, op="knowledge.source.add")
-    src = KnowledgeSource(
-        org=input.org,
-        namespace=input.namespace,
-        name=name,
-        kind=kind,
-        source_id=source_id,
-        config=config,
-        items=items,
-        mine_decisions=choice.on,
-        mining_enabled_at=mining_at,
-        repo=repo,
-        kind_options=_options_probed(input, kind, options, probe),
-        rate_budget=budget,
-        discover_org_wide=bool(input.discover_org_wide),
-        created_by=acting_subject(input.org),
-        # Observed access keeps each item's copy for the presenters whose own listing held it.
-        access=access,
-        tier=tier,
-        tier_override=tier_override,
-        tenant_key=tenant,
-        duplicate_reason=input.duplicate_reason or "",
+    src = _with_credential(
+        KnowledgeSource(
+            org=input.org,
+            namespace=input.namespace,
+            name=name,
+            kind=kind,
+            source_id=source_id,
+            config=config,
+            items=items,
+            mine_decisions=choice.on,
+            mining_enabled_at=mining_at,
+            repo=repo,
+            kind_options=_options_probed(input, kind, options, probe),
+            rate_budget=budget,
+            discover_org_wide=bool(input.discover_org_wide),
+            created_by=acting_subject(input.org),
+            # Observed access keeps each item's copy for the presenters whose own listing held it.
+            access=access,
+            tier=tier,
+            tier_override=tier_override,
+            tenant_key=tenant,
+            duplicate_reason=input.duplicate_reason or "",
+        ),
+        input.credential,
     )
-    src = _with_credential(src, input.credential)
     _require_governable_add(src, controls, rules)
     if kind == "github":
         mode = _mode_check(src, CardContract())
@@ -8338,9 +8351,15 @@ async def _named_source(src: KnowledgeSource) -> KnowledgeSource | None:
     return latest if latest is not None and latest.source_id == src.source_id else None
 
 
-async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | None = None) -> None:
+async def request_full_turn(
+    src: KnowledgeSource,
+    *,
+    state: dict[str, str] | None = None,
+    changes: Mapping[str, Any] | None = None,
+) -> None:
     """Record a full sync request for `src`, read under the sources lease the caller
-    holds, on its sync state `state` when the caller read it under that lease.
+    holds, on its sync state `state` when the caller read it under that lease, with
+    `changes` merged into the same write (a narrowing's owed split).
     An assigned source's is a new request, stamped now: a turn already running
     listed under the state it claimed with, so only a turn claimed after this stamp
     answers it. A waiting request the running turn started with keeps its stamp, by
@@ -8353,8 +8372,8 @@ async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | Non
         state = await _read_state(src)
     if not domain.is_assigned(src):
         change = request_over(domain.json_object(state.get("detail", "")), full=True)
-        if change is not None:
-            await _update_state(src, state, change)
+        if change is not None or changes:
+            await _update_state(src, state, {**(change or {}), **(changes or {})})
         return
     detail = domain.json_object(state.get("detail", ""))
     # A lease row that cannot be read fails the call before anything is written.
@@ -8373,6 +8392,7 @@ async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | Non
         detail.update(requested_at=_request_stamp(), full=True)
         if accepted:
             detail["accept_absent"] = detail["requested_at"]
+    detail.update(changes or {})
     await _write_detail(src, state, detail)
 
 
@@ -8511,12 +8531,15 @@ async def _retirement_entry(
     )
 
 
-async def _queue_retirement(src: KnowledgeSource, *, reason: str = REMOVED) -> bool:
+async def _queue_retirement(
+    src: KnowledgeSource, *, reason: str = REMOVED, queued_at: str = ""
+) -> bool:
     """Called under the sources lease, before inactivation: queue the retirement of
-    `src`'s copies (`_retirement_entry`). Whether an entry was queued."""
+    `src`'s copies (`_retirement_entry`, at `queued_at`, now when not given). Whether an
+    entry was queued."""
     from server.knowledge.store.source_retirements import write
 
-    item = await _retirement_entry(src, reason=reason)
+    item = await _retirement_entry(src, reason=reason, queued_at=queued_at)
     if item is None:
         return False
     await write(item, pending=True)

@@ -21,7 +21,6 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -287,7 +286,7 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     async def forget_cell_rows(orgs: Any, pairs: Any) -> None:
         calls.append(("forget_cell_rows", (sorted(orgs), sorted(pairs)), {}))
 
-    async def take(*_a: Any) -> None:
+    async def take(*_a: Any, **_kw: Any) -> None:
         raise AssertionError("a masking run stops no writer")
 
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
@@ -535,7 +534,7 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
     async def unreferenced(_c: Any, *_key: Any, **_kw: Any) -> list[bytes]:
         return k.unreferenced.pop(0) if k.unreferenced else []
 
-    async def take(_org: str, _ns: str, bucket: int) -> None:
+    async def take(_org: str, _ns: str, bucket: int, *, entry: object = None) -> None:
         calls.append(("take", bucket))
 
     async def hand_back(_org: str, _ns: str, bucket: int) -> None:
@@ -761,15 +760,15 @@ async def test_a_shard_whose_run_fails_is_named_and_the_others_compacted(
 ) -> None:
     seen: list[int] = []
 
-    async def registry() -> Any:
-        return SimpleNamespace(shards={5: None, 6: None, 8: None})
+    async def serving_shards() -> list[int]:
+        return [5, 6, 8]
 
     async def compact_shard(shard_id: int, result: cc.Result) -> None:
         seen.append(shard_id)
         if shard_id == 6:
             raise RuntimeError("unreachable")
 
-    monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
     monkeypatch.setattr(cc, "compact_shard", compact_shard)
     result = await cc.run()
     assert seen == [5, 6, 8] and result.shards == 2 and result.failed == [6]

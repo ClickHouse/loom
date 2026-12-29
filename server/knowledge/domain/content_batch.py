@@ -373,6 +373,12 @@ class Refusal(StrEnum):
     HELD = "legal_hold"  # LEGAL_HOLD: it would delete a held document or drop its tag
     HOLDS_UNREADABLE = "holds_unreadable"  # HOLDS_UNREADABLE: every document is held
     ABSENT = "absent"  # it acts on a version the shard holds no head of
+    # QUOTA_EXCEEDED: it would take its org past a limit of its content namespaces, by
+    # unit: its documents, its bytes stored, or the bytes it may write in an hour, which
+    # frees itself as the hour ends.
+    QUOTA_DOCUMENTS = "quota_exceeded:documents"
+    QUOTA_STORED_BYTES = "quota_exceeded:stored_bytes"
+    QUOTA_WRITTEN_BYTES = "quota_exceeded:written_bytes_per_hour"
 
 
 @dataclass(frozen=True)
@@ -654,6 +660,14 @@ def rows_of(text: str) -> dict[str, list[dict[str, Any]]]:
         table: [{k: _value(v) for k, v in r.items()} for r in found]
         for table, found in json.loads(text).items()
     }
+
+
+def same_columns(rows: Sequence[Mapping[str, Any]]) -> list[list[Mapping[str, Any]]]:
+    """`rows` in groups that share their columns, in order: one insert's rows do."""
+    groups: dict[tuple[str, ...], list[Mapping[str, Any]]] = {}
+    for r in rows:
+        groups.setdefault(tuple(sorted(r)), []).append(r)
+    return list(groups.values())
 
 
 def version_of(head: Mapping[str, Any]) -> tuple[bytes, int]:

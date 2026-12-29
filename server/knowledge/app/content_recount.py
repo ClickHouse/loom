@@ -1,4 +1,4 @@
-"""The daily recount of content namespaces' term counts
+"""The daily recount of content namespaces' term counts and `metering` counts
 (docs/architecture/content-shards.md#the-daily-recount).
 
 A marked namespace is recounted a step at a time: a term range read in one statement, and
@@ -9,7 +9,16 @@ read makes those keys read wrong. A step during which any document was written i
 its range is read again once the namespace's walk through its steps ends. A namespace's
 sweep, its walks, may span passes; the mark is cleared when a walk holds nothing back. Each
 pass starts after the namespace the last one ended on, so every marked namespace has its
-turn, and reads the walks through held steps after every first walk."""
+turn, and reads the walks through held steps after every first walk.
+
+A marked namespace's live documents are counted with a step of its walk, and the step's
+check decides the count as it decides the step: a held step holds the count, which a later
+step reads again, and the mark stays until a count is decided. Each mark comes with a mark
+of its own for the namespace's chunks without a vector (`store.UNEMBEDDED`): once every
+step's check is in, the pass counts those under the serving model of each such namespace
+whose running count is not 0, in the time it has left, under the same settle wait, except
+while any of its chunks is queued, and clears that mark once the count is decided. Each
+count corrects the running count `metering` keeps of it."""
 
 from __future__ import annotations
 
@@ -26,6 +35,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core import ch, ch_params, content_directory, content_placement, org_registry
+from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain.content_postings import (
     LAST_TERM,
     RecountStep,
@@ -33,7 +43,9 @@ from server.knowledge.domain.content_postings import (
     key_slices,
     recount_steps,
 )
+from server.knowledge.store import content_metering as metering_store
 from server.knowledge.store import content_postings as store
+from server.knowledge.store.content_vectors import unembedded_metric
 from server.settings import settings
 from server.workers import pass_context
 
@@ -62,6 +74,10 @@ class Result:
     corrections: int = 0
     # The age in seconds of the oldest mark the pass leaves standing.
     oldest_mark_s: int = 0
+    # The `metering` rows inserted as corrections of a namespace's documents or chunks
+    # without a vector, and the counts held because a head was written while they read.
+    counted: int = 0
+    held_counts: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return {
@@ -70,6 +86,8 @@ class Result:
             "held_steps": self.held_steps,
             "corrections": self.corrections,
             "oldest_mark_s": self.oldest_mark_s,
+            "counted": self.counted,
+            "held_counts": self.held_counts,
         }
 
 
@@ -100,6 +118,10 @@ class _Marked:
     cleared: bool = False
     # The pass moved the sweep past a step.
     moved: bool = False
+    # A step's read carried its count of live documents and waits for its check, and
+    # that count is written, or found right: until then its mark stays.
+    counting: bool = False
+    counted: bool = False
 
     @property
     def key(self) -> tuple[int, int, int]:
@@ -136,6 +158,9 @@ class _Step:
     began_ms: int
     # When (monotonic) a batch in flight at any of its reads has landed.
     due: float
+    # The namespace's live documents and their `metering` sum, read with the step, which
+    # its check decides as it decides the corrections.
+    documents: store.Count | None = None
 
 
 async def _marked(shard: int, c: ch.ContentShardClient, refused: Collection[str]) -> list[_Marked]:
@@ -155,11 +180,17 @@ async def _marked(shard: int, c: ch.ContentShardClient, refused: Collection[str]
 async def _writable(ns: _Marked) -> bool:
     """Read just before a write: the org still takes work and the namespace's `placement`
     row is still `active` at the generation the pass read."""
-    if not org_registry.takes_work(ns.mark.org, await org_registry.work_refused()):
-        return False
     m = ns.mark
-    row = (await content_placement.rows(ns.client, m.org_id, [m.ns_id])).get(m.ns_id)
-    return row is not None and row.state == "active" and row.generation == ns.generation
+    return await _writable_at(ns.client, m.org, m.org_id, m.ns_id, ns.generation)
+
+
+async def _writable_at(
+    c: ch.ContentShardClient, org: str, org_id: int, ns_id: int, generation: int
+) -> bool:
+    if not org_registry.takes_work(org, await org_registry.work_refused()):
+        return False
+    row = (await content_placement.rows(c, org_id, [ns_id])).get(ns_id)
+    return row is not None and row.state == "active" and row.generation == generation
 
 
 def _ranges(value: Any) -> Ranges:
@@ -263,9 +294,14 @@ def _at_least_read_class(seconds: float) -> Iterator[None]:
 
 
 async def _read(ns: _Marked, step: RecountStep, deadline: float) -> Corrections:
+    return await _corrections(ns.client, ns.mark.org_id, ns.mark.ns_id, step, deadline)
+
+
+async def _corrections(
+    c: ch.ContentShardClient, org_id: int, ns_id: int, step: RecountStep, deadline: float
+) -> Corrections:
     """A step's corrections: its term range in one statement, and each heavy term's counts
     summed over its document-key slices, less what `term_df` holds of it."""
-    c, org_id, ns_id = ns.client, ns.mark.org_id, ns.mark.ns_id
     heavy = [term for term, _ in step.heavy]
     with _until(deadline):
         rows = await store.recount(c, org_id, ns_id, step.lo, step.hi, heavy)
@@ -332,12 +368,20 @@ async def _check(item: _Step, result: Result) -> None:
         with ch.checked_attempts(pass_context.check_stop):
             await store.insert_term_counts(ns.client, rows, _token(item, rows))
         result.corrections += len(rows)
+    if item.documents is not None:
+        ns.counting = False
+        if written:
+            result.held_counts += 1
+        else:
+            await _count_documents(ns, item.documents, item.began_ms, result)
+            if ns.stopped:
+                return
     result.held += len(held)
     if written:
         result.held_steps += 1
     ns.passed(item.step, held=written)
     # Checks run in due order, so every correction of the namespace is in before this.
-    if not ns.todo and await _writable(ns):
+    if not ns.todo and ns.counted and await _writable(ns):
         # As the corrections: a runner past its lease writes nothing.
         with ch.checked_attempts(pass_context.check_stop):
             await store.clear_mark(ns.client, ns.mark)
@@ -431,22 +475,221 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
         deadline = began + reads.left() / 2
         with _until(deadline):
             began_ms = await store.now_ms(ns.client)
+        documents = None
+        if not (ns.counted or ns.counting):
+            with _until(deadline):
+                documents = await store.documents(ns.client, m.org_id, m.ns_id)
+            ns.counting = True
         corrections = await _read(ns, step, deadline)
         read = True
         reads.longest = max(reads.longest, time.monotonic() - began)
         due = time.monotonic() + settings.knowledge_content_recount_settle_s
-        reads.pending.append(_Step(ns, step, corrections, began_ms, due))
+        reads.pending.append(_Step(ns, step, corrections, began_ms, due, documents))
     return read
 
 
+async def recount_now(c: ch.ContentShardClient, org_id: int, ns_id: int, run: str) -> int:
+    """Recount one namespace's `term_df` from its live postings at once: every step read
+    and its corrections written as soon as read, with no settle and no mark. Only for a
+    namespace no batch writes meanwhile: a restore's, which holds its writer leases. `run`
+    names the restore in the corrections' deduplication tokens. The corrections written."""
+    span = settings.knowledge_content_recount_range_postings
+    found = await store.plan(c, org_id, ns_id, span)
+    written = 0
+    for step in recount_steps(found.postings, found.heavy, span, 0, LAST_TERM):
+        corrections = await _corrections(c, org_id, ns_id, step, math.inf)
+        rows = [
+            TermCount(org_id, ns_id, term, level, *counts)
+            for (term, level), counts in sorted(corrections.items())
+        ]
+        if rows:
+            digest = hashlib.sha256(repr(rows).encode()).hexdigest()[:32]
+            token = f"term_df:restore:{run}:{org_id}:{ns_id}:{step.lo}:{digest}"
+            await store.insert_term_counts(c, rows, token)
+            written += len(rows)
+    return written
+
+
+def _count_token(org_id: int, ns_id: int, metric: str, began_ms: int, delta: int) -> str:
+    """A count correction's deduplication token: the namespace, the measure, the read and
+    the delta, so a retried insert of it adds nothing and a later read's never matches it."""
+    return f"metering:recount:{org_id}:{ns_id}:{metric}:{began_ms}:{delta}"
+
+
+async def _count_documents(ns: _Marked, found: store.Count, began_ms: int, result: Result) -> None:
+    """Bring the namespace's running count of live documents to what its step's read found,
+    the step's check having found no head written meanwhile."""
+    delta = found.found - found.counted
+    if delta:
+        if not await _writable(ns):
+            ns.stopped = True
+            return
+        m = ns.mark
+        row = metering_store.count_row(m.org_id, m.ns_id, m.org, m.namespace, cm.DOCUMENTS, delta)
+        token = _count_token(m.org_id, m.ns_id, cm.DOCUMENTS, began_ms, delta)
+        # As the term count corrections: a runner past its lease writes nothing.
+        with ch.checked_attempts(pass_context.check_stop):
+            await metering_store.insert(ns.client, [row], token)
+        result.counted += 1
+    ns.counted = True
+
+
+@dataclass
+class _Unembedded:
+    """A namespace marked for a count of its chunks without a vector, as read and waiting
+    for its check: the delta that brings `metric`'s running count to what its rows hold."""
+
+    client: ch.ContentShardClient
+    mark: store.Mark
+    placed: content_placement.Placed
+    model: str
+    metric: str
+    delta: int
+    # When (the shard's clock, epoch milliseconds) its read began, and when (monotonic) a
+    # batch in flight at the read has landed.
+    began_ms: int
+    due: float
+
+
+async def _serving(placed: content_placement.Placed) -> str | None:
+    """The namespace's one model, None while it changes model: a switch's count of both
+    models is its own (`model_switch`)."""
+    entry = (await content_directory.resolve(placed.org, [placed.namespace])).placed.get(
+        placed.namespace
+    )
+    return entry.models[0] if entry is not None and len(entry.models) == 1 else None
+
+
+async def _clear_unembedded(c: ch.ContentShardClient, mark: store.Mark) -> None:
+    # As the corrections: a runner past its lease writes nothing.
+    with ch.checked_attempts(pass_context.check_stop):
+        await store.clear_mark(c, mark, store.UNEMBEDDED)
+
+
+async def _read_unembedded(
+    c: ch.ContentShardClient,
+    mark: store.Mark,
+    placed: content_placement.Placed,
+    result: Result,
+) -> _Unembedded | None:
+    """The marked namespace's count to correct, once its settle wait has passed; None when
+    it has none. A count of 0 is left as it is and one that is right clears the mark; one
+    with chunks queued keeps it, since a drain batch may be landing their vectors, and so
+    does a namespace changing model."""
+    model = await _serving(placed)
+    if model is None:
+        return None
+    metric = unembedded_metric(model)
+    o, n = mark.org_id, mark.ns_id
+    counted, queued = await store.unembedded_state(c, o, n, model, metric)
+    if counted and not queued:
+        with _at_least_read_class(_room() / 2):
+            count = await store.unembedded(c, o, n, model, metric)
+        if count.queued:
+            queued = True
+        elif count.found != count.counted:
+            due = time.monotonic() + settings.knowledge_content_recount_settle_s
+            delta = count.found - count.counted
+            return _Unembedded(c, mark, placed, model, metric, delta, count.at_ms, due)
+    if queued:
+        result.held_counts += 1
+    else:
+        await _clear_unembedded(c, mark)
+    return None
+
+
+async def _unembedded_marks(
+    shard: int, refused: Collection[str], result: Result
+) -> tuple[int, list[_Unembedded]]:
+    """How many namespaces of the shard are marked for a count of their chunks without a
+    vector, and the counts to correct of those `active` namespaces of orgs that take work,
+    each read while the pass has time left for its settle wait (`_read_unembedded`)."""
+    c = await content_directory.writer_client(shard)
+    found = [
+        m for m in await store.marks(c, store.UNEMBEDDED) if org_registry.takes_work(m.org, refused)
+    ]
+    out: list[_Unembedded] = []
+    for org_id in sorted({m.org_id for m in found}):
+        mine = [m for m in found if m.org_id == org_id]
+        placed = await content_placement.rows(c, org_id, [m.ns_id for m in mine])
+        for m in mine:
+            row = placed.get(m.ns_id)
+            if row is None or row.state != "active":
+                continue
+            if _room() <= 0:
+                return len(found), out
+            pass_context.check_stop()
+            try:
+                item = await _read_unembedded(c, m, row, result)
+            except Exception as e:  # noqa: BLE001 — one namespace's failure leaves the others read
+                pass_context.note_failure(e, f"content namespace {m.ns_id}")
+                continue
+            if item is not None:
+                out.append(item)
+    return len(found), out
+
+
+async def _check_unembedded(item: _Unembedded, result: Result) -> None:
+    """Insert the count's correction and clear its mark, unless a head of its namespace was
+    written since its read began less the settle wait, as a step's check holds its
+    corrections, which keeps the mark; nothing when the namespace may no longer be written
+    or now changes model."""
+    p = item.placed
+    since = item.began_ms - round(settings.knowledge_content_recount_settle_s * 1000)
+    with _at_least_read_class(pass_context.time_left() / 2):
+        written = await store.written_since(item.client, p.org_id, p.ns_id, since)
+    if written:
+        result.held_counts += 1
+        return
+    if not await _writable_at(item.client, p.org, p.org_id, p.ns_id, p.generation):
+        return
+    if await _serving(p) != item.model:
+        return
+    row = metering_store.count_row(p.org_id, p.ns_id, p.org, p.namespace, item.metric, item.delta)
+    token = _count_token(p.org_id, p.ns_id, item.metric, item.began_ms, item.delta)
+    with ch.checked_attempts(pass_context.check_stop):
+        await metering_store.insert(item.client, [row], token)
+    result.counted += 1
+    await _clear_unembedded(item.client, item.mark)
+
+
+async def _count_unembedded(shards: Sequence[int], refused: Collection[str], result: Result) -> int:
+    """Correct the counts of chunks without a vector of the namespaces marked for them on
+    `shards`, in the time the pass has left: each read, then each checked after its settle
+    wait. How many namespaces were marked for one."""
+    counts: list[_Unembedded] = []
+    marked = 0
+    for shard in shards:
+        if _room() <= 0:
+            break
+        pass_context.check_stop()
+        try:
+            n, found = await _unembedded_marks(shard, refused, result)
+        except Exception as e:  # noqa: BLE001 — one unreachable shard must not stop the others
+            pass_context.note_failure(e, f"content shard {shard}")
+            continue
+        marked += n
+        counts += found
+    for item in counts:
+        wait = item.due - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        pass_context.check_stop()
+        try:
+            await _check_unembedded(item, result)
+        except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
+            pass_context.note_failure(e, f"content namespace {item.placed.ns_id}")
+    return marked
+
+
 async def recount(shards: Sequence[int] | None = None) -> Result:
-    """One pass over `shards`, every registered content shard by default."""
+    """One pass over `shards`, every content shard no restore replaced by default."""
     result = Result()
     refused = await org_registry.work_refused()
     if refused is None:
         return result
     if shards is None:
-        shards = sorted((await content_directory.registry()).shards)
+        shards = await content_directory.serving_shards()
     marked: list[_Marked] = []
     for shard in shards:
         pass_context.check_stop()
@@ -457,7 +700,8 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
         except Exception as e:  # noqa: BLE001 — one unreachable shard must not stop the others
             pass_context.note_failure(e, f"content shard {shard}")
     if not marked:
-        pass_context.mark_idle()
+        if not await _count_unembedded(shards, refused, result):
+            pass_context.mark_idle()
         return result
     order = _resume(marked)
     reads = _Reads(deque())
@@ -487,6 +731,9 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
         _leave_cursor(order, last)
     _leave_cursor(order, last)
     result.oldest_mark_s = max((ns.mark.age_s for ns in order if not ns.cleared), default=0)
+    # Once every step's check, and the marks it clears, are in: the counts take what the
+    # pass has left.
+    await _count_unembedded(shards, refused, result)
     # Behind only when the time ran out in a first walk. A walk through held steps is not
     # behind, since under steady writes a sooner read would hold its steps again. A failed
     # namespace or shard does not cancel the behind wait of a pass that moved a walk; a pass
@@ -496,4 +743,4 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
     return result
 
 
-__all__ = ["Result", "recount"]
+__all__ = ["Result", "recount", "recount_now"]

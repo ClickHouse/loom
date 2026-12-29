@@ -407,12 +407,13 @@ async def _discussion_decisions(
     """The decisions that wait for a reviewer, as `decision.review_queue`'s default view
     lists them: every one of the last 30 days with a pending proposed revision, mined from
     any source and confirmed by no person, or holding an owner or decision maker no person
-    confirmed, its key page's count and rows, newest first. The count is the op's `total`,
-    an upper bound: the key page judges a decision by its row's attestation, its records
-    and its proposals as stored, and the op then drops from its page a row its reads find
-    waiting for nothing, or whose head moved, which this count and these entries keep. No
-    caller's items are matched: every caller is answered the same. While a replica runs a
-    build that reads no review record the kind is unavailable, as the op is."""
+    confirmed, and, whatever its date, every one whose version a narrowing stated again
+    (`returned`), its key page's count and rows, newest first. The count is the op's
+    `total`, an upper bound: the key page judges a decision by its row's attestation, its
+    records and its proposals as stored, and the op then drops from its page a row its
+    reads find waiting for nothing, or whose head moved, which this count and these entries
+    keep. No caller's items are matched: every caller is answered the same. While a replica
+    runs a build that reads no review record the kind is unavailable, as the op is."""
     if not await review_fleet_ready():
         raise OverloadedError("not every replica reads decision reviews yet", retry_after_s=30)
     since = utc_now() - timedelta(days=_DISCUSSION_WINDOW_DAYS)
@@ -434,7 +435,8 @@ async def _discussion_decisions(
             # The row decision.review takes.
             ref=k.memory_id,
             revision=None,
-            # What it waits for first: proposed_revision, unconfirmed or people_lead.
+            # What it waits for first: proposed_revision, returned, unconfirmed or
+            # people_lead.
             state=k.kinds[0] if k.kinds else "",
             label=k.memory_key,
             waiting_since=to_naive_utc(k.item_time),
