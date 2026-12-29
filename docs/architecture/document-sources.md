@@ -5556,16 +5556,19 @@ which a table reader's commits report in `table_contract` with every commit of a
 commit writes anything else: a report that the profile reads none of the access columns
 (`exposure.ignores_acl`, which counts any value but `use` or none as ignoring) of a
 collection-wide source that holds no acknowledgement and no deadline that has come
-stores it due (`stored_due`), withheld at once with no grace period once every live
-process keeps acknowledgements, and the card records the value whenever what it decides
-changes. The source row write ends the turn, as any does. Every decision that counts the
-card (`stored_mail`, the assignment's `_held_mail`) reads both through `card_needs_ack`,
-and a card that cannot be read raises there, so no registration, declaration or stamp
-decides without it; the `access_rule` a list or an inspect answers reads them through
-`catalog_admin.cards_of`, which notes `cards_unread` in `degraded` instead. An older
-build (N-1) ignores the report (an extra key of the commit's model) and never reads the
-column, which `rmt_carry` keeps through its card writes; its assignment or declaration
-can clear a stamp, and N's next commit stores it again.
+stores it due (`stored_due`): withheld at once with no grace period once every live
+process keeps acknowledgements, and before that due with no deadline, said only by its
+card, which the stamp pass does not read, so the first such commit after the mark
+withholds it. Builds that cannot be read refuse the commit (`keeping`, 503
+`fleet_unread`) with nothing written. The card records the value whenever what it
+decides changes. The source row write ends the turn, as any does. Every decision that
+counts the card (`stored_mail`, the assignment's `_held_mail`) reads both through
+`card_needs_ack`, and a card that cannot be read raises there, so no registration,
+declaration or stamp decides without it; the `access_rule` a list or an inspect answers
+reads them through `catalog_admin.cards_of`, which notes `cards_unread` in `degraded`
+instead. An older build (N-1) ignores the report (an extra key of the commit's model)
+and never reads the column, which `rmt_carry` keeps through its card writes; its
+assignment or declaration can clear a stamp, and N's next commit stores it again.
 
 ### Threat model
 

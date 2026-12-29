@@ -1624,6 +1624,14 @@ async def test_an_update_attesting_private_repositories_takes_the_acknowledgemen
             ("collection_wide_ack", "acknowledgement_due")
         ]
 
+    # Builds that cannot be read refuse it rather than skip the acknowledgement.
+    async def unread() -> bool:
+        raise BackendUnavailableError("fleet unread", reason=cwa.FLEET_UNREAD, retryable=True)
+
+    monkeypatch.setattr(cwa, "keeping", unread)
+    with pytest.raises(BackendUnavailableError):
+        await source_ops._acknowledged_update(public, attested, None)
+
 
 async def test_an_attestation_carries_its_acknowledgement_in_its_own_call() -> None:
     """Fails when an update that attests a code-host source's private repositories with

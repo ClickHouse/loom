@@ -4273,8 +4273,12 @@ keeps it on the source's card. From the first commit that says the profile reads
 them, a collection-wide source no person acknowledged is withheld at once, with no grace
 period, whatever it declared, until a person acknowledges it; a value the server does not
 know counts as reading none, and a later turn whose profile reads them again leaves the
-source withheld until a person acknowledges it or declares `none`. A card that cannot be
-read refuses the commit that would record it, and the registrations and declarations that
+source withheld until a person acknowledges it or declares `none`. Until every live
+process runs the build that keeps acknowledgements, the source is due with no deadline
+instead, and the first such commit after that withholds it. While the versions the live
+processes run cannot be read, that commit is refused with a retryable 503
+`BACKEND_UNAVAILABLE` (`fleet_unread`) and nothing is written. A card that cannot be read
+refuses the commit that would record it, and the registrations and declarations that
 read it, so no decision is made without it. A turn from a worker that reports nothing
 leaves the declaration to decide.
 

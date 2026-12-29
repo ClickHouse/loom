@@ -26772,6 +26772,78 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       seconds. `tests/unit/test_change_requests.py` checks N's side, and the
       mixed-version gate does not check this rule.
 
+1064. **A source's collection-wide acknowledgement follows what its upstream keeps per
+      item** (`520_knowledge_source_card_acl_columns.sql`; wire change:
+      `table_contract.acl_columns` on `knowledge.source.worker.commit`, `applied` on
+      `knowledge.source.update`). N asks the acknowledgement of rule 1044 of a shared
+      github source only once a person attested its private repositories
+      (`github.attested`), of a worker source that runs a mapped spec (`mcp_mapped`,
+      `http_mapped`) whatever it declared, and of a table source whose profile reads
+      none of its table's access columns (`acl_columns: ignore`), which the worker
+      reports in the `table_contract` of each commit and N keeps in the source card's
+      `acl_columns` column (`exposure.card_needs_ack`). N-1 keeps that column through
+      its card writes (`rmt_carry`, rule 2) and none of its decisions reads it, so its
+      assignment of such a source, or a person's declaration of `none` on it, can clear
+      the due stamp N stored (`_unneeded_cleared`, `collection_wide_ack.acknowledge`),
+      and N stamps the source again at its next commit that N serves. N-1's commit model
+      ignores `table_contract.acl_columns` and does not name it in `ignored_args`, which
+      lists top-level keys only, and N-1 stores the contract of a turn's last commit
+      alone, as N does without that key. An N-1 worker reports nothing: the card keeps
+      what an N worker last recorded, and a source whose card records nothing is decided
+      by its declaration. A commit whose report stamps the source
+      (`collection_wide_ack.table_reported`) and an update that attests private
+      repositories (`sources._acknowledged_update`, through `register`) read the mark of
+      rule 1044 (`keeping`, `instances.fleet_state_cached`): before it the source is due
+      with no deadline (a table source's row unchanged and only its card saying so,
+      which the stamp pass does not read, so the first commit after the mark stamps it),
+      and from it the source is withheld at once with no grace period, and a person's
+      update without the dry run's hash is refused 422 `acknowledgement_required`.
+      Builds that cannot be read refuse such a commit, and such an update without a
+      valid hash, with a retryable 503 (`fleet_unread`), and nothing is written. N-1
+      reports `514_collection_wide_ack_gate.sql`, so the mark holds while N-1 and N
+      serve, and N-1 withholds a source N stamped too: it takes any worker source
+      holding a due stamp and every shared github source. A mapped-spec source that
+      holds no acknowledgement and no deadline serves on N and reads `ack_due`, and a
+      stamp pass N runs (`stamp_due`) stores now plus
+      `knowledge_collection_wide_ack_grace_days`; a deadline an N-1 rewrite clears is
+      stored again by a later pass. N-1 still asks a mapped spec's assignment for
+      `upstream_rights` and stores it, which N reads as nothing; N names one sent in
+      `applied` (`mapped_spec`) and refuses it on an update (422 `upstream_rights`). A
+      github source of public repositories that was due or withheld serves on N, which
+      checks and stamps no grant against it, while N-1 still withholds it past its
+      deadline and stamps it at a grant write. N answers a github add's dry run with the
+      acknowledgement once its probe finds a private repository (`sources._as_attested`)
+      and without one otherwise, and N-1 asks it of every shared github add, so a
+      person's add N checked without one that reaches N-1 is refused 422
+      `acknowledgement_required` and is checked again. N-1 answers an update that sends
+      `private_repositories_attested` beside `collection_wide_ack` with 422
+      `collection_wide_ack_alone`, and beside `dry_run` with 422 `nothing_to_preview`,
+      and writes nothing; it stores the attestation sent without them and asks no
+      acknowledgement of its own. N's dashboard sends either only after N answered 422
+      `acknowledgement_required`, so when the follow-up reaches N-1, Edit items shows
+      N-1's refusal and the person saves again, and N's CLI prints the refusal and exits
+      with status 1. N-1's CLI refuses `--dry-run` or `--collection-wide-ack` beside
+      `--private-repositories-attested` before any call (exit 2), and N-1's Edit items
+      shows the 422 `acknowledgement_required` N answers its statement. N-1's update
+      answer has no `applied`; N leaves it out when empty too, so a client reads its
+      absence as an update that stored nothing due. A rollback leaves the column and
+      every due stamp N stored: N-1 withholds those sources past their deadline, a
+      person ends the stamp of a table or mapped-spec source with a declaration (`none`,
+      or `per_item` with Renew) and that of a github source with Renew, and a github
+      source of public repositories takes the acknowledgement again, one with no
+      deadline getting the grace of N-1's next stamp pass; N reads the column again on
+      the next upgrade. `tests/unit/test_collection_wide_ack.py` checks what needs the
+      acknowledgement, the mark and an unread fleet for both stamps, and the mapped-spec
+      grace, `tests/unit/test_source_worker_ops.py` the commit's report and the stored
+      contract without it, `tests/unit/test_card_columns.py` and
+      `tests/unit/test_catalog_store.py` the column through card writes and the dump,
+      `tests/unit/test_mcp_person_fields.py` and
+      `tests/unit/test_cli_knowledge_source.py` the declaration and the CLI,
+      `frontend/src/flows/EditSourceItemsDialog.test.tsx` the dashboard's follow-up, and
+      `source_worker/tests/test_table_reader.py` and
+      `source_worker/tests/test_table_contract.py` the worker's report in every commit;
+      the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
