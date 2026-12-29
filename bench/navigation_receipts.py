@@ -9,6 +9,7 @@ from typing import Any
 
 from bench.client_receipts import MixedSessions, Session
 from bench.client_spans import Row, Spans, _lines, _text
+from bench.graph_spans import GRAPH_OPS
 
 
 def pin(checkout: Path) -> str:
@@ -31,9 +32,9 @@ class Navigation(Spans):
         self.checkout_only = False
 
     def _unstamped(self, op: str, args: Row, data: Row) -> None:
-        # Ordinary symbol replies omit the index head. Only the overlap metric can
+        # Ordinary symbol and graph replies omit the index head. Only the overlap metric can
         # use them, since _record still checks every source line against Git.
-        if op not in ("symbol", "edit_context") or any(
+        if op not in {"symbol", "edit_context", *GRAPH_OPS} or any(
             r.get(k)
             for r in (args, data)
             for k in (

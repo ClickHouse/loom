@@ -2009,11 +2009,11 @@ def _knowledge_hit_lines(
 
 def _untrusted(text: str) -> str:
     """`text` of an item copied from outside Loom or read live, fenced as data on its one
-    line with its links written as text, under a nonce drawn for it that no text can know;
-    '' as it is."""
+    line with its links written as text (`prompt_fence.data_on_line`), under a nonce drawn
+    for it that no text can know; '' as it is."""
     if not text:
         return text
-    return prompt_fence.fence_data("content", text, prompt_fence.new_nonce()).replace("\n", " ")
+    return prompt_fence.data_on_line("content", text, prompt_fence.new_nonce())
 
 
 def _passage_copied(hit: dict[str, Any]) -> bool:

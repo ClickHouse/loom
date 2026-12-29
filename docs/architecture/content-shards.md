@@ -500,56 +500,89 @@ included: where hidden or labelled documents are many, rankings differ slightly.
 ## The lexical leg
 
 The leg plans a search once, from the scope's term statistics, and sends every shard the
-same plan (`server/knowledge/app/content_bm25.py`). The statistics come from the cell's
-rollup ([term statistics](#term-statistics)) in one statement: the corpus rows of the
-scope's slices, each a namespace's rows on one shard, and the rows of the query's terms. A
-search sums N, the summed length and each term's document frequency over those slices, as
-the cell's BM25 sums each namespace's, and scores the postings of every shard with those
-sums.
+same plan, of which each shard reads the namespaces it holds
+(`server/knowledge/app/content_bm25.py`). The statistics come from the cell's rollup ([term
+statistics](#term-statistics)) in one statement: the corpus rows of the scope's slices, each
+a namespace's rows on one shard, and the rows of the query's terms. A search sums N, the
+summed length and each term's document frequency over those slices, as the cell's BM25 sums
+each namespace's, and scores the postings of every shard with those sums.
 
 A term in more than `knowledge_content_lexical_df_share_cap` of the scope's counted chunks
 draws no candidates: the leg reads none of its postings, and its IDF stays in the scope's
-statistics. Each other term reads about `knowledge_content_lexical_read_margin` ×
-`knowledge_content_lexical_postings_per_term` postings across the whole scope, its best by
-level, wherever they sit. The planner sums
-the term's crossings over the slices into one curve: each slice's running count at a level
-is exact at a kept level and just before one, and log-linear between them, where the counts
-differ by less than twice. On that curve it finds the first level τ whose running count
-reaches the target, and the share q of τ's postings the levels before τ leave to read. Every
-shard then reads the term's postings at levels before τ, and at τ those whose posting key
-is below `floor(q·2^64)`: one range of the `postings` key a term. Posting keys are uniform
-hashes of the document key, so q takes the same share of every slice's postings at τ, and
-the shards' reads together are the scope's best postings of the term in (level, key) order.
-A namespace whose postings weigh more keeps its share, as a split of the budget by each
-shard's document frequency would not. A term with no more postings than the target is read
-whole.
+statistics. Each other term is read in each namespace of the scope to about
+`knowledge_content_lexical_read_margin` × `knowledge_content_lexical_postings_per_term`
+postings, the namespace's best by level, at a boundary of the namespace's own. The planner
+sums the term's crossings over the namespace's slices into one curve: each slice's running
+count at a level is exact at a kept level and just before one, and log-linear between them,
+where the counts differ by less than twice. On that curve it finds the first level τ whose
+running count reaches the target, and the share q of τ's postings the levels before τ leave
+to read. Every shard that holds the namespace then reads the term's postings there at levels
+before τ, and at τ those whose posting key is below `floor(q·2^64)`, all of τ when q is one:
+one range of the `postings` key a (namespace, term), each namespace's level and key bound in
+the shard's one statement. Posting keys are uniform hashes of the document key, so q takes
+the same share of each slice's postings at τ, and the shards' reads together are the
+namespace's best postings of the term in (level, key) order. No budget moves between
+namespaces: a namespace's read depends on its own counts alone, so one whose weights run
+lower keeps its budget, which one boundary over the whole scope would leave to the heavier
+namespaces. A whole-org search reads up to about twice the budget a term in each namespace.
 
-The statistics trail the shards: a document's counts reach them when the refresh copies
-the hour it was written in, about `knowledge_content_term_stats_interval_seconds` plus
+A namespace whose list of a term holds no more postings than the target reads it whole: the
+(namespace, term) prefix of the key, no padding to another namespace's budget, and no rows
+past the range's own edge granules. A search whose read of a term stopped at a namespace's τ
+and q names that namespace: the knowledge entry of its coverage is `partial` with
+`lexical_capped`, its `lexical` is `capped`, and its `namespaces` lists the cut namespaces
+the caller reads. The planner knows them before any statement is sent, so naming them reads
+nothing. A term the cap drops is not a cut.
+
+The statistics trail the shards: a document's counts reach them when the refresh copies the
+hour it was written in, about `knowledge_content_term_stats_interval_seconds` plus
 `knowledge_content_term_stats_settle_s` after that hour ends, and later when the refresh is
 behind. Until then a read uses the counts it finds, so its N, lengths and IDFs, and how far
-into each term it reads, are those of the slices' last refresh. A term the statistics hold
-no postings of, written since its slices' last refresh or in none of them, is read on each
-shard to the target, its best postings in (level, key) order, with the IDF of a term no
-chunk holds. So a word that only new documents hold is found from their first search.
+into each term it reads, are those of the slices' last refresh. A list the counts hold
+within the target is read whole, so a posting written into it since is read too, however far
+the list grew; a longer list stops at the τ and q of its counts, so what was written since
+past them waits for the refresh. A term the statistics hold no postings of in a namespace,
+written since its slices' last refresh or in none of them, is read on each shard that holds
+the namespace to the target, its best postings in (level, key) order, in one branch for all
+such reads of the shard, each read to the largest of their targets, whose bitmap check names
+their namespaces alone; a term no namespace holds takes the IDF of a term no chunk holds. So
+a word that only new documents hold is found from their first search.
 
-A caller who can read a share of the scope below
+A caller who can read a share of a namespace below
 `knowledge_content_lexical_widen_below_share` reads that setting over its share times as
-many, at most `knowledge_content_lexical_widen_max` times; a share not estimated reads the
-most.
+many of the namespace's postings, at most `knowledge_content_lexical_widen_max` times; a
+namespace whose bitmaps count none of its rows reads the most. The share is the namespace's
+own, so a narrow reader of one namespace widens there alone.
 
 The leg is an arm of the shard's candidate statement ([a content search](#a-content-search),
-`content_search.lexical_sql`), which reads each term's range of the plan in every namespace
-of the scope the shard holds, and a term read to the target its best postings there. It
-keeps each posting whose access-group index the caller's readable bitmap of its namespace
-holds, the bitmap the statement computes once for both legs
-([the vector leg](#the-vector-leg)), sums its BM25 terms per chunk version and group index,
-and keeps the best C: `knowledge_content_lexical_completion_one_namespace` for a search of
-one namespace, `knowledge_content_lexical_completion_more_namespaces` for one of more. After
-a permission change a chunk can sit under two group indexes until the old group's postings
-are deleted: a caller who reads both gets it twice with one score, and the search keeps one.
-Postings are not masked: the page's head check refuses a row whose version ended or whose
-group is not its head's.
+`content_search.lexical_sql`), which reads the plan's range of each (namespace, term) of the
+namespaces the shard holds in one scan, and each term read to the target in one branch. A
+term's whole reads, most of a scope's, are one condition, their namespaces in a bound array,
+and each read cut at a level is one range, its values elements of bound arrays, so the
+statement binds as many values whatever its namespaces. It keeps each posting whose
+access-group index the caller's readable bitmap of its namespace holds, the bitmap the
+statement computes once for both legs ([the vector leg](#the-vector-leg)), sums its BM25
+terms per chunk version and group index, and keeps the best C:
+`knowledge_content_lexical_completion_one_namespace` for a search of one namespace,
+`knowledge_content_lexical_completion_more_namespaces` for one of more. After a permission
+change a chunk can sit under two group indexes until the old group's postings are deleted: a
+caller who reads both gets it twice with one score, and the search keeps one. Postings are
+not masked: the page's head check refuses a row whose version ended or whose group is not
+its head's.
+
+The server's time to plan the statement grows faster than its ranges, so a statement holds
+at most `knowledge_content_lexical_cut_ranges` ranges of reads cut at a level: 64 by
+default, a range each for eight namespaces of eight cut terms, and at most 128. Past them,
+cut reads of one term on the shard share a range. Each term starts with one range of all its
+cut reads in (level, key) order, and the range whose namespaces would read the most levels
+past their own cut-off is split where its two parts read the fewest, until the statement
+holds the setting's ranges; a query of more cut terms than the setting keeps a range a term.
+Each cut-off counts as its level plus its key's share of that level, so cut-offs in one
+level are apart too. A shared range reads each of its namespaces to the deepest cut-off
+among them and keeps, as it scans, only the postings before the namespace's own, so the
+leg's candidates do not change. A range of one (namespace, term) reads the namespace's
+target and at most a granule either side; a shared range reads, besides, each of its
+namespaces' postings between the namespace's cut-off and the range's deepest.
 
 ## Term statistics
 
@@ -595,12 +628,15 @@ current counts, so a page read again writes the same rows.
 
 A slice's stamp is the write time of its corpus row, which every insert that writes the
 slice's terms writes too, so a reader sees the stamp move with them. A process keeps each
-scope's merged statistics, keyed by the org and its slices, with the stamps it read, and
-serves them for `knowledge_bm25_corpus_ttl_s` after that read, whatever the refresh wrote
-since: an entry is at most that much older than the rollup. A read that finds the same
-stamps adds its terms to the entry; one that finds another replaces it. The cache only
-spares reads: a miss, or a term the entry lacks, reads the rollup, and the merge of a wide
-scope's slices runs off the event loop.
+scope's statistics, each term's merged over each namespace's slices, keyed by the org and
+the scope's slices, with the stamps it read, and serves them for
+`knowledge_bm25_corpus_ttl_s` after that read, whatever the refresh wrote since: an entry is
+at most that much older than the rollup. A read that finds the same stamps adds its terms to
+the entry while the entry stays within the cache's bound, about 40 MB a process, and
+otherwise replaces it, as one that finds another stamp does. An entry weighs its namespaces
+times its terms, and one past the bound alone, a whole org's read of many terms, is not
+kept. The cache only spares reads: a miss, or a term the entry lacks, reads the rollup, and
+the merge of a wide scope's slices runs off the event loop.
 
 A deleted row stays as its key's last version until a merge with cleanup, which ClickHouse
 keeps experimental and Loom does not turn on. So the table keeps a row for every term a
@@ -1034,9 +1070,9 @@ and beside the embeds plans each shard's statement from this process's caches: e
 plan (`vector_codes.slice_stats`, refreshed by the bitmaps' counts each candidate statement
 returns, and read again `knowledge_bm25_corpus_ttl_s` after its last read, so a raised probe
 count or a new generation reaches a caller however often it searches), a statement a shard
-for what the cache misses, and the lexical leg's plan of the whole scope ([the lexical
-leg](#the-lexical-leg)), for the caller's readable share of the scope's code rows as the
-bitmaps count them.
+for what the cache misses, and the lexical leg's plan, each namespace's read of each term at
+the namespace's own boundary ([the lexical leg](#the-lexical-leg)), for the caller's
+readable share of each namespace's code rows as the bitmaps count them, off the event loop.
 
 Each shard planned gets one candidate statement, whatever its slice count, all sent at once
 to the warehouse's search service (`content_search.candidate_sql`). It computes the caller's
@@ -1044,10 +1080,25 @@ readable bitmap of each namespace once, runs the vector leg and the lexical leg 
 bitmaps, and returns each namespace's `placement` row and the bitmaps' counts of its code
 rows. It reads no table by key but its postings ranges: it runs with the keyed-read settings
 (`ch.SHARD_KEYED_READ`), `content_candidate_threads` threads, `LOG_TEXT_CUT` and a query id,
-and its code scan's subquery sets the server's defaults again. A namespace its `placement`
-row does not serve is dropped from the answer as `content_placement.verdict` decides: a
-`restoring` one is left out and named, and a moved one reads the directory again once, then
-refuses.
+and its code scan's subquery sets the server's defaults again. The server's time to plan it
+grows with the scope's namespaces on the shard, each a bitmap and its reads, and the lexical
+leg bounds its cut ranges ([the lexical leg](#the-lexical-leg)). At the default 64 ranges, a
+statement of both legs and five query terms, each cut in every namespace, takes ClickHouse
+26.12 with four CPUs about 0.51 s over 100 namespaces, 0.72 s over 150, 0.93 s over 200 and
+1.22 s over 260; when one of the terms is read to a limit in each namespace, that branch
+adds about 0.15 to 0.3 s. Those times are on empty tables, so planning alone: at the default
+target of 32,768 postings a cut read, the statement over 200 namespaces also reads about 33
+million posting rows. The candidate stage has the deadline less the rescoring and page
+stages' p99, and never less than half the time left after the plan stage, which waits on the
+embeds. So of the whole-org budget's 900 ms a shard has time for about 100 of the org's
+namespaces on it, fewer when terms are read to a limit, and past that the search loses the
+shard's part at the cut-off. At any value of the setting, a statement of both legs and five
+query terms over 240 namespaces holds the server's default parse limits, with four of the
+terms cut and one read to a limit in each namespace and a withheld copy source in each,
+whose subtraction adds the most syntax to the namespace's bitmap. A namespace its
+`placement` row does not serve is dropped from the answer as `content_placement.verdict`
+decides: a `restoring` one is left out and named, and a moved one reads the directory again
+once, then refuses.
 
 The shards' vector candidates are rescored in rounds ([the vector leg](#the-vector-leg)),
 and beside the rounds the best C lexical candidates of all the shards, by their scores over
@@ -1109,11 +1160,12 @@ stalled one every four budgets, an estimate. A shared read counts on no search's
 ([search cost per tenant](failure-and-recovery.md#search-cost-per-tenant)), so one search's
 refusal fails no other. A query with no term long enough to index reads no term statistics,
 as its lexical leg has nothing to read. An answer the deadline cut, a shard or the term
-statistics that failed or a lost vector leg, an early page a caller asked for, and a page
-still short after its last refill round each say so in the knowledge entry of its coverage,
-which names readable namespaces only and never a shard. A namespace a follow-up's
-`placement` row no longer serves is left out and named, as the search reads the directory no
-more.
+statistics that failed or a lost vector leg, an early page a caller asked for, a page still
+short after its last refill round, and a lexical read cut at a namespace's boundary each say
+so in the knowledge entry of its coverage, the first of them that holds, which names
+readable namespaces only and never a shard; after a cut the entry's `lexical` is `capped`
+whichever holds first. A namespace a follow-up's `placement` row no longer serves is left
+out and named, as the search reads the directory no more.
 
 ### Hedging
 
