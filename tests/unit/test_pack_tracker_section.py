@@ -1054,14 +1054,34 @@ def _stored(header: str, blank: bool) -> str:
     return "\n".join([*PACK_HEAD, *PACK_TESTS, *PACK_TRACKER, *inside, *PACK_FILES])
 
 
-@pytest.mark.parametrize("sep", ["\n", "\r\n", "\u2028"], ids=["lf", "crlf", "line_separator"])
+# every line boundary of `str.splitlines`, then whitespace that is none of them
+SEPS = {
+    "lf": "\n",
+    "cr": "\r",
+    "crlf": "\r\n",
+    "vt": "\v",
+    "ff": "\f",
+    "fs": "\x1c",
+    "gs": "\x1d",
+    "rs": "\x1e",
+    "nel": "\x85",
+    "line_separator": "\u2028",
+    "paragraph_separator": "\u2029",
+    "tab": "\t",
+    "two_spaces": "  ",
+    "no_break_space": "\xa0",
+}
+
+
+@pytest.mark.parametrize("sep", list(SEPS.values()), ids=list(SEPS))
 async def test_a_pack_writes_each_row_of_its_tracker_section_as_one_line(
     wired: Any, sep: str
 ) -> None:
     """The section is its header and one line per row, each starting with `- `: every run
     of whitespace in a row's text, a line break of any kind included, is written as one
-    space, with none at the row's end. The `tests` filter of a pack built with those lines
-    answers the head and the tests section."""
+    space, with none at the row's end, in the fact line and in an issue's severity, its
+    bisect outcome and its title alike. The `tests` filter of a pack built with those
+    lines answers the head and the tests section."""
     tests_header = packs.SECTION_HEADERS["tests"]
     wired(
         _Source(
@@ -1073,13 +1093,19 @@ async def test_a_pack_writes_each_row_of_its_tracker_section_as_one_line(
                 },
                 {"number": 8, "title": "another issue title", "severity_level": "major"},
                 {"number": 9, "title": "", "severity_level": "minor"},
+                {
+                    "number": 10,
+                    "title": "a change title",
+                    "severity_level": "major" + sep + "impact",
+                    "bisect_outcome": "CONVERGED" + sep + "early",
+                },
             ],
             pr={
                 "repo": REPO,
                 "number": 77,
                 "is_pr": 1,
                 "has_test": 0,
-                "ci_result": "success\n" + tests_header,
+                "ci_result": "success" + sep + tests_header,
                 "reviewers": [],
                 "labels": [],
             },
@@ -1093,6 +1119,7 @@ async def test_a_pack_writes_each_row_of_its_tracker_section_as_one_line(
         "- open #7 [critical]: an issue title ## Related tests",
         ROW_8,
         "- open #9 [minor]:",
+        "- open #10 [major impact, bisect CONVERGED early]: a change title",
     ]
     assert all(row.splitlines() == [row] and row.startswith("- ") for row in lines[2:])
     pack = "\n".join([*PACK_HEAD, *PACK_TESTS, *lines, *PACK_FILES])
