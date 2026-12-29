@@ -42,8 +42,10 @@ class _Source:
     def __init__(self, *, issues=None, pr=None, down=False) -> None:
         self.issues, self.pr, self.down = issues or [], pr, down
         self.naming_calls: list[list[str]] = []
+        self.reads_loom_calls = 0
 
     async def reads_loom(self) -> bool:
+        self.reads_loom_calls += 1
         return self.on_loom
 
     async def open_issues_naming(self, org, ns, tokens, *, limit=5):
@@ -413,8 +415,9 @@ async def test_a_process_with_no_read_of_the_tracker_links_reads_no_stored_brief
     wired: Any, monkeypatch: pytest.MonkeyPatch, builds: list[dict[str, Any]], code_ns: str
 ) -> None:
     """Which tracker a code namespace is bound to is not known on a process that holds no
-    read of the links: the store check answers Loom's store, the stored brief stays unread
-    and one build is asked for, and a pack leaves its tracker section out with no read."""
+    read of the links: the store check answers Loom's store and asks no source, the stored
+    brief stays unread and one build is asked for, and a pack leaves its tracker section
+    out with no read."""
     src = wired(_Source())
     _links_unread(monkeypatch)
     degradations.begin()
@@ -425,6 +428,7 @@ async def test_a_process_with_no_read_of_the_tracker_links_reads_no_stored_brief
     assert builds == ONE_BUILD
     assert degradations.current() == ["tracker: binding_overrides_unread (RuntimeError)"]
     assert await packs._tracker_lines(ORG, code_ns, 77, SYMS) == [] and src.naming_calls == []
+    assert src.reads_loom_calls == 0
 
 
 async def test_a_kept_read_of_the_tracker_links_decides_while_its_refresh_fails(
@@ -450,11 +454,11 @@ async def test_a_process_with_an_unread_repository_registry_reads_no_stored_brie
     wired: Any, monkeypatch: pytest.MonkeyPatch, builds: list[dict[str, Any]]
 ) -> None:
     """The operator's map binds through the repository registry, so while it is unread
-    the store check answers Loom's store: the stored brief stays unread and one build is
-    asked for."""
+    the store check answers Loom's store and asks no source: the stored brief stays unread
+    and one build is asked for."""
     from server.code.domain.index import repos
 
-    wired(_Source())
+    src = wired(_Source())
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     monkeypatch.setattr(repos, "_registry_loaded", False)
     degradations.begin()
@@ -463,6 +467,7 @@ async def test_a_process_with_an_unread_repository_registry_reads_no_stored_brie
     served = await _read(repo, ORG, NS)
     assert repo.reads == [] and served == brief._Served(None, "missing")
     assert builds == ONE_BUILD and degradations.current() == []
+    assert src.reads_loom_calls == 0
 
 
 @pytest.mark.parametrize("request_of", REFUSED)

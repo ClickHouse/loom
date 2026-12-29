@@ -36,9 +36,10 @@ import fnmatch
 import json
 import logging
 import math
+import sys
 import time
 from collections.abc import Collection
-from typing import Any
+from typing import Any, Final
 
 from server.code.domain.index import repos
 from server.observability import degradations
@@ -95,6 +96,8 @@ _OVERRIDES: dict[tuple[str, str], str] = {}
 BRANCH_OF_KEY = "qa_branch_of"  # storage key
 _BRANCH_OF: dict[tuple[str, str], str] = {}
 _OVERRIDES_AT = -math.inf  # the first call reads
+# Older than any interval and still a time: a read is held, and the next call reads again.
+_READ_AGAIN: Final = -sys.float_info.max
 # Bumped by `forget_links`: a refresh whose read started before it may hold the rows
 # just emptied, so it keeps nothing.
 _FORGOTTEN = 0
@@ -110,9 +113,10 @@ async def refresh_overrides(*, force: bool = False) -> bool:
     `forget_links` discards the first read); never raises — a directory that cannot be
     read keeps the last snapshot. The snapshot is every request's, so the read runs outside
     a best-effort block. Answers whether this process holds a read of the links when it
-    returns: true inside the interval, after a read that landed, after a failed read with
-    an earlier one kept, and with no ClickHouse client connected, where nothing is read;
-    false when no read is held, after a failed read with none kept or a discarded one."""
+    returns: true inside the interval, after a read that landed, after a failed or
+    discarded read with an earlier one kept, and with no ClickHouse client connected,
+    where nothing is read; false when no read is held, after a failed or discarded read
+    with none kept."""
     global _OVERRIDES, _BRANCH_OF, _OVERRIDES_AT, _AFTER_WRITE
     now = time.monotonic()
     if not force and now - _OVERRIDES_AT < float(settings.code_repos_refresh_seconds):
@@ -128,7 +132,8 @@ async def refresh_overrides(*, force: bool = False) -> bool:
             with shared_work(), own_write_reads() if after_write else contextlib.nullcontext():
                 rows = await code_index().state_values_for_keys([OVERRIDE_KEY, BRANCH_OF_KEY])
             if forgotten != _FORGOTTEN:
-                _OVERRIDES_AT = -math.inf  # the next call reads again
+                # the next call reads again; a read held before this one stays held
+                _OVERRIDES_AT = min(_OVERRIDES_AT, _READ_AGAIN)
                 continue
             _OVERRIDES, _BRANCH_OF = rows[OVERRIDE_KEY], rows[BRANCH_OF_KEY]
             _OVERRIDES_AT = now
@@ -138,7 +143,7 @@ async def refresh_overrides(*, force: bool = False) -> bool:
     except Exception as e:  # noqa: BLE001 — keep the last snapshot
         degradations.partial("tracker", "binding_overrides_unread", e)
         log.warning("qa bindings: override refresh failed, keeping %d: %s", len(_OVERRIDES), e)
-    # a failed read answers by an earlier one; a read `forget_links` discarded leaves none held
+    # a read that failed, or one `forget_links` discarded: held only if an earlier one is
     return _OVERRIDES_AT > -math.inf
 
 
