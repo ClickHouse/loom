@@ -448,7 +448,7 @@ def cases() -> list[Case]:
             # of that turn by its id follows.
             rows_by_substring(
                 {
-                    "countIf(t.evidence_id = s.evidence_id)": [
+                    "countIf(t.evidence_id = s.turn)": [
                         {"namespace": NS, "session_id": "s1", "chunk_index": 0, "links": 1}
                     ]
                 }

@@ -244,18 +244,21 @@ async def with_parent_classes(
 # the class memory.ask's probation holds (`held`), how many of its links name a turn
 # (`links`) and how many of those turns were found (`found`). A link names its chunk by
 # the lead of its table's sorting key and is read under FINAL, where a retired link's
-# tombstone wins. A capture stores its turns under the agent, the user and the session
-# of its chunks, which lead the evidence table's sorting key after the namespace, so the
-# turns are read by id under `{writers}`, those three of each chunk's own row: the read
-# opens the granules of those sessions, where an id alone would read the id of every
-# turn of the namespace. They are read with no FINAL, each by the class of its latest
-# version. No text column is read: the statement serves no row.
+# tombstone wins; one that names no turn is left out, by the column and not by the name
+# the turn's id is selected under. A turn the read did not find joins a row of defaults
+# (`join_use_nulls = 0`), whose id is no turn's and whose class holds nothing. A capture
+# stores its turns under the agent, the user and the session of its chunks, which lead
+# the evidence table's sorting key after the namespace, so the turns are read by id
+# under `{writers}`, those three of each chunk's own row: the read opens the granules of
+# those sessions, where an id alone would read the id of every turn of the namespace.
+# They are read with no FINAL, each by the class of its latest version. No text column
+# is read: the statement serves no row.
 _COPIED_TURNS_SQL = f"""
     SELECT s.namespace AS namespace, s.session_id AS session_id,
            s.chunk_index AS chunk_index, max(t.held) AS held,
-           count() AS links, countIf(t.evidence_id = s.evidence_id) AS found
+           count() AS links, countIf(t.evidence_id = s.turn) AS found
     FROM (
-        SELECT namespace, session_id, chunk_index, assumeNotNull(evidence_id) AS evidence_id
+        SELECT namespace, session_id, chunk_index, assumeNotNull(evidence_id) AS turn
         FROM loom.memory_chunk_sources FINAL
         WHERE org = {{org:String}}
           AND namespace IN {{nss:Array(String)}}
@@ -281,8 +284,9 @@ _COPIED_TURNS_SQL = f"""
           )
         GROUP BY namespace, evidence_id
     ) AS t
-    ON t.namespace = s.namespace AND t.evidence_id = s.evidence_id
+    ON t.namespace = s.namespace AND t.evidence_id = s.turn
     GROUP BY namespace, session_id, chunk_index
+    SETTINGS join_use_nulls = 0
 """
 # The chunks among `{chunks}` that copy a held turn, each turn read by its id alone, which
 # reads the id of every turn of the namespaces. It is the read of the chunks the
@@ -414,7 +418,10 @@ async def held_by_copied_turns(
         },
     )
     held_chunks = {_chunk_of(t) for t in turns if t["held"]}
-    unfound = {_chunk_of(t) for t in turns if int(t["found"]) < int(t["links"])} - held_chunks
+    # The read answers every namespace of the call for each session and index: a chunk
+    # the call did not ask about costs no read by id.
+    short = {_chunk_of(t) for t in turns if int(t["found"]) < int(t["links"])}
+    unfound = (short & unclassed.keys()) - held_chunks
     if unfound:
         by_id = await ch.query_all(
             _COPIED_HELD_SQL,

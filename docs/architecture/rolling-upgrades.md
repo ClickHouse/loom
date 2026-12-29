@@ -26441,19 +26441,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       has no live row: a link names its chunk by session and index, which every request
       counts from 0, so that link can be another request's, and the row is the record of
       its own. A chunk of a long value is judged by its memory's rows, and by its own
-      class only when no live row of its memory is found. A chunk whose row stores `''`,
-      as every chunk N-1 wrote does, N reads by the turns its links name, as N-1 does, and
-      also when its memory has a live row, where N-1 reads no turn; N holds it when either
-      read does, and one ask reads those turns once for a chunk. N reads them under the
-      agent, the user and the session of the chunk's own row, where its capture stored
-      them. A chunk with a turn that read did not find, and that it does not hold, N reads
-      once more by the ids of its turns alone, as N-1 reads every such chunk: a link of it
-      names a turn another writer's request stored, or N-1's retry of a failed chunk write
-      cut it again, which stores a chunk under the text of its session before the first
-      colon and under no user when its turns had several. So N holds every chunk without a
-      class that N-1 holds by its turns. While both builds serve, the same question can be
-      answered from a chunk on N-1 that N holds, and from a chunk of Loom's own class on N
-      that N-1 holds for a link another request wrote. With stored answers on
+      class only when no live row of its memory is found; it copies no turn, so N reads
+      none for it, where N-1 holds one with no live row of its memory when a link at its
+      session and index names an `external` turn. A chunk of a conversation whose row
+      stores `''`, as every such chunk N-1 wrote does, N reads by the turns its links
+      name, as N-1 does, and also when its memory has a live row, where N-1 reads no turn;
+      N holds it when either read does, and one ask reads those turns once for a chunk. N
+      reads them under the agent, the user and the session of each chunk row of the read,
+      where a capture stored its chunk's turns. A chunk with a turn that read did not
+      find, and that it does not hold, N reads once more by the ids of its turns alone, as
+      N-1 reads every such chunk: a link of it names a turn another writer's request
+      stored, or N-1's retry of a failed chunk write cut it again, which stores a chunk
+      under the text of its session before the first colon and under no user when its
+      turns had several. So N holds every chunk of a conversation without a class that N-1
+      holds by its turns. While both builds serve, the same question can be answered from
+      a chunk on N-1 that N holds, and from a chunk of Loom's own class on N that N-1
+      holds for a link another request wrote. With stored answers on
       (`LOOM_MEMORY_ASK_PRECEDENTS`, off by default), an answer an earlier build stored
       from a chunk N holds is still served by the lookup that runs before retrieval until
       a write to its namespace or its age

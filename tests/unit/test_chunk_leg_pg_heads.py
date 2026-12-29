@@ -907,6 +907,100 @@ async def test_a_turn_not_stored_under_its_chunk_s_row_is_read_by_its_id(
     assert ["writers" in params for _sql, params, _rows in ch.answers] == [True, False][:reads]
 
 
+def _link(session: str, index: int, turn: int | None, key: str = "") -> str:
+    """A link at `chunk:<session>:<index>` under the memory key `key` that names evidence
+    turn `turn`, or no turn."""
+    evidence_id = "NULL" if turn is None else f"'00000000-0000-0000-0000-{turn:012x}'"
+    return (
+        "INSERT INTO loom.memory_chunk_sources (org, namespace, session_id, chunk_index, "
+        "content_sha256, memory_key, evidence_id) VALUES "
+        f"('{_ORG}', '{_NS}', '{session}', {index}, repeat('c', 64), '{key}', {evidence_id})"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("nulls", [False, True], ids=["join_use_nulls=0", "join_use_nulls=1"])
+@pytest.mark.parametrize(
+    ("more", "counted", "held"),
+    [
+        ([_link("s9", 0, None)], (1, 1), False),
+        ([_link("s9", 0, 1, "k2")], (2, 2), False),
+        (
+            _copied_turn("s9", 0, 2, "external", sha="b", stored_under=("other", "u", "s9")),
+            (2, 1),
+            True,
+        ),
+    ],
+    ids=["a_link_that_names_no_turn", "a_turn_linked_under_two_keys", "a_turn_stored_elsewhere"],
+)
+async def test_the_keyed_read_counts_the_links_that_name_a_turn_and_the_turns_it_found(
+    more: list[str], counted: tuple[int, int], held: bool, nulls: bool
+) -> None:
+    """`chunk:s9:0` copies turn 1, stored `extracted` under the writer of its row, and
+    has one more link. The keyed read answers how many of the chunk's links name a turn
+    and how many of those turns it found, and the read by id follows only when a turn
+    was not found: not for a link that names no turn, nor for the same turn linked under
+    a second memory key, and once for a turn stored under another agent, which holds the
+    chunk because it stores `external`. The statement pins how its join fills a turn it
+    did not find, so the counts are the same under a server profile that fills NULL.
+    Fails when a link that names no turn is counted, or counted as a turn not found,
+    which costs the read by id on every ask of such a chunk."""
+    from server.memory.domain import probation
+    from server.memory.store import lookups
+
+    ch = RecordedCH(
+        *(["SET join_use_nulls = 1"] if nulls else []),
+        ddl("memory_chunk_sources"),
+        ddl("memory_evidence"),
+        *_copied_turn("s9", 0, 1, "extracted"),
+        *more,
+    )
+    with probation.holding_out(True):
+        judged = await lookups.held_by_copied_turns(
+            [_unclassed_row("s9", 0)], org=_ORG, namespace=_NS, ch=ch
+        )
+    assert [bool(r.get("parent_unattested_external")) for r in judged] == [held]
+    (keyed,) = ch.answers[0][2]
+    assert (int(keyed["links"]), int(keyed["found"])) == counted
+    assert len(ch.answers) == (2 if counted[1] < counted[0] else 1)
+
+
+@pytest.mark.asyncio
+async def test_a_chunk_the_call_holds_no_row_of_costs_no_read_by_id() -> None:
+    """The keyed read answers each namespace of the call for each session and index of
+    it, so over rows of two namespaces it can answer a chunk no row of the call names.
+    Such a chunk with a turn not found is not read by id. Fails when the read by id,
+    which reads the id of every turn of the namespaces, is sent for a chunk the call
+    holds no row of."""
+    from server.memory.domain import probation
+    from server.memory.store import lookups
+
+    def answer(namespace: str, session: str, index: int, found: int) -> dict[str, Any]:
+        chunk = {"namespace": namespace, "session_id": session, "chunk_index": index}
+        return {**chunk, "held": 0, "links": 1, "found": found}
+
+    sent: list[dict[str, Any]] = []
+
+    class _KeyedCH(StubCH):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+            sent.append(dict(params or {}))
+            # The call's two chunks, each turn found, and the chunk of `other` at the
+            # first row's session and index, which the call did not ask about.
+            return [
+                answer(_NS, "s9", 0, 1),
+                answer("other", "s8", 1, 1),
+                answer("other", "s9", 0, 0),
+            ]
+
+    ch = _KeyedCH()
+    rows = [_unclassed_row("s9", 0), {**_unclassed_row("s8", 1), "namespace": "other"}]
+    with probation.holding_out(True):
+        judged = await lookups.held_by_copied_turns(rows, org=_ORG, namespace=_NS, ch=ch)
+    assert [bool(r.get("parent_unattested_external")) for r in judged] == [False, False]
+    assert [sorted(params["nss"]) for params in sent] == [sorted([_NS, "other"])]
+
+
 @pytest.mark.asyncio
 async def test_a_chunk_row_that_names_no_writer_fails_the_read_of_its_turns() -> None:
     """The read of a chunk's turns is keyed on the writer of its row. A row that carries
