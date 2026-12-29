@@ -25153,7 +25153,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       them on its next pin of a row and reads the versions N wrote; no step is needed.
       `tests/unit/test_pin_keeps_source.py` checks N's side; the mixed-version gate does
       not check this rule. A class the request sends back as a read of the row names it
-      is kept on N, not stored as sent (rule 1049).
+      is kept on N, not stored as sent (rule 1050).
 
 1009. **A tracker binding on Loom's store reads link tables**
       (`500_tracker_link_tables_gate.sql`, no statement;
@@ -26274,7 +26274,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_sources.py` and `tests/unit/test_rolling_sweep.py` check
       the gate, and the mixed-version gate does not check this rule.
 
-1049. **The class a memory row names when it is served with a decision record's people**
+1050. **The class a memory row names when it is served with a decision record's people**
       (no migration; `source_class` on `memory.get`, `memory.get_by_id`, a `memory.search`
       hit and every other read that serves a memory row of any type with a decision's
       `decision_maker` and `owner`). N names the copied class the decision's active record
