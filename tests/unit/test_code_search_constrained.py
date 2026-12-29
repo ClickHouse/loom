@@ -1,11 +1,10 @@
 """Constrained and scoped code.search.
 
 A `pattern` / path filter narrows both legs' pools BEFORE ranking: the
-predicates sit in the plain WHERE next to the identity keys (never
-PREWHERE), the pool is pre-counted and refused over the
-file cap, the memo key carries the fields, calibration knows the pool was
-filtered, and an unset scope leaves every statement byte for byte as it
-was.
+predicates sit in the plain WHERE next to the identity keys, the pool is
+pre-counted and refused over the file cap, the memo key carries the
+fields, calibration knows the pool was filtered, and an unset scope
+leaves every statement byte for byte as it was.
 """
 
 from __future__ import annotations

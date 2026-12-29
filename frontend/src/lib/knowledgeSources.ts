@@ -4528,8 +4528,8 @@ export function linearTeams(f: SourceForm): boolean {
 
 /** Why the new shared source the form adds is never mined, shown in place of its mining
  *  control, whose choice the add then leaves out: a rolling source whose copies each have
- *  their own readers (`addedPerItem`), whose decisions would outlive its copies in the
- *  namespace's mirror; "" when it may be mined, any other rolling one by its own switch. */
+ *  their own readers (`addedPerItem`), which the server never mines under a window (its
+ *  `mining.refusal`); "" when it may be mined, any other rolling one by its own switch. */
 export function addedNotMined(f: SourceForm): string {
   return isRolling({ kind: f.kind }) && addedPerItem(f) ? ROLLING_NOT_MINED : "";
 }

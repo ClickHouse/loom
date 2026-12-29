@@ -1593,7 +1593,10 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
     "content.placement": (
         "a namespace's ids, generation, state and cell, and its org and namespace names"
     ),
-    "content.metering": "hourly counts per namespace and metric; no document or person",
+    "content.metering": (
+        "counts per namespace, metric and hour, or minute for the drain's settled queue rows; "
+        "no document or person"
+    ),
     "content.writer_epochs": "a writer bucket's epochs per namespace; ids and times only",
     "content.pass_marks": "the passes' watermarks and marks per namespace; no document",
     "content.embed_queue": (
@@ -1649,8 +1652,9 @@ CONTENT_MASKS: dict[str, tuple[str, ...]] = {
 #                                       itself. Not counted here: a namespace
 #                                       erasure keeps the rollup's namespace
 #                                       rows, as it keeps the events.
-#   subject_last_seen.delete         — an end user's newest-call row: an
-#                                       identifier, no memory content.
+#   subject_last_seen.delete         — the newest-call rows of the subjects
+#                                       that name the user: an identifier and a
+#                                       time, no memory content.
 #   consolidated.tombstone           — loom.memory rows under another identity,
 #                                       their search rows, code links and event
 #                                       refs. The memory and search rows count

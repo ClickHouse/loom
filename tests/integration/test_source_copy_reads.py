@@ -1,8 +1,9 @@
 """A document source's reads of its stored copies against a real ClickHouse. A full read
 pages through every copy once, reads at most three rows of loom.documents per copy and
 at most half again the rows of loom.chunks and loom.chunk_supersessions the source
-holds; a read of named addresses reads near those addresses alone; and the chunk rows a
-full read takes grow with the copies, not with their square.
+holds; a read of named addresses reads near those addresses alone; a read of named item
+ids answers their searchable copies alone; and the chunk rows a full read takes grow with
+the copies, not with their square.
 
 LOOM_COPY_READS_COPIES sets the copies of the first test (200,000 unless set). At
 1,000,000 it reads a source at the scale the pages are built for:
@@ -236,3 +237,27 @@ async def test_the_chunk_reads_grow_with_the_copies(
     # namespace's retired ingestions per page would be four times.
     small, large = read[pages * page], read[2 * pages * page]
     assert large <= 3 * small, read
+
+
+async def test_a_read_by_item_id_answers_the_searchable_copies_of_those_ids(
+    ch_client: Any,
+) -> None:
+    """Fails when a read of copies by item id leaves out a searchable copy of an id it
+    names, or answers a copy of an id it does not name, of another org, or whose chunks are
+    retired."""
+    org, other = unique_org("copy-reads"), unique_org("copy-reads")
+    for owner in (org, other):
+        _write_copies(ch_client, owner, 0, 10)
+        _write_chunks(ch_client, owner, 10, version="1")
+    # The chunks of f0, f4 and f8 are retired.
+    _retire_chunks(ch_client, org, 10, versions="[1]", every=4)
+    client = get_client()
+    await client.connect()
+    try:
+        found = await sources.copies_of_files(org, NS, TAG, ["f1", "f4", "f5", "f99"], ch=client)
+    finally:
+        await client.disconnect()
+    assert sorted((c["file_id"], c["source_uri"], c["source_revision"]) for c in found) == [
+        ("f1", "https://docs.example.com/d/00000001", "r1"),
+        ("f5", "https://docs.example.com/d/00000005", "r1"),
+    ]

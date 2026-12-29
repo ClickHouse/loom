@@ -28,6 +28,7 @@ import { isOpAbsent } from "../lib/opAbsent";
 import { goToConnectionConsent } from "../lib/navigation";
 import { urlParam, useStore } from "../lib/state";
 import { PROVIDER_LABELS } from "../lib/connections";
+import { clearConnectionRefusal, readConnectionRefusal, refusalWords } from "../lib/connectionRefusal";
 import { canCallOwnConnections, isOwnPerson } from "../lib/ownConnections";
 import { utcDate, utcTime } from "../lib/format";
 import { coveredWords } from "../lib/sourceCovering";
@@ -84,7 +85,7 @@ export function ConnectedAccounts() {
       ) : (
         <p role="status" className="text-sm text-text-muted">
           {isAuthDisabled()
-            ? "Sign-in is off on this server. Connected accounts need it (LOOM_AUTH_REQUIRED=true and an identity provider other than single-user)."
+            ? "Sign-in is off on this server. Connected accounts need a sign-in, and a password sign-in is enough: an operator sets LOOM_AUTH_REQUIRED=true, with LOOM_IDENTITY_PROVIDER unset or not single-user."
             : "Sign in with a personal account to manage connected accounts."}
         </p>
       )}
@@ -130,6 +131,14 @@ function OwnConnections({
   const [reading, setReading] = useState(true);
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState<{ kind: ConnectionKind; disconnect: boolean } | null>(null);
+  // A provider's refusal of the consent this page load returned from, shown on its row while
+  // this list stays mounted. Its cookie is cleared once the list mounts, so a later visit, a
+  // reload or a list mounted for another person reads none.
+  const [refusal, setRefusal] = useState(readConnectionRefusal);
+  useEffect(clearConnectionRefusal, []);
+  // Whether the refused provider read as connected when the list was first read. A later read
+  // that finds it connected when it was not means it connected since, and the refusal ends.
+  const connectedWhenRefused = useRef<boolean | null>(null);
   const busyRef = useRef(false);
   const navSeq = useStore((s) => s.navSeq);
   const asked = urlParam("kind");
@@ -147,6 +156,12 @@ function OwnConnections({
   useEffect(() => {
     if (connections !== null) onConnections(connections);
   }, [connections, onConnections]);
+  useEffect(() => {
+    if (!refusal || connections === null) return;
+    const connected = connections.some((row) => row.kind === refusal.kind && row.connected);
+    if (connectedWhenRefused.current === null) connectedWhenRefused.current = connected;
+    else if (connected && !connectedWhenRefused.current) setRefusal(null);
+  }, [refusal, connections]);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -206,6 +221,7 @@ function OwnConnections({
           });
           if (!confirmed || !current()) return;
         }
+        if (refusal?.kind === entry.kind) setRefusal(null);
         const result = await startConnection(entry.kind, { signal: actions.current?.signal });
         if (current()) goToConnectionConsent(result.authorization_url);
       }
@@ -244,10 +260,19 @@ function OwnConnections({
                 : null;
             // A stored connection the server cannot use now is still the one a connect replaces.
             const kept = !!entry && (entry.connected || !!entry.stored);
+            const refused = refusal?.kind === kind ? refusalWords(PROVIDER_LABELS[kind], refusal) : null;
+            const refusalId = `connection-${kind}-refusal`;
+            const hintId = `connection-${kind}-refusal-hint`;
             return (
               <li key={kind} className="flex flex-wrap items-center gap-3 py-4">
                 <div className="min-w-0 flex-1 basis-40">
-                  <SectionHeading id={`connection-${kind}`} label={PROVIDER_LABELS[kind]} level={2} focusable />
+                  <SectionHeading
+                    id={`connection-${kind}`}
+                    label={PROVIDER_LABELS[kind]}
+                    level={2}
+                    focusable
+                    describedBy={refused ? (refused.hint ? `${refusalId} ${hintId}` : refusalId) : undefined}
+                  />
                   {entry?.connected && entry.account_email && (
                     <p className="m-0 break-all text-sm text-text-muted">{entry.account_email}</p>
                   )}
@@ -275,6 +300,21 @@ function OwnConnections({
                     </p>
                   )}
                   {unavailable && <p className="m-0 mt-1 text-sm text-text-muted">{unavailable}</p>}
+                  {refused && (
+                    <>
+                      {/* Not an alert: focus moves to the heading as the list draws, which cuts an
+                          alert off, and a list drawn again after Retry would repeat it. The heading's
+                          description reads the line and its hint when it takes focus. */}
+                      <p id={refusalId} className="m-0 mt-1 break-words text-sm text-danger">
+                        {refused.line}
+                      </p>
+                      {refused.hint && (
+                        <p id={hintId} className="m-0 mt-1 text-sm text-text-muted">
+                          {refused.hint}
+                        </p>
+                      )}
+                    </>
+                  )}
                 </div>
                 {entry && (
                   <div className="flex flex-wrap gap-2">

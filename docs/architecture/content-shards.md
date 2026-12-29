@@ -1502,11 +1502,12 @@ model, retiring the space built so far, and the next boot on the new setting poi
 forward again. After a rollout, restarting one replica starts any switch the old replicas
 left behind.
 
-A step (`advance`) takes the next of these, and is safe to repeat or to run twice at once.
-Each pass of the embedding drain steps every switching row of the cell, one at a time under
-the `content-model-switch` lease, skipping the orgs the cell takes no work from
-(`step_all`), so a namespace with no writes still takes its steps. A step runs its
-statements on each shard's writer service ([warehouse
+A step (`advance`) takes the next of these, and is safe to repeat; two steps at once may
+each queue a chunk at their own time while the process cannot embed the serving model, and
+the drain may then embed it twice. Each pass of the embedding drain steps every switching
+row of the cell, one at a time under the `content-model-switch` lease, skipping the orgs the
+cell takes no work from (`step_all`), so a namespace with no writes still takes its steps. A
+step runs its statements on each shard's writer service ([warehouse
 services](content-directory.md#warehouse-services)), since it writes what its reads decide:
 
 1. A row that retires models: once a read of the row confirms it still retires them, the
@@ -1527,15 +1528,17 @@ services](content-directory.md#warehouse-services)), since it writes what its re
    space never holds, and each live chunk without a new vector, queueing under the new model
    those with no row under it, queued or parked, that have a serving vector or are queued
    for one: beside its queue row under the serving model, at that row's time, so the drain
-   reads them together, else at their version's own time, so they drain behind the
-   namespace's new writes. A chunk outside its org's embedding cap has neither and is never
-   queued. The same statement reads both models' counts of chunks without a vector in
-   `metering` ([unembedded chunks](#unembedded-chunks)), and the step writes the deltas that
-   move them to what it found. The counts are approximate, and no step decides on one: the
-   statement does not read its tables at one instant, and a drain's vectors and its delta
-   are two inserts, so a drain that lands during the read leaves a count off by the chunks
-   it embeds, and two steps that read at once write the same delta twice. The next exact
-   read narrows the drift.
+   reads them together, or at the step's time while the process cannot embed the serving
+   model, whose rows the drain never takes ([backpressure](#backpressure)), else at their
+   version's own time, so they drain behind the namespace's new writes. A chunk outside its
+   org's embedding cap has neither and is never queued. The same statement reads both
+   models' counts of chunks without a vector in `metering`
+   ([unembedded chunks](#unembedded-chunks)), and the step writes the deltas that move them
+   to what it found. The counts are approximate, and no step decides on one: the statement
+   does not read its tables at one instant, and a drain's vectors and its delta are two
+   inserts, so a drain that lands during the read leaves a count off by the chunks it
+   embeds, and two steps that read at once write the same delta twice. The next exact read
+   narrows the drift.
 3. Once no live chunk has a serving vector and no new one, a refused one aside, so the new
    space holds every chunk the serving one does that it can, one compare-and-set names the
    new model alone and retires the old one, and the step deletes it as in 1. Only the step
@@ -1888,8 +1891,9 @@ decision under sequential consistency.
 
 The writer sets a queue row's `ins_time`, one time for each model's row of a chunk, so a
 chunk's rows sit side by side and a retried or replayed insert names the same rows. A
-requeued chunk takes the time of its row under the serving model, else its version's own
-time, so a namespace's new writes drain ahead of its backfill.
+requeued chunk takes the time of its row under the serving model, or the step's time when
+the drain cannot take that row, else its version's own time, so a namespace's new writes
+drain ahead of its backfill.
 
 A batch takes up to `content_embed_drain_batch_chunks` (1,000) of the picked chunks and:
 
@@ -1926,6 +1930,16 @@ A batch takes up to `content_embed_drain_batch_chunks` (1,000) of the picked chu
    rows, landed or dropped, and takes back the count of each dropped vector, before the next
    namespace's call. The delete goes first, so a count is never taken back for a row a
    failed delete left queued.
+
+Each delete of settled queue rows, in step 1 or step 4, meters the rows it deleted that were
+the org's backlog ([backpressure](#backpressure)) as `embed_queue_settled`, per namespace,
+in the minute it ran: the org's share of the drain, which backpressure reads from a given
+minute. Those are the rows under the namespace's serving model or, while the process cannot
+embed that model, the rows under the model it switches to that have a row under the serving
+model at their time, which the drain counts before the delete. A namespace has at most a row
+for each minute the drain settled any such row in, and a row leaves a day after its minute
+(`016_settled_metering_ttl.sql`). Other rows, such as a switch's backfill, are not metered,
+nor are the rows of a retired id, which no drain work settled.
 
 An embedder that fails ends the pass once what it already sent has landed: the rest stays
 queued, the queue grows while it is down and drains once it answers. A call held for its
@@ -2002,6 +2016,116 @@ keeps with the slice's statistics (`vector_codes.slice_stats`), and names the na
 that count chunks in its `coverage`: the knowledge leg's `partial` entry, reason
 `unembedded`, with those namespaces, some of whose chunks only their words find. The search
 reads no `embed_queue` row and adds nothing to its candidate statement.
+
+## Change feeds
+
+A Drive folder source in a content namespace reads its changes from Drive's change list in
+place of the `modifiedTime >` listing every other folder source runs
+(`server/knowledge/app/source_sync_content.py`); a source in any other namespace, and every
+other kind of source, keeps its turn. The source's sync state in `loom.cursors` keeps the
+change list's page token of each corpus it reads: the account's own, which brings the items
+of the shared drives the account is a member of, and each shared drive item's.
+
+A turn walks the folders its items reach, then reads each corpus's changes from its token,
+an even share each of `content_source_feed_changes_per_turn` (10,000), up to the page that
+passes it. The account's own corpus leaves out the files of a shared drive an item names,
+which that drive's corpus reports. A changed file an item reaches is handled as a listed
+one, newest first, an unchanged revision skipped. A file the list reports removed (deleted,
+or no longer visible to the account), in the trash, or reached by no item has its copy
+retired once a lookup confirms it gone; the turn reads those files' copies alone, at the
+address the list gave or, for a removal that came with no file, by the file's id
+(`sources.copies_of_files`). A folder that appeared under a recursive item since the tokens
+last moved keeps its files' change times, so the turn lists it whole; one that left, or one
+holding more files than a reconciliation's query lists, starts a reconciliation, or, while
+one runs, another once it ends. The tokens move only once every change the turn read was
+handled, so a turn cut short reads the same changes again. A token Drive no longer honours
+(400 or 410) drops them all, and the next turn reconciles. A folder or shared drive item the
+account no longer sees (404) is noted as a listing notes a shared drive it left: the other
+corpora go on, and the turn retires nothing. A Drive push delivery still asks for a turn,
+which then reads the change list; Notion's and Linear's webhooks carry no cursor and keep
+asking for turns of the sources they name, mapped through the registration their address
+names ([source push](source-push.md)).
+
+A reconciliation is a full listing that may take many turns. It runs when a corpus has no
+token (the first turn, a shared drive item added, a token refused), on a full sync request
+(one made while a reconciliation runs starts it again) or a released held file, and whenever
+a full listing is due as on any other folder source, every
+`knowledge_source_sync_full_interval_seconds` (a day), which keeps the deletion clock within
+its bound. Begun for any of these, it drops the tokens and takes new ones before its first
+listing; one a moved folder starts keeps them, as their list has no gap. Either reads the
+change list beside its listing on every turn, so a change made while it runs is read then.
+It lists the files changed after its cursor, each query cut once it holds more than
+`content_source_reconcile_query_files` (5,000) files and more than one stamp: a cut query
+has listed every file up to the stamp before its last file's, and one whose files past the
+cap share one stamp, which no cut divides, pages on until a later stamp comes. The cursor
+moves there once the turn handled every file it listed. Each turn that moves the cursor
+retires the stored copies whose revision falls in the span it listed and that it did not
+list, once a lookup confirms each gone: a file's revision only moves forward, so such a
+copy's file has changed since, and a later turn lists it, or has left the source. The turn
+whose listing is whole to its end ends the reconciliation; a source's listing counts as
+running until then. A reconciliation whose first turn lists whole is a full turn, as on any
+other source; one over many turns records a full listing as of when it started, unless an
+item was lost or a corpus's token was taken after its first turn, and then another follows.
+A folder that moves while one runs leaves it going: the move came after it started, so its
+full listing still holds as of then, and the next one, which starts as it ends, retires the
+copies the folder took out of the spans already listed.
+
+## Backpressure
+
+A sync turn of a source in a content namespace does not start while its org's backlog passes
+a bound (`server/knowledge/app/content_sync.py`):
+
+- its embedding backlog passes `content_embed_backlog_pause_hours` (6) hours of its share of
+  the drain: its queue rows on its shards under each namespace's serving model, parked rows
+  left out, over the rows the drain settled for it per hour (`embed_queue_settled`, metered
+  by the minute). The writer queues every chunk it writes under the serving model; a
+  switch's backfill, queued under the new model alone at its versions' own times, is not
+  counted: new writes drain ahead of it and its chunks have serving vectors, so a pause for
+  it would stop the org's sync and protect nothing. Nor are rows under a serving model the
+  process cannot embed, which wait for the switch's flip to delete them, as no pause brings
+  it sooner: a namespace switching away from such a model counts the rows the writer queued
+  under the new model, those with a row under the serving model at their time (the switch
+  queues its own at its step's time), and a namespace waiting for its switch counts none
+  (`content_backpressure.backlog_models`). On each shard the rate counts the minutes that
+  began since its oldest such row there was queued, over the last hour at most: the drain
+  could take each such row from its queued time and takes an org's newest rows first, so the
+  org has had rows waiting there since then, and rows settled before then belong to a
+  backlog that had drained. A shard read over less than a drain pass
+  (`content_embed_drain_pass_seconds`) is left out, as its rows may wait for the drain's
+  next turn there. Rows the drain settles none of make the backlog unbounded, so with the
+  embedder down the org's turns wait until it answers. An org whose daily token budget is
+  spent is not paused for it: its chunks wait for the next day and stay lexical;
+- its oldest open job of the ingest and transcribe lanes has waited
+  `content_extract_backlog_pause_hours` (1).
+
+An org whose backlog cannot be read pauses as unread (`backlog_unread`), logged: every org
+of the pass when the extraction lanes cannot be read, else that org alone, as does an org
+whose spend against its budget cannot be read, while the pass goes on with the other orgs
+and with every source outside a content namespace.
+
+A pass reads which of its sources are in content namespaces in one Postgres statement, then
+their orgs' backlogs once: a statement on each shard of each such org, and one per lane
+filtered to those orgs. A prompt turn reads its own source's, once per pass for each
+namespace and org. A paused source records the pause in its sync state under `backpressure`:
+the backlog, its hours (null when unbounded), the bound and since when; the next turn that
+runs drops it. A pause writes and drops nothing else: the changes a turn would have read
+stay in the change list or the listing, and the queued chunks stay queued. A pass never
+pauses a mirrored source, which no prompt turn serves: its copies are read only under a
+permission listing younger than `knowledge_source_acl_stale_seconds`, which a paused turn
+would let lapse.
+
+Each turn of such a source also holds one of its org's `content_sync_org_turns` (4) turn
+slots, the leases `content-turn-slot:<org>:<n>`, tried once each from one drawn at random. A
+slot is a lease row, so the claim is counted across the cell; it is renewed while the turn
+runs, and a killed holder's slot frees when its lease lapses, at the turn lease's TTL. While
+every slot is held, the org's other sources wait for a later pass, and no other turn of the
+org starts in that process until one of its turns there ends.
+`knowledge_source_sync_concurrency` stays each process's cap. A source in any other
+namespace takes no slot and is never paused.
+
+The sync and request workers and `loom knowledge sync` pass these as the pass's content gate
+(`source_sync.ContentGate`). ClickHouse-only and Lite have no content namespace, and the
+gate sends them no statement.
 
 ## Registries
 
