@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Collection
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom.file_intent import _COMMAND, _REPORT_REQUEST
 from loom.file_lookups import _assigned, _body
 from loom.file_selection import _EXCLUSION
 from loom.file_subjects import _scope
@@ -33,7 +35,8 @@ _CONSTRUCTION = re.compile(
 
 _ENABLED = re.compile(
     r"\b(?:enable[ds]?|turn(?:ed)? on) (?:the )?([a-z]{3,})\b|"
-    r"\b([a-z]{3,}) (?:mode )?(?:is )?(?:on|active|enabled)\b",
+    r"\b((?!(?:have|has|had|already|just|now|also|turn|turned)\b)[a-z]{3,}) "
+    r"(?:mode )?(?:is )?(?:on|active|enabled)\b",
     re.I,
 )
 
@@ -59,6 +62,11 @@ def _factories(catalog: FileCatalog) -> Iterator[tuple[str, _Declaration]]:
                 yield match[1], d
 
 
+def _candidates(catalog: FileCatalog) -> list[tuple[str, _Declaration]]:
+    entries = list(_factories(catalog))
+    return entries if len({row.path for _, row in entries}) <= 64 else []
+
+
 def paths(
     catalog: FileCatalog, query: str, sites: frozenset[Default] | None = None
 ) -> tuple[str, ...] | None:
@@ -78,6 +86,9 @@ def paths(
         len(owners) != 1
         or len(flags) != 1
         or _EXCLUSION.search(query)
+        or _REPORT_REQUEST.search(before)
+        or _COMMAND.search(before)
+        or "n't" in before.lower()
         or not re.fullmatch(r"[A-Za-z ,.'-]+", before)
         or re.search(
             r"\b(?:never|no|not|unless|except|or|and|what|how|which|when does|"
@@ -89,7 +100,7 @@ def paths(
         return ()
     role = (owners[0][0] or owners[0][1]).lower()
     field, value = match.groups()
-    candidates = [d for topic, d in _factories(catalog) if topic == role]
+    candidates = [d for topic, d in _candidates(catalog) if topic == role]
     if len(candidates) != 1:
         return ()
     row = candidates[0]
@@ -104,7 +115,7 @@ def paths(
     return (row.path,)
 
 
-def _effect(node: ast.stmt, receiver: str, field: str) -> str:
+def _effect(node: ast.stmt, receiver: str, field: str, bound: Collection[str]) -> str:
     match node:
         case ast.Expr(ast.Call(ast.Attribute(ast.Name(owner), setter), [value], [])) if (
             owner == receiver and setter in {"set_" + field, "set" + field.capitalize()}
@@ -117,7 +128,9 @@ def _effect(node: ast.stmt, receiver: str, field: str) -> str:
         case _:
             return ""
     match value:
-        case ast.Attribute(ast.Name(), constant) | ast.Name(constant):
+        case ast.Attribute(ast.Name(module), constant) if module not in bound:
+            return constant if constant.isupper() else ""
+        case ast.Name(constant) if constant not in bound:
             return constant if constant.isupper() else ""
     return ""
 
@@ -127,7 +140,14 @@ def _supersedes(step: ast.stmt, field: str) -> bool:
         if isinstance(node, (ast.Return, ast.Raise, ast.Yield, ast.YieldFrom)):
             return True
         if isinstance(node, ast.Attribute) and (
-            node.attr in {"set_" + field, "set" + field.capitalize(), "__setattr__"}
+            node.attr
+            in {
+                "set_" + field,
+                "set" + field.capitalize(),
+                "__setattr__",
+                "__delattr__",
+                "__dict__",
+            }
             or node.attr == field
             and not isinstance(node.ctx, ast.Load)
         ):
@@ -158,15 +178,18 @@ def _default(fn: ast.FunctionDef, role: str, owner: str) -> Default | None:
             pass
         case _:
             return None
-    if any(_supersedes(step, field) for step in tail):
+    if any(
+        isinstance(node, (ast.Yield, ast.YieldFrom, ast.Global, ast.Nonlocal))
+        for node in ast.walk(fn)
+    ) or any(_supersedes(step, field) for step in tail):
         return None
     params = fn.args
-    names = _bindings(fn)
+    names = _bindings(fn, namespace_only=True)
     if (
         config not in {a.arg for a in (*params.posonlyargs, *params.args, *params.kwonlyargs)}
         or names[receiver] != 1
         or names[config] != 1
-        or not (constant := _effect(statement, receiver, field))
+        or not (constant := _effect(statement, receiver, field, names))
     ):
         return None
     return Default(owner, _digest(field), _digest(flag), _digest(constant))
@@ -178,9 +201,9 @@ def defaults(
     result = set()
     if not sources:
         return frozenset()
-    by_name = {(d.path, d.name): (name, d) for name, d in _factories(catalog)}
+    by_name = {(d.path, d.name): (name, d) for name, d in _candidates(catalog)}
     targets = {path for path, _ in by_name}
-    if len(targets) > 64 or not targets <= sources.keys():
+    if not targets <= sources.keys():
         return frozenset()
     for path in targets:
         try:

@@ -115,3 +115,62 @@ def test_an_unclear_report_or_factory_skips_the_deferred_reader(mode: str) -> No
     lazy = _catalog(files, links=()).defer_sources(read, expected_commit=_REV)
     assert lazy and not lazy.shortlist(query, expected_commit=_REV)
     read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "I didn't enable compression",
+        "I haven't enabled compression",
+        "Find the tests. I enabled compression",
+        "Show the docs. I enabled compression",
+    ],
+)
+def test_a_negation_or_a_second_request_skips_the_checkout(report: str) -> None:
+    query = _QUERY.replace("I enabled compression", report)
+    reader = Mock(return_value=_SOURCES)
+    catalog = _catalog(_SOURCES, links=())
+    lazy = catalog.defer_sources(reader, expected_commit=_REV)
+    eager = catalog.with_sources(_SOURCES, expected_commit=_REV)
+    assert lazy and eager
+    assert not eager.shortlist(query, expected_commit=_REV)
+    assert not lazy.shortlist(query, expected_commit=_REV)
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "params,source,replacement",
+    [
+        ("options, ZIP", "Codec.ZIP", "ZIP"),
+        ("options, Codec", "Codec.ZIP", "Codec.ZIP"),
+        ("options", "options.name", "(yield options.name)"),
+        ("options", "return archive", "archive.__delattr__('format')\n    return archive"),
+        ("options", "return archive", "archive.__dict__['format'] = Codec.RAR\n    return archive"),
+    ],
+)
+def test_a_parameter_or_a_later_update_cannot_supply_the_default(
+    params: str, source: str, replacement: str
+) -> None:
+    files = {
+        **_SOURCES,
+        _PATH: _SOURCES[_PATH]
+        .replace("archive(options):", f"archive({params}):")
+        .replace(source, replacement),
+    }
+    local = _catalog(files, links=()).with_sources(files, expected_commit=_REV)
+    assert local and not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_the_same_factory_file_limit_applies_before_reading() -> None:
+    files = dict(_SOURCES)
+    for i in range(63):
+        name = "box" + chr(97 + i // 26) + chr(97 + i % 26)
+        files[f"store/{name}.py"] = f"def create_{name}(): pass\n"
+    query = _QUERY.replace("I enabled", "I have enabled")
+    active = _catalog(files, links=()).with_sources(files, expected_commit=_REV)
+    assert active and active.shortlist(query, expected_commit=_REV) == (_PATH,)
+    files["store/z.py"] = "def create_things(): pass\n"
+    read = Mock(return_value=files)
+    lazy = _catalog(files, links=()).defer_sources(read, expected_commit=_REV)
+    assert lazy and not lazy.shortlist(query, expected_commit=_REV)
+    read.assert_not_called()
