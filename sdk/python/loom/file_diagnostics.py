@@ -257,6 +257,23 @@ def _trait(method: Node) -> str:
     return _text(impl.child_by_field_name("trait")) if impl else ""
 
 
+def _plain_argument(method: Node, value_type: str) -> str:
+    # Removing all whitespace would turn a modifier and a binding
+    # into a different identifier, e.g. "mut raw" into "mutraw".
+    params = _steps(method.child_by_field_name("parameters"))
+    if len(params) != 1 or params[0].type != "parameter":
+        return ""
+    pattern = params[0].child_by_field_name("pattern")
+    if (
+        not pattern
+        or pattern.type != "identifier"
+        or _code(params[0].child_by_field_name("type")) != value_type
+        or len(_steps(params[0])) != 2
+    ):
+        return ""
+    return _text(pattern)
+
+
 def _failure(mod: _Module, error: str, guard: Node, *, token: str = "") -> _Failure | None:
     """The returned constructor must place the variant in the field read by Display."""
     body = _steps(guard.child_by_field_name("consequence"))
@@ -281,11 +298,7 @@ def _failure(mod: _Module, error: str, guard: Node, *, token: str = "") -> _Fail
         not declaration
         or _trait(constructor)
         or _code(constructor.child_by_field_name("return_type")) not in ("Self", error)
-        or not (
-            arg := re.fullmatch(
-                rf"\((\w+):{enum}\)", _code(constructor.child_by_field_name("parameters"))
-            )
-        )
+        or not (argument := _plain_argument(constructor, enum))
     ):
         return None
     fields = _steps(declaration.child_by_field_name("body"))
@@ -303,7 +316,7 @@ def _failure(mod: _Module, error: str, guard: Node, *, token: str = "") -> _Fail
     if len(values) != 1:
         return None
     assignment = _code(values[0])
-    if assignment == f"{name}:{arg[1]}" or assignment == name == arg[1]:
+    if assignment == f"{name}:{argument}" or assignment == name == argument:
         return _Failure(name, enum, variant, bool(raised[4]))
     return None
 
@@ -345,8 +358,8 @@ def display_method(mod: _Module, owner: str) -> tuple[str, list[Node]] | None:
         or _code(method.child_by_field_name("return_type")) != "fmt::Result"
         or not (
             params := re.fullmatch(
-                r"\(&self,(\w+):&mutfmt::Formatter(?:<'_>)?\)",
-                _code(method.child_by_field_name("parameters")),
+                r"\(\s*&\s*self\s*,\s*(\w+)\s*:\s*&\s*mut\s+fmt\s*::\s*Formatter(?:\s*<\s*'_\s*>)?\s*\)",
+                _text(method.child_by_field_name("parameters")),
             )
         )
     ):
@@ -379,8 +392,10 @@ def _formats(mod: _Module, error: str, failure: _Failure) -> bool:
         if pattern.partition("(")[0] == f"{enum}::{variant}":
             binding = ""
             if payload:
-                bound = re.fullmatch(rf"{enum}::{variant}\(([a-z]\w*)\)", pattern)
-                if not bound or bound[1] == sink:
+                bound = re.fullmatch(
+                    rf"{enum}\s*::\s*{variant}\s*\(\s*([a-z]\w*)\s*\)", _text(node)
+                )
+                if not bound or bound[1] == sink or _shadowed(mod.root, {bound[1]}):
                     return False
                 binding = bound[1]
             elif "(" in pattern:
@@ -678,13 +693,13 @@ def from_str_input(fn: Node, mod: _Module) -> tuple[str, str] | None:
         _trait(fn) != "FromStr"
         or mod.imports.get("FromStr") not in ("core::str::", "std::str::")
         or _code(fn.child_by_field_name("return_type")) != "Result<Self,Self::Err>"
-        or not (arg := re.fullmatch(r"\((\w+):&str\)", _code(fn.child_by_field_name("parameters"))))
+        or not (argument := _plain_argument(fn, "&str"))
     ):
         return None
     items = _steps(fn.parent)
     if len(items) != 2 or not (associated := re.fullmatch(r"typeErr=(\w+);", _code(items[0]))):
         return None
-    return arg[1], associated[1]
+    return argument, associated[1]
 
 
 def _some_bindings(condition: Node, names: tuple[str, ...]) -> bool:
@@ -707,9 +722,7 @@ def _reads_token(reader: Node, mod: _Module) -> bool:
     if (
         reader.end_byte - reader.start_byte > 2048
         or _code(reader.child_by_field_name("return_type")) != "Option<(char,&str)>"
-        or not (
-            arg := re.fullmatch(r"\((\w+):&str\)", _code(reader.child_by_field_name("parameters")))
-        )
+        or not (argument := _plain_argument(reader, "&str"))
     ):
         return False
     scope = reader.child_by_field_name("body")
@@ -723,7 +736,7 @@ def _reads_token(reader: Node, mod: _Module) -> bool:
         if not condition or condition.type != "let_condition":
             return False
         match = re.fullmatch(
-            rf"letSome\((\w+)\)={arg[1]}\.strip_prefix\(('[^']')\)",
+            rf"letSome\((\w+)\)={argument}\.strip_prefix\(('[^']')\)",
             _code(condition),
         )
         if (
@@ -846,8 +859,8 @@ def _delimited(fn: Node, mod: _Module, owner: str) -> tuple[str, str, _Boundary]
     protected = prelude | {owner, error, failure.enum}
     if (
         _shadowed(mod.root, prelude | {token, tail})
-        or _shadowed(scope, protected | {name, token, tail})
-        or _shadowed(branch, protected)
+        or _shadowed(scope, protected | {name, token, tail, signature[0], source})
+        or _shadowed(branch, protected | {token, tail, rest})
     ):
         return None
     return words[-1], error, _Boundary(None, failure, separator)

@@ -888,3 +888,68 @@ def test_only_plain_match_bindings_carry_the_token_and_suffix(initial, changed):
     texts = {**_PREFIX, _READ: altered}
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("hidden", ['const tail: &str = "";', "use crate::EMPTY as tail;"])
+def test_a_block_item_can_change_what_the_guard_reads(hidden):
+    texts = dict(_PREFIX)
+    texts[_LIB] += '\nconst EMPTY: &str = "";'
+    texts[_READ] = texts[_READ].replace(
+        _SPECIAL, _SPECIAL.rsplit("}", 1)[0] + hidden + "\n        }\n"
+    )
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+def test_a_block_item_can_replace_the_input():
+    texts = dict(_PREFIX)
+    texts[_READ] = (
+        texts[_READ]
+        .replace("let input = input.trim_start_matches(' ');", "")
+        .replace("let mut lines", 'const input: &str = ""; let mut lines')
+    )
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("path", "constant", "replacements"),
+    [
+        (
+            _READ,
+            'const mutraw: &str = "";',
+            [("marker(raw:", "marker(mut raw:"), ("raw.strip_prefix", "mutraw.strip_prefix")],
+        ),
+        (
+            _READ,
+            'const mutinput: &str = "";',
+            [("from_str(input:", "from_str(mut input:"), ("= input.trim", "= mutinput.trim")],
+        ),
+        (
+            _READ,
+            "const mutwhy: Reason = Reason::Bad;",
+            [("wrap(why:", "wrap(mut why:"), ("Self { why }", "Self { why: mutwhy }")],
+        ),
+        (
+            _WRITE,
+            "const refsymbol: char = '?';",
+            [
+                ("MarkerInList(symbol)", "MarkerInList(ref symbol)"),
+                ('alone", symbol', 'alone", refsymbol'),
+            ],
+        ),
+        (
+            _WRITE,
+            "struct Quiet; const mutsink: Quiet = Quiet; impl Quiet { fn write_fmt(&self, _: fmt::Arguments) -> fmt::Result { Ok(()) } }",
+            [("self, sink:", "self, mut sink:"), ("write!(sink,", "write!(mutsink,")],
+        ),
+    ],
+)
+def test_modifiers_are_not_part_of_a_bound_name(path, constant, replacements):
+    text = _PREFIX[path]
+    for before, after in replacements:
+        assert before in text
+        text = text.replace(before, after)
+    texts = {**_PREFIX, path: text + "\n" + constant}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
