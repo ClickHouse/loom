@@ -30,10 +30,8 @@ CASES = (
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
 JOB_TIMEOUT_MIN = {"postgres": 360, "clickhouse": 360, "lite": 80, "content": 360}
 # The leakage file, serial, and the servers stopped and started before and after it, 4
-# minutes. On the gate's runner this took up to 120 minutes under ClickHouse alone and 90
-# against a cell. Beside the content shards the file had run 82% of its cases in 138, so
-# about 170 for all of them.
-LEAKAGE_MIN = {"postgres": 115, "clickhouse": 130, "content": 180}
+# minutes. The five ClickHouse servers of `content` share the runner's CPUs.
+LEAKAGE_MIN = {"postgres": 115, "clickhouse": 130, "content": 200}
 # When the file is killed: past the phase's budget, and within the job's timeout.
 LEAKAGE_KILL_MIN = {profile: 1.1 * minutes for profile, minutes in LEAKAGE_MIN.items()}
 # The cases whose seed writes rows only ClickHouse's own authority reads. They skip under

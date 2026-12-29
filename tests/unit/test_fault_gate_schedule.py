@@ -116,12 +116,12 @@ def test_the_servers_name_the_model_whose_vectors_the_stub_answers(profile: str)
 
 @pytest.mark.parametrize(
     ("profile", "minutes"),
-    [("postgres", 344), ("clickhouse", 335), ("lite", 58), ("content", 316)],
+    [("postgres", 344), ("clickhouse", 335), ("lite", 58), ("content", 336)],
 )
 def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> None:
     total = schedule.total_budget_min(schedule.timeline(7, profile))
     assert total == minutes and total < schedule.JOB_TIMEOUT_MIN[profile]
-    if profile != "lite":  # a leakage file that hangs ends the phase, not the job
+    if profile != "lite":  # a leakage file that hangs is killed within the job
         past = schedule.LEAKAGE_KILL_MIN[profile] - schedule.LEAKAGE_MIN[profile]
         assert past > 0 and total + past < schedule.JOB_TIMEOUT_MIN[profile]
 
@@ -182,7 +182,7 @@ def test_the_content_timeline_runs_each_registered_case_between_preload_and_quie
     monkeypatch.setattr(cases, "CASES", cases.registry((case,)))
     content = schedule.timeline(7, "content")
     assert [p.name for p in content] == ["setup", "preload", "warm-up-killed", *after]
-    assert schedule.total_budget_min(content) == 304 + 6
+    assert schedule.total_budget_min(content) == 324 + 6
     assert "warm-up-killed" not in [p.name for p in schedule.timeline(7, "postgres")]
 
 

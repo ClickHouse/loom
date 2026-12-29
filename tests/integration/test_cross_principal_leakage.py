@@ -2333,12 +2333,10 @@ async def test_an_observed_copy_reaches_no_reader_its_presenter_set_leaves_out(
                 (c.get("documents") for c in cards if c["name"] == _observed_copy.NAME), None
             )
 
-        found = [
-            *await found_by(person(named)),
-            await read_by(person(named), copy.public_uri),
-        ]
-        assert all(r.status_code == 200 for r in found), [r.text[:300] for r in found]
+        found, read = await found_by(person(named)), await read_by(person(named), copy.public_uri)
+        assert all(r.status_code == 200 for r in (*found, read)), [r.text[:300] for r in found]
         assert all(nonce in r.text or copy.public_uri in r.text for r in found), found
+        assert nonce in read.text, read.text[:300]
 
         async def finds_nothing(who: str, token: str) -> None:
             searched, told = await found_by(token), await told_to(token)
@@ -16540,10 +16538,8 @@ async def test_a_member_finds_a_private_thread_over_mcp_and_a_colleague_gets_not
     # The member found the thread; the colleague got nothing and no count.
 
 
-# What a coverage leg says of the time its read took (`timings._LEG_TIMES`): its `ms`, and the
-# `tier` of a vector read, which is `cold` once one of its statements took
-# `vector_cold_read_ms`, whatever rows it served. A copy: a field the server adds to its own
-# list is compared here until someone finds that it holds a time alone.
+# What a coverage leg says of its read's time alone. A copy of `timings._LEG_TIMES`, so a
+# field the server adds there is still compared here.
 _LEG_TIMES = ("ms", "tier")
 
 
@@ -18349,11 +18345,11 @@ def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
 
     # On a cell a web process files a refused call under no name until it has served the
     # org. Which process takes a connection is the kernel's choice, so many reads at once
-    # make it likely, not certain, that each has served one. A busy process refuses a read
-    # with 503, and it is sent again.
+    # make it likely, not certain, that each has served one. A busy server refuses a read
+    # with 429 or 503, and it is sent again.
     def answered() -> httpx.Response | None:
         r = _post(control_plane_url, admin, "code.repos", {"org": org})
-        return None if r.status_code == 503 else r
+        return None if r.status_code in (429, 503) else r
 
     with ThreadPoolExecutor(20) as pool:
         for read in [

@@ -12,6 +12,7 @@ import asyncio
 import dataclasses
 import itertools
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -660,3 +661,11 @@ async def test_the_leakage_file_runs_in_the_seeds_order_with_no_case_left_out_un
     alone = profile is PostgresDeployment
     assert left_out == (list(schedule.LEAKAGE_CLICKHOUSE_ALONE) if alone else [])
     assert [v.invariant for v in runner.violations] == ["I3"]
+
+    def hangs(argv: list[str], *, timeout: float, **_: Any) -> Any:
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    # Killed, it is a violation too, and the phases after it still run.
+    monkeypatch.setattr(faults.subprocess, "run", hangs)
+    await runner.leakage()
+    assert "killed after" in runner.violations[-1].detail

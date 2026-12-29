@@ -29,6 +29,7 @@ from loom.erasure import speaker_request_from_preview
 
 from scripts.gates.testsupport.fault_gate import oracle, schedule
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Hit, Ident, Read, ReadBack, Write
+from tests.integration._session_protection import DECLARED
 
 AGENT = "fg"
 # The person whose turns the speaker erasure removes, and the one who stays.
@@ -177,9 +178,8 @@ class Client:
         limits = httpx.Limits(max_connections=connections, max_keepalive_connections=connections)
         # The leakage phase turns mirrored sources on, and the deployment then refuses session
         # content from a client that does not declare this, also once they are off again.
-        declared = {"X-Loom-Session-Protection": "v1"}
         self.http = httpx.AsyncClient(
-            timeout=TIMEOUT_S, limits=limits, trust_env=False, headers=declared
+            timeout=TIMEOUT_S, limits=limits, trust_env=False, headers=DECLARED
         )
 
     async def call(
