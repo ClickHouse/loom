@@ -1375,7 +1375,7 @@ def test_a_password_sign_in_to_an_org_that_is_not_active_mints_nothing(
         minted.append(kw["subject"])
         return mint_token(**kw)
 
-    monkeypatch.setattr(login, "mint_token", mint)
+    monkeypatch.setattr(oauth, "mint_token", mint)
     acme_state["acme"] = state
     body = {"identifier": "alice@example.com", "password": "pw"}
     r = _login_client().post("/v1/auth/login", json=body)

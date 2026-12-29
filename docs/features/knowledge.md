@@ -778,21 +778,35 @@ account. Choose **Connect**, complete the provider's consent screen, and return 
 dashboard to see its status. An account email appears only when the provider supplies
 one. **Reconnect** and **Disconnect** each ask for confirmation: both stop your document
 sources that use that connection and retire their imported copies, so add the sources
-again after reconnecting. A connection that is stored but cannot be used now shows as Not
-usable and offers Disconnect, and Reconnect where the provider is configured, since
-connecting again replaces it the same way. Connections belong to your signed-in account
-in the current organization, independently of the namespace selected in the dashboard.
-The deployment must have that provider's OAuth application configured. Only a single
-sign-on sign-in can connect accounts: a connection holds a credential to another service, a
-password sign-in is a one-year token with no revocable sign-in session, and a minted token
-is no sign-in at all. With either, the page says to sign out and sign in with single
-sign-on, or, where the sign-in page offers none, to ask an admin to set it up as [single
-sign-on](../operations/sso.md) describes.
+again after reconnecting. A connection that is stored but cannot be used now shows as
+Not usable and offers Disconnect, and Reconnect where the provider is configured, since
+connecting again replaces it the same way. When the provider refuses the consent (you or
+an admin declined, the app is not allowed in your workspace, or the provider did not
+accept the access Loom asks for), the page returns to that provider's row and says
+`<Provider> refused the connection: <reason>`: the provider's own description, when it
+gave one, with its OAuth error code when it is a registered one, and a short hint for the
+common codes. When the provider failed (`server_error` or `temporarily_unavailable`), the
+row says `<Provider> could not finish the sign-in: <reason>` and to try again later. The
+reason shows once, on that return, until you leave the page or a refresh finds the
+provider newly connected (a refused reconnect keeps it beside the Connected status): Loom
+does not store it, so a reload no longer shows it. Connections belong to your signed-in
+account in the current organization, independently of the namespace selected in the
+dashboard. The deployment must have that provider's OAuth application configured.
+Connecting an account needs your own sign-in session, since a connection holds a
+credential to another service: signing in to the dashboard starts one, with a password
+or with [single sign-on](../operations/sso.md), and so does `loom login`. A minted
+token, a token opened from a link and a sign-in a proxy supplies hold none; with one of
+those, the page says to sign out and sign in again. An org that signs in through its
+identity provider refuses a password sign-in, so its people connect from their single
+sign-on session.
 
 [`connection.list`](../reference/operations/connection.md#connectionlist) returns a
 `connect_url` that opens this page on the named provider. Browser consent returns to the
 page without OAuth parameters. API clients receive the JSON callback result unless
-their HTTP `Accept` header prefers `text/html` over `application/json`.
+their HTTP `Accept` header prefers `text/html` over `application/json`. A consent the
+provider refused answers them 422 `CONNECTION_UNAVAILABLE` with
+`reason: provider_refused` and the provider's reason
+([errors](../reference/errors.md#common-errors-and-what-to-do)).
 
 `loom connect google`, `loom connect notion` and `loom connect linear` print the
 server's dashboard link for your account. They use the session from `loom login`;
@@ -895,17 +909,24 @@ no extension, so they take the extensions the Drive desktop client shows for the
 A pattern names the type Drive gives a file, not the file's name: `*.md` reads what
 Drive types as Markdown, and a `.md` upload Drive types `text/x-markdown` is skipped, as
 the `include` paragraph below says. The list is closed: the server lists Drive by MIME
-type, each type has an extractor, and audio and video go to the deployment's transcriber.
-The field names any other extension it holds
-("Loom can't read .zip files from Drive"), refuses a file name, a path or a wildcard
-(`report.pdf`, `**/*.pdf`, `*`) and an empty field, and lists the patterns it takes;
-Check and Add stay off until it names only these. Under the field, a chip per type adds
-its pattern and hands the focus to the field, and **Use the default file types** puts
-the four default patterns back. Once the field names an audio or video pattern, a line
-under it says that every file of that kind is pulled, whatever its extension, and
-transcribed. The form sends the same `include` keys in the server's order, whatever
-order the patterns were typed in. A source's details list its `include` under **File
-types**, and a filter item's `kinds`, as these patterns.
+type, each type has an extractor, and audio and video go to the deployment's
+transcriber. The field names any other extension it holds ("Loom can't read .zip files
+from Drive"), refuses a file name, a path or a wildcard (`report.pdf`, `**/*.pdf`, `*`)
+and an empty field, and lists the patterns it takes; Check and Add stay off until it
+names only these. **All file types** writes the pattern of each type in the table by
+name, audio and video included, in the server's order, so a type a later server reads is
+pulled only once an admin names it; unticked, it puts back what the field held before it
+was ticked, or the four default patterns. Under the field, a chip per type adds its
+pattern and hands the focus to the field, and **Use the default file types** puts the
+four default patterns back. Once the field names an audio or video pattern, a line under
+it says that every file of that kind is pulled, whatever its extension, and transcribed
+where the deployment has a speech-to-text service it can run or pay for and a daily
+quota above 0 for the namespace, and that Check warns when it has none, for a source of
+a shared credential or a connected account alike. While a server does not yet read every
+type the field names, the add is refused until it does. The form sends the same
+`include` keys in the server's order, whatever order the patterns were typed in. A
+source's details list its `include` under **File types**, and a filter item's `kinds`,
+as these patterns.
 
 A worker source's row menu holds up to six items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:
@@ -3446,8 +3467,16 @@ another than the open one: **Check** sends the dry run and lists each part's che
 **Save** stores the version. The section lists each approved composite read to every
 reader of the namespace, and each pending version to its admins with **Approve** and
 **Discard this version**; an approved one has **Remove**. The pending versions and these
-actions show only when the Catalogue's read took the caller as the namespace's admin (it
-did not ignore `lint`).
+actions show only when both the Catalogue's read (it did not ignore `lint`) and the list's
+own answer (it did not name `include_pending` in `applied`) took the caller as the
+namespace's admin. The two differ for a platform admin who lacks the admin role on the
+namespace, such as a restricted namespace without their admin grant: the Catalogue counts
+every platform admin as the namespace's admin, while the list serves pending versions, and
+the composite ops act, only for a caller with the admin role there. The section then says
+"Changing composite reads needs the admin role on this namespace, which this read did not
+find for you." ("collection" in a collection) and shows even when the list is empty. When
+the Catalogue's own read ignored `lint`, the tab shows its notice in place of this line
+([the Catalogue tab](dashboard.md#document-sources)).
 
 Without `dry_run` a declaration whose parts all pass is stored as `pending` under its
 digest: the hash of its description and its declaration, without the name, so the same
@@ -4729,10 +4758,12 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   that holds someone in `losing_reach`, a reader grant on the survivor's own namespace,
   never a child of it, with the other sources at and under it that every reader of their
   namespace reads, in the namespaces you read, and their item counts, those retiring left
-  out, and the acknowledgement renewal `grants.create` takes with it (`renewal`). Each is
-  confirmed on its own, with **Grant** in the dialog after a prompt that says what it
-  opens, or with `grants.create`, which renews and records it as any grant, and a dry run
-  after it lists no one;
+  out, and the acknowledgement renewal `grants.create` takes with it (`renewal`). Sources
+  of a namespace whose grant cannot be verified are left out, and the answer says so in
+  `degraded` (`identity: source_opens_unverified`): the dialog then says a grant may open
+  more sources than listed. Each offer is confirmed on its own, with **Grant** in the
+  dialog after a prompt that says what it opens, or with `grants.create`, which renews
+  and records it as any grant, and a dry run after it lists no one;
 - `retiring`: per registration, the items it holds, those the survivor holds too and
   those only it holds (`only_here`, each named in `only_here_named` only where its list
   admits you and a read serves it), and for a per-item copy the labelled and kept rows
@@ -6007,10 +6038,12 @@ namespace admin turns it on or off with `mine_decisions` sent alone or with `min
 (`OVERLOADED`, `rollout_incomplete` until every live process mines such a source); the
 source card says who reads its decisions. `knowledge.source.update` refuses `true` for a
 person's connected account and for a mirrored or observed rolling Drive source
-(`BAD_CONFIG`). A source of the `crawl` credential mode takes no kind options, so it is a
-rolling Drive source, and the update also refuses `false` named alone there
-(`BAD_CONFIG`): the switch changes nothing, and an update of such a source registers it
-again.
+(`BAD_CONFIG`); the decisions such a source mined into the mirror before a window bounded
+its copies, while an org admin's terms attestation held, say, are purged with the window
+as a rolling source's are ([rolling Drive sources](#rolling-drive-sources)). A source of
+the `crawl` credential mode takes no kind options, so it is a rolling Drive source, and
+the update also refuses `false` named alone there (`BAD_CONFIG`): the switch changes
+nothing, and an update of such a source registers it again.
 
 Nobody has to confirm a row: an unpinned extracted row is served as it is, and a later
 write of the document revises or retires the extractor's own rows. A frozen row (pinned,
@@ -6071,13 +6104,13 @@ included, mines nothing and reads off with reason `rolling`, until an admin sets
 `mine_decisions: true` on `knowledge.source.update` or on a later assignment sets it, also
 when its default stored it on. A mirrored one under such a window mines nothing whatever
 its switch, its mining view says why in `not_mined`, and turning it on is refused
-(`BAD_CONFIG`), at an assignment and its preview too: its decisions live in the
-namespace's mirror, where the window's purge removes none of them. Decisions it mined
-there before a window bounded its copies stay: once a copy is purged, the decision cascade
-hands each to an item of the list that still cites it, or keeps it with no governing item.
-The setting is live (`loom settings set
-knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no stored
-source.
+(`BAD_CONFIG`), at an assignment and its preview too. The decisions it mined into the
+namespace's mirror before a window bounded its copies are purged with the window: the
+rolling sweep stamps each, and the decision cascade purges it rather than hand it to
+another item of the list
+([rolling sources](../architecture/source-governance.md#rolling-sources)). The setting is
+live (`loom settings set knowledge_mine_decisions_default_origins meeting,chat`), and
+changing it changes no stored source.
 
 A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
 the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the
@@ -7268,21 +7301,35 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   Drive source or of a recording source's first backfill over its `backfill_days`
   (`backfill_hours`), the days that takes at the quota (`backfill_days_at_quota`, null at
   a quota of 0), and on a priced remote route their cost at
-  `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`. `route` says where the media goes: `local`,
-  `remote`, `unpriced` (a remote route with no price, whose jobs end `stt_unpriced`),
-  `none` (no route takes it, or not every Loom process transcribes a source's media yet)
-  or `unread` (the route's capabilities, or the deployment's processes, could not be
-  read). The count runs within what is left of the probe's time bound and starts from
-  what the probe read. A Drive file counts its video length, else its size at 128 kbit/s
-  (`estimated`); a file the source's retention or an exclusion rule keeps out of its
-  turns counts nothing (a dry run of the add judges by the retention and rules it sets),
-  and so does a file or meeting larger than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` or
-  longer than the lower of `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS` and its route's
-  `max_media_seconds` (the setting alone when the route was not read), which no job
-  transcribes. A recording source read by scope counts each meeting without a finished
-  transcript in the newest month of up to 20 people of its scope, the first of them as
-  the probe listed it, and scales their hours to every person it reads; one with an id
-  list counts each instance its probe listed, read one at a time. A rolling Drive source
+  `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`, which only the hours that route takes incur:
+  a source whose audio goes to a local route and whose video to a priced remote one pays
+  for its video alone. `route` says where the media goes: `local`, `remote`, `unpriced`
+  (a remote route with no price takes some of it, and the files it takes are not
+  transcribed: their jobs end `stt_unpriced`), `none` (no route takes it, or not every
+  Loom process transcribes a source's media yet) or `unread` (the route's capabilities,
+  or the deployment's processes, could not be read). The count runs within what is left
+  of the probe's time bound and starts from what the probe read. Only the media a local
+  or priced remote route takes counts: a file or meeting no route takes, or that goes to
+  a remote route with no price, counts nothing, so a source whose audio goes to a local
+  route and whose video to an unpriced remote one answers `unpriced` and counts its audio
+  alone (every file counts when the route was not read). `untranscribed` names each media
+  kind the source includes no file of which is transcribed, with why: `no_route` (no
+  route takes it; a turn counts each item `no_extractor`) or `unpriced` (a remote route
+  with no price takes it). A source whose audio goes to a local route and whose video to
+  none answers `local` and names `video`; a kind some of whose media types a route
+  transcribes is not named, and no kind is named when the route was not read, nor on
+  `none` before every Loom process transcribes a source's media, when a turn counts each
+  item `skipped`. A source none of whose files is transcribed reads no listing. A Drive
+  file counts its video length, else its size at 128 kbit/s (`estimated`); a file the
+  source's retention or an exclusion rule keeps out of its turns counts nothing (a dry
+  run of the add judges by the retention and rules it sets), and so does a file or
+  meeting larger than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` or longer than the lower of
+  `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS` and its route's `max_media_seconds` (the setting
+  alone when the route was not read), which no job transcribes. A recording source read
+  by scope counts each meeting without a finished transcript in the newest month of up to
+  20 people of its scope, the first of them as the probe listed it, and scales their
+  hours to every person it reads; one with an id list counts each instance its probe
+  listed, read one at a time. A rolling Drive source
   transcribes each file each time its copy is derived again:
   `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before the window ends, and never before
   half of the window less 24 hours. A 28-day window at the default 48 hours counts each
@@ -7309,10 +7356,28 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   or changed: its `audio_hours_per_window` and `window_days` are null, `fits` is true,
   and only the first sync is projected. A read that fails otherwise answers no
   `transcription` and `transcription_unread: true`; the dry run or check answers as it
-  would without it. A connected source answers none.
+  would without it. A connected source's probe lists as its owner and answers no count
+  of what it lists ([access follows the source](../architecture/document-sources.md#access-follows-the-source)),
+  so its media are never counted: its dry run and its owner's check answer
+  `transcription` only when some of its media is not transcribed: `untranscribed` names a
+  kind, `route` is `none` or `route` is `unpriced` (the files a remote route with no price
+  takes are not transcribed); or when the daily quota
+  (`LOOM_KNOWLEDGE_STT_DAILY_AUDIO_SECONDS`) is 0, which transcribes none of them
+  (`backfill_days_at_quota` null, and `fits` false for a source whose copies are derived
+  again), with no file counted, 0 hours and no cost, and none when all of its media is
+  transcribed. An administrator's check of another person's connected source answers
+  none.
   `loom knowledge source add --dry-run` prints it as sentences on standard error after
   the answer, `loom knowledge source check` after its text, and the dashboard under the
-  check's result, a quota the window passes as a warning.
+  check's result, a quota of 0 or a quota the window passes as a warning. On `none` a
+  warning stands in place of the hours: that no transcriber serves audio or video or,
+  when no kind is named, that not every Loom process transcribes a source's media yet. Otherwise there is one
+  warning for each reason `untranscribed` gives ("Video files are not transcribed: no
+  transcriber on this deployment takes them, ..."), and on `unpriced` with no kind named
+  `unpriced` one that the files the remote route takes are not transcribed; these come
+  before the hours of the rest, or stand alone when no file was counted. With no file
+  counted at a daily quota of 0, a warning that the namespace transcribes nothing until
+  the quota is raised stands in place of the hours.
 
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
 recording files, and with `include_turns: true` a page of at most 200 turns and a

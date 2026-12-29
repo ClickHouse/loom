@@ -431,11 +431,20 @@ class CorrectionOutcome(BaseModel):
         " was refused with `code`; a repeat of the accept tries it again. stale: the"
         " item's target or a document it cites changed since the plan was written."
     )
-    memory_id: str = Field(default="", description="applied: the published row's id.")
+    memory_id: str = Field(
+        default="",
+        description="applied: the published row's id. Empty for a procedure item.",
+    )
     version: int = Field(default=0, description="applied: the published version.")
     # The same number as a decimal string (a memory version is above 2^53). Set from `version`.
     version_text: str = ""
-    content_sha256: str = Field(default="", description="applied: the published content's hash.")
+    content_sha256: str = Field(
+        default="",
+        description="applied, a revise or an add: the hash a read of the published row"
+        " serves, or the hash the write answered where the read after it does not find the"
+        " plan's row. An accept that finds the row an earlier accept wrote holds the hash"
+        " its read serves. Empty for a procedure item.",
+    )
     code: str = Field(default="", description="refused: the error code of the write.")
     reason: str = Field(
         default="",

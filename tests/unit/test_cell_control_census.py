@@ -323,6 +323,13 @@ GENERIC_SQL_EXCLUSIONS = {
     # A decision's move between the stores of its collection: its keyed rows and edges, a
     # fixed list of memory and decision tables (`_BY_KEY`, `_BY_IDS`, `_REVIEWS`, `_EDGES`).
     "server/memory/store/decision_moves.py": {("_Copy.insert", "INSERT INTO", "{self.table}"): 1},
+    # A content shard's restore, on the shard's own database: the delete of the rows of
+    # the namespaces it does not restore or of an org it copies back, from the table its
+    # caller passes, and the copy back of that org's rows from the scratch database.
+    "server/knowledge/store/content_restores.py": {
+        ("delete_sql", "DELETE FROM", "{table}"): 1,
+        ("copy_sql", "INSERT INTO", "{table}"): 1,
+    },
     # `loom deployment move`: its staging copies and the target's partitions of the copied
     # Loom tables, on the target's own ClickHouse (`create_staging`'s drop is also each
     # `loom instance absorb` pass's); a cell refuses both commands.

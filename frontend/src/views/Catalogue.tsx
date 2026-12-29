@@ -18,6 +18,10 @@ export const CATALOGUE_CUT = "More cards than this view reads. List them all wit
  *  holds no admin grant for them or could not verify the one they hold. */
 const lintAdminOnly = (noun: PlaceNoun) =>
   `Lint findings show only to an admin of this ${noun}, and this read did not confirm you as one. Refresh to ask again.`;
+/** What the tab tells such an admin when no source's card is on it, so no lint finding
+ *  could show: what it hides is the composite reads' changes. */
+const actionsAdminOnly = (noun: PlaceNoun) =>
+  `This read did not confirm you as an admin of this ${noun}, so the admin actions are hidden. Refresh to ask again.`;
 
 // The tab's opening line, to every reader: what each card shows (its description, and its
 // state and clocks), and what an agent's catalogue read carries by default beyond what the
@@ -122,7 +126,8 @@ export function Catalogue({
   // An approved composite read shows once, in the Composite reads section below.
   const sources = read.catalog.sources.filter((c) => c.type !== "composite");
   const siblings = sources.filter((c) => c.type === "source").map((c) => c.name);
-  // The server ignores `lint` for a caller it does not take as admin, whose card and composite changes it refuses.
+  // The server ignores `lint` for a caller it does not take as admin, whose card and
+  // composite changes it refuses.
   const answeredAsAdmin = admin && !lintIgnored;
   // Only a source's card carries spend, rate, lint findings and Edit card.
   const anySourceCard = siblings.length > 0;
@@ -150,8 +155,10 @@ export function Catalogue({
     <div className="space-y-4" aria-busy={busy || undefined}>
       {intro(answeredAsAdmin && anySourceCard)}
       <div className="flex flex-wrap items-center justify-end gap-3">
-        {admin && lintIgnored && anySourceCard && (
-          <p className="mr-auto text-sm text-text-muted">{lintAdminOnly(noun)}</p>
+        {admin && lintIgnored && (
+          <p className="mr-auto text-sm text-text-muted">
+            {anySourceCard ? lintAdminOnly(noun) : actionsAdminOnly(noun)}
+          </p>
         )}
         <Button type="secondary" htmlType="button" iconLeft="refresh" onClick={again}>
           Refresh
@@ -203,7 +210,14 @@ export function Catalogue({
           )}
         </>
       )}
-      <CatalogueComposites org={org} namespace={namespace} admin={answeredAsAdmin} refresh={nonce} onChanged={again} />
+      <CatalogueComposites
+        org={org}
+        namespace={namespace}
+        noun={noun}
+        admin={answeredAsAdmin}
+        refresh={nonce}
+        onChanged={again}
+      />
       {read.cut && (
         <p className="text-sm text-text-muted">
           {CATALOGUE_CUT} <code>loom sources catalog</code>.

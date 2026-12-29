@@ -43,7 +43,14 @@ from server.core import ch, content_directory, content_placement, rmt_carry
 from server.core.content_directory import Entry
 from server.core.content_placement import Placed
 from server.erasure.store import content_passes as store
-from server.erasure.store.content_passes import DROPPING, MASKING, TRAINING, Window
+from server.erasure.store.content_passes import (
+    COMPACTION,
+    DROPPING,
+    EVIDENCE,
+    MASKING,
+    TRAINING,
+    Window,
+)
 from server.knowledge.app import content_erasure, vector_training
 from server.settings import settings
 from server.workers import pass_context
@@ -52,6 +59,10 @@ log = logging.getLogger(__name__)
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 NO_NONCE = UUID(int=0)
+# Every shard table a namespace leaves when it is dropped, its `placement` row aside, and
+# those whose delete writes a patch part.
+DROPPED_TABLES = store.DROPPED
+PATCHED_TABLES = store.PATCHED
 
 
 @dataclass
@@ -122,10 +133,10 @@ def within() -> Iterator[None]:
 
 
 async def run(shards: Sequence[int] | None = None) -> Result:
-    """One pass over `shards`, every registered content shard by default."""
+    """One pass over `shards`, every content shard no restore replaced by default."""
     result = Result()
     if shards is None:
-        shards = sorted((await content_directory.registry()).shards)
+        shards = await content_directory.serving_shards()
     for shard_id in shards:
         pass_context.check_stop()
         try:
@@ -240,7 +251,7 @@ async def mask_shard(shard_id: int, result: Result) -> None:
             await store.mask(c, table, run, states, dropping, cutoff=cutoff)
         result.deletes += 1
     if found.dropped:
-        await _finish_drops(c, found.dropped)
+        await finish_drops(c, found.dropped)
         result.dropped += len(found.dropped)
     await store.drop_run(c, run)
     await store.write_marks(
@@ -260,18 +271,46 @@ async def mask_shard(shard_id: int, result: Result) -> None:
     )
 
 
-async def _finish_drops(c: ch.ContentShardClient, dropped: Sequence[Placed]) -> None:
-    """Each dropped namespace's rows have left the shard: its restore markers, its batch
-    logs, its term statistics and its lease rows go, then its `placement` row turns
-    `dropped` one generation up with its names cleared, which keeps its ids from being
-    issued again, and the rows below it go. Until the `dropped` row is in, a run that failed
-    finds the namespace `dropping` again and repeats every step."""
+async def start_over(c: ch.ContentShardClient, entries: Sequence[Entry]) -> None:
+    """Each of `entries`' masking, compaction and evidence watermarks at the epoch, for a
+    namespace a restore brought back: its first masking run stages the ended versions of
+    every head the restore left, whenever they were written, and the compaction pass looks
+    at every erased head again, so an erasure whose earlier rows the backup caught before
+    their mask is found by its erased head."""
+    await store.write_marks(
+        c,
+        [
+            store.mark_row(
+                e.org_id,
+                e.ns_id,
+                {"org": e.org, "namespace": e.namespace},
+                pass_,
+                EPOCH,
+                NO_NONCE,
+            )
+            for e in entries
+            for pass_ in (MASKING, COMPACTION, EVIDENCE)
+        ],
+    )
+
+
+async def finish_drops(
+    c: ch.ContentShardClient, dropped: Sequence[Placed], *, cell_rows: bool = True
+) -> None:
+    """Each dropped namespace's rows have left the shard: its restore markers go and, with
+    `cell_rows`, its batch logs, its term statistics and its lease rows, then its
+    `placement` row turns `dropped` one generation up with its names cleared, which keeps
+    its ids from being issued again, and the rows below it go. Until the `dropped` row is
+    in, a run that failed finds the namespace `dropping` again and repeats every step. A
+    restore passes `cell_rows` False for a namespace whose directory row places it on
+    another shard of the cell, which still writes those rows."""
     pairs = {(p.org_id, p.ns_id) for p in dropped}
     await store.forget_restores(c, pairs)
-    await store.forget_cell_rows({p.org for p in dropped}, pairs)
-    async with content_directory.writing() as w:
-        for p in dropped:
-            await content_directory.forget_leases(w, p.org_id, p.ns_id)
+    if cell_rows:
+        await store.forget_cell_rows({p.org for p in dropped}, pairs)
+        async with content_directory.writing() as w:
+            for p in dropped:
+                await content_directory.forget_leases(w, p.org_id, p.ns_id)
     await content_placement.insert(
         c,
         [Placed(p.org_id, p.ns_id, p.generation + 1, "dropped", p.cell, "", "") for p in dropped],

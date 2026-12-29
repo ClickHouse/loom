@@ -17,7 +17,11 @@ with their Loom password and approves. Nothing here needs configuring. See
 
 A password sign-in reads the accounts of one org: the org host's
 (`<org>.<LOOM_ORG_HOST_SUFFIX>`), else the org the sign-in page or
-`/v1/auth/login` names in `org`, else `LOOM_SELF_SIGNUP_ORG`.
+`/v1/auth/login` names in `org`, else `LOOM_SELF_SIGNUP_ORG`. The dashboard's
+password sign-in starts a sign-in session as single sign-on does, with an
+hour-long token that the dashboard refreshes, so it can connect accounts and
+make a person's own coding agent token
+([sessions](../architecture/security.md#identity-modes)).
 
 ## Okta setup
 
@@ -765,7 +769,7 @@ Before rolling back to an older build, disable the admin bots and revoke every
 standalone CLI-minted admin subject or token before that build starts serving.
 
 SSO does not affect bots or minted tokens. A token a person creates from a `loom
-login` or dashboard SSO session (`/v1/me/service_accounts`) lasts as long as
+login` or dashboard sign-in session (`/v1/me/service_accounts`) lasts as long as
 they chose and belongs to them: revoking the person ends it. One a third-party
 MCP client's session creates ends with that session. Long-running bots use one
 of the above, so they do not stop with someone's offboarding.
@@ -975,12 +979,12 @@ client" and shows its URL as text, never fetched.
 - If a spent refresh token comes back, someone else may hold a copy (or a
   client lost the answer to a refresh): Loom ends that session and the
   person signs in again. Service accounts and MCP tokens minted from a
-  `loom login` or dashboard SSO session are not touched; after a suspected
+  `loom login` or dashboard sign-in session are not touched; after a suspected
   theft, review them (`loom call /v1/me/service_accounts`) and revoke what you
   don't recognise. Those a third-party MCP client's session minted end with it.
 - Okta refusing the user at a refresh ends that session.
 - Service accounts and MCP tokens a person creates from a `loom login` or
-  dashboard SSO session outlive it, including `loom logout`, for as long as
+  dashboard sign-in session outlive it, including `loom logout`, for as long as
   they chose (blank is 90 days, 0 never expires). Every one is saved to their
   token list, so nothing a person cannot see outlives the session. A
   third-party MCP client's session mints none that outlive it. Disabling
@@ -996,7 +1000,7 @@ client" and shows its URL as text, never fetched.
   every org admits.
 - Every sign-in, device approval and denial, MCP consent, JIT account and
   ended session writes an `auth.*` row to the audit log:
-  `auth.sso_signin`, `auth.signin_denied`, `auth.device_approved`,
+  `auth.sso_signin`, `auth.password_signin`, `auth.signin_denied`, `auth.device_approved`,
   `auth.device_denied`, `auth.connect_approved`, `auth.connect_denied`,
   `auth.jit_provisioned`, `auth.org_owner_claimed`, `auth.org_owner_ungrant_failed`, `auth.org_owner_grant_unconfirmed`, `auth.sso_linked`, `auth.sso_unlinked`, `auth.sso_link_declined`, `auth.password_set`, `auth.agent_claimed`, `auth.machine_created`, `auth.machine_moved`, `auth.machine_token`, `auth.machine_disabled`, `auth.agent_provisioned`, `auth.platform_admin_minted`,
   `auth.session_revoked`, `auth.scim_deactivated`, `auth.scim_reactivated`,
@@ -1474,10 +1478,12 @@ every cell with the provider, with the same setting on each.
 
 ## Behind a proxy
 
-The sign-in limits per 15 minutes (10 wrong device codes, 30 new device
-sign-ins, 300 identity-provider sign-in starts and 30 failed callbacks) count
-per client address, an IPv6 /64 as one. Set `LOOM_TRUSTED_PROXIES` to your proxy's
-addresses so that address is the user's own, not the proxy's for everyone.
+The sign-in limits per 15 minutes (10 wrong device codes, 30 new device sign-ins, 300
+identity-provider sign-in starts and 30 failed callbacks) and the limit of 100 password
+sessions an hour count per client address, an IPv6 /64 as one. Set
+`LOOM_TRUSTED_PROXIES` to your proxy's addresses so that address is the user's own, not
+the proxy's for everyone: behind an untrusted proxy, the 101st password sign-in in an
+hour from each of its addresses is refused, whoever signs in.
 
 When Loom cannot reach the identity provider at the issuer's own host (its
 public name resolves to an address only browsers reach, for example), set
@@ -1516,10 +1522,14 @@ and about 1.2 GB when a flood of device grants does, since a device grant's key 
 twice a session's. An embedded deployment's Keeper runs inside the Loom server process, so
 the server carries that memory: size its host for it. A session holds one key from its
 sign-in until 30 days after its last refresh or its end, so a sign-out frees no key for 30
-days. Codes, device grants, identity-provider callback marks, MCP approvals awaiting their
-click, machine client assertions and revoked identity-provider tokens hold short-lived keys
-on top. A deployment therefore holds about 2,000,000 sessions signed in, refreshed or ended
-in the last 30 days, less its short-lived keys.
+days. A password sign-in starts a session too, on the dashboard, at self sign-up, on the
+OAuth authorize form or on the device page: together at most 20 an hour per account and 100
+an hour per client address, whatever becomes of them, so in 30 days one account starts at
+most 14,400 and one address 72,000. Codes, device grants, identity-provider callback marks,
+MCP approvals awaiting their click, machine client assertions and revoked identity-provider
+tokens hold short-lived keys on top. A deployment
+therefore holds about 2,000,000 sessions signed in, refreshed or ended in the last 30
+days, less its short-lived keys.
 
 Read the count on the service:
 
@@ -1544,7 +1554,11 @@ request the answering process served found the table full in the last 15 minutes
 sign-ins have already failed; another process may have found it full while this one shows
 nothing, so watch the count, not the flag. A flood of device sign-ins is one way there:
 the per-address limits on sign-in starts ([behind a proxy](#behind-a-proxy)) are the guard
-against it, so rate-limit the sign-in routes by network at your proxy too.
+against it. A loop of password sign-ins with a good password, in any of those four ways, is
+another, which the per-account and per-address limits on password sessions above bound;
+past one, a sign-in answers 429 with `Retry-After: 3600`: `RATE_LIMITED` from
+`/v1/auth/login` and a sign-up, `temporarily_unavailable` from the authorize form, and the
+device page its form again. Rate-limit the sign-in routes by network at your proxy too.
 
 ### Under the Postgres authority
 
@@ -1564,7 +1578,11 @@ beside the per-address limit. Past it a new device sign-in answers 429 (`slow_do
 `/v1/health` reports `oauth_signin_state_full` while the answering process was refused one
 in the last 15 minutes. Codes, sessions, browser sign-ins and the link and approval pages
 are never refused by it. A device grant lives 10 minutes, so the live device keys stay under
-twice the bound. Rate-limit `/oauth/device_authorization` by network at your proxy.
+twice the bound. A password session, from the dashboard, a self sign-up, the authorize form
+or the device page, counts against the limits of its account and its client address
+([above](#in-clickhouse-keeper)), so where anyone may sign up the sessions grow by at most
+100 an hour per address. Rate-limit `/oauth/device_authorization` and the sign-in routes by
+network at your proxy.
 
 ## Upgrading to this build
 

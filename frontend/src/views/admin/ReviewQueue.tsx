@@ -56,6 +56,7 @@ import {
 } from "../../api";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { LABELLED_KIND, settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
+import { type EarlierCheck, recheckEarlierCount, usableEarlierCount } from "../../lib/earlierCheck";
 import {
   countSuggestions,
   SUGGESTION_KIND,
@@ -81,6 +82,7 @@ import { restateNoteOf, restateOf, useRestates } from "./restates";
 import {
   readReviewCounts,
   reviewDecided,
+  suggestionCountKey,
   STEWARDSHIP_ITEM_KEYS,
   setViewParam,
   urlParam,
@@ -147,7 +149,7 @@ function sharedSuggestionCount(
   id: { org: string; namespace: string },
   entityAdmin: boolean,
 ): Promise<SuggestionCounts> {
-  const key = `review_work:suggestions:${entityAdmin}:${id.org}/${id.namespace}`;
+  const key = suggestionCountKey(`${id.org}/${id.namespace}`, entityAdmin);
   return shared(key, 25_000, () => readAfterDecision(key, (fresh) => countSuggestions(id, fresh, entityAdmin)));
 }
 
@@ -630,6 +632,57 @@ function countNotice(
   return `Counts unavailable for ${unknown.join(", ")}. Open ${unknown.length === 1 ? "the list" : "each list"} to check for work.`;
 }
 
+/** Announce a manual check once, in the queue that showed it pending. A reviewer can leave
+ * and come back before the answer, so the original button may no longer exist. */
+function useEarlierCountNotice(check: EarlierCheck | undefined, count: KindCount | undefined) {
+  const watching = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    const pending = watching.current;
+    // An older refusal can hide the button while the newer check is still pending.
+    if (check?.pending && pending === check.order && !count) return;
+    watching.current = check?.phase === "checking" ? check.order : undefined;
+    if (check?.phase !== "answered" || pending !== check.order || !usableEarlierCount(count)) return;
+    const { n, capped } = count;
+    toast(
+      n
+        ? `Review memories about ${capped ? "at least " : ""}${fmtInt(n)} earlier ${n === 1 ? "decision" : "decisions"}.`
+        : "No memories need review for earlier decisions.",
+      "ok",
+    );
+  }, [check, count]);
+}
+
+/** The search for memories about earlier decisions can run out of time before its first
+ * match. Recount just that kind on request, leaving the other counts and every list alone. */
+function RecheckEarlierDecisions({ phase }: { phase?: EarlierCheck["phase"] }) {
+  const { org, namespace } = useIdentity();
+  const button = useRef<HTMLButtonElement | null>(null);
+  // Either this click or a background poll can remove the focused control.
+  const attach = useCallback((node: HTMLButtonElement | null) => {
+    if (!node && button.current === document.activeElement) focusViewHeading();
+    button.current = node;
+  }, []);
+  const retry = () => recheckEarlierCount({ org, namespace });
+  return (
+    <div className="mb-3 flex flex-wrap items-center gap-2">
+      <span role="status" className="text-sm text-text-muted">
+        {phase === "incomplete"
+          ? "The count for earlier decisions is still incomplete."
+          : "Loom could not finish checking for memories about earlier decisions."}
+      </span>
+      <BusyButton
+        ref={attach}
+        htmlType="button"
+        type="secondary"
+        busy={phase === "checking"}
+        onClick={() => void retry()}
+      >
+        Recheck count
+      </BusyButton>
+    </div>
+  );
+}
+
 function viewLabel(label: string, count: ReturnType<typeof tabWork>) {
   return waits(count) ? `${label} (${fmtInt(count.n)}${count.capped ? "+" : ""})` : label;
 }
@@ -698,19 +751,28 @@ export function ReviewQueue() {
   // Count with each sidebar refresh and after each decision. Only an admin can see entities.
   const entityReason = callReason("entity.suggestions", queueRole, whoami, identity.namespace);
   const entityAdmin = entityReason === null;
-  const [suggested, setSuggested] = useState<(SuggestionCounts & { scope: string; entityAdmin: boolean }) | null>(null);
+  const poll = useStore((s) => s.reviewPolls[scopeKey]);
+  const fullRead = poll?.order;
+  const refusal = poll?.refusal ?? 0;
+  const canCount = held !== "failed";
+  const [suggested, setSuggested] = useState<
+    (SuggestionCounts & { scope: string; entityAdmin: boolean; refusal: number }) | null
+  >(null);
   useAbortableEffect(
     (_signal, live) => {
-      if (!wholeNamespace || !memory) return;
+      if (!wholeNamespace || !memory || !canCount) return;
       const scope = `${identity.org}/${identity.namespace}`;
       sharedSuggestionCount(identity, entityAdmin).then(
-        (counts) => live() && setSuggested({ scope, entityAdmin, ...counts }),
-        () => live() && setSuggested({ scope, entityAdmin, links: null, entities: null }),
+        (counts) => live() && setSuggested({ scope, entityAdmin, refusal, ...counts }),
+        () => live() && setSuggested({ scope, entityAdmin, refusal, links: null, entities: null }),
       );
     },
-    [identity.org, identity.namespace, decisions, wholeNamespace, held, entityAdmin, memory],
+    [identity.org, identity.namespace, decisions, wholeNamespace, fullRead, refusal, entityAdmin, memory, canCount],
   );
-  const here = suggested?.scope === scopeKey && suggested.entityAdmin === entityAdmin ? suggested : null;
+  const here =
+    suggested?.scope === scopeKey && suggested.entityAdmin === entityAdmin && suggested.refusal === refusal
+      ? suggested
+      : null;
   const suggestedHere = here?.links;
   const entityHere = here?.entities;
   const work: Work = useMemo(
@@ -1085,6 +1147,16 @@ export function ReviewQueue() {
           canReadCorrections ? corrections : null,
         )
       : null;
+  const earlier =
+    memory && wholeNamespace && held && held !== "failed" && !held.hidden.includes("names_replaced")
+      ? held.counts.names_replaced
+      : undefined;
+  const check =
+    counted && group === "decide" && memory && wholeNamespace && held && poll?.check?.decisions === decisions
+      ? poll.check
+      : undefined;
+  const recheck = !!notice && !!earlier?.capped && !earlier.n;
+  useEarlierCountNotice(check, earlier);
 
   return (
     <PageContainer>
@@ -1122,6 +1194,7 @@ export function ReviewQueue() {
           {notice}
         </p>
       )}
+      {recheck && <RecheckEarlierDecisions key={scopeKey} phase={check?.phase} />}
       {tab === null ? (
         choose || work === null || first !== null ? (
           <TableSkeleton label="Loading the review queue" />

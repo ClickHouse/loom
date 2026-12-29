@@ -63,6 +63,35 @@ def test_the_refusal_of_a_proposal_names_the_namespace_as_one_quoted_name(
     )
 
 
+@pytest.mark.parametrize(
+    ("name", "written"),
+    [
+        ("on-call's", r"'on-call\x27s'"),
+        ('the "deploy" log', r"'the \x22deploy\x22 log'"),
+        # A name past the bound on a listed name is not written, whole or cut.
+        ("d" * 2_047, "(name not shown)"),
+    ],
+    ids=["quote", "double-quote", "past-the-bound"],
+)
+def test_the_refusal_of_a_proposal_names_the_schema_as_one_quoted_name(
+    monkeypatch: pytest.MonkeyPatch, name: str, written: str
+) -> None:
+    """Fails when the refusal of a proposal over an active schema writes the schema's
+    name outside `quoted_name`: the message holds it whole between single quotes with
+    each quote mark of the name written as its escape, or says the name is not shown, so
+    its length does not follow the name's."""
+    from fastapi import HTTPException
+
+    active = {"schema_id": "s1", "name": name, "status": "active"}
+    RecordingCH().on("FROM loom.memory_schemas FINAL", [active]).install(monkeypatch)
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(h.handle_memory_schema_propose(_PROPOSAL.model_copy(update={"name": name})))
+    assert e.value.detail["message"] == (
+        f"record schema {written} is active in 'n'; propose under another name, or ask an "
+        "admin to register the change"
+    )
+
+
 def test_a_proposal_over_an_active_schema_is_refused_before_its_fields_are_checked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
