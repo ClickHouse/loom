@@ -91,6 +91,11 @@ _WORD_CATEGORIES = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo", "Nd", "Nl"})
 _INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u2060\ufeff"))
 
 
+def query_text(text: str) -> str:
+    """Remove invisible formatting inside a pasted search term before splitting or stemming."""
+    return (text or "").translate(_INVISIBLE)
+
+
 def is_separator(ch: str) -> bool:
     """Whether `splitByNonAlpha` ends a token at the character `ch`."""
     return ch in SEPARATORS
@@ -145,7 +150,7 @@ def joined_words(text: str, *, min_len: int) -> list[str]:
     written without spaces, a Latin word written against such text (`使用ClickHouse`)
     included. A text index holds the whole run, so none of them is an index token, and a
     pattern that needs a word boundary finds none between `用` and `C`."""
-    runs = _RUN.findall((text or "").translate(_INVISIBLE).lower())
+    runs = _RUN.findall(query_text(text).lower())
     return _kept((word for run in runs if _UNSPACED.search(run) for word in words(run)), min_len)
 
 
@@ -191,7 +196,7 @@ def query_tokens(text: str, *, min_len: int) -> list[str]:
     `words` over the lower-cased text, kept when `length(t) >= min_len` (bytes, as
     ClickHouse counts), de-duplicated in order (IDFs are aligned by position). Digits
     stay in the token: `s3bucket`, `k8s`, `ipv6`."""
-    return _kept(words((text or "").translate(_INVISIBLE).lower()), min_len)
+    return _kept(words(query_text(text).lower()), min_len)
 
 
 def run_tokens(text: str, *, min_len: int, literal: bool = False) -> list[str]:
@@ -201,7 +206,7 @@ def run_tokens(text: str, *, min_len: int, literal: bool = False) -> list[str]:
     keeps invisible characters, for a phrase that is also matched as it was typed."""
     text = text or ""
     if not literal:
-        text = text.translate(_INVISIBLE)
+        text = query_text(text)
     return _kept(_RUN.findall(text.lower()), min_len)
 
 
