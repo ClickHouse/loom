@@ -223,7 +223,6 @@ async def mask_shard(shard_id: int, result: Result) -> None:
     masked = [await _window(c, shard_id, e, marks, round(lag_s * 1e9)) for e in found.active]
     result.training += sum(not m.advance for m in masked)
     if not masked and not found.dropped:
-        await _org_lists(c, shard_id, found, result)
         return
     result.namespaces += len(masked)
     upto = await store.now(c) - timedelta(seconds=settings.knowledge_content_recount_settle_s)

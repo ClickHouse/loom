@@ -514,8 +514,9 @@ async def test_two_thousand_document_targets_bind_in_fields_that_each_fit() -> N
 # A writer bucket's documents, about as many as one block of rows holds: a statement that
 # compared every head with every target held a copy of the target list for each of them.
 _DOCS = 65_536
-# The cap each statement runs under, a fraction of what that copy took at these counts.
-_CAPPED = {"max_memory_usage": 1 << 30}
+# The cap each statement runs under, on four threads: a fraction of what that copy took at
+# these counts.
+_CAPPED = {"max_memory_usage": 1 << 30, "max_threads": 4}
 _KEY = uuid.UUID(int=0xABC)
 _REPO = "0123456789"
 
