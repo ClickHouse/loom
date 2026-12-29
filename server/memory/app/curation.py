@@ -99,7 +99,12 @@ from server.memory.app.read_coverage import present_read_coverage
 from server.memory.app.read_receipts import note_selected
 from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain import protection, trust
-from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
+from server.memory.domain.decision_schema import (
+    SCHEMA_NAME,
+    is_decision,
+    is_decision_key,
+    is_item_key,
+)
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
@@ -732,11 +737,7 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     holds does neither.
     """
     out = await _memory_history(input)
-    if (
-        out.rows
-        or not decision_mirror.is_item_key(input.memory_key)
-        or await _holds_revision(input)
-    ):
+    if out.rows or not is_item_key(input.memory_key) or await _holds_revision(input):
         return out
     found = await decision_mirror.by_key(input.org, input.namespace, input.memory_key)
     if found is None:
@@ -1367,9 +1368,12 @@ async def _scrub_version(
     ]
     await change_requests.purge_keys(org, target.namespace, asked_about)
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
-    # (30 days) or a cached code.ask answer; each carries the keys of the memory it was
-    # shown, so the text leaves with the row it quoted. A failure here is reported, not
-    # swallowed: an ADMIN scrub that left the quote in place is not a completed redaction.
+    # (30 days) or a cached code.ask answer, and every row that lists the key is deleted
+    # here. A cached answer lists a hit under the key of the memory it quotes where the hit
+    # carries one (`ask.synthesis._rendered_keys`), a precedent under the hit's own key
+    # alone; a row that does not list the key is found only through the other rows of its
+    # window, and otherwise leaves with its TTL. A failure here is reported, not swallowed:
+    # an ADMIN scrub that left the quote in place is not a completed redaction.
     # A scrubbed profile key may be the only row of a window that quoted the text, and so
     # may a shared copy's key, when the copy was promoted under another key. Windows hold
     # bare keys and every user's profile shares its key, so this reach is org-wide.

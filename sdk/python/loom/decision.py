@@ -299,7 +299,9 @@ class DecisionClient:
         self,
         *,
         origin: Literal["meeting", "chat", "email", "issue", "document"] | None = None,
-        kind: Literal["proposed_revision", "unconfirmed", "people_lead", "owner_inactive"]
+        kind: Literal[
+            "proposed_revision", "returned", "unconfirmed", "people_lead", "owner_inactive"
+        ]
         | None = None,
         source: str = "",
         has_check_flags: bool | None = None,
@@ -314,10 +316,12 @@ class DecisionClient:
         cursor: str = "",
     ) -> dict[str, Any]:
         """The decisions of the agent's namespace that wait for a person, newest said
-        first: a revision a later statement proposed, a decision mined from a meeting, a
-        chat conversation, an email thread, an issue or a document that no person
-        confirmed, and an owner or decision maker no person confirmed. `kind` keeps one
-        of those (`proposed_revision`, `unconfirmed`, `people_lead`) or lists the open
+        first: a revision a later statement proposed, a kept version re-derived from the
+        collection's other sources when its source stopped being read by the whole
+        collection (at every date), a decision mined from a meeting, a chat conversation,
+        an email thread, an issue or a document that no person confirmed, and an owner or
+        decision maker no person confirmed. `kind` keeps one of those
+        (`proposed_revision`, `returned`, `unconfirmed`, `people_lead`) or lists the open
         decisions whose owner left (`owner_inactive`, at every date). `origin` keeps one
         kind of source; `source` one source's items; `source_uri` one item; `memory_key`
         one decision. `has_check_flags` and `needs_evidence` keep the rows with (True) or

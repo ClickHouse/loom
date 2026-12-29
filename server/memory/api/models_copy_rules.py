@@ -187,8 +187,8 @@ class CopyRuleRow(BaseModel):
     status: Literal["would_apply", "applied", "noop", "refused", "failed"]
     # Why the memory is `noop` (`pending`, `diverged`, `deferred`, `stopped_matching`),
     # `refused` (`collision`, `removed`, `rejected`, `pending_review`, `not_served`,
-    # `sensitive`, `redacted`, `type_not_copied`, `is_a_copy`, `changed`, `blacklisted`,
-    # `held`, `label_too_wide`, `derived_from_mirror`) or `failed` (the error's code in
+    # `sensitive`, `redacted`, `type_not_copied`, `private_lesson`, `is_a_copy`, `changed`,
+    # `blacklisted`, `held`, `label_too_wide`, `derived_from_mirror`) or `failed` (its code in
     # lower case); blank for `would_apply` and `applied`.
     reason: str = ""
     # The id of this memory's copy in the destination, a deleted one included; blank

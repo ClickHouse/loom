@@ -401,6 +401,7 @@ _CH_FENCED = (
     "org_identity_groups",
     "org_identity_people",
     "org_model_calls",
+    "org_public_grants",
     "org_retention",
     "other_hnsw",
     "other_vector_state",

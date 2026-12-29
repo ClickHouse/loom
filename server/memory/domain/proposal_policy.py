@@ -5,7 +5,25 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, field_validator
+
+from server.core.input_bounds import ClosedModel
+
+
+class TeamPromotion(ClosedModel):
+    """Publish eligible team copies on a passing grade. Omit to keep review manual."""
+
+    key_prefix: str = Field(min_length=2, max_length=128, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._/-]*/$")
+    topic: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
+    min_passes: int = Field(default=2, ge=2, le=1000, strict=True)
+    min_contributors: int = Field(default=1, ge=1, le=6, strict=True)
+
+    @field_validator("topic")
+    @classmethod
+    def _separate_topic(cls, value: str) -> str:
+        if value in ("share-with-team", "auto-publish"):
+            raise ValueError("Choose a topic distinct from the sharing tags")
+        return value
 
 
 class ProposalPolicy(BaseModel):
@@ -13,8 +31,7 @@ class ProposalPolicy(BaseModel):
     `loom.namespaces.proposal_policy`; '' = the defaults, manual)."""
 
     # `auto`: `run.grade` rejects a proposal once its failed graded runs reach
-    # `reject_after_fails`. No mode accepts one: a human administrator who is not
-    # its proposer does, with `memory.proposal_decide`.
+    # `reject_after_fails`. Publishing copies requires a separate opt-in.
     mode: Literal["manual", "auto"] = "manual"
     # Mark ready for human approval once this many graded runs passed ...
     min_passes: int = Field(default=2, ge=1, le=1000)
@@ -22,11 +39,17 @@ class ProposalPolicy(BaseModel):
     max_fails: int = Field(default=0, ge=0, le=1000)
     # Reject once this many failed (0 = never reject on counts).
     reject_after_fails: int = Field(default=0, ge=0, le=1000)
+    promotion: TeamPromotion | None = Field(
+        default=None,
+        description=(
+            "An administrator's opt-in to publish eligible tagged copies "
+            "on a grade, off by default."
+        ),
+    )
 
 
 def parse_policy(raw: Any) -> ProposalPolicy:
-    """The stored policy; the defaults for '' or anything unparseable (a
-    malformed row never turns auto on)."""
+    """Read stored rejection thresholds independently of an unknown publication rule."""
     if isinstance(raw, ProposalPolicy):
         return raw
     if isinstance(raw, dict):
@@ -39,9 +62,15 @@ def parse_policy(raw: Any) -> ProposalPolicy:
             data = json.loads(text)
         except ValueError:
             return ProposalPolicy()
+    if isinstance(data, dict) and data.get("promotion") is not None:
+        try:
+            rule: TeamPromotion | None = TeamPromotion.model_validate(data["promotion"])
+        except ValidationError:
+            rule = None
+        data = {**data, "promotion": rule}
     try:
         return ProposalPolicy.model_validate(data or {})
-    except Exception:  # noqa: BLE001 — a bad row reads as manual
+    except ValidationError:
         return ProposalPolicy()
 
 

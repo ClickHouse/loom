@@ -176,6 +176,10 @@ class DecisionSampleOutput(BaseModel):
     below_gate: list[str] = Field(default_factory=list)
     # When the latest report was computed (UTC); null before the first.
     reported_at: datetime | None = None
+    # On a `report` answer: the per-item items and decisions your access list admits that
+    # its figures count. The stored report, which `get` answers, counts none of them, so
+    # its figures differ from this answer's while this is above 0.
+    per_item_counted: int = 0
     # The origins Loom ships decision mining on for, whose public stratum passed the gate.
     public_default_origins: list[str] = Field(default_factory=list)
 

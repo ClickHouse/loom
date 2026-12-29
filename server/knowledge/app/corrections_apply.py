@@ -20,9 +20,10 @@ edited source stores the plan `stale`, which is final.
 
 After the items, under the same claim, each report the plan resolves gets its line. A
 report every listing item of which is applied is resolved by the report record's own
-update, as the reviewer, on the revision its item published; the record decides whether
-that revision is the one readers are served, and a resolve it refuses leaves the report
-open with the record's code. Nothing here writes a report. The plan is `applied` once
+update, as the reviewer, on the revision its item published, or on a later copy of that
+row with the plan's text and trace (`_report_line`); the record decides whether that
+revision is the one readers are served, and a resolve it refuses leaves the report open
+with the record's code. Nothing here writes a report. The plan is `applied` once
 every item is applied and every line is resolved or dismissed; a repeat of the accept
 settles the lines still open. Rules live in `server.knowledge.domain.correction_plan`
 (docs/architecture/corrections.md).
@@ -429,10 +430,11 @@ async def _as_served(row: dict[str, Any], item: dict[str, Any], written: Any) ->
     it: the promotion compares the hash it approves with the hash of the value its own
     read serves. The version stays the one the write answered: a write that finds a
     conflicting peer stores its own row a second time, flagged, before it answers
-    (`set_commit._set_dual_write`), so the head's version may be a copy's. The head is
-    read once, by the row's own read (`plans.own_head`), which serves nothing. A key
-    that holds no row by that read, and a head that is not this plan's own write, leave
-    `written`, so the promotion refuses the text another writer left at the key."""
+    (`set_commit._set_dual_write`), so the head's version may be a copy's, which the
+    report phase reads for itself (`_report_line`). The head is read once here, by the
+    row's own read (`plans.own_head`), which serves nothing. A key that holds no row by
+    that read, and a head that is not this plan's own write, leave `written`, so the
+    promotion refuses the text another writer left at the key."""
     head = await plans.own_head(row, item)
     if head is None:
         return written
@@ -546,9 +548,15 @@ async def _report_line(
     dismissed is settled as it is. Otherwise the item that fixes it must be applied and
     still be what readers are served: a procedure serves the item's graph with no
     revision under test, from a row a procedure write goes over (`plans.in_loom_shape`),
-    and is named at the row version read here, since each evaluation rewrites the row; a
-    row added for a report with no target is still the head its outcome names. Then the
-    report record resolves it."""
+    and is named at the row version read here, since each evaluation rewrites the row. A
+    memory row is named at the version of the head at its key while that head is the
+    plan's own write (`plans.own_head`): the version the write answered, or the version
+    of a later copy of the row with the plan's text and trace, such as the flagged copy
+    a write that finds a conflicting peer stores of its own row and of each peer
+    (`conflicts.mark_peers_conflicted`). Over any other head a report about a target is
+    named at the published version, which the report record refuses with its own
+    reason, and a report with no target stays open. Then the report record resolves
+    it."""
     from server.memory.app.procedure_evolve import pending_revision
 
     if report is None:
@@ -583,15 +591,15 @@ async def _report_line(
         if why or head is None:
             return _open(ident, why)
         revision = int(head.version or 0)
-    if report["target_kind"]:
-        return await _resolve(row, report, revision)
-    head = await plans.exact_row(row, item["target"])
-    if head is None or (head.memory_id, int(head.version or 0)) != (
-        published["memory_id"],
-        revision,
-    ):
-        return _open(ident, "not_served_revision")
-    return await _resolve(row, report, revision, item["target"])
+    else:
+        # Read here, not carried from the write: a later item of the plan may have
+        # stored the row again since.
+        own = await plans.own_head(row, item)
+        if own is not None:
+            revision = own.version
+        elif not report["target_kind"]:
+            return _open(ident, "not_served_revision")
+    return await _resolve(row, report, revision, None if report["target_kind"] else item["target"])
 
 
 async def _settle_reports(

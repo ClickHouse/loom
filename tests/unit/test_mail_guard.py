@@ -948,64 +948,62 @@ async def test_an_attestation_sent_again_writes_and_records_nothing(
     assert [m.verdict for m in out.mailboxes or []] == ["ok"]
 
 
+ACK = {"at": AT, "reader_count": 3}
+# An acknowledged source and each row its acknowledgement's stamp writes.
+Acknowledged = tuple[KnowledgeSource, list[KnowledgeSource]]
+
+
+@pytest.fixture
+def acknowledged(mail_world: CardWorld, monkeypatch: pytest.MonkeyPatch) -> Acknowledged:
+    """The mail world's source acknowledged collection-wide (`ACK`) under a deployment
+    that keeps acknowledgements, its card naming one shared mailbox: the source, and each
+    row the acknowledgement's stamp writes, in order."""
+    stamped: list[KnowledgeSource] = []
+
+    async def kept() -> bool:
+        return True
+
+    async def stamp(row: KnowledgeSource) -> None:
+        stamped.append(row)
+
+    monkeypatch.setattr(collection_wide_ack, "keeping", kept)
+    monkeypatch.setattr(collection_wide_ack, "_write", stamp)
+    held = dataclasses.replace(mail_world.sources["team-chat"], collection_wide_ack=dict(ACK))
+    mail_world.sources["team-chat"] = held
+    _store_mail(mail_world, _config(A), **{A: _evidence("shared")})
+    return held, stamped
+
+
 @pytest.mark.source_controls
 async def test_a_mailbox_added_withholds_the_source_before_the_card_names_it(
-    mail_world: CardWorld, monkeypatch: pytest.MonkeyPatch
+    mail_world: CardWorld, acknowledged: Acknowledged, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a card edit that adds a mailbox to an acknowledged mail source withholds
     it only after its card row: a card write that lands and then fails would leave the
     mailbox named under the acknowledgement, and a retry, which finds it named already,
     stamps nothing."""
-
-    async def kept() -> bool:
-        return True
-
-    monkeypatch.setattr(collection_wide_ack, "keeping", kept)
-    ack = {"at": AT, "reader_count": 3}
-    held = dataclasses.replace(mail_world.sources["team-chat"], collection_wide_ack=ack)
-    mail_world.sources["team-chat"] = held
-    _store_mail(mail_world, _config(A), **{A: _evidence("shared")})
-    stamped: list[KnowledgeSource] = []
-
-    async def stamp(row: KnowledgeSource) -> None:
-        stamped.append(row)
+    held, stamped = acknowledged
 
     async def card_fails(table: str, rows: list[dict[str, Any]], **_: Any) -> None:
         raise OverloadedError("the card write did not answer")
 
-    monkeypatch.setattr(collection_wide_ack, "_write", stamp)
     monkeypatch.setattr(mail_world.ch, "insert", card_fails)
     with pytest.raises(OverloadedError):
         await catalog_admin.update_card(held, update(mailboxes=[A, B]))
     [row] = stamped
     # Its deadline is now: from the stamp the read gate withholds it.
     assert row.ack_due_at and exposure.past_due(row.ack_due_at, utc_now())
-    assert row.collection_wide_ack == ack
+    assert row.collection_wide_ack == ACK
 
 
 @pytest.mark.source_controls
 async def test_an_update_that_withholds_the_source_names_it_in_applied(
-    mail_world: CardWorld, monkeypatch: pytest.MonkeyPatch
+    acknowledged: Acknowledged,
 ) -> None:
     """Fails when a card edit that adds a mailbox to an acknowledged mail source, which
     withholds the source until a person renews the acknowledgement, answers nothing of it,
     or when an edit that stores the source as it was names an acknowledgement left due."""
-
-    async def kept() -> bool:
-        return True
-
-    monkeypatch.setattr(collection_wide_ack, "keeping", kept)
-    held = dataclasses.replace(
-        mail_world.sources["team-chat"], collection_wide_ack={"at": AT, "reader_count": 3}
-    )
-    mail_world.sources["team-chat"] = held
-    _store_mail(mail_world, _config(A), **{A: _evidence("shared")})
-    stamped: list[KnowledgeSource] = []
-
-    async def stamp(row: KnowledgeSource) -> None:
-        stamped.append(row)
-
-    monkeypatch.setattr(collection_wide_ack, "_write", stamp)
+    held, stamped = acknowledged
     out = await catalog_admin.update_card(held, update(mailboxes=[A], description="Help"))
     assert out.applied == [] and stamped == []
     out = await catalog_admin.update_card(held, update(mailboxes=[A, B]))

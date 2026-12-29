@@ -560,9 +560,9 @@ class MemorySearchFields(BaseModel):
     # `asserted`.
     _query_class: str = ""
     # Internal: a composed query (`_query_class` set) whose text the trace row and the
-    # query node may store, its composer having read its records as no copy that may be
-    # rolling (`rolling.may_be_rolling`); any other composed query is stored as not
-    # captured.
+    # query node may store, its composer having read its records as no rolling source's
+    # copy (`rolling.marked`, or the source's window it read); any other composed query is
+    # stored as not captured.
     _query_storable: bool = False
     # Internal: the request's first pass settled `namespace_scope`; a pass that re-enters
     # with this input keeps that scope and reads no deployment default.
@@ -817,6 +817,13 @@ class _MemorySearchHit(
     # never on the wire: the code annotation reads that memory's links, and a `memory.get`
     # hint in `next` names them so it reads this row. None = not read.
     _row_identity: tuple[str, str, str] | None = None
+    # The memory keys the hit's leg read it as quoting (`SearchHit.derived_from`): the
+    # memories a session digest compressed, the memory a current-state observation repeats.
+    # Private and never on the wire, and the wire's `derived_from` is not filled from it: a
+    # cached model response of memory.ask lists the hit under them
+    # (`ask.synthesis._quoted_keys`). Empty on every other hit, and on a hit a later page
+    # reads back.
+    _row_derived_from: tuple[str, ...] = ()
     # The fact or exact key read can be newer than the published entities.
     # None means unread. An empty tuple means this version has no entities.
     _row_entities: tuple[str, ...] | None = None
