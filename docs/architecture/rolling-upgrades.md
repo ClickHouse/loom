@@ -25152,7 +25152,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the Postgres authority the commit stores the row N builds. **Rollback**: N-1 resets
       them on its next pin of a row and reads the versions N wrote; no step is needed.
       `tests/unit/test_pin_keeps_source.py` checks N's side; the mixed-version gate does
-      not check this rule.
+      not check this rule. A class the request sends back as a read of the row names it
+      is kept on N, not stored as sent (rule 1050).
 
 1009. **A tracker binding on Loom's store reads link tables**
       (`500_tracker_link_tables_gate.sql`, no statement;
@@ -25593,8 +25594,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       assistant sends each call with a reply budget of the bound less 512 characters, and
       the answer to a caller counted in every kind is over it on N-1, whose reply fit cuts
       the answer in its `kinds`: one reply carries the first of them and a continuation,
-      where N's carries every kind's total. An answer that lists rows is the same on both
-      builds, and so is the op over HTTP and on every other toolset. The reader is a
+      where N's carries every kind's total. Where every kind without those four fields is
+      still over the reply budget, N's reply fit pages `kinds` in that shape. A `cut.next`
+      names a position in `kinds` and the digest of that list (`reply_set`), so a
+      continuation of a page one build cut is served by the other from that position in
+      its own shape, with `set_changed: true`. An answer that lists rows is the same on
+      both builds, and so is the op over HTTP and on every other toolset. The reader is a
       model, which reads an absent count as it reads a null one, and a kind without its
       text as it reads one beside listed rows; N's listing of the tool says that an answer
       with no rows carries that text where it fits, and a client that N-1 listed keeps
@@ -26273,7 +26278,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_sources.py` and `tests/unit/test_rolling_sweep.py` check
       the gate, and the mixed-version gate does not check this rule.
 
-1050. **A verbatim chunk stores the class of the request that wrote it, and `memory.ask`
+1050. **The class a memory row names when it is served with a decision record's people**
+      (no migration; `source_class` on `memory.get`, `memory.get_by_id`, a `memory.search`
+      hit and every other read that serves a memory row of any type with a decision's
+      `decision_maker` and `owner`). N names the copied class the decision's active record
+      is read by (`imported` or `external`) on a row whose read reads that record's
+      people, where the record stores a copied class or one Loom does not know
+      (`decision_trust.apply_trust`); N-1 names the row's class alone. On `memory.inspect`
+      and `namespace.worklist` N also names `imported` for a row that stores no class
+      under a record written in Loom, where N-1 names `''`. A read stores nothing: both
+      builds read the same row and the same record, and the class is worked out at the
+      read. So during the upgrade a read answers either class by the build that serves it,
+      and over MCP a name the record's writer sent is fenced on N and served as written on
+      N-1. A `memory.pin` that restates the live value of such a row and sends back the
+      class a read of it named keeps the class the row stores on N
+      (`write._stored_source`); N-1 stores the class a pin declares (rule 1008). N keeps
+      the stored class too for a pin that sends `imported` for a row that stores none, or
+      for a decision's row that stores `external`, with no record read; N-1 stores
+      `imported`. So while both builds serve, a pin N-1 serves of a row read from N stores
+      the class that read named, `imported` over a stored `external` included, and both
+      builds then read the row by the class it stores; a later pin on N keeps what that
+      version stores. A search page N parks holds no decision's people, and such a hit
+      under its row's class; N-1 reads it as any parked hit and serves the people it reads
+      itself. A page N-1 parked holds the people its first page read: N leaves them out
+      and reads the record again (`search_pages.unparked`), so it names the record's class
+      on the hit when that read succeeds and serves no people when it fails, where N-1
+      serves the parked ones under the row's class. A rollback needs no step.
+      `tests/unit/test_decision_trust.py`, `tests/unit/test_untrusted_fence.py`,
+      `tests/unit/test_memory_get_decision_people.py`,
+      `tests/unit/test_search_use_guidance.py` and `tests/unit/test_pin_keeps_source.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1051. **A verbatim chunk stores the class of the request that wrote it, and `memory.ask`
       holds a chunk by the class its own row stores** (`516_memory_chunk_class.sql`,
       additive: the column `source_class LowCardinality(String) DEFAULT ''` of
       `loom.memory_chunks`; no wire field added or removed). N writes the class on every
@@ -26298,30 +26334,41 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       class only when no live row of its memory is found. A chunk whose row stores `''`,
       as every chunk N-1 wrote does, N reads by the turns its links name, as N-1 does, and
       also when its memory has a live row, where N-1 reads no turn; N holds it when either
-      read does, and one ask reads those turns once for a chunk. So while both builds
-      serve, the same question can be answered from a chunk on N-1 that N holds, and from
-      a chunk of Loom's own class on N that N-1 holds for a link another request wrote.
-      Two limits of the read by turns end for the chunks N writes, whose hold reads no
-      link: a chunk served before its links are readable, and a chunk whose request's
-      turns were not stored. Both stay for a chunk that stores `''`. The link insert of a
-      chunk of the namespace itself stays after the chunk insert and is not waited for; a
-      chunk stored in a derived shadow keeps its links committed before it (rule 1026) and
-      stores its class as any chunk does. Nothing rewrites the rows written before: a
-      backfill would read the links and the evidence rows of every chunk and write each
-      chunk row again whole, with its text and its vector, and it could not tell apart the
-      chunks several requests of one session wrote at one index, which their links name
-      alike; those rows keep the read by turns. The retry of a failed link insert changes
-      too: a failure N records names its request's chunks and the lines each of its turns
-      holds in them (`chunks` and `evidence_refs` in its payload), and N's retry links
-      those chunks to those turns that are still live. A failure N-1 recorded names
-      neither, so N's retry links every live chunk of its session to its memory keys and
-      to no turn, which is what N-1's retry writes: it reads the turns under the chunk
-      rows' source name, which no evidence row stores. N-1's retry of a failure N recorded
-      ignores the two keys and writes the same, so no such failure is recorded for a chunk
-      stored in a derived shadow (rule 1026). No operator step is needed. **Rollback**:
-      N-1 ignores the column, holds a chunk with no live row of its memory by the turns
-      its links name and serves every other chunk as its memory's rows say; the column
-      stays, and a rollback needs no step. `tests/unit/test_chunk_stored_class.py`,
+      read does, and one ask reads those turns once for a chunk. N reads them under the
+      agent, the user and the session of the chunk's own row, where its capture stored
+      them, and N-1 by their ids alone, so an `external` turn another agent or user stored
+      holds a chunk whose link names it on N-1 and not on N. So while both builds serve,
+      the same question can be answered from a chunk on N-1 that N holds, and from a chunk
+      on N that N-1 holds for a link another request wrote: one of Loom's own class, or
+      one without a class whose link names another writer's turn. With stored answers on
+      (`LOOM_MEMORY_ASK_PRECEDENTS`, off by default), an answer an earlier build stored
+      from a chunk N holds is still served by the lookup that runs before retrieval until
+      a write to its namespace or its age
+      (`LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`, one hour by default) ends that:
+      the lookup compares a chunk of the answer's window by its namespace's writes alone.
+      The lookup after retrieval compares the window with the pool N fills, which holds
+      the chunk. Two limits of the read by turns end for the chunks N writes, whose hold
+      reads no link: a chunk served before its links are readable, and a chunk whose
+      request's turns were not stored. Both stay for a chunk that stores `''`. The link
+      insert of a chunk of the namespace itself stays after the chunk insert and is not
+      waited for; a chunk stored in a derived shadow keeps its links committed before it
+      (rule 1026) and stores its class as any chunk does. Nothing rewrites the rows
+      written before: a backfill would read the links and the evidence rows of every chunk
+      and write each chunk row again whole, with its text and its vector, and it could not
+      tell apart the chunks several requests of one session wrote at one index, which
+      their links name alike; those rows keep the read by turns. The retry of a failed
+      link insert changes too: a failure N records names its request's chunks and the
+      lines each of its turns holds in them (`chunks` and `evidence_refs` in its payload),
+      and N's retry links those chunks to those turns that are still live. A failure N-1
+      recorded names neither, so N's retry links every live chunk of its session to its
+      memory keys and to no turn, which is what N-1's retry writes: it reads the turns
+      under the chunk rows' source name, which no evidence row stores. N-1's retry of a
+      failure N recorded ignores the two keys and writes the same, so no such failure is
+      recorded for a chunk stored in a derived shadow (rule 1026). No operator step is
+      needed. **Rollback**: N-1 ignores the column, holds a chunk with no live row of its
+      memory by the turns its links name and serves every other chunk as its memory's rows
+      say; the column stays, and a rollback needs no step.
+      `tests/unit/test_chunk_stored_class.py`,
       `tests/unit/test_identifier_injection_reads.py`,
       `tests/unit/test_chunk_leg_pg_heads.py`, `tests/unit/test_chunk_links.py`,
       `tests/unit/test_memory_set_chunks.py` and

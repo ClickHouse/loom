@@ -22,6 +22,7 @@ import time
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, cast, get_args
 
 import pytest
@@ -138,6 +139,11 @@ from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
 from server.tasks.store import questions as questions_store
 from server.transport import mcp_op
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
+    _classed_record,
+    records,
+)
+from tests.unit.test_decision_trust import reads as trust_reads  # noqa: F401 — the fixture
 
 AT = datetime(2026, 1, 2, 3, 4, 5)
 RANKING = "LIMIT {lim:UInt32} BY kind"
@@ -5152,6 +5158,44 @@ def test_an_owner_who_left_is_listed_to_a_writer_with_the_count_of_open_decision
     assert suggested.model_dump()["open_count"] == 2
     other = WorklistEntry(**vars(_entry("stale_section", 1)))
     assert "open_count" not in other.model_dump()
+
+
+@pytest.mark.usefixtures("trust_reads")
+@pytest.mark.parametrize(
+    ("row_class", "record_class", "named"),
+    [
+        ("derived", "external", "external"),
+        ("asserted", "imported", "imported"),
+        # A row that stores no class is read as copied text, `imported` over `external`.
+        ("", "external", "imported"),
+        ("", "derived", "imported"),
+        # A record that stores no class, and no record: the class the row stores.
+        ("", "", ""),
+        ("", None, ""),
+        ("derived", None, "derived"),
+    ],
+)
+def test_a_listed_decision_names_the_class_its_record_is_read_by(
+    monkeypatch: pytest.MonkeyPatch,
+    records: SimpleNamespace,  # noqa: F811
+    row_class: str,
+    record_class: str | None,
+    named: str,
+) -> None:
+    """A decision row that waits under a kind, with the people of its writer's active
+    record. Fails when the item serves the people of a record a copy wrote under the
+    class its row stores, when a row that stores no class is named `external` under such
+    a record, or when a row with no record, or one whose record stores no class, names
+    another class than the one it stores."""
+    _as(monkeypatch, "writer")
+    waiting = _row("proposal", 1, memory_type="decision", source_class=row_class)
+    if record_class is not None:
+        records.by_ns = {"n": [_classed_record(waiting, record_class)]}
+    _ch([waiting]).install(monkeypatch)
+    (item,) = _run(kinds=["proposal"]).items
+    assert (item.kind, item.memory_type, item.source_class) == ("proposal", "decision", named)
+    assert item.owner == (None if record_class is None else "Ben Lee")
+    assert records.calls == [("n", ["k1"])]
 
 
 def test_an_owner_a_copied_decision_quotes_is_served_with_its_class_and_fenced_over_mcp(

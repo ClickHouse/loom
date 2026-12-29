@@ -32791,8 +32791,11 @@ export interface WorkingMemoryAppendInput {
   block_key?: string;
   addition: string;
   separator?: string;
+  /** What an append that would pass the block's `char_limit` does: `error` (the default) refuses it with 422; `compact` archives the block's oldest text, leaves a po */
   on_overflow?: "error" | "compact";
+  /** One line on the text an overflowing append archives under `on_overflow: compact`, written after its pointer; empty (the default) takes the start of that text. */
   compact_summary?: string;
+  /** How long the text an overflowing append archives under `on_overflow: compact` stays fetchable, in seconds: 60 to 7,776,000 (90 days), 604,800 (7 days) by defaul */
   ttl_seconds?: number;
 }
 

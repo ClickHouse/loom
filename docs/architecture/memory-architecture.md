@@ -160,13 +160,20 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    them (`_stored_source`): the trace as a new version of the row carries it
    (`delete_marks.carried_trace`), and the class as stored. A trace or a resource id sent
    back as that version holds it is kept, not named: a caller that pins a row it read
-   sends both back. Reinforce restates a belief; it is not evidence of a new origin. A
-   class the request names, or another trace, decides the class as on any write. The pin
-   keeps the version's `grounding` and `evidence` (`_stored_support`) when it names no
-   other trace and no other resource id; a pin that names one sets neither, and any other
-   revision resets them. For the rest of the write a value sent as a read serves it is a
-   changed value: a `read_only` lock refuses it, the reinforcement count restarts, and
-   the tags and `evidence_class` are the request's.
+   sends both back. So is a class sent back as a read of that version names it, which can
+   differ from the one the row stores: `imported` for a row that stores none, and on a
+   decision the class a read names with the people of its record (`_class_as_read`). A
+   pin that names `imported` for a decision's row that stores `external` keeps `external`
+   with no record read: a read names `imported` there under a record that stores it, and
+   stored it would end the row's hold. A caller that means `imported` sends a
+   `memory.set`, or a pin that names another trace. A pin that cannot read the record
+   stores any other class it names. Reinforce restates a belief; it is not evidence of a
+   new origin. Another class the request names, or another trace, decides the class as on
+   any write. The pin keeps the version's `grounding` and `evidence` (`_stored_support`)
+   when it names no other trace and no other resource id; a pin that names one sets
+   neither, and any other revision resets them. For the rest of the write a value sent as
+   a read serves it is a changed value: a `read_only` lock refuses it, the reinforcement
+   count restarts, and the tags and `evidence_class` are the request's.
 8. **Non-embedded rows stop here.** A type in `NON_SEARCHABLE_TYPES` (`episodic`,
    `profile`) or a `high`-sensitivity row gets one insert and no embedding row
    (`server/memory/domain/memory_types.py`, `is_embedded`). No embedding row means no search leg sees
