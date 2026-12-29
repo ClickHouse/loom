@@ -1,0 +1,29 @@
+{
+  "op": "search.query",
+  "answer": {
+    "knowledge": {
+      "results": [
+        {
+          "source_uri": "wiki://handbook/deploys",
+          "title": "Deploy handbook",
+          "text": "Deploys freeze on Fridays.",
+          "namespace": "handbook"
+        }
+      ]
+    },
+    "memory": {
+      "results": []
+    },
+    "coverage": {
+      "complete": false,
+      "summary": "Connect team-spaces to read what you can open there.",
+      "connect_to_read": [
+        {
+          "name": "team-spaces",
+          "namespace": "handbook",
+          "link": "https://loom.example.com/settings/connected-accounts?kind=notion"
+        }
+      ]
+    }
+  }
+}

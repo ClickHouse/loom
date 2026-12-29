@@ -118,6 +118,7 @@ _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
 _document_purge: Any = None
 _rolling_documents: Any = None
+_rolling_decisions_stamped: Any = None
 _unshare_bound_missed: Any = None
 _ontology_refs_owed: Any = None
 _ontology_lease_wait: Any = None
@@ -1055,9 +1056,9 @@ def _init_document_purge_instruments(meter: Any) -> None:
 
 
 def _init_rolling_instruments(meter: Any) -> None:
-    """The instrument of the copies a rolling source's turns derive again and its
-    governance leg removes."""
-    global _rolling_documents
+    """The instruments of the copies a rolling source's turns derive again and its
+    governance leg removes, and of the decision edges the leg stamps."""
+    global _rolling_documents, _rolling_decisions_stamped
     _rolling_documents = meter.create_counter(
         name="loom.knowledge.rolling.documents",
         description="Copies of rolling sources by outcome: rederived (a sync turn fetched, "
@@ -1066,6 +1067,14 @@ def _init_rolling_instruments(meter: Any) -> None:
         "purged_unrederived (the governance pass removed a live copy at its window less a "
         "day, none derived again), expired_retired (it removed a retired copy at that age), "
         "versions_purged (it purged the older versions below a newer copy)",
+        unit="1",
+    )
+    _rolling_decisions_stamped = meter.create_counter(
+        name="loom.knowledge.rolling.decisions_stamped",
+        description="Decision edges citing a rolling source that the governance pass stamped "
+        "with the removal cause rolling_expired, for the decision cascade to purge their "
+        "decisions before the copy's window ends: each once the copy revision it cites is due, "
+        "or, while a process of an older build may still write, every edge once a window",
         unit="1",
     )
 
@@ -3448,10 +3457,11 @@ def record_security_canary_check(check: str, result: str) -> None:
         pass
 
 
+@public_only
 def record_outbound_screen_verdict(verdict: str, kinds: Sequence[str]) -> None:
     """One outbound screen's verdict: one tick of `loom.outbound_screen.verdicts` per
     span kind it found, `kinds` each named once (`none` for a pass). No org, never a term.
-    Never raises."""
+    A screen of a mirrored answer's text is not counted (`public_only`). Never raises."""
     try:
         if _outbound_screen_verdicts is not None:
             for kind in kinds:
@@ -3460,9 +3470,11 @@ def record_outbound_screen_verdict(verdict: str, kinds: Sequence[str]) -> None:
         pass
 
 
+@public_only
 def record_outbound_screen_unavailable(reason: str) -> None:
     """One outbound screen that could not run: `loom.outbound_screen.unavailable`, by its
-    reason. Never raises."""
+    reason, which can follow the text's length. A screen of a mirrored answer's text is not
+    counted (`public_only`). Never raises."""
     try:
         if _outbound_screen_unavailable is not None:
             _outbound_screen_unavailable.add(1, attributes={"reason": reason})
@@ -4337,6 +4349,16 @@ def record_rolling(
         ):
             if n:
                 _rolling_documents.add(n, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_rolling_decisions_stamped(n: int) -> None:
+    """`n` ticks of `loom.knowledge.rolling.decisions_stamped`. Never raises."""
+    if _rolling_decisions_stamped is None or n <= 0:
+        return
+    try:
+        _rolling_decisions_stamped.add(n)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

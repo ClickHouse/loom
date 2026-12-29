@@ -31,8 +31,9 @@ from server.core.repo_base import _CHClient, _default_client
 # Newer than the row it replaces whatever the server's clock says: the writers
 # version from the app's clock, which may run ahead.
 NEW_VERSION = "greatest(version + 1, toUInt64(toUnixTimestamp64Nano(now64(9))))"
-# The tag of the alias step's statements: under the Postgres authority the only statements
-# on the ClickHouse `loom.person_aliases` besides its copy's and org deletion's.
+# The tag of the alias step's statements: under the Postgres authority the moved-table
+# check (tests/integration/_moved_tables.py) lets them touch the ClickHouse
+# `loom.person_aliases`.
 ALIASES_TAG = "erasure.person_aliases.delete"
 
 

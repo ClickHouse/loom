@@ -6,18 +6,20 @@ presenter held; and `loom.knowledge_presenter_sets`, the distinct presenter sets
 observed copies name.
 
 `presenter_row` builds every column of a row, the one builder a write goes through. A
-read takes a person's own rows (`own_rows`), every row of one source (`source_rows`),
-counts the people who present to one source (`joined_count`), or tallies them by state in
-one row (`tally`); each decides what a person may do or read, so they run as decision
-reads with sequential consistency, which finds a row a write committed a moment ago on
-another replica. A listing is written a page at a time under its pass id
-(`write_listing`); the source's current listings, the `complete_pass` of each presenting
-row, are read back whole, grouped by address, off one streamed response
-(`current_addresses`), and the addresses one listing held that a later one did not
-(`dropped_addresses`). A listing no presenter row names any more is deleted once a pass
-has moved past it (`delete_superseded`). A source's presenter and listing rows leave with
-it (`delete_of_source`); its presenter sets stay with the mirror, whose other observed
-sources may name them."""
+read takes a person's own rows (`own_rows`), every row of one source (`source_rows`) or
+the rows of some people on it (`people_rows`), counts the people who present to one source
+(`joined_count`), or tallies them by state in one row (`tally`); each decides what a
+person may do or read, so they run as decision reads with sequential consistency, which
+finds a row a write committed a moment ago on another replica. A listing is written a page
+at a time under its pass id (`write_listing`); the source's current listings, the
+`complete_pass` of each presenting row, are read back whole, grouped by address, off one
+streamed response (`current_addresses`), the presenters whose current listing holds one
+address (`listing_holders`), and the addresses one listing held that a later one did not
+(`dropped_addresses`). A read of a page of observed copies asks which of their sets name
+the reader (`sets_naming`). A listing no presenter row names any more is deleted once a
+pass has moved past it (`delete_superseded`). A source's presenter and listing rows leave
+with it (`delete_of_source`); its presenter sets stay with the mirror, whose other
+observed sources may name them."""
 
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ from datetime import datetime, timedelta
 from itertools import batched
 from typing import Any, Final
 
-from server.core import governance_journal
+from server.core import ch_params, governance_journal
 from server.core.ch import decision_reads, mutate_org, own_write_reads, query_tag
 from server.core.ch_stream import stream_rows
 from server.core.ch_writes import committed_insert_settings
@@ -205,6 +207,25 @@ async def source_rows(
     return [_row(org, r) for r in found]
 
 
+async def people_rows(
+    org: str, source_id: str, persons: Collection[str], *, ch: _CHClient | None = None
+) -> list[PresenterRow]:
+    """The latest row on the source of each of `persons` who ever presented to it, stopped
+    ones included, by person, read on the sort key: one row a person at most. None of
+    `persons` reads nothing."""
+    wanted = sorted(set(persons))
+    if not wanted:
+        return []
+    with query_tag("knowledge.presenters.people"), decision_reads(), own_write_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT {_SELECTED} FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND source_id = {id:String} AND person IN {persons:Array(String)} "
+            "ORDER BY person LIMIT {limit:UInt32}",
+            params={"org": org, "id": source_id, "persons": wanted, "limit": len(wanted)},
+        )
+    return [_row(org, r) for r in found]
+
+
 async def joined_count(
     org: str, source_id: str, *, besides: str, ch: _CHClient | None = None
 ) -> int:
@@ -375,6 +396,29 @@ async def current_addresses(
     return found
 
 
+async def listing_holders(
+    org: str, source_id: str, address: str, *, ch: _CHClient | None = None
+) -> list[str]:
+    """The presenters, sorted, whose current listing holds `address`, read on the sort
+    key: a presenter's current listing is the `complete_pass` of their row while they
+    present, read in the same statement with sequential consistency, as
+    `current_addresses` reads it."""
+    with query_tag("knowledge.presenters.holders"), decision_reads(), own_write_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT presenter FROM {LISTING_TABLE} WHERE org = {{org:String}} "
+            "AND source_id = {id:String} "
+            f"AND (presenter, pass_id) IN ({_CURRENT_PASSES}) "
+            "AND address = {address:String} ORDER BY presenter",
+            params={
+                "org": org,
+                "id": source_id,
+                "presenting": str(PresenterState.PRESENTING),
+                "address": address,
+            },
+        )
+    return [str(r["presenter"]) for r in found]
+
+
 async def dropped_addresses(
     org: str,
     source_id: str,
@@ -475,6 +519,68 @@ async def known_sets(
     return {str(r["set_id"]) for r in found}
 
 
+async def sets_naming(
+    org: str,
+    mirrors: Collection[str],
+    set_ids: Collection[str],
+    spellings: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str]]:
+    """The (mirror, set id) of each presenter set one of `mirrors` holds under one of
+    `set_ids` that names one of `spellings`, a reader's own: one statement for a page of
+    copies, which tests each set for the reader and returns no member to Loom; ClickHouse
+    scans each matched set's members, so the bytes it reads grow with the sets' sizes. A
+    set id a mirror does not hold names nobody there. None of any reads nothing."""
+    if not mirrors or not set_ids or not spellings:
+        return set()
+    with query_tag("knowledge.presenters.named"), decision_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT mirror, set_id FROM {SETS_TABLE} FINAL WHERE org = {{org:String}} "
+            "AND mirror IN {mirrors:Array(String)} AND set_id IN {ids:Array(String)} "
+            "AND hasAny(presenters, {spellings:Array(String)})",
+            params={
+                "org": org,
+                "mirrors": sorted(set(mirrors)),
+                "ids": sorted(set(set_ids)),
+                "spellings": sorted(set(spellings)),
+            },
+        )
+    return {(str(r["mirror"]), str(r["set_id"])) for r in found}
+
+
+async def sets_holding(
+    org: str,
+    mirror: str,
+    set_ids: Collection[str],
+    spellings: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, set[str]]:
+    """Each presenter set the mirror holds under one of `set_ids`, with which of
+    `spellings` (several people's own) it names: one statement per form field's worth of
+    set ids and of spellings (`ch_params.chunks`), which never reads a set's other members
+    back. A set naming none of them is left out. It counts for a binding's dry run, whose
+    confirm never reads the counts, so it is not a decision read."""
+    if not set_ids or not spellings:
+        return {}
+    named_parts = list(ch_params.chunks(sorted(set(spellings))))
+    out: dict[str, set[str]] = {}
+    with query_tag("knowledge.presenters.holding"):
+        for ids in ch_params.chunks(sorted(set(set_ids))):
+            for part in named_parts:
+                found = await (ch or _default_client()).query_all(
+                    "SELECT set_id, arrayIntersect(presenters, {spellings:Array(String)}) "
+                    f"AS named FROM {SETS_TABLE} FINAL WHERE org = {{org:String}} "
+                    "AND mirror = {mirror:String} AND set_id IN {ids:Array(String)} "
+                    "AND hasAny(presenters, {spellings:Array(String)})",
+                    params={"org": org, "mirror": mirror, "ids": ids, "spellings": part},
+                )
+                for r in found:
+                    out.setdefault(str(r["set_id"]), set()).update(str(n) for n in r["named"])
+    return out
+
+
 async def write_sets(
     org: str,
     mirror: str,
@@ -536,9 +642,12 @@ __all__ = [
     "dropped_addresses",
     "joined_count",
     "known_sets",
+    "listing_holders",
     "next_version",
     "own_rows",
+    "people_rows",
     "presenter_row",
+    "sets_naming",
     "source_rows",
     "tally",
     "write",

@@ -659,6 +659,7 @@ def test_a_lookup_as_a_viewer_is_answered_past_the_ops_role_or_as_for_no_row(
             # Awaited where it stands: a call left unawaited or behind a condition decides nothing.
             awaited = checked.value
             assert isinstance(awaited, ast.Await) and isinstance(awaited.value, ast.Call), where
+            assert _called(awaited.value) == check[1], where
             before = [
                 ast.unparse(block[at - 1]) if at else ""
                 for node in ast.walk(function)

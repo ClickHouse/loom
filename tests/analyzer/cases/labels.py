@@ -149,12 +149,12 @@ async def _search_side_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _parent_classes(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The read of a chunk's parent classes that memory.get and memory.ask run after their
-    chunk reads, and under memory.ask's hold the read of the turns a chunk with no live
-    parent copies."""
+    chunk reads, and under memory.ask's hold the read of the turns a chunk whose row
+    stores no class copies."""
     from server.memory.domain import probation
     from server.memory.store import lookups
 
-    chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1"}
+    chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1", "agent": "a", "user_id": "-"}
     await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
     with probation.holding_out(True):
         await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
@@ -444,6 +444,15 @@ def cases() -> list[Case]:
             "server.memory.store.lookups",
             _under_forms(_parent_classes),
             {"label": ("own",)},
+            # The keyed read of the turns finds none of the chunk's one link, so the read
+            # of that turn by its id follows.
+            rows_by_substring(
+                {
+                    "countIf(t.evidence_id = s.turn)": [
+                        {"namespace": NS, "session_id": "s1", "chunk_index": 0, "links": 1}
+                    ]
+                }
+            ),
         )
     )
     out.append(

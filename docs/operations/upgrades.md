@@ -1073,6 +1073,22 @@ it ran, and turn each one that differs from what you want on or off (`loom knowl
 source update --namespace <ns> --name <source> --mining`, or `--no-mining`)
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 984).
 
+## Decisions mined from a rolling source
+
+From this release an admin can turn decision mining on for a rolling Drive source, with
+an explicit `mine_decisions: true` on `knowledge.source.add` or `.update` (or
+`loom knowledge source update --mining`), once every Loom process runs the release; a
+stored `mine_decisions` alone mines none, and a rolling source added without the field
+takes no origin default (`LOOM_KNOWLEDGE_MINE_DECISIONS_DEFAULT_ORIGINS`): it is
+registered with mining off. The source's decisions, and the rows derived from them, are
+then purged with its window, and a person's confirmation, pin or restore no
+longer keeps one: a provider's terms bound everything the source's text produced
+([terms causes](../architecture/decision-lineage.md#terms-causes)). This also reaches the
+decisions mined from a rolling source before its window that the decision cascade kept
+because a person stood behind them: the first governance pass after every process runs
+the release writes their edges `live` again, and the cascade purges them. A source with an
+org admin's terms attestation is not rolling, and its decisions are kept as before.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the
@@ -1265,9 +1281,9 @@ involved. Upgrade in this order:
    reserve it as the cell's next value with that release's `loom cell update --config`
    ([update a cell's configuration](cell-update.md)): a replica whose fingerprint
    matches neither of the cell's values answers 503 to every request but its health
-   probes. A later cell's configured orgs are fixed at registration, so there keep the
-   former tracker org named by an operator namespace entry, which may read that org's
-   self-service source by its name.
+   probes. An attaching later cell's configured orgs are fixed at registration, so there
+   keep the former tracker org named by an operator namespace entry, which may read that
+   org's self-service source by its name.
 3. Roll out the release. Until `LOOM_TRACKER_ORG` is removed, every replica of the new
    release logs it as an unknown setting.
 4. Remove `LOOM_TRACKER_ORG`, and `tracker_org` from a settings file. When step 2 reserved
@@ -2161,10 +2177,12 @@ Migration 514 marks the first release that keeps a person's acknowledgement of a
 read by every reader of its collection ([acknowledging a collection-wide
 source](../features/knowledge.md#acknowledging-a-collection-wide-source)). Until every
 live replica runs it, an add or assignment that needs one and carries no valid hash is
-stored with the acknowledgement due and `applied` naming it, no grant is checked or
-stamped, and no join turns into a request; from then on a person's add needs the hash its
-dry run answered, and a grant that adds readers past a source's count is renewed in its
-own confirm. An older replica names `collection_wide_ack` and `upstream_rights` in
+stored with the acknowledgement due and `applied` naming it, except a shared `notion` add
+that names no path, which is refused 422 `permission_path_missing` ([a shared page
+store's paths](../features/knowledge.md#a-shared-page-stores-paths)); no grant is checked
+or stamped, and no join turns into a request; from then on a person's add needs the hash
+its dry run answered, and a grant that adds readers past a source's count is renewed in
+its own confirm. An older replica names `collection_wide_ack` and `upstream_rights` in
 `ignored_args`, and would run a grant's `dry_run` for real, so the dashboard sends that
 only after this release refused the grant ([rolling
 upgrades](../architecture/rolling-upgrades.md), rule 1044). No step is needed. Sources
@@ -2176,6 +2194,19 @@ each source's options until an older build rewrites the source, which drops them
 source holding its own credential, and from a worker source on an assignment that changes
 it. Such a source reads as never acknowledged, a worker source as `declaration_due`, until
 its admin declares and renews it after the next upgrade.
+
+## Bots bound to team audiences
+
+Migration 517 marks the first release that keeps the bots a namespace admin enrolled on a
+source read per item and the group audiences each answers
+([answering in team channels](../features/knowledge.md#answering-in-team-channels)).
+Until every live replica runs it, a `knowledge.source.update` whose
+`audience_admission` adds a binding answers 503 `OVERLOADED`, reason `rollout_incomplete`,
+`retry_after_s` 30, since an older replica's rewrite of a source holding its own
+credential drops the enrolments ([rolling upgrades](../architecture/rolling-upgrades.md),
+rule 1053); removing bindings does not wait. No step is needed. A rollback leaves the enrolments in each source's options
+until an older build rewrites the source; check them on the source's card after the next
+upgrade.
 
 ## Upgrade procedure
 

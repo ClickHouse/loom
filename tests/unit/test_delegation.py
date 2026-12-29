@@ -362,6 +362,56 @@ async def test_an_answer_for_a_delegation_token_reads_as_the_person_and_ends_wit
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("strict", [False, True])
+async def test_an_answer_a_trusted_bot_asks_for_a_person_names_the_bot_and_the_person(
+    world, strict: bool
+) -> None:
+    """Fails when the answer's token drops the bot whose call for alice it serves: under an
+    audience its tool calls would read for no bot, so no admission binding the bot would
+    apply, and alice would not be among the people an admitted copy must name. A child of
+    that token drops the bot, and the answer of a bot's own call or of a call some other
+    party makes for alice names none."""
+    from server.assistant.app import runtime
+    from server.auth import reach
+    from server.auth.bot_flags import NO_FLAGS, BotFlags
+
+    world["grants"][(ORG, "a", "sa:desk")] = Role.VIEWER
+    flags = BotFlags(acting_for="strict") if strict else NO_FLAGS
+    bearer = dataclasses.replace(
+        _scoped(), subject="sa:desk", ns_roles=(("a", "viewer"),), bot_flags=flags
+    )
+    # As `gateway.effective_auth` resolves the bot's call for alice.
+    acting = dataclasses.replace(bearer, subject="alice", impersonated_by="sa:desk")
+    if strict:
+        acting = dataclasses.replace(acting, creator="alice", ceiling_bound=True)
+
+    async def answer_of(caller: AuthInfo) -> AuthInfo:
+        raw, _ = await runtime.answer_token(caller, ORG, ("a",), ["a"])
+        return verify_token(raw)
+
+    answer = await answer_of(acting)
+    assert (answer.subject, answer.creator, answer.impersonated_by) == (
+        "alice",
+        "alice",
+        "sa:desk",
+    )
+    r = reach.for_token(answer, ORG)
+    assert (r.mode, r.bot, r.person) == ("strict" if strict else "attribution", "desk", "alice")
+    child = await delegate(
+        answer,
+        org=ORG,
+        requested={"a": "viewer"},
+        scoped=True,
+        ttl_seconds=30,
+        is_service_account=True,
+    )
+    assert verify_token(child.mint("alice")).impersonated_by == ""
+    assert (await answer_of(bearer)).impersonated_by == ""
+    issuer = dataclasses.replace(acting, impersonated_by="https://issuer.example.com")
+    assert (await answer_of(issuer)).impersonated_by == ""
+
+
+@pytest.mark.asyncio
 async def test_a_child_of_a_group_consent_token_keeps_its_group_and_dies_with_an_opt_out(
     world, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 from typing import Any
 
+import httpx
 import pytest
 
 from server.auth.directory import ClassificationUnavailable
@@ -320,6 +321,78 @@ def test_a_channel_list_holds_its_human_members_confirmed_emails(
     methods = world.slack.methods()
     assert methods.index("conversations.members") < methods.index("conversations.history")
     assert "users.list" not in methods
+
+
+def test_a_members_read_says_whether_it_identified_every_member(
+    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a members read whose list leaves out someone in the channel, a person
+    whose email Slack does not confirm or whose identity was not read, says it identified
+    every member: a binding of the channel would take that list for its members. A bot,
+    an app's user and a deactivated account read nothing as people and leave nothing
+    out."""
+    _added(world, MEMBERS)
+    src = _stored(world)
+    _thread(world, SECRET, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    entry = _own(world, src)["slack_channels"][SECRET]
+    # The member whose email is not confirmed is in the channel and on no list.
+    assert entry["members_read_at"] and "members_identified_at" not in entry
+    world.slack.members[SECRET] = [ANN, CAT, BOT, GONE, APP]
+    _turn(world, src, monkeypatch)
+    entry = _own(world, src)["slack_channels"][SECRET]
+    assert entry["members_identified_at"] == entry["members_read_at"]
+    # A member whose identity read fails is left out again.
+    world.slack.members[SECRET] = [ANN, "U0000NEW1"]
+    _turn(world, src, monkeypatch)
+    entry = _own(world, src)["slack_channels"][SECRET]
+    assert entry["acl_state"] == "ok" and "members_identified_at" not in entry
+
+
+def test_a_members_read_is_stamped_identified_only_once_every_copy_holds_its_list(
+    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a members read that identified every member is stamped so while a copy
+    of the channel keeps an older list: the rewrite found a copy's claim held, a
+    publication was owed when the turn read the copies, or the turn stopped before it
+    rewrote them. A binding of the channel would take the older list for its members."""
+    world.slack.channel(OTHER, "secret-two", private=True)
+    world.slack.members[OTHER] = [CAT]
+    _added(world, MEMBERS, items=[{"type": "channel", "id": c} for c in (SECRET, OTHER)])
+    src = _stored(world)
+    _put(docs, mirror, src, DAY, "ann@example.com")
+
+    def stamped() -> bool:
+        entry = _own(world, src)["slack_channels"][SECRET]
+        return entry.get("members_identified_at") == entry["members_read_at"]
+
+    world.slack.members[SECRET] = [ANN, BOT]
+    _turn(world, src, monkeypatch)
+    assert stamped()
+    world.slack.members[SECRET] = [ANN, CAT, BOT]
+    mirror.unwritten = {"busy"}
+    _turn(world, src, monkeypatch)
+    assert not stamped()
+    mirror.unwritten, mirror.owed = set(), ["owed"]
+    _turn(world, src, monkeypatch)
+    assert not stamped()
+    # #secret-project's members are read, then the read of the next channel's is limited.
+    world.slack.members[SECRET] = [ANN]
+    members = world.slack._members
+
+    def limited_after_secret(params: Any) -> Any:
+        if params["channel"] == OTHER:
+            return httpx.Response(429, headers={"Retry-After": "30"})
+        return members(params)
+
+    monkeypatch.setattr(world.slack, "_members", limited_after_secret)
+    _turn(world, src, monkeypatch)
+    assert _own(world, src)["slack_channels"][SECRET]["members_count"] == "1"
+    assert not stamped()
+    monkeypatch.setattr(world.slack, "_members", members)
+    world.advance(60)
+    _turn(world, src, monkeypatch)
+    assert stamped()
 
 
 def test_a_failed_members_read_leaves_every_list_unread_and_writes_no_listing(

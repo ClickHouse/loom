@@ -678,7 +678,8 @@ lose the claim only with every commit after it in the WAL, and each commit that 
 key under `g + 1` waited for the standbys, so none that returned is lost.
 
 Each page of the retirement re-wraps the rows under `g` that no other transaction holds in
-one statement, then waits for a row a delete in flight holds alone, one row a transaction
+one statement, which reads the org's wraps `g` and `g + 1` once, in a materialized CTE, not
+once a row. It then waits for a row a delete in flight holds alone, one row a transaction
 under a 1 s lock timeout, re-wrapping it if the delete rolled back, and moves its cursor
 past the page once none of it is left under `g`. An org with at least one key a heap page of
 its partition records the partition's file and size at the claim and walks the heap in pages

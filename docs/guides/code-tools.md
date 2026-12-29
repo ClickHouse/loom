@@ -270,6 +270,23 @@ For example, a question can name `send_batch` and describe the packet
 encoder it calls. If several pairs match, use live search. The extra
 read and response bytes apply only when you ask for links.
 
+A fresh listing can omit all requested links if the graph read times out.
+For a complete Python listing of at most 1 MiB, the source catalog can
+still check a call between two modules in the same package. It checks the
+indexed declarations, the import and how the caller uses the result.
+For example, a caller can check a sequence before recording a type error
+or pass a converted value to a form encoder. The check uses the checkout
+you supplied and adds no links to the catalog. An explicit empty list,
+partial link data or a directory filter disables this check.
+
+These are static locations. The client does not run the package. It
+checks direct imports and visible base classes, including simple aliases.
+A class decorator or an explicit metaclass on the class or a visible base
+rules out a match. So can a direct write such as `setattr(self, key, value)`
+or an assignment that gives another name to `self.__dict__`. This check
+cannot follow arbitrary aliases, generated classes or changes at runtime.
+Use live search when the client cannot establish the call.
+
 In a JavaScript or TypeScript listing, the same option can also locate a
 nested function by its enclosing name. For example, if `factory` declares
 `readFrame`, try `catalog.shortlist("factory.readFrame", expected_commit=sha)`.
@@ -664,6 +681,21 @@ can the suffix `~pilot` skip the regular expression?” asks for two
 locations. The client checks the import, insertion at index zero, literal
 exception and guarded pattern match. Inspect both files to confirm how
 the application uses the check.
+
+When a factory chooses a default, include the existing setting and the
+flag that enables the change. For example, “I enabled compression with
+a format already set. During archive creation, which condition decides
+whether the format gets changed to ZIP?” For Python, the client checks
+that the factory tests the field and the flag together before writing
+the constant to the returned object.
+
+For a Python class that maps format names to converters, you can ask
+“A Parcel record uses kilogram weights. Which converter rejects null
+values before scaling the input to grams?”
+The client checks the key in the class table and follows its import
+to a function that checks the input before converting it. Inspect the
+suggested file to confirm the behavior. A reference in a table does
+not establish which function runs for a particular request.
 
 With `include_links=True`, the Python source catalog can also answer
 “Where does the canvas assemble a filtering pipeline from the image

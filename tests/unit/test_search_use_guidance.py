@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -16,9 +17,13 @@ from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import search_pages, serve_line
 from server.memory.app.search import guidance
 from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.probation import is_probationary
+from server.memory.domain.prompt_fence import fence_untrusted
 from server.memory.store import pg_memory, reads
 from server.memory.store.rows import IDENTITY_COLUMNS
+from server.observability import degradations
 from tests.unit.memory_rows import CONTENT_KEY, sealed
+from tests.unit.test_decision_trust import reads as trust_reads  # noqa: F401 — the fixture
 
 _INPUT = MemorySearchInput(org="o", namespace="n", query="deploy")
 _KEY = ("o", "n", "a", "u", "s", "notes/deploy")
@@ -1650,6 +1655,181 @@ async def test_a_meeting_decision_hit_is_guided_as_a_lead(monkeypatch: pytest.Mo
     assert hit.origin == "meeting" and hit.use_guidance is not None
     assert hit.use_guidance.next_step == "validate_lead"
     assert "discussion_unconfirmed" in hit.use_guidance.reasons
+
+
+_RECORD_PEOPLE = {
+    "decision_maker": "Ana Ruiz",
+    "decision_maker_basis": "asserted",
+    "owner": "Ben Lee",
+    "owner_basis": "reviewed",
+}
+
+
+def _recorded_decision(
+    monkeypatch: pytest.MonkeyPatch, record_class: str, row_class: str
+) -> tuple[_MemorySearchHit, dict[str, Any], SimpleNamespace]:
+    """A decision hit of the row at `_KEY`, which stores `row_class`, with that row's head
+    and its writer's active record, which stores `record_class` and names a decision maker
+    its writer sent and an owner a person set; the hit, the head and the record read,
+    which raises the `error` set on it."""
+    from server.memory.app import decision_trust
+    from server.memory.store.records import DecisionRecord
+
+    head = _head(source_class=row_class)
+
+    async def heads(keys: Any) -> dict[Any, Any]:
+        return {_KEY: head}
+
+    record = DecisionRecord(
+        _KEY[-1],
+        json.dumps(_RECORD_PEOPLE),
+        datetime(2026, 1, 1),
+        False,
+        "r-1",
+        (_KEY[2], _KEY[3], _KEY[4]),
+        source_class=record_class,
+    )
+    read = SimpleNamespace(error=None)
+
+    async def active(org: str, namespace: str, keys: list[str], **_: Any) -> list[Any]:
+        if read.error:
+            raise read.error
+        return [record] if (namespace, keys) == (_KEY[1], [_KEY[-1]]) else []
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(decision_trust, "active_decision_records", active)
+    hit = _hit()
+    hit.memory_type, hit.source_class = "decision", row_class
+    return hit, head, read
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("trust_reads")
+@pytest.mark.parametrize("record_class", ["external", "imported"])
+@pytest.mark.parametrize("row_class", ["derived", "asserted"])
+async def test_a_decision_hit_is_served_under_the_class_of_the_record_its_people_come_from(
+    monkeypatch: pytest.MonkeyPatch, record_class: str, row_class: str
+) -> None:
+    """A decision whose record a copy wrote, under a row a write in Loom replaced. The hit
+    as served names the copied class its record is read by, so the fence reads the people
+    beside its text as copied. In process the hit keeps its row's class, which probation,
+    a pack and a later page's head check read for the row's own text. Fails when the
+    served hit names the row's class, or the hit in process names the record's."""
+    hit, _head_row, _read = _recorded_decision(monkeypatch, record_class, row_class)
+    assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
+    served = hit.model_dump(mode="json")
+    assert (served["source_class"], served["decision_maker"], served["owner"]) == (
+        record_class,
+        "Ana Ruiz",
+        "Ben Lee",
+    )
+    fenced, _count = fence_untrusted({"results": [served]}, "n0nce")
+    got = fenced["results"][0]
+    assert got["decision_maker"] != "Ana Ruiz" and got["owner"] != "Ben Lee"
+    assert got["content_excerpt"] != served["content_excerpt"]
+    assert hit.source_class == row_class and not is_probationary(hit)
+    assert hit.use_guidance is not None and hit.use_guidance.source_class == row_class
+    # A source passage of a stricter class, set on the hit afterwards, is named over it.
+    hit.source_class = "imported"
+    assert hit.model_dump(mode="json")["source_class"] == "imported"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("trust_reads")
+@pytest.mark.parametrize("asked", [{}, {"format": "table"}], ids=["hits", "table"])
+@pytest.mark.parametrize("record_class", ["external", "imported"])
+async def test_a_projected_decision_hit_names_the_records_class_without_its_people(
+    monkeypatch: pytest.MonkeyPatch, record_class: str, asked: dict[str, str]
+) -> None:
+    """`search.query` with `fields` that take no people field, as the transport shapes the
+    answer after the hit is dumped (`reply_shaping.shaped`). The search read the record's
+    people for the hit, so the projected hit, or its table, still names the copied class
+    that record is read by, and the fence reads its text as copied. Fails when the
+    projection serves the hit under its row's class, or keeps a people field."""
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.api.models_trust import PEOPLE_SERVED
+    from server.transport.reply_shaping import PROJECTION_ALWAYS, shaped
+
+    hit, _head_row, _read = _recorded_decision(monkeypatch, record_class, "asserted")
+    assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
+    served = hit.model_dump(mode="json")
+    assert served["owner"] == "Ben Lee"
+    sent = SearchInput.model_validate(
+        {"org": "o", "namespace": "n", "query": "deploy", "fields": ["content_excerpt"], **asked}
+    )
+    memory = shaped({"memory": {"results": [served]}}, "search.query", sent)["memory"]
+    if asked:
+        row = dict(zip(memory["columns"], memory["rows"][0], strict=True))
+    else:
+        (row,) = memory["results"]
+    kept = PROJECTION_ALWAYS["memory"] | {"content_excerpt"}
+    assert row == {name: value for name, value in served.items() if name in kept}
+    assert row["source_class"] == record_class and not set(PEOPLE_SERVED) & row.keys()
+    fenced, count = fence_untrusted({"memory": memory}, "n0nce")
+    assert count == 1 and fenced["memory"] != memory
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("trust_reads")
+@pytest.mark.parametrize("record_class", ["asserted", "derived", ""])
+async def test_a_decision_hit_whose_record_was_written_in_loom_names_its_rows_class(
+    monkeypatch: pytest.MonkeyPatch, record_class: str
+) -> None:
+    """Fails when a hit that carries the people of a record written in Loom, or of one
+    that stores no class, is served under another class than its row's, or a page stores
+    its people, which every page reads again."""
+    hit, _head_row, _read = _recorded_decision(monkeypatch, record_class, "asserted")
+    assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
+    served = hit.model_dump(mode="json")
+    assert (served["source_class"], served["owner"]) == ("asserted", "Ben Lee")
+    assert fence_untrusted({"results": [served]}, "n0nce") == ({"results": [served]}, 0)
+    row = search_pages.parked_row(hit)
+    assert row["source_class"] == "asserted" and not _RECORD_PEOPLE.keys() & row.keys()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("trust_reads")
+async def test_a_parked_decision_hit_keeps_its_rows_class_and_reads_its_record_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page parks the hit under its row's class and without the people a copied record
+    holds: a later page checks the hit against its head by the row's class, after a write
+    that moved the head's version too, and reads the record again. Fails when the parked
+    row holds the record's people or class, or the later page drops the hit."""
+    hit, head, _read = _recorded_decision(monkeypatch, "external", "asserted")
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    row = search_pages.parked_row(hit)
+    assert row["source_class"] == "asserted" and not _RECORD_PEOPLE.keys() & row.keys()
+    parked = search_pages.unparked(row)
+    assert parked is not None
+    head.update(version=head["version"] + 2)
+    assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == [parked]
+    served = parked.model_dump(mode="json")
+    assert (served["source_class"], served["owner"]) == ("external", "Ben Lee")
+    assert parked.source_class == "asserted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("trust_reads")
+@pytest.mark.parametrize("stored", [{}, _RECORD_PEOPLE], ids=["no people", "people"])
+async def test_a_later_page_that_cannot_read_the_record_serves_no_people(
+    monkeypatch: pytest.MonkeyPatch, stored: dict[str, str]
+) -> None:
+    """A parked row without the people of a copied record, and one that holds them, as a
+    page of a build that stores a decision's people holds the hit. Fails when a later page
+    whose record read failed serves the people an earlier page read from that record,
+    under the row's class."""
+    hit, _head_row, read = _recorded_decision(monkeypatch, "external", "asserted")
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    parked = search_pages.unparked(search_pages.parked_row(hit) | stored)
+    assert parked is not None
+    read.error = ConnectionError("down")
+    with degradations.scoped():
+        assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == [parked]
+        assert "decision_trust: people_unread (ConnectionError)" in degradations.current()
+    served = parked.model_dump(mode="json")
+    assert served["source_class"] == "asserted"
+    assert not {"decision_maker", "owner"} & served.keys()
 
 
 @pytest.mark.asyncio

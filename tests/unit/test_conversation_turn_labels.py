@@ -907,7 +907,14 @@ async def test_under_postgres_a_shadow_copy_shows_no_save_of_another_readers_cop
     # x's saved messages, to a reader of both copies: x's copy alone, not r's newer text
     _reads_sets(monkeypatch, 7, 9)
     saved = await repo.list_saved_messages(
-        "acme", "team", "*", scope=WHOLE_NAMESPACE, user_id="x", listed=100, ch=ch
+        "acme",
+        "team",
+        "*",
+        scope=WHOLE_NAMESPACE,
+        user_id="x",
+        listed=100,
+        reach=everyone("team"),
+        ch=ch,
     )
     assert [(r["msg_id"], r["content"]) for r in saved] == [("m1", "kept")]
     # the copies of one label set an undo of another agent's turn may pass its row to

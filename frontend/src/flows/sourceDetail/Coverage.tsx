@@ -332,8 +332,8 @@ function NotReadSection({ detail }: { detail: KnowledgeSourceDetail }) {
 
 /**
  * How much of a source Loom has read: its progress line and the re-derivation of its
- * items for every reader, the health of each of its channels, projects or repositories
- * for a reader shown its details, and for the place's administrator what its last full
+ * items for every reader, the health of each of its channels, projects, repositories or
+ * boards for a reader shown its details, and for the place's administrator what its last full
  * listing did not read, **Check a link**, which says where Loom stands on pasted links
  * across the place's sources, the controls over what it reads (a Slack source's channels,
  * and those its follow item found that wait for their notice), what its last turn did to

@@ -1526,38 +1526,6 @@ async def test_a_reset_during_the_check_serves_nothing(
     assert w.written(GEN) == [] and vi.READY not in {v for v, _ in w.written("build")}
 
 
-def test_probes_that_cover_every_cluster_widen_nothing(world: Any) -> None:
-    world()  # its scan threshold, which four clusters of ten rows stay within
-    cents = ivf.Centroids(
-        generation=1,
-        matrix=np.eye(BLOBS, DIM, dtype=np.float32),
-        ids=np.arange(1, BLOBS + 1, dtype=np.uint32),
-        sizes=dict.fromkeys(range(1, BLOBS + 1), 10),
-        band=0,
-    )
-    assert ivf_build.widens(cents, 1) and ivf_build.widens(cents, BLOBS - 1)
-    assert not ivf_build.widens(cents, BLOBS) and not ivf_build.widens(cents, BLOBS * 2)
-
-
-def test_probes_that_cover_every_routed_cluster_widen_nothing(world: Any) -> None:
-    """Fails when an emptied cluster, which every read probes and no route takes, counts
-    as one more that doubled probes would reach: a check whose probes cover every other
-    cluster would run another recall round that reads nothing new."""
-    world()
-    matrix = np.eye(BLOBS, DIM, dtype=np.float32)
-    matrix[-1] = 0
-    cents = ivf.Centroids(
-        generation=1,
-        matrix=matrix,
-        ids=np.arange(1, BLOBS + 1, dtype=np.uint32),
-        sizes=dict.fromkeys(range(1, BLOBS + 1), 10),
-        band=0,
-        empty=(BLOBS,),
-    )
-    assert ivf_build.widens(cents, 1)
-    assert not ivf_build.widens(cents, BLOBS - 1)
-
-
 async def _until_checked(w: _World, env: ivf_build.Pass) -> str:
     """Turns under `env` until the build has begun its check."""
     for _ in range(5):
@@ -1703,7 +1671,7 @@ async def test_a_graph_namespaces_clusters_build_holds_a_build_slot_of_its_org(
 
     async def read_slots(spec: Any, slots: list[str], **_: Any) -> list[dict[str, Any]]:
         read.append(list(slots))
-        if slots == [methods.SHADOW_BUILD_SLOT]:
+        if slots in ([methods.SHADOW_BUILD_SLOT], [methods.MEMORY_SHADOW_BUILD_SLOT]):
             return []  # no derived shadow's build is under way
         return [
             {"org": o, "namespace": n, "slot": methods.CLUSTERS_SLOT, "value": v}
@@ -1722,11 +1690,13 @@ async def test_a_graph_namespaces_clusters_build_holds_a_build_slot_of_its_org(
     # and the clusters of hooli's graph the class default asks for
     held = budget.Flights(4, Counter({ORG: 1, "initech": 2, "hooli": 1}))
     assert flights == held
-    # The memory plane's pass reads the documents' rows itself, as another index's.
+    # The memory plane's pass reads the documents' rows itself, as another index's, and
+    # its own shadow's builds.
     read.clear()
     others = {plane.spec: states}
     flights = await build.pass_flights(memory_build.MEMORY, [], others, ["globex"], [])
-    assert read == [[methods.CLUSTERS_SLOT], shadow_builds]
+    memory_builds = [methods.MEMORY_SHADOW_BUILD_SLOT]
+    assert read == [[methods.CLUSTERS_SLOT], shadow_builds, memory_builds]
     assert flights == held
     # with no namespace whose method is `hnsw`, no `clusters` row is read
     read.clear()

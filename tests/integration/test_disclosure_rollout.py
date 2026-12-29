@@ -9,11 +9,8 @@ once every replica runs both, the same confirm is stored.
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
-from server.core import instances
 from server.core.label_scope import KEPT_SIDES_MIGRATION, PER_ITEM_WRITE_MIGRATION
 from tests.integration.disclosure_world import (  # noqa: F401 — fixture reuse
     Disclosing,
@@ -23,18 +20,14 @@ from tests.integration.disclosure_world import (  # noqa: F401 — fixture reuse
     served,
     writes,
 )
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
 
 def _fleet(monkeypatch: pytest.MonkeyPatch, *, below: int) -> None:
     """Every live replica runs each migration below `below`, and none at or above it."""
-
-    async def state(ch: Any, migration: int) -> bool | None:
-        return migration < below
-
-    monkeypatch.setattr(instances, "fleet_state", state)
-    instances._fleet.clear()
+    lowest_live(monkeypatch, below - 1)
 
 
 async def test_a_disclosure_waits_for_the_fleet(

@@ -2594,22 +2594,24 @@ last sync, the opt-out line of a Slack source and the documents it wrote) and **
 (how far its import has come). The card shows the description, tags, authority grade and
 archive, and the four clocks and the quality tier from one catalogue read of the source,
 the details' only clocks; a failed read says "Clocks could not be read" with its request
-id. The place's administrator also sees **Contract**, **Access** (who reads
-its copies, the principals its bot mapping reads them as under **Bots read as**, with a
-person target, and one Loom could not check, marked as admitting nothing, its legal
-holds, its retention and the **Excluded** list), **Content** (the source's
-[decision mining](knowledge.md#a-sources-mining-state) and the files a required
-regression suite holds) and **Jobs**, in **Coverage** a Slack source's
-channels with **Read again…** and **Remove from this source**, and in **Overview** when
-a change notification last asked for a sync, with the share of written documents those
-syncs wrote ([change notifications](knowledge.md#change-notifications)). **Access** also
-shows to a reader who may change an assigned source's **Excluded** list: the subject that
-assigned it and a platform administrator. A section a
-reader does not see is not drawn, and one with nothing in it yet says so. **Contract**
-reads the source's mode advice when the details open and shows the Catalogue's
-**Mode advice** panel, with **Apply**, when the card holds any; an applied move moves the
-focus to the **Contract** heading, reads the advice, the details with the Overview's tier
-and the Sources list again.
+id. The place's administrator also sees **Contract**, **Access** (who reads its copies,
+the [acknowledgement](knowledge.md#acknowledging-a-collection-wide-source) of a
+collection-wide source that takes one under **Acknowledgement**, with **Renew**, the
+principals its bot mapping reads them as under **Bots read as**, with a person target, and
+one Loom could not check, marked as admitting nothing, its legal holds, its retention, a
+mirrored source's [disclosure setting](knowledge.md#who-reads-a-sources-copies) under
+**Disclosure** and the **Excluded** list), **Content** (the source's [decision
+mining](knowledge.md#a-sources-mining-state) and the files a required regression suite
+holds) and **Jobs**, in **Coverage** a Slack source's channels with **Read again…** and
+**Remove from this source**, and in **Overview** when a change notification last asked for
+a sync, with the share of written documents those syncs wrote ([change
+notifications](knowledge.md#change-notifications)). **Access** also shows to a reader who
+may change an assigned source's **Excluded** list: the subject that assigned it and a
+platform administrator. A section a reader does not see is not drawn, and one with nothing
+in it yet says so. **Contract** reads the source's mode advice when the details open and
+shows the Catalogue's **Mode advice** panel, with **Apply**, when the card holds any; an
+applied move moves the focus to the **Contract** heading, reads the advice, the details
+with the Overview's tier and the Sources list again.
 
 **Edit card…**, at the end of the Overview's card for the place's administrator and on a
 source's card in the Catalogue, opens one dialog for every text field of the card: the

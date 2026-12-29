@@ -22,7 +22,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.core import ifc
+from server.core import ifc, instances
 from server.core.errors import LoomServerError, OverloadedError, SecretRefusedError
 from server.core.pg_lease import PublicationPending
 from server.insights.app import provider_rebuild_batch
@@ -33,12 +33,13 @@ from server.knowledge.app import sources as app
 from server.knowledge.domain import hidden_text, screen
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.hidden_text import HiddenMarks, HiddenSpan
-from server.knowledge.domain.source_controls import Controls, StoredControls
+from server.knowledge.domain.source_controls import SCREEN_MIGRATION, Controls, StoredControls
 from server.knowledge.store import chunks as chunk_store
 from server.knowledge.store import held_items
 from server.knowledge.store.documents import DocumentRow, build_document_row
 from server.knowledge.store.pg_documents import HeadMoved
 from server.settings import settings
+from tests.unit._fleet import lowest_live
 from tests.unit.embedder_tokens import set_windows
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_assigned_source import _row as _worker_source
@@ -169,16 +170,28 @@ def test_after_the_gate_a_detector_failure_holds_the_whole_text(
 
 
 def test_the_settings_write_waits_for_every_replica(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def behind(*_: Any) -> bool:
-        return False
-
-    monkeypatch.setattr(screening, "fleet_at", behind)
-    screening._fleet.clear()
+    lowest_live(monkeypatch, SCREEN_MIGRATION - 1)
     with pytest.raises(OverloadedError) as e:
         asyncio.run(screening.require_open())
     assert e.value.extra["reason"] == "rollout_incomplete"
     assert e.value.extra["retry_after_s"] == 30
-    screening._fleet.clear()
+
+
+def test_the_screen_opens_on_the_first_fleet_read_after_one_that_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a fleet that could not be read keeps the screen shut past that call,
+    which would mask what it should hold until the answer expired."""
+    answers: list[int | None] = [None, SCREEN_MIGRATION]
+
+    async def read(_ch: Any) -> int | None:
+        return answers.pop(0)  # a third read raises
+
+    monkeypatch.setattr(instances, "fleet_schema_version", read)
+    monkeypatch.setattr(instances, "get_client", lambda: None)
+    assert asyncio.run(screening.screen_open()) is False
+    assert asyncio.run(screening.screen_open()) is True
+    assert asyncio.run(screening.screen_open()) is True
 
 
 def test_a_sources_policy_wins_and_its_patterns_compile(monkeypatch: pytest.MonkeyPatch) -> None:

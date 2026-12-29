@@ -138,9 +138,12 @@ with `retry_after_s` 30. The reach read that fact when it was resolved
 heartbeat of its own. An answer read as the asker waits for nothing.
 `ops.capabilities.assistant_audience` reads `enforced`.
 
-An answer under an audience reads no mirrored document: a mirror read takes the plain
-plan under a narrowed reach (`server.knowledge.app.source_access.prepare`), so the
-answer is never marked as mirrored.
+An answer under an audience is marked as mirrored as an answer for the asker alone is,
+when its set holds a namespace with an active mirrored source. Which copies it reads is
+the read plan's call for each tool call under the answer's token
+(`server.knowledge.app.source_access.prepare`): under a narrowed reach, only those an
+[audience admission](security.md#per-item-content-under-an-audience-bound-to-a-bot)
+admits for the bot that asks, and none unless the request declared session protection.
 
 An answer under an audience offers the model only the tools and inputs that audience's
 gate serves. An op whose answer holds content and cannot keep it inside the audience's

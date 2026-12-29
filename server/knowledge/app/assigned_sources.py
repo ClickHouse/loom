@@ -64,7 +64,7 @@ import dataclasses
 import json
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from typing import Any, NamedTuple, TypeGuard
 
@@ -85,10 +85,12 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.read_envelope import Applied
-from server.identity.app import direct_roles
+from server.identity.app import collection_readers, direct_roles
 from server.identity.domain import widening
 from server.knowledge.api.models_sources import (
+    LOSING_REACH_MAX,
     AccessSwitch,
+    DecisionSwitchPreview,
     KnowledgeSourceMailbox,
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorkerAssignInput,
@@ -130,9 +132,11 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
     default_bound_s,
     encode_assigned_source,
+    with_audience_admission,
     with_options,
     with_reads_as,
 )
+from server.knowledge.domain.audience_admission import Enrolment
 from server.knowledge.domain.sources import (
     DEFAULT_IDENTITY_KIND,
     MIRRORED_ACCESS,
@@ -143,6 +147,7 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import sources as store
 from server.knowledge.store.catalog import CardRow
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
+from server.memory.app import decision_lineage
 from server.observability import degradations
 from server.observability.invocation import call_transport
 from server.settings import PERMISSION_LAG_CAP_SETTING, settings
@@ -491,6 +496,10 @@ async def _planned(request: _Request, *, over_mcp: bool = False) -> _Plan:
         # The assign op sends no mapping: a re-sent assignment keeps the held one, and a
         # switch to namespace access drops it, since only a mirrored source holds one.
         row = with_reads_as(row, assigned.reads_as if row.access == MIRRORED_ACCESS else {})
+        # Its audience admission likewise: kept, and dropped by a switch to namespace access.
+        row = with_audience_admission(
+            row, assigned.audience_admission if row.access == MIRRORED_ACCESS else ()
+        )
         if row.org_identity and not row.identity_stream:
             # Its turns are what keeps the org's memberships within their bound.
             raise ValidationError(
@@ -1104,8 +1113,8 @@ async def handle_knowledge_source_worker_assign_preview(
 async def _switch_preview(plan: _Plan) -> dict[str, Any]:
     """What a preview answers of the switch `plan` makes, as of this read: which way, the
     copies the source holds where they live now and, of a mirrored source's, those whose
-    list is past its bound; for a widening the live grants of the namespace and the
-    `preview_sha256` that confirms it. {} for no switch. The counts are not in the hash."""
+    list is past its bound, and who reads them (`_switch_readers`). {} for no switch. The
+    counts are not in the hash."""
     switch = plan.switch
     if switch is None:
         return {}
@@ -1113,7 +1122,7 @@ async def _switch_preview(plan: _Plan) -> dict[str, Any]:
     mirrored = held.access == MIRRORED_ACCESS
     # A mirror's copies are counted only on a request that is marked as reading one.
     if mirrored and not request_work.mark_mirrored():
-        return {"switch": switch.way, **(await _widening(switch, plan.row))}
+        return {"switch": switch.way, **(await _switch_readers(switch, plan.row))}
     with sequential_reads(), private_work() if mirrored else contextlib.nullcontext():
         home = await mirrors.assigned_home(held)
         copies = await store.count_assigned_copies(held.org, home, held.source_id) if home else 0
@@ -1129,18 +1138,53 @@ async def _switch_preview(plan: _Plan) -> dict[str, Any]:
         "switch": switch.way,
         "copies": copies,
         "access_stale": stale,
-        **(await _widening(switch, plan.row)),
+        **(await _switch_readers(switch, plan.row)),
     }
 
 
-async def _widening(switch: _Switch, row: KnowledgeSource) -> dict[str, Any]:
-    """What a preview of a widening to `row` adds: the live grants on the namespace, read
-    once, and the hash over them that confirms it; {} for a narrowing."""
-    if switch.way != "widen":
-        return {}
+async def _switch_readers(switch: _Switch, row: KnowledgeSource) -> dict[str, Any]:
+    """Who a switch to `row`'s access concerns: the people who read the copies now (a
+    narrowing) or will (a widening), the count a collection-wide source's acknowledgement
+    records (`collection_readers.readers`). A widening adds the hash over the live grants
+    on the namespace that confirms it; a narrowing the grant subjects who lose reach
+    (`_losing_reach`), from the same one read of the lineage's grants, and the decisions
+    mined from the copies that people stand behind, the frozen ones of
+    `decision_lineage.source_decisions`."""
     held = switch.held
-    grants = await direct_roles.namespace_grants(held.org, held.namespace)
-    return {"readers": len(grants), "preview_sha256": _hash_of(held, row, grants)}
+    org, namespace = held.org, held.namespace
+    if switch.way == "widen":
+        readers = await collection_readers.readers(org, namespace)
+        grants = await direct_roles.namespace_grants(org, namespace)
+        return {"readers": readers.count, "preview_sha256": _hash_of(held, row, grants)}
+    line = await collection_readers.lineage(org, namespace)
+    granted = await collection_readers.grants_on(org, line)
+    found = await collection_readers.readers_in(org, [namespace], grants_read=granted)
+    losing, truncated = await _losing_reach(org, line, granted)
+    kept = await decision_lineage.source_decisions(org, namespace, held.name)
+    return {
+        "readers": found[namespace].count,
+        "losing_reach": losing,
+        "losing_reach_truncated": truncated,
+        "decisions": DecisionSwitchPreview(move=kept.frozen),
+    }
+
+
+async def _losing_reach(
+    org: str, line: list[str], granted: Sequence[collection_readers.Grant]
+) -> tuple[list[str], bool]:
+    """The grant subjects who lose reach when a source's copies leave the namespace that
+    heads `line`, its lineage as `collection_readers.lineage` reads it: the distinct
+    subjects of `granted`, the live grants on it, sorted, at most LOSING_REACH_MAX; and
+    whether more read it than are listed. A collection above the namespace is listed only
+    where the caller holds viewer there, as `grants.list` needs
+    (`collection_readers.listed_to_caller`), and with no request bound every one is; one
+    the caller may not list whose grants name a subject not listed marks the list
+    truncated, as the cut does."""
+    shown = {line[0], *await collection_readers.listed_to_caller(org, line[1:])}
+    listed = {subject for place, subject, _rank in granted if place in shown}
+    hidden = {subject for place, subject, _rank in granted if place not in shown}
+    names = sorted(listed)
+    return names[:LOSING_REACH_MAX], len(names) > LOSING_REACH_MAX or bool(hidden - listed)
 
 
 async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdateOutput:
@@ -1227,6 +1271,20 @@ async def set_discovery(src: KnowledgeSource, on: bool) -> None:
         changed = registrant_change(held, discover_org_wide=on)
         if changed is not None:
             await store.insert_assigned_source(changed)
+
+
+async def set_audience_admission(held: KnowledgeSource, enrolments: tuple[Enrolment, ...]) -> None:
+    """Store `enrolments` as the assigned source `held`'s audience admission, in its
+    history options, for `knowledge.source.update`, under the rule `set_reads_as` has: the
+    caller holds the sources lease, read `held` under it and checked the namespace
+    administrator role."""
+    try:
+        decode_assigned_source(held)
+    except AssignedSourceRefused:
+        # A worker row this build does not read as an assignment is not changed.
+        source_ops._require_native(held)
+        raise
+    await store.insert_assigned_source(with_audience_admission(held, enrolments))
 
 
 async def set_reads_as(held: KnowledgeSource, mapping: dict[str, tuple[str, ...]]) -> None:

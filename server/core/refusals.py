@@ -310,6 +310,14 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         carries=("setting", "limit"),
     ),
     *_rows(
+        "permission_path_missing",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Send `collection_wide_ack` with the dry run's `ack_hash`, or another "
+        "`access` the dry run's `paths` offer.",
+        carries=("paths",),
+    ),
+    *_rows(
         "run_label_unavailable",
         "derivation_pending",
         "rate_limiter_unavailable",

@@ -179,6 +179,30 @@ async def test_a_failed_redemption_keeps_the_verifier(
     assert await stored(store) == {f"verifier:{ALICE}": "verifier-1"}
 
 
+@pytest.mark.parametrize(
+    ("word", "named"),
+    [
+        ("sources", "Send &quot;sources&quot; to the app"),
+        ("fu&entes", "Send &quot;fu&amp;entes&quot; to the app"),
+    ],
+)
+async def test_the_expired_page_names_the_sources_word_quoted_and_escaped(
+    delegation_config: ChatAppConfig, store: Store, bot: loom.Agent, word: str, named: str
+) -> None:
+    """The sources command is the way to a fresh link, by the word the operator set."""
+    commands = delegation_config.ui.commands.model_copy(update={"sources": word})
+    ui = delegation_config.ui.model_copy(update={"commands": commands})
+    cfg = delegation_config.model_copy(update={"ui": ui})
+    assert callback.page_text(cfg, "expired") == (
+        f'This link has expired. Send "{word}" to the app in a direct message for a new link.'
+    )
+    transport = httpx.ASGITransport(app=callback.app(cfg, store, bot))
+    async with httpx.AsyncClient(transport=transport, base_url="https://chat.example.com") as c:
+        r = await c.get(f"{PATH}?{urlencode({'code': 'code-1', 'state': 'forged'})}")
+    assert r.status_code == 400
+    assert f"{named} in a direct message for a new link." in r.text
+
+
 async def test_a_link_with_no_stored_verifier_has_expired(
     browser: httpx.AsyncClient, delegation_config: ChatAppConfig, fake_loom: FakeLoom
 ) -> None:

@@ -34,7 +34,7 @@ from server.knowledge.domain.sources import (
     parse_items,
 )
 from server.settings import settings
-from tests.unit.test_knowledge_sources import NS, ORG, REAL_PROBE, _add, _Store
+from tests.unit.test_knowledge_sources import ACK, NS, ORG, REAL_PROBE, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
 TOKEN = "ntn_integration_token_for_tests"
@@ -104,6 +104,8 @@ def _rollout(call: Any) -> tuple[Any, ...]:
 
 
 def _added(items: list[dict[str, Any]], **kw: Any) -> Any:
+    # Its permission path: an acknowledgement no person sends stores the source due.
+    kw.setdefault("collection_wide_ack", ACK)
     body = _add(kind="notion", name="wiki", config=None, items=items, credential=TOKEN, **kw)
     return app.handle_knowledge_source_add(body)
 

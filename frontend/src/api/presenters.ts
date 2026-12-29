@@ -22,8 +22,8 @@ export interface PresentableSource {
   notice_version: number;
   /** Your first listing since you presented, while you present; '' while you wait. */
   first_listing_state?: FirstListingState;
-  /** When your last complete listing started. Its items are stored under your presenter
-   *  set; an observed source's copies answer no read in this build. */
+  /** When your last complete listing started: you read the items it holds that the
+   *  source stores while that listing is within the bound. */
   readable_from?: string | null;
   /** Items your last complete listing holds that the source stores. */
   readable_count?: number;
@@ -70,16 +70,28 @@ export interface PresenterSetResult {
   changed: boolean;
 }
 
+export interface PresentOpts extends RequestOpts {
+  /** Store the items no other presenter lists, or that the provider reports private to
+   *  one person: each is read through your presence alone. A stop sends none. */
+  singlePresenterOptIn?: boolean;
+}
+
 /** Present to a source under the notice version you were shown, or stop presenting. */
 export function setPresenting(
   org: string,
   sourceId: string,
   present: boolean,
   noticeVersion: number,
-  opts: RequestOpts = {},
+  opts: PresentOpts = {},
 ): Promise<PresenterSetResult> {
   const body = present
-    ? { org, source_id: sourceId, present, notice_version: noticeVersion }
+    ? {
+        org,
+        source_id: sourceId,
+        present,
+        notice_version: noticeVersion,
+        single_presenter_opt_in: !!opts.singlePresenterOptIn,
+      }
     : { org, source_id: sourceId, present };
   return post("/v1/knowledge.source.presenter_set", body, opts.signal);
 }

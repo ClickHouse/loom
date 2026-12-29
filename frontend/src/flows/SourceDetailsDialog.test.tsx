@@ -4,6 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CONTAINER_STATE_WORDS,
+  RECHECK_LABEL,
+  RECHECK_SAVED,
+  SAVE_RECHECK,
   STUCK_HINT,
   type AccessRule,
   type HeldDocument,
@@ -66,6 +69,7 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   excludeFromSource: vi.fn(),
   updateKnowledgeSource: vi.fn(),
   syncKnowledgeSourceNow: vi.fn(),
+  setSourceDerivation: vi.fn(),
 }));
 
 // The cases of a held file are read only when its administrator opens them.
@@ -788,7 +792,7 @@ describe("SourceDetailsDialog", () => {
     );
     expect(await screen.findByText("Listed meetings: 123456789")).toBeInTheDocument();
     expect(screen.getByText("Who reads the copies", { selector: "dt" }).nextElementSibling).toHaveTextContent(
-      "Only attendees",
+      "Per item",
     );
   });
 
@@ -870,15 +874,18 @@ describe("SourceDetailsDialog", () => {
     expect(screen.queryByText("Bots read as", { selector: "dt" })).toBeNull();
   });
 
-  // Fails when the `off` the server answers for a disclosure setting it could not read
-  // shows as the choice the source stores.
-  it("shows an administrator a disclosure setting the server could not read with no choice", async () => {
+  // Fails when the `off` the server answers for a disclosure setting it could not read, or
+  // for a stored choice it does not write, shows as the choice the source stores.
+  it.each([
+    ["could not read", "BackendUnavailableError"],
+    ["stores as a value it does not write", "a stored value this build does not write"],
+  ])("shows an administrator a disclosure setting the server %s with no choice", async (_state, reason) => {
     const unreadLine = /Loom couldn't read this source's disclosure setting/;
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
       access: "mirrored",
       disclosure: "off",
-      degraded: ["knowledge.source: disclosure_unread (BackendUnavailableError)"],
+      degraded: [`knowledge.source: disclosure_unread (${reason})`],
     });
     collection();
     await screen.findByText("Runbook");
@@ -2746,7 +2753,12 @@ describe("the Jobs section's history import", () => {
 });
 
 describe("the disclosure setting across reads of the details", () => {
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    // A case that fails halfway leaves no queued answer for the next one.
+    vi.mocked(api.inspectKnowledgeSource).mockReset();
+    vi.mocked(api.updateKnowledgeSource).mockReset();
+  });
   // A mirrored source whose running history import has the dialog read the details again
   // every POLL_MS.
   const MIRRORED: KnowledgeSourceDetail = {
@@ -2781,16 +2793,13 @@ describe("the disclosure setting across reads of the details", () => {
   // saved there would show over the one the read answered.
   it("shows the choice a later read answered over one saved before it", async () => {
     const inspect = vi.mocked(api.inspectKnowledgeSource).mockClear().mockResolvedValue(MIRRORED);
-    vi.mocked(api.updateKnowledgeSource).mockImplementationOnce(async () => {
-      // The read the save starts answers the stored choice.
-      inspect.mockResolvedValueOnce({ ...MIRRORED, disclosure: "off" });
-      return { name: MIRRORED.name, disclosure: "off" } as never;
-    });
+    vi.mocked(api.updateKnowledgeSource).mockResolvedValueOnce({ name: MIRRORED.name, disclosure: "off" } as never);
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     await open();
     await user.click(screen.getByRole("radio", { name: /Nobody/ }));
     await waitFor(() => expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked());
-    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
+    // The choice shows in place: no read of the details was in flight to start again.
+    expect(inspect).toHaveBeenCalledTimes(1);
     // Another administrator set the choice back before the dialog read the details again.
     await nextRead();
     await waitFor(() => expect(screen.getByRole("radio", { name: HOLDERS })).toBeChecked());
@@ -2815,8 +2824,44 @@ describe("the disclosure setting across reads of the details", () => {
     await act(async () => answer(MIRRORED));
     expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked();
     expect(screen.getByRole("radio", { name: HOLDERS })).not.toBeChecked();
-    expect(inspect.mock.calls.length).toBeGreaterThanOrEqual(3);
+    // The dropped read is started again.
+    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(3));
+    expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked();
   });
+
+  // Fails when a read that started before a save, and answers in the frame the save's
+  // answer does, shows the choice stored before the save: it stays when later reads fail.
+  it.each(["before", "after"] as const)(
+    "keeps a saved choice over a read that answers just %s the save does",
+    async (order) => {
+      const inspect = vi.mocked(api.inspectKnowledgeSource).mockClear().mockResolvedValue(MIRRORED);
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await open();
+      // The second read is in flight when the choice is saved, and later reads fail.
+      let answer: (detail: KnowledgeSourceDetail) => void = () => {};
+      inspect.mockImplementationOnce(() => new Promise((resolve) => void (answer = resolve)));
+      await nextRead();
+      await waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
+      inspect.mockRejectedValue(new ApiError({ status: 503, code: "OVERLOADED" }));
+      let saved: (out: never) => void = () => {};
+      vi.mocked(api.updateKnowledgeSource).mockImplementationOnce(
+        () => new Promise((resolve) => void (saved = resolve)),
+      );
+      await user.click(screen.getByRole("radio", { name: /Nobody/ }));
+      await waitFor(() => expect(api.updateKnowledgeSource).toHaveBeenCalledTimes(1));
+      // Both answers arrive before the dialog draws again.
+      await act(async () => {
+        if (order === "before") answer(MIRRORED);
+        saved({ name: MIRRORED.name, disclosure: "off" } as never);
+        if (order === "after") answer(MIRRORED);
+      });
+      await waitFor(() => expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked());
+      await nextRead();
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+      expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked();
+      expect(screen.getByRole("radio", { name: HOLDERS })).not.toBeChecked();
+    },
+  );
 
   // Fails when a read that could not read the setting, after one that read it, leaves the
   // earlier read's choice selected or does not say why none is.
@@ -2833,6 +2878,206 @@ describe("the disclosure setting across reads of the details", () => {
     await waitFor(() => expect(screen.getByRole("radio", { name: HOLDERS })).not.toBeChecked());
     expect(screen.getByRole("radio", { name: /Nobody/ })).not.toBeChecked();
     expect(screen.getByText(/Loom couldn't read this source's disclosure setting/)).toBeInTheDocument();
+  });
+});
+
+describe("a change shown in place across reads of the details", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    // A case that fails halfway leaves no queued answer for the next one.
+    vi.mocked(api.inspectKnowledgeSource).mockReset();
+    vi.mocked(api.updateKnowledgeSource).mockReset();
+    vi.mocked(api.excludeFromSource).mockReset();
+    vi.mocked(api.setSourceDerivation).mockReset();
+  });
+  // A source whose running history import has the dialog read the details again every
+  // POLL_MS.
+  const POLLED: KnowledgeSourceDetail = {
+    ...DETAIL,
+    name: ARCHIVE_FIXTURE.source,
+    kind: "slack",
+    channels: [],
+    exclusions: [],
+    archive_imports: [ARCHIVE_FIXTURE.jobs.running.inspect as KnowledgeSourceArchiveImport],
+  };
+  // The document the exclusion cases exclude, and the entry the server keeps for it.
+  const RUNBOOK = {
+    source_uri: "drive/a.md",
+    title: "Runbook",
+    source_revision: "1",
+    ingested_at: "2000-01-01 00:00:00",
+    document_id: "id:drive/a.md",
+  };
+  const RUNBOOK_EXCLUDED = { source_uri: RUNBOOK.source_uri, document_id: RUNBOOK.document_id, title: RUNBOOK.title };
+  /** Opens `stored` as the place's administrator and leaves the dialog's next read of the
+   *  details in flight: `answerHeld` answers it with `stored`, what the source held when
+   *  that read started, and every read that starts later answers `changed`. */
+  async function openWithReadInFlight(stored: KnowledgeSourceDetail, changed: KnowledgeSourceDetail) {
+    const inspect = vi.mocked(api.inspectKnowledgeSource).mockClear().mockResolvedValue(stored);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(
+      <>
+        <SourceDetailsDialog
+          org="acme"
+          namespace="eng"
+          name={stored.name}
+          noun="namespace"
+          caller={ADMIN}
+          onChanged={() => {}}
+          onClose={() => {}}
+        />
+        <ConfirmViewport />
+      </>,
+    );
+    await screen.findByRole("heading", { name: "Overview" });
+    let answer: (detail: KnowledgeSourceDetail) => void = () => {};
+    inspect.mockImplementationOnce(() => new Promise((resolve) => void (answer = resolve)));
+    await act(async () => void vi.advanceTimersByTime(POLL_MS));
+    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
+    inspect.mockResolvedValue(changed);
+    return {
+      inspect,
+      user: userEvent.setup({ advanceTimers: vi.advanceTimersByTime }),
+      answerHeld: () => act(async () => answer(stored)),
+    };
+  }
+
+  // Fails when a read of the details that started before the age was saved, and answers
+  // after it, puts the age stored before the save back in the field, or is not started
+  // again.
+  it("keeps a saved recheck age over a read that started before the save", async () => {
+    const rule: AccessRule = {
+      reader_policy: "collection_wide",
+      reason: "",
+      stores_copy: true,
+      limits: [],
+      recheck_after_s: 600,
+    };
+    const stored = { ...POLLED, access_rule: rule };
+    const changed = { ...stored, access_rule: { ...rule, recheck_after_s: 1800 } };
+    vi.mocked(api.updateKnowledgeSource).mockResolvedValueOnce({ name: stored.name } as never);
+    const { inspect, user, answerHeld } = await openWithReadInFlight(stored, changed);
+    const field = screen.getByLabelText(RECHECK_LABEL);
+    expect(field).toHaveValue("10");
+    await user.clear(field);
+    await user.type(field, "30");
+    await user.click(screen.getByRole("button", { name: SAVE_RECHECK }));
+    expect(await screen.findByText(RECHECK_SAVED)).toBeInTheDocument();
+    expect(api.updateKnowledgeSource).toHaveBeenCalledWith({ org: "acme", namespace: "eng" }, stored.name, {
+      recheck_after_s: 1800,
+    });
+    await answerHeld();
+    expect(screen.getByLabelText(RECHECK_LABEL)).toHaveValue("30");
+    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(3));
+    expect(screen.getByLabelText(RECHECK_LABEL)).toHaveValue("30");
+  });
+
+  // Fails when a read of the details that started before a document was excluded, and
+  // answers after it, lists the document again and empties the Excluded list, or is not
+  // started again.
+  it("keeps an excluded document excluded over a read that started before the exclusion", async () => {
+    const stored = { ...POLLED, documents: [RUNBOOK] };
+    const changed = { ...stored, documents: [], exclusions: [RUNBOOK_EXCLUDED] };
+    vi.mocked(api.excludeFromSource).mockResolvedValueOnce({ name: stored.name, excluded: 1, retired: [] });
+    const { inspect, user, answerHeld } = await openWithReadInFlight(stored, changed);
+    await user.click(screen.getByRole("button", { name: "Exclude Runbook" }));
+    const confirm = await screen.findByRole("dialog", { name: /^Exclude this document/ });
+    await user.click(within(confirm).getByRole("button", { name: "Exclude" }));
+    const excluded = screen.getByRole("heading", { name: "Excluded" }).closest("section") as HTMLElement;
+    await waitFor(() => expect(within(excluded).getByRole("listitem")).toHaveTextContent("Runbook"));
+    await answerHeld();
+    expect(within(excluded).getByRole("listitem")).toHaveTextContent("Runbook");
+    expect(screen.queryByRole("button", { name: "Exclude Runbook" })).toBeNull();
+    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(3));
+    expect(within(excluded).getByRole("listitem")).toHaveTextContent("Runbook");
+  });
+
+  // Fails when the read a renewed acknowledgement starts, answering after a document was
+  // excluded, lists the document again, or is not started again: the renewed
+  // acknowledgement would never show.
+  it("keeps an excluded document excluded over the read a renewed acknowledgement started", async () => {
+    const due: AccessRule = {
+      reader_policy: "collection_wide",
+      reason: "",
+      reader_count: 12,
+      acknowledged_at: "2026-12-01T09:30:00Z",
+      acknowledgement: "ack_due",
+    };
+    const stored = { ...DETAIL, documents: [RUNBOOK], exclusions: [], access_rule: due };
+    // What the source stores once the acknowledgement is renewed, then once the document
+    // is excluded too.
+    const renewed = { ...stored, access_rule: { ...due, reader_count: 14, acknowledgement: "ok" as const } };
+    const both = { ...renewed, documents: [], exclusions: [RUNBOOK_EXCLUDED] };
+    const inspect = vi.mocked(api.inspectKnowledgeSource).mockClear().mockResolvedValue(stored);
+    vi.mocked(api.updateKnowledgeSource).mockImplementation(async (_place, _name, changes) =>
+      changes.dry_run
+        ? ({ reader_count: 14, exposure: null, ack_hash: "d".repeat(64) } as never)
+        : ({ name: stored.name } as never),
+    );
+    vi.mocked(api.excludeFromSource).mockResolvedValueOnce({ name: stored.name, excluded: 1, retired: [] });
+    render(
+      <>
+        <SourceDetailsDialog
+          org="acme"
+          namespace="eng"
+          name={stored.name}
+          noun="namespace"
+          caller={ADMIN}
+          onChanged={() => {}}
+          onClose={() => {}}
+        />
+        <ConfirmViewport />
+      </>,
+    );
+    const user = userEvent.setup();
+    const acknowledgement = () => screen.getByText("Acknowledgement", { selector: "dt" }).nextElementSibling;
+    await screen.findByRole("heading", { name: "Overview" });
+    expect(acknowledgement()).toHaveTextContent("Collection-wide · 12 readers");
+    expect(acknowledgement()).toHaveTextContent("renewal due");
+    // The read the renewal starts stays in flight.
+    let answer: (detail: KnowledgeSourceDetail) => void = () => {};
+    inspect.mockImplementationOnce(() => new Promise((resolve) => void (answer = resolve)));
+    await user.click(screen.getByRole("button", { name: "Renew" }));
+    const renew = await screen.findByRole("dialog", { name: "Renew the acknowledgement?" });
+    await user.click(within(renew).getByRole("button", { name: "Renew" }));
+    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
+    expect(api.updateKnowledgeSource).toHaveBeenLastCalledWith({ org: "acme", namespace: "eng" }, stored.name, {
+      collection_wide_ack: "d".repeat(64),
+    });
+    inspect.mockResolvedValue(both);
+    await user.click(await screen.findByRole("button", { name: "Exclude Runbook" }));
+    const confirm = await screen.findByRole("dialog", { name: /^Exclude this document/ });
+    await user.click(within(confirm).getByRole("button", { name: "Exclude" }));
+    const excluded = screen.getByRole("heading", { name: "Excluded" }).closest("section") as HTMLElement;
+    await waitFor(() => expect(within(excluded).getByRole("listitem")).toHaveTextContent("Runbook"));
+    // It answers what the source stored when it started: the renewal, not the exclusion.
+    await act(async () => answer(renewed));
+    expect(within(excluded).getByRole("listitem")).toHaveTextContent("Runbook");
+    expect(screen.queryByRole("button", { name: "Exclude Runbook" })).toBeNull();
+    // The read started in its place answers both.
+    await waitFor(() => expect(acknowledgement()).toHaveTextContent("Collection-wide · 14 readers"));
+    expect(acknowledgement()).not.toHaveTextContent("renewal due");
+    expect(inspect).toHaveBeenCalledTimes(3);
+    expect(within(excluded).getByRole("listitem")).toHaveTextContent("Runbook");
+  });
+
+  // Fails when a read of the details that started before a backfill was cancelled, and
+  // answers after it, shows the backfill as running again, or is not started again.
+  it("keeps a cancelled backfill cancelled over a read that started before the cancel", async () => {
+    const running = { profile_version: 3, state: "backfill", done: 1200, total: 5000, unprocessed: {} };
+    const cancelled = { ...running, state: "cancelled" };
+    const stored = { ...POLLED, derivation: running };
+    vi.mocked(api.setSourceDerivation).mockResolvedValueOnce(cancelled);
+    const { inspect, user, answerHeld } = await openWithReadInFlight(stored, { ...stored, derivation: cancelled });
+    const jobs = screen.getByRole("region", { name: "Jobs" });
+    await user.click(within(jobs).getByRole("button", { name: "Cancel" }));
+    expect(await within(jobs).findByRole("button", { name: "Resume" })).toBeInTheDocument();
+    expect(api.setSourceDerivation).toHaveBeenCalledWith({ org: "acme", namespace: "eng" }, stored.name, "cancel");
+    await answerHeld();
+    expect(within(jobs).getByRole("button", { name: "Resume" })).toBeInTheDocument();
+    expect(within(jobs).queryByRole("button", { name: "Cancel" })).toBeNull();
+    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(3));
+    expect(within(jobs).getByRole("button", { name: "Resume" })).toBeInTheDocument();
   });
 });
 
@@ -2963,13 +3208,19 @@ describe("a source's containers", () => {
     failing_items: 0,
     failing_item_ids: [],
   });
-  const open = (containers: KnowledgeSourceContainer[], total: number, kind = "linear") => {
+  const open = (
+    containers: KnowledgeSourceContainer[],
+    total: number,
+    kind = "linear",
+    more: Partial<KnowledgeSourceDetail> = {},
+  ) => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
       name: "tracker",
       kind,
       config: kind === "linear" ? { project_ids: containers.map((c) => c.id) } : {},
       sync: { ...DETAIL.sync, status: "ok", error: "", containers, containers_total: total },
+      ...more,
     });
     return render(
       <SourceDetailsDialog
@@ -3009,14 +3260,45 @@ describe("a source's containers", () => {
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
-  // Fails when a GitHub source's repositories are headed and captioned as channels, or
-  // when a repository's owner/name gains a prefix.
+  // Fails when a GitHub source's repositories are headed and captioned as channels, when
+  // a source without a board is headed as having boards, or when a repository's
+  // owner/name gains a prefix.
   it("heads a GitHub source's table as its repositories", async () => {
     open([{ ...entry(0), id: "acme/api", name: "acme/api" }], 1, "github");
     const table = await screen.findByRole("table", { name: "Repositories of tracker" });
     expect(within(table).getByText("acme/api")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Repository health" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Channel health" })).toBeNull();
+  });
+
+  // Fails when a GitHub source whose items select a board heads its table as
+  // repositories alone, or when a board's name gains a prefix.
+  it("heads a GitHub source's table as its repositories and boards once it has a board", async () => {
+    const board = { ...entry(1), id: "board:acme/7", name: "acme/projects/7" };
+    open([{ ...entry(0), id: "acme/api", name: "acme/api" }, board], 2, "github");
+    const table = await screen.findByRole("table", { name: "Repositories and boards of tracker" });
+    expect(within(table).getByText("acme/api")).toBeInTheDocument();
+    expect(within(table).getByText("acme/projects/7")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Repository and board health" })).toBeInTheDocument();
+  });
+
+  // Fails when a GitHub source whose boards all fall past the 50 containers shown heads
+  // its table as repositories alone, though the count it shows holds the boards.
+  it("heads a GitHub source's table as its repositories and boards when no board is shown", async () => {
+    const repositories = Array.from({ length: 50 }, (_, i) => ({ ...entry(i), id: `acme/r${i}`, name: `acme/r${i}` }));
+    const board = {
+      board: "acme/7",
+      title: "Roadmap",
+      status: "ok" as const,
+      error: "",
+      listed_at: "2026-03-01T12:00:00+00:00",
+      fields: {},
+      counts: {},
+      withheld_by_repository: {},
+    };
+    open(repositories, 51, "github", { boards: [board] });
+    await screen.findByRole("table", { name: "Repositories and boards of tracker" });
+    expect(screen.getByRole("heading", { name: "Repository and board health" })).toBeInTheDocument();
   });
 
   // Fails when a table that lists every container still says some are left out, or when

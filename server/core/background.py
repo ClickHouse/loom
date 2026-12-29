@@ -13,10 +13,10 @@ task keeps the request's context but not its ClickHouse `best_effort()`, `bulk_s
 `stops_when_cut()` block (`server.core.ch.shared_context`): it outlives the block, so it
 takes neither the block's slots nor a `best_effort()` block's deadline. It does keep the
 request's scan slot account (`server.core.scan_slots`): its reads are the request's work and
-count where the request's own do, while one started under `server.core.ch.shared_work` (a
-load other requests join) counts on none. Nor does it wait for Postgres as the request does
-(`server.core.pg.leave_request`): it runs after the response, where a short wait would only
-fail work nobody retries. A scan slot claim it sends while its search runs waits as the
+count where the request's own do, while a load other requests join (`shared_load_context`,
+`server.core.ch.shared_work`) counts on none. Nor does it wait for Postgres as the request
+does (`server.core.pg.leave_request`): it runs after the response, where a short wait would
+only fail work nobody retries. A scan slot claim it sends while its search runs waits as the
 search does, and one sent after the search answered waits as the task does. Nor is it inside
 the memory refusal fence block that started it
 (`server.core.lease_writes.leave_refusal_block`): that block never waits for it, so it may
@@ -81,19 +81,37 @@ def detached_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task
 
 
 def outside_request() -> contextvars.Context:
-    """The context a deferred task starts in (module docstring). It keeps the request's cut,
-    which `cut_deadline.leave_cuts` removes, and its scan slot account, which a load other
-    requests join leaves: it starts under `server.core.ch.shared_work`, or from a context
-    with `scan_slots.ACCOUNT` cleared, as the mentor's profile read does."""
-    # Imported here: ch loads the driver, scan_slots imports this module, and lease_writes
-    # imports leases, which imports this module.
-    from server.core import lease_writes, pg, scan_slots
-    from server.core.ch import shared_context
+    """The context a deferred task starts in (module docstring): it keeps the request's cut
+    and its scan slot account. `shared_load_context` is the same context without either."""
+    # Imported here: scan_slots imports this module.
+    from server.core import scan_slots
 
-    ctx = lease_writes.leave_refusal_block(pg.leave_request(shared_context()))
+    ctx = _left_request()
     # The task's reads are its request's work: they count on the request's scan slots.
     ctx.run(scan_slots.ACCOUNT.set, scan_slots.ACCOUNT.get())
     return ctx
+
+
+def shared_load_context() -> contextvars.Context:
+    """The context of a load whose answer every caller takes, such as a single-flight read
+    kept in a process-wide cache: outside the request as a deferred task is, and without
+    its cut or its scan slot account, so no request's refusal, Postgres wait or cut fails
+    it for every caller."""
+    # Imported here: cut_deadline imports this module.
+    from server.core import cut_deadline
+
+    return cut_deadline.leave_cuts(_left_request())
+
+
+def _left_request() -> contextvars.Context:
+    """The current context without the request's ClickHouse block or scan slot account
+    (`server.core.ch.shared_context`), its Postgres wait or its refusal fence block."""
+    # Imported here: ch loads the driver, pg imports this module, and lease_writes imports
+    # leases, which imports this module.
+    from server.core import lease_writes, pg
+    from server.core.ch import shared_context
+
+    return lease_writes.leave_refusal_block(pg.leave_request(shared_context()))
 
 
 async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]:

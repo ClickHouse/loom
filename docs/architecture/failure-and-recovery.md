@@ -1165,13 +1165,17 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 | Document bucket transfers   | 8 (uploads, and downloads up to 4 MB)                             | S x reserve |
 | Document bucket streams     | 4 (downloads over 4 MB)                                           | S x reserve |
 | Document bucket listings    | 4 (listings and deletes)                                          | S x reserve |
+| Code index status slots     | 8 (the status slots of a process)                                 | S x reserve |
+| `curator.status` turns      | 2 (`CALLS_AT_ONCE`)                                               | S x reserve |
 | Postgres pooled connections | `LOOM_PG_POOL_MAX_SIZE` + 2                                       | the 2 added |
 
 A unit counts against the org of the request that takes it: for the process pools the
 verified token's org, else the org of its tenant slot; for ClickHouse, Postgres and the
 document bucket the org of its tenant slot, and `-` for a request that holds none and
 outside a request, where the evidence pack and the read of one org's namespace
-classifications count against their org.
+classifications count against their org. A code index status counts against the org of its
+namespace, whichever call started it; a `curator.status` call against the org of its tenant
+slot.
 
 - **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
   that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres
@@ -1180,8 +1184,9 @@ classifications count against their org.
   about 8 other light orgs fill the reserve, however many heavy orgs there are. A pool that
   refuses (the admission pools) answers as it always does, 429 `SERVER_BUSY`, counted as
   `tenant_reserve` when the pool had room; a pool that waits (ClickHouse, Postgres, the
-  document bucket) hands a freed unit to the waiting org that holds the fewest, the oldest
-  waiter among equals, and answers 503 `OVERLOADED` past its wait.
+  document bucket, the code index status slots) hands a freed unit to the waiting org that
+  holds the fewest, the oldest waiter among equals, and answers 503 `OVERLOADED` past its
+  wait.
 - **Before the org is known.** A request takes its slot on arrival, and `POST /mcp` reads
   its body, before a token is verified: those units count in the pool's total alone, and the
   request claims them for its org once the token is verified or its tenant slot is held,
@@ -1211,6 +1216,12 @@ classifications count against their org.
   and two. A transfer or a stream waits up to `LOOM_CH_POOL_WAIT_MS` for a slot and is then
   refused; a listing or a delete waits until one is free, after the waiting orgs that hold
   fewer.
+- **Status computations.** A process has eight code index status slots. A quarter keeps two
+  of them, so an org holds six at once and each slot past that goes to an org that holds
+  none; a status waits for its slot until it would be `LOOM_CODE_STATUS_TTL_S` old and is
+  then refused. Of the two `curator.status` calls a process computes at once, any reserve
+  keeps one: an org computes one call at a time and the other turn is another org's, and a
+  call waits until a turn its org may take is free.
 - **Upload bytes keep no reserve.** One full-size upload's peak is the whole pool, so the
   first upload past it is refused whatever its org holds.
 - **Where it is kept.** Only a process that serves requests keeps the reserve; the workers
@@ -1349,9 +1360,12 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   retry's replica count) included. A load other requests join (a fill of a process-wide
   cache or snapshot, a namespace's map of user corrections, the mentor's profile read)
   starts without the account, through `shared_context()`, `shared_work()`, `detached_task`
-  or, for the mentor's read, a context with `scan_slots.ACCOUNT` cleared, and counts on
-  none, so one request's refusal is never every caller's answer. Two such loads count on the
-  claim of the search that starts them: a single-flight load started with no context of its
+  or `background.shared_load_context`, and counts on none, so one request's refusal is never
+  every caller's answer. Through `shared_load_context` (the mentor's read, a centroid load)
+  a load also waits for Postgres as background work does, outside the request's cut. A
+  memory filter count is sent once at a time for each account: it counts on the search that
+  sends it, and no other search waits for it. Two other kinds of load count on the claim of
+  the search that starts them: any other single-flight load started with no context of its
   own (`SingleFlight.run`, `start`), which copies its starter's, and the recall-credit
   closer read below, which puts the account back. A streamed read is not counted: a mirror
   leg's candidates and the access-list groups of a search's facet counts stay open while the

@@ -5,7 +5,8 @@ client's and its own removal lookup's, which replay a recorded epoch of
 (`server.knowledge.domain.native_proof`), and `test_native_conformance.py` runs them.
 
 A kind with a live operation (`github`) proves it too: the fresh read of a cited
-document runs over the first epoch.
+document runs over the first epoch. A kind that proves a copy's list alone (`recording`)
+records one epoch.
 
 A kind whose sync reads its whole listing in one call (`notion`, `gdrive`, `repository`)
 is listed here in pages of PAGE_ITEMS, as the worker's sitemap reader pages a sitemap:
@@ -37,6 +38,7 @@ from server.clients import (
     linear,
     notion,
     page_step,
+    recording,
     slack,
     upstream_draw,
 )
@@ -48,15 +50,17 @@ from server.core.datetimes import parse_iso_aware
 from server.knowledge.app import (
     read_item,
     read_item_github,
+    recording_discovery,
     source_gdrive_items,
     source_sync,
     source_sync_github,
     source_sync_linear,
     source_sync_mirror,
     source_sync_notion,
+    source_sync_recording,
 )
 from server.knowledge.app import source_sync_slack as slack_sync
-from server.knowledge.domain import convert
+from server.knowledge.domain import convert, recording_scope
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES
 from server.knowledge.domain.kinds import github as github_kind
@@ -71,6 +75,7 @@ ADAPTERS: dict[str, str] = {
     "github": "tests.integration.native_conformance:github_subject",
     "linear": "tests.integration.native_conformance:linear_subject",
     "notion": "tests.integration.native_conformance:notion_subject",
+    "recording": "tests.integration.native_conformance:recording_subject",
     "repository": "tests.integration.native_conformance:repository_subject",
     "slack": "tests.integration.native_conformance:slack_subject",
 }
@@ -102,6 +107,28 @@ GDRIVE_SOURCE = KnowledgeSource(
     items=[{"type": "folder", "id": GDRIVE_FOLDER}],
     access=MIRRORED_ACCESS,
 )
+RECORDING_TOKEN = "conformance-fixture-token"
+RECORDING_USER = "u-acme-host"
+# The participants-audience source of one user the recording was made for, and the scope
+# its token holds, which reads each meeting's participants.
+RECORDING_SOURCE = KnowledgeSource(
+    org="acme",
+    namespace="handbook",
+    name="meetings",
+    kind="recording",
+    source_id="s-recording",
+    config={
+        "provider": "zoom",
+        "scope": "users",
+        "users": [RECORDING_USER],
+        "audience": "participants",
+        "audience_groups": ["team@example.test"],
+    },
+    access=MIRRORED_ACCESS,
+)
+RECORDING_SCOPES = frozenset({recording.PARTICIPANTS_SCOPE_NAMED})
+# When the recording was made: the newest window of its listing ends on that day.
+RECORDING_LISTED_AT = datetime(2026, 3, 31, 12, 0, tzinfo=UTC)
 GITHUB_APP_ID = "12345"
 GITHUB_INSTALLATION = 4242
 GITHUB_REPOSITORY = "acme/handbook"
@@ -502,6 +529,87 @@ class GdriveReader(_ListedItems):
         return "gone" if gone is True else "unknown"
 
 
+class RecordingReader(_Replayed):
+    """The meetings of one user's newest dated window, listed as the users walk lists a
+    window (`user_recordings`, each meeting placed at its address with the email of the
+    user it was listed for, its host), and fetched as the turn describes a meeting
+    (`describe`): its participants read, then its copy's list (`kinds.recording.access`)
+    of its host, its participants with an email and the source's groups. The word proven
+    is the list, so the transcript is not read: the meeting's topic stands for its text.
+    The kind declares no removal evidence, so a removal is never known."""
+
+    ERRORS = (
+        *_Replayed.ERRORS,
+        (source_sync_recording.ParticipantsUnreadable, "upstream_unavailable"),
+    )
+
+    def __init__(self, client: httpx.AsyncClient) -> None:
+        super().__init__(client)
+        self._scope = recording_scope.parse(RECORDING_SOURCE.config)[0]
+        session = source_sync_recording.Session("zoom", RECORDING_TOKEN, RECORDING_SCOPES)
+        self._source = source_sync_recording.ZoomDiscussionSource(
+            RECORDING_SOURCE,
+            session,
+            recording_links=False,
+            fleet_reads_options=True,
+            scope=self._scope,
+        )
+
+    async def list_since(
+        self, checkpoint: str | None, *, full: bool, deadline: float
+    ) -> AsyncIterator[Any]:
+        from loom_source_worker.sync_types import Listed, Page
+
+        start, end = recording_scope.plan_windows(RECORDING_LISTED_AT, self._scope.backfill_days)[0]
+        listing = await self._call(
+            lambda: recording.user_recordings(
+                RECORDING_TOKEN,
+                RECORDING_USER,
+                start=start,
+                end=end,
+                max_pages=recording_scope.MAX_WINDOW_PAGES,
+            )
+        )
+        host = await self._call(lambda: recording.get_user(RECORDING_TOKEN, RECORDING_USER))
+        key = recording_scope.user_key(RECORDING_SOURCE.source_id, RECORDING_USER)
+        items = []
+        for entry in listing.meetings:
+            f = recording_discovery.listing_entry(entry, user_key=key)
+            if f is None:
+                continue
+            f = recording_discovery._placed(RECORDING_SOURCE, f, host.email if host else "")
+            self._source.listed[f["id"]] = f
+            items.append(Listed(f["id"], f["modifiedTime"], f["start"], f["name"], f["uri"]))
+        yield Page(items, [], "", False)
+
+    async def fetch(self, document_id: str, *, deadline: float) -> Any:
+        from loom_source_worker.sync_types import ReaderError, SyncAccess, SyncDocument
+
+        f = self._source.listed.get(document_id)
+        if f is None:
+            raise ReaderError("upstream_unavailable")  # a turn fetches what it listed alone
+        meta = source_sync_recording.listing_meta(f)
+        _, rec = await self._call(lambda: self._source.describe(meta))
+        listed = rec.access
+        access = None
+        if listed is not None:
+            access = SyncAccess(listed.emails, listed.groups, listed.domains, listed.anyone)
+        return SyncDocument(
+            id=document_id,
+            title=meta.title,
+            text=rec.topic,
+            link=meta.address,
+            revision=str(f["modifiedTime"]),
+            modified_at=str(f["start"]),
+            access=access,
+        )
+
+    async def removed(
+        self, document_id: str, *, deadline: float
+    ) -> Literal["gone", "present", "unknown"]:
+        return "unknown"
+
+
 @functools.cache
 def _github_credential() -> str:
     """The App credential a github reader mints its token with: a key made in this process
@@ -873,6 +981,11 @@ def slack_subject(fixtures: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 def notion_subject(fixtures: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     """The `notion` kind, over the recording in `fixtures`."""
     return _http_subject("notion", fixtures, monkeypatch, notion, NotionReader)
+
+
+def recording_subject(fixtures: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The `recording` kind, over the recording in `fixtures`."""
+    return _http_subject("recording", fixtures, monkeypatch, recording, RecordingReader)
 
 
 def gdrive_subject(fixtures: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
