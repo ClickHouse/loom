@@ -27045,6 +27045,46 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_quorum_parts_replicas.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1072. **What an MCP reply fences of a conflict row's people, a review record's two texts,
+      a listing's row that names no class, a table's row and a mapping's keys in a field
+      fenced whole** (no migration, no setting, no wire field; `UNCLASSED_PEOPLE_UNDER`,
+      `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`, `STORED_CLASS_UNDER`, `_fenced_table` and
+      `_fenced_text` in `server/memory/domain/prompt_fence.py`). N fences the
+      `decision_maker` and `owner` of a `conflicts.list` row beside any basis and with
+      none; N-1 fences them only beside a basis the row serves. N fences the `before` and
+      `after` of a review record, which `memory.get` and `memory.get_by_id` serve with
+      `include_reviews`, whatever class the row and the record name; N-1 fences them only
+      where one of the two names a copied class. N reads a newest row of `memory.inspect`
+      and an item of `namespace.worklist` that names no class as `imported`, so it fences
+      the row's excerpt, its type and its decision's people; N-1 reads such a row as
+      written in Loom. N fences a person in a row of a `live.query` table as in the same
+      row written as an object, beside any basis and, on a row that holds `memory_key`,
+      with none, and both values of a decision record's conflict over a person in a table
+      that holds no people column; N-1 fences a table row's person only beside a basis no
+      writer gives or on a row that holds `scenario`, and those values only in a table
+      that holds a people column. N fences each other cell of a table's row as the same
+      row written as an object: in a `live.query` table the text `rows` scopes on a
+      copied row (`excerpt`, `summary_text`, `record` and the rest of that entry of
+      `UNTRUSTED_FIELDS_UNDER`), in that table and in a table of search hits the text an
+      answer that names its class has fenced (the `''` entry, `name` and `steps` among
+      it) and a quoted `label`, and in a table of hits a person a source gave in a
+      `<field>.<key>` cell whatever the hit's class, as in the object the hit holds under
+      that field; N-1 fences those in the object form, and that person in a table only on
+      a copied hit. In a field fenced whole, N fences the keys of a mapping held under
+      `metadata`, `properties`, `value`, `entity_types` or `votes`; N-1 fences them only
+      where the field itself is one of the five. When N's `live.query` fits its rows to
+      the reply it counts the markers the fence adds to a result row's people field or a
+      record conflict's value (`may_fence_rows`); N-1 counts them only when another
+      column of the rows can be fenced. Both builds serve the same fields and name the
+      same class on each row, and nothing is stored: the fence is applied when the reply
+      is written. So during the upgrade the same call, and the same tool result an
+      assistant's model reads, holds those markers or not by the build that serves it. A
+      rollback needs no step. `tests/unit/test_untrusted_fence.py`,
+      `tests/unit/test_conflicts_list.py`, `tests/unit/test_decision_trust_reviews.py`,
+      `tests/unit/test_memory_inspect.py`, `tests/unit/test_namespace_worklist.py` and
+      `tests/unit/test_live_query_budget.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

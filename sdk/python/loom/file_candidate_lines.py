@@ -7,6 +7,7 @@ from math import log1p
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
+from loom import file_linked_preview
 from loom import file_passage_terms as terms
 from loom import file_passages as passages
 from loom.file_catalog import FileCatalog
@@ -53,7 +54,9 @@ def _test_candidates(
     return eligible[:3]
 
 
-def _candidates(matches: list[passages.Match], preview: dict[str, str]) -> list[passages.Match]:
+def _candidates(
+    matches: list[passages.Match], preview: dict[str, str], *, limit: int = 3
+) -> list[passages.Match]:
     if not matches or matches[0].score <= 0:
         return []
     ranked = {m.path: m for m in matches if m.score > 0}
@@ -78,9 +81,9 @@ def _candidates(matches: list[passages.Match], preview: dict[str, str]) -> list[
         prior = {p: 1 / (i + 2) for i, p in enumerate(preview)}
         scores = {p: m.score * (1 + prior.get(p, 0)) for p, m in ranked.items()}
         order = sorted(ranked, key=lambda p: -scores[p])
-    if len(order) > 3 and scores[order[2]] == scores[order[3]]:
+    if len(order) > limit and scores[order[limit - 1]] == scores[order[limit]]:
         return []
-    return [ranked[p] for p in order[:3]]
+    return [ranked[p] for p in order[:limit]]
 
 
 class _Line(NamedTuple):
@@ -90,7 +93,12 @@ class _Line(NamedTuple):
     weight: float
 
 
-def _lines(match: passages.Match, lines: list[str], weights: dict[str, float]) -> tuple[int, ...]:
+def _lines(
+    match: passages.Match,
+    lines: list[str],
+    weights: dict[str, float],
+    code: terms.Document | None = None,
+) -> tuple[int, ...]:
     if not match.windows:
         return ()
     window = max(match.windows, key=match.windows.__getitem__)
@@ -98,11 +106,23 @@ def _lines(match: passages.Match, lines: list[str], weights: dict[str, float]) -
     start = window * width
     options = []
     # Include one adjacent section on each side of a two-section passage.
-    for i in range(max(0, start - width), min(len(lines), start + 3 * width)):
+    first = max(0, window - 1)
+    offset = code.layout.ends[first - 1] if code and first else 0
+    for i in range(first * width, min(len(lines), start + 3 * width)):
         line = lines[i].strip()
+        if code:
+            # The code mask counts every token before trimming or skipping a line.
+            tokens = list(terms._tokens(lines[i], {}))
+            words = {
+                w
+                for k, (w, _) in enumerate(tokens, offset)
+                if w in weights and code.layout.code[k] == 1
+            }
+            offset += len(tokens)
+        else:
+            words = {w for w, _ in terms._tokens(line, {}) if w in weights}
         if not 3 <= len(line) <= 124 or not line.replace("\t", "").isprintable():
             continue
-        words = {w for w, _ in terms._tokens(line, {}) if w in weights}
         if words:
             nearby = 1.0 if start <= i < start + 2 * width else 0.6
             options.append(_Line(i + 1, len(line.encode()), words, nearby / (1 + len(line) / 110)))
@@ -123,6 +143,55 @@ def _lines(match: passages.Match, lines: list[str], weights: dict[str, float]) -
     return tuple(sorted(chosen))
 
 
+def _compare(
+    query: str,
+    sources: SourceCatalog,
+    preview: dict[str, str],
+    matches: list[passages.Match],
+    *,
+    compound: bool,
+) -> tuple[list[passages.Match], str]:
+    if all(_TEST_PATH.search(p) for p in preview):
+        return ([] if compound else _test_candidates(matches, preview, sources.catalog)), ""
+    lead = matches[0]
+    if compound:
+        # The sole hit still leads if another file ties it.
+        if len(preview) == 1 and any(m.score == lead.score and m.path in preview for m in matches):
+            return [], ""
+        if file_linked_preview.suggest(query, sources, preview):
+            return [], ""
+    selected = _candidates(matches, preview)
+    if (
+        len(selected) < 2
+        or lead.path in preview
+        or lead.local
+        or not lead.literals
+        or lead.score == matches[1].score
+    ):
+        return selected, ""
+
+    # A quoted diagnostic can outrank the operation that raised it.
+    # Reserve one slot for a clear code match supported by the full text.
+    code = terms.ranked(sources._passage_docs, (query,), _digest, code_only=True)
+    if len(code) < 2 or code[0].score <= code[1].score or not code[0].local:
+        return selected, ""
+    path = code[0].path
+    if any(m.path == path for m in selected):
+        return selected, ""
+    if any(m.path == path and m.score * 2 >= lead.score for m in matches):
+        if retained := _candidates(matches, preview, limit=2):
+            return [code[0], *retained], path
+    return selected, ""
+
+
+def _supports_both(questions: tuple[str, str], files: list[terms.Document]) -> bool:
+    left, right = (terms.terms(s, _digest) for s in questions)
+    return all(
+        any(not words.isdisjoint(d.positions) for d in files)
+        for words in (left - right, right - left)
+    )
+
+
 def suggest(
     query: str,
     sources: SourceCatalog,
@@ -131,10 +200,12 @@ def suggest(
     openings: dict[str, dict[str, Any]],
 ) -> tuple[tuple[str, tuple[int, ...]], ...]:
     context, _, question = query.rpartition(". ")
+    compound = len(list(passages._ASK.finditer(query))) > 1
+    questions = file_linked_preview._questions(query) if compound else None
     if (
         not query.endswith("?")
         or query.count("?") != 1
-        or len(list(passages._ASK.finditer(query))) > 1
+        or (compound and not questions)
         or any(c in query for c in ("/", "\\", "\x60"))
         or passages._limited(query)
         or passages._DIFFERENT_REQUEST.search(question)
@@ -153,15 +224,13 @@ def suggest(
     matches = terms.ranked(docs, (query,), _digest)
     if not matches:
         return ()
-    selected = (
-        _test_candidates(matches, preview, sources.catalog)
-        if all(_TEST_PATH.search(p) for p in preview)
-        else _candidates(matches, preview)
-    )
+    selected, code_path = _compare(query, sources, preview, matches, compound=compound)
     paths = tuple(m.path for m in selected)
     if len(paths) < 2 or not _locations(query, paths):
         return ()
     by_path = {d.path: d for d in docs}
+    if questions and not _supports_both(questions, [by_path[p] for p in paths]):
+        return ()
     weights = {}
     for word in {w for w, _ in terms._tokens(query, {})}:
         key = _digest(word)
@@ -180,7 +249,9 @@ def suggest(
         lines = source.split("\n")
         if match.path in openings and not _verified_opening(openings[match.path], lines):
             return ()
-        numbers = _lines(match, lines, weights)
+        numbers = _lines(
+            match, lines, weights, by_path[match.path] if match.path == code_path else None
+        )
         if not numbers:
             return ()
         result.append((match.path, numbers))

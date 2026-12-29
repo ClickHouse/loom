@@ -546,10 +546,12 @@ def _name_people_class(model: BaseModel, record_class: str) -> None:
     Loom, with the row's text beside them. A record that stores no class is read by its
     row's, which the model names already, and a model that names no class is left as it
     is: the fence reads a pack guidance entry's people on any class
-    (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`) and a conflict row's beside their
-    basis (`prompt_fence.UNCLASSED_PEOPLE_UNDER`). A model that names the class its row
-    stores, '' for a row that stores none (`DecisionTrustOptional.names_stored_class`),
-    has the record's class joined to the one that row is read by (`fenced_class`)."""
+    (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`) and a conflict row's too, beside
+    any basis and with none (`prompt_fence.UNCLASSED_PEOPLE_UNDER`). A model that names
+    the class its row stores, '' for a row that stores none
+    (`DecisionTrustOptional.names_stored_class`), has the record's class joined to the
+    one that row is read by (`fenced_class`), by which the fence reads the row with no
+    record too (`prompt_fence.STORED_CLASS_UNDER`)."""
     named = getattr(model, "source_class", None)
     if not record_class or not isinstance(named, str):
         return
@@ -1709,8 +1711,8 @@ class ReviewTexts(NamedTuple):
     """What a decision's review records name by content hash: the decision's statement
     text at each (`texts`), and the class of each version copied from outside Loom, or
     `imported` for one that names no class (`copied`, `provenance.copied_of`), which a
-    record of a decision rewritten in Loom since names, so its texts are fenced as that
-    version's."""
+    record of a decision rewritten in Loom since names. The fence wraps a record's two
+    texts whatever class it names (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`)."""
 
     texts: dict[str, str | None]
     copied: dict[str, str]
