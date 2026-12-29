@@ -100,10 +100,12 @@ TITLE_SEPARATOR = " · "
 # "propose" ('' for any other), when it was offered (`proposed_since`) and, while nothing
 # of it is read, whether the app was in it at the last turn that listed the app's
 # channels (`in_channel` "1", else ''). A private source's channel also holds when its
-# members were last read (`members_read_at`) and how many (`members_count`, decimal), and
-# its member list state (`acl_state`, one of ACL_STATES). A channel that is read holds
-# whether the notice its members were last told named mining (`mining_notice`, one of
-# MINING_NOTICE; '' on an entry an older build wrote, read by `normalize_mining_notice`).
+# members were last read (`members_read_at`) and how many (`members_count`, decimal), the
+# `members_read_at` of that read once it identified every member (`identified`) and every
+# copy holds its list (`members_identified_at`, '' otherwise), and its member list state
+# (`acl_state`, one of ACL_STATES). A channel that is read holds whether the notice its
+# members were last told named mining (`mining_notice`, one of MINING_NOTICE; '' on an
+# entry an older build wrote, read by `normalize_mining_notice`).
 ENTRY_DEFAULTS = {
     "read_from": "",
     "name": "",
@@ -131,6 +133,7 @@ ENTRY_DEFAULTS = {
     "in_channel": "",
     "members_read_at": "",
     "members_count": "",
+    "members_identified_at": "",
     "acl_state": "",
     "mining_notice": "",
 }
@@ -200,7 +203,7 @@ _WALKLESS_KEYS = frozenset(
 _WALKLESS_STATES = frozenset(
     {"pending_notice", "stopped", "overlap", "proposed", "awaiting_member"}
 )
-_ACL_KEYS = frozenset({"members_read_at", "members_count", "acl_state"})
+_ACL_KEYS = frozenset({"members_read_at", "members_count", "members_identified_at", "acl_state"})
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _MAX_LABEL = 80  # not a setting: a speaker label fits one line
 _FIRST_LINE = 200  # not a setting: ItemMeta.first_line's bound
@@ -672,6 +675,18 @@ def member_access(members: Sequence[str], ids: Mapping[str, MemberIdentity]) -> 
         who.email for m in members if (who := ids.get(m)) is not None and who.human and who.email
     }
     return AccessList(emails=tuple(sorted(emails)))
+
+
+def identified(members: Sequence[str], ids: Mapping[str, MemberIdentity]) -> bool:
+    """Whether every member of a private channel is known to its access list: a human
+    member by a confirmed email, which the list names, and a bot, an app's user or a
+    deactivated account as no person, which reads nothing as one (the app that answers
+    in the channel is such a member, and its user is not told apart from another app's).
+    A member whose identity was not read, or a human whose email Slack does not confirm,
+    leaves the list without them, so the members are not all known."""
+    return all(
+        (who := ids.get(m)) is not None and (bool(who.email) or not who.human) for m in members
+    )
 
 
 def channel_prefix(team_id: str, channel_id: str) -> str:
@@ -1794,6 +1809,7 @@ __all__ = [
     "excluded_by",
     "excluded_mark",
     "excluding_entries",
+    "identified",
     "iso_second",
     "listing_sha256",
     "listed_ids",

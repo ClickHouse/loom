@@ -366,6 +366,15 @@ MECHANISMS: tuple[Mechanism, ...] = (
         ),
     ),
     Mechanism(
+        name="content recall check",
+        protects="a slice's probes, raised where sampled searches miss the recall floor",
+        code=(),
+        tests=(),
+        cases={},
+        workers=("content_recall",),
+        reason="it writes only a slice's probes mark, which its next run computes again",
+    ),
+    Mechanism(
         name="content retired-version purge",
         protects="the retention of imported and deleted versions",
         code=(),

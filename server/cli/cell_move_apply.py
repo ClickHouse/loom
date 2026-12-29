@@ -261,19 +261,19 @@ async def open_work(run: Run) -> tuple[list[str], list[str]]:
             "`loom erasure-re-verify --resume`"
         )
     rows = await run.cells.source_ch.query_all(
-        "SELECT toString(status) AS status, count() AS n FROM "
+        "SELECT toString(status) AS state, count() AS n FROM "
         f"{ch_names.quote(run.cells.databases().source['loom'])}.erasure_requests FINAL "
         "WHERE org = {org:String} AND status IN ('queued', 'in_progress', 'failed') "
-        "GROUP BY status ORDER BY status",
+        "GROUP BY state ORDER BY state",
         {"org": org},
     )
     for r in rows:
-        if r["status"] == "failed":
+        if r["state"] == "failed":
             blocks.append(
                 f"{r['n']} erasures failed: resume them with `loom erasure-re-verify --resume`"
             )
         else:
-            waits.append(f"{r['n']} erasures {r['status']}")
+            waits.append(f"{r['n']} erasures {r['state']}")
     mutations = await fence.mutations(run.c1, run.c1_databases(), org)
     if mutations:
         waits.append(f"unfinished mutations naming the org: {', '.join(mutations[:5])}")
@@ -949,7 +949,7 @@ async def _prepare(lifter: Lifter, threads: int) -> Run:
     checked = await cell_move.check_versions(cells)
     pg_tables, ch_tables = await cell_move.tables(cells)
     pg_window, ch_window = await cell_move.tables(cells, frozenset({"window"}))
-    c2 = await fence.side(cells.target_ch, str(settings.ch_cluster or ""))
+    c2 = await fence.side(cells.target_ch, settings.ch_cluster)
     fenced = [n for n, t in inventory.CLICKHOUSE.items() if t.klass == "fenced"]
     return Run(
         **vars(lifter),

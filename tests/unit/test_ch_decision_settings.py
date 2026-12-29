@@ -173,6 +173,7 @@ from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignInput
 from server.knowledge.app import (
     access_explain,
     assigned_sources,
+    audience_admission,
     copy_freshness,
     findings,
     hold_release,
@@ -202,7 +203,7 @@ from server.knowledge.domain.item_links import ItemRef, Writer
 from server.knowledge.domain.legal_holds import EMPTY, HeldSet, held_params
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.source_controls import Controls
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.domain.vector_copy import CopyRows
 from server.knowledge.store import (
@@ -242,6 +243,7 @@ from server.knowledge.store import org_identity as org_identity_store
 from server.knowledge.store import presenters as presenter_store
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import screen_terms as screen_terms_store
+from server.knowledge.store import source_access as knowledge_access_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
 
@@ -2943,6 +2945,32 @@ async def _accountable_reread(client: _SettingsRecorder) -> None:
     assert client.sent[0][1].get("select_sequential_consistency") == 1
 
 
+async def _audience_read_lists(client: _SettingsRecorder) -> None:
+    """The list check of a bot's read under a group audience, which decides the copies it
+    serves: the group rows its people's lists name (`item_check.lists_admitting`) and, on
+    an observed source, the presenter sets that hold them (`presenters.sets_holding`),
+    which a binding's dry run reads as no decision."""
+    ada = "ada@example.com"
+    bound = audience_admission.Bound(
+        people=(ada,), spellings={ada: (ada,)}, presenting=frozenset({ada})
+    )
+    known = {ada: ReaderIdentity(ada, frozenset({ada}), frozenset())}
+    for observed, access in (
+        (False, AccessList(groups=("eng",))),
+        (True, AccessList(presenters="f" * 32)),
+    ):
+        await audience_admission.people_admitted(
+            "acme",
+            ("acl-mirror", "src-1"),
+            [access],
+            bound,
+            observed=observed,
+            evidence=GroupEvidence(),
+            bound_s=60,
+            identities=known,
+        )
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
@@ -3037,6 +3065,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # Which presenter sets of a page of observed copies name the reader: a copy is read,
     # and a person's own copy is left to it, on this.
+    # The list check of a bot's read under a group audience.
+    "audience read list check": _audience_read_lists,
     "presenter sets naming": lambda c: presenter_store.sets_naming(
         "acme",
         ["team.mirror"],
@@ -3059,6 +3089,39 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
             {"ada@example.com"},
             ch=c,  # type: ignore[arg-type]
         )
+    ),
+    # The presenter rows of a group's members on an observed source: a bot's read under the
+    # group admits a copy only while each of them presents with a fresh listing.
+    "presenter rows of people": lambda c: presenter_store.people_rows(
+        "acme",
+        "src-1",
+        ["ada", "bo"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Which presenters' current listing holds one address: an explanation says whether an
+    # item is held back for the person alone on it.
+    "presenter listing holders": lambda c: presenter_store.listing_holders(
+        "acme",
+        "src-1",
+        "page/1",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A group audience's members as the source's evidence holds them: a bot's read under
+    # the group admits a copy only while its list admits every one of them.
+    "group member lists": lambda c: knowledge_access_store.group_member_lists(
+        "acme",
+        [("acl-mirror", "src-1", "eng")],
+        most=50,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A binding's conversation's member list, as its chat source's copies hold it: a bot's
+    # read under a group audience admits a copy only while it lies within the group.
+    "conversation member lists": lambda c: knowledge_access_store.conversation_lists(
+        "acme",
+        "acl-mirror",
+        "chat-1",
+        "slack://T1/C1/",
+        ch=c,  # type: ignore[arg-type]
     ),
     # The shared proven-query records a user erasure purges by their writer.
     "proven query rows": lambda c: steps_proven.proven_query_rows(
