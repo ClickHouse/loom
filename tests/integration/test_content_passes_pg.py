@@ -8,14 +8,14 @@ its erasure wrote. A superseded version keeps its heads and segments, a deleted 
 vectors too, and both lose their code rows, chunk terms, postings and queued chunks; a
 version restored while a run deletes keeps the rows its restore wrote, one whose restore was
 between its rows and its head included, and one whose restore failed after its marker keeps
-them until its head could no longer land, then loses them, after a legal hold that outlasts
-the table's TTL too: no TTL takes a restore's marker, as it does an abandoned run's keys. A
-headless version that no head insert can still land for loses its segments. A dropped
-namespace's old id loses its rows of every table but its `dropped` `placement` row, and its
-restore markers, batch logs, term statistics and lease rows. An erased head leaves only once
-the masking pass and the centre recompute have read it, and one whose version kept an
-earlier row stays. An access group a record a day old found unreferenced goes with its
-members, under the writer leases, which go back."""
+them until its head could no longer land, then loses them, after a month-long legal hold
+too; no TTL takes a restore's marker, as it does an abandoned run's keys. A headless version
+that no head insert can still land for loses its segments. A dropped namespace's old id
+loses its rows of every table but its `dropped` `placement` row, and its restore markers,
+batch logs, term statistics and lease rows. An erased head leaves only once the masking pass
+and the centre recompute have read it, and one whose version kept an earlier row stays. An
+access group a record a day old found unreferenced goes with its members, under the writer
+leases, which go back."""
 
 from __future__ import annotations
 
@@ -451,14 +451,13 @@ async def test_a_restore_that_failed_under_a_month_long_hold_loses_its_rows_once
     await _fail_restore(entry, restore, monkeypatch)
     restored = await _version_rows(c, entry, THEIRS, version)
     assert restored["vector_codes"] and restored["chunk_terms"] and restored["postings"]
-    # A month on, past the table's 30-day TTL, a run still leaves the held namespace as it
-    # is, and its watermark where it was.
+    # A run a month on still leaves the held namespace as it is, and its watermark where it
+    # was. Only the runs' clock moves; the next test shows the table's TTL keeps the marker.
     _clock_ahead(monkeypatch, timedelta(days=31))
     result = await _mask(shard_id)
     assert result.held == 1 and result.staged == 0
     assert await _version_rows(c, entry, THEIRS, version) == restored
-    # The first run after the hold lifts finds the marker, which no TTL took: the restore's
-    # rows go.
+    # The first run after the hold lifts finds the marker: the restore's rows go.
     held.clear()
     result = await _mask(shard_id)
     assert result.staged >= 1

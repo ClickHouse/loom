@@ -43,8 +43,11 @@ _CREATE = re.compile(r"CREATE TABLE IF NOT EXISTS (\w+)\n\(\n(.*?)\n\)\n(.*)", r
 _ADD = re.compile(r"ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (`\w+` .+)", re.DOTALL)
 _MODIFY = re.compile(r"ALTER TABLE (\w+) MODIFY SETTING (.+)", re.DOTALL)
 _MODIFY_COLUMN = re.compile(r"ALTER TABLE (\w+) MODIFY COLUMN (`\w+` .+)", re.DOTALL)
+# The TTL stops before any `SETTINGS`, so only the one setting that changes no definition
+# may follow it, on its line or the next.
 _MODIFY_TTL = re.compile(
-    r"ALTER TABLE (\w+) MODIFY TTL ([^\n]+)(?:\nSETTINGS materialize_ttl_after_modify = 0)?"
+    r"ALTER TABLE (\w+) MODIFY TTL ((?:(?!\bSETTINGS\b)[^\n])+?)"
+    r"(?:\s+SETTINGS materialize_ttl_after_modify = 0)?"
 )
 _DROP = re.compile(r"DROP TABLE IF EXISTS (\w+)")
 _REFUSAL = re.compile(r"SELECT throwIf\(.+", re.DOTALL)

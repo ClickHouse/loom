@@ -398,9 +398,17 @@ def test_the_generator_replaces_or_adds_a_tables_ttl(tmp_path: Path) -> None:
     ]
     assert found["t"].settings == {"index_granularity": "8"}
     assert found["u"].clauses == ["ENGINE = MergeTree", "ORDER BY d", "TTL d + toIntervalDay(3)"]
-    b.write_text("ALTER TABLE t MODIFY TTL d + toIntervalDay(2)\nSETTINGS index_granularity = 4;\n")
-    with pytest.raises(ValueError, match="does not fold"):
-        content_schema.tables([a, b])
+    b.write_text(
+        "ALTER TABLE u MODIFY TTL d + toIntervalDay(4) SETTINGS materialize_ttl_after_modify = 0;\n"
+    )
+    assert content_schema.tables([a, b])["u"].clause("TTL") == "d + toIntervalDay(4)"
+    # Another setting, on the TTL's line or the next, would change the table's settings.
+    for gap in ("\n", " "):
+        b.write_text(
+            f"ALTER TABLE t MODIFY TTL d + toIntervalDay(2){gap}SETTINGS index_granularity = 4;\n"
+        )
+        with pytest.raises(ValueError, match="does not fold"):
+            content_schema.tables([a, b])
 
 
 def test_the_generator_replaces_a_modified_column_in_place(tmp_path: Path) -> None:
