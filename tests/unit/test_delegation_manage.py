@@ -41,6 +41,8 @@ CID = "a" * 32
 LISTING = consent.listing
 # The org-wide view's read, which the `world` fixture replaces.
 ORG_WIDE_VIEW = org_view.org_wide_view
+# The org-wide admin check, which the `world` fixture replaces.
+ORG_WIDE_ADMIN = authz.org_wide_admin
 # A subject, which no rule bounds, of four `FIELD_BYTES` in characters past the BMP (four
 # UTF-8 bytes each).
 LONG_SUBJECT = "\U0001f5dd" * FIELD_BYTES
@@ -649,6 +651,30 @@ async def test_a_group_consent_that_does_not_hold_the_caller_answers_as_missing(
         await _revoke(_person("lead@example.com"), GROUP_CID)
     assert admin.value.extra["reason"] == "use_admin_consent_revoke"
     assert world.opted == [] and world.revoked == []
+
+
+async def test_an_operator_from_another_org_is_no_member_whose_consents_it_ends(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an operator's sign-in in acme is taken for acme's member who shares its
+    handle, or ends a consent there in that member's name. As every platform admin is, it
+    is acme's org-wide admin (the real `org_wide_admin`): it revokes the member's consent
+    as `platform:<subject>`, the `by` of the tombstone, the token revocation and the audit
+    row, and opts the member out of no group consent. In its own org it is the person."""
+    monkeypatch.setattr(authz, "org_wide_admin", ORG_WIDE_ADMIN)
+    operator = _person(
+        org="ops", namespaces=("*",), roles=(authz.Role.PLATFORM_ADMIN,), first_party=True
+    )
+    world.consents.append(_covered().covering[0])
+    world.coverage = {"helpdesk": _covered()}
+    with pytest.raises(ValidationError) as group:
+        await _revoke(operator, GROUP_CID)
+    assert group.value.extra["reason"] == "use_admin_consent_revoke"
+    await _revoke(operator)
+    assert world.revoked == [(CID, "platform:ada@example.com", "delegation_revoked")]
+    assert world.opted == [] and world.covering_asked == []
+    await _revoke(replace(operator, org="acme"))
+    assert world.revoked[1:] == [(CID, "ada@example.com", "delegation_revoked")]
 
 
 async def test_a_group_consent_whose_hold_cannot_be_read_answers_as_missing_and_says_so(

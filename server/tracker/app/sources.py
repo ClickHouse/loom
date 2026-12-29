@@ -40,6 +40,7 @@ from server.core.errors import (
 from server.core.grant_sql import UNENDED_GRANT
 from server.core.listed_names import quoted_name
 from server.core.logging_config import request_id_var
+from server.core.principals import subject_in
 from server.core.secrets_at_rest import SealingUnavailable, root_names
 from server.identity.api.models import NamespaceDeleteInput
 from server.identity.app import namespace as namespace_ops
@@ -216,7 +217,7 @@ async def _creator_grants(org: str) -> GrantMap | None:
     if auth is None:
         return None
     try:
-        creator = auth.creator or await inheriting_creator(org, auth.subject)
+        creator = auth.creator or await inheriting_creator(org, acting_subject(org))
         return await grant_cache.grant_map(org, creator) if creator else None
     except Exception as e:  # noqa: BLE001 — the listing must not fail on the creator's grants
         degradations.partial("tracker", "inherited_roles_unread", e)
@@ -624,7 +625,7 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
         await _read_again_past_an_unopened(
             ep.key for ep in sources.endpoints_for(input.org).values()
         )
-    subject = acting_subject()
+    subject = acting_subject(input.org)
     by_key = {ep.key: ep for ep in sources.endpoints_for(input.org).values()}
     entries = sources.namespace_entries_for(input.org)
     names = sorted(entries)
@@ -928,7 +929,7 @@ async def _admit_namespace(org: str, spec: dict[str, Any]) -> dict[str, Any] | N
     from server.identity.domain.take_back import kept_join_rule, soft_deleted
 
     ns = spec["namespace"]
-    await namespace_ops.refuse_unreached_name(org, ns, acting_subject())
+    await namespace_ops.refuse_unreached_name(org, ns, acting_subject(org))
     if await _namespace_taken(org, ns):
         raise ValidationError(f"{ns} is already in use", code="NAMESPACE_TAKEN")
     row = await namespace_row(org, ns)
@@ -1464,7 +1465,7 @@ async def _add_on_loom(
     await _check_store_spec(input.org, spec)
     specs = [_spelled_namespace(spec, s) for s in specs]
     report = store_loom.report(spec)
-    subject = acting_subject()
+    subject = acting_subject(input.org)
     common: dict[str, Any] = {
         "name": name,
         "host": "",
@@ -1500,9 +1501,13 @@ async def _add_on_loom(
 
 
 async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSourceAddOutput:
+    from server.identity.app.registration import refuse_platform_creator
     from server.tracker.domain import sources
 
     _require_store_inputs(input)
+    subject = acting_subject(input.org)
+    # Its creator administers each namespace the source registers (`_make_admin`).
+    refuse_platform_creator(subject)
     name, specs, taken_back = await _admissible(input)
     if input.store == "loom":
         return await _add_on_loom(input, name, specs, taken_back)
@@ -1521,7 +1526,6 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
         refuse_contract=not dry_run,
         mapping=mp,
     )
-    subject = acting_subject()
     if dry_run:
         # Every gate ran, nothing was written; a failing schema
         # comes back with the views that would meet the contract
@@ -1819,7 +1823,7 @@ async def _switch_store(
     )
     if dry_run:
         return out
-    subject = acting_subject() or "anonymous"
+    subject = acting_subject(input.org) or "anonymous"
     async with source_change(input.org, name):
         stored = await _stored(src)
         _require_as_checked(stored, src, probed=True)
@@ -2338,7 +2342,7 @@ async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> b
     own = authz.restricted_own_role(auth, write_ceiling(auth, org, namespace))
     if own is None or own.value < Role.ADMIN.value:
         return False
-    return await _holds_admin(org, namespace, auth.subject)
+    return await _holds_admin(org, namespace, subject_in(auth, org))
 
 
 async def _holds_admin(org: str, namespace: str, subject: str) -> bool:

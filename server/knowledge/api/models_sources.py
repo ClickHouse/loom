@@ -6424,9 +6424,16 @@ class ConsolidateGrantOffer(BaseModel):
     opens: list[ConsolidateOpened] = Field(
         default_factory=list,
         max_length=CONSOLIDATE_OPENS_MAX,
-        description="The other sources at and under the namespace the grant opens, at most 20.",
+        description="The other sources at and under the namespace that every reader of their "
+        "namespace reads, which the grant opens, each listed only where you read its "
+        "namespace, by namespace and name, at most 20; a source read per item or by its "
+        "owner alone is not listed.",
     )
-    opens_truncated: bool = Field(False, description="The grant opens more sources than listed.")
+    opens_truncated: bool = Field(
+        False,
+        description="More such sources than `opens` lists: past 20. A source in a namespace "
+        "you do not read, or read per item or by its owner alone, is not counted.",
+    )
     renewal: GrantRenewalPreview = Field(
         default_factory=GrantRenewalPreview,
         description="What grants.create renews with it: the acknowledgements it widens and "

@@ -23,7 +23,9 @@ out, and the chunk's cursor counts:
   copy leaves out the tasks that step deletes and, for a user erasure, no other). The
   spellings are read from the heads of the registry and the links, so a page raises
   `mode_steps.StepOpen` until the registry's copy has passed and, where a user's list
-  needs the holders, until the links' and the aliases' have, which that read requires;
+  needs the holders, until the links' and the aliases' have, which that read requires.
+  A user id that more pairs of handle and address name than the spellings read takes
+  leaves out the tasks under the id alone, so the boot goes on;
 - with `retention_ended_tasks_days` above 0, an ended task past it;
 - a task whose namespace Postgres cannot store.
 

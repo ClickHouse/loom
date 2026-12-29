@@ -1755,6 +1755,7 @@ async def test_a_comparison_that_outlasts_the_lessons_read_leaves_the_lessons_se
     has left, and the lesson reads `unknown`."""
     from server.observability import degradations
 
+    monkeypatch.setattr(dispute_mark, "MARK_TIMEOUT_S", 1.0)
     a, b = mark_tests.A, mark_tests.B
     mark_tests._put(definitions, (a, THIRTY), (b, NINETY))
     _definition_reads(monkeypatch, definitions, a)

@@ -525,9 +525,11 @@ for your personal one); omitted, the page's own.
 ```
 
 Sending the field replaces the stored list and stores the text as `derived`; omitting it
-keeps the list; `[]` ends every link. A source that is missing, that you cannot read,
-that is named at a revision above its live one, the page itself or one named twice is
-refused with one 422, reason `derived_from_unknown`, whose text names only the entry
+keeps the list; `[]` ends every link. A write that keeps the text of a live document
+stored `imported` or `external`, or with no class, keeps that class whatever list it
+sends ([provenance](provenance.md#fields)). A source that is missing, that you cannot
+read, that is named at a revision above its live one, the page itself or one named twice
+is refused with one 422, reason `derived_from_unknown`, whose text names only the entry
 (`derived_from[1]`, `entries[2].derived_from[0]`), so it never says which. A revision
 older than the live one is accepted, and the page is marked at once.
 
@@ -1820,7 +1822,11 @@ the `loom-code` and `loom-mentor` skills point an agent at them when the user as
 module's document. Each write is a draft by Loom's code drafter at the caller's request,
 whatever the namespace's review policy, the first version included, and counts against
 the caller's drafts caps. Its metadata carries `loom_code_doc`: the digest of the inputs
-it was drafted from, the commit, the hash of the drafted text and the scope it covers.
+it was drafted from, the commit, the hash of the drafted text and the scope it covers,
+with the first sentence of the purpose it prints and, in `purpose_from`, where that
+purpose came from, as the call's row for the document names it: `docstring` or `readme`
+for one quoted from the repository, `model` for one a model wrote from the facts, and
+`none` for a draft that prints none.
 
 A redraft compares the new digest before it asks a model or writes anything:
 

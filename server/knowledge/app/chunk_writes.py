@@ -93,6 +93,7 @@ from server.knowledge.store import vector_index as vector_index_repo
 from server.memory.app.provenance import writer_actor
 
 if TYPE_CHECKING:
+    from server.core.repo_base import _CHClient
     from server.knowledge.store.chunks import ChunkInsertRow
 
 log = logging.getLogger(__name__)
@@ -380,6 +381,13 @@ async def unretire(
                 table=table,
             )
     await restore_repo.unretire(org, namespace, source_uri, versions, at)
+
+
+async def carry_retirements(embedding_model: str, *, ch: _CHClient | None = None) -> None:
+    """An embedding rebuild's carry of every retirement to its target's label
+    (`chunks_repo.carry_retirements`). As any retirement, it writes no copy row and no
+    index row."""
+    await chunks_repo.carry_retirements(embedding_model, ch=ch)
 
 
 async def _copy_stamp(org: str, namespace: str) -> tuple[tuple[int, int, int], datetime]:

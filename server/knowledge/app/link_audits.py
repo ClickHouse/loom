@@ -38,6 +38,7 @@ from server.core import ch_params, label_scope
 from server.core.ch import query_tag, sequential_reads, set_quota_key
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.core.field_classes import MASKED, Masking
+from server.core.principals import subject_in
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.identity.app.namespace_ontology import load_relations
@@ -553,7 +554,7 @@ async def _label(
             "as it is now",
             reason="audit_sample_stale",
         )
-    labelled = store.label_row(row, str(input.label), **_labeller())
+    labelled = store.label_row(row, str(input.label), **_labeller(src.org))
     await store.insert_label(labelled)
     try:
         if not await _holds_labels(src, spec):
@@ -582,11 +583,11 @@ async def _holds_labels(src: KnowledgeSource, spec: ExtractorSpec) -> bool:
     return spec in extractor_specs(stored.profile.extractors, reference_rules.default_rules())
 
 
-def _labeller() -> dict[str, str]:
-    """Who labels: the caller's agent, its principal (which a user erasure of the person
-    finds), no session, and its actor."""
+def _labeller(org: str) -> dict[str, str]:
+    """Who labels in `org`: the caller's agent, its principal as it is there (`subject_in`,
+    which a user erasure of the person finds), no session, and its actor."""
     auth = current_auth()
-    subject = auth.subject if auth is not None else ""
+    subject = subject_in(auth, org) if auth is not None else ""
     agent = auth.agent_principal.removeprefix("agent:") if auth is not None else ""
     return {
         "agent": agent or "-",

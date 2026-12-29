@@ -1654,6 +1654,8 @@ const REVIEW_REASON = {
   retry: "The last decision needs another look. Check the current memories before deciding.",
   protected: "A pinned or sensitive memory needs an individual decision.",
   unchanged: "The last comparison found no update to apply. Check whether both claims can be true.",
+  cleared: "Loom cleared a flag without comparing these claims. Check the current memories before deciding.",
+  retired: "The resolver previously retired a memory in this pair. Check both memories before deciding.",
   values: "Check the subject and dates. If the claims apply in different situations, you can keep both.",
   measures: "These memories describe a count and a duration. Choose Allow both if both apply.",
   targets:
@@ -1674,7 +1676,7 @@ const REVIEW_REASON = {
   sameTime: "The dates do not establish which claim came first. Choose which memory still applies.",
   restored:
     "A reviewer reversed an earlier retirement of one of these memories. Compare both before making a new decision.",
-  tied: "Two comparisons have the same time. Review the memories before choosing which to keep.",
+  tied: "Two resolver records have the same time. Review the memories before choosing which to keep.",
   missing: "No recorded comparison was found for this pair. Check both sources before deciding.",
 };
 type ManualReason = keyof typeof REVIEW_REASON;
@@ -1702,6 +1704,7 @@ function whyReviewPair(
 ): ManualReason | null {
   if (unsettled) return "retry";
   if (target.pinned || peer.pinned || target.sensitivity === "high" || peer.sensitivity === "high") return "protected";
+  if (pair.action === "retire") return "retired";
   const reason = valueReviewReason(pair);
   if (pair.action !== "flag" && !reason) return "unchanged";
   if (!judgedSha || !target.content_sha256 || !peer.content_sha256 || !pair.memory_sha256 || !pair.peer_sha256)
@@ -1774,28 +1777,56 @@ function checkUpdateOrder(winner: ConflictRow, loser: ConflictRow): ManualReason
 }
 
 /** The backlog counts memories. An update requires a comparison of this exact pair. */
-function noUpdates(queued: QueuedConflict[], manual: Map<string, ManualReason>): string {
+function noUpdates(
+  queued: QueuedConflict[],
+  manual: Map<string, ManualReason>,
+  history: ReadonlyMap<string, { compared: boolean }>,
+): string {
   let pairs = 0;
-  const totals = { missing: 0, unchanged: 0, versions: 0, individual: 0 };
+  let saved = 0;
+  const totals = { cleared: 0, unchanged: 0, versions: 0, individual: 0 };
   for (const { row, peer } of queued) {
     if (!peer) continue;
     pairs++;
-    const reason = manual.get([row.memory_id, peer.memory_id].sort().join("/")) ?? "missing";
-    if (reason === "missing" || reason === "unchanged") totals[reason]++;
+    const key = [row.memory_id, peer.memory_id].sort().join("/");
+    if (history.get(key)?.compared) saved++;
+    const reason = manual.get(key);
+    if (!reason || reason === "missing") continue;
+    if (reason === "cleared") totals.cleared++;
+    else if (reason === "unchanged" || reason === "retired") totals.unchanged++;
     else if (reason === "changed" || reason === "unknown") totals.versions++;
     else totals.individual++;
   }
-  if (!pairs) return "None of the loaded memories flag each other. Review them one at a time.";
+  const singles = queued.length - pairs;
+  const separate = singles
+    ? `${fmtInt(singles)} ${singles === 1 ? "memory is" : "memories are"} listed without a pair.`
+    : "";
+  if (!pairs) return `${separate} Review ${singles === 1 ? "it" : "them"} individually.`;
   // The comparison itself explains a single pair.
-  if (pairs === 1) return "";
-  if (pairs === totals.missing) return "The resolver has no saved comparisons for these pairs.";
-  const parts = [
-    totals.missing && `${fmtInt(totals.missing)} without a saved comparison`,
-    totals.unchanged && `${fmtInt(totals.unchanged)} with no update to apply`,
-    totals.versions && `${fmtInt(totals.versions)} with changed or unverified versions`,
-    totals.individual && `${fmtInt(totals.individual)} needing an individual decision`,
-  ].filter(Boolean);
-  return `${fmtInt(pairs)} pairs checked. ${parts.join(" · ")}. Check each pair below.`;
+  if (queued.length === 1) return "";
+  let coverage: string;
+  if (pairs === 1) {
+    coverage = saved ? "The one loaded pair has a saved comparison." : "No saved comparison for the one loaded pair.";
+  } else if (saved === 0) {
+    coverage = `No saved comparisons for the ${fmtInt(pairs)} loaded pairs.`;
+  } else {
+    coverage = `${fmtInt(saved)} of ${fmtInt(pairs)} loaded pairs ${saved === 1 ? "has" : "have"} a saved comparison.`;
+  }
+  const pairCount = (n: number) => `${fmtInt(n)} ${n === 1 ? "pair" : "pairs"}`;
+  return [
+    coverage,
+    totals.cleared && `The latest record for ${pairCount(totals.cleared)} only cleared a flag.`,
+    totals.unchanged && `There is no update to apply for ${pairCount(totals.unchanged)}.`,
+    totals.versions && `The values changed or could not be verified for ${pairCount(totals.versions)}.`,
+    totals.individual &&
+      (totals.individual === 1
+        ? "1 pair needs an individual decision."
+        : `${pairCount(totals.individual)} need individual decisions.`),
+    separate,
+    "Check each pair below.",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 interface DecisionScope {
@@ -2488,7 +2519,7 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   const current = flip && picked.peer ? picked.peer : picked.row;
   const other = flip ? picked.row : picked.peer;
   const suggestions = new Map<string, ResolverSuggestion>();
-  const firstByPair = new Map<string, { ts: string; hash: string }>();
+  const firstByPair = new Map<string, { ts: string; hash: string; compared: boolean }>();
   const manual = new Map<string, ManualReason>();
   for (const event of resolverEvents) {
     if (!event.row_hash) continue;
@@ -2501,20 +2532,24 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
       const p = raw as Record<string, unknown>;
       const peerId = String(p.peer_id || "");
       const pairKey = [memoryId, peerId].sort().join("/");
+      // The resolver can unlink a pair without judging it. Only the newest record can
+      // offer an update, even when an older record holds a comparison.
+      const cleared = p.action === "clear" && (p.reason === "peer_not_live" || p.reason === "disputes_nothing");
       const first = firstByPair.get(pairKey);
       if (first) {
+        if (!cleared) first.compared = true;
         if (first.ts === event.ts && first.hash !== event.row_hash) {
           suggestions.delete(pairKey);
           manual.set(pairKey, "tied");
         }
         continue;
       }
-      firstByPair.set(pairKey, { ts: event.ts, hash: event.row_hash });
+      firstByPair.set(pairKey, { ts: event.ts, hash: event.row_hash, compared: !cleared });
       const target = byId.get(memoryId);
       const peer = byId.get(peerId);
       if (!target || !peer || !target.conflict_with.includes(peerId) || !peer.conflict_with.includes(memoryId))
         continue;
-      const reason = whyReviewPair(target, peer, p, judgedSha, unsettled.has(pairKey));
+      const reason = cleared ? "cleared" : whyReviewPair(target, peer, p, judgedSha, unsettled.has(pairKey));
       if (reason) {
         manual.set(pairKey, reason);
         continue;
@@ -2971,7 +3006,7 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
             "Could not check the full resolver history. Review each conflict individually."
           ) : (
             <>
-              <span>No verified updates to review in bulk.</span> {noUpdates(queued, manual)}
+              <span>No verified updates to review in bulk.</span> {noUpdates(queued, manual, firstByPair)}
               {next !== null && " Load more conflicts to check additional pairs."}
             </>
           )}
@@ -3403,7 +3438,7 @@ function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
 function BacklogSources({ backlog }: { backlog: ConflictBacklog }) {
   const states = [
     ["Waiting for the resolver", backlog.pending_judgement],
-    ["Judged by the resolver, still open", backlog.resolver_judged],
+    ["Still open after the resolver pass", backlog.resolver_judged],
     ["Flagged by similarity alone", backlog.cosine_only],
   ] as const;
   if (states.every(([, c]) => c.plugin_captured + c.caller_written + (c.agent_written ?? 0) + c.unknown === 0))
@@ -3421,8 +3456,9 @@ function BacklogSources({ backlog }: { backlog: ConflictBacklog }) {
           ))}
         </div>
         <p className="m-0 mt-2 text-xs text-text-muted">
-          These totals count memories. A memory can appear in several conflicts. Comparing it with one memory doesn't
-          cover its other pairs.
+          These totals count memories. One memory can belong to several pairs. The resolver can skip pinned memories,
+          reach its retry limit or leave no saved comparison when confidence is low. Bulk updates need a saved
+          comparison of both current values.
         </p>
       </details>
     </div>

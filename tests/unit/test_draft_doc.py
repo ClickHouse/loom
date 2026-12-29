@@ -228,6 +228,8 @@ def test_public_facts_rank_by_fan_in_and_cite_the_span() -> None:
         "`Beta` (function)",
         "`Alpha` (class): Holds a thing",
     ]
+    # Only the line that ends in a doc comment's sentence quotes the repository's prose.
+    assert [f.quotes_doc for f in sorted(facts, key=lambda f: f.rank)] == [False, True]
     assert (facts[0].path, facts[0].start, facts[0].end, facts[0].symbol) == (
         "a.py",
         3,
@@ -527,7 +529,10 @@ def test_digest_ignores_commit_links_and_rank() -> None:
         return dd.digest(**{**base, **kw})
 
     same = digest()
-    reranked = [dd.Fact(f.section, f.text, f.path, f.start, f.end, rank=(9,)) for f in facts]
+    reranked = [
+        dd.Fact(f.section, f.text, f.path, f.start, f.end, rank=(9,), quotes_doc=True)
+        for f in facts
+    ]
     assert digest(facts=list(reversed(reranked)), files=list(reversed(files))) == same
     moved = [facts[0], _fact("tests", "`t`", start=5)]
     other_decision = [dd.DecisionLine("decision:00000000000000aa", "x", "s", "o", "c:p")]

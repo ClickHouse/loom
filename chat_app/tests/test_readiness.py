@@ -243,6 +243,8 @@ async def test_a_replica_with_every_check_passing_is_ready(
 ) -> None:
     # The workspace's directory, which the pass starts reading: a read of no one fails.
     world.platform.people = {"member-1": member("member-1")}
+    # Read on the pass's clock: the wall clock may have reached the next second.
+    world.loom.who = {"exp": int(world.clock.now) + 30 * 86_400}
     check = make_readiness()
     state = await check.check_once()
     assert (state.ready, state.failures, state.warnings) == (True, (), ())
@@ -473,14 +475,12 @@ async def test_a_state_older_than_two_intervals_is_stale(
 
 
 async def test_a_check_that_hangs_fails_by_name(
-    make_readiness: Callable[..., Readiness],
-    world: World,
-    monkeypatch: pytest.MonkeyPatch,
+    make_readiness: Callable[..., Readiness], world: World
 ) -> None:
-    monkeypatch.setattr(readiness, "CHECK_TIMEOUT_S", 0.2)
-
+    # The bound also limits the pass's reads of Loom, so it keeps its real value: a
+    # shorter one fails them too on a slow machine.
     async def hang() -> None:
-        await asyncio.sleep(5)
+        await asyncio.sleep(12 * readiness.CHECK_TIMEOUT_S)
 
     world.store.ping = hang  # type: ignore[method-assign]
     check = make_readiness()

@@ -14,6 +14,7 @@ import logging
 from typing import Any
 
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -292,6 +293,32 @@ async def tracker_on_loom_store(org: str, ns: str) -> bool:
         return True
     tracker_ns = tracker_namespace_for(org, ns)
     return bool(tracker_ns) and await tracker_source(org, tracker_ns).reads_loom()
+
+
+def without_tracker_section(pack: str) -> str:
+    """`pack` with its header lines and every section `SECTION_HEADERS` names but `qa`, in
+    pack order: a stored pack as it is served where the tracker answers each caller from
+    its own reach. A section under a header this build does not name is left out too."""
+    return filter_sections(pack, [name for name in SECTION_HEADERS if name != "qa"])
+
+
+async def stored_tracker_rows_unread(org: str, ns: str) -> bool:
+    """Whether a reader of code namespace `ns` reads no row stored of its tracker for every
+    reader of `ns` alike (the risk fit, a stored pack's tracker section, the backport
+    report): over a binding on Loom's store (`tracker_on_loom_store`), which the writers
+    of those rows leave out, and when that check fails, noted `tracker: store_unread`."""
+    try:
+        return await tracker_on_loom_store(org, ns)
+    except Exception as e:  # noqa: BLE001 — a store check that fails serves no stored tracker row
+        degradations.partial("tracker", "store_unread", e)
+        return True
+
+
+async def stored_pack_served(org: str, ns: str, pack: str) -> str:
+    """A stored pack of code namespace `ns` as `code.context_pack` serves it: as stored,
+    or `without_tracker_section` where a reader of `ns` reads no row stored of its
+    tracker (`stored_tracker_rows_unread`)."""
+    return without_tracker_section(pack) if await stored_tracker_rows_unread(org, ns) else pack
 
 
 async def _tracker_lines(

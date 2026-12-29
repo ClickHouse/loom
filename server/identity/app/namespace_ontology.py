@@ -427,10 +427,9 @@ async def register(input: NamespaceRegisterOntologyInput, *, dry_run: bool = Fal
     """A register of `input` in its scope (a namespace, or the org layer), or with
     `dry_run` every check and refusal of one without the scope's claim, writing nothing:
     the answer then holds the row the save would store."""
-    from server.auth.context import current_auth
+    from server.auth.context import caller_in
 
-    auth = current_auth()
-    actor = auth.subject if auth is not None and auth.subject else ""
+    actor = caller_in(input.org)
     sent = input.relation_fields()
     _refuse_misplaced(input, sent)
     _check_entity(input)

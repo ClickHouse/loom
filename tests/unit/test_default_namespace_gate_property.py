@@ -44,7 +44,7 @@ from server.auth.directory import ClassificationUnavailable
 from server.auth.gateway import is_end_user
 from server.auth.jwt import AuthInfo
 from server.auth.personal_namespace import derive_personal_slug, personal_candidates
-from server.core.principals import personal_name
+from server.core.principals import personal_name, subject_in
 from server.identity.app.directory import IdentityDirectory
 from server.operations.base import Role
 
@@ -336,9 +336,9 @@ def _owner_first(names: list[str], subject: str) -> list[str]:
 
 
 def _claims(token: AuthInfo) -> list[str]:
-    """The namespaces of ORG the token's claim names: a claim names its own org's (every
-    org's for an org-wide token), so a token of another org names none of ORG's."""
-    if token.org not in ("*", ORG):
+    """The namespaces of ORG the token's claim names: a claim names its own org's only
+    (`claims_org`), so a token of another org or of `*` names none of ORG's."""
+    if not token.claims_org(ORG):
         return []
     return list(dict.fromkeys(ns for ns in token.namespaces if ns != "*"))
 
@@ -533,7 +533,10 @@ async def _resolve_violation(token: AuthInfo) -> str:
         return f"resolve lists {refused}, which the gate refuses"
     if token.creator or token.ns_roles:
         return ""
-    subjects = [token.subject, *([PERSON] if token.subject == BOT and WORLD.inherits else [])]
+    # In another org a platform admin holds the grants of its `platform:` spelling
+    # (`subject_in`), which no grant of this world names.
+    subject = subject_in(token, ORG)
+    subjects = [subject, *([PERSON] if subject == BOT and WORLD.inherits else [])]
     reach = [*_claims(token), *(str(r["namespace"]) for r in _ranked_rows(subjects))]
     # The search fan-out lists a personal collection for its owner alone; the gate also
     # admits a platform admin to one by name (`sharing.check`).

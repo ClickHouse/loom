@@ -2294,13 +2294,14 @@ A rule is `effect` + `actions` + `condition`:
 Each leaf takes `within` (`30s`, `15m`, `1h`, `7d`; capped by `LOOM_POLICY_MAX_WINDOW_SECONDS`), `operation`, and
 `key`: `agent` (default), `session` or `user` (`breadth_within` defaults to `actor`, the verified token subject). The
 compiler pins the caller, so a rule never reads another principal's events. `args_equal` compares event arguments to
-a literal or to `$args.<field>` of the current call. A `$args.<field>` that names a field the ledger withholds or an
-argument named for a SHA-256 ([ledger arguments](../architecture/security.md#secrets)) is unresolved, and its leaf
-counts as false (`skipped: args reference unresolved`), so under `not` it counts as true: a `require` rule over the
-leaf denies, a `forbid` rule over it never fires, and a `forbid` rule over `not` of it denies every call. The ledger row
-of a call that touched a labelled row, or, in an org that may hold one, of a keyed call refused before its key's store
-answered whether it would (a check of its arguments, a rate tier, the bot's cost, the admission, the history policy, a
-resend while the first send runs, a store that does not answer), withholds its arguments and says so (`args_withheld`;
+a literal or to `$args.<field>` of the current call. A `$args.<field>` that names a field the ledger withholds, an
+argument named for a SHA-256 ([ledger arguments](../architecture/security.md#secrets)) or the `rerank` of a call that
+names a reranker in a form the ledger does not hold is unresolved, and its leaf counts as false
+(`skipped: args reference unresolved`), so under `not` it counts as true: a `require` rule over the leaf denies, a
+`forbid` rule over it never fires, and a `forbid` rule over `not` of it denies every call. The ledger row of a call that
+touched a labelled row, or, in an org that may hold one, of a keyed call refused before its key's store answered whether
+it would (a check of its arguments, a rate tier, the bot's cost, the admission, the history policy, a resend while the
+first send runs, a store that does not answer), withholds its arguments and says so (`args_withheld`;
 [the request ledger of labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)), and a leaf whose
 `args_equal` resolves cannot tell whether such a call, among those that meet its `success` condition, is one it asks
 about, unless the row keeps every argument the leaf compares: a withheld row keeps closed labels such as `hook_event`,
