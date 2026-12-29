@@ -158,7 +158,9 @@ def test_with_retention_a_stored_thread_is_written_without_its_messages_past_it(
     message past it, the purge of its older version is not owed in the governance row
     (the turn's queue drops an entry past its bound or under a hold), a held thread loses
     a message, or a thread with the reaction is removed as retention rather than as an
-    opt-out."""
+    opt-out. The turn makes one read of the holds by address, in the source's org and the
+    namespace the source stores in: its own set covers one of the two threads it
+    writes."""
     src = _added(world, backfill_days=200)
     world.set_controls(src, retention_days=30, optout_reaction=REACTION)
     _with_reactions(world)
@@ -172,6 +174,7 @@ def test_with_retention_a_stored_thread_is_written_without_its_messages_past_it(
         docs.put(_thread_uri(DESIGN, ts), f"{DESIGN}/{ts}")
     docs.rows[_thread_uri(DESIGN, cut)]["first_message_at"] = start.isoformat()
     world.held = HeldSet({}, {_thread_uri(DESIGN, held): (1,)})
+    asked = _holds_now(monkeypatch, world.held)
     result = _turn(world, src, monkeypatch)
     items = {i.meta.address: i for _, i, _ in docs.items}
     kept = items[_thread_uri(DESIGN, cut)]
@@ -183,6 +186,7 @@ def test_with_retention_a_stored_thread_is_written_without_its_messages_past_it(
     assert _thread_uri(DESIGN, cut) not in result.kind_state["slack_purge_below"]
     assert len(items[_thread_uri(DESIGN, held)].turn_map.turns) == 2  # a hold keeps it whole
     assert docs.removals == [("optout", [_thread_uri(DESIGN, opted)])]
+    assert asked == [(src.org, home(src)[0])]
 
 
 def test_with_retention_a_cut_thread_keeps_its_start_and_a_starter_still_in_it(
@@ -380,15 +384,17 @@ def test_with_retention_a_thread_a_hold_covers_at_its_write_is_written_whole(
 ) -> None:
     """A thread that started before the cut-off is written whole and owes no purge when
     a hold covers it at the read beside its write: by its address, or by its source for
-    a thread with no stored copy. One read for that thread, in the namespace the source
-    stores in, and none for a thread that started inside retention."""
+    a thread with no stored copy. One read for that thread, in the source's org and the
+    namespace the source stores in. The turn of the stored thread also writes a thread
+    that started inside retention, with no read."""
     src, uri = thread(world, docs, monkeypatch)
     held = HeldSet({}, {uri: (3,)}) if target == "document" else HeldSet({src.name: (3,)}, {})
     asked = _holds_now(monkeypatch, held)
     _turn(world, src, monkeypatch)
     items = {i.meta.address: i for _, i, _ in docs.items}
     assert len(items[uri].turn_map.turns) == 3
-    assert world.owed == {} and asked == [home(src)[0]]
+    assert len(items) == (2 if target == "document" else 1)  # the one inside retention too
+    assert world.owed == {} and asked == [(src.org, home(src)[0])]
 
 
 def test_with_retention_holds_unread_before_a_cut_write_no_thread_and_end_the_turn_failed(
