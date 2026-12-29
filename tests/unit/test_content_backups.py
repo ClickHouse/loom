@@ -32,7 +32,7 @@ from server.core import content_directory, hosts, leases, object_store, pg
 from server.core.content_backups import Backup, Destination
 from server.core.content_directory import Shard, Warehouse
 from server.knowledge.app import content_backups as app
-from server.knowledge.app import model_switch
+from server.knowledge.app import content_restore, model_switch
 from server.knowledge.store import content_backups as store
 from server.knowledge.store import content_restores
 from server.knowledge.workers import content_backups as worker
@@ -1096,6 +1096,42 @@ async def test_a_warehouse_whose_shards_a_restore_replaced_is_not_checked(
     # Its service can be gone: its configuration is not read.
     assert await app.findings() == []
     assert checked == ["svc-b"]
+
+
+async def test_a_replaced_shards_database_left_on_its_service_is_reported(
+    checked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = _registry({6: "ours", 7: "ours", 8: "ours", 9: "cloud-a"}, {"ours": "", "cloud-a": "a"})
+    for n in (6, 7, 8):
+        found.shards[n] = replace(found.shards[n], state=content_directory.REPLACED)
+    asked: list[tuple[int, int]] = []
+
+    async def registry() -> content_directory._Registry:
+        return found
+
+    async def restores() -> content_restores.Restores:
+        # Shard 8's run has not ended: it drops the database itself.
+        return content_restores.Restores(skipped=frozenset({8}), replaced={6: 9, 7: 9})
+
+    async def leftover(lost: Shard, target: Shard) -> content_restore.Leftover | None:
+        asked.append((lost.shard, target.shard))
+        if lost.shard == 7:
+            raise OSError("connection refused")
+        return content_restore.Leftover(lost, None, False, [])  # type: ignore[arg-type]
+
+    monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(content_restores, "restores", restores)
+    monkeypatch.setattr(content_restore, "leftover", leftover)
+    # A service that does not answer has nothing to report.
+    assert await app.findings() == [
+        (
+            app.WARN,
+            "warehouse ours still holds database shard_6 of replaced content shard 6: run "
+            "DROP DATABASE IF EXISTS `shard_6` SYNC SETTINGS max_table_size_to_drop = 0 on "
+            "its writer service",
+        )
+    ]
+    assert asked == [(6, 9), (7, 9)]
 
 
 async def test_a_warehouse_loom_backs_up_with_no_destination_refuses_the_boot(

@@ -22,7 +22,8 @@ or starts once that newest complete one is an interval and two hours old.
 no boto3 to list and delete with), or with a Cloud warehouse and no API key to read its
 backup configuration with, and logs a Cloud configuration that falls short of
 `content_backup_hours` or `content_backup_window_days`. `loom doctor` fails on each of
-these and on a shard with no complete backup in two intervals (`findings`).
+these and on a shard with no complete backup in two intervals, and warns on a replaced
+shard's database that its service, answering, still holds (`findings`).
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from server.clients import clickhouse_cloud
 from server.core import ch, content_directory, datetimes, leases, object_store, pg
 from server.core import content_backups as backups
 from server.core.content_directory import REPLACED, Shard, Warehouse
+from server.knowledge.app import content_restore
 from server.knowledge.store import content_backups as store
 from server.knowledge.store import content_restores
 from server.settings import settings
@@ -134,13 +136,14 @@ async def run() -> Result:
         pass_context.mark_idle()
         return result
     dest = backups.destination(settings.content_backup_destination)
-    kept = {s.shard for s in ours}
+    backed_up = {s.shard for s in ours}
     for shard in [*ours, *replaced]:
         pass_context.check_stop()
         try:
             async with leases.cluster_lease(f"content-backup:{shard.shard}", ttl_s=LEASE_TTL_S):
                 if shard.state == REPLACED:
-                    await forget(shard, dest, result, restores.replaced.get(shard.shard, 0), kept)
+                    into = restores.replaced.get(shard.shard, 0)
+                    await forget(shard, dest, result, into, backed_up)
                 else:
                     await back_up(shard, dest, result, restores.ended.get(shard.shard))
             result.shards += 1
@@ -157,18 +160,19 @@ async def forget(
     dest: backups.Destination,
     result: Result,
     into: int,
-    kept: Collection[int],
+    backed_up: Collection[int],
 ) -> None:
     """Delete the backups of `shard`, which a whole shard's restore replaced by shard
     `into`, once `into` has a complete backup of its own or is not a shard this look backs
-    up (`kept`): one replaced or being restored itself, whose run needed such a backup, or
-    one its ClickHouse Cloud service backs up. No restore reads a replaced shard's backups,
-    but until then they and the batch logs are the only copy of what `into` holds."""
+    up (`backed_up`): one replaced or being restored itself, whose run needed such a backup,
+    or one its ClickHouse Cloud service backs up. No restore reads a replaced shard's
+    backups, but until then they and the batch logs are the only copy of what `into`
+    holds."""
     path = backups.shard_path(settings.cell_number, shard.shard)
     listed = await store.listed(dest, path)
     if not listed:
         return
-    if into in kept:
+    if into in backed_up:
         own = await store.listed(dest, backups.shard_path(settings.cell_number, into))
         if not any(b.complete for b in own):
             return
@@ -303,11 +307,37 @@ async def _overdue(ours: list[Shard]) -> list[tuple[str, str]]:
     return [(FAIL, f"content shards {', '.join(late)}: {_overdue_text()}")]
 
 
+async def _left_over() -> list[tuple[str, str]]:
+    """Each shard a whole shard's restore replaced whose database its service still holds,
+    which the run could not drop or clear, with what removes it (WARN,
+    `content_restore.leftover`). A service that does not answer has nothing to report."""
+    registry = await content_directory.registry()
+    replaced = [s for _, s in sorted(registry.shards.items()) if s.state == REPLACED]
+    if not replaced:
+        return []
+    into = (await content_restores.restores()).replaced
+    found: list[tuple[str, str]] = []
+    for shard in replaced:
+        # A run that has not ended drops the database itself.
+        target = registry.shards.get(into.get(shard.shard, 0))
+        if target is None:
+            continue
+        try:
+            left = await content_restore.leftover(shard, target)
+        except Exception as e:  # noqa: BLE001 — a replaced shard's service need not answer
+            log.info("content backups: replaced shard %d not read: %s", shard.shard, e)
+            continue
+        if left is not None:
+            found.append((WARN, left.describe()))
+    return found
+
+
 async def findings() -> list[tuple[str, str]]:
     """What keeps the registered warehouses from a window of restorable backups, each as
     (FAIL or WARN, text), for `loom doctor`: what the boot refuses, a Cloud configuration
     that falls short and a shard Loom backs up with no complete backup started in two
-    intervals (FAIL), a Cloud configuration not read (WARN). Empty under ClickHouse-only."""
+    intervals (FAIL), a Cloud configuration not read (WARN), and the database a shard a
+    restore replaced left on a service that answers (WARN). Empty under ClickHouse-only."""
     if not pg.enabled():
         return []
     warehouses = await _warehouses()
@@ -317,7 +347,7 @@ async def findings() -> list[tuple[str, str]]:
     found += await _cloud_findings(warehouses)
     if destination is None:
         found += await _overdue((await _walked())[0])
-    return found
+    return found + await _left_over()
 
 
 async def check_at_boot() -> None:

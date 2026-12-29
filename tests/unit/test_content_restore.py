@@ -1,10 +1,12 @@
 """A content shard's restore (server/knowledge/app/content_restore.py,
-server/knowledge/store/content_restores.py) without stores: the replay's pages and its
-order across writer buckets, the erasures a batch of unknown outcome is read against, the
-leases of buckets a change of count added, the target a whole shard's run restores into
-and what it drops there, a per-org run's scratch database, the backups a run refuses, what
-the runs mean for the backups, and a restore whose status row is gone.
-tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres."""
+server/knowledge/store/content_restores.py) without stores: the replay's pages and its order
+across writer buckets, the erasures a batch of unknown outcome is read against, the leases
+of buckets a change of count added, the target a whole shard's run restores into and what it
+drops there, the lost shard's database it drops, told from the target by its UUID, or clears
+of this cell's rows where another cell's namespaces serve from it, a per-org run's scratch
+database, the backups a run refuses, what the runs mean for the backups, and a restore whose
+status row is gone. tests/integration/test_content_restore_pg.py restores on ClickHouse and
+Postgres."""
 
 from __future__ import annotations
 
@@ -19,10 +21,10 @@ from typing import Any
 import pytest
 
 from server.clients import clickhouse_cloud
-from server.core import ch, content_backups, content_directory, pg
+from server.core import ch, content_backups, content_directory, content_placement, pg
 from server.core.content_backups import Backup
 from server.core.content_directory import Entry, Shard, ShardRange, ShardRefused, Warehouse
-from server.erasure.app import saga_steps
+from server.erasure.app import content_masking, saga_steps
 from server.knowledge.app import content_restore as restore
 from server.knowledge.app import content_writer
 from server.knowledge.domain import content_batch as cb
@@ -481,16 +483,74 @@ async def test_a_replaced_shard_is_not_restored_again(
         await restore.plan(5)
 
 
+@pytest.fixture
+def lost_database(warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The lost shard's database on warehouse `old`: its UUID as each warehouse's service
+    reads it, its `placement` rows, and the deletes and drops sent there."""
+    seen: dict[str, Any] = {
+        "uuids": {("old", "shard_5"): "u-lost", ("old", "shard_5_r5"): "u-new"},
+        "placed": [_placed(1, "restoring", 0)],
+        "deleted": [],
+        "finished": [],
+    }
+
+    async def database_uuid(admin: str, database: str) -> str | None:
+        found: str | None = seen["uuids"].get((admin, database))
+        return found
+
+    async def every(c: str) -> list[content_placement.Placed]:
+        assert c == "old.shard_5"
+        placed: list[content_placement.Placed] = seen["placed"]
+        return placed
+
+    async def delete_pairs(c: str, tables: Any, pairs: set[tuple[int, int]], _p: Any) -> None:
+        seen["deleted"].append((c, sorted(pairs)))
+
+    async def finish_drops(c: str, dropped: list[Any], *, cell_rows: bool = True) -> None:
+        seen["finished"].append((c, [p.ns_id for p in dropped], cell_rows))
+
+    async def warehouse_client(name: str, database: str = "default") -> str:
+        return name if database == "default" else f"{name}.{database}"
+
+    monkeypatch.setattr(store, "database_uuid", database_uuid)
+    monkeypatch.setattr(store, "delete_pairs", delete_pairs)
+    monkeypatch.setattr(content_placement, "every", every)
+    monkeypatch.setattr(content_masking, "finish_drops", finish_drops)
+    monkeypatch.setattr(content_directory, "warehouse_client", warehouse_client)
+    monkeypatch.setattr(settings, "cell_number", 1)
+    return seen
+
+
+def _placed(cell: int, state: str, ns_id: int) -> content_placement.Placed:
+    return content_placement.Placed(7, ns_id, 3, state, cell, "acme", f"ns{ns_id}")
+
+
 async def test_the_lost_shards_database_is_dropped_where_its_service_answers(
-    warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    warehouses: dict[str, Any],
+    lost_database: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     target = Shard(9, "pooled", "", "old", "shard_5_r5", "active", 1 << 40)
     await restore._drop_lost(LOST, target)
     assert warehouses["dropped"] == [("old", "shard_5")]
-    # A target given the lost database's name, which the loss of that database left free.
+    # A target given the lost database's name, which the loss of that database left free:
+    # the lost one is gone, and the target, of another UUID, stays.
     warehouses["dropped"].clear()
+    lost_database["uuids"] = {("old", "shard_5"): "u-new"}
     await restore._drop_lost(LOST, dataclasses.replace(target, database="shard_5"))
     assert warehouses["dropped"] == []
+    # The same, through another warehouse's row naming the same service: the UUIDs match.
+    lost_database["uuids"][("new", "shard_5")] = "u-new"
+    elsewhere = dataclasses.replace(target, warehouse="new", database="shard_5")
+    await restore._drop_lost(LOST, elsewhere)
+    assert warehouses["dropped"] == []
+    assert lost_database["deleted"] == lost_database["finished"] == []
+    # The same name on another service, as a Cloud shard's restore leaves it: another
+    # database, which goes.
+    lost_database["uuids"][("old", "shard_5")] = "u-lost"
+    await restore._drop_lost(LOST, elsewhere)
+    assert warehouses["dropped"] == [("old", "shard_5")]
 
     async def unreachable(_name: str, _database: str = "default") -> str:
         raise OSError("connection refused")
@@ -500,6 +560,76 @@ async def test_the_lost_shards_database_is_dropped_where_its_service_answers(
     with caplog.at_level(logging.WARNING, logger=restore.__name__):
         await restore._drop_lost(LOST, target)
     assert "database shard_5 of replaced shard 5 on warehouse old not dropped" in caplog.text
+
+
+async def test_the_restored_copy_keeps_only_the_namespaces_the_run_restores(
+    lost_database: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = _entry()
+    lost_database["placed"] = [
+        content_placement.Placed(7, 9, 3, "active", 1, "acme", "docs"),
+        _placed(1, "active", 1),
+        _placed(1, "active", 2),
+        _placed(1, "dropped", 4),
+        # Another cell's namespace, which that cell's directory places on the lost shard.
+        _placed(2, "active", 3),
+    ]
+    named: list[set[int]] = []
+
+    @contextlib.asynccontextmanager
+    async def connection() -> AsyncIterator[None]:
+        yield None
+
+    async def named_ns_ids(_conn: Any, ns_ids: set[int]) -> set[int]:
+        named.append(ns_ids)
+        return {2}
+
+    monkeypatch.setattr(pg, "connection", connection)
+    monkeypatch.setattr(content_directory, "named_ns_ids", named_ns_ids)
+    assert await restore._keep_placed("old.shard_5", [entry]) == 3  # type: ignore[arg-type]
+    assert lost_database["deleted"] == [("old.shard_5", [(7, 1), (7, 2), (7, 3), (7, 4)])]
+    assert named == [{1, 2}]
+    # An id no directory row names loses this cell's rows of it; one placed elsewhere in
+    # this cell, and another cell's, keep theirs.
+    assert lost_database["finished"] == [
+        ("old.shard_5", [1], True),
+        ("old.shard_5", [2, 3], False),
+    ]
+
+
+async def test_a_lost_database_another_cell_serves_from_loses_only_this_cells_rows(
+    warehouses: dict[str, Any],
+    lost_database: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    target = Shard(9, "pooled", "", "old", "shard_5_r5", "active", 1 << 40)
+    lost_database["placed"] = [
+        _placed(1, "restoring", 1),
+        _placed(1, "dropped", 2),
+        _placed(2, "active", 3),
+        _placed(1, "active", 4),
+    ]
+    with caplog.at_level(logging.WARNING, logger=restore.__name__):
+        await restore._drop_lost(LOST, target)
+    assert warehouses["dropped"] == []
+    assert lost_database["deleted"] == [("old.shard_5", [(7, 1), (7, 4)])]
+    # Their namespaces serve on the target: their batch logs, statistics and leases stay.
+    assert lost_database["finished"] == [("old.shard_5", [1, 4], False)]
+    assert "kept: another cell's namespaces serve from it" in caplog.text
+    left = await restore.leftover(LOST, target)
+    assert left is not None and left.shared
+    assert "(org_id, ns_id) (7, 1), (7, 4) beside another cell's" in left.describe()
+    # Once this cell's rows there are `dropped`, nothing of it is left.
+    lost_database["placed"] = [_placed(1, "dropped", 1), _placed(2, "dropping", 3)]
+    assert await restore.leftover(LOST, target) is None
+    # Another cell's `dropped` rows hold nothing back: the database goes.
+    lost_database["placed"] = [_placed(1, "restoring", 1), _placed(2, "dropped", 3)]
+    left = await restore.leftover(LOST, target)
+    assert left is not None and not left.shared
+    assert "run DROP DATABASE IF EXISTS `shard_5` SYNC" in left.describe()
+    # A database the service no longer holds leaves nothing.
+    lost_database["uuids"] = {}
+    assert await restore.leftover(LOST, target) is None
 
 
 async def test_a_namespace_whose_row_is_gone_is_left_out_of_the_run(

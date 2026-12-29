@@ -1,19 +1,22 @@
 """A content shard's restore on a Postgres database and content shards of the test's own
-(LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#restore), from a full
-backup on the test ClickHouse's backup disk (dev/clickhouse-ci/backups.xml) and the
-batch logs written since: a whole shard comes back as a new shard with every write the
-writers acknowledged after the backup, less a namespace the directory no longer names or
-places elsewhere, and the lost shard's database is dropped; a read of the logs ends at its
-bytes, and a run stopped midway comes back the same when started again; one
-org's namespaces come back in place while another org's rows on the shard stay as they
-were; a batch whose outcome no record names is replayed, and a user erasure that may have
-missed it ends its versions again; a namespace a drop took after the run read it is
-refused, and one whose row was deleted since is left out."""
+(LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#restore), from a full backup
+on the test ClickHouse's backup disk (dev/clickhouse-ci/backups.xml) and the batch logs
+written since: a whole shard comes back as a new shard with every write the writers
+acknowledged after the backup, less a namespace the directory no longer names or places
+elsewhere and another cell's, and the lost shard's database is dropped, told from a target
+by its UUID; a read of the logs ends at its bytes and reads only the payloads it returns,
+and a run stopped midway comes back the same when started again; one org's namespaces come
+back in place while another org's rows on the shard stay as they were; a batch whose outcome
+no record names is replayed, and a user erasure that may have missed it ends its versions
+again; a namespace a drop took after the run read it is refused, and one whose row was
+deleted since is left out."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
+import random
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -23,7 +26,7 @@ import pytest
 from clickhouse_connect.driver.binding import quote_identifier
 
 from scripts.gates.testsupport.fault_gate import directory_cases
-from server.core import ch, content_directory, leases, pg
+from server.core import ch, content_directory, content_placement, leases, pg
 from server.core import content_backups as backups
 from server.core.content_directory import Shard, ShardRefused
 from server.erasure.app import content_masking
@@ -208,6 +211,27 @@ async def _leases(entry: content_directory.Entry) -> int:
     return len(rows)
 
 
+async def _other_cells(c: ch.ContentShardClient) -> content_placement.Placed:
+    """An `active` namespace of another cell on the shard behind `c`, with a row of its
+    `writer_epochs`."""
+    cell = settings.cell_number + 1
+    org_id, ns_id = (cell << 48) | random.randrange(1, 1 << 40), (cell << 48) | 1
+    theirs = content_placement.Placed(org_id, ns_id, 1, "active", cell, "elsewhere", "docs")
+    await content_placement.insert(c, [theirs])
+    row = {"org_id": org_id, "ns_id": ns_id, "org": "elsewhere", "namespace": "docs"}
+    await shard_writes.insert(c, "writer_epochs", [{**row, "writer_bucket": 0, "epoch": 1}])
+    assert await _epochs(c, theirs) == 1
+    return theirs
+
+
+async def _epochs(c: ch.ContentShardClient, p: content_placement.Placed) -> int:
+    row = await c.query_one(
+        f"SELECT count() AS n FROM writer_epochs WHERE {_NS}",
+        {"org_id": p.org_id, "ns_id": p.ns_id},
+    )
+    return 0 if row is None else int(row["n"])
+
+
 async def _drop(shard_id: int) -> None:
     shard = await content_directory.get_shard(shard_id)
     admin = await content_directory.warehouse_client(shard.warehouse)
@@ -225,7 +249,14 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
     assert await cw.submit(entry, [_write(entry, FIRST, "first notes")]) == [None]
     for e in (gone, moved):
         assert await cw.submit(e, [_write(e, FIRST, f"{e.namespace} notes")]) == [None]
+    old = await _client(entry)
+    # Another cell's namespace, which that cell's directory places on the lost shard.
+    theirs = await _other_cells(old)
     await _backed_up(monkeypatch, lost)
+    # It leaves the lost shard after the backup, so the run drops the lost database.
+    await content_placement.insert(
+        old, [dataclasses.replace(theirs, state="dropped", generation=2)]
+    )
 
     # After the backup: a second document and the first one's delete, in the logs alone.
     assert await cw.submit(entry, [_write(entry, SECOND, "second notes")]) == [None]
@@ -250,7 +281,6 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
     # A listing of a source mirrored into the namespace, which the restore makes stale.
     listed_at = datetime.now(UTC)
     await mirrors.record_listing(org, "docs", str(uuid.uuid4()), "drive", listed_at)
-    old = await _client(entry)
     served = await _rows(old, entry)
     await refresh_term_stats([lost])
     assert {r["shard"] for r in await _rollup(entry)} == {lost}
@@ -266,7 +296,7 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
     report = await content_restore.restore_shard(lost)
     try:
         assert report.target not in (0, lost)
-        assert (report.namespaces, report.dropped, report.unknown) == (1, 2, 0)
+        assert (report.namespaces, report.dropped, report.unknown) == (1, 3, 0)
         new = await content_directory.writer_client(report.target)
         # Every head and segment the lost shard served, with every field.
         assert await _rows(new, entry) == served
@@ -280,6 +310,10 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
         # another shard keeps them, which that shard's writers still use.
         assert await _logged(gone) == [] and await _leases(gone) == 0
         assert await _logged(moved) != [] and await _leases(moved) > 0
+        # Another cell's namespace leaves the restored copy, its row `dropped` for its cell.
+        assert await _epochs(new, theirs) == 0
+        placed = (await content_placement.rows(new, theirs.org_id, [theirs.ns_id]))[theirs.ns_id]
+        assert (placed.state, placed.cell, placed.org) == ("dropped", theirs.cell, "")
         stale = await ch.get_client().query_all(
             f"SELECT started_at FROM {mirrors.LISTINGS} FINAL "
             "WHERE org = {org:String} AND namespace = 'docs'",
@@ -297,9 +331,11 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
         assert fenced == [("restoring", entry.generation + 1)]
         lost_shard = await content_directory.get_shard(lost)
         admin = await content_directory.warehouse_client(lost_shard.warehouse)
-        held = {str(r["name"]) for r in await admin.query_all("SELECT name FROM system.databases")}
-        assert lost_shard.database not in held
-        assert (await content_directory.get_shard(report.target)).database in held
+        databases = {
+            str(r["name"]) for r in await admin.query_all("SELECT name FROM system.databases")
+        }
+        assert lost_shard.database not in databases
+        assert (await content_directory.get_shard(report.target)).database in databases
         states = {
             int(r["shard"]): str(r["state"])
             for r in await pg.fetch(
@@ -544,6 +580,50 @@ async def test_a_run_stopped_midway_comes_back_the_same_when_started_again(
     finally:
         await cw.shut_down()
         await _drop(report.target)
+
+
+async def test_a_replay_read_reads_only_the_payloads_it_returns(shards: Shards) -> None:
+    cell = ch.get_client()
+    org_id, at = random.randrange(1, 1 << 40), datetime.now(UTC).replace(microsecond=0)
+    logs = [
+        batch_logs.Log(
+            org_id, 1, 0, cb.head_version(1, i), batch_logs.BATCH, True, "x" * (1 << 20), at
+        )
+        for i in range(40)
+    ]
+    await asyncio.gather(*(batch_logs.write(cell, log) for log in logs))
+    tag = f"it-replay-read-{uuid.uuid4().hex[:8]}"
+    with ch.query_tag(tag):
+        page = await batch_logs.page(cell, org_id, 1, 0, SINCE, None, 40, 1)
+    assert page == logs[:1]
+    await cell.execute("SYSTEM FLUSH LOGS query_log")
+    read = await cell.query_one(
+        "SELECT read_bytes FROM system.query_log WHERE type = 'QueryFinish' "
+        "AND position(log_comment, {tag:String}) > 0",
+        {"tag": tag},
+    )
+    # The cut reads the payloads' sizes alone, and the page one granule of payloads at most
+    # (10 MiB by default), never the 40 MiB of every row the read looked at.
+    assert read is not None and int(read["read_bytes"]) < 20 << 20
+
+
+async def test_a_replaced_shards_database_is_told_from_its_target_by_its_uuid(
+    shards: Shards,
+) -> None:
+    lost = await content_directory.get_shard(shards.pooled[0])
+    dedicated = await content_directory.get_shard(shards.dedicated)
+    # A warehouse whose writer service is the lost shard's under its other name: a target
+    # given the lost database's name there is that database.
+    alias = f"{lost.warehouse}-alias"
+    await content_restore.register_warehouse(alias, shards.search, "", "")
+    same = dataclasses.replace(lost, warehouse=alias)
+    assert await content_restore.leftover(lost, same) is None
+    left = await content_restore.leftover(lost, dedicated)
+    assert left is not None and not left.shared and left.ours == []
+    assert f"run DROP DATABASE IF EXISTS `{lost.database}` SYNC" in left.describe()
+    # A database its service no longer holds leaves nothing.
+    gone = dataclasses.replace(lost, database=f"{lost.database}_gone")
+    assert await content_restore.leftover(gone, dedicated) is None
 
 
 async def test_a_namespace_a_drop_took_after_the_run_read_it_is_refused(shards: Shards) -> None:

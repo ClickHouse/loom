@@ -15,13 +15,14 @@ namespace it brought back is `active` again, so a run started again picks up the
    the longest statement, so no reader that still sees the namespace `active` reaches a
    row the copy deletes.
 2. The rows come back. A whole shard: the shard's backup restored as a new database,
-   registered as a new shard; on ClickHouse Cloud the operator restores the service's
-   backup into a new service and the run registers it. Of what the backup holds, the
-   namespaces the directory no longer places on the shard, an erased namespace's old id,
-   a deleted org's, or one moved to another shard, are deleted before anything serves, and
-   the rest are fenced as on the lost shard. One org: the backup restored into a scratch
-   database of the run's own on the shard's service, the org's rows deleted from the shard
-   and copied back from it.
+   registered as a new shard; on ClickHouse Cloud the operator restores the service's backup
+   into a new service and the run registers it. Of what the backup holds, the namespaces the
+   directory no longer places on the shard, an erased namespace's old id, a deleted org's,
+   or one moved to another shard, and another cell's namespaces, which that cell's directory
+   still places on the lost shard, are deleted before anything serves, and the rest are
+   fenced as on the lost shard. One org: the backup restored into a scratch database of the
+   run's own on the shard's service, the org's rows deleted from the shard and copied back
+   from it.
 3. Each namespace in turn, smallest first: its writer buckets' batch logs since an hour
    before the backup started are replayed a page at a time, every bucket's in the order
    they were logged (`content_replay`), and a user erasure that may have missed a batch of
@@ -37,7 +38,8 @@ The shards a run restores or restores into are not backed up while it runs, and 
 of them that started before it ended is restored (`content_restores.restores`). A whole
 shard's run ends by setting the lost shard `replaced`, which no pass, backup or check
 reaches again (`content_directory.serving_shards`), and by dropping its database where
-its service still answers.
+its service still answers, or only this cell's rows there while another cell's namespaces
+serve from it (`leftover`); `loom doctor` names what is left (`content_backups.findings`).
 """
 
 from __future__ import annotations
@@ -99,7 +101,8 @@ class Report:
     batches: int = 0
     unknown: int = 0
     rows: int = 0
-    # Namespaces the backup held that the directory no longer places on the shard.
+    # Namespaces the backup held that the run deleted: this cell's the directory no longer
+    # places on the shard, and another cell's.
     dropped: int = 0
 
     def as_dict(self) -> dict[str, Any]:
@@ -625,15 +628,14 @@ async def restore_shard(
 
 
 async def _drop_lost(lost: Shard, target: Shard) -> None:
-    """Drop the replaced shard's database where its service still answers, as a move drops
-    its source copy: no erasure, org deletion or pass reaches a replaced shard, so its rows
-    would outlive them. A target registered under the same name on the same warehouse,
-    which a lost database already gone leaves free, is kept."""
-    if (target.warehouse, target.database) == (lost.warehouse, lost.database):
-        return
+    """Remove what the replaced shard's database holds where its service still answers, as a
+    move drops its source copy: no erasure, org deletion or pass reaches a replaced shard,
+    so its rows would outlive them (`leftover`)."""
     try:
-        admin = await content_directory.warehouse_client(lost.warehouse)
-        await store.drop_database(admin, lost.database)
+        left = await leftover(lost, target)
+        if left is None:
+            return
+        await left.remove()
     except Exception as e:  # noqa: BLE001 — a lost service need not answer; the run ends
         log.warning(
             "content restore: database %s of replaced shard %d on warehouse %s not dropped: "
@@ -643,6 +645,78 @@ async def _drop_lost(lost: Shard, target: Shard) -> None:
             lost.warehouse,
             e,
         )
+        return
+    if left.shared:
+        log.warning(
+            "content restore: database %s of replaced shard %d on warehouse %s kept: another "
+            "cell's namespaces serve from it; this cell's rows there are deleted",
+            lost.database,
+            lost.shard,
+            lost.warehouse,
+        )
+
+
+@dataclass(frozen=True)
+class Leftover:
+    """What the database of a shard a whole shard's restore replaced still holds on its
+    service: all of it, or, where another cell's namespaces serve from it (`shared`), the
+    rows of this cell's namespaces whose `placement` rows are not `dropped` (`ours`)."""
+
+    shard: Shard
+    admin: ch.ContentShardClient
+    shared: bool
+    ours: list[content_placement.Placed]
+
+    def describe(self) -> str:
+        """What is left, and what removes it, for `loom doctor`."""
+        where = (
+            f"warehouse {self.shard.warehouse} still holds database {self.shard.database} of "
+            f"replaced content shard {self.shard.shard}"
+        )
+        if not self.shared:
+            return f"{where}: run {store.drop_sql(self.shard.database)} on its writer service"
+        pairs = ", ".join(f"({p.org_id}, {p.ns_id})" for p in self.ours)
+        return (
+            f"{where}, with this cell's (org_id, ns_id) {pairs} beside another cell's "
+            "namespaces: delete their rows from each of its tables"
+        )
+
+    async def remove(self) -> None:
+        """Drop the database, or, where shared, delete this cell's rows from it and set
+        their `placement` rows `dropped`: the namespaces serve elsewhere, and keep their
+        batch logs, term statistics and leases."""
+        if not self.shared:
+            await store.drop_database(self.admin, self.shard.database)
+            return
+        c = await content_directory.warehouse_client(self.shard.warehouse, self.shard.database)
+        pairs = {(p.org_id, p.ns_id) for p in self.ours}
+        await store.delete_pairs(
+            c, content_masking.DROPPED_TABLES, pairs, content_masking.PATCHED_TABLES
+        )
+        await content_masking.finish_drops(c, self.ours, cell_rows=False)
+
+
+async def leftover(lost: Shard, target: Shard) -> Leftover | None:
+    """What the replaced shard `lost`'s database still holds on its service (`Leftover`):
+    None once its service holds no such database or a shared one holds no row of this
+    cell's, and when it is `target`'s own, reached under another warehouse's name. The
+    databases are told apart by their UUIDs: a warehouse's name is not its service, and a
+    `RESTORE` gives the database it creates a new UUID. Raises what an unanswering service
+    raises."""
+    admin = await content_directory.warehouse_client(lost.warehouse)
+    held = await store.database_uuid(admin, lost.database)
+    if held is None:
+        return None
+    into = await content_directory.warehouse_client(target.warehouse)
+    if held == await store.database_uuid(into, target.database):
+        return None
+    c = await content_directory.warehouse_client(lost.warehouse, lost.database)
+    live = [p for p in await content_placement.every(c) if p.state != "dropped"]
+    shared = any(p.cell != settings.cell_number for p in live)
+    ours = [p for p in live if p.cell == settings.cell_number]
+    if shared and not ours:
+        return None
+    return Leftover(lost, admin, shared, ours)
 
 
 async def _target_of(
@@ -743,20 +817,21 @@ async def _restore_database(
 
 
 async def _keep_placed(c: ch.ContentShardClient, entries: Sequence[Entry]) -> int:
-    """Delete from the restored shard behind `c` the rows of each namespace of this cell
-    its `placement` holds that is not one of `entries`, whose rows come back. Its
-    `placement` row stays, `dropped` with its names cleared: an id no directory row names
-    any more (an erasure's old id, a deleted org's) also loses its batch logs, term
-    statistics and leases; an id a directory row places on another shard keeps them.
-    Another cell's rows are left alone. Each of `entries` is checked against its row
-    (`content_placement.check_target`). The namespaces dropped."""
+    """Delete from the restored shard behind `c` the rows of each namespace its `placement`
+    holds that is not one of `entries`, whose rows come back. Its `placement` row stays,
+    `dropped` with its names cleared: an id of this cell no directory row names any more (an
+    erasure's old id, a deleted org's) also loses its batch logs, term statistics and
+    leases; an id a directory row places on another shard keeps them, and so does another
+    cell's namespace, which that cell's directory still places on the lost shard. Each of
+    `entries` is checked against its row (`content_placement.check_target`). The namespaces
+    dropped."""
     kept = {(e.org_id, e.ns_id): e for e in entries}
     placed = await content_placement.every(c)
     for p in placed:
         if (p.org_id, p.ns_id) in kept:
             content_placement.check_target(kept[(p.org_id, p.ns_id)], p)
     # A `dropped` row's rows may be in the backup still: it copies the tables one at a time.
-    gone = [p for p in placed if p.cell == settings.cell_number and (p.org_id, p.ns_id) not in kept]
+    gone = [p for p in placed if (p.org_id, p.ns_id) not in kept]
     if not gone:
         return 0
     pairs = {(p.org_id, p.ns_id) for p in gone}
@@ -764,14 +839,15 @@ async def _keep_placed(c: ch.ContentShardClient, entries: Sequence[Entry]) -> in
         c, content_masking.DROPPED_TABLES, pairs, content_masking.PATCHED_TABLES
     )
     dropping = [p for p in gone if p.state != "dropped"]
+    ours = [p for p in dropping if p.cell == settings.cell_number]
     async with pg.connection() as conn:
-        named = await content_directory.named_ns_ids(conn, {p.ns_id for p in dropping})
-    forgotten = [p for p in dropping if p.ns_id not in named]
-    moved = [p for p in dropping if p.ns_id in named]
+        named = await content_directory.named_ns_ids(conn, {p.ns_id for p in ours})
+    forgotten = [p for p in ours if p.ns_id not in named]
+    elsewhere = [p for p in dropping if p.cell != settings.cell_number or p.ns_id in named]
     if forgotten:
         await content_masking.finish_drops(c, forgotten)
-    if moved:
-        await content_masking.finish_drops(c, moved, cell_rows=False)
+    if elsewhere:
+        await content_masking.finish_drops(c, elsewhere, cell_rows=False)
     return len(dropping)
 
 

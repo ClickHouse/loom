@@ -1815,13 +1815,14 @@ the shard's lease (`content-backup:<shard>`):
    due backup, so none that waits or starts later goes unreported. A shard whose backups
    keep failing or waiting so fails every look, and the worker reads as degraded.
 
-A shard a whole shard's [restore](#restore) replaced takes no backup and is not reported.
-Each look deletes its backups once the shard it was restored into has a complete backup of
-its own, or is not one the worker backs up: replaced or being restored itself, whose run
-needed such a backup, or backed up by its ClickHouse Cloud service. No restore reads them,
-since a replaced shard is not restored again, and until then they and the batch logs are the
-only copy of what that shard holds. So they hold its orgs' rows for a look past that backup,
-not for good.
+A shard a whole shard's [restore](#restore) replaced takes no backup and is not reported
+overdue. Each look deletes its backups once the shard it was restored into has a complete
+backup of its own, or is not one the worker backs up: replaced or being restored itself,
+whose run needed such a backup, or backed up by its ClickHouse Cloud service. No restore
+reads them, since a replaced shard is not restored again, and until then they and the batch
+logs are the only copy of what that shard holds. So they hold its orgs' rows for a look past
+that backup, not for good. `loom doctor` warns on its database while its service, answering,
+still holds it, which the restore could not drop ([restore](#restore), step 4).
 
 The destination is an object store, not a backup disk: no ClickHouse statement lists or
 deletes a backup, so Loom lists and deletes through the S3 API, with boto3 (the `aws` extra)
@@ -2148,12 +2149,12 @@ started again goes on after its last one. A namespace already back is `active` a
 restored twice.
 
 While a run is unfinished, the backup worker leaves the shard it restores and the shard it
-restores into alone. It never backs up a shard a whole shard's run replaced, nor does
-`loom doctor` report one, and it deletes that shard's backups once the shard it was restored
-into has one of its own ([backups](#backups)). A backup that started before a shard's last
-restore ended is refused, since it lacks what that restore wrote back and one taken while it
-ran can lack rows older than the logs a replay reads; the worker's first look at the shard
-after the run starts a backup.
+restores into alone. It never backs up a shard a whole shard's run replaced, nor does `loom
+doctor` report one overdue, and it deletes that shard's backups once the shard it was
+restored into has one of its own ([backups](#backups)). A backup that started before a
+shard's last restore ended is refused, since it lacks what that restore wrote back and one
+taken while it ran can lack rows older than the logs a replay reads; the worker's first look
+at the shard after the run starts a backup.
 
 A whole shard restores into a new shard:
 
@@ -2189,16 +2190,24 @@ A whole shard restores into a new shard:
    also loses its batch logs, term statistics and leases. Each namespace that comes back is
    checked against its `placement` row (`content_placement.check_target`) and fenced
    `restoring` one generation up, as on the lost shard, so the passes that read the `active`
-   row the backup brought leave it alone until it serves. Another cell's rows stay as they
-   are.
+   row the backup brought leave it alone until it serves. Another cell's namespaces, which
+   that cell's directory still places on the lost shard, have their rows deleted too, and
+   their `placement` rows turn `dropped` with their cell kept: no directory, pass or erasure
+   of either cell would reach that copy.
 3. Each namespace comes back on its own, smallest first, as below.
 4. The new shard takes new namespaces, and the lost one is `replaced`: no pass, backup or
    check reaches it again, nor a run of `loom content restore` on it, its dry run included.
    Where its service still answers, the run then drops its database, as a move drops its
    source copy, since no erasure or org deletion reaches a replaced shard and the rows left
-   there would outlive them. Where it does not answer, the run logs the database for the
-   operator to drop once it does. A target registered under the lost database's name on the
-   same warehouse, which the loss of that database left free, is kept.
+   there would outlive them. It tells that database from the target by their UUIDs, not by
+   the warehouses' names, since two warehouse rows can name one service and a `RESTORE`
+   gives the database it creates a new UUID: a target that took the lost database's name,
+   which the loss of that database left free, is kept, through whichever row it was
+   registered. Where another cell's namespaces still serve from the lost database, the run
+   keeps it and deletes only this cell's rows there, their `placement` rows turning
+   `dropped`. Where the service does not answer, the run logs the database for the operator
+   to drop once it does, and `loom doctor` warns on it once its service answers and still
+   holds it, naming the `DROP DATABASE` to run.
 
 One org of a shard restores in place while the shard's other orgs keep serving. Its
 namespaces are set `restoring` and fenced, and the run waits out the directory caches'

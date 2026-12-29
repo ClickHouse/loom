@@ -43,17 +43,26 @@ _NEWEST_BELOW = (
 # A restore's replay: a page of a (namespace, writer bucket)'s rows since a time, in head
 # order, after the row a page before it ended on: up to `limit` rows, cut after the row
 # whose payload reaches `max_bytes` with the rows before it, so a page holds one row at
-# least. The kind compares as text, where the empty string of a first page sorts before
-# both kinds and 'batch' before 'closing', as in the enum.
-_PAGE = (
-    f"/* content:batch_log_replay */ SELECT {_COLUMNS} FROM ("
-    f"SELECT {_COLUMNS}, sum(length(payload)) OVER (ORDER BY head_version, kind "
+# least. The cut is found from the payloads' lengths, which ClickHouse reads from their size
+# subcolumn, so a read reads only the payloads of the granules holding the rows it returns.
+# The kind compares as text, where the empty string of a first page sorts before both kinds
+# and 'batch' before 'closing', as in the enum.
+_AFTER = (
+    f"{_KEY} AND written_at >= {{since:DateTime64(3)}} AND head_version >= {{after:UInt64}} "
+    "AND (head_version > {after:UInt64} OR toString(kind) > {after_kind:String})"
+)
+_CUT = (
+    "SELECT (head_version, toString(kind)) FROM ("
+    "SELECT head_version, kind, sum(size) OVER (ORDER BY head_version, kind "
     "ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS bytes_before FROM ("
-    f"SELECT {_COLUMNS} FROM {TABLE} WHERE {_KEY} "
-    "AND written_at >= {since:DateTime64(3)} AND head_version >= {after:UInt64} "
-    "AND (head_version > {after:UInt64} OR toString(kind) > {after_kind:String}) "
+    f"SELECT head_version, kind, length(payload) AS size FROM {TABLE} WHERE {_AFTER} "
     "ORDER BY head_version, kind LIMIT {limit:UInt32})) "
-    "WHERE bytes_before < {max_bytes:UInt64} ORDER BY head_version, kind"
+    "WHERE bytes_before < {max_bytes:UInt64} ORDER BY head_version DESC, kind DESC LIMIT 1"
+)
+_PAGE = (
+    f"/* content:batch_log_replay */ SELECT {_COLUMNS} FROM {TABLE} WHERE {_AFTER} "
+    f"AND (head_version, toString(kind)) <= ({_CUT}) "
+    "ORDER BY head_version, kind LIMIT {limit:UInt32}"
 )
 _ENGINE = (
     "SELECT t.engine AS engine, "

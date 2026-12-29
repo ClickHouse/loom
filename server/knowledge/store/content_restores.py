@@ -1,9 +1,10 @@
 """The statements of a content shard's restore (docs/architecture/content-shards.md
 #restore): on Postgres, the run's `loom.content_restores` row; on a warehouse's writer
-service, the `RESTORE` of a shard's database from its backup and the drop of a database
-no serving shard is registered in; on the restored shard, the presence reads of its replay, the
-deletes of the namespaces it does not restore and a per-org restore's copy back; on the
-cell's own service, the erasures a replay of a batch of unknown outcome writes over.
+service, the `RESTORE` of a shard's database from its backup, the read of a database's UUID
+and the drop of a database no serving shard is registered in; on the restored shard, the
+presence reads of its replay, the deletes of the namespaces it does not restore and a
+per-org restore's copy back; on the cell's own service, the erasures a replay of a batch of
+unknown outcome writes over.
 
 A shard statement goes through a `ch.ContentShardClient`, which sends it with the
 decision settings and under sequential consistency. ClickHouse-only and Loom Lite never
@@ -152,6 +153,10 @@ async def restores() -> Restores:
 # -- a warehouse's databases --------------------------------------------------------------
 
 _DATABASES = "/* content:restore_databases */ SELECT name FROM system.databases"
+_UUID = (
+    "/* content:restore_database_uuid */ SELECT toString(uuid) AS uuid FROM system.databases "
+    "WHERE name = {name:String}"
+)
 _RESTORE_STATUS = (
     "/* content:restore_status */ SELECT status, error FROM system.backups WHERE id = {id:String}"
 )
@@ -160,6 +165,14 @@ _RESTORE_STATUS = (
 async def databases(admin: ch.ContentShardClient) -> set[str]:
     """The databases on the service `admin` reaches."""
     return {str(r["name"]) for r in await admin.query_all(_DATABASES)}
+
+
+async def database_uuid(admin: ch.ContentShardClient, database: str) -> str | None:
+    """The UUID of `database` on the service `admin` reaches, None when it holds none: the
+    same database reached under two warehouses' names has one, and a `RESTORE` gives the
+    database it creates a new one."""
+    row = await admin.query_one(_UUID, {"name": database})
+    return None if row is None else str(row["uuid"])
 
 
 def restore_sql(database: str, into: str, source: str, restore_id: str) -> str:
@@ -192,15 +205,20 @@ async def restore_database(
         await asyncio.sleep(poll_s)
 
 
+def drop_sql(database: str) -> str:
+    """The drop of `database` and every table in it, whatever its size."""
+    return (
+        f"DROP DATABASE IF EXISTS {quote_identifier(database)} SYNC "
+        "SETTINGS max_table_size_to_drop = 0"
+    )
+
+
 async def drop_database(admin: ch.ContentShardClient, database: str) -> None:
     """Drop `database`, which no serving shard names: a restore's scratch copy, a copy a
     failed attempt left, another shard's database a service's backup brought along, or the
     database of the shard a whole shard's restore replaced."""
     with governance_journal.not_journalled("content.restore"):
-        await admin.execute(
-            f"/* content:restore_drop */ DROP DATABASE IF EXISTS {quote_identifier(database)} "
-            "SYNC SETTINGS max_table_size_to_drop = 0"
-        )
+        await admin.execute(f"/* content:restore_drop */ {drop_sql(database)}")
 
 
 async def columns(c: ch.ContentShardClient, table: str) -> list[str]:
@@ -355,10 +373,12 @@ __all__ = [
     "columns",
     "copy_back",
     "copy_sql",
+    "database_uuid",
     "databases",
     "delete_pairs",
     "delete_sql",
     "drop_database",
+    "drop_sql",
     "erasures_since",
     "finish",
     "group_indexes",
