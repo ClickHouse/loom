@@ -35,6 +35,7 @@ from tests.integration import _in_process
 from tests.integration._live_targets import live_targets  # noqa: F401 — fixture reuse
 from tests.integration._resources import grant_rows, seed_namespaces, unique_org
 from tests.integration._sources import CONFIG, put_source
+from tests.unit._fleet import lowest_live
 
 OP = "/v1/knowledge.source.list_org"
 # A mirror's name: no token is admitted to it and no org-wide read shows it.
@@ -64,10 +65,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
 
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     async with _in_process.stores():
         await revocation.refresh()
         app = HTTPApplication()

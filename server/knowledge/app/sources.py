@@ -1259,9 +1259,8 @@ def _update_options(
 ) -> dict[str, Any]:
     """The kind options an update leaves `src` with: `sent` parsed over the stored ones,
     a tracker source's private-team options refused first, and mining turned on
-    (`mine_decisions`) refused on them (`_require_mined`), since a terms attestation sent
-    beside it can lift the window. Its lifecycle options are checked on the items the
-    update leaves (`_commit_update`)."""
+    (`mine_decisions`) refused on them (`_require_mined`). Its lifecycle options are
+    checked on the items the update leaves (`_commit_update`)."""
     if src.kind == "linear":
         _require_private_teams_unchanged(sent)
     options = kinds.parse_kind_options(src.kind, sent, prior=src.kind_options)
@@ -2745,14 +2744,19 @@ def _fill_governance(
             entry.sync.reason = controls_domain.RULES_UNREADABLE
 
 
+# Why `disclosure_unread` is noted for a controls row that was read.
+_UNWRITTEN_DISCLOSURE: Final = "a stored value this build does not write"
+
+
 async def _fill_disclosure(
     org: str, namespace: str, found: list[KnowledgeSource], entries: list[Any]
 ) -> None:
     """The `disclosure` option of each mirrored source, from its stored controls
-    (`controls_domain.disclosure_of`): a mirrored source has no governance view to fill
-    the field from, and it is the one access that stores the option. One statement,
+    (`controls_domain.stored_disclosure`): a mirrored source has no governance view to
+    fill the field from, and it is the one access that stores the option. One statement,
     whatever the count, and none with no mirrored source. A failed read answers `off` for
-    each, never the default, which allows disclosure, and is noted in `degraded`."""
+    each, never the default, which allows disclosure, and is noted in `degraded`; so is a
+    stored value this build does not write, whose `off` is not the source's choice."""
     mirrored = [
         (src, entry)
         for src, entry in zip(found, entries, strict=True)
@@ -2768,7 +2772,10 @@ async def _fill_disclosure(
             entry.disclosure = "off"
         return
     for src, entry in mirrored:
-        entry.disclosure = controls_domain.disclosure_of(rows.get(src.name), src.source_id)
+        stored = controls_domain.stored_disclosure(rows.get(src.name), src.source_id)
+        if stored is None:
+            degradations.partial("knowledge.source", "disclosure_unread", _UNWRITTEN_DISCLOSURE)
+        entry.disclosure = stored or "off"
 
 
 async def _fill_controls(
@@ -3724,7 +3731,9 @@ async def _add_shared(
     # upstream list admits, member access for the channel's or the team's current
     # members, and a participants audience each meeting's for its attendees.
     mirrored = per_item or members
-    choice, not_mined = await _add_mining(input, kind, options, mirrored=mirrored or observed_add)
+    choice, not_mined, mining_at = await _add_mining(
+        input, kind, options, mirrored=mirrored or observed_add
+    )
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)
     if kind == "linear":
@@ -3796,6 +3805,7 @@ async def _add_shared(
         config=config,
         items=items,
         mine_decisions=choice.on,
+        mining_enabled_at=mining_at,
         repo=repo,
         kind_options=_options_probed(input, kind, options, probe),
         rate_budget=budget,
@@ -5061,6 +5071,23 @@ def _require_unserved_update(src: KnowledgeSource, input: KnowledgeSourceUpdateI
         raise BadConfigError(_MIRRORED_REPO)
 
 
+async def _update_repo(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> str | None:
+    """The repository an update sets, None when it sends none. A changed one is judged
+    first: the catalogue leg (a mirrored source's sync turn) retags the source's documents,
+    and an agent may not close marks on protected ones that way."""
+    if input.repo is None:
+        return None
+    repo = await _source_repo(input.org, input.repo)
+    if repo != src.repo:
+        await document_rules.judge_scope_change(
+            input.org,
+            act="source_repo",
+            actor=document_rules.review_actor(),
+            namespaces=[input.namespace],
+        )
+    return repo
+
+
 async def _update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
@@ -5125,18 +5152,14 @@ async def _update(
     sent = _update_sent(src, input.kind_options)
     config = await _config_change(src, input.config) if input.config is not None else None
     options = _update_options(src, sent, input.mine_decisions)
+    # On the options the update leaves: a terms attestation sent beside it can lift the
+    # window, and a shorter window can fall below a mined source's least.
+    mining_at = await _mining_enabled_at(
+        rolling.window_of(src.kind, options), input.mine_decisions, src.mining_enabled_at
+    )
     if sent:
         await _require_kind_options_settable(src, sent, options)
-    repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
-    if repo not in (None, src.repo):
-        # The catalogue leg (a mirrored source's sync turn) retags the source's documents:
-        # an agent may not close marks on protected ones that way.
-        await document_rules.judge_scope_change(
-            input.org,
-            act="source_repo",
-            actor=document_rules.review_actor(),
-            namespaces=[input.namespace],
-        )
+    repo = await _update_repo(src, input)
     plan = None
     # A switch alone changes no item, so it is set on a source that has none.
     switches = (
@@ -5161,6 +5184,7 @@ async def _update(
         plan is None
         and not links.write
         and input.mine_decisions in (None, src.mine_decisions)
+        and mining_at == src.mining_enabled_at
         and repo in (None, src.repo)
         and options == src.kind_options
         and config is None
@@ -5175,6 +5199,7 @@ async def _update(
         sent,
         config.config if config is not None else None,
         completed,
+        mining_at=mining_at,
     )
     if window := mode_advice.applied_window(src, updated):
         await mode_advice.clear(updated, window)  # a rolling source's window is its mode
@@ -5998,14 +6023,19 @@ async def _commit_update(
     sent: Mapping[str, Any],
     config: dict[str, Any] | None = None,
     completed: Mapping[str, Any] | None = None,
+    *,
+    mining_at: str,
 ) -> tuple[KnowledgeSource, _Change]:
     """Write an update under the namespace's sources lease, to the source as it is now:
     its items as `plan` changes them, a recording source's `config` when given, and its
     switches, the `sent` kind options among them, each one the handler `completed` after
-    its probe as completed (an attestation with the hash of what it covers), a tracker
-    source's lifecycle options refused on items that read no team, and an acknowledged
-    source whose added items name a new root stamped due (`collection_wide_ack.regrown`).
-    Returns the source as written and the items added and removed."""
+    its probe as completed (an attestation with the hash of what it covers), and a sent
+    mining switch with `mining_at` (`_mining_enabled_at`), a tracker source's lifecycle
+    options refused on items that read no team, and an acknowledged source whose added
+    items name a new root stamped due (`collection_wide_ack.regrown`). A source the
+    written options leave without a window keeps no `mining_enabled_at`, and one left
+    mined under a window too short is refused (`_require_mining_window`). Returns the
+    source as written and the items added and removed."""
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -6035,11 +6065,10 @@ async def _commit_update(
             # On the items the update leaves, as the source is now: this update's own item
             # change, or another one since, may leave no team to read.
             _require_team_options(updated.items, sent)
-        # After every refusal, so a refused update leaves the links switch as it was.
-        if links.write:
-            await _write_recording_links(fresh, links.value)
         if input.mine_decisions is not None:
-            updated = dataclasses.replace(updated, mine_decisions=input.mine_decisions)
+            updated = dataclasses.replace(
+                updated, mine_decisions=input.mine_decisions, mining_enabled_at=mining_at
+            )
         if repo is not None:
             updated = dataclasses.replace(updated, repo=repo)
         if sent:
@@ -6050,6 +6079,20 @@ async def _commit_update(
             updated = dataclasses.replace(updated, config=config)
         # An item added to an acknowledged source widens what every reader reads.
         updated = collection_wide_ack.regrown(fresh, updated)
+        if updated.mining_enabled_at:
+            window = rolling.window_of(updated.kind, updated.kind_options)
+            if window is None:
+                # The time is a rolling source's alone: once an attestation lifts the
+                # window, a later withdrawal leaves the source unmined until an admin
+                # turns mining on.
+                updated = dataclasses.replace(updated, mining_enabled_at="")
+            else:
+                # Judged again on the source as it is now: a mining switch or a window
+                # another update wrote since this one read the source.
+                _require_mining_window(window)
+        # After every refusal, so a refused update leaves the links switch as it was.
+        if links.write:
+            await _write_recording_links(fresh, links.value)
         # The probe can name an added folder as a drive the source already holds. A changed
         # recording config starts a full listing of its own (`recording_discovery`).
         if (
@@ -6086,7 +6129,7 @@ async def _commit_update(
 
 def _switches(src: KnowledgeSource) -> tuple[Any, ...]:
     """The columns an update sets with no item change."""
-    return (src.mine_decisions, src.repo, src.kind_options)
+    return (src.mine_decisions, src.mining_enabled_at, src.repo, src.kind_options)
 
 
 async def _source_to_update(input: KnowledgeSourceUpdateInput) -> KnowledgeSource:
@@ -6237,24 +6280,63 @@ def _registered(
 
 async def _add_mining(
     input: KnowledgeSourceAddInput, kind: str, options: Mapping[str, Any], *, mirrored: bool
-) -> tuple[mining_defaults.Choice, str]:
+) -> tuple[mining_defaults.Choice, str, str]:
     """The switch a new shared source of `kind` with its parsed kind `options` stores
     (`mining_defaults.choose`), which a Slack add's notice names and its first sync state
-    records, and why its documents are never mined ('' when they may be,
-    `mining.refusal`): the switch as sent, else the default for its origin, and off with no
-    default for a source never mined. Before any probe, the mining sent is checked
-    (`_require_add_mining`) and options sent wait for every live process to mine within
-    them (503 `rollout_incomplete`); a dry run stores nothing, so it does not wait."""
+    records, why its documents are never mined ('' when they may be, `mining.refusal`),
+    and the `mining_enabled_at` it stores: the switch as sent, else the default for its
+    origin, off for a rolling source, which mines only once an admin turns mining on for it
+    (`_mining_enabled_at`), and off with no default for a source never mined. Before any
+    probe, the mining sent is checked (`_require_add_mining`) and options sent wait for
+    every live process to mine within them (503 `rollout_incomplete`); a dry run stores
+    nothing, so it does not wait."""
     why = _require_add_mining(input, _added_source(input, kind, options, mirrored=mirrored))
     if input.mining is not None and not input.dry_run:
         await machines.require_fleet(ch.get_client(), mining.MINING_SPEND_MIGRATION)
+    window = rolling.window_of(kind, options)
     choice = mining_defaults.choose(
         mining_defaults.source_origin(kind),
         input.mine_decisions,
         refused=bool(why),
         listed=mining_defaults.listed_origins(settings.knowledge_mine_decisions_default_origins),
+        rolling=window is not None,
     )
-    return choice, why
+    enabled_at = await _mining_enabled_at(window, input.mine_decisions, "", dry_run=input.dry_run)
+    return choice, why, enabled_at
+
+
+async def _mining_enabled_at(
+    window: rolling.Rolling | None, sent: bool | None, stored: str, *, dry_run: bool = False
+) -> str:
+    """The `mining_enabled_at` a source keeps after a call that sends `mine_decisions` as
+    `sent` (None: not sent), under `window`, its window after the call (None: not
+    rolling), from the `stored` one: '' once mining is turned off or the source is not
+    rolling; for an explicit `true` on a rolling source that holds none, now, once every
+    live process keeps none of its decisions past the window (ROLLING_MINING_MIGRATION; a
+    dry run writes nothing, so it does not wait); else `stored`. A rolling source that
+    mines needs a window of at least `rolling.MINING_MIN_DAYS`, so each decision's stamp
+    falls well after its copy was derived."""
+    if sent is False or window is None:
+        return ""
+    turning_on = bool(sent) and not stored
+    if turning_on or stored:
+        _require_mining_window(window)
+    if not turning_on:
+        return stored
+    if not dry_run:
+        await machines.require_fleet(ch.get_client(), domain.ROLLING_MINING_MIGRATION)
+    return utc_now().isoformat()
+
+
+def _require_mining_window(window: rolling.Rolling) -> None:
+    """Refuse a rolling source that mines under a window shorter than
+    `rolling.MINING_MIN_DAYS`."""
+    if window.days < rolling.MINING_MIN_DAYS:
+        raise BadConfigError(
+            "mine_decisions: a rolling source mines only with a window of at least "
+            f"{rolling.MINING_MIN_DAYS} days; this source keeps copies {window.days} days",
+            reason="mine_decisions",
+        )
 
 
 def _added_source(
@@ -6300,9 +6382,9 @@ async def _added_mining_json(
     (`not_mined`). Without options the reason alone, which only the source card and
     `inspect` read, is stored once this process last saw every live one keep it
     (`fleet_at_cached`), since an older build's controls write drops it."""
+    sent = input.mining
     if not_mined:
         return ""
-    sent = input.mining
     if sent is None and not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
         return ""
     stored = mining_defaults.reason_options(choice)
@@ -7728,27 +7810,69 @@ async def save_sync_detail(src: KnowledgeSource, changes: dict[str, Any]) -> boo
 
 
 async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]], bool]) -> bool:
-    """Apply `edit` to the source's sync state detail, re-read under the sources lease as
-    every write of it, keeping its stamp and every other key, and write it when `edit`
-    returns True. False when nothing was written: the source is gone, replaced or a
-    worker source, or `edit` declined. A failed write raises. An edit that moved the
+    """Apply `edit` to the source's sync state detail (`_edit_state`) and write it when
+    `edit` returns True. False when nothing was written: the source is gone, replaced or
+    a worker source, or `edit` declined. A failed write raises. An edit that moved the
     source into or out of a failing state sends its notice once it is written, whatever
     ends the call after it (`source_state_notices`)."""
-    async with (
-        source_state_notices.sent_on_exit() as due,
-        sources_lease(src.org, src.namespace),
-    ):
+    async with source_state_notices.sent_on_exit() as due:
+        return await _edit_state(src, edit, due=due)
+
+
+async def update_sync_state(
+    src: KnowledgeSource,
+    edit: Callable[[dict[str, Any]], None],
+    *,
+    at: tuple[str, str] | None = None,
+    removed: bool = False,
+) -> None:
+    """Apply `edit`, which sets or removes keys of the detail rather than changing their
+    values in place, to the source's sync state (`_edit_state`), and write it back when
+    that changed anything: a worker's own keys, which move no state a notice tells
+    (`edit_sync_detail`). `at` is where the state is, (namespace, key), a mirrored source's
+    under its mirror and id (`source_sync.mirror_state`). With `removed` a removed source's
+    state is written too, and nothing once its name holds another source."""
+
+    def changed(detail: dict[str, Any]) -> bool:
+        before = dict(detail)
+        edit(detail)
+        return detail != before
+
+    await _edit_state(src, changed, at=at, removed=removed)
+
+
+async def _edit_state(
+    src: KnowledgeSource,
+    edit: Callable[[dict[str, Any]], bool],
+    *,
+    at: tuple[str, str] | None = None,
+    removed: bool = False,
+    due: source_state_notices.DueNotice | None = None,
+) -> bool:
+    """Apply `edit` to the source's sync state detail at `at` (`_read_state`), re-read
+    under its namespace's sources lease as every write of it, keeping its stamp and every
+    other key, and write it when `edit` returns True, the notice of the write recorded on
+    `due` (`edit_sync_detail`). False when nothing was written: the source is gone,
+    replaced or a worker source, or with `removed`, its name holds another source; or
+    `edit` declined."""
+    async with sources_lease(src.org, src.namespace):
         with sequential_reads():
-            fresh = await current_native_source(src)
+            fresh = await (_named_source(src) if removed else current_native_source(src))
         if fresh is None:
             return False
-        state = await _read_state(fresh)
+        state = await _read_state(fresh, at=at)
         detail = domain.json_object(state.get("detail", ""))
         if not edit(detail):
             return False
-        with due.recorded(fresh, detail):
-            await _write_detail(fresh, state, detail)
+        with due.recorded(fresh, detail) if due is not None else contextlib.nullcontext():
+            await _write_detail(fresh, state, detail, at=at)
     return True
+
+
+async def _named_source(src: KnowledgeSource) -> KnowledgeSource | None:
+    """The latest row of the name of `src`, removed or not, while it is that source."""
+    latest = await store.latest_source(src.org, src.namespace, src.name)
+    return latest if latest is not None and latest.source_id == src.source_id else None
 
 
 async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | None = None) -> None:
@@ -7789,14 +7913,14 @@ async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | Non
     await _write_detail(src, state, detail)
 
 
-async def _read_state(src: KnowledgeSource) -> dict[str, str]:
+async def _read_state(src: KnowledgeSource, *, at: tuple[str, str] | None = None) -> dict[str, str]:
     """The source's stored sync state, {} when it has none, with its maps: every caller
-    writes it back."""
+    writes it back. `at` is where it is, (namespace, key) (`update_sync_state`); its
+    namespace and name by default."""
+    ns, key = at or (src.namespace, src.name)
     with sequential_reads():
-        states = await store.read_states(
-            src.org, src.namespace, {src.name: src.source_id}, maps=True
-        )
-    return states.get(src.name) or {}
+        states = await store.read_states(src.org, ns, {key: src.source_id}, maps=True)
+    return states.get(key) or {}
 
 
 async def _update_state(
@@ -7818,14 +7942,19 @@ async def _update_state(
 
 
 async def _write_detail(
-    src: KnowledgeSource, state: dict[str, str], detail: dict[str, Any]
+    src: KnowledgeSource,
+    state: dict[str, str],
+    detail: dict[str, Any],
+    *,
+    at: tuple[str, str] | None = None,
 ) -> None:
-    """Write `detail`, decoded from the sync state `state` read under the lease and
-    changed, back over that state, keeping its stamp."""
+    """Write `detail`, decoded from the sync state `state` read under the lease at `at`
+    (`_read_state`) and changed, back over that state, keeping its stamp."""
+    ns, key = at or (src.namespace, src.name)
     await store.write_state(
         src.org,
-        src.namespace,
-        src.name,
+        ns,
+        key,
         source_id=src.source_id,
         state_value=state.get("state_value", ""),
         detail=detail,
@@ -8355,6 +8484,7 @@ __all__ = [
     "request_full_sync",
     "save_sync_detail",
     "sync_detail",
+    "update_sync_state",
     "assigned_interval",
     "erasure_open",
     "slack_team_ids",

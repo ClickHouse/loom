@@ -24,7 +24,9 @@ whole mirror is always a correct read.
 A derived shadow's copy rows carry their chunk's label set in the same column
 (`vi.copy_set_id`), so a search reads the label sets a reader may read there, which the
 request's label scope already holds, as key ranges too (`shadow_ranges`), set 0 among
-them, and the whole shadow past `MAX_SET_RANGES` sets.
+them, and the whole shadow past `MAX_SET_RANGES` sets. One term keeps a read of either
+class's copy to those ranges and to the clusters a query routes to within them
+(`shadow_ranges_sql`).
 """
 
 from __future__ import annotations
@@ -33,9 +35,9 @@ from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from math import ceil
-from typing import Final
+from typing import Any, Final
 
-from server.core import set_ids
+from server.core import ch_params, set_ids
 from server.core.ch import decision_settings, query_tag
 from server.core.repo_base import _CHClient, _default_client
 from server.settings import settings
@@ -179,3 +181,46 @@ def shadow_ranges(
         elif ids:
             pairs += [(shadow, s) for s in (0, *sorted({int(i) for i in ids}))]
     return pairs, whole
+
+
+def key_ranges(pairs: Sequence[tuple[str, int]], param: str) -> tuple[str, dict[str, Any]]:
+    """The term that keeps a read of a coded copy to the (namespace, set id) key ranges
+    `pairs`, typed tuple parameters, which ClickHouse keeps a key condition, and its
+    parameters: one named `param` while the pairs fit a form field, else one a field's
+    worth each (`ch_params.one_of`), so many readable namespaces near `MAX_SET_RANGES`
+    sets each never pass ClickHouse's field limit."""
+    return ch_params.one_of(
+        "(namespace, set_id)",
+        [(ns, int(s)) for ns, s in pairs],
+        param,
+        of="Tuple(String, UInt64)",
+    )
+
+
+def shadow_ranges_sql(
+    pairs: Sequence[tuple[str, int]],
+    clusters: Sequence[tuple[str, int, int]],
+    params: dict[str, Any],
+    *also: str,
+) -> str:
+    """The term that keeps a read of shadows' coded copy rows to the (shadow, set id) key
+    ranges `pairs` (`shadow_ranges`), the (shadow, set id, cluster) ranges `clusters` a
+    query routes to within the clustered label sets, and the caller's own terms `also`,
+    bound in `params`; '' for none. The ranges only prune: the read's label condition
+    decides."""
+    terms = []
+    if pairs:
+        in_ranges, bound = key_ranges(pairs, "shadow_ranges")
+        params.update(bound)
+        terms.append(in_ranges)
+    if clusters:
+        in_clusters, bound = ch_params.one_of(
+            "(namespace, set_id, cid)",
+            [(ns, int(s), int(c)) for ns, s, c in clusters],
+            "shadow_clusters",
+            of="Tuple(String, UInt64, UInt32)",
+        )
+        params.update(bound)
+        terms.append(in_clusters)
+    terms += also
+    return f"({' OR '.join(terms)})" if terms else ""

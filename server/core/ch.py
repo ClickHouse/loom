@@ -2467,6 +2467,7 @@ class CHClient:
         params: dict[str, Any] | None = None,
         *,
         settings: dict[str, Any] | None = None,
+        external_data: ExternalData | None = None,
     ) -> AsyncIterator[AsyncIterator[bytes]]:
         """A SELECT's output as raw byte chunks (`FORMAT RawBLOB` for one String value), for
         a body too large to buffer. Opening is retried like any read; the stream holds one
@@ -2474,7 +2475,8 @@ class CHClient:
         how long that takes. The slot counts against the tenant key the stream is opened
         under (`current_key`): a request's org where its tenant slot or its route set one,
         else `-`. A stream counts on no scan slot, because it stays open while the rows it
-        yields are checked. `settings` are this statement's own ClickHouse settings."""
+        yields are checked. `settings` are this statement's own ClickHouse settings;
+        `external_data` sends tables in the request's body (`query_all`)."""
 
         if session := _coordination_session.get():
             session.closed = True
@@ -2482,6 +2484,7 @@ class CHClient:
         bound = driver_params(params)  # refused before the schema guard and the stream slot
         settings = await _guard_statement(sql, None, settings)
         held: list[int] = []  # the generation whose client opened the stream
+        tables: dict[str, Any] = {} if external_data is None else {"external_data": external_data}
 
         async def _open() -> Any:
             # The client and generation this attempt runs on, taken together; the
@@ -2491,6 +2494,7 @@ class CHClient:
                 sql,
                 parameters=bound,
                 settings=self._statement_settings(sql, settings, cls="read"),
+                **tables,
                 **_reader_auth(),
             )
             # Held before `_bounded` drops its count, so the client is never

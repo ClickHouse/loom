@@ -25,6 +25,7 @@ from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
     token,
 )
 from tests.integration._resources import unique_org
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.lite_differs(
     "creates ClickHouse users; chDB runs every statement as its one user"
@@ -37,11 +38,7 @@ NS, NAME = "analytics", "events"
 def every_replica_current(monkeypatch: pytest.MonkeyPatch) -> None:
     """This process sends no heartbeat: a replica a past run left in the fleet table does
     not hold a write back."""
-
-    async def current(ch: Any, migration: int) -> bool | None:
-        return True
-
-    monkeypatch.setattr(instances, "fleet_state", current)
+    lowest_live(monkeypatch, instances.schema_version())
 
 
 def _spec() -> dict[str, Any]:

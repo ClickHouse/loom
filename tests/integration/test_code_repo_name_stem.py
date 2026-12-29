@@ -12,6 +12,7 @@ import pytest
 
 from server.core import instances
 from tests.integration._resources import unique_org
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
@@ -37,7 +38,7 @@ async def world(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> str:
 
     monkeypatch.setattr(reg, "remote_has_branch", remote_ok)
     # Every serving build runs this change's migration, unless a test says otherwise.
-    monkeypatch.setattr(instances, "fleet_state", AsyncMock(return_value=True))
+    lowest_live(monkeypatch, instances.schema_version())
     monkeypatch.setattr(grants_repo, "insert_row", insert_grant)
     reg.reset_for_tests()
     # A test's own database has no sender process: under the Postgres authority a write

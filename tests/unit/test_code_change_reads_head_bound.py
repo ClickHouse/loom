@@ -19,6 +19,7 @@ import pytest
 
 from server.code.app.index import commit_coverage, history_bound
 from server.code.store.index import CodeRepo
+from server.core import repo_base
 from tests.unit import clickhouse_local
 from tests.unit.test_code_history_head_bound import (
     _SHA,
@@ -231,17 +232,52 @@ async def test_the_bound_needs_a_row_for_the_current_head_and_the_whole_ledger_i
     assert _numbers(await repo.merged_prs_full(ORG, NS, [1, 2, 3, 4])) == [1, 2, 3, 4]
 
 
+def _titled(base: int, number: int, title: str) -> str:
+    """Ledger PR `number` titled `title`, merged when change `base` merged."""
+    return _pr(base, title).replace(f", {base}, ", f", {number}, ")
+
+
 @local
 @pytest.mark.asyncio
 async def test_a_backport_merged_after_the_indexed_head_is_not_this_branchs_record() -> None:
     """`Backport #7 …` landed twice on the branch: once inside the head, once after."""
     titled = [
-        _pr(2, "Backport #7 to 26.3: Fix quota").replace(", 2, ", ", 12, "),
-        _pr(3, "Backport #7 to 26.3: Fix quota again").replace(", 3, ", ", 13, "),
+        _titled(2, 12, "Backport #7 to 26.3: Fix quota"),
+        _titled(3, 13, "Backport #7 to 26.3: Fix quota again"),
     ]
     old, tip = _repo(*titled, *_head_at(2)), _repo(*titled, *_head_at(4))
-    assert _numbers(await old.backport_prs_titled(ORG, NS, 7)) == [12]
-    assert _numbers(await tip.backport_prs_titled(ORG, NS, 7)) == [12, 13]
+    assert _numbers((await old.backport_prs_titled(ORG, NS, [7]))[7]) == [12]
+    assert _numbers((await tip.backport_prs_titled(ORG, NS, [7]))[7]) == [12, 13]
+
+
+@local
+@pytest.mark.asyncio
+@pytest.mark.parametrize("one_number_a_part", [False, True])
+async def test_one_read_answers_each_numbers_titled_backports(
+    monkeypatch: pytest.MonkeyPatch, one_number_a_part: bool
+) -> None:
+    """Fails when `#70` (a prefix without the space) or `#007` (the number matched as an
+    integer) answers for 7, when one number's backports take another's `limit`, or when a
+    number sent in a later part is dropped. Each number gets its own backports, newest
+    first."""
+    if one_number_a_part:
+        monkeypatch.setattr(repo_base, "chunks", lambda values: ([v] for v in values))
+    repo = _repo(
+        _titled(1, 11, "Backport #7 to 26.3: Fix quota"),
+        _titled(2, 12, "Backport #7 to 26.2: Fix quota"),
+        _titled(3, 13, "Backport #70 to 26.3: Fix quota"),
+        _titled(4, 14, "Backport #8 to 26.3: Fix quota"),
+        _titled(1, 15, "Backport #007 to 26.3: Fix quota"),
+        _titled(2, 16, "Revert Backport #7 to 26.3: Fix quota"),
+        *_head_at(4),
+    )
+
+    async def numbers(**kw: Any) -> dict[int, list[int]]:
+        got = await repo.backport_prs_titled(ORG, NS, [7, 8, 9, 7], **kw)
+        return {n: [int(r["pr_number"]) for r in rows] for n, rows in got.items()}
+
+    assert await numbers() == {7: [12, 11], 8: [14]}
+    assert await numbers(limit=1) == {7: [12], 8: [14]}
 
 
 # ---------------------------------------------------------------- the items sync

@@ -340,7 +340,7 @@ def _register_assign(ssub: Any) -> None:
         "own",
     )
     _mailing(p_assign, shape=True)
-    _mining(p_assign, left_out=_MINING_LEFT_OUT_ASSIGN)
+    _mining(p_assign, then=_MINING_LEFT_OUT_ASSIGN)
     p_assign.add_argument(
         "--preview-sha256",
         default="",
@@ -570,7 +570,7 @@ def _register_add(ssub: Any) -> None:
         "hash --collection-wide-ack takes",
     )
     p_add.add_argument("--profile-file", metavar="FILE", help=_PROFILE_FILE_ADD)
-    _mining(p_add, left_out=_MINING_LEFT_OUT_ADD)
+    _mining(p_add, then=_MINING_LEFT_OUT_ADD)
     _mining_options(p_add)
     p_add.add_argument(
         "--backfill-days",
@@ -878,7 +878,7 @@ def _register_update(ssub: Any) -> None:
         help="A recording source's whole config as a JSON file (- reads standard input); it "
         "replaces the stored one",
     )
-    _mining(p_update)
+    _mining(p_update, then=_MINING_ROLLING_UPDATE)
     _mining_options(p_update)
     _pausing(p_update)
     _attesting(p_update)
@@ -1360,24 +1360,29 @@ def _include(p: argparse.ArgumentParser, then: str) -> None:
 
 
 # What `--mining` left out stores on `add`, and on `assign`, whose first call makes the source.
-_MINING_LEFT_OUT_ADD = "Left out: the default for the source's origin."
+_MINING_LEFT_OUT_ADD = "Left out: the default for the source's origin, off for a rolling source."
 _MINING_LEFT_OUT_ASSIGN = (
     "Left out: on the call that makes the source, the default for its origin; on a later "
     "call, the stored switch."
 )
+# What `update --mining` does first for a rolling source (`_rolling_refusal`).
+_MINING_ROLLING_UPDATE = (
+    "A source rolling before the update has its warning printed first, and a terminal asks."
+)
 
 
-def _mining(p: argparse.ArgumentParser, *, left_out: str = "") -> None:
+def _mining(p: argparse.ArgumentParser, *, then: str) -> None:
     """`--mining` and `--no-mining`; with neither, `mining` is None and the op keeps the
-    stored value, or for a new source takes the default for its origin (`left_out`, the
-    help's sentence saying so)."""
+    stored value, or for a new source takes the default for its origin. `then` is the help's
+    sentence after the flag's: what leaving it out stores, or on `update` what turning a
+    rolling source on asks first."""
     group = p.add_mutually_exclusive_group()
     group.add_argument(
         "--mining",
         dest="mining",
         action="store_true",
         default=None,
-        help=f"Mine decisions from this source's documents. {left_out}".rstrip(),
+        help=f"Mine decisions from this source's documents. {then}",
     )
     group.add_argument(
         "--no-mining", dest="mining", action="store_false", default=None, help=_NO_MINING
@@ -1532,13 +1537,20 @@ def _mining_flags(args: argparse.Namespace) -> list[str]:
     return flags
 
 
-def _mining_default(out: Mapping[str, Any]) -> bool | None:
-    """The switch an add's or an assignment's answer reports it took by default (its
-    `applied` entry for `mine_decisions`); None when it took none."""
+def _mining_taken(out: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The `applied` entry for `mine_decisions` of an add's or an assignment's answer: the
+    switch it took by default; None when it took none."""
     for taken in out.get("applied") or ():
         if isinstance(taken, dict) and taken.get("field") == "mine_decisions":
-            return taken.get("served") is True
+            return taken
     return None
+
+
+def _mining_default(out: Mapping[str, Any]) -> bool | None:
+    """The switch an add's or an assignment's answer reports it took by default
+    (`_mining_taken`); None when it took none."""
+    taken = _mining_taken(out)
+    return None if taken is None else taken.get("served") is True
 
 
 def _mining_default_line(
@@ -1546,15 +1558,18 @@ def _mining_default_line(
 ) -> str:
     """The line an add or the assignment that makes a source prints for the switch it
     stored: the default its answer's `applied` reports, sent as it (the add after a Slack
-    notice) or not, with its origin and the update that changes it; else the one the run
-    `sent`; '' for neither (a source whose documents are never mined, or an older server's
-    answer)."""
-    on = _mining_default(out)
-    if on is None:
+    notice) or not, with its origin, or for a rolling source that it is one, and the update
+    that changes it; else the one the run `sent`; '' for neither (a source whose documents
+    are never mined, or an older server's answer)."""
+    taken = _mining_taken(out)
+    if taken is None:
         return "" if sent is None else f"Decision mining: {'on' if sent else 'off'} (set by you)"
+    on = taken.get("served") is True
     origin = _one_line(str(out.get("mining_origin", "")))
     command = _again(args, "update", ["--name", args.name, *_switch_flags(not on)], notified=False)
     state, then = ("on", "off") if on else ("off", "on")
+    if taken.get("reason") == "rolling":
+        return f"Decision mining: off (default for a rolling source; {command} turns it on)"
     return f"Decision mining: {state} (default for {origin} sources; {command} turns it {then})"
 
 
@@ -1820,20 +1835,30 @@ def _person_refusal(args: argparse.Namespace, cmd: str, body: Mapping[str, Any])
     if not sent:
         return None
     reason = f"it sets {', '.join(sent)}"
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+    if not _at_terminal():
         print(_NO_TERMINAL.format(cmd=f"{cmd} ({reason})"), file=sys.stderr)
         return 2
     print(_LIMIT_TEXT, file=sys.stderr)
     if not jwt_claims(connect(args)[0]):
         print(_SINGLE_USER_TEXT, file=sys.stderr)
+    return None if _agreed(_PROMPT.format(cmd=cmd, reason=reason)) else 1
+
+
+def _at_terminal() -> bool:
+    """Whether a person may answer at a terminal: standard input and output are both one."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _agreed(prompt: str) -> bool:
+    """Whether the person at the terminal answers `prompt` yes; any other answer, or the
+    end of input, prints that nothing was changed (`_DECLINED`)."""
     try:
-        agreed = input(_PROMPT.format(cmd=cmd, reason=reason)).strip().lower() in {"y", "yes"}
+        agreed = input(prompt).strip().lower() in {"y", "yes"}
     except EOFError:
         agreed = False
-    if agreed:
-        return None
-    print(_DECLINED, file=sys.stderr)
-    return 1
+    if not agreed:
+        print(_DECLINED, file=sys.stderr)
+    return agreed
 
 
 def _mailbox_lines(out: Mapping[str, Any]) -> list[str]:
@@ -2764,8 +2789,9 @@ def _rolling_lines(out: dict[str, Any]) -> list[str]:
     """For each listed source whose rolling window applies (`sync.rolling_since`): its
     window, how many copies were derived again and how many media copies were handed to
     transcription again, or that none is in strict mode, and once the governance pass read
-    them the age of its oldest copy and the copies removed with none derived again. An
-    answer without the fields, an older server's, names none."""
+    them the age of its oldest copy and the copies removed with none derived again; and
+    for one that mines, which an admin turned on for it, that its decisions are purged
+    with the window. An answer without the fields, an older server's, names none."""
     from server.knowledge.domain.rolling import DEFAULT_DAYS
 
     def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
@@ -2774,17 +2800,23 @@ def _rolling_lines(out: dict[str, Any]) -> list[str]:
         options = source.get("kind_options")
         options = options if isinstance(options, dict) else {}
         name = _one_line(str(source.get("name") or ""))
-        window = f"{name}: {options.get('rolling_days') or DEFAULT_DAYS}-day window"
+        days = options.get("rolling_days") or DEFAULT_DAYS
+        window = f"{name}: {days}-day window"
         age, purged = sync.get("max_derived_age_s"), sync.get("purged_unrederived")
         tail = f"; oldest copy {age_words(age)}" if isinstance(age, int) and age > 0 else ""
         tail += f"; {purged} removed unrederived" if isinstance(purged, int) and purged > 0 else ""
+        mining = (
+            [f"{name}: mining on: decisions purged with the {days}-day window"]
+            if source.get("mine_decisions") is True
+            else []
+        )
         if options.get("rolling_rederive") is False:
-            return [f"{window}: copies not re-derived{tail}"]
+            return [f"{window}: copies not re-derived{tail}", *mining]
         total, queued = sync.get("rederived_total"), sync.get("rederive_queued")
         count = f"{total if isinstance(total, int) else 0} copies re-derived"
         if isinstance(queued, int) and queued > 0:
             count += f"; {queued} handed to transcription again"
-        return [f"{window}: {count}{tail}"]
+        return [f"{window}: {count}{tail}", *mining]
 
     return _source_lines(out, lines_of)
 
@@ -3619,6 +3651,14 @@ _TELL_MEMBERS = (
     "Tell each channel's members that Loom reads it (notice below), then run again with "
     "--members-notified."
 )
+# What `update --mining` prints before it turns a rolling source's mining on, then asks
+# at a terminal (`_rolling_refusal`), as the source card asks
+# (sdk/testdata/rolling_mining_question.json).
+_ROLLING_WARNING = (
+    "Decisions from this source are deleted when its window ends, confirmed or not, unless "
+    "an org admin attests the terms."
+)
+_ROLLING_QUESTION = "Turn on decision mining? [y/N] "
 # What an update that turned mining on prints before the notice, with channels waiting.
 _TELL_MINING = (
     "Tell each channel's members that a model reads it to find decisions (notice below), "
@@ -4106,24 +4146,38 @@ def _rule_line(out: Mapping[str, Any]) -> str:
 def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
     """What a previewed switch of a held source's access does, as of the preview: which
     way, the copies the source holds now, of a mirrored source's those whose list is past
-    its bound, and for a widening the live grants whose holders then read them. None for
-    an answer with no switch."""
+    its bound; for a widening the people who then read them through grants on the
+    namespace and the collections above it, and for a narrowing the grant subjects who
+    lose reach and the decisions it keeps, each where the answer carries it (an older
+    server's answers neither). None for an answer with no switch."""
     switch = out.get("switch")
     copies, stale = out.get("copies", 0), out.get("access_stale", 0)
     held = f"Copies now: {copies}" + (f", {stale} with a list past its bound." if stale else ".")
     if switch == "widen":
+        readers = out.get("readers", 0)
         return [
             f"This widens who reads the copies: every reader of {namespace} reads them once "
             "you confirm.",
             held,
-            f"Live grants on the namespace: {out.get('readers', 0)}.",
+            f"Readers then: {readers} {'person' if readers == 1 else 'people'}, through grants "
+            "on the namespace and the collections above it.",
         ]
     if switch == "narrow":
-        return [
+        lines = [
             f"This narrows who reads the copies: they stop being shown to every reader of "
             f"{namespace} at once, and each document is sent again with its list.",
             held,
         ]
+        if "losing_reach" in out:
+            losing = ", ".join(out["losing_reach"] or []) or "no grant subject you can see"
+            more = " and others you cannot see" if out.get("losing_reach_truncated") else ""
+            lines.append(
+                f"Loses reach: {losing}{more}. Each then reads only the items whose list "
+                "names them."
+            )
+        if (decisions := out.get("decisions")) is not None:
+            lines.append(f"Decisions kept: {decisions.get('move', 0)}.")
+        return lines
     return []
 
 
@@ -4875,6 +4929,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
         if config is None:
             return 2
         body["config"] = config
+    if args.mining and (refused := _rolling_refusal(args)) is not None:
+        return refused
     check = _AppliedCheck(body)
 
     def show(out: dict[str, Any]) -> None:
@@ -4921,8 +4977,32 @@ def _mining_update(args: argparse.Namespace) -> int:
     body: dict[str, Any] = {"name": args.name, "mining": mining}
     if args.mining is not None:
         body["mine_decisions"] = args.mining
+    if args.mining and (refused := _rolling_refusal(args)) is not None:
+        return refused
     check = _AppliedCheck(body)
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
+
+
+def _rolling_refusal(args: argparse.Namespace) -> int | None:
+    """None when `update --mining` may send. A source whose `knowledge.source.inspect`
+    answer says it is rolling and not mined yet (`mining.rolling`, `mining.mine_decisions`)
+    first has the warning printed, then at a terminal is turned on only on a yes
+    (`_agreed`), else exits 1 with nothing sent. Off a terminal it is sent, the flag being
+    the admin's choice. 1 once the read failed and said why; an answer without the view,
+    an older server's, sends as before. The source is judged as it reads before the
+    update: one that also attests the terms stays rolling when it keeps a window it set,
+    which the answer does not tell apart from the default."""
+    if (out := _inspected(args)) is None:
+        return 1
+    view = out.get("mining")
+    if not isinstance(view, dict) or view.get("rolling") is not True:
+        return None
+    if view.get("mine_decisions") is True:
+        return None
+    print(_ROLLING_WARNING, file=sys.stderr)
+    if not _at_terminal():
+        return None
+    return None if _agreed(_ROLLING_QUESTION) else 1
 
 
 def _channel_label(channel: Mapping[str, Any]) -> str:
@@ -4932,9 +5012,9 @@ def _channel_label(channel: Mapping[str, Any]) -> str:
 
 
 def _mining_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
-    """After an update that turned a Slack source's mining on while read channels wait for
-    a notice that names it (the answer's `hint`): the hint, the first CONFIRM_CHANNELS of
-    those channels and how many more, the notice and the command that confirms them,
+    """After an update that turned mining on for a Slack source while read channels wait
+    for a notice that names it (the answer's `hint`): the hint, the first CONFIRM_CHANNELS
+    of those channels and how many more, the notice and the command that confirms them,
     pinned to that notice; `inspect` prints the command for the rest. Nothing otherwise."""
     hint = str(out.get("hint") or "")
     channels = [c for c in out.get("channels") or () if isinstance(c, dict)]

@@ -86,7 +86,8 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
     },
     # the index build, which alone says what an index is and writes the check of a move
     # to a scan or to clusters (`build.rewrite`), the `ivf` builds of the documents' and
-    # memory's copies, the switch of a method, which queues its build before the method
+    # memory's copies and of a memory derived shadow's under its target
+    # (`IndexSpec.shadow_unit`), the switch of a method, which queues its build before the method
     # row, and the build's discovery, which queues the graph of a namespace past the
     # graph minimum; core's state module sends the document index's to
     # Postgres under its authority
@@ -97,6 +98,7 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
             "server/core/vectors/index/state.py",
             "server/knowledge/app/vector_index_discovery.py",
             "server/knowledge/app/vector_ivf_build.py",
+            "server/memory/app/shadow_clusters.py",
             "server/memory/app/vector_ivf_build.py",
         }
     },
@@ -693,7 +695,8 @@ def _paired(read: list[dict[str, Any]]) -> list[tuple[str, str, int]]:
 @needs_clickhouse
 async def test_a_read_of_named_namespaces_reads_their_rows_alone(tmp_path: Path) -> None:
     """A read of (org, namespace) pairs gives the rows of those namespaces alone: not a
-    pair's namespace name in another org, nor another slot. No pair reads nothing."""
+    pair's namespace name in another org, nor another slot; a read of their build states
+    gives those units alone. No pair reads nothing."""
     ch = _Local(tmp_path)
     for org, ns, slot, detail in _PAIRED_ROWS:
         ch.run(
@@ -710,6 +713,9 @@ async def test_a_read_of_named_namespaces_reads_their_rows_alone(tmp_path: Path)
     read = await index_state.read_slots(DOCUMENT_INDEX, copy, pairs=_PAIRS, ch=kept)
     assert _paired(read) == [("o", "a", 1), ("p", "b", 4)]
     assert await index_state.read_slots(DOCUMENT_INDEX, copy, pairs=[], ch=kept) == []
+    states = await index_state.build_states(DOCUMENT_INDEX, pairs=_PAIRS, ch=kept)
+    assert [(s.org, s.namespace) for s in states] == _PAIRS
+    assert await index_state.build_states(DOCUMENT_INDEX, pairs=[], ch=kept) == []
 
 
 async def test_a_read_of_named_namespaces_reads_their_rows_alone_in_postgres(
@@ -720,7 +726,12 @@ async def test_a_read_of_named_namespaces_reads_their_rows_alone_in_postgres(
         db.put(org, ns, slot, vi.READY, json.loads(detail))
     read = await index_state.read_slots(DOCUMENT_INDEX, ["copy/documents"], pairs=_PAIRS)
     assert _paired(read) == [("o", "a", 1), ("p", "b", 4)]
-    assert db.statements() == [pg_state.PAIR_SLOT_ROWS]
+    # Postgres gives a state to a namespace with a build slot's row: each one has one.
+    for org, ns, _slot, _detail in _PAIRED_ROWS:
+        db.put(org, ns, vi.METHOD, vi.IVF)
+    states = await index_state.build_states(DOCUMENT_INDEX, pairs=_PAIRS)
+    assert sorted((s.org, s.namespace) for s in states) == _PAIRS
+    assert db.statements() == [pg_state.PAIR_SLOT_ROWS, pg_state.BUILD_STATES]
 
 
 @needs_clickhouse

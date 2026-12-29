@@ -8633,6 +8633,21 @@ fn knowledge_source_worker_assign_preview() {
         "knowledge.source.worker_assign_preview:readers"
     );
     assert_eq!(
+        encoded["losing_reach"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.worker_assign_preview:losing_reach"
+    );
+    assert_eq!(
+        encoded["losing_reach_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.worker_assign_preview:losing_reach_truncated"
+    );
+    assert_eq!(
+        encoded["decisions"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_assign_preview:decisions"
+    );
+    assert_eq!(
         encoded["mailboxes"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker_assign_preview:mailboxes"
@@ -8788,6 +8803,45 @@ fn knowledge_source_presenter_set() {
     assert!(encoded.is_object());
 }
 #[test]
+fn knowledge_source_consolidate() {
+    let value: clickhouse_loom::KnowledgeSourceConsolidateInput = serde_json::from_str("{\"org\":\"sample\",\"survivor\":{\"namespace\":\"sample\",\"name\":\"sample\"},\"retiring\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceConsolidateOutput = serde_json::from_str("{\"org\":\"sample\",\"survivor\":{\"namespace\":\"sample\",\"name\":\"sample\"},\"dry_run\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["retiring"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.consolidate:retiring"
+    );
+    assert_eq!(
+        encoded["losing_reach"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.consolidate:losing_reach"
+    );
+    assert_eq!(
+        encoded["losing_reach_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.consolidate:losing_reach_truncated"
+    );
+    assert_eq!(
+        encoded["losing_reach_count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.consolidate:losing_reach_count"
+    );
+    assert_eq!(
+        encoded["offers"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.consolidate:offers"
+    );
+    assert_eq!(
+        encoded["preview_sha256"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.consolidate:preview_sha256"
+    );
+}
+#[test]
 fn knowledge_source_list_org() {
     let value: clickhouse_loom::SourceListOrgInput =
         serde_json::from_str("{\"org\":\"sample\"}").unwrap();
@@ -8840,6 +8894,11 @@ fn knowledge_source_list_org() {
         encoded["live"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.list_org:live"
+    );
+    assert_eq!(
+        encoded["duplicates"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.list_org:duplicates"
     );
     assert_eq!(
         encoded["next"],
