@@ -1558,6 +1558,7 @@ async def _switch_preview(
             affected=[
                 AffectedDecision(
                     memory_key=a.memory_key,
+                    source_class=a.source_class,
                     scenario=a.scenario,
                     moving=list(a.moving),
                     staying=list(a.staying),

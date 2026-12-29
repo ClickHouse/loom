@@ -1595,3 +1595,30 @@ async def test_a_settle_cut_after_its_first_write_is_settled_again_over_its_copy
     assert await dn._narrow_one(CHANGE, again) == ("split", "")
     assert runs.steps == ["settle", f"join {fork_key}"] * 2
     assert (mirror.records, mirror.edges, mirror.dropped) == (copies, edges, [])
+
+
+async def test_a_previewed_decision_names_the_class_its_scenario_is_read_by() -> None:
+    """A narrowing's preview lists each affected decision with the class its scenario is
+    read by (`decision.read_class`, from the active record and the served head), so MCP
+    fences a copied scenario as data; a sensitive decision's scenario is ''."""
+    plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), keeper="a")
+    versions = [
+        SimpleNamespace(
+            version_id="r1",
+            proposal=False,
+            status="active",
+            texts={"scenario": "storage retries"},
+            source_class="imported",
+        )
+    ]
+
+    def read(sensitivity: str, row_class: str) -> Any:
+        head = SimpleNamespace(source_class=row_class, sensitivity=sensitivity)
+        return dataclasses.replace(_read(plan, versions), head=head)
+
+    copied = dn._affected(KEY, read("", "derived"))
+    assert (copied.scenario, copied.source_class) == ("storage retries", "imported")
+    assert dn._affected(KEY, read("high", "derived")).scenario == ""
+    versions[0].source_class = ""
+    assert dn._affected(KEY, read("", "derived")).source_class == ""
+    assert dn._affected(KEY, read("", "external")).source_class == "external"

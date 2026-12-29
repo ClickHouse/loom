@@ -519,6 +519,8 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "stripped": frozenset({"excerpt"}),
     "blocks": frozenset({"author"}),
     "decisions": _DECISION_TEXT,
+    # a narrowing preview's affected decisions (`AffectedDecision`), which serve the scenario
+    "affected": frozenset({"scenario"}),
     "precedents": _DECISION_TEXT,
     "seed_decision": _DECISION_TEXT,
     "rows": frozenset(
