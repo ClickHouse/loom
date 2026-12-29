@@ -238,7 +238,7 @@ async def _build(
     trained = await _k_means(t, lock, drawn, lists, target)
     del drawn
     with t.sending():
-        await t.shard.insert("vector_centres", _centre_rows(t, model, target, trained))
+        await t.shard.insert("vector_centres", _centre_rows(t.entry, model, target, trained))
     # Every batch that read the generations before these centres were visible lands
     # within the send bound; every later one codes into both generations.
     await asyncio.sleep(rmt_carry.send_bound_s())
@@ -314,11 +314,11 @@ def _unlock(lock: int, job: asyncio.Future[vector_lists.Trained]) -> None:
 
 
 def _centre_rows(
-    t: Trainer, model: str, generation: int, trained: vector_lists.Trained
+    entry: content_directory.Entry, model: str, generation: int, trained: vector_lists.Trained
 ) -> list[dict[str, object]]:
     """`trained`'s centres as `vector_centres` rows of `generation`: each fine centre under
     its list id with its coarse list's, and each coarse centre."""
-    org_id, ns_id = t.entry.org_id, t.entry.ns_id
+    org_id, ns_id = entry.org_id, entry.ns_id
     rows = []
     coarse_rows = np.zeros(len(trained.coarse), dtype=np.int64)
     np.add.at(coarse_rows, trained.parents, trained.rows)
@@ -352,6 +352,49 @@ def _centre_rows(
             )
         )
     return rows
+
+
+async def train_uncoded(
+    client: ch.ContentShardClient, entry: content_directory.Entry, model: str, rows: int
+) -> None:
+    """Train the first generation of a slice that holds `rows` vectors under `model` and
+    no code row yet, its centres and its complete row, from a sample of its vectors: the
+    content tier's cutover, which codes every vector after it (`cover`). No writer codes
+    into the slice meanwhile, so nothing is re-listed."""
+    org_id, ns_id = entry.org_id, entry.ns_id
+    dim = await store.width(client, org_id, ns_id, model)
+    if dim is None or not rows:
+        return
+    lists = vector_lists.lists_for(
+        rows,
+        list_rows=settings.content_list_rows,
+        sample_rows=settings.content_training_sample_rows,
+    )
+    target = vector_lists.next_generation(None)
+    lock = await _training_lock()
+    try:
+        drawn = await store.sample(
+            client,
+            org_id,
+            ns_id,
+            model,
+            dim=dim,
+            rows=min(settings.content_training_sample_rows, lists * ivf.SAMPLE_PER_CLUSTER),
+            of=rows,
+            seed=target,
+        )
+        if not len(drawn):
+            return
+        trained = await asyncio.to_thread(
+            vector_lists.train, drawn, lists, min_rows=settings.content_list_min_rows, seed=target
+        )
+    finally:
+        os.close(lock)
+    await client.insert("vector_centres", _centre_rows(entry, model, target, trained))
+    await client.insert(
+        "vector_centres",
+        [store.complete_row(org_id, ns_id, model, target, len(trained.fine), rows)],
+    )
 
 
 async def relist(t: Trainer, model: str, source: int, target: Centres, dim: int) -> None:

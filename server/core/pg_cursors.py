@@ -91,19 +91,23 @@ async def copy_position(conn: Any, record: str) -> str:
     return str(await conn.fetchval(_RECORD, record) or "")
 
 
+# A head upserted, alone: what a consumer whose members live elsewhere writes
+# (`server/knowledge/store/shard_sync.py`).
+PUT_HEAD = """
+INSERT INTO loom.cursors AS c (org, consumer, namespace, scope, source_id, value, detail,
+    status, last_synced_at, verified_gap_s, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, clock_timestamp())
+ON CONFLICT (org, consumer, namespace, scope) DO UPDATE SET
+    source_id = EXCLUDED.source_id, value = EXCLUDED.value, detail = EXCLUDED.detail,
+    status = EXCLUDED.status, last_synced_at = EXCLUDED.last_synced_at,
+    verified_gap_s = EXCLUDED.verified_gap_s, updated_at = EXCLUDED.updated_at
+"""
+
 # The head upserted; the key's members the row no longer holds deleted; the rest written,
 # but those whose text is unchanged, which never reach ON CONFLICT: its row lock would
 # write WAL and dirty the page of every member a put sends.
-_PUT = """
-WITH head AS (
-    INSERT INTO loom.cursors AS c (org, consumer, namespace, scope, source_id, value, detail,
-        status, last_synced_at, verified_gap_s, updated_at)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, clock_timestamp())
-    ON CONFLICT (org, consumer, namespace, scope) DO UPDATE SET
-        source_id = EXCLUDED.source_id, value = EXCLUDED.value, detail = EXCLUDED.detail,
-        status = EXCLUDED.status, last_synced_at = EXCLUDED.last_synced_at,
-        verified_gap_s = EXCLUDED.verified_gap_s, updated_at = EXCLUDED.updated_at
-), sent AS (
+_PUT = f"""
+WITH head AS ({PUT_HEAD}), sent AS (
     SELECT * FROM unnest($11::text[], $12::text[], $13::text[]) AS s(map, entry, member)
 ), gone AS (
     DELETE FROM loom.cursor_entries e
@@ -237,6 +241,38 @@ DO UPDATE SET value = EXCLUDED.value, updated_at = clock_timestamp()
 _ENTRY_COLUMNS = ("org", "consumer", "namespace", "scope", "map", "entry", "member")
 
 
+async def copy_heads(
+    conn: Any, consumer: str, heads: Sequence[tuple[tuple[str, str, str], Row]]
+) -> set[tuple[str, str, str]]:
+    """The heads of `heads`, keyed `(org, namespace, scope)`, that Postgres does not hold
+    yet, inserted on `conn` without their members: the keys inserted. A head Postgres
+    holds is kept."""
+    if not heads:
+        return set()
+    rows = [
+        (
+            org,
+            namespace,
+            scope,
+            row.source_id,
+            row.value,
+            row.detail,
+            row.status,
+            row.last_synced_at,
+            row.verified_gap_s,
+        )
+        for (org, namespace, scope), row in heads
+    ]
+    columns = [list(column) for column in zip(*rows, strict=True)]
+    inserted = await conn.fetch(_COPY_HEADS, consumer, *columns)
+    return {(r["org"], r["namespace"], r["scope"]) for r in inserted}
+
+
+async def set_record(conn: Any, record: str, position: str) -> None:
+    """Move the record of a copy to `position` on `conn`."""
+    await conn.execute(_SET_RECORD, record, position)
+
+
 async def copy_page(
     conn: Any,
     consumer: str,
@@ -250,25 +286,7 @@ async def copy_page(
     `position`. A head Postgres holds is kept with its members. The heads and members
     inserted."""
     async with conn.transaction():
-        inserted: list[Any] = []
-        if heads:
-            rows = [
-                (
-                    org,
-                    namespace,
-                    scope,
-                    row.source_id,
-                    row.value,
-                    row.detail,
-                    row.status,
-                    row.last_synced_at,
-                    row.verified_gap_s,
-                )
-                for (org, namespace, scope), row in heads
-            ]
-            columns = [list(column) for column in zip(*rows, strict=True)]
-            inserted = await conn.fetch(_COPY_HEADS, consumer, *columns)
-        new = {(r["org"], r["namespace"], r["scope"]) for r in inserted}
+        new = await copy_heads(conn, consumer, heads)
         records = [
             (org, consumer, namespace, scope, name, entry, text)
             for (org, namespace, scope), row in heads
@@ -280,7 +298,7 @@ async def copy_page(
             await conn.copy_records_to_table(
                 "cursor_entries", schema_name="loom", records=records, columns=_ENTRY_COLUMNS
             )
-        await conn.execute(_SET_RECORD, record, position)
+        await set_record(conn, record, position)
     return len(new), len(records)
 
 
@@ -312,7 +330,9 @@ __all__ = [
     "Head",
     "Member",
     "NotCopied",
+    "PUT_HEAD",
     "Row",
+    "copy_heads",
     "copy_page",
     "copy_position",
     "delete_namespaces",
@@ -321,4 +341,5 @@ __all__ = [
     "members",
     "put",
     "require_done",
+    "set_record",
 ]

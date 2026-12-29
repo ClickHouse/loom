@@ -1,0 +1,531 @@
+"""The content tier's cutover copy (docs/architecture/content-shards.md#the-cutover-copy):
+each namespace of a Postgres-mode org copied from main's document tables onto a content
+shard, sealed and verified, one namespace at a time. No path calls it yet; the full-stop
+release runs it at boot, under the migration lock, while the deployment serves nothing.
+
+For a namespace it:
+
+1. makes its directory row, naming the served embedder's vectors cut to the content width
+   (`settings.content_provider_model()`), and its `placement` row;
+2. copies its documents a page of `content_cutover_page_documents` at a time: every version
+   main keeps as a head at epoch 0 (`content_cutover.states`), its segments cut from its
+   text or rebuilt from its chunks, the live and deleted versions' vectors of record from
+   the provider's vectors, the live versions' postings, `chunk_terms` rows and queue rows
+   for chunks main never embedded, and the access groups the versions name, all sealed
+   under a new document key per version wrapped by its source's key (`writer_keys`);
+3. copies the source sync consumer's members into `sync_entries`, the heads staying in
+   `loom.cursors`;
+4. trains each slice above `content_exhaustive_rows` and codes every live vector
+   (`vector_training.cover`), then rebuilds the bitmaps with their counts;
+5. recounts `term_df` and writes its rollup;
+6. verifies what the shard holds against what it copied, and records the namespace done.
+
+A namespace whose directory row a stopped copy made is copied again from the start: its
+rows on the shard are deleted first. A verified one is skipped.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import Counter, defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+from uuid import UUID
+
+from server.core import ch, content_directory, content_placement, pg
+from server.core.content_directory import Entry
+from server.core.hashing import sha256_document_text
+from server.core.vectors.prefix import parse_prefix_label
+from server.erasure.app import content_masking
+from server.knowledge.app import content_recount, content_term_stats, vector_training
+from server.knowledge.domain import content_batch as cb
+from server.knowledge.domain import content_cutover as cc
+from server.knowledge.domain import content_postings, content_seal, segments
+from server.knowledge.domain.access_groups import (
+    Group,
+    bitmap_rows,
+    intern,
+    list_group,
+    namespace_group,
+)
+from server.knowledge.domain.access_list import from_json
+from server.knowledge.domain.chunking import embedding_text
+from server.knowledge.domain.content_seal import DIRECT, DocumentKey, SourceKey
+from server.knowledge.domain.hidden_text import ChunkMark, spans_of
+from server.knowledge.domain.sources import SOURCE_TAG_PREFIX, SYNC_STATE_CONSUMER
+from server.knowledge.store import access_groups as group_store
+from server.knowledge.store import content_cutover as store
+from server.knowledge.store import (
+    content_restores,
+    document_text,
+    pg_documents,
+    shard_sync,
+    shard_writes,
+    source_keys,
+)
+from server.knowledge.store import content_vectors as vector_store
+from server.knowledge.store import vector_codes as code_store
+from server.settings import settings
+
+log = logging.getLogger(__name__)
+
+# The one writer bucket a namespace's directory row starts with.
+_BUCKET = 0
+# The order a page's rows go in: the heads last, so a head never names rows that did not land.
+_TABLES = (
+    "segments",
+    "vectors",
+    "embed_queue",
+    "postings",
+    "chunk_terms",
+    "access_groups",
+    "access_members",
+    "access_principal_groups",
+    "heads",
+)
+_TEXT = ("content", "hidden_json", "hidden_visible", "hidden_reviewed")
+# The head columns that name a version's writer, which its segments carry too.
+_WHO = ("agent", "user_id", "session_id")
+
+
+class CutoverMismatch(RuntimeError):
+    """A namespace's copy did not verify: its shard holds other rows than it copied."""
+
+
+@dataclass
+class Copied:
+    """What a namespace's copy inserted, which its verify compares with the shard."""
+
+    heads: Counter[str] = field(default_factory=Counter)
+    checksum: int = 0
+    documents: int = 0
+    segments: int = 0
+    vectors: Counter[str] = field(default_factory=Counter)
+    # The live versions' vectors by model: each gets one code row.
+    coded: Counter[str] = field(default_factory=Counter)
+    sync_entries: int = 0
+
+
+@dataclass
+class _Groups:
+    """The namespace's interned access groups: each one's index, and the largest issued."""
+
+    indexes: dict[bytes, int] = field(default_factory=dict)
+    largest: int | None = None
+
+
+async def cutover_org(org: str) -> list[str]:
+    """Copy and verify each namespace of `org` not verified yet; the namespaces copied."""
+    ch.set_query_tag("content_cutover")
+    copied = []
+    for namespace in await store.namespaces(org, SYNC_STATE_CONSUMER):
+        if await cutover_namespace(org, namespace):
+            copied.append(namespace)
+    return copied
+
+
+async def cutover_namespace(org: str, namespace: str) -> bool:
+    """Copy one namespace to its shard and verify it; False for one already verified.
+    CutoverMismatch when the shard holds other rows than were copied."""
+    if await store.done(org, namespace):
+        return False
+    entry, fresh = await _place(org, namespace)
+    [shard] = entry.shard_ids()
+    c = await content_directory.writer_client(shard)
+    if not fresh:
+        log.info("content cutover: copying %s of %s again from the start", namespace, org)
+        await content_restores.delete_pairs(
+            c,
+            content_masking.DROPPED_TABLES,
+            {(entry.org_id, entry.ns_id)},
+            content_masking.PATCHED_TABLES,
+        )
+    copied = Copied()
+    await _copy_documents(c, entry, copied)
+    copied.sync_entries = await _copy_sync_state(c, entry)
+    await _code(c, entry, copied)
+    await content_recount.recount_now(c, entry.org_id, entry.ns_id, "cutover")
+    await content_term_stats.refresh_namespace(c, entry, shard)
+    await verify(c, entry, copied)
+    await store.set_done(org, namespace)
+    return True
+
+
+async def _place(org: str, namespace: str) -> tuple[Entry, bool]:
+    """The namespace's directory row, and whether this call made it; its `placement` row
+    inserted either way, as a stopped copy may have made the row without it."""
+    async with pg.transaction() as conn:
+        made = await content_directory.place(
+            conn, org, [namespace], models=(settings.content_provider_model(),)
+        )
+    entry = made[0] if made else await content_directory.read_for_write(org, namespace)
+    await content_placement.insert_placement([entry])
+    return entry, bool(made)
+
+
+async def _copy_documents(c: ch.ContentShardClient, entry: Entry, copied: Copied) -> None:
+    """Copy the namespace's documents a page at a time, in address order; CutoverMismatch
+    when it copied fewer than Postgres holds heads."""
+    sources = await store.sources(entry.org, entry.namespace)
+    groups = _Groups()
+    after = ""
+    while True:
+        limit = settings.content_cutover_page_documents
+        page = await store.head_page(entry.org, entry.namespace, after, limit)
+        if page:
+            await _copy_page(c, entry, page, sources, groups, copied)
+            after = page[-1].source_uri
+        if len(page) < limit:
+            break
+    heads = await store.head_count(entry.org, entry.namespace)
+    if copied.documents != heads:
+        raise CutoverMismatch(
+            f"{entry.namespace} of {entry.org}: copied {copied.documents} of {heads} documents"
+        )
+
+
+def _source(row: Mapping[str, Any], sources: Mapping[str, tuple[UUID, bool]]) -> tuple[UUID, bool]:
+    """The source a document's head names by its `source:<name>` tag, with whether its
+    writer classes its lists; a direct write's for none, or for a source no longer live."""
+    for tag in row.get("tags") or ():
+        name = str(tag).removeprefix(SOURCE_TAG_PREFIX)
+        if name != tag and name in sources:
+            return sources[name]
+    return DIRECT, False
+
+
+def _group(ns_id: int, source_id: UUID, row: Mapping[str, Any], classified: bool) -> Group:
+    """The access group of a document: its source's list's for a mirrored copy, else its
+    source's namespace-wide group."""
+    access = str(row.get("access_json") or "")
+    if not access:
+        return namespace_group(ns_id, source_id)
+    return list_group(ns_id, source_id, from_json(access), classified=classified)
+
+
+@dataclass
+class _Page:
+    """A page's rows by table, and the namespace's identity they carry."""
+
+    entry: Entry
+    model: str
+    dims: int
+    rows: defaultdict[str, list[dict[str, Any]]] = field(default_factory=lambda: defaultdict(list))
+
+    def ids(self) -> dict[str, Any]:
+        return {"org_id": self.entry.org_id, "ns_id": self.entry.ns_id}
+
+    def names(self) -> dict[str, Any]:
+        return {"org": self.entry.org, "namespace": self.entry.namespace}
+
+
+async def _copy_page(
+    c: ch.ContentShardClient,
+    entry: Entry,
+    page: Sequence[store.PageHead],
+    sources: Mapping[str, tuple[UUID, bool]],
+    groups: _Groups,
+    copied: Copied,
+) -> None:
+    """Copy one page of documents: their heads, text and kept chunks read from main, their
+    sources' keys made or read, and each table's rows inserted, the heads last."""
+    org, namespace = entry.org, entry.namespace
+    model = entry.models[0]
+    parsed = parse_prefix_label(model)
+    if parsed is None:
+        raise CutoverMismatch(f"{namespace} of {org}: {model} is no cut of the served model")
+    dims, served = parsed
+    newest = {h.source_uri: h.version for h in page}
+    heads = await pg_documents.heads(org, namespace, list(newest))
+    at = {uri: (newest[uri], head.owed) for uri, head in heads.items()}
+    texts = await document_text.text_at(org, namespace, at, columns=_TEXT)
+    kept = await store.chunks(org, namespace, served, newest, dims)
+    addressed = {uri: _source(head.row, sources) for uri, head in heads.items()}
+    async with pg.transaction() as conn:
+        keys = await source_keys.writer_keys(
+            conn, org, {(namespace, source_id) for source_id, _ in addressed.values()}
+        )
+    out = _Page(entry, model, dims)
+    doc_groups = {}
+    for uri, (source_id, classified) in addressed.items():
+        doc_groups[uri] = _group(entry.ns_id, source_id, heads[uri].row, classified)
+    indexes = _intern(out, groups, list(doc_groups.values()))
+    for h in page:
+        head = heads.get(h.source_uri)
+        if head is None:
+            continue
+        source_id = addressed[h.source_uri][0]
+        key = keys.get((namespace, source_id))
+        if key is None:
+            raise CutoverMismatch(f"{namespace} of {org}: no sealing key for source {source_id}")
+        row = {**head.row, **texts.get(h.source_uri, {}), "revision": h.revision}
+        versions = kept.get(h.source_uri, {})
+        group = doc_groups[h.source_uri]
+        doc = _Document(h, row, source_id, key, group, indexes[group.id])
+        for cv, state in sorted(cc.states(versions, h.version, deleted=h.deleted).items()):
+            _version(out, copied, doc, versions.get(cv), cv, state)
+        copied.documents += 1
+    out.rows["vectors"].sort(key=lambda r: r["content_version"])
+    for table in _TABLES:
+        await shard_writes.insert(c, table, out.rows.get(table, []))
+
+
+def _intern(out: _Page, groups: _Groups, found: Sequence[Group]) -> dict[bytes, int]:
+    """The index of each group of `found`, interning those the namespace has not, with
+    their `access_groups`, `access_members` and bitmap rows; the bitmaps' counts are
+    rebuilt once the namespace is coded."""
+    fresh = list({g.id: g for g in found if g.id not in groups.indexes}.values())
+    interned = intern(fresh, bucket=_BUCKET, stored={}, largest=groups.largest)
+    groups.indexes.update(interned.indexes)
+    groups.largest = interned.largest
+    org_id, ns_id = out.entry.org_id, out.entry.ns_id
+    out.rows["access_groups"] += group_store.group_rows(
+        org_id, ns_id, _BUCKET, interned, **out.names()
+    )
+    out.rows["access_members"] += group_store.member_rows(org_id, ns_id, interned, **out.names())
+    out.rows["access_principal_groups"] += [
+        code_store.bitmap_row(org_id, ns_id, r) for r in bitmap_rows(interned.entries(), {})
+    ]
+    return groups.indexes
+
+
+@dataclass(frozen=True)
+class _Document:
+    """A document as its page copies it: its head as paged, main's head row with its text,
+    the source it is sealed under, that source's key and number, its group and the group's
+    index."""
+
+    head: store.PageHead
+    row: Mapping[str, Any]
+    source_id: UUID
+    key: tuple[int, SourceKey]
+    group: Group
+    index: int
+
+
+def _version(
+    out: _Page, copied: Copied, doc: _Document, old: cc.OldVersion | None, cv: int, state: str
+) -> None:
+    """The rows of version `cv` of `doc` in `state`, `old` its chunks main keeps."""
+    newest = cv == doc.head.version
+    doc_key = content_seal.doc_address(doc.head.source_uri)
+    document = content_seal.new_document_key()
+    ident = {**out.ids(), "doc_key": doc_key, "content_version": cv}
+    found: list[segments.Segment] = []
+    contexts: list[str] = []
+    if old is not None:
+        text = doc.row.get("content") if newest else None
+        hidden = spans_of(str(doc.row.get("hidden_json") or "")) if newest else []
+        found = cc.version_segments(old.chunks, text, hidden)
+        contexts = [c.context for c in old.chunks]
+    who = {c: str(old.columns.get(c) or "-") if old else "-" for c in _WHO}
+    if newest:
+        who = {c: str(doc.row.get(c) or "-") for c in _WHO}
+    sealed = segments.seal(
+        found, document, out.entry.org_id, out.entry.ns_id, doc_key, cv, contexts
+    )
+    out.rows["segments"] += [{**ident, **out.names(), **who, **r} for r in sealed]
+    copied.segments += len(sealed)
+    if old is not None and state in ("live", "deleted"):
+        _vectors(out, copied, ident, who, document, old, found, contexts, live=state == "live")
+    if old is not None and state == "live":
+        _index(out, doc_key, cv, found, contexts, doc.index)
+    head = _head(out, doc, old, cv, state, document, found)
+    out.rows["heads"].append(head)
+    copied.heads[state] += 1
+    sum_ = cc.checksum([(doc_key, cv, state, str(head["content_sha256"]))])
+    copied.checksum = (copied.checksum + sum_) % 2**64
+
+
+def _vectors(
+    out: _Page,
+    copied: Copied,
+    ident: Mapping[str, Any],
+    who: Mapping[str, str],
+    document: DocumentKey,
+    old: cc.OldVersion,
+    found: Sequence[segments.Segment],
+    contexts: Sequence[str],
+    *,
+    live: bool,
+) -> None:
+    """A version's vectors of record, and for a live one the queue rows of the chunks main
+    never embedded."""
+    for i, (chunk, s) in enumerate(zip(old.chunks, found, strict=True)):
+        vector = cc.vector_of_record(chunk.embedding, out.dims)
+        if vector is None:
+            if live:
+                out.rows["embed_queue"].append(
+                    {**ident, **out.names(), **who, "chunk": s.chunk, "model": out.model}
+                )
+            continue
+        digest = content_seal.input_digest(
+            document, embedding_text(contexts[i], segments.window_text(found, i))
+        )
+        out.rows["vectors"].append(
+            vector_store.vector_row(
+                ident["org_id"],
+                ident["ns_id"],
+                ident["doc_key"],
+                ident["content_version"],
+                s.chunk,
+                out.model,
+                vector.values.tolist(),
+                vector.scale,
+                digest,
+                hidden=bool(s.hidden),
+                hidden_passage=s.hidden_passage,
+            )
+        )
+        copied.vectors[out.model] += 1
+        copied.coded[out.model] += int(live)
+
+
+def _index(
+    out: _Page,
+    doc_key: bytes,
+    cv: int,
+    found: Sequence[segments.Segment],
+    contexts: Sequence[str],
+    index: int,
+) -> None:
+    """A live version's postings and `chunk_terms` rows; `term_df` is recounted whole once
+    the namespace is copied."""
+    chunks = [
+        content_postings.Chunk(
+            s.chunk,
+            segments.window_text(found, i),
+            contexts[i],
+            ChunkMark(reason=s.hidden_reason, hidden=s.hidden),
+        )
+        for i, s in enumerate(found)
+    ]
+    passages = {s.chunk: s.hidden_passage for s in found}
+    postings = [
+        p._replace(hidden_passage=passages[p.chunk])
+        for p in content_postings.postings(
+            org_id=out.entry.org_id,
+            ns_id=out.entry.ns_id,
+            doc_key=doc_key,
+            content_version=cv,
+            group_index=index,
+            chunks=chunks,
+        )
+    ]
+    out.rows["postings"] += [p._asdict() for p in postings]
+    out.rows["chunk_terms"] += cb.chunk_terms(doc_key, postings)
+
+
+def _head(
+    out: _Page,
+    doc: _Document,
+    old: cc.OldVersion | None,
+    cv: int,
+    state: str,
+    document: DocumentKey,
+    found: Sequence[segments.Segment],
+) -> dict[str, Any]:
+    """A version's head row at epoch 0, at the time main wrote the version: for the head's
+    own version main's head row's columns and its metadata sealed in `enc`, for an earlier
+    one the writer, revision and class its chunks name and the hash of its rebuilt text."""
+    key_no, source_key = doc.key
+    wrap_key, _ = content_seal.subkeys(source_key)
+    doc_key = content_seal.doc_address(doc.head.source_uri)
+    if cv == doc.head.version:
+        plain = cc.head_columns(doc.row)
+        revision, sha = doc.head.revision, str(doc.row.get("content_sha256") or "")
+        enc = ""
+        if metadata := cc.sealed_fields(doc.row):
+            at = content_seal.place("heads", "enc", out.entry.org_id, out.entry.ns_id, doc_key, cv)
+            enc = content_seal.seal(metadata, document, at)
+        checked = ""
+        if doc.group.access_json:
+            checked = from_json(str(doc.row.get("access_json") or "")).checked_at
+    else:
+        assert old is not None
+        plain, enc, checked = dict(old.columns), "", ""
+        revision, sha = old.revision, sha256_document_text(segments.join(found))
+    head = cb.head_row(
+        {
+            **plain,
+            **out.ids(),
+            **out.names(),
+            "doc_key": doc_key,
+            "content_version": cv,
+            "head_version": 0,
+            "state": state,
+            "writer_bucket": _BUCKET,
+            "source_uri": doc.head.source_uri,
+            "source_id": doc.source_id,
+            "access_group": doc.group.id,
+            "revision": revision,
+            "content_sha256": sha,
+            "wrapped_key": content_seal.wrap(wrap_key, document),
+            "key_no": key_no,
+            "enc": enc,
+            "access_checked_at": checked,
+        }
+    )
+    head["ins_time"] = old.at if old is not None else doc.head.committed_at
+    return head
+
+
+async def _copy_sync_state(c: ch.ContentShardClient, entry: Entry) -> int:
+    """The source sync consumer's members of the namespace as `sync_entries` rows, a page
+    at a time; its heads stay in `loom.cursors`. The rows inserted."""
+    ids = {"org_id": entry.org_id, "ns_id": entry.ns_id, "org": entry.org}
+    ids["namespace"] = entry.namespace
+    limit = settings.content_cutover_page_documents
+    inserted = 0
+    for scope, source_id in await store.sync_scopes(
+        entry.org, entry.namespace, SYNC_STATE_CONSUMER
+    ):
+        after = ("", "")
+        while page := await store.sync_members(
+            entry.org, entry.namespace, SYNC_STATE_CONSUMER, scope, after, limit
+        ):
+            members: dict[str, dict[str, str]] = defaultdict(dict)
+            for name, entry_key, text in page:
+                if text:
+                    members[name][entry_key] = text
+            rows = shard_sync.entry_rows(source_id, SYNC_STATE_CONSUMER, scope, members)
+            await shard_writes.insert(c, "sync_entries", [{**ids, **r} for r in rows])
+            inserted += len(rows)
+            after = page[-1][:2]
+    return inserted
+
+
+async def _code(c: ch.ContentShardClient, entry: Entry, copied: Copied) -> None:
+    """Train each slice above `content_exhaustive_rows`, code every live vector and rebuild
+    the bitmaps with their counts."""
+    for model, rows in copied.coded.items():
+        if rows > settings.content_exhaustive_rows:
+            await vector_training.train_uncoded(c, entry, model, rows)
+    await vector_training.cover(c, entry)
+    indexes = await content_restores.group_indexes(c, entry.org_id, entry.ns_id)
+    await code_store.rebuild_bitmaps(c, entry.org_id, entry.ns_id, indexes)
+
+
+async def verify(c: ch.ContentShardClient, entry: Entry, copied: Copied) -> None:
+    """Compare the namespace's rows on its shard with what its copy inserted: the heads by
+    state and their checksum, the documents, the segments, the vectors by model, a code
+    row for each live vector and the sync entries. CutoverMismatch names what differs."""
+    found = await store.counts(c, entry.org_id, entry.ns_id)
+    expected = {
+        "heads": dict(copied.heads),
+        "checksum": copied.checksum,
+        "documents": copied.documents,
+        "segments": copied.segments,
+        "vectors": dict(copied.vectors),
+        "vector_codes": dict(copied.coded),
+        "sync_entries": copied.sync_entries,
+    }
+    differs = {k: (v, found[k]) for k, v in expected.items() if found[k] != v}
+    if differs:
+        raise CutoverMismatch(
+            f"{entry.namespace} of {entry.org} did not verify: (copied, found) {differs}"
+        )
+
+
+__all__ = ["Copied", "CutoverMismatch", "cutover_namespace", "cutover_org", "verify"]
