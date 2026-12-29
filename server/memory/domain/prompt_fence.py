@@ -492,6 +492,9 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     ),
     "code": frozenset({"suggestion"}),
     "code_moved": frozenset({"suggestion"}),
+    # a review's two texts on a copied record inside a writer's own JSON, where no field is
+    # fenced on any class; `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` holds them for a served one
+    "reviews": frozenset({"before", "after"}),
     "decisions_quoting": frozenset({"outcome"}),
     "decisions_naming": frozenset({"outcome"}),
     "answer": frozenset({"label", "note", "answered_by"}),
@@ -619,8 +622,8 @@ PEOPLE_BASIS_FIELDS: Final[Mapping[str, str]] = {
 # record that is a decision (`DECISION_MARK`), under a key of `STORED_PEOPLE_UNDER`, or on
 # the answer itself where its entry of `UNTRUSTED_FIELDS_UNDER` names it (a `memory.get`
 # whose `fields` leave the basis out).
-# Under a key of `UNCLASSED_PEOPLE_UNDER`, one beside any basis is fenced, and on a row
-# the key's fields mark one with no basis too.
+# Under a key of `UNCLASSED_PEOPLE_UNDER`, one beside any basis is fenced, and, on a row
+# that holds the key's fields, one with no basis too.
 WRITER_BASES: Final = frozenset({"asserted", "reviewed", "self"})
 # The field that marks a record as a decision's (`DecisionRow`, `QueueRow`,
 # `QuestionPrecedent`, the decision schema's record), so a person it names with no basis
@@ -649,9 +652,12 @@ STORED_PEOPLE_UNDER: Final = frozenset({"stored_people"})
 # (`memory_key`); a review queue's row shares the key and the field. A person there is
 # fenced beside any basis, and on a row that holds those fields with none too (a record
 # that stores no basis, or one Loom does not know, which the row leaves out), since a
-# copied decision's cannot be told from a written one's; a table's `owner` column held
-# there (a dataset's sample row, a query's result row) names neither a basis nor a
-# memory and is not.
+# copied decision's cannot be told from a written one's. An `owner` column of another
+# row held there (a dataset's sample row, a query's result row) is fenced by the same
+# rule when its row holds a basis or those fields, and is not when the row names neither
+# a basis nor a memory. A lean reply leaves an empty `memory_key` out, and a projection
+# keeps no other field that names the memory, so a row whose key is empty is read
+# without the mark: a person with no basis there is not fenced.
 UNCLASSED_PEOPLE_UNDER: Final[Mapping[str, frozenset[str]]] = {"rows": frozenset({"memory_key"})}
 # The keys whose records name the class their memory row stores, '' for a row that stores
 # none (`DecisionTrustOptional.names_stored_class`), each with the fields that tell such
@@ -664,7 +670,9 @@ UNCLASSED_PEOPLE_UNDER: Final[Mapping[str, frozenset[str]]] = {"rows": frozenset
 # a lean answer leaves out, or one Loom does not know, so its text and its decision's
 # people are fenced as copied. The answer keeps the stored class, by which
 # `memory.inspect` counts its rows (`by_source_class`). No other typed record holds
-# those fields under these keys (`tests/unit/test_untrusted_fence.py`).
+# those fields under these keys (`tests/unit/test_untrusted_fence.py`); an untyped one
+# that does (JSON in a cell of a query's result) is read as such a row, which adds
+# markers and removes none.
 STORED_CLASS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "newest": frozenset({"memory_id", "version"}),
     "items": frozenset({"kind", "memory_id"}),
@@ -761,8 +769,7 @@ def may_fence_rows(names: Collection[str], rows: Iterable[Sequence[Any]]) -> boo
     record or a list, which can name any of them. False when fencing them changes
     nothing."""
     if "source_class" in names or any(
-        _any_class_label(name) or name in PEOPLE_BASIS_FIELDS or name in CONFLICT_VALUE_FIELDS
-        for name in names
+        _any_class_label(name) or _may_be_sourced(name) for name in names
     ):
         return True
     return any(isinstance(cell, Mapping | list | tuple) for row in rows for cell in row)
@@ -956,16 +963,19 @@ def _fenced_table(
     untrusted by its `source_class` cell, else by the one `constants` holds, else as the
     table is, a cell or constant of `unknown` naming none (`_untrusted_class`); the
     constants, which every row shares, are untrusted when a row is. A decision's people
-    field a source may have given is fenced as on the item (`_sourced_cells`): in a row
-    where it holds, and in `constants` where it holds in any row."""
+    field a source may have given, and either value of a decision record's conflict over
+    one, is fenced as on the item, read under the key that serves it as an object
+    (`_items_key`, `_sourced_cells`): in a row where it holds, and in `constants` where it
+    holds in any row."""
     rows: list[Any] = table["rows"]
     held = table.get("constants")
     shared: Mapping[Any, Any] = held if isinstance(held, Mapping) else {}
     at = columns.index("source_class") if "source_class" in columns else len(columns)
     by_table = _untrusted_class(shared.get("source_class"), untrusted)
     marks = [_untrusted_class(row[at] if at < len(row) else None, by_table) for row in rows]
-    people = any(name in PEOPLE_BASIS_FIELDS for name in (*columns, *shared))
-    sourced = [_sourced_cells(columns, row, shared) if people else frozenset() for row in rows]
+    may = any(_may_be_sourced(name) for name in (*columns, *shared))
+    under = _items_key(table)
+    sourced = [_sourced_cells(columns, row, shared, under) if may else frozenset() for row in rows]
     fenced = [
         _fenced_cells(columns, row, nonce, mark, by_source)
         for row, mark, by_source in zip(rows, marks, sourced, strict=True)
@@ -976,8 +986,8 @@ def _fenced_table(
         names = [str(name) for name in shared]
         mark = any(marks) if rows else by_table
         held_by = frozenset[str]().union(*sourced)
-        if people and not rows:
-            held_by = _sourced_cells([], [], shared)
+        if may and not rows:
+            held_by = _sourced_cells([], [], shared, under)
         cells, n = _fenced_cells(names, list(shared.values()), nonce, mark, held_by)
         if n:
             changed["constants"] = dict(zip(shared, cells, strict=True))
@@ -985,14 +995,33 @@ def _fenced_table(
     return changed, count
 
 
+def _may_be_sourced(name: str) -> bool:
+    """Whether `_sourced` can hold of a field named `name`, which it reads by what the
+    record holds beside it: a decision's people field or a value of a record conflict."""
+    return name in PEOPLE_BASIS_FIELDS or name in CONFLICT_VALUE_FIELDS
+
+
+def _items_key(table: Mapping[Any, Any]) -> str:
+    """The key that serves, as objects, the items the rows of `table` stand for
+    (`_table_columns`), by whose rules a person in a row is read (`_sourced`): `rows` for a
+    table that names each column with its type, which a `live.query` call writes of the
+    rows its `objects` format serves there, and '' for a table whose columns are names
+    alone, which takes the place of a search's hits (`results`), a list none of those
+    rules names."""
+    typed = any(not isinstance(name, str) for name in table["columns"])
+    return "rows" if typed else ""
+
+
 def _sourced_cells(
-    columns: Sequence[str], row: Sequence[Any], shared: Mapping[Any, Any]
+    columns: Sequence[str], row: Sequence[Any], shared: Mapping[Any, Any], under: str
 ) -> frozenset[str]:
     """The columns of a table's row, and the constants beside it, that hold a decision's
-    people field a source may have given, read on the item the row stands for
-    (`_sourced`)."""
+    people field a source may have given or a value of a decision record's conflict over
+    one, read on the item the row stands for as it is served under `under` (`_sourced`,
+    `_items_key`): a row of a `live.query` call's table is fenced as the same row
+    written as an object under `rows` is, and a row of a table of hits as the hit is."""
     item = {**shared, **dict(zip(columns, row, strict=False))}
-    return frozenset(name for name in item if _sourced(item, name, "", ()))
+    return frozenset(name for name in item if _sourced(item, name, under, ()))
 
 
 def _fenced_cells(
