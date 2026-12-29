@@ -7,12 +7,17 @@ caller that reads the window here never takes a worker-fed source as unbounded f
 its terms, and every caller splits the two kinds of source alike (`split`). The sync states
 and cards are decision reads at sequential consistency: a caller decides on the latest
 ones, whichever replica wrote them.
+
+A copy's window (`resolve_rolling`) is read from the source its `source_name` names, for
+each reader that decides by it: a copy at a worker-fed source's addresses that neither
+its stamp nor its kind marks (`rolling.unresolved_at`) is rolling only under its source's
+terms in force.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from server.core.ch import decision_reads, sequential_reads
@@ -24,6 +29,9 @@ from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as store
 
 Fed = tuple[KnowledgeSource, Mapping[str, Any]]  # a worker-fed source and its sync state
+# A copy whose window is read: the namespace its source is registered in, the address it
+# is stored at and its metadata, whose `source_name` names the source.
+Copy = tuple[str, str, Mapping[str, Any]]
 
 
 def window(
@@ -97,4 +105,49 @@ async def windows(srcs: Sequence[KnowledgeSource]) -> dict[str, rolling.Rolling 
     return out
 
 
-__all__ = ["Fed", "card_of", "fed_windows", "split", "window", "windows"]
+async def named_windows(
+    org: str, names: Collection[tuple[str, str]]
+) -> dict[tuple[str, str], tuple[KnowledgeSource, rolling.Rolling | None]]:
+    """Each source of `org` that `names`, its `(namespace, name)` pairs, names, with its
+    `window`: one registry read per pair, then one read of the worker-fed ones' sync
+    states and one of their cards (`windows`); none for no names. A name no active source
+    holds has no entry. A failed read raises."""
+    found: dict[tuple[str, str], KnowledgeSource] = {}
+    for namespace, name in sorted(names):
+        if (src := await store.get_source(org, namespace, name)) is not None:
+            found[namespace, name] = src
+    own = await windows(list(found.values())) if found else {}
+    return {key: (src, own[src.source_id]) for key, src in found.items()}
+
+
+def _name(metadata: Mapping[str, Any]) -> str:
+    return str(metadata.get("source_name") or "")
+
+
+async def resolve_rolling[K](org: str, copies: Mapping[K, Copy]) -> dict[K, rolling.Rolling | None]:
+    """The window each of `copies` is under (`rolling.document_rolling`), from the source
+    its `source_name` names in the namespace given and that source's window
+    (`named_windows`): one registry read per distinct source named, and one read of the
+    worker-fed ones' sync states and cards. A failed read raises, and a caller that keeps
+    text past a request then counts every copy as rolling."""
+    held = await named_windows(
+        org, {(ns, name) for ns, _, m in copies.values() if (name := _name(m))}
+    )
+    out: dict[K, rolling.Rolling | None] = {}
+    for key, (namespace, uri, metadata) in copies.items():
+        src, own = held.get((namespace, _name(metadata)), (None, None))
+        out[key] = rolling.document_rolling(uri, metadata, src, own)
+    return out
+
+
+__all__ = [
+    "Copy",
+    "Fed",
+    "card_of",
+    "fed_windows",
+    "named_windows",
+    "resolve_rolling",
+    "split",
+    "window",
+    "windows",
+]

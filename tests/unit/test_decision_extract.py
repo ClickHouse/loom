@@ -3316,35 +3316,35 @@ async def test_the_restatement_search_names_the_class_of_the_decision_it_restate
     assert sent._query_class == stored
 
 
-# A worker-fed source's copy, at its addresses.
+# A worker-fed source's copy, at its addresses, with no stamp: one written before the
+# source's terms bound its copies, or by an earlier build.
 _WORKER_COPY = "source-doc:7d9c1b0e-4f3a-4c2d-9e8b-1a2b3c4d5e6f:conv-1"
+_WORKER_META = {"source_kind": "mcp", "source_name": "threads"}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("uri", "metadata", "kept"),
+    ("uri", "metadata", "copy", "kept"),
     [
-        ("doc.md", {"source_kind": "notion", "source_name": "notes"}, True),
-        ("doc.md", {"source_kind": "gdrive", "source_name": "plans"}, False),
-        (
-            "doc.md",
-            {"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"},
-            False,
-        ),
-        (_WORKER_COPY, {"source_kind": "mcp", "source_name": "threads"}, False),
+        ("doc.md", {"source_kind": "notion", "source_name": "notes"}, None, True),
+        ("doc.md", {"source_kind": "gdrive", "source_name": "plans"}, None, False),
+        ("doc.md", _ROLLING_META, None, False),
+        (_WORKER_COPY, _WORKER_META, None, True),
+        (_WORKER_COPY, _WORKER_META, _COPY, False),
     ],
-    ids=["notion", "drive", "stamped", "worker-fed"],
+    ids=["notion", "drive", "stamped", "worker-fed", "worker-fed-under-window"],
 )
 async def test_the_restatement_search_keeps_its_statement_only_off_a_rolling_copy(
-    monkeypatch, uri, metadata, kept
+    monkeypatch, uri, metadata, copy, kept
 ) -> None:
     """The restatement search's query is the mined decision's text, which the trace log
     and the query nodes would keep past a rolling copy's window. A Drive copy, mined while
-    its source keeps no window, may be one later, and so may a copy at a worker-fed
-    source's addresses, whose terms may come to bound its copies, so neither search's
-    trace row stores a statement even where the namespace captures text; a Notion copy's
-    row stores it. Fails when the mark is not read from the mined document's address and
-    metadata."""
+    its source keeps no window, may be one later, so its search's trace row stores no
+    statement even where the namespace captures text; a Notion copy's row stores it. A
+    worker-fed copy with no stamp is judged by the window its run read: one the decision
+    mining worker recorded under its source's window stores none, and one mined while its
+    source's terms bound nothing stores it. Fails when the mark is not read from the
+    mined document's metadata and the run's window."""
     from server.knowledge.app import document_reads
     from server.memory.app import search
     from server.memory.app.search.telemetry import _build_trace_row
@@ -3368,7 +3368,7 @@ async def test_the_restatement_search_keeps_its_statement_only_off_a_rolling_cop
     monkeypatch.setattr(search, "handle_memory_search", mem_search)
     genai.set_identity(org="o", namespace="ns", capture_level="all")
     try:
-        await _run(uri=uri)
+        await _run(uri=uri, rolling_copy=copy)
     finally:
         genai.set_identity()
     assert len(world.recorded) == 1

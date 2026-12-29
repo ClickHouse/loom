@@ -1,9 +1,12 @@
 """memory.ask over a knowledge passage that may be a copy of a rolling source keeps nothing
 derived from it past the request: its model calls neither read nor write the response
 cache, and its answer stores no precedent. A Drive copy, stamped or written before the
-stamp existed, a copy at a worker-fed source's addresses, stamped or not, and a passage
-whose document row is not read count as such a copy; the same ask over another
-document's passage is cached and kept as before."""
+stamp existed, a copy at a worker-fed source's addresses while its source's terms bound
+its copies, and a passage whose document row or source window is not read count as such
+a copy; the same ask over another document's passage, or over a worker-fed copy of a
+source whose terms bound nothing, is cached and kept as before. A search marks its hits
+from their rows alone and reads no source; the ask reads the windows of the sources
+behind the copies only those windows decide, once per source."""
 
 from __future__ import annotations
 
@@ -13,9 +16,10 @@ from typing import Any
 import pytest
 
 from server.knowledge.api.models_knowledge import _SearchHit
-from server.knowledge.app import hit_documents
+from server.knowledge.app import hit_documents, source_windows
 from server.knowledge.domain.assigned_source import assigned_uri
-from server.knowledge.domain.rolling import may_be_rolling_at
+from server.knowledge.domain.rolling import Rolling, marked, unresolved_at
+from server.knowledge.domain.sources import KnowledgeSource
 from server.memory.app.ask.context_blocks import AskBlock
 from server.settings import settings
 from tests.unit.model_cache_fake import CacheTables, settle
@@ -27,10 +31,45 @@ PAGE = "https://notes.example.com/page/plan"
 DRIVE_STAMPED = {"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"}
 DRIVE_UNSTAMPED = {"source_kind": "gdrive", "source_name": "plans"}
 NOTES = {"source_kind": "notion", "source_name": "notes"}
-# A worker-fed source's copy written before its terms bound its copies: no stamp, and a
-# kind that is not rolling.
-WORKER = assigned_uri("7d9c1b0e-4f3a-4c2d-9e8b-1a2b3c4d5e6f", "conv-1")
+# Worker-fed sources, and a copy of `threads` written before its terms bound its copies,
+# or by an earlier build: no stamp, and a kind that is not rolling.
+THREADS, MAIL = (
+    KnowledgeSource(
+        "o", "ns", name, "mcp", source_id, credential_mode="worker", worker_subject="sa:mail"
+    )
+    for name, source_id in [
+        ("threads", "7d9c1b0e-4f3a-4c2d-9e8b-1a2b3c4d5e6f"),
+        ("mail", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"),
+    ]
+)
+WORKER = assigned_uri(THREADS.source_id, "conv-1")
 WORKER_UNSTAMPED = {"source_kind": "mcp", "source_name": "threads"}
+BOUNDED = Rolling(7, True, worker_fed=True)
+
+
+class _Windows:
+    """The source registry and the worker-fed sources' windows, each read counted: every
+    source's window is `window`, and an exception fails the windows read."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.window: Rolling | Exception | None = None
+        self.sources: list[tuple[str, str]] = []
+        self.reads: list[list[str]] = []
+        monkeypatch.setattr(source_windows.store, "get_source", self.get_source)
+        monkeypatch.setattr(source_windows, "windows", self.windows)
+
+    async def get_source(self, org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        assert org == "o"
+        self.sources.append((namespace, name))
+        return next(
+            (s for s in (THREADS, MAIL) if (s.namespace, s.name) == (namespace, name)), None
+        )
+
+    async def windows(self, srcs: Any) -> dict[str, Rolling | None]:
+        self.reads.append([s.name for s in srcs])
+        if isinstance(self.window, Exception):
+            raise self.window
+        return {s.source_id: self.window for s in srcs}
 
 
 class _Cache(CacheTables):
@@ -48,8 +87,14 @@ class _Cache(CacheTables):
 @pytest.fixture
 def passage(prec_env: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The knowledge block's one passage (its address), the metadata its document row
-    reads (None: no row), and the response cache, which the ask uses."""
-    state: dict[str, Any] = {"uri": DOC, "metadata": DRIVE_STAMPED, "cache": _Cache()}
+    reads (None: no row), the response cache, which the ask uses, and the sources'
+    windows the rolling check reads."""
+    state: dict[str, Any] = {
+        "uri": DOC,
+        "metadata": DRIVE_STAMPED,
+        "cache": _Cache(),
+        "windows": _Windows(monkeypatch),
+    }
 
     class _Knowledge:
         async def current(self) -> AskBlock:
@@ -113,33 +158,50 @@ async def test_the_same_ask_over_another_document_is_cached_and_kept(
 
 
 @pytest.mark.asyncio
-async def test_an_ask_over_an_unstamped_worker_fed_copy_keeps_nothing_past_the_request(
-    prec_env: Any, passage: dict[str, Any]
+@pytest.mark.parametrize(
+    ("window", "kept"),
+    [(BOUNDED, False), (None, True), (RuntimeError("cards unread"), False)],
+    ids=["bounded", "unbounded", "unreadable"],
+)
+async def test_an_ask_over_an_unstamped_worker_fed_copy_keeps_text_only_off_its_window(
+    prec_env: Any, passage: dict[str, Any], window: Rolling | Exception | None, kept: bool
 ) -> None:
-    """Fails when the passage's rolling check reads the copy's stamp and kind alone: a
-    worker-fed source rolls by its terms, and its copy written before they bound its
-    copies, or by an earlier build, carries neither."""
+    """Fails when the passage's rolling check reads the copy's stamp and kind alone, or
+    counts every copy at a worker-fed source's addresses as rolling: such a copy carries
+    neither when written before its source's terms bound its copies, or by an earlier
+    build, so its source's window decides. Under a window nothing derived from it outlives
+    the request; a source whose terms bound nothing keeps the cache and the precedent; a
+    window that cannot be read counts as one. One registry read and one windows read."""
     passage["uri"], passage["metadata"] = WORKER, WORKER_UNSTAMPED
+    passage["windows"].window = window
     out = await _ask()
     await settle()
     assert out.source == "synthesized" and len(prec_env.llm.calls) == 1
-    assert passage["cache"].reads == 0 and passage["cache"].rows == {}
-    assert prec_env.inserts == []
+    assert passage["windows"].sources == [("ns", "threads")]
+    assert passage["windows"].reads == [["threads"]]
+    assert passage["cache"].reads == int(kept) and len(passage["cache"].rows) == int(kept)
+    assert len(prec_env.inserts) == int(kept)
 
 
 @pytest.mark.asyncio
-async def test_a_search_page_marks_each_hit_that_may_be_a_rolling_copy(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_an_ask_over_other_documents_reads_no_source(
+    prec_env: Any, passage: dict[str, Any]
 ) -> None:
-    """Fails when the page's documents read marks a hit as no rolling copy (`_rolling`,
-    which `any_rolling` then reads with no second read) by the copy's stamp and kind
-    alone: an unstamped copy at a worker-fed source's addresses is marked like a Drive
-    copy, and an ordinary page is not."""
-    stored = {DOC: DRIVE_UNSTAMPED, WORKER: WORKER_UNSTAMPED, PAGE: NOTES}
+    """Fails when the rolling check reads a source for a passage its row decides."""
+    for uri, metadata in [(DOC, DRIVE_UNSTAMPED), (PAGE, NOTES)]:
+        passage["uri"], passage["metadata"] = uri, metadata
+        await _ask()
+    assert passage["windows"].sources == [] and passage["windows"].reads == []
 
-    class _Shown:
-        def hides_address(self, *_a: Any, **_k: Any) -> bool:
-            return False
+
+class _Shown:
+    def hides_address(self, *_a: Any, **_k: Any) -> bool:
+        return False
+
+
+def _page(monkeypatch: pytest.MonkeyPatch, stored: dict[str, dict[str, Any]]) -> list[_SearchHit]:
+    """A search page of one hit at each address of `stored`, whose row holds its metadata,
+    with the documents read `fill` makes faked."""
 
     async def withheld_for(org: str, keys: Any) -> _Shown:
         return _Shown()
@@ -165,7 +227,7 @@ async def test_a_search_page_marks_each_hit_that_may_be_a_rolling_copy(
     monkeypatch.setattr(hit_documents.copy_freshness, "withheld_for", withheld_for)
     monkeypatch.setattr(hit_documents.documents, "page_documents", page_documents)
     monkeypatch.setattr(hit_documents.synced_from, "fill", no_origin)
-    hits = [
+    return [
         _SearchHit(
             source_uri=uri,
             chunk_idx=0,
@@ -177,12 +239,54 @@ async def test_a_search_page_marks_each_hit_that_may_be_a_rolling_copy(
         )
         for uri in stored
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_search_page_marks_its_hits_with_no_source_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the page's documents read reads a source, or marks a hit by more than
+    its row: a Drive copy is marked rolling and an ordinary page not, with no source read;
+    an unstamped copy at a worker-fed source's addresses is left to its source's window,
+    which `any_rolling` reads only when no other hit already answers, once."""
+    windows = _Windows(monkeypatch)
+    hits = _page(monkeypatch, {DOC: DRIVE_UNSTAMPED, WORKER: WORKER_UNSTAMPED, PAGE: NOTES})
     await hit_documents.fill("o", hits)
-    assert {h.source_uri: h._rolling for h in hits} == {DOC: True, WORKER: True, PAGE: False}
+    assert {h.source_uri: h._rolling for h in hits} == {DOC: True, WORKER: None, PAGE: False}
+    assert [h._unresolved for h in hits] == [None, WORKER_UNSTAMPED, None]
+    assert await hit_documents.any_rolling("o", hits) is True
     assert await hit_documents.any_rolling("o", hits[2:]) is False
+    assert windows.sources == [] and windows.reads == []
+    assert await hit_documents.any_rolling("o", hits[1:]) is False
+    assert windows.sources == [("ns", "threads")] and windows.reads == [["threads"]]
+    assert (hits[1]._rolling, hits[1]._unresolved) == (False, None)
 
 
-def test_a_drive_or_worker_fed_copy_may_be_rolling_and_a_page_may_not() -> None:
-    assert may_be_rolling_at(DOC, DRIVE_STAMPED) and may_be_rolling_at(DOC, DRIVE_UNSTAMPED)
-    assert may_be_rolling_at(WORKER, WORKER_UNSTAMPED)
-    assert not may_be_rolling_at(PAGE, NOTES)
+@pytest.mark.asyncio
+async def test_an_ask_reads_each_source_behind_its_worker_fed_copies_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rolling check reads a source per copy, or a window per source: two
+    copies of one worker-fed source and one of another take one registry read per source
+    and one windows read for both, and a copy whose source's terms bound it marks the page
+    rolling."""
+    windows = _Windows(monkeypatch)
+    windows.window = BOUNDED
+    stored = {
+        WORKER: WORKER_UNSTAMPED,
+        assigned_uri(THREADS.source_id, "conv-2"): WORKER_UNSTAMPED,
+        assigned_uri(MAIL.source_id, "msg-1"): {"source_kind": "mcp", "source_name": "mail"},
+    }
+    hits = _page(monkeypatch, stored)
+    await hit_documents.fill("o", hits)
+    assert await hit_documents.any_rolling("o", hits) is True
+    assert windows.sources == [("ns", "mail"), ("ns", "threads")]
+    assert windows.reads == [["mail", "threads"]]
+    assert [h._rolling for h in hits] == [True, True, True]
+
+
+def test_a_row_marks_a_drive_copy_and_leaves_a_worker_fed_one_to_its_window() -> None:
+    assert marked(DRIVE_STAMPED) and marked(DRIVE_UNSTAMPED) and not marked(NOTES)
+    assert not marked(WORKER_UNSTAMPED) and unresolved_at(WORKER, WORKER_UNSTAMPED)
+    assert not unresolved_at(PAGE, NOTES) and not unresolved_at(DOC, DRIVE_UNSTAMPED)
+    assert not unresolved_at(WORKER, {**WORKER_UNSTAMPED, "source_terms": "rolling"})

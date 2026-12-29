@@ -195,6 +195,9 @@ def test_a_copy_at_a_worker_fed_sources_addresses_is_under_its_window_stamped_or
     stamped = {**unstamped, "source_terms": "rolling"}
     assert rolling.may_be_rolling_at(own, unstamped)
     assert not rolling.may_be_rolling_at("notes/plan.md", unstamped)
+    # Only its source's window decides an unstamped one; a stamp decides with no read.
+    assert rolling.unresolved_at(own, unstamped) and not rolling.unresolved_at(own, stamped)
+    assert not rolling.unresolved_at("notes/plan.md", unstamped)
     week = rolling.Rolling(7, True, worker_fed=True)
     assert rolling.document_rolling(own, unstamped, fed, week) == week
     assert rolling.document_rolling(own, unstamped, fed, None) is None

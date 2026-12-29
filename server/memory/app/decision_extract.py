@@ -138,7 +138,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import discussion_reads
 from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.domain.removals import PRIVACY_CAUSES
-from server.knowledge.domain.rolling import Recorded, may_be_rolling_at
+from server.knowledge.domain.rolling import Recorded, marked
 from server.knowledge.domain.slack import MiningHold
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.llm import customer
@@ -3274,7 +3274,9 @@ async def _reconcile(
         t.rows_namespace,
         inp,
         settings.memory_decision_extract_restatement_top_k,
-        rolling=may_be_rolling_at(source.source_uri, source.metadata),
+        # A recorded rolling copy, or one its row marks; a worker-fed copy neither marks was
+        # refused unless its source's window read as none (`_rolling_refusal`).
+        rolling=state.rolling or marked(source.metadata),
     )
     names = cand.named_entities()
     # Every row the candidate writes carries the label of what it was read from.

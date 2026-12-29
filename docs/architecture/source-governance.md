@@ -369,16 +369,23 @@ bound its copies stay there
 `loom decisions extract` still refuses a copy of a rolling source before any
 model call: only the decision mining worker, which records each mined revision, mines one.
 Nothing else is kept apart from a copy:
-a `memory.ask` whose knowledge passages may be a rolling copy (any Drive copy and any
-copy at a worker-fed source's addresses, stamped or not, or one whose row was not read;
-`rolling.may_be_rolling_at`, which reads no source) skips the LLM response cache and
-stores no precedent, and the curator drafts no answer from such a copy
-(`rolling_source`). A query Loom composed from records can hold a rolling copy's words,
-which the search trace log would keep to its 180-day TTL and the query nodes with no
-TTL, so neither stores one unless its composer read those records as no copy that may
-be rolling. The restatement check of a mined decision reads the mined document by the
-response cache's test, so the statement of a decision mined from a Drive copy or a
-worker-fed copy is not stored. The name an entity
+a `memory.ask` whose knowledge passages may be a rolling copy (any Drive copy, stamped
+or not, a copy at a worker-fed source's addresses while its source's terms bound its
+copies, or one whose row was not read) skips the LLM response cache and stores no
+precedent, and the curator drafts no answer from such a copy (`rolling_source`). A
+search marks each hit from its row alone and reads no source; a copy at a worker-fed
+source's addresses that carries no stamp (`rolling.unresolved_at`) is judged by its
+source's window only where text derived from it would be kept, once per ask and once per
+curator draft step, with one registry read per source named and one read of their sync
+states and cards (`source_windows.resolve_rolling`); a source or window that cannot be
+read keeps nothing: the ask counts the copy as rolling, and the curator drafts nothing
+from it in that pass (`store_busy`). A query Loom composed from records can hold a
+rolling copy's words, which the search trace log would keep to its 180-day TTL and the
+query nodes with no TTL, so neither stores one unless its composer read those records as
+no rolling source's copy. The restatement check of a mined decision reads the mined
+document by the response cache's test, with the window its run already read, so the
+statement of a decision mined from a Drive copy, or from a worker-fed copy under its
+source's window, is not stored. The name an entity
 `memory.ask` follows, and the query the judge of a `quality` search writes from its hits'
 excerpts for its retry, are drawn from memories, and no read tells whether a memory
 holds a rolling copy's words, so neither is ever stored. A search that records itself
