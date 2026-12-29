@@ -188,8 +188,9 @@ with an input the tool's schema does not offer, ends the answer with
 An answer that goes beyond its asker hands its model no result holding an item its
 audience may not read: such a result is withheld whole and counted in the answer's
 coverage under `withheld.audience`
-([sinks for shared destinations](security.md#sinks-for-shared-destinations)). A named
-namespace the asker reads and the audience does not is never served to the answer: its
+([sinks for shared destinations](security.md#sinks-for-shared-destinations)). A
+namespace of the answer's candidates, named or from the default set, that the asker reads
+and the audience does not is never served to the answer: its
 tool calls count, in reads apart from their results, the candidates of it that rank onto
 their pages, and only the answer's coverage counts them, under `withheld.audience`. That
 count is the one read outside the answer's set: it serves nothing, runs only inside this

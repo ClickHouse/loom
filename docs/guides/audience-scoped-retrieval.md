@@ -280,9 +280,11 @@ An answer whose set holds a namespace with an active mirrored source carries
 
 A namespace of the answer's candidates, named or from the default set, that the asker
 reads and the audience does not is still searched apart for the answer's coverage, never
-for its model: the documents and memories in it that would
-have ranked onto a search's page are counted under `coverage.withheld.audience`, and a
-live source in it reads the `live` leg as skipped for the audience. So
+for its model: the documents and memories in it that would have ranked onto a search's
+page are counted under `coverage.withheld.audience`, and a ready live source with an
+approved spec in it marks the `live` leg skipped for the audience, or partly searched
+where a search's live section searched it whole, unless the request sent `live: false`.
+So
 `coverage.asker_note` tells the asker, and only the asker, that sources were left out; an
 asker whose extra namespaces hold nothing the audience lacks, or nothing that matched,
 gets no note. A live source is the exception: it is not read for the asker, so a ready

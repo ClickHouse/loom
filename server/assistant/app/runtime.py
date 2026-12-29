@@ -8,10 +8,11 @@ under the request's reach and its audience (docs/architecture/answer-sets.md). I
 under a token delegated from the caller's for that answer alone (`viewer` on each
 namespace of the set, the audience when one narrows it, consumer `loom-assistant`, ended
 with the caller's token, subject or sign-in session), presented to Loom on every native
-tool call (docs/architecture/assistant.md). The named namespaces the caller reads and the
-audience does not are the answer's cut (`_audience_cut`): never read for it, counted
-apart by its tool calls, so only the answer's coverage says the audience withheld
-something. Spend, slots and the ledger row stay on the home namespace.
+tool call (docs/architecture/assistant.md). The candidates, named or from the default
+set, that the caller reads and the audience does not are the answer's cut
+(`_audience_cut`): never read for it, counted apart by its tool calls, so only the
+answer's coverage says the audience withheld something. Spend, slots and the ledger row
+stay on the home namespace.
 """
 
 from __future__ import annotations

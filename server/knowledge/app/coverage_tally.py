@@ -45,7 +45,7 @@ import logging
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from server.auth import fail_closed, namespace_labels, reach
 from server.auth.context import current_auth
@@ -296,22 +296,23 @@ def carried(org: str, *, besides: Collection[str], cap: int) -> tuple[str, ...]:
 
 async def apart[T](read: Awaitable[T]) -> T | None:
     """`read`, a count of the answer's cut, run apart from its request in a task of its
-    own: its label scopes are built, their gates checked and their items loaded in memos
-    of their own (`namespace_labels.scopes_apart`), with the whole item budget, each item
-    checked as for a read that serves none of its rows (`per_item_scope.checking_rows`),
-    so no check marks the request a mirrored read and no per-item row it leaves out is
-    counted for the request; they note no row served (`request_work.uncollected`), no
-    namespace on the request's reach (`reach.noted_apart`) and nothing on its open count,
-    which a tally of the block's own takes; its degradation notes stay inside it; and a
-    check it could not verify leaves the request's answer verified
-    (`fail_closed.noting_unverified`), as `namespace_labels.scope_apart` reads a count's
-    scope. None when `read` raised or such a check could not verify: a count that may
-    have missed rows counts nothing."""
+    own. Its label scopes are built, their gates checked and their items loaded in memos
+    of their own (`namespace_labels.scopes_apart`), with the whole item budget. It reads
+    the per-item rows the request serves, under the request's per-item scope, but checks
+    their items as a read that serves none of them (`PerItemScope.checks_rows`): no check
+    marks the request a mirrored read, and nothing it leaves out is counted for the
+    request's per-item entry. It notes no row served (`request_work.uncollected`), no
+    namespace on the request's reach (`reach.noted_apart`) and nothing on the request's
+    open count, since a tally of its own takes it; its degradation notes stay inside it;
+    and a check it could not verify leaves the request's answer verified
+    (`fail_closed.noting_unverified`). None when `read` raised or such a check could not
+    verify: a count that may have missed rows counts nothing."""
 
     async def isolated() -> T | None:
+        scope = replace(per_item_scope.current(), checks_rows=True)
         with (
             request_work.uncollected(),
-            per_item_scope.checking_rows(serves=False),
+            per_item_scope.bound(scope, carries=False),
             namespace_labels.scopes_apart(),
             reach.noted_apart(),
             collect(),
