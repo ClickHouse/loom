@@ -284,6 +284,7 @@ def _audio(
     field: str = "recorded_samples",
     split: bool = False,
     named: bool = False,
+    suffix: str = "",
 ) -> tuple[str, ...]:
     text = {
         "src/main.py": (
@@ -300,6 +301,11 @@ def _audio(
             "    return publish",
             "    return session\n\ndef next_step(session):\n    return publish",
         )
+    if suffix:
+        text = {
+            p: t.replace("prepare", "prepare_" + suffix).replace("publish", "publish_" + suffix)
+            for p, t in text.items()
+        }
     if named:
         text = {p: t.replace("publish", "receive_samples") for p, t in text.items()}
     catalog = _calls(
@@ -610,3 +616,16 @@ def test_a_setting_cannot_trigger_an_unverified_read(statement: str, paired: boo
     read.assert_not_called()
     eager = cat.with_sources(_TEXT, expected_commit=_COMMIT)
     assert eager and not eager.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("suffix", ["samples", "monitor", "session", "receive"])
+def test_shared_helper_words_cannot_disambiguate_delivery(suffix: str) -> None:
+    assert not _audio(suffix=suffix)
+
+
+def test_reported_recipient_can_have_a_modifier_and_repeat_the_input() -> None:
+    query = _DELIVERY.replace("the monitor receive", "the output monitor receive")
+    assert not _audio(query=query)
+    assert not _audio(
+        query=query.replace("monitor attached", "monitor attached for recorded samples")
+    )
