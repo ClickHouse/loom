@@ -3790,9 +3790,10 @@ the public fallback. No reranking provider receives the provisional pools.
   leaves the request unmarked too. A plan for that check that cannot be prepared marks
   the request all the same, and a check whose read fails admits nothing. A call
   addressed by a row's id that answers as for an id no namespace holds serves no row, so
-  the marks set since its lookup by the id began are dropped and its answer carries no
-  flag ([which reads](access-lists.md#which-reads-serve-per-item-content)). The costs
-  are accepted:
+  the marks set since its lookup by the id began are dropped and its answer carries the
+  flag only for a mark set before that lookup
+  ([which reads](access-lists.md#which-reads-serve-per-item-content)). The costs are
+  accepted:
   - `knowledge.reads` names no address a marked request read, a namespace document's
     included;
   - every marked knowledge read drops out of `cost.summary` by `user_id`, `operation`
