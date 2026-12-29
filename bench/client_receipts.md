@@ -85,11 +85,13 @@ File and blob numbers are aliases valid only within one receipt.
   out-of-range result can still deliver other ranges.
 - `rereads` counts a local read once if it overlaps earlier delivered
   source. Supported local results are numbered `Read` output, a literal
-  single-file `cat` or `sed -n` line range. A pointer alone is no source
-  delivery. Compaction and edits clear earlier deliveries. Changed files,
-  ambiguous parallel reads, failed or unsupported shell commands and spills make
-  coverage incomplete. Inspect `unknown_spans` and leave `rereads` null
-  in that case. Zero is meaningful for a complete no-call stream.
+  single-file `cat` or `sed -n` line range. A native `Read` can number the
+  empty field after a final newline. The collector excludes that extra row
+  only when the preceding lines match the end of the Git blob exactly.
+  A pointer alone is no source delivery. Compaction and edits clear earlier
+  deliveries. Changed files, ambiguous parallel reads, failed or unsupported
+  shell commands and spills make coverage incomplete. Inspect `unknown_spans`
+  and leave `rereads` null in that case. Zero is meaningful for a complete no-call stream.
 - A cut stream keeps any observed price and reports `stream_complete: false`.
   Mixing sessions or appending a second terminal result is an error.
 

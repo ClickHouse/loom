@@ -54,7 +54,8 @@ def _command(command: str, content: str) -> tuple[str, int, str]:
 def _numbered(content: str) -> tuple[int, str]:
     lines: list[str] = []
     first = 0
-    for line in _lines(content):
+    # Keep CR bytes until the final numbered row has been checked against Git.
+    for line in content.removesuffix("\n").split("\n"):
         match = _NUMBERED.fullmatch(line)
         if not match:
             if line.startswith("<system-reminder>"):
@@ -119,7 +120,7 @@ class Spans:
         self._local.clear()
         self.events.append({"kind": "reset"})
 
-    def _source(self, path: str, local: bool) -> tuple[str, list[str]]:
+    def _source(self, path: str, local: bool) -> tuple[str, str]:
         if not isinstance(path, str) or not path or ".." in Path(path).parts:
             raise ValueError("invalid file path")
         path = (self.root / path).relative_to(self.root).as_posix()
@@ -135,22 +136,45 @@ class Spans:
                 "diff", "--quiet", "--no-ext-diff", "--no-textconv", self.revision, "--", path
             )
         self._blobs.setdefault(blob, str(len(self._blobs)))
-        return self._blobs[blob], _lines(self._git("cat-file", "blob", blob))
+        return self._blobs[blob], self._git("cat-file", "blob", blob)
+
+    def _verified(self, path: str, start: int, end: int) -> None:
+        """Observe only the physical lines verified against the pinned file."""
 
     def _record(
-        self, path: str, start: int, end: int, text: str, *, local: bool, stripped: bool = False
+        self,
+        path: str,
+        start: int,
+        end: int,
+        text: str,
+        *,
+        local: bool,
+        stripped: bool = False,
+        native_read: bool = False,
     ) -> None:
         if not isinstance(path, str) or not isinstance(text, str):
             raise ValueError("missing path or body")
         if type(start) is not int or type(end) is not int or not 1 <= start <= end:
             raise ValueError("invalid source range")
-        blob, lines = self._source(path, local)
+        blob, source = self._source(path, local)
+        lines = _lines(source)
+        # Read can number the empty field after a final LF. Its preceding rows
+        # must reach the end of the blob verbatim, including that LF.
+        if (
+            native_read
+            and start < end == len(lines) + 1
+            and text.endswith("\n\n")
+            and (source == text[:-1] if start == 1 else source.endswith("\n" + text[:-1]))
+        ):
+            text = text[:-1]
+            end -= 1
         expected = lines[start - 1 : end]
         if stripped:
             expected = [line.strip() for line in expected]
         if end > len(lines) or expected != _lines(text):
             raise ValueError("body does not match revision")
         path = (self.root / path).relative_to(self.root).as_posix()
+        self._verified(path, start, end)
         file = self._files.setdefault(path, str(len(self._files)))
         self.events.append(
             {
@@ -373,7 +397,14 @@ class Spans:
                     start, text = _numbered(_text(content))
                 else:
                     path, start, text = _command(args["command"], _text(content))
-                self._record(path, start, start + len(_lines(text)) - 1, text, local=True)
+                self._record(
+                    path,
+                    start,
+                    start + len(_lines(text)) - 1,
+                    text,
+                    local=True,
+                    native_read=name == "Read",
+                )
             elif match := _PREFIX.fullmatch(name):
                 self._answer(match[1], args, _text(content))
             elif name.startswith("mcp__") or name in (
