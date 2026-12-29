@@ -310,14 +310,18 @@ async def edges_of_source(
     *,
     after: tuple[str, str] = ("", ""),
     limit: int,
+    uri_suffix: str = "",
     ch: _CHClient | None = None,
 ) -> list[LineageEdge]:
     """The extractor's edges in `namespace` citing `source_name`'s documents of the same
-    namespace, any state but `deleted`, in (memory_key, source_uri) order past `after`, at
-    most `limit`: one keyset page over the table's sort-key prefix."""
+    namespace whose address ends in `uri_suffix` (a mirrored source's `#<id>`, by which a
+    mirror's documents are its own), any state but `deleted`, in (memory_key, source_uri)
+    order past `after`, at most `limit`: one keyset page over the table's sort-key
+    prefix."""
     rows = await (ch or _default_client()).query_all(
         f"""SELECT {_COLUMNS} FROM loom.decision_sources FINAL
         WHERE {_PREFIX} AND doc_namespace = {{ns:String}} AND source_name = {{name:String}}
+          AND endsWith(source_uri, {{suffix:String}})
           AND state != 'deleted' AND (memory_key, source_uri) > ({{key:String}}, {{uri:String}})
         ORDER BY memory_key, source_uri
         LIMIT {{lim:UInt32}}""",
@@ -325,6 +329,7 @@ async def edges_of_source(
             "org": org,
             "ns": namespace,
             "name": source_name,
+            "suffix": uri_suffix,
             "key": after[0],
             "uri": after[1],
             "lim": limit,

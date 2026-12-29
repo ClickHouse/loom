@@ -23353,34 +23353,43 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 949. **A user erasure rewrites the `subject` and `impersonated_by` columns and the
      `subject` and `read_user_id` entries that name the user on every ledger row of the
-     org, by the statement of the build that runs its step** (no migration; the stored
-     form is a `loom.agent_events` or `loom.agent_events_private` row): N's step selects
-     a row by the `user_id` that is the user's id, the `subject` `user:<id>` or the
-     `audience` that names the user, as N-1's does, and also by a `subject` that does
-     not start with `user:` and is a spelling that names the user and nobody else (the
-     user's id, the login handle of their account, active or deactivated, or, where
-     their id is that handle, a verified email of that account that no other account
-     holds, or, while their account holds a verified email, an address they hold as a
-     verified alias that no other account holds; an email their account stores
-     unverified is one only as such an alias), in any letter case, by an
-     `impersonated_by` that is such a spelling on a row whose `subject` is the user's
-     own `user:<id>` or no end user's, and by an entry under `subject`, `read_user_id`,
-     `out_subject` or `out_read_user_id` whose value is such a spelling, alone or after
-     `user:`, in any letter case, whole or as the ledger stored it (the first 199
-     characters and `…` of a value of more than 200). On a row it selects by its
-     `subject` or its `impersonated_by`, N writes `<erased>` over that column and over
-     what the row pointed at, and keeps a `user_id` that is not the user's id. On a row
-     it selects by an entry alone, N writes `<erased>` over each such entry and over
-     `_sha256`, and keeps the caller's `user_id` and `subject`, the `memory_key` and
-     every other entry. N-1's step selects by the `user_id`, the `subject` `user:<id>`
-     and the `audience`. Each build's step runs its own statement and both builds read a
-     rewritten column or entry as any other value: nothing is gated. Where N's form is
-     wanted for an erasure, request it once every replica runs N: a request made after
-     an erasure of the same user selects by the spellings its step reads when it runs. A
-     rollback needs no step and rewrites nothing back.
-     `tests/unit/test_ledger_scrub_args.py`, `tests/unit/test_alias_erasure.py` and
-     `tests/integration/test_erasure.py` check N; the mixed-version gate does not check
-     this rule.
+     org, and deletes the newest-call rows of the subjects that name them, by the
+     statement of the build that runs its step** (no migration; the stored form is a
+     `loom.agent_events` or `loom.agent_events_private` row and a
+     `loom.subject_last_seen` row): N's step selects a row by the `user_id` that is the
+     user's id, the `subject` `user:<id>` or the `audience` that names the user, as
+     N-1's does, and also by a `subject` that does not start with `user:` and is a
+     spelling that names the user and nobody else (the user's id, the login handle of
+     their account, active or deactivated, or, where their id is that handle, a verified
+     email of that account that no other account holds, or, while their account holds a
+     verified email, an address they hold as a verified alias that no other account
+     holds; an email their account stores unverified is one only as such an alias), in
+     any letter case, by an `impersonated_by` that is such a spelling on a row whose
+     `subject` is the user's own `user:<id>` or no end user's, and by an entry under
+     `subject`, `read_user_id`, `out_subject` or `out_read_user_id` whose value is such
+     a spelling, alone or after `user:`, in any letter case, whole or as the ledger
+     stored it (the first 199 characters and `…` of a value of more than 200). On a row
+     it selects by its `subject` or its `impersonated_by`, N writes `<erased>` over that
+     column and over what the row pointed at, and keeps a `user_id` that is not the
+     user's id. On a row it selects by an entry alone, N writes `<erased>` over each
+     such entry and over `_sha256`, and keeps the caller's `user_id` and `subject`, the
+     `memory_key` and every other entry. N-1's step selects by the `user_id`, the
+     `subject` `user:<id>` and the `audience`. N's `subject_last_seen.delete` deletes
+     the rows of `loom.subject_last_seen` whose `subject` is `user:<id>` or does not
+     start with `user:` and is, in any letter case, such a spelling, and runs before the
+     steps that delete the user's aliases, while the list holds them; N-1's deletes the
+     row of `user:<id>` and runs after them. The saga records a step by its name, so a
+     saga one build began and the other resumes runs the step once, by the statement of
+     the build that runs it; where N resumes a saga that N-1 carried past the steps that
+     delete the user's aliases, N's step reads the list as the directory holds it then,
+     with no alias address. Each build's step runs its own statement and both builds
+     read a rewritten column or entry as any other value: nothing is gated. Where N's
+     form is wanted for an erasure, request it once every replica runs N: a request made
+     after an erasure of the same user selects by the spellings its step reads when it
+     runs. A rollback needs no step and rewrites nothing back.
+     `tests/unit/test_ledger_scrub_args.py`, `tests/unit/test_alias_erasure.py`,
+     `tests/unit/test_erasure_repo.py` and `tests/integration/test_erasure.py` check N;
+     the mixed-version gate does not check this rule.
 
 950. **Citation credits** (`loom.citation_credits`, migration `476_citation_credits.sql`):
      N-1's erasure saga has no step for the table, and neither its census nor its
@@ -27187,17 +27196,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       window and N-1's removes whatever the copy's age, since N-1 reads no window for a
       worker-fed source; the worker's next put writes it again. N mines a worker-fed source under a
       window only on a switch an admin set, and a mirrored one not at all, refusing its
-      switch on (`BAD_CONFIG` naming `mine_decisions`), since its decisions live in the
-      mirror, which the window's purge does not reach; N-1 reads no window when it mines,
-      so during the roll it mines a namespace one on its origin's default and records no
-      copy range for it, and N's next sweep stamps those decisions due at once, since no
-      range keeps them: model calls spent on decisions N removes. A switch on that N-1
+      switch on (`BAD_CONFIG` naming `mine_decisions`); N-1 reads no window when it mines,
+      so during the roll it mines a namespace one on its origin's default and a mirrored
+      one on its switch, into the mirror, and records no copy range for either. While an
+      N-1 process may write, judged by the heartbeats of processes below the gate, kept
+      once they stop, plus the live window and the shutdown drain, N's sweep counts no read
+      of a worker-fed source's edges as complete, so a read that reaches the last edge, in
+      the namespace or the mirror, is followed by another from the first, and N stamps
+      those decisions due at once, since no range keeps them: model calls spent on
+      decisions N removes. A switch on that N-1
       takes over that default writes nothing, so N mines the source only once an admin
-      sends it to N. N-1 also mines a mirrored one on its switch, into the mirror; N's
-      sweep stamps no decision in a mirror, so those, like a mirrored source's decisions
-      mined before a window bounded its copies, stay: once a copy is purged, the decision
-      cascade hands each to an item of the list that still cites it, or keeps it with no
-      governing item. The answer fields `mail_terms_line`, `external_senders_effective`,
+      sends it to N. N's sweep also stamps the decisions a mirrored source mined into the
+      mirror before a window bounded its copies, and the decision cascade purges them with
+      the window. The answer fields `mail_terms_line`, `external_senders_effective`,
       the `applied` of `knowledge.source.update`, which names the stamp of a card edit that
       adds a mailbox and which N-1 leaves out, and, on list and inspect, the stored sender
       fields, the commit counts and a thread part's `omitted_bodies`, `external_left_out`

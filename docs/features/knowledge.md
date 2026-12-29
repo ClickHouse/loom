@@ -780,19 +780,31 @@ one. **Reconnect** and **Disconnect** each ask for confirmation: both stop your 
 sources that use that connection and retire their imported copies, so add the sources
 again after reconnecting. A connection that is stored but cannot be used now shows as Not
 usable and offers Disconnect, and Reconnect where the provider is configured, since
-connecting again replaces it the same way. Connections belong to your signed-in account
-in the current organization, independently of the namespace selected in the dashboard.
-The deployment must have that provider's OAuth application configured. Only a single
-sign-on sign-in can connect accounts: a connection holds a credential to another service, a
-password sign-in is a one-year token with no revocable sign-in session, and a minted token
-is no sign-in at all. With either, the page says to sign out and sign in with single
-sign-on, or, where the sign-in page offers none, to ask an admin to set it up as [single
-sign-on](../operations/sso.md) describes.
+connecting again replaces it the same way. When the provider refuses the consent (you or
+an admin declined, the app is not allowed in your workspace, or the provider did not
+accept the access Loom asks for), the page returns to that provider's row and says
+`<Provider> refused the connection: <reason>`: the provider's own description, when it
+gave one, with its OAuth error code when it is a registered one, and a short hint for the
+common codes. When the provider failed (`server_error` or `temporarily_unavailable`), the
+row says `<Provider> could not finish the sign-in: <reason>` and to try again later. The
+reason shows once, on that return, until you leave the page or a refresh finds the
+provider newly connected (a refused reconnect keeps it beside the Connected status): Loom
+does not store it, so a reload no longer shows it. Connections belong to your signed-in
+account in the current organization, independently of the namespace selected in the
+dashboard. The deployment must have that provider's OAuth application configured. Only a
+single sign-on sign-in can connect accounts: a connection holds a credential to another
+service, a password sign-in is a one-year token with no revocable sign-in session, and a
+minted token is no sign-in at all. With either, the page says to sign out and sign in
+with single sign-on, or, where the sign-in page offers none, to ask an admin to set it up
+as [single sign-on](../operations/sso.md) describes.
 
 [`connection.list`](../reference/operations/connection.md#connectionlist) returns a
 `connect_url` that opens this page on the named provider. Browser consent returns to the
 page without OAuth parameters. API clients receive the JSON callback result unless
-their HTTP `Accept` header prefers `text/html` over `application/json`.
+their HTTP `Accept` header prefers `text/html` over `application/json`. A consent the
+provider refused answers them 422 `CONNECTION_UNAVAILABLE` with
+`reason: provider_refused` and the provider's reason
+([errors](../reference/errors.md#common-errors-and-what-to-do)).
 
 `loom connect google`, `loom connect notion` and `loom connect linear` print the
 server's dashboard link for your account. They use the session from `loom login`;
@@ -3446,8 +3458,16 @@ another than the open one: **Check** sends the dry run and lists each part's che
 **Save** stores the version. The section lists each approved composite read to every
 reader of the namespace, and each pending version to its admins with **Approve** and
 **Discard this version**; an approved one has **Remove**. The pending versions and these
-actions show only when the Catalogue's read took the caller as the namespace's admin (it
-did not ignore `lint`).
+actions show only when both the Catalogue's read (it did not ignore `lint`) and the list's
+own answer (it did not name `include_pending` in `applied`) took the caller as the
+namespace's admin. The two differ for a platform admin who lacks the admin role on the
+namespace, such as a restricted namespace without their admin grant: the Catalogue counts
+every platform admin as the namespace's admin, while the list serves pending versions, and
+the composite ops act, only for a caller with the admin role there. The section then says
+"Changing composite reads needs the admin role on this namespace, which this read did not
+find for you." ("collection" in a collection) and shows even when the list is empty. When
+the Catalogue's own read ignored `lint`, the tab shows its notice in place of this line
+([the Catalogue tab](dashboard.md#document-sources)).
 
 Without `dry_run` a declaration whose parts all pass is stored as `pending` under its
 digest: the hash of its description and its declaration, without the name, so the same
@@ -4729,10 +4749,12 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   that holds someone in `losing_reach`, a reader grant on the survivor's own namespace,
   never a child of it, with the other sources at and under it that every reader of their
   namespace reads, in the namespaces you read, and their item counts, those retiring left
-  out, and the acknowledgement renewal `grants.create` takes with it (`renewal`). Each is
-  confirmed on its own, with **Grant** in the dialog after a prompt that says what it
-  opens, or with `grants.create`, which renews and records it as any grant, and a dry run
-  after it lists no one;
+  out, and the acknowledgement renewal `grants.create` takes with it (`renewal`). Sources
+  of a namespace whose grant cannot be verified are left out, and the answer says so in
+  `degraded` (`identity: source_opens_unverified`): the dialog then says a grant may open
+  more sources than listed. Each offer is confirmed on its own, with **Grant** in the
+  dialog after a prompt that says what it opens, or with `grants.create`, which renews
+  and records it as any grant, and a dry run after it lists no one;
 - `retiring`: per registration, the items it holds, those the survivor holds too and
   those only it holds (`only_here`, each named in `only_here_named` only where its list
   admits you and a read serves it), and for a per-item copy the labelled and kept rows
@@ -6007,10 +6029,12 @@ namespace admin turns it on or off with `mine_decisions` sent alone or with `min
 (`OVERLOADED`, `rollout_incomplete` until every live process mines such a source); the
 source card says who reads its decisions. `knowledge.source.update` refuses `true` for a
 person's connected account and for a mirrored or observed rolling Drive source
-(`BAD_CONFIG`). A source of the `crawl` credential mode takes no kind options, so it is a
-rolling Drive source, and the update also refuses `false` named alone there
-(`BAD_CONFIG`): the switch changes nothing, and an update of such a source registers it
-again.
+(`BAD_CONFIG`); the decisions such a source mined into the mirror before a window bounded
+its copies, while an org admin's terms attestation held, say, are purged with the window
+as a rolling source's are ([rolling Drive sources](#rolling-drive-sources)). A source of
+the `crawl` credential mode takes no kind options, so it is a rolling Drive source, and
+the update also refuses `false` named alone there (`BAD_CONFIG`): the switch changes
+nothing, and an update of such a source registers it again.
 
 Nobody has to confirm a row: an unpinned extracted row is served as it is, and a later
 write of the document revises or retires the extractor's own rows. A frozen row (pinned,
@@ -6071,13 +6095,13 @@ included, mines nothing and reads off with reason `rolling`, until an admin sets
 `mine_decisions: true` on `knowledge.source.update` or on a later assignment sets it, also
 when its default stored it on. A mirrored one under such a window mines nothing whatever
 its switch, its mining view says why in `not_mined`, and turning it on is refused
-(`BAD_CONFIG`), at an assignment and its preview too: its decisions live in the
-namespace's mirror, where the window's purge removes none of them. Decisions it mined
-there before a window bounded its copies stay: once a copy is purged, the decision cascade
-hands each to an item of the list that still cites it, or keeps it with no governing item.
-The setting is live (`loom settings set
-knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no stored
-source.
+(`BAD_CONFIG`), at an assignment and its preview too. The decisions it mined into the
+namespace's mirror before a window bounded its copies are purged with the window: the
+rolling sweep stamps each, and the decision cascade purges it rather than hand it to
+another item of the list
+([rolling sources](../architecture/source-governance.md#rolling-sources)). The setting is
+live (`loom settings set knowledge_mine_decisions_default_origins meeting,chat`), and
+changing it changes no stored source.
 
 A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
 the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the
@@ -7309,7 +7333,13 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   or changed: its `audio_hours_per_window` and `window_days` are null, `fits` is true,
   and only the first sync is projected. A read that fails otherwise answers no
   `transcription` and `transcription_unread: true`; the dry run or check answers as it
-  would without it. A connected source answers none.
+  would without it. A connected source's probe lists as its owner and answers no count
+  of what it lists ([access follows the source](../architecture/document-sources.md#access-follows-the-source)),
+  so its media are never counted: its dry run and its owner's check answer `transcription`
+  only when `route` is `none` (no transcriber takes them) or `unpriced` (the files a
+  remote route with no price takes are not transcribed), with no file counted and 0
+  hours, and none on any other route. An administrator's check of another person's connected source
+  answers none.
   `loom knowledge source add --dry-run` prints it as sentences on standard error after
   the answer, `loom knowledge source check` after its text, and the dashboard under the
   check's result, a quota the window passes as a warning.

@@ -4751,6 +4751,64 @@ settings:
   # time, with their int8 vectors. [live]
   # content_relist_page_rows: 10000
 
+  # Seconds between passes of the embedding drain, which sends each content shard's
+  # queued chunks to the content embedder and steps the namespaces that change model
+  # (docs/architecture/content-shards.md#the-embedding-drain). [restart]
+  # content_embed_drain_interval_seconds: 10
+
+  # Seconds one embedding drain pass may run: each shard's turn takes an even share of
+  # what is left. A sync turn's backpressure leaves out an org's backlog on a shard read
+  # over less (docs/architecture/content-shards.md#backpressure). [restart]
+  # content_embed_drain_pass_seconds: 300
+
+  # Seconds a shard's embedding drain lease, and the lease of the model switches' steps,
+  # live past their last renewal. [restart]
+  # content_embed_drain_lease_ttl_seconds: 30
+
+  # Most chunks one drain batch sends to the embedder, whose keys it unwraps in one
+  # statement. [live]
+  # content_embed_drain_batch_chunks: 1000
+
+  # Queued chunks a shard's drain reads ahead: its round-robin runs over as many orgs as
+  # this holds a batch of, reads each an even share at a time, at least a batch, and
+  # moves on to the next orgs once it picked this many. [live]
+  # content_embed_drain_read_chunks: 10000
+
+  # Tokens a round of the drain's round-robin gives each org with queued chunks, times
+  # its weight (`/v1/admin/content_embedding.set`): with a chunk, the most an org takes
+  # ahead of its share. [live]
+  # content_embed_drain_quantum_tokens: 8192
+
+  # Seconds the drain keeps its read of the tokens an org with a daily embedding budget
+  # was sent today, beside the tokens it sent since: each process draining one of the
+  # org's shards may send what was left at its read, so P of them may pass the budget by
+  # P - 1 times that, plus a batch each. [live]
+  # content_embed_budget_read_seconds: 60.0
+
+  # Hours of its drain share an org's queued chunks may hold before a sync turn of its
+  # sources in content namespaces pauses
+  # (docs/architecture/content-shards.md#backpressure). [live]
+  # content_embed_backlog_pause_hours: 6.0
+
+  # Hours an org's oldest open extraction job (an upload or a transcription) may wait
+  # before a sync turn of its sources in content namespaces pauses. [live]
+  # content_extract_backlog_pause_hours: 1.0
+
+  # Sync turns of one org's sources in content namespaces that the cell runs at once;
+  # `knowledge_source_sync_concurrency` stays the cap of one process. [live]
+  # content_sync_org_turns: 4
+
+  # Files past which one query of a reconciliation turn of a Drive source in a content
+  # namespace is cut, at the first page whose files then hold more than one stamp; the
+  # next turn lists on from where it stopped
+  # (docs/architecture/content-shards.md#change-feeds). [live]
+  # content_source_reconcile_query_files: 5000
+
+  # Changes one turn of a Drive source in a content namespace reads from its change
+  # list, up to the page that passes it; the next turn reads on from where it stopped.
+  # [live]
+  # content_source_feed_changes_per_turn: 10000
+
   # --- outbound screen (answers bound for an audience wider than the asker) ---
 
   # Screen assistant answers bound for an audience wider than the asker, with the email,

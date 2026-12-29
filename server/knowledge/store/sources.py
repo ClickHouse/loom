@@ -3267,6 +3267,8 @@ _CONTAINER = "JSONExtractString(metadata, 'source_container')"
 # `revisions_at`.
 _PAGE_RANGE = "source_uri > {after:String} AND source_uri <= {last:String}"
 _LISTED = "source_uri IN (SELECT source_uri FROM listed)"
+# The copies of the store's files `copies_of_files` names.
+_FILES = "JSONExtractString(metadata, 'ingested_from') IN (SELECT file_id FROM files)"
 # A read in key order stops near its LIMIT only in blocks of one granule of
 # loom.documents (index_granularity 64) and without buffering: by default each part's
 # first block runs to max_block_size rows, and buffering reads further ahead.
@@ -3419,19 +3421,51 @@ async def revisions_at(
     found: list[dict[str, str]] = []
     with decision_reads():
         for i in range(0, len(wanted), REVISIONS_PAGE):
-            listed = ExternalData(
-                file_name="listed",
-                data="\n".join(
-                    json.dumps({"source_uri": u}) for u in wanted[i : i + REVISIONS_PAGE]
-                ).encode(),
-                fmt="JSONEachRow",
-                structure=["source_uri String"],
-            )
+            listed = _external("listed", "source_uri", wanted[i : i + REVISIONS_PAGE])
             rows = await _copy_rows(
                 client, _LISTED, params, access=access, pictures=False, listed=listed
             )
             found += await _with_liveness(client, rows, _LISTED, params, "only", listed)
     return found
+
+
+async def copies_of_files(
+    org: str,
+    namespace: str,
+    tag: str,
+    file_ids: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, str]]:
+    """The searchable copies of the store's `file_ids` (the item each was ingested from), as
+    `revisions_at` answers them, for a caller that knows a file by its id alone: two
+    statements per `REVISIONS_PAGE` ids, the copies by id and their live chunk keys by
+    address. The ids travel as the external table `files`, as `revisions_at`'s addresses
+    do."""
+    client = ch or _default_client()
+    params = _revision_params(org, namespace, tag, False)
+    wanted = sorted(set(file_ids))
+    found: list[dict[str, str]] = []
+    with decision_reads():
+        for i in range(0, len(wanted), REVISIONS_PAGE):
+            ids = _external("files", "file_id", wanted[i : i + REVISIONS_PAGE])
+            rows = await _copy_rows(
+                client, _FILES, params, access=False, pictures=False, listed=ids
+            )
+            if rows:
+                at = _external("listed", "source_uri", sorted({r["source_uri"] for r in rows}))
+                found += await _with_liveness(client, rows, _LISTED, params, "only", at)
+    return found
+
+
+def _external(name: str, column: str, values: list[str]) -> ExternalData:
+    """`values` as the external table `name` of one String `column`."""
+    return ExternalData(
+        file_name=name,
+        data="\n".join(json.dumps({column: v}) for v in values).encode(),
+        fmt="JSONEachRow",
+        structure=[f"{column} String"],
+    )
 
 
 async def copy_titles(

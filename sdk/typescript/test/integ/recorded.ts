@@ -1,8 +1,8 @@
 /**
  * What the per-item cases share: the Loom they run against (`LOOM_BASE_URL`, `LOOM_API_KEY`), a
- * session protection handle, and an Agent with a record of each op request it sends. A case reads
- * from the record the read mark and the `include_per_item` a request carried, and whether its
- * answer is marked `mirrored` or names a field in `ignored_args`.
+ * session protection handle, which the audience case binds too, and an Agent with a record of each
+ * op request it sends. A case reads from the record the read mark and the `include_per_item` a
+ * request carried, and whether its answer is marked `mirrored` or names a field in `ignored_args`.
  */
 import { Agent } from "../../src/agent.js";
 import type { AutomaticPerItem } from "../../src/per-item.js";

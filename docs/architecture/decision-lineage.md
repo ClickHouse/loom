@@ -1868,6 +1868,14 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   orphaned: no reader is admitted to it, and its collection's admins may delete it
   ([the orphaned purge](#the-orphaned-purge)). A later version carries `origin_item`
   forward.
+- **Rolling window.** A per-item source whose copies a rolling window bounds mines nothing
+  (`mining.refusal`, `mining.window_refuses`). The decisions it mined into the mirror
+  before the window applied, while an org admin's terms attestation held, say, are
+  stamped `rolling_expired` by the governance pass's rolling leg, as a rolling source's
+  decisions in its namespace are: the leg reads the mirror's edges of the source's name
+  whose address ends in its id, and the cascade decides each by the rules of
+  [terms causes](#terms-causes), which purge it rather than hand it to another item
+  ([rolling sources](source-governance.md#rolling-sources)).
 - **Chat notices.** A per-item chat source's channels are held to the notice its
   members were told as any chat source's are: its notice names mining by the switch in
   its controls, and turning that switch on holds each read channel told a notice without

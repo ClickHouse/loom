@@ -172,20 +172,46 @@ async def test_callers_filter_the_winning_version_before_ranking() -> None:
     )
     query, params = ch.calls[0]
     sql = _norm(query)
-    assert "FROM loom.code_edges FINAL WHERE org = {org:String} AND namespace = {ns:String}" in sql
-    assert "to_symbol_id IN {ids:Array(String)}" in sql
-    assert "argMax" not in sql and "GROUP BY" not in sql and "PREWHERE" not in sql
-    assert "arraySlice(site_ranges, 1, 33) AS site_ranges" in sql
+    # Key columns alone ahead of FINAL; the newest version's checks after it.
     assert (
-        "AND is_live = 1 AND confidence >= {minc:Float32} AND indexed_commit = {source_revision:String} ORDER BY"
-        in sql
-    )
+        "FROM loom.code_edges FINAL PREWHERE org = {org:String} AND namespace = {ns:String} "
+        "AND to_symbol_id IN {ids:Array(String)} AND edge_kind IN {kinds:Array(String)} "
+        "WHERE is_live = 1 AND confidence >= {minc:Float32} "
+        "AND indexed_commit = {source_revision:String} ORDER BY"
+    ) in sql
+    assert "argMax" not in sql and "GROUP BY" not in sql and "SETTINGS" not in sql
+    assert "arraySlice(site_ranges, 1, 33) AS site_ranges" in sql
     assert (
         "from_symbol_id, edge_kind LIMIT {caller_sites:UInt32} BY from_symbol_id LIMIT {limit:UInt32}"
         in sql
     )
-    assert "optimize_move_to_prewhere_if_final = 0" in sql
     assert params["caller_sites"] == 3 and params["ids"] == ["x", "y"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "paths",
+    [
+        {"tests_only": True},
+        {"production_only": True},
+        {"outside": ("src/a.py", "tests/")},
+    ],
+)
+async def test_callers_filter_paths_ahead_of_final_and_callees_take_none(
+    paths: dict[str, Any],
+) -> None:
+    """A path is a key column, so its filter sits in the PREWHERE; the callee read keeps
+    one WHERE, with no FINAL and no PREWHERE, for the by_from projection."""
+    ch = _StubCH()
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    await repo.edges_for_symbols("o", "n", ["x"], direction="callers", **paths)
+    await repo.edges_for_symbols("o", "n", ["x"], direction="callees", **paths)
+    callers, callees = (_norm(sql) for sql, _ in ch.calls)
+    key_filter = callers.split(" PREWHERE ", 1)[1].split(" WHERE ", 1)[0]
+    assert "path" in key_filter and "is_live" not in key_filter
+    assert callers.split(" WHERE ", 1)[1].startswith("is_live = 1 AND confidence >= ")
+    assert "FINAL" not in callees and "PREWHERE" not in callees
+    assert "path" in callees.split(" WHERE ", 1)[1].split(" GROUP BY ", 1)[0]
 
 
 @pytest.mark.asyncio

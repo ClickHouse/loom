@@ -28,7 +28,7 @@ from types import MappingProxyType
 from typing import Any, Final
 from uuid import UUID
 
-from server.core.vectors.prefix import parse_prefix_label
+from server.core.vectors.prefix import CONTENT_DIMS, parse_prefix_label
 from server.erasure.domain import scopes
 from server.knowledge.domain.access_groups import GROUP_ZERO, Group, Member
 from server.knowledge.domain.content_postings import CORPUS_TERM
@@ -61,6 +61,7 @@ BEFORE_HEADS: Final = (
     "held_keys",
     "hold_waits",
     "document_blobs",
+    "metering",
 )
 INSERT_ORDER: Final = (*BEFORE_HEADS, "heads", "sync_entries")
 # Rows the batch log never carries: recomputed by a restore's replay.
@@ -280,7 +281,10 @@ class Entry:
     carries its version's segments and contexts to index them again. `built_from` names the
     (doc_key, content_version) pairs it carries columns from, `rows` the rows of the
     `CARRIED` tables it writes. `erasure`: an erasure step's entry (`ERASURE_OPS`), which
-    the writer runs ahead of its queued batches; a `SCRUB` sets person columns alone."""
+    the writer runs ahead of its queued batches; a `SCRUB` sets person columns alone.
+    `changed_at`: when the upstream last changed a write's document, which its org's
+    embedding cap reads (`embed_controls`); None for a direct write, changed when it is
+    written."""
 
     source_uri: str
     op: Op
@@ -300,6 +304,7 @@ class Entry:
     sync: tuple[Mapping[str, Any], ...] = ()
     rows: Mapping[str, tuple[Mapping[str, Any], ...]] = field(default_factory=dict)
     erasure: bool = False
+    changed_at: datetime | None = None
 
     def __post_init__(self) -> None:
         unknown = set(self.head) - HEAD_COLUMNS
@@ -322,6 +327,8 @@ class Entry:
             raise ValueError("an erasure step's entries erase or scrub, and only they")
         if self.op is Op.SCRUB and (not self.head or set(self.head) - set(PERSON_COLUMNS)):
             raise ValueError("a scrub sets person columns, and only them")
+        if self.changed_at is not None and self.changed_at.tzinfo is None:
+            raise ValueError("an entry's changed_at names its time zone")
 
     @property
     def doc_key(self) -> bytes:
@@ -374,8 +381,9 @@ class Embedded:
     row holds: its int8 values and scale, the digest of its embedding input and its chunk's
     `hidden` flag and passage. The bucket's writer inserts it in its next batch while the
     version's head is `live`. ValueError for values that are not int8 or not as many as the
-    dimensions of the model's `prefix:<dims>:` label, or a scale that is negative or not
-    finite: a bad vector fails where it is made, never the batch that would insert it."""
+    dimensions of the model's `prefix:<dims>:` label, or of an endpoint's model (any other
+    label, `CONTENT_DIMS`), or a scale that is negative or not finite: a bad vector fails
+    where it is made, never the batch that would insert it."""
 
     doc_key: bytes
     content_version: int
@@ -389,7 +397,8 @@ class Embedded:
 
     def __post_init__(self) -> None:
         parsed = parse_prefix_label(self.model)
-        if parsed is None or parsed[0] != len(self.values):
+        dims = CONTENT_DIMS if parsed is None else parsed[0]
+        if dims != len(self.values):
             raise ValueError(f"{len(self.values)} values are not a vector of {self.model!r}")
         if min(self.values) < -128 or max(self.values) > 127:
             raise ValueError("a vector of record holds int8 values")
@@ -717,6 +726,7 @@ def entry_to_wire(e: Entry) -> Any:
             "sync": [dict(r) for r in e.sync],
             "rows": {t: [dict(r) for r in found] for t, found in e.rows.items()},
             "erasure": e.erasure,
+            "changed_at": e.changed_at,
         }
     )
 
@@ -785,4 +795,5 @@ def entry_from_wire(value: Any) -> Entry:
         sync=tuple(d["sync"]),
         rows={str(t): tuple(found) for t, found in d["rows"].items()},
         erasure=bool(d["erasure"]),
+        changed_at=d["changed_at"],
     )

@@ -11,8 +11,12 @@ key nobody holds, with no mark, statement or byte read the unknown key's answer 
 match them or not, a list of 1 whose read of five of them comes back full included, while
 x pages through the four it is admitted to once three more channels state the decision
 under lists naming x. A list without `include_per_item` counts in `applied` the decisions
-the caller is admitted to: one for x, none for r. Reading a per-item decision by id, and by
-key for callers outside the lists, is in tests/integration/test_leakage_per_item_decisions.py.
+the caller is admitted to: one for x, none for r. x's `knowledge.get` of `A` with `links`
+lists the `decided_in` link `A` runs to its decision, shown under `eng` with `access:
+per_item`; r's of a later copy of `A`'s channel whose list names r alone, which states the
+decision too and runs its own link to it, lists no link, node, degree that counts it or
+name of it until `A`'s list names r. Reading a per-item decision by id, and by key for callers outside the
+lists, is in tests/integration/test_leakage_per_item_decisions.py.
 
 Skips without LOOM_CH_HOST, and under the Postgres authority.
 """
@@ -24,7 +28,9 @@ from typing import Any
 
 import pytest
 
+from server.knowledge.domain.addresses import canonical, decision_address
 from server.memory.domain.lineage import EXTRACTOR_AGENT
+from tests.integration import _versions as v
 from tests.integration._item_decisions import (  # noqa: F401 — fixture reuse
     CA,
     CB,
@@ -45,6 +51,9 @@ pytestmark = pytest.mark.asyncio
 # with `A`, four decisions x is admitted to, more than the read of the mirror a list of 1
 # makes (twice its limit).
 MORE = ("C0ITEMCCCC", "C0ITEMDDDD", "C0ITEMEEEE")
+# The address a reader of `eng` names a later copy of `A`'s channel by, whose list names r
+# alone and which states the decision again.
+RESTATED = "gdrive:restated-r"
 
 
 def _keyed(held: dict[str, dict[str, Any]]) -> dict[str, str]:
@@ -177,3 +186,46 @@ async def test_a_full_read_of_refused_decisions_leaves_a_list_as_without_them(
         asked["offset"] += page["rows_read"]
         asked["mirror_cursor"] = page["next_mirror_cursor"]
     assert sorted(seen) == mine, seen
+
+
+async def test_a_decided_in_link_to_a_per_item_decision_reaches_only_a_reader_its_item_admits(
+    items: ItemDecisions,  # noqa: F811
+) -> None:
+    """Fails when x's `knowledge.get` of `A` with `links` does not list `A`'s `decided_in`
+    link to the decision `A`'s list admits x to, its node shown under `eng` with `access:
+    per_item` and naming no mirror; or when r's of a copy of `A`'s channel whose list names
+    r alone, which states the decision too and runs its own stored link to it, lists that
+    link, the decision's node, a degree that counts it or any address or key of it; or
+    when the same read does not list the link once `A`'s list names r."""
+    key = next(k for k, r in (await items.decisions()).items() if r["scope"] == CA)
+    stored = f"{RESTATED}#{items.a.source}"
+    await items.restated(stored, "r", CA)
+    owner = decision_address(items.mirror, key)
+    linked = (await v.links_of(items.org, items.mirror, key)).get("decided_in")
+    assert linked == sorted((canonical(uri), owner) for uri in (items.a.uri, stored)), linked
+    shown = decision_address(ENG, key)
+    asked: dict[str, Any] = {
+        "namespace": ENG,
+        "include_per_item": True,
+        "links": {"relations": ["decided_in"], "authority": "all"},
+    }
+    of_a = {**asked, "source_uri": items.a.public_uri}
+    graph = (await items.call("x", "knowledge.get", of_a))["graph"]
+    edges = [(e["from"], e["to"], e["relation"]) for e in graph["edges"]]
+    assert edges == [(items.a.public_uri, shown, "decided_in")], graph
+    (node,) = [n for n in graph["nodes"] if n["address"] == shown]
+    assert (node["kind"], node["namespace"], node["access"]) == ("decision", ENG, "per_item")
+    assert items.mirror not in json.dumps(graph), graph
+    of_restated = {**asked, "source_uri": RESTATED}
+    got = await items.call("r", "knowledge.get", of_restated)
+    graph = got["graph"]
+    assert got["found"] is True and [n["address"] for n in graph["nodes"]] == [RESTATED], got
+    assert graph["edges"] == [] and graph["nodes"][0]["degree"] == 0, graph
+    assert items.mirror not in json.dumps(graph), graph
+    dumped = json.dumps(got)
+    assert [name for name in (key, shown, owner) if name in dumped] == [], got
+    # Once `A`'s list names r, the same read lists the link: it was refused, not missing.
+    await items.relist("r")
+    graph = (await items.call("r", "knowledge.get", of_restated))["graph"]
+    edges = [(e["from"], e["to"], e["relation"]) for e in graph["edges"]]
+    assert edges == [(RESTATED, shown, "decided_in")], graph
