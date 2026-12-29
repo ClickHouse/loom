@@ -1822,7 +1822,7 @@ whose run needed such a backup, or backed up by its ClickHouse Cloud service. No
 reads them, since a replaced shard is not restored again, and until then they and the batch
 logs are the only copy of what that shard holds. So they hold its orgs' rows for a look past
 that backup, not for good. `loom doctor` warns on its database while its service, answering,
-still holds it, which the restore could not drop ([restore](#restore), step 4).
+still holds it, which the restore could not remove ([restore](#restore), step 4).
 
 The destination is an object store, not a backup disk: no ClickHouse statement lists or
 deletes a backup, so Loom lists and deletes through the S3 API, with boto3 (the `aws` extra)
@@ -2196,18 +2196,25 @@ A whole shard restores into a new shard:
    of either cell would reach that copy.
 3. Each namespace comes back on its own, smallest first, as below.
 4. The new shard takes new namespaces, and the lost one is `replaced`: no pass, backup or
-   check reaches it again, nor a run of `loom content restore` on it, its dry run included.
-   Where its service still answers, the run then drops its database, as a move drops its
-   source copy, since no erasure or org deletion reaches a replaced shard and the rows left
-   there would outlive them. It tells that database from the target by their UUIDs, not by
-   the warehouses' names, since two warehouse rows can name one service and a `RESTORE`
-   gives the database it creates a new UUID: a target that took the lost database's name,
-   which the loss of that database left free, is kept, through whichever row it was
-   registered. Where another cell's namespaces still serve from the lost database, the run
-   keeps it and deletes only this cell's rows there, their `placement` rows turning
-   `dropped`. Where the service does not answer, the run logs the database for the operator
-   to drop once it does, and `loom doctor` warns on it once its service answers and still
-   holds it, naming the `DROP DATABASE` to run.
+   check reaches it again, and it is not restored again. Where its service still answers,
+   the run then drops its database, as a move drops its source copy, since no erasure or org
+   deletion reaches a replaced shard and the rows left there would outlive them. It tells
+   that database from every shard that serves by their UUIDs, not by the warehouses' names,
+   since two warehouse rows can name one service and a `RESTORE` gives the database it
+   creates a new UUID: a database a shard that is not `replaced` is registered in (the
+   target, or a later shard given the name the loss left free) is that shard's and is kept,
+   through whichever row it was registered. Where another cell's namespaces still serve from
+   the lost database, the run keeps it and deletes only this cell's rows there, their
+   `placement` rows turning `dropped`. Where its `placement` table does not read, as in a
+   damaged database, whether another cell's namespaces serve from it is not known, so the
+   run keeps it whole. Where the service does not answer, the run ends without it: whether
+   another cell's namespaces serve from the database is not known until it does. The run's
+   report names what is left (`left_over`), and `loom doctor` names it while the service
+   answers and still holds it, reading each replaced shard for at most 10 seconds. A run of
+   `loom content restore` on the replaced shard, with no `--warehouse`, `--database` or
+   `--backup`, does this step again, and its dry run names what it would remove. For a
+   database whose `placement` table does not read, the doctor names the `DROP DATABASE` to
+   run once no other cell's namespaces serve from it.
 
 One org of a shard restores in place while the shard's other orgs keep serving. Its
 namespaces are set `restoring` and fenced, and the run waits out the directory caches'

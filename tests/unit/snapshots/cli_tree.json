@@ -82923,7 +82923,7 @@
        "choices_help": [
         {
          "dest": "restore",
-         "help": "Restore content shard --shard from its backup and the batch logs written since: whole into a new shard, or with --org that org's namespaces in place while the shard's other orgs keep serving. Each namespace is left out of reads and named in coverage until it is back. A run started again goes on from its last finished step. Dry run by default: prints the namespaces and the backup.",
+         "help": "Restore content shard --shard from its backup and the batch logs written since: whole into a new shard, or with --org that org's namespaces in place while the shard's other orgs keep serving. Each namespace is left out of reads and named in coverage until it is back. A run started again goes on from its last finished step. On a shard a whole shard's restore replaced, a run removes only what its database still holds. Dry run by default: prints the namespaces and the backup, or what the replaced shard's database still holds.",
          "metavar": "restore"
         }
        ]

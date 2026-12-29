@@ -29,7 +29,9 @@ def _add_content_parser(sub: Any) -> None:
         "since: whole into a new shard, or with --org that org's namespaces in place while "
         "the shard's other orgs keep serving. Each namespace is left out of reads and named "
         "in coverage until it is back. A run started again goes on from its last finished "
-        "step. Dry run by default: prints the namespaces and the backup.",
+        "step. On a shard a whole shard's restore replaced, a run removes only what its "
+        "database still holds. Dry run by default: prints the namespaces and the backup, or "
+        "what the replaced shard's database still holds.",
     )
     restore.add_argument("--shard", type=int, required=True, help="the shard to restore")
     restore.add_argument(

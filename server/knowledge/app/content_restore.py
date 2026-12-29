@@ -39,7 +39,8 @@ of them that started before it ended is restored (`content_restores.restores`). 
 shard's run ends by setting the lost shard `replaced`, which no pass, backup or check
 reaches again (`content_directory.serving_shards`), and by dropping its database where
 its service still answers, or only this cell's rows there while another cell's namespaces
-serve from it (`leftover`); `loom doctor` names what is left (`content_backups.findings`).
+serve from it (`leftover`); `loom doctor` names what is left (`content_backups.findings`),
+and a run on the replaced shard does that last step again.
 """
 
 from __future__ import annotations
@@ -101,9 +102,12 @@ class Report:
     batches: int = 0
     unknown: int = 0
     rows: int = 0
-    # Namespaces the backup held that the run deleted: this cell's the directory no longer
-    # places on the shard, and another cell's.
+    # Namespaces the backup held that the run deleted: this cell's namespaces the directory
+    # no longer places on the shard, and another cell's namespaces.
     dropped: int = 0
+    # What the replaced shard's database still holds on its service once the run ends, and
+    # what removes it; '' for nothing.
+    left_over: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -158,12 +162,17 @@ def _source(shard: Shard, name: str) -> str:
 
 async def plan(shard_id: int, org: str = "", backup: str = "") -> dict[str, Any]:
     """What a run of shard `shard_id` (one org's namespaces when `org` is named) would
-    restore, from which backup, and the step an unfinished run resumes after: a dry run's
-    answer, which writes nothing."""
+    restore, from which backup, and the step an unfinished run resumes after; on a shard a
+    whole shard's restore replaced, what its database still holds (`_drop_lost`): a dry
+    run's answer, which writes nothing."""
     shard = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, org)
-    if not org:
-        _check_not_replaced(shard, run)
+    if not org and _end_only(shard, run, backup):
+        return {
+            "shard": shard_id,
+            "target": (await store.restores()).replaced.get(shard_id, 0),
+            "left_over": await _drop_lost(shard, remove=False),
+        }
     if run is None:
         name, started = await _backup_of(shard, backup)
     else:
@@ -178,10 +187,18 @@ async def plan(shard_id: int, org: str = "", backup: str = "") -> dict[str, Any]
     }
 
 
-def _check_not_replaced(shard: Shard, run: Run | None) -> None:
-    """Refuse a new whole shard's run on a shard a restore replaced already."""
-    if run is None and shard.state == content_directory.REPLACED:
-        raise ShardRefused(f"shard {shard.shard} was replaced by a restore already")
+def _end_only(shard: Shard, run: Run | None, *given: str) -> bool:
+    """Whether a whole shard's run on `shard` does only the last step of the finished
+    restore that replaced it, again: a replaced shard is not restored again, so a
+    `--warehouse`, `--database` or `--backup` (`given`) is refused."""
+    if run is not None or shard.state != content_directory.REPLACED:
+        return False
+    if any(given):
+        raise ShardRefused(
+            f"shard {shard.shard} was replaced by a restore already: a run without "
+            "--warehouse, --database or --backup removes what its database still holds"
+        )
+    return True
 
 
 # -- step 1: restoring, the leases and the fence ------------------------------------------
@@ -584,11 +601,14 @@ async def restore_shard(
     `warehouse` is the new service the operator restored the service backup `backup`
     into, and `database` can only be the lost shard's; otherwise the run restores the
     newest complete backup by default into `<database>_r<shard>` of `warehouse`, the lost
-    shard's own by default. A run started again restores into the shard it registered."""
+    shard's own by default. A run started again restores into the shard it registered. On a
+    shard such a run replaced, only that run's last step runs again (`_drop_lost`)."""
     ch.set_query_tag("content_restore")
     lost = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, "")
-    _check_not_replaced(lost, run)
+    if _end_only(lost, run, warehouse, database, backup):
+        target = (await store.restores()).replaced.get(shard_id, 0)
+        return Report("", shard_id, target, left_over=await _drop_lost(lost))
     warehouse, database = await _target_of(run, lost, warehouse, database)
     if run is None or not run.target:
         await _check_target(lost, warehouse, database)
@@ -621,64 +641,79 @@ async def restore_shard(
     async with content_directory.writing() as w:
         await content_directory.set_shard_state(w, run.target, "active")
         await content_directory.set_shard_state(w, shard_id, content_directory.REPLACED)
-    await _drop_lost(lost, await content_directory.get_shard(run.target))
+    report.left_over = await _drop_lost(lost)
     await store.finish(run, "done")
     report.target = run.target
     return report
 
 
-async def _drop_lost(lost: Shard, target: Shard) -> None:
-    """Remove what the replaced shard's database holds where its service still answers, as a
-    move drops its source copy: no erasure, org deletion or pass reaches a replaced shard,
-    so its rows would outlive them (`leftover`)."""
+async def _drop_lost(lost: Shard, *, remove: bool = True) -> str:
+    """Remove what the replaced shard `lost`'s database holds where its service still
+    answers, as a move drops its source copy: no erasure, org deletion or pass reaches a
+    replaced shard, so its rows would outlive them (`leftover`). What is left, with what
+    removes it, '' for nothing: all of it where `remove` is False (a dry run), and where its
+    `placement` table was not read, since whether another cell's namespaces serve from it is
+    then not known."""
     try:
-        left = await leftover(lost, target)
-        if left is None:
-            return
-        await left.remove()
+        left = await leftover(lost)
+        if left is not None and remove and not left.unread:
+            await left.remove()
+            if left.shared:
+                log.warning(
+                    "content restore: database %s of replaced shard %d on warehouse %s "
+                    "kept: another cell's namespaces serve from it; this cell's rows there "
+                    "are deleted",
+                    lost.database,
+                    lost.shard,
+                    lost.warehouse,
+                )
+            left = None
     except Exception as e:  # noqa: BLE001 — a lost service need not answer; the run ends
-        log.warning(
-            "content restore: database %s of replaced shard %d on warehouse %s not dropped: "
-            "%s; drop it once its service answers",
-            lost.database,
-            lost.shard,
-            lost.warehouse,
-            e,
+        text = (
+            f"database {lost.database} of replaced content shard {lost.shard} on warehouse "
+            f"{lost.warehouse} not read or removed ({e}): `loom doctor` names what is left "
+            "once its service answers"
         )
-        return
-    if left.shared:
-        log.warning(
-            "content restore: database %s of replaced shard %d on warehouse %s kept: another "
-            "cell's namespaces serve from it; this cell's rows there are deleted",
-            lost.database,
-            lost.shard,
-            lost.warehouse,
-        )
+    else:
+        text = "" if left is None else left.describe()
+    if remove and text:
+        log.warning("content restore: %s", text)
+    return text
 
 
 @dataclass(frozen=True)
 class Leftover:
     """What the database of a shard a whole shard's restore replaced still holds on its
     service: all of it, or, where another cell's namespaces serve from it (`shared`), the
-    rows of this cell's namespaces whose `placement` rows are not `dropped` (`ours`)."""
+    rows of this cell's namespaces whose `placement` rows are not `dropped` (`ours`). Where
+    its `placement` table was not read (`unread`, the error), whether another cell's
+    namespaces serve from it is not known, and nothing removes it."""
 
     shard: Shard
     admin: ch.ContentShardClient
     shared: bool
     ours: list[content_placement.Placed]
+    unread: str = ""
 
     def describe(self) -> str:
-        """What is left, and what removes it, for `loom doctor`."""
+        """What is left, and what removes it, for `loom doctor` and the run's report."""
         where = (
             f"warehouse {self.shard.warehouse} still holds database {self.shard.database} of "
             f"replaced content shard {self.shard.shard}"
         )
+        if self.unread:
+            return (
+                f"{where}, whose placement table was not read ({self.unread}): once no other "
+                f"cell's namespaces serve from it, run {store.drop_sql(self.shard.database)} "
+                "on its writer service"
+            )
+        again = f"`loom content restore --shard {self.shard.shard} --apply`"
         if not self.shared:
-            return f"{where}: run {store.drop_sql(self.shard.database)} on its writer service"
+            return f"{where}: {again} drops it"
         pairs = ", ".join(f"({p.org_id}, {p.ns_id})" for p in self.ours)
         return (
             f"{where}, with this cell's (org_id, ns_id) {pairs} beside another cell's "
-            "namespaces: delete their rows from each of its tables"
+            f"namespaces: {again} deletes their rows there"
         )
 
     async def remove(self) -> None:
@@ -696,27 +731,47 @@ class Leftover:
         await content_masking.finish_drops(c, self.ours, cell_rows=False)
 
 
-async def leftover(lost: Shard, target: Shard) -> Leftover | None:
-    """What the replaced shard `lost`'s database still holds on its service (`Leftover`):
-    None once its service holds no such database or a shared one holds no row of this
-    cell's, and when it is `target`'s own, reached under another warehouse's name. The
-    databases are told apart by their UUIDs: a warehouse's name is not its service, and a
-    `RESTORE` gives the database it creates a new UUID. Raises what an unanswering service
-    raises."""
+async def leftover(lost: Shard) -> Leftover | None:
+    """What the replaced shard `lost`'s database still holds on its service (`Leftover`).
+    None when the service no longer holds the database, when a shard that serves is
+    registered in it (the target, or a later shard given the name its loss left free,
+    reached through any warehouse row), or when another cell shares it and it holds no row
+    of this cell. The databases are told apart by their UUIDs: a warehouse's name is not its
+    service, and a `RESTORE` gives the database it creates a new UUID. Raises what an
+    unanswering service raises."""
     admin = await content_directory.warehouse_client(lost.warehouse)
     held = await store.database_uuid(admin, lost.database)
-    if held is None:
+    if held is None or held in await _serving_uuids(lost):
         return None
-    into = await content_directory.warehouse_client(target.warehouse)
-    if held == await store.database_uuid(into, target.database):
-        return None
-    c = await content_directory.warehouse_client(lost.warehouse, lost.database)
-    live = [p for p in await content_placement.every(c) if p.state != "dropped"]
+    try:
+        c = await content_directory.warehouse_client(lost.warehouse, lost.database)
+        placed = await content_placement.every(c)
+    except Exception as e:  # noqa: BLE001 — a damaged database must still be reported
+        return Leftover(lost, admin, False, [], unread=str(e))
+    live = [p for p in placed if p.state != "dropped"]
     shared = any(p.cell != settings.cell_number for p in live)
     ours = [p for p in live if p.cell == settings.cell_number]
     if shared and not ours:
         return None
     return Leftover(lost, admin, shared, ours)
+
+
+async def _serving_uuids(lost: Shard) -> set[str]:
+    """The UUIDs of the databases of `lost`'s name that a shard other than `lost` and not
+    `replaced` is registered in, each read through its own warehouse: such a database is
+    that shard's, whichever service it is on."""
+    registry = await content_directory.registry()
+    found: set[str] = set()
+    for s in registry.shards.values():
+        if s.shard == lost.shard or s.state == content_directory.REPLACED:
+            continue
+        if s.database != lost.database:
+            continue
+        admin = await content_directory.warehouse_client(s.warehouse)
+        uuid = await store.database_uuid(admin, s.database)
+        if uuid is not None:
+            found.add(uuid)
+    return found
 
 
 async def _target_of(

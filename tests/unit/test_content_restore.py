@@ -2,11 +2,12 @@
 server/knowledge/store/content_restores.py) without stores: the replay's pages and its order
 across writer buckets, the erasures a batch of unknown outcome is read against, the leases
 of buckets a change of count added, the target a whole shard's run restores into and what it
-drops there, the lost shard's database it drops, told from the target by its UUID, or clears
-of this cell's rows where another cell's namespaces serve from it, a per-org run's scratch
-database, the backups a run refuses, what the runs mean for the backups, and a restore whose
-status row is gone. tests/integration/test_content_restore_pg.py restores on ClickHouse and
-Postgres."""
+drops there, the lost shard's database it drops, told from every serving shard's by its
+UUID, clears of this cell's rows where another cell's namespaces serve from it, or keeps
+whole where its `placement` does not read, a run on a replaced shard that does that step
+again, a per-org run's scratch database, the backups a run refuses, what the runs mean for
+the backups, and a restore whose status row is gone.
+tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres."""
 
 from __future__ import annotations
 
@@ -467,20 +468,35 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
 
 
 async def test_a_replaced_shard_is_not_restored_again(
-    warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    warehouses: dict[str, Any], lost_database: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     replaced = dataclasses.replace(LOST, state=content_directory.REPLACED)
-    warehouses["registry"] = _registry([replaced], old="svc-old", new="svc-new")
+    target = Shard(9, "pooled", "", "old", "shard_5_r5", "active", 1 << 40)
+    warehouses["registry"] = _registry([replaced, target], old="svc-old", new="svc-new")
 
     async def open_run(_shard: int, _org: str) -> store.Run | None:
         return None
 
+    async def restores() -> store.Restores:
+        return store.Restores(replaced={5: 9})
+
     monkeypatch.setattr(store, "open_run", open_run)
-    with pytest.raises(ShardRefused, match="shard 5 was replaced by a restore already"):
-        await restore.restore_shard(5, "new")
+    monkeypatch.setattr(store, "restores", restores)
+    for given in ({"warehouse": "new"}, {"database": "copy"}, {"backup": "b1"}):
+        with pytest.raises(ShardRefused, match="shard 5 was replaced by a restore already"):
+            await restore.restore_shard(5, **given)
     # Its dry run answers as `--apply` would.
     with pytest.raises(ShardRefused, match="shard 5 was replaced by a restore already"):
-        await restore.plan(5)
+        await restore.plan(5, backup="b1")
+    # A run with none of them does the finished run's last step again: its dry run names
+    # what its database still holds, and the run drops it.
+    found = await restore.plan(5)
+    assert found["target"] == 9
+    assert found["left_over"].endswith("`loom content restore --shard 5 --apply` drops it")
+    assert warehouses["dropped"] == []
+    report = await restore.restore_shard(5)
+    assert (report.target, report.namespaces, report.left_over) == (9, 0, "")
+    assert warehouses["dropped"] == [("old", "shard_5")]
 
 
 @pytest.fixture
@@ -532,34 +548,92 @@ async def test_the_lost_shards_database_is_dropped_where_its_service_answers(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     target = Shard(9, "pooled", "", "old", "shard_5_r5", "active", 1 << 40)
-    await restore._drop_lost(LOST, target)
+    warehouses["registry"] = _registry([LOST, target])
+    assert await restore._drop_lost(LOST) == ""
     assert warehouses["dropped"] == [("old", "shard_5")]
     # A target given the lost database's name, which the loss of that database left free:
     # the lost one is gone, and the target, of another UUID, stays.
     warehouses["dropped"].clear()
     lost_database["uuids"] = {("old", "shard_5"): "u-new"}
-    await restore._drop_lost(LOST, dataclasses.replace(target, database="shard_5"))
+    warehouses["registry"] = _registry([LOST, dataclasses.replace(target, database="shard_5")])
+    assert await restore._drop_lost(LOST) == ""
     assert warehouses["dropped"] == []
     # The same, through another warehouse's row naming the same service: the UUIDs match.
     lost_database["uuids"][("new", "shard_5")] = "u-new"
     elsewhere = dataclasses.replace(target, warehouse="new", database="shard_5")
-    await restore._drop_lost(LOST, elsewhere)
+    warehouses["registry"] = _registry([LOST, elsewhere])
+    await restore._drop_lost(LOST)
     assert warehouses["dropped"] == []
     assert lost_database["deleted"] == lost_database["finished"] == []
     # The same name on another service, as a Cloud shard's restore leaves it: another
     # database, which goes.
     lost_database["uuids"][("old", "shard_5")] = "u-lost"
-    await restore._drop_lost(LOST, elsewhere)
+    await restore._drop_lost(LOST)
     assert warehouses["dropped"] == [("old", "shard_5")]
+    # A dry run names it and drops nothing.
+    warehouses["dropped"].clear()
+    assert "drops it" in await restore._drop_lost(LOST, remove=False)
+    assert warehouses["dropped"] == []
 
     async def unreachable(_name: str, _database: str = "default") -> str:
         raise OSError("connection refused")
 
-    # A service that does not answer: the run ends, and the log names the database.
+    # A service that does not answer: the run ends, and its report and log send the operator
+    # to `loom doctor`, never to a drop of a database another cell may serve from.
     monkeypatch.setattr(content_directory, "warehouse_client", unreachable)
     with caplog.at_level(logging.WARNING, logger=restore.__name__):
-        await restore._drop_lost(LOST, target)
-    assert "database shard_5 of replaced shard 5 on warehouse old not dropped" in caplog.text
+        left = await restore._drop_lost(LOST)
+    assert "database shard_5 of replaced content shard 5 on warehouse old not read" in left
+    assert "`loom doctor` names what is left once its service answers" in left
+    assert left in caplog.text and "DROP" not in caplog.text
+
+
+async def test_a_database_a_later_shard_took_the_freed_name_of_is_that_shards(
+    warehouses: dict[str, Any], lost_database: dict[str, Any]
+) -> None:
+    # Shard 5 was restored into shard 9 and its database dropped; then shard 9 was lost and
+    # restored into shard 12 under the name the first drop left free.
+    replaced = dataclasses.replace(LOST, state=content_directory.REPLACED)
+    nine = Shard(9, "pooled", "", "old", "shard_5_r5", content_directory.REPLACED, 1 << 40)
+    twelve = Shard(12, "pooled", "", "old", "shard_5", "active", 1 << 40)
+    lost_database["uuids"] = {("old", "shard_5"): "u-12"}
+    lost_database["placed"] = [_placed(1, "active", 1)]
+    warehouses["registry"] = _registry([replaced, nine, twelve])
+    # Shard 12's live database is no leftover of shard 5, through any warehouse row.
+    assert await restore.leftover(replaced) is None
+    assert await restore._drop_lost(replaced) == ""
+    alias = dataclasses.replace(twelve, warehouse="new")
+    lost_database["uuids"][("new", "shard_5")] = "u-12"
+    warehouses["registry"] = _registry([replaced, nine, alias])
+    assert await restore.leftover(replaced) is None
+    assert warehouses["dropped"] == [] and lost_database["deleted"] == []
+    # Once shard 12 is replaced too, its database is no shard's: it goes.
+    gone = dataclasses.replace(twelve, state=content_directory.REPLACED)
+    warehouses["registry"] = _registry([replaced, nine, gone])
+    left = await restore.leftover(replaced)
+    assert left is not None and not left.shared
+
+
+async def test_a_lost_database_whose_placement_does_not_read_is_reported_and_kept(
+    warehouses: dict[str, Any],
+    lost_database: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    warehouses["registry"] = _registry([LOST])
+
+    async def damaged(_c: str) -> list[content_placement.Placed]:
+        raise RuntimeError("Table shard_5.placement does not exist")
+
+    monkeypatch.setattr(content_placement, "every", damaged)
+    left = await restore.leftover(LOST)
+    assert left is not None and left.unread == "Table shard_5.placement does not exist"
+    # Whether another cell serves from it is not known: the run keeps it, and the report and
+    # the doctor name the drop to run once no other cell does.
+    text = await restore._drop_lost(LOST)
+    assert text == left.describe()
+    assert "whose placement table was not read (Table shard_5.placement does not exist)" in text
+    assert "once no other cell's namespaces serve from it, run DROP DATABASE IF EXISTS" in text
+    assert warehouses["dropped"] == [] and lost_database["deleted"] == []
 
 
 async def test_the_restored_copy_keeps_only_the_namespaces_the_run_restores(
@@ -603,33 +677,40 @@ async def test_a_lost_database_another_cell_serves_from_loses_only_this_cells_ro
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     target = Shard(9, "pooled", "", "old", "shard_5_r5", "active", 1 << 40)
+    warehouses["registry"] = _registry([LOST, target])
     lost_database["placed"] = [
         _placed(1, "restoring", 1),
         _placed(1, "dropped", 2),
         _placed(2, "active", 3),
         _placed(1, "active", 4),
     ]
+    left = await restore.leftover(LOST)
+    assert left is not None and left.shared
+    assert left.describe().endswith(
+        "with this cell's (org_id, ns_id) (7, 1), (7, 4) beside another cell's namespaces: "
+        "`loom content restore --shard 5 --apply` deletes their rows there"
+    )
     with caplog.at_level(logging.WARNING, logger=restore.__name__):
-        await restore._drop_lost(LOST, target)
+        assert await restore._drop_lost(LOST) == ""
     assert warehouses["dropped"] == []
     assert lost_database["deleted"] == [("old.shard_5", [(7, 1), (7, 4)])]
     # Their namespaces serve on the target: their batch logs, statistics and leases stay.
     assert lost_database["finished"] == [("old.shard_5", [1, 4], False)]
     assert "kept: another cell's namespaces serve from it" in caplog.text
-    left = await restore.leftover(LOST, target)
-    assert left is not None and left.shared
-    assert "(org_id, ns_id) (7, 1), (7, 4) beside another cell's" in left.describe()
     # Once this cell's rows there are `dropped`, nothing of it is left.
     lost_database["placed"] = [_placed(1, "dropped", 1), _placed(2, "dropping", 3)]
-    assert await restore.leftover(LOST, target) is None
+    assert await restore.leftover(LOST) is None
     # Another cell's `dropped` rows hold nothing back: the database goes.
     lost_database["placed"] = [_placed(1, "restoring", 1), _placed(2, "dropped", 3)]
-    left = await restore.leftover(LOST, target)
+    left = await restore.leftover(LOST)
     assert left is not None and not left.shared
-    assert "run DROP DATABASE IF EXISTS `shard_5` SYNC" in left.describe()
+    assert left.describe() == (
+        "warehouse old still holds database shard_5 of replaced content shard 5: "
+        "`loom content restore --shard 5 --apply` drops it"
+    )
     # A database the service no longer holds leaves nothing.
     lost_database["uuids"] = {}
-    assert await restore.leftover(LOST, target) is None
+    assert await restore.leftover(LOST) is None
 
 
 async def test_a_namespace_whose_row_is_gone_is_left_out_of_the_run(

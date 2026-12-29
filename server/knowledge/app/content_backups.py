@@ -28,6 +28,7 @@ shard's database that its service, answering, still holds (`findings`).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -56,6 +57,9 @@ NO_DESTINATION: Final = (
 )
 FAIL: Final = "FAIL"
 WARN: Final = "WARN"
+# Each replaced shard's read for `loom doctor`: a connect to a host that does not answer
+# takes over 20 s, and the doctor's other findings must not wait on it.
+_PROBE_S: Final = 10.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
 class BackupFailed(Exception):
@@ -310,26 +314,29 @@ async def _overdue(ours: list[Shard]) -> list[tuple[str, str]]:
 async def _left_over() -> list[tuple[str, str]]:
     """Each shard a whole shard's restore replaced whose database its service still holds,
     which the run could not drop or clear, with what removes it (WARN,
-    `content_restore.leftover`). A service that does not answer has nothing to report."""
+    `content_restore.leftover`). The shards are read side by side, each for at most
+    `_PROBE_S`: a replaced shard's service is often the one whose loss caused its restore,
+    and one that does not answer has nothing to report."""
     registry = await content_directory.registry()
     replaced = [s for _, s in sorted(registry.shards.items()) if s.state == REPLACED]
     if not replaced:
         return []
-    into = (await content_restores.restores()).replaced
-    found: list[tuple[str, str]] = []
-    for shard in replaced:
-        # A run that has not ended drops the database itself.
-        target = registry.shards.get(into.get(shard.shard, 0))
-        if target is None:
-            continue
-        try:
-            left = await content_restore.leftover(shard, target)
-        except Exception as e:  # noqa: BLE001 — a replaced shard's service need not answer
-            log.info("content backups: replaced shard %d not read: %s", shard.shard, e)
-            continue
-        if left is not None:
-            found.append((WARN, left.describe()))
-    return found
+    # A run that has not ended drops the database itself.
+    done = (await content_restores.restores()).replaced
+    found = await asyncio.gather(*(_still_held(s) for s in replaced if s.shard in done))
+    return [(WARN, text) for text in found if text]
+
+
+async def _still_held(shard: Shard) -> str:
+    """What the database of replaced shard `shard` still holds (`Leftover.describe`), or ''
+    for nothing, and for a service that does not answer within `_PROBE_S`."""
+    try:
+        async with asyncio.timeout(_PROBE_S):
+            left = await content_restore.leftover(shard)
+    except Exception as e:  # noqa: BLE001 — a replaced shard's service need not answer
+        log.info("content backups: replaced shard %d not read: %s", shard.shard, e)
+        return ""
+    return "" if left is None else left.describe()
 
 
 async def findings() -> list[tuple[str, str]]:

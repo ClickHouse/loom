@@ -10,11 +10,13 @@ ClickHouse."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import logging
 import re
 import threading
+import time
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -1101,37 +1103,55 @@ async def test_a_warehouse_whose_shards_a_restore_replaced_is_not_checked(
 async def test_a_replaced_shards_database_left_on_its_service_is_reported(
     checked: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    found = _registry({6: "ours", 7: "ours", 8: "ours", 9: "cloud-a"}, {"ours": "", "cloud-a": "a"})
-    for n in (6, 7, 8):
+    found = _registry(
+        {6: "ours", 7: "ours", 8: "ours", 9: "cloud-a", 10: "gone"},
+        {"ours": "", "gone": "", "cloud-a": "a"},
+    )
+    for n in (6, 7, 8, 10):
         found.shards[n] = replace(found.shards[n], state=content_directory.REPLACED)
-    asked: list[tuple[int, int]] = []
+    asked: list[int] = []
 
     async def registry() -> content_directory._Registry:
         return found
 
     async def restores() -> content_restores.Restores:
         # Shard 8's run has not ended: it drops the database itself.
-        return content_restores.Restores(skipped=frozenset({8}), replaced={6: 9, 7: 9})
+        return content_restores.Restores(skipped=frozenset({8}), replaced={6: 9, 7: 9, 10: 9})
 
-    async def leftover(lost: Shard, target: Shard) -> content_restore.Leftover | None:
-        asked.append((lost.shard, target.shard))
+    async def leftover(lost: Shard) -> content_restore.Leftover | None:
+        asked.append(lost.shard)
         if lost.shard == 7:
             raise OSError("connection refused")
+        if lost.shard == 10:
+            # A host that never answers, as a connect to an unroutable one takes 20 s.
+            await asyncio.sleep(60)
         return content_restore.Leftover(lost, None, False, [])  # type: ignore[arg-type]
+
+    async def short(_service: str) -> clickhouse_cloud.BackupConfiguration:
+        return clickhouse_cloud.BackupConfiguration(48, 336)
 
     monkeypatch.setattr(content_directory, "registry", registry)
     monkeypatch.setattr(content_restores, "restores", restores)
     monkeypatch.setattr(content_restore, "leftover", leftover)
-    # A service that does not answer has nothing to report.
+    monkeypatch.setattr(clickhouse_cloud, "backup_configuration", short)
+    monkeypatch.setattr(app, "_PROBE_S", 0.05)
+    started = time.monotonic()
+    # A service that does not answer has nothing to report, and the doctor's other findings
+    # do not wait on it.
     assert await app.findings() == [
         (
+            app.FAIL,
+            "content warehouse cloud-a: its ClickHouse Cloud service backs up every 48 h, "
+            "less often than content_backup_hours (24 h)",
+        ),
+        (
             app.WARN,
-            "warehouse ours still holds database shard_6 of replaced content shard 6: run "
-            "DROP DATABASE IF EXISTS `shard_6` SYNC SETTINGS max_table_size_to_drop = 0 on "
-            "its writer service",
-        )
+            "warehouse ours still holds database shard_6 of replaced content shard 6: "
+            "`loom content restore --shard 6 --apply` drops it",
+        ),
     ]
-    assert asked == [(6, 9), (7, 9)]
+    assert time.monotonic() - started < 5
+    assert asked == [6, 7, 10]
 
 
 async def test_a_warehouse_loom_backs_up_with_no_destination_refuses_the_boot(

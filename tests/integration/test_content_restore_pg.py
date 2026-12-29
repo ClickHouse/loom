@@ -3,13 +3,14 @@
 on the test ClickHouse's backup disk (dev/clickhouse-ci/backups.xml) and the batch logs
 written since: a whole shard comes back as a new shard with every write the writers
 acknowledged after the backup, less a namespace the directory no longer names or places
-elsewhere and another cell's, and the lost shard's database is dropped, told from a target
-by its UUID; a read of the logs ends at its bytes and reads only the payloads it returns,
-and a run stopped midway comes back the same when started again; one org's namespaces come
-back in place while another org's rows on the shard stay as they were; a batch whose outcome
-no record names is replayed, and a user erasure that may have missed it ends its versions
-again; a namespace a drop took after the run read it is refused, and one whose row was
-deleted since is left out."""
+elsewhere and another cell's, and the lost shard's database is dropped, told from every
+serving shard's by its UUID, and kept whole where its `placement` table does not read; a
+read of the logs ends at its bytes and reads only the payloads it returns, and a run stopped
+midway comes back the same when started again; one org's namespaces come back in place while
+another org's rows on the shard stay as they were; a batch whose outcome no record names is
+replayed, and a user erasure that may have missed it ends its versions again; a namespace a
+drop took after the run read it is refused, and one whose row was deleted since is left
+out."""
 
 from __future__ import annotations
 
@@ -287,9 +288,9 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
     drop_lost = content_restore._drop_lost
     fenced: list[tuple[str, int]] = []
 
-    async def fenced_then_dropped(lost_shard: Shard, target: Shard) -> None:
+    async def fenced_then_dropped(lost_shard: Shard, **kw: Any) -> str:
         fenced.append(await _placed(old, entry))
-        await drop_lost(lost_shard, target)
+        return await drop_lost(lost_shard, **kw)
 
     monkeypatch.setattr(content_restore, "_drop_lost", fenced_then_dropped)
 
@@ -297,6 +298,7 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
     try:
         assert report.target not in (0, lost)
         assert (report.namespaces, report.dropped, report.unknown) == (1, 3, 0)
+        assert report.left_over == ""
         new = await content_directory.writer_client(report.target)
         # Every head and segment the lost shard served, with every field.
         assert await _rows(new, entry) == served
@@ -345,11 +347,16 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
         }
         assert states == {lost: content_directory.REPLACED, report.target: "active"}
         assert await _run_row(lost, "") == {"step": "done", "target": report.target}
-        # No pass reaches the lost shard again, nor another restore of it.
+        # No pass reaches the lost shard again, nor another restore of it: a run on it does
+        # only the last step again, which finds nothing left.
         served_shards = await content_directory.serving_shards()
         assert report.target in served_shards and lost not in served_shards
         with pytest.raises(ShardRefused, match="replaced by a restore already"):
-            await content_restore.restore_shard(lost)
+            await content_restore.restore_shard(lost, backup="b1")
+        monkeypatch.setattr(content_restore, "_drop_lost", drop_lost)
+        again = await content_restore.restore_shard(lost)
+        assert (again.target, again.namespaces, again.left_over) == (report.target, 0, "")
+        assert (await content_restore.plan(lost))["left_over"] == ""
         # The term statistics are the new shard's, written whole before it served.
         page = await term_stats_store.namespace_page(
             new, entry.org_id, entry.ns_id, 0, content_term_stats.PAGE
@@ -607,23 +614,51 @@ async def test_a_replay_read_reads_only_the_payloads_it_returns(shards: Shards) 
     assert read is not None and int(read["read_bytes"]) < 20 << 20
 
 
-async def test_a_replaced_shards_database_is_told_from_its_target_by_its_uuid(
+async def test_a_replaced_shards_database_is_told_from_every_serving_shard_by_its_uuid(
     shards: Shards,
 ) -> None:
-    lost = await content_directory.get_shard(shards.pooled[0])
-    dedicated = await content_directory.get_shard(shards.dedicated)
-    # A warehouse whose writer service is the lost shard's under its other name: a target
-    # given the lost database's name there is that database.
-    alias = f"{lost.warehouse}-alias"
+    live = await content_directory.get_shard(shards.pooled[1])
+    # A replaced shard's record naming the database a serving shard is registered in, as
+    # when a later restore took the name the loss left free: that shard's, never left over,
+    # through any warehouse row naming its service.
+    replaced = dataclasses.replace(
+        live, shard=live.shard + 10_000, state=content_directory.REPLACED
+    )
+    assert await content_restore.leftover(replaced) is None
+    alias = f"{live.warehouse}-alias"
     await content_restore.register_warehouse(alias, shards.search, "", "")
-    same = dataclasses.replace(lost, warehouse=alias)
-    assert await content_restore.leftover(lost, same) is None
-    left = await content_restore.leftover(lost, dedicated)
-    assert left is not None and not left.shared and left.ours == []
-    assert f"run DROP DATABASE IF EXISTS `{lost.database}` SYNC" in left.describe()
+    assert await content_restore.leftover(dataclasses.replace(replaced, warehouse=alias)) is None
+    assert live.database in await restore_store.databases(
+        await content_directory.warehouse_client(live.warehouse)
+    )
+    # A database no serving shard is registered in is left over.
+    name = f"{live.database}_left"
+    orphan = dataclasses.replace(replaced, database=name)
+    admin = await content_directory.warehouse_client(live.warehouse)
+    await admin.execute(f"CREATE DATABASE {quote_identifier(name)}")
+    try:
+        await admin.execute(
+            f"CREATE TABLE {quote_identifier(name)}.placement AS "
+            f"{quote_identifier(live.database)}.placement"
+        )
+        left = await content_restore.leftover(orphan)
+        assert left is not None and not left.shared and left.ours == [] and not left.unread
+        assert left.describe().endswith(
+            f"`loom content restore --shard {orphan.shard} --apply` drops it"
+        )
+        # A damaged one, whose `placement` table does not read, is named and kept whole:
+        # whether another cell serves from it is not known.
+        await admin.execute(f"DROP TABLE {quote_identifier(name)}.placement SYNC")
+        left = await content_restore.leftover(orphan)
+        assert left is not None and left.unread
+        text = await content_restore._drop_lost(orphan)
+        assert "whose placement table was not read" in text
+        assert f"run DROP DATABASE IF EXISTS `{name}` SYNC" in text
+        assert name in await restore_store.databases(admin)
+    finally:
+        await admin.execute(f"DROP DATABASE IF EXISTS {quote_identifier(name)} SYNC")
     # A database its service no longer holds leaves nothing.
-    gone = dataclasses.replace(lost, database=f"{lost.database}_gone")
-    assert await content_restore.leftover(gone, dedicated) is None
+    assert await content_restore.leftover(orphan) is None
 
 
 async def test_a_namespace_a_drop_took_after_the_run_read_it_is_refused(shards: Shards) -> None:
