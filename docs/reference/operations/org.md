@@ -445,7 +445,7 @@ The org's owner address, '' when it has none.
 
 Set the org's owner address.
 
-`POST /v1/org.owner.set` · not served over MCP · role `org_admin` · idempotent · audited · experimental
+`POST /v1/org.owner.set` · not served over MCP · role `org_admin` · idempotent, no replay · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

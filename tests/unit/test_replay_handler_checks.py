@@ -1930,6 +1930,10 @@ _UNNOTED_CALLERS = {
     ("server/identity/app/org_admin.py", "own_authority"): (
         "admits by the token's own flat role, which a stored answer does not record"
     ),
+    ("server/identity/app/org_owner.py", "_setter"): (
+        "`org.owner.set` keeps no answer (`replays=False`), so every call checks the "
+        "admin's own role"
+    ),
     ("server/memory/app/blacklist.py", "_require_scope_authority"): (
         "admits by the token's own flat role, which a stored answer does not record"
     ),
