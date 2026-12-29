@@ -83,6 +83,10 @@ COMPUTED_TARGETS = {
         "the reset rows of a vector index's state table, outside namespace retention"
     ),
     ("server/core/vectors/index/state.py", "write_layered_sql"): "a vector index's state table",
+    ("server/memory/store/decision_moves.py", "insert"): (
+        "a decision's keyed rows and edges, copied into another namespace, in ten tables "
+        "outside namespace retention: its versions and search documents go through ch.insert"
+    ),
     ("server/erasure/store/removal_markers.py", "_insert_sql"): (
         "the audit removal markers, outside namespace retention: each dropped at its own "
         "`drop_after`"
