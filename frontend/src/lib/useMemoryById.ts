@@ -2,6 +2,23 @@ import { useState } from "react";
 import { getMemoryById, type MemoryById } from "../api";
 import { useAbortableEffect } from "./hooks";
 
+/** A key alone can resolve to a different writer's memory. */
+export function matchesMemoryId(
+  row: MemoryById,
+  namespace: string,
+  memoryId: string,
+  key?: string,
+): row is MemoryById & { agent: string } {
+  return (
+    row.found &&
+    row.namespace === namespace &&
+    row.memory_id === memoryId &&
+    typeof row.memory_key === "string" &&
+    (key === undefined || row.memory_key === key) &&
+    typeof row.agent === "string"
+  );
+}
+
 export interface MemoryByIdRead {
   /** Undefined while the read is out or no id is given; null when the id reads nothing, and
    *  after a failed read (`error` says which). */

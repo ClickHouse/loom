@@ -1211,6 +1211,8 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
    *  hash-collapsed duplicate, or the destination of a `memory.move` redirect). Absent
    *  otherwise. */
   canonical_key?: string;
+  /** ID of the original memory when status is duplicate. */
+  duplicate_of?: string;
   /** Only on a `follow: true` read — the key that was asked for when the canonical was
    *  served instead. */
   resolved_from?: string;

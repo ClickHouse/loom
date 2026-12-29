@@ -6,6 +6,7 @@ import {
   linkEdge,
   listUpstreamChanges,
   type LinkResult,
+  type RowRef,
   type UpstreamChange,
   type UpstreamEntry,
   type UpstreamList,
@@ -148,12 +149,20 @@ export function UpstreamChangesPanel() {
 
   const announce = (line: string) => setSaid((prev) => (prev === line ? `${line} ` : line));
 
-  const open = (r: { key: string; agent: string; user_id: string; session_id: string }, versions?: [string, string]) =>
-    inspect(r.key, { agent: r.agent, userId: r.user_id, sessionId: r.session_id, ...(versions ? { versions } : {}) });
+  const open = (r: RowRef, versions?: [string, string]) =>
+    inspect(r.key, {
+      namespace,
+      exact: true,
+      memoryId: r.memory_id,
+      agent: r.agent,
+      userId: r.user_id,
+      sessionId: r.session_id,
+      ...(versions ? { versions } : {}),
+    });
   const openRow = (e: UpstreamEntry, edit = false) => {
     // Edit opens the editor, which names the other upstreams the row rests on.
     if (edit) useStore.setState({ inspectedSection: { editFrom: e.upstream.key } });
-    open({ key: e.target_key, agent: e.agent, user_id: e.user_id, session_id: e.session_id });
+    open({ key: e.target_key, memory_id: e.ref, agent: e.agent, user_id: e.user_id, session_id: e.session_id });
   };
   const openUpstream = (c: UpstreamChange) =>
     open(c, c.change === "revised" && c.version_then && c.version_now ? [c.version_then, c.version_now] : undefined);
@@ -294,9 +303,11 @@ export function UpstreamChangesPanel() {
   const empty = unlisted ?? (one !== null ? U.EMPTY_ONE : names.none ? U.EMPTY : null);
   return tab(
     <>
-      <p className="m-0 max-w-2xl text-sm text-text-muted">
-        {U.INTRO_LEAD} <strong>{U.STILL_HOLDS}</strong> {U.INTRO_TAIL}
-      </p>
+      {groups.length > 0 && (
+        <p className="m-0 max-w-2xl text-sm text-text-muted">
+          {U.INTRO_LEAD} <strong>{U.STILL_HOLDS}</strong> {U.INTRO_TAIL}
+        </p>
+      )}
       <p className="sr-only" aria-live="polite">
         {said}
       </p>
@@ -406,7 +417,7 @@ export function UpstreamChangesPanel() {
                   const id = U.entryId(e);
                   return (
                     <li key={id} className="flex flex-wrap items-center gap-2 text-sm">
-                      <span className="font-mono [overflow-wrap:anywhere]">{e.target_key}</span>
+                      <span className="font-mono [overflow-wrap:anywhere]">{e.target_key || e.ref}</span>
                       <span className="text-text-muted">{U.rowWriter(e.agent, e.user_id)}</span>
                       {e.upstream.also_settles_other_writers > 0 && (
                         <span className="text-text-muted">{U.otherRows(e.upstream.also_settles_other_writers)}</span>
@@ -416,7 +427,7 @@ export function UpstreamChangesPanel() {
                         <Button
                           type="secondary"
                           htmlType="button"
-                          aria-label={U.rowNames.edit(e.target_key)}
+                          aria-label={U.rowNames.edit(e.target_key || e.ref)}
                           onClick={() => openRow(e, true)}
                         >
                           {U.EDIT}
@@ -425,7 +436,7 @@ export function UpstreamChangesPanel() {
                       <Button
                         type="secondary"
                         htmlType="button"
-                        aria-label={U.rowNames.open(e.target_key)}
+                        aria-label={U.rowNames.open(e.target_key || e.ref)}
                         data-focus-target={`open:${id}`}
                         onClick={() => openRow(e)}
                       >
@@ -482,7 +493,7 @@ function Step({
   org: string;
   namespace: string;
   onOpenUpstream: (c: UpstreamChange) => void;
-  onOpen: (r: { key: string; agent: string; user_id: string; session_id: string }) => void;
+  onOpen: (r: RowRef) => void;
   stepActions: ReactNode;
   children: ReactNode;
 }) {

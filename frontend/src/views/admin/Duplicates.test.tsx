@@ -126,6 +126,55 @@ describe("DuplicatesPanel", () => {
       { memory_id: "old", memory_key: "middle", agent: "bot", created_at: "2026-01-02" },
     ],
   };
+  it("names every repeated key in the list by ID before a reviewer chooses a copy", async () => {
+    const copies = datedGroup.duplicates.map((d, i) => ({
+      ...d,
+      memory_id: "key-" + i,
+      memory_key: i ? "turn  time" : "turn time",
+      agent: "ops",
+    }));
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters: [{ ...datedGroup, duplicates: copies }] });
+    render(<DuplicatesPanel />);
+    for (const copy of copies) {
+      const label = "turn time (ID " + copy.memory_id + ")";
+      expect(await screen.findByRole("button", { name: label })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Keep both: " + label })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Actions for " + label })).toBeEnabled();
+    }
+    expect(api.getMemoryById).not.toHaveBeenCalled();
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
+  });
+
+  it("names every keep and delete in the preview when a duplicate repeats a key or has none", async () => {
+    const same = {
+      ...datedGroup,
+      canonical_id: "id-1",
+      canonical_agent: "",
+      duplicates: [
+        { ...datedGroup.duplicates[0], memory_id: "id-2", memory_key: "original", agent: "" },
+        { ...datedGroup.duplicates[1], memory_id: "id-3", memory_key: "", agent: "" },
+      ],
+    };
+    const other = { ...datedGroup, canonical_id: "id-4" };
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters: [same, other] });
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Review all duplicate memories" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    const items = () =>
+      within(dialog.getByRole("list", { name: "Copies of original (ID id-1)" })).getAllByRole("listitem");
+    expect(items()[0]).toHaveTextContent(/Keep original .*ID id-1.*Unnamed writer/);
+    expect(items()[1]).toHaveTextContent(/Delete original .*ID id-2.*Unnamed writer/);
+    expect(items()[2]).toHaveTextContent(/Delete ID id-3 .*Unnamed writer/);
+    expect(dialog.getByRole("checkbox", { name: "Include group for original (ID id-4)" })).toBeChecked();
+    await userEvent.click(dialog.getByRole("radio", { name: "Keep newest in each group" }));
+    expect(items()[0]).toHaveTextContent(/Keep original .*ID id-2/);
+    expect(items()[1]).toHaveTextContent(/Delete original .*ID id-1/);
+    await userEvent.click(dialog.getByRole("checkbox", { name: "Include group for original (ID id-1)" }));
+    expect(items()[0]).toHaveTextContent(/Skip original .*ID id-2/);
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
+  });
+
   it("focuses the first new copy when showing the final groups removes the button", async () => {
     const clusters = Array.from({ length: 7 }, (_, i) => ({
       ...datedGroup,
@@ -281,14 +330,17 @@ describe("DuplicatesPanel", () => {
     });
     render(<DuplicatesPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Review all duplicate memories" }));
+    expect(screen.getByRole("radio", { name: "Keep the original in each group" })).toBeChecked();
+    expect(screen.getByText(/Check which copy to keep/)).toBeVisible();
     expect(screen.getByText("Keep original")).toBeVisible();
     await userEvent.click(screen.getByRole("radio", { name: "Keep newest in each group" }));
     expect(screen.getByText("Several memories share the latest write time.")).toBeVisible();
+    expect(screen.getByText(/no clear newest memory/)).toHaveTextContent("Keep the original in each group");
     expect(screen.queryByText("Select at least one group.")).toBeNull();
     expect(screen.getByText("original", { selector: "strong" })).toBeVisible();
     expect(screen.getByRole("button", { name: "No copies selected" })).toBeDisabled();
     expect(screen.queryByRole("checkbox", { name: "Include group for original" })).toBeNull();
-    await userEvent.click(screen.getByRole("radio", { name: "Keep the canonical memory" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Keep the original in each group" }));
     expect(screen.getByText("Keep original")).toBeVisible();
     expect(screen.getByRole("button", { name: "Delete 2 copies" })).toBeEnabled();
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -296,7 +348,13 @@ describe("DuplicatesPanel", () => {
   });
 
   it("names groups skipped for a missing date and applies only the dated selection", async () => {
-    const undated = { ...datedGroup, canonical_id: "u", canonical_key: "undated", canonical_created_at: "" };
+    const undated = {
+      ...datedGroup,
+      canonical_id: "u",
+      canonical_key: "undated",
+      canonical_created_at: "",
+      duplicates: datedGroup.duplicates.map((d) => ({ ...d, memory_id: `u-${d.memory_id}` })),
+    };
     const clusters = [undated, datedGroup];
     vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters }).mockResolvedValueOnce({ clusters });
     render(<DuplicatesPanel />);
@@ -304,7 +362,7 @@ describe("DuplicatesPanel", () => {
     await userEvent.click(screen.getByRole("radio", { name: "Keep newest in each group" }));
     expect(screen.getByText("undated", { selector: "strong" })).toBeVisible();
     expect(screen.getByText("At least one memory has no usable write time.")).toBeVisible();
-    expect(screen.getByText("Keep latest")).toBeVisible();
+    expect(screen.getByText("Keep latest (ID new)")).toBeVisible();
     expect(screen.queryByRole("checkbox", { name: "Include group for undated" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Delete 2 copies" }));
     await waitFor(() => expect(api.resolveMemoryDuplicate).toHaveBeenCalledTimes(2));
@@ -386,7 +444,8 @@ describe("DuplicatesPanel", () => {
       ],
     });
     render(<DuplicatesPanel />);
-    expect(await screen.findAllByText("original")).toHaveLength(2);
+    expect(await screen.findByText("original (ID c)")).toBeVisible();
+    expect(screen.getByText("original (ID other)")).toBeVisible();
     expect(screen.getByText(/11 copies in 2 loaded groups/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Review all duplicate memories" })).toBeNull();
   });
@@ -422,6 +481,10 @@ describe("DuplicatesPanel", () => {
     expect(await within(texts).findByText("The user lives in Berlin, Germany")).toBeVisible();
     expect(within(texts).getByText("Original")).toBeInTheDocument();
     expect(within(texts).getByText("Duplicate")).toBeInTheDocument();
+    expect(within(texts).getByText("Writer claude-code")).toBeVisible();
+    expect(within(texts).getByText("ID c1")).toBeVisible();
+    expect(within(texts).getByText("Writer cursor")).toBeVisible();
+    expect(within(texts).getByText("ID d1")).toBeVisible();
     expect(vi.mocked(api.getMemoryById).mock.calls.map(([org, id, opts]) => [org, id, opts?.omit_high_value])).toEqual([
       ["acme", "c1", true],
       ["acme", "d1", true],
@@ -573,7 +636,11 @@ describe("DuplicatesPanel", () => {
     });
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     render(<DuplicatesPanel />);
-    await userEvent.click(await screen.findByRole("button", { name: "Actions for city" }));
+    await userEvent.click(await screen.findByRole("button", { name: "city (ID second-id)" }));
+    expect(screen.getAllByText("Writer desk")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Open memory city · first-id" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Open memory city · second-id" })).toBeVisible();
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for city (ID second-id)" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Delete this copy…" }));
     expect(confirmAction).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -657,6 +724,45 @@ describe("DuplicatesPanel", () => {
       ),
     );
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Marked 1 search row.", "ok"));
+  });
+
+  it.each(["", "🌿".repeat(257)])(
+    "shows a live original by ID when its key cannot confirm a decision",
+    async (canonical_key) => {
+      vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
+        clusters: [{ ...datedGroup, canonical_id: "record-7", canonical_agent: "", canonical_key, bulk_revision: "" }],
+      });
+      render(<DuplicatesPanel />);
+      const key = await screen.findByRole("button", { name: "latest" });
+      expect(screen.getByText(/Compare only/)).toHaveTextContent(/1 to 256 characters/);
+      expect(screen.queryByText(/deleted memory/)).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Keep both: latest/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Actions for latest" })).toBeNull();
+      await userEvent.click(key);
+      const label = canonical_key || "record-7";
+      expect(screen.getByRole("button", { name: "Open memory " + label })).toBeVisible();
+      expect(api.getMemoryById).toHaveBeenCalledWith(
+        scope.org,
+        "record-7",
+        expect.objectContaining({ omit_high_value: true }),
+      );
+    },
+  );
+  it("keeps the actions for 256 characters and labels a copy with no key by ID", async () => {
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
+      clusters: [
+        {
+          ...datedGroup,
+          canonical_key: "🌿".repeat(256),
+          duplicates: [{ memory_id: "blank-3", memory_key: "", agent: "" }],
+          dup_count: 1,
+        },
+      ],
+    });
+    render(<DuplicatesPanel />);
+    expect(await screen.findByRole("button", { name: "ID blank-3" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Keep both: ID blank-3" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Actions for ID blank-3" })).toBeEnabled();
   });
 
   it.each(["gone", ""])("offers a comparison only for an available canonical (%s)", async (canonical_id) => {

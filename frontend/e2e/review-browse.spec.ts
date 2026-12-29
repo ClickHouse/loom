@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { violations } from "./axe";
-import { installApi, memoryDetail, NAMESPACE, posted } from "./fixtures";
+import { installApi, memoryDetail, NAMESPACE, posted, SMALL_SEED } from "./fixtures";
 
 for (const timing of ["immediate", "delayed"]) {
   test(`retirement links distinguish sessions and keep focus after deletion (${timing} refresh)`, async ({ page }) => {
@@ -446,6 +446,124 @@ for (const scenario of [
       await expect(badge).toHaveText("3");
       await expect(tab).toHaveText(/Upstream changes\s*2/);
     }
+  });
+}
+
+for (const scenario of ["two writers", "key reused", "unnamed writer", "empty key", "Graph"]) {
+  test(`the original of a duplicate stays bound to its ID (${scenario})`, async ({ page }) => {
+    const replaced = scenario === "key reused";
+    const graph = scenario === "Graph";
+    await page.setViewportSize(
+      graph ? { width: 1440, height: 940 } : { width: scenario === "two writers" ? 320 : 375, height: 850 },
+    );
+    await installApi(page);
+    const key = scenario === "empty key" ? "" : "shipping/dispatch/notification-on-delayed-delivery/guide";
+    const copy = {
+      namespace: NAMESPACE,
+      memory_id: "copy",
+      memory_key: "dispatch-note",
+      agent: "desk",
+      user_id: "staff",
+      session_id: "a",
+      status: "duplicate",
+      value: "See the dispatch guide.",
+      canonical_key: key,
+      duplicate_of: "original",
+    };
+    const original = {
+      namespace: NAMESPACE,
+      memory_id: "original",
+      memory_key: key,
+      agent: scenario === "unnamed writer" ? "" : "dispatch",
+      user_id: "plant",
+      session_id: "b",
+      value: "Call the carrier.",
+    };
+    const other = "Ask about vacation days.";
+    await page.route("**/v1/memory.dedup_list", (r) =>
+      r.fulfill({
+        json: {
+          clusters: [
+            {
+              canonical_id: original.memory_id,
+              canonical_key: key,
+              canonical_agent: original.agent,
+              canonical_created_at: "2026-01-01",
+              dup_count: 1,
+              duplicates: [{ memory_id: copy.memory_id, memory_key: copy.memory_key, agent: copy.agent }],
+            },
+          ],
+        },
+      }),
+    );
+    await page.route("**/v1/knowledge.dedup_list", (r) => r.fulfill({ json: { doc_clusters: [] } }));
+    await page.route("**/v1/memory.get_by_id", (r) => {
+      const target = posted(r).memory_id === original.memory_id ? original : copy;
+      return r.fulfill({ json: memoryDetail(target.memory_key, target) });
+    });
+    await page.route("**/v1/memory.get", (r) => {
+      const body = posted(r);
+      if (body.memory_key === copy.memory_key) return r.fulfill({ json: memoryDetail(copy.memory_key, copy) });
+      const exact =
+        body.namespace === NAMESPACE &&
+        body.memory_key === key &&
+        body.agent === original.agent &&
+        body.user_id === original.user_id &&
+        body.session_id === original.session_id;
+      return r.fulfill({
+        json: memoryDetail(key, exact && !replaced ? original : { ...original, memory_id: "other", value: other }),
+      });
+    });
+    if (graph) {
+      await page.route("**/v1/memory.search", (r) =>
+        r.fulfill({
+          json: {
+            embedding_model: "e2e",
+            results: [{ ...copy, memory_type: "semantic", content_excerpt: copy.value }],
+          },
+        }),
+      );
+      await page.goto(`/graph?seed=${SMALL_SEED}`);
+      const tree = page.getByRole("tree", { name: "Walk outline" });
+      await tree.getByText(`${SMALL_SEED}-h1-0`, { exact: true }).click();
+      await page
+        .getByRole("complementary", { name: "Inspector" })
+        .getByRole("button", { name: `Open in Memories: ${copy.memory_key}`, exact: true })
+        .click();
+    } else {
+      await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=duplicates`);
+      if (!key) await expect(page.getByText(/Compare only/)).toBeVisible();
+      await page.getByRole("button", { name: copy.memory_key, exact: true }).click();
+      await page.getByRole("button", { name: `Open memory ${copy.memory_key}`, exact: true }).click();
+    }
+    const drawer = page.getByRole("dialog");
+    await expect(drawer.getByText(copy.value, { exact: true })).toBeVisible();
+    const originalNote = drawer.getByRole("region", { name: "Original memory" });
+    const redirect = originalNote.getByRole("button", { name: "Open original", exact: true });
+    const targetId = originalNote.getByText("ID " + original.memory_id, { exact: true });
+    await expect(targetId).toBeInViewport({ ratio: 1, timeout: 3000 });
+    if (key) {
+      const label = originalNote.getByText(key, { exact: true });
+      await expect(label).toBeInViewport({ ratio: 1 });
+      expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth && el.clientWidth > 0)).toBe(true);
+    }
+    expect(await drawer.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await expect(redirect).toBeInViewport({ ratio: 1 });
+    const lookup = page.waitForRequest(
+      (r) => r.url().endsWith("/v1/memory.get") && r.postDataJSON().memory_key === key,
+    );
+    await redirect.click();
+    expect((await lookup).postDataJSON()).toMatchObject({
+      namespace: NAMESPACE,
+      agent: original.agent,
+      memory_key: key,
+      user_id: original.user_id,
+      session_id: original.session_id,
+    });
+    if (replaced) await expect(drawer.getByText(/Memory not found/)).toBeVisible();
+    else await expect(drawer.getByText(original.value, { exact: true })).toBeVisible();
+    if (graph) await expect(page).toHaveURL(/\/graph\?/);
+    await expect(drawer.getByText(other, { exact: true })).toHaveCount(0);
   });
 }
 

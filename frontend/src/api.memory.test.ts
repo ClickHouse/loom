@@ -238,6 +238,11 @@ describe("verifyMemory", () => {
     expect(await verifyBody(row, true)).toMatchObject({ revoke: true, if_match_sha256: "abc" });
   });
 
+  it("keeps an empty writer distinct from an omitted writer", async () => {
+    expect(await verifyBody({ ...row, agent: "" })).toMatchObject({ agent: "", user_id: "alice", session_id: "s1" });
+    expect(await verifyBody({ ...row, agent: undefined })).toMatchObject({ agent: "loom-ui" });
+  });
+
   it("sends no precondition when the read carried no hash", async () => {
     const body = await verifyBody({ ...row, user_id: undefined, session_id: undefined, content_sha256: undefined });
     expect(body).not.toHaveProperty("if_match_sha256");

@@ -402,7 +402,8 @@ export function rowIdentity(
 ): Identity & { user_id: string; session_id: string } {
   return {
     ...id,
-    agent: row.agent || id.agent,
+    // The empty agent is a writer of its own.
+    agent: row.agent ?? id.agent,
     user_id: row.user_id || "-",
     session_id: row.session_id || "-",
   };

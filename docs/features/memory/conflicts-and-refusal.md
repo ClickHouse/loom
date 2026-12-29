@@ -1330,9 +1330,10 @@ them, and takes a ring whole even past its `limit`. `namespace.validate` reports
 rows as `orphan_duplicates`.
 
 On the Review queue's Duplicates tab, **Review all duplicate memories** previews the
-loaded groups. Keep the canonical memory or choose the newest by first write time
-(`canonical_created_at` and each copy's `created_at`). The latter leaves ties and missing
-times for individual review. Only groups with a `bulk_revision` can be selected.
+loaded groups. **Keep the original in each group** keeps the memory that the copies
+point to. **Keep newest in each group** compares when each memory was first saved
+(`canonical_created_at` and each copy's `created_at`). It leaves ties and missing times
+for individual review. Only groups with a `bulk_revision` can be selected.
 These have an active canonical with a key the resolver accepts, every copy listed and
 no pinned, locked or sensitive member. A group containing text verified by a person
 needs individual review. The same applies to copies that other memories redirect to

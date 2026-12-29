@@ -46,6 +46,7 @@ import { readSession, writeSession } from "../lib/afterPaint";
 import {
   applyEverywhere,
   getMemory,
+  getMemoryById,
   getNamespace,
   isSingleUser,
   setMemory,
@@ -119,6 +120,7 @@ import { PageLink } from "./PageLink";
 import { inFile, refPath, refRepo } from "../lib/instructionRefs";
 import { CODE_STATE, codeMark, hiddenForCode } from "../lib/codeState";
 import { useAbortableEffect } from "../lib/hooks";
+import { matchesMemoryId } from "../lib/useMemoryById";
 import { factScopeOf, scopeBadge, scopeTip, scopeWords } from "../lib/factScope";
 import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
@@ -373,6 +375,11 @@ function memoryLine(key: string, agent: string | undefined, identity: Identity):
   return `memory ${exact(key)}${under.length ? ` (${under.join(", ")})` : ""}`;
 }
 
+export interface RedirectTarget {
+  identity: Identity;
+  memoryId: string;
+}
+
 interface InspectorProps {
   identity: Identity;
   verifyWriter?: boolean;
@@ -385,7 +392,7 @@ interface InspectorProps {
   onWalkEntity?: (entity: string) => void;
   /** Open another memory in this drawer, where the drawer is the page's own (the Graph's):
    *  elsewhere it is the store's `inspect`, which drives the app's drawer. */
-  onInspectMemory?: (key: string) => void;
+  onInspectMemory?: (key: string, target?: RedirectTarget) => void;
 }
 
 /** The editor's field error for text that is no JSON over a stored object. */
@@ -648,19 +655,19 @@ export function MemoryInspector({
   // Another definition of the name is a namespace-wide row: it opens as one, whoever reads.
   const openDefinition =
     onInspectMemory ?? ((key: string) => inspect(key, { agent: "-", namespace: identity.namespace }));
-  // A rename's destination is this row moved: it opens under the writer identity this one
-  // was read as. A redirect's target may be another writer's (a deduplicated row's
-  // canonical), as may related rows, mentions and provenance links: those open as before.
-  const followMoved =
-    onInspectMemory ??
-    ((key: string) =>
-      inspect(key, {
-        agent: identity.agent,
-        userId: identity.user_id,
-        sessionId: identity.session_id,
-        namespace: identity.namespace,
-        exact: verifyWriter,
-      }));
+  // A redirect may point to a different writer in the same namespace.
+  const openTarget = (key: string, target: RedirectTarget) => {
+    if (onInspectMemory) return onInspectMemory(key, target);
+    const writer = target.identity;
+    inspect(key, {
+      namespace: writer.namespace,
+      agent: writer.agent,
+      userId: writer.user_id,
+      sessionId: writer.session_id,
+      memoryId: target.memoryId,
+      exact: true,
+    });
+  };
   // A memory of another namespace opens in the app's drawer, whichever drawer this one is.
   const openIn = (
     namespace: string,
@@ -722,7 +729,15 @@ export function MemoryInspector({
   // keeps the ones that share its entity. A failed read is asked again on the next open.
   const mentionsRead = useRef<{ key: string; read: Promise<RelatedMemoryRow[]> } | null>(null);
   const readMentions = useCallback(() => {
-    const key = `${identity.org}/${identity.namespace}/${memoryKey}`;
+    const key = JSON.stringify([
+      identity.org,
+      identity.namespace,
+      identity.agent,
+      identity.user_id,
+      identity.session_id,
+      memoryKey,
+      expectedId,
+    ]);
     if (mentionsRead.current?.key !== key) {
       const read = memoryRelated(identity, memoryKey, MENTION_READ).then((r) => r.results ?? []);
       read.catch(() => {
@@ -731,7 +746,7 @@ export function MemoryInspector({
       mentionsRead.current = { key, read };
     }
     return mentionsRead.current.read;
-  }, [identity, memoryKey]);
+  }, [identity, memoryKey, expectedId]);
 
   const onEscapeKeyDown = (e: KeyboardEvent) => {
     // The menu can be visible before it takes over Escape from the drawer.
@@ -1791,7 +1806,7 @@ export function MemoryInspector({
   // After a move: with a redirect the old key still answers (now carrying
   // `canonical_key`), so the row is re-read and the badge appears; without
   // one the old key is tombstoned and the drawer follows the new key.
-  const onRenamed = async (r: MemoryMoveResult) => {
+  const onRenamed = async (r: MemoryMoveResult, writer: Identity) => {
     const left = r.redirected ? "the old key redirects to it" : "the old key was deleted";
     // A move that answers after the drawer moved, or after another Edit or Rename, only
     // reports and reads the row again.
@@ -1802,11 +1817,11 @@ export function MemoryInspector({
     }
     setRenaming(false);
     toast(`Renamed to ${r.to_key} — ${left}`, "ok");
-    if (r.redirected) {
+    if (r.redirected || !r.memory_id) {
       await reread();
     } else {
       onChanged();
-      followMoved(r.to_key);
+      openTarget(r.to_key, { identity: writer, memoryId: r.memory_id });
     }
   };
 
@@ -2205,9 +2220,6 @@ export function MemoryInspector({
                   <Badge size="sm" state="neutral" text={scopeText} />
                 ))}
               {detail?.found && <LabelBadge label={detail.label} />}
-              {detail?.status === "duplicate" && detail.canonical_key && (
-                <RedirectBadge canonicalKey={detail.canonical_key} onFollow={openMemory} />
-              )}
               {/* The whole id: a rule Loom could not add names the memory by it. */}
               {detail?.found && detail.memory_id && (
                 <CopyButton text={detail.memory_id} label="Copy id" ariaLabel="Copy memory id" className="shrink-0" />
@@ -2242,11 +2254,33 @@ export function MemoryInspector({
             )}
 
             {!reading && detail && !detail.found && (
-              <div className="text-sm text-text-muted">Memory not found. It may have been deleted.</div>
+              <div className="text-sm text-text-muted">
+                {expectedId
+                  ? "Memory not found. The linked record may have changed or been removed. Refresh the list before opening it again."
+                  : "Memory not found. It may have been deleted."}
+              </div>
             )}
 
             {!reading && detail && detail.found && (
               <>
+                {detail.status === "duplicate" &&
+                  (detail.duplicate_of ? (
+                    <OriginalMemory
+                      key={JSON.stringify([
+                        identity.org,
+                        identity.namespace,
+                        detail.memory_id,
+                        detail.duplicate_of,
+                        detail.canonical_key,
+                      ])}
+                      identity={identity}
+                      canonicalId={detail.duplicate_of}
+                      canonicalKey={detail.canonical_key ?? ""}
+                      onFollow={openTarget}
+                    />
+                  ) : (
+                    <p className="text-sm text-text-muted">The original memory ID is unavailable.</p>
+                  ))}
                 {/* Offered from the row's own label view: a memory kept for the caller. */}
                 {!repository && !!detail.memory_id && (
                   <KeptShare
@@ -4171,24 +4205,64 @@ function InstructionFileWarning({ detail }: { detail: MemoryDetail }) {
   );
 }
 
-/** "redirects to <key>" on a `status='duplicate'` row whose payload names
- * its canonical: the badge is the way to the row that answers for this one. */
-function RedirectBadge({ canonicalKey, onFollow }: { canonicalKey: string; onFollow: (key: string) => void }) {
+/** Resolve the recorded ID only when the reader follows the redirect. */
+function OriginalMemory({
+  identity,
+  canonicalId,
+  canonicalKey,
+  onFollow,
+}: {
+  identity: Identity;
+  canonicalId: string;
+  canonicalKey: string;
+  onFollow: (key: string, target: RedirectTarget) => void;
+}) {
+  const destination = useId();
+  const [opening, setOpening] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => request.current?.abort(), []);
+  const follow = async () => {
+    const current = new AbortController();
+    request.current = current;
+    setOpening(true);
+    try {
+      const row = await getMemoryById(identity.org, canonicalId, { omit_high_value: true, signal: current.signal });
+      if (current.signal.aborted) return;
+      if (!matchesMemoryId(row, identity.namespace, canonicalId, canonicalKey)) {
+        toast("Could not verify the original memory. Reopen the copy to check its current link.", "error");
+        return;
+      }
+      onFollow(canonicalKey, { identity: rowIdentity(identity, row), memoryId: canonicalId });
+    } catch (error) {
+      if (!current.signal.aborted) toastError("Could not open the original memory", error, { read: true });
+    } finally {
+      if (!current.signal.aborted) setOpening(false);
+    }
+  };
   return (
-    <Tip content="This key answers with the row it redirects to. Open the canonical.">
-      <Button
+    <section
+      aria-label="Original memory"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border px-3 py-3"
+    >
+      <div className="min-w-0 grow basis-56">
+        <div className="text-xs text-text-muted">Original memory</div>
+        <div id={destination} className="mt-1 space-y-1 [overflow-wrap:anywhere]">
+          {canonicalKey.trim() && <div className="font-mono text-sm whitespace-pre-wrap">{canonicalKey}</div>}
+          <div className="font-mono text-xs text-text-muted">ID {canonicalId}</div>
+        </div>
+      </div>
+      <BusyButton
+        busy={opening}
         type="secondary"
         htmlType="button"
         iconLeft="arrow-right"
-        onClick={() => onFollow(canonicalKey)}
-        aria-label={`Redirects to ${canonicalKey}; open it`}
+        onClick={() => void follow()}
+        aria-describedby={destination}
         data-testid="redirect-badge"
-        className="max-w-full min-w-0"
       >
-        <span className="shrink-0">redirects to </span>
-        <span className="font-mono truncate">{canonicalKey}</span>
-      </Button>
-    </Tip>
+        Open original
+      </BusyButton>
+    </section>
   );
 }
 
@@ -4207,7 +4281,7 @@ function RenameForm({
   /** A locked row keeps its old key: a rename without the redirect deletes it. */
   mustRedirect: boolean;
   onCancel: () => void;
-  onRenamed: (r: MemoryMoveResult) => void;
+  onRenamed: (r: MemoryMoveResult, writer: Identity) => void;
 }) {
   const [toKey, setToKey] = useState(fromKey);
   const [keepRedirect, setKeepRedirect] = useState(true);
@@ -4226,7 +4300,7 @@ function RenameForm({
     try {
       const r = await moveMemory(identity, fromKey, target, { keepRedirect: redirect, dryRun });
       if (dryRun) setPreview(r);
-      else onRenamed(r);
+      else onRenamed(r, identity);
     } catch (e) {
       if (dryRun) toastError("Preview failed", e, { read: true });
       // The new key is written, but the server answers before it moves the old one: a second

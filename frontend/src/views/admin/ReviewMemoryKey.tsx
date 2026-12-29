@@ -3,6 +3,7 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { getMemoryById } from "../../api";
 import { toast, toastError } from "../../components/Toast";
 import { useMounted } from "../../lib/hooks";
+import { matchesMemoryId } from "../../lib/useMemoryById";
 import { useIdentity, useStore } from "../../lib/state";
 import { queueReadSignal } from "./queueReadSignal";
 
@@ -61,14 +62,7 @@ export function MemoryKey({
         toast("This copy is no longer available. Check the other sources in this group.", "info");
         return;
       }
-      if (
-        !row.found ||
-        row.namespace !== namespace ||
-        row.memory_id !== memoryId ||
-        typeof row.memory_key !== "string" ||
-        (memKey !== undefined && row.memory_key !== memKey) ||
-        typeof row.agent !== "string"
-      ) {
+      if (!matchesMemoryId(row, namespace, memoryId, memKey)) {
         toast(
           memKey
             ? `Couldn't match this ID to one memory. In Memories, look up ${memKey} in this namespace and check the ID.`
