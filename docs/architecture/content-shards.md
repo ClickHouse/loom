@@ -1786,10 +1786,10 @@ the shard's lease (`content-backup:<shard>`):
    failed or cancelled, with the service's error, when the shard's newest complete backup
    started more than twice `content_backup_hours` ago, and when its due backup waits for the
    others on the service or starts once that newest complete one started
-   `content_backup_hours` and two hours ago. The looks at a shard are an hour apart plus the
-   time the passes take, which their 15-minute deadline bounds, so only a wait or a stopped
-   worker starts a backup that late. A shard whose backups keep failing or waiting so fails
-   every look, and the worker reads as degraded.
+   `content_backup_hours` and two hours ago. The two hours cover the hour between looks and
+   as long again for the passes, which their 15-minute deadline bounds. Every look checks a
+   due backup, so none that waits or starts later goes unreported. A shard whose backups
+   keep failing or waiting so fails every look, and the worker reads as degraded.
 
 The destination is an object store, not a backup disk: no ClickHouse statement lists or
 deletes a backup, so Loom lists and deletes through the S3 API, with boto3 (the `aws` extra)

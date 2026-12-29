@@ -139,7 +139,7 @@ _VALID = {
     "content_backup_destination": "https://bkt.s3.us-east-1.amazonaws.com/content",
     "content_cloud_api_key": "key-id:key-secret",
     "content_cloud_api_url": "https://api.example",
-    # A window, a backup interval and two hours within the batch logs' 9 days.
+    # A window, a backup interval and three hours within the batch logs' 9 days.
     "content_backup_window_days": 6,
     "content_backup_hours": 25,
     # Exactly two distinct ordinary namespace names.
