@@ -25,10 +25,14 @@ from server.memory.domain.trust import attests
 # by the class its row stores, or by the turns it copies when its row stores none
 # (`store.lookups.held_by_copied_turns`).
 _HELD: ContextVar[bool] = ContextVar("probation_held", default=False)
+# A chunk whose row stores no class, as the read of the turns it copies names it: the
+# namespace, the agent and the user of its row, its session and its index. The turns are
+# read under the row's agent and user, so an answer is that writer's.
+CopiedChunk = tuple[str, str, str, str, int]
 # What the reads of one such fill have found of the chunks whose rows store no class: by
-# (namespace, session, chunk index), whether a turn the chunk copies is held
-# (`copied_turn_holds`). None outside a fill.
-_COPIED_TURN_HOLDS: ContextVar[dict[tuple[str, str, int], bool] | None] = ContextVar(
+# `CopiedChunk`, whether a turn the chunk copies is held (`copied_turn_holds`). None
+# outside a fill.
+_COPIED_TURN_HOLDS: ContextVar[dict[CopiedChunk, bool] | None] = ContextVar(
     "probation_copied_turn_holds", default=None
 )
 
@@ -153,15 +157,15 @@ def held_out() -> bool:
     return _HELD.get()
 
 
-def copied_turn_holds() -> dict[tuple[str, str, int], bool]:
+def copied_turn_holds() -> dict[CopiedChunk, bool]:
     """What the reads of the pool being filled found so far of the chunks whose rows
-    store no class: by (namespace, session, chunk index), whether a turn the chunk
-    copies is held. One memory.ask meets the same chunk in several reads (its search's
-    candidates, the rows its question names and each hop of their chase, the sessions
-    its dates mention) and reads the chunk's turns once:
-    `store.lookups.held_by_copied_turns` keeps each answer here. An answer stands for
-    the rest of the fill, so a link that becomes readable during one ask is read by the
-    next. Empty, and kept by nothing, outside such a fill."""
+    store no class: by `CopiedChunk`, whether a turn the chunk copies is held. One
+    memory.ask meets the same chunk in several reads (its search's candidates, the rows
+    its question names and each hop of their chase, the sessions its dates mention) and
+    reads the chunk's turns once: `store.lookups.held_by_copied_turns` keeps each answer
+    here. An answer stands for the rest of the fill, so a link that becomes readable
+    during one ask is read by the next. Empty, and kept by nothing, outside such a
+    fill."""
     found = _COPIED_TURN_HOLDS.get()
     return found if found is not None else {}
 

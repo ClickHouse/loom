@@ -286,10 +286,7 @@ async def _embed_chunks(embedder: Any, texts: list[str]) -> list[list[float]]:
 def request_class(input: Any) -> str:
     """The class a request's verbatim chunks store: the one its turns' evidence rows take
     (`extract.evidence._write_source_evidence`), its declared downgrade, else
-    `extracted`. No class (`''`) for an input with no `source_class` field: its class is
-    not known, so memory.ask's probation reads its chunks by the turns they copy."""
-    if not hasattr(input, "source_class"):
-        return ""
+    `extracted`."""
     return source_class_for(default="extracted", requested=input.source_class)
 
 

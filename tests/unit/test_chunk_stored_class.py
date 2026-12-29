@@ -71,7 +71,7 @@ def writer(monkeypatch: pytest.MonkeyPatch) -> _CH:
 
 def _request(**over: Any) -> SimpleNamespace:
     base = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u", "session_id": "s"}
-    return SimpleNamespace(**{**base, **over})
+    return SimpleNamespace(**{**base, "source_class": None, **over})
 
 
 # --- the rule ------------------------------------------------------------------------
@@ -159,21 +159,26 @@ async def test_a_request_s_chunks_store_the_class_its_turns_evidence_rows_take(
     assert stored == source_class_for(default="extracted", requested=declared)
 
 
-@pytest.mark.parametrize(
-    ("fields", "given"),
-    [({}, None), ({"source_class": "derived"}, "")],
-    ids=["no_class_field", "an_empty_class_given"],
-)
-async def test_a_write_that_knows_no_class_stores_none(
-    writer: _CH, fields: dict[str, Any], given: str | None
-) -> None:
-    """An input with no `source_class` field names no class, and neither does a caller
-    that hands the writer an empty one for the turns it cut again. The chunk rows store
-    none, so memory.ask's probation reads them by the turns they copy. Fails when such a
-    write stores `extracted`, or the request's class in place of the empty one given,
-    which the hold reads as a class that needs no read of the turns."""
-    await chunk_projection.write_memory_chunks(_request(**fields), _TURNS, source_class=given)
+async def test_a_write_that_is_handed_no_class_stores_none(writer: _CH) -> None:
+    """A caller that hands the writer an empty class for the turns it cut again names
+    none, whatever its input declares. The chunk rows store none, so memory.ask's
+    probation reads them by the turns they copy. Fails when such a write stores the
+    request's class in place of the empty one given, which the hold reads as a class
+    that needs no read of the turns."""
+    request = _request(source_class="derived")
+    await chunk_projection.write_memory_chunks(request, _TURNS, source_class="")
     assert {r["source_class"] for r in writer.inserts["loom.memory_chunks"]} == {""}
+
+
+async def test_a_request_s_class_is_read_from_its_own_field(writer: _CH) -> None:
+    """Every input the writer takes carries `source_class`, None when it declares none.
+    One without the field is no request's input: the write fails and stores no chunk.
+    Fails when such an input is stored under a class nothing declared."""
+    request = _request()
+    del request.source_class
+    with pytest.raises(AttributeError):
+        await chunk_projection.write_memory_chunks(request, _TURNS)
+    assert "loom.memory_chunks" not in writer.inserts
 
 
 async def test_a_class_read_from_the_turns_wins_over_the_request_s(writer: _CH) -> None:
@@ -459,11 +464,16 @@ def _link(index: int, turn: int) -> str:
 
 def _stored_turn(turn: int, stored: str) -> str:
     return (
-        "INSERT INTO loom.memory_evidence (evidence_id, org, namespace, agent, session_id,"
-        " role, content, content_sha256, source_class) VALUES"
-        f" ('00000000-0000-0000-0000-{turn:012x}', 'o', 'n', 'a', 's', 'user', 'said', '',"
-        f" '{stored}')"
+        "INSERT INTO loom.memory_evidence (evidence_id, org, namespace, agent, user_id,"
+        " session_id, role, content, content_sha256, source_class) VALUES"
+        f" ('00000000-0000-0000-0000-{turn:012x}', 'o', 'n', 'a', 'u', 's', 'user', 'said',"
+        f" '', '{stored}')"
     )
+
+
+# The agent and user of a chunk's row, which the read of its turns names: those the
+# evidence rows of `_stored_turn` are stored under.
+_WRITER = {"agent": "a", "user_id": "u"}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -483,7 +493,7 @@ async def test_a_chunk_that_stores_extracted_is_kept_though_a_link_names_an_exte
     )
     chunks = [
         {"memory_key": "chunk:s:0", "parent_memory_key": "", "source_class": "extracted"},
-        {"memory_key": "chunk:s:0", "parent_memory_key": "", "source_class": ""},
+        {"memory_key": "chunk:s:0", "parent_memory_key": "", "source_class": "", **_WRITER},
     ]
     with probation.holding_out(True):
         rows = await memory_repo.with_parent_classes(chunks, org="o", namespace="n", ch=ch)
@@ -514,6 +524,7 @@ async def test_a_chunk_that_stores_no_class_is_read_by_its_turns_beside_its_pare
             "source_class": "",
             "parent_classes": ["external" if parent_held else "extracted"],
             "parent_unattested_external": parent_held,
+            **_WRITER,
         }
     ]
     with probation.holding_out(True):
@@ -598,6 +609,7 @@ async def test_a_written_chunk_is_read_back_with_its_class_and_held_by_it(
         org="o", namespace="n", identifiers=["harbor pilot"], ch=kept
     )
     assert read["memory_key"] == "chunk:s:0"
+    assert (read["agent"], read["user_id"]) == ("a", "u")
     assert read["source_class"] == written["source_class"] == (declared or "extracted")
     assert read["content_excerpt"] == written["content"]
     with probation.holding_out(True):
@@ -619,6 +631,8 @@ class _AskWorld:
 
     def __init__(self) -> None:
         self.turn_reads: list[list[tuple[str, int]]] = []
+        # The namespaces and the writers (agent, user, session) each of those reads names.
+        self.turn_scopes: list[tuple[list[str], list[tuple[str, ...]]]] = []
         self.copied: list[dict[str, Any]] = []
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
@@ -627,6 +641,7 @@ class _AskWorld:
         own = {"parent_classes": ["asserted"], "parent_unattested_external": 0}
         if "loom.memory_chunk_sources" in sql:
             self.turn_reads.append(sorted(tuple(c) for c in params["chunks"]))
+            self.turn_scopes.append((list(params["nss"]), [tuple(w) for w in params["writers"]]))
             return self.copied
         if "is_neighbor" in sql:  # stage 2: the candidate and its window row
             named = {"content_excerpt": _NAMED, "content_full": _NAMED}
@@ -675,6 +690,8 @@ class _AskWorld:
                     "content_excerpt": _NAMED,
                     "source_url": "",
                     "source_class": "",
+                    "agent": "bot",
+                    "user_id": "u",
                 }
             ]
 
@@ -707,21 +724,33 @@ async def test_one_ask_reads_the_turns_of_a_chunk_without_a_class_once(
     mention. Each of them judges the chunk, and the turns a chunk without a class copies
     are read once for the whole ask: here once for the candidate and once for its
     window row, whatever the question names. Fails when a later read of the same ask
-    reads the same chunk's turns again."""
+    reads the same chunk's turns again, or when a read of the ask could not class its
+    chunks: a failed one is noted and reads nothing."""
+    from server.observability import degradations
     from tests.unit.memory_ask_world import ask_memory, make_env
 
     make_env(monkeypatch)
     world = _AskWorld()
     world.install(monkeypatch)
+    noted: list[str] = []
+    partial = degradations.partial
+
+    def note(op: str, reason: str, err: BaseException | None = None) -> None:
+        noted.append(reason)
+        partial(op, reason, err)
+
+    monkeypatch.setattr(degradations, "partial", note)
     await ask_memory(query=question, observation_date="2024-05-10")
     assert world.turn_reads == [[("s1", 0)], [("s1", 1)]]
+    assert world.turn_scopes == [(["ns"], [("bot", "u", "s1")])] * 2
+    assert not {"chunk_parents_unread", "chunk_leg_dropped", "chunk_windows_dropped"} & set(noted)
 
 
 async def test_the_answers_of_one_ask_s_turn_reads_end_with_it() -> None:
     """The answers are kept for one fill of a pool: the next ask reads a chunk's turns
     again, so a link written since is read, and nothing is kept with the hold off."""
     ch = _AskWorld()
-    row = {"memory_key": "chunk:s1:0", "source_class": "", "parent_classes": []}
+    row = {"memory_key": "chunk:s1:0", "source_class": "", "parent_classes": [], **_WRITER}
     for _ in range(2):
         with probation.holding_out(True):
             await lookups.held_by_copied_turns([dict(row)], org="o", namespace="ns", ch=ch)
@@ -739,9 +768,41 @@ async def test_a_chunk_one_read_of_an_ask_found_held_is_held_in_its_later_reads(
     holds the chunk, so that only the first read of an ask holds it."""
     ch = _AskWorld()
     ch.copied = [{"namespace": "ns", "session_id": "s1", "chunk_index": 0}]
-    row = {"memory_key": "chunk:s1:0", "source_class": "", "parent_classes": []}
+    row = {"memory_key": "chunk:s1:0", "source_class": "", "parent_classes": [], **_WRITER}
     with probation.holding_out(True):
         first = await lookups.held_by_copied_turns([dict(row)], org="o", namespace="ns", ch=ch)
         later = await lookups.held_by_copied_turns([dict(row)], org="o", namespace="ns", ch=ch)
     assert [r.get("parent_unattested_external") for r in first + later] == [True, True]
     assert ch.turn_reads == [[("s1", 0)]]
+
+
+async def test_one_ask_keeps_a_chunk_s_answer_under_the_namespace_and_writer_of_its_row() -> None:
+    """Rows of two namespaces, and of two agents in one of them, can name one session and
+    index. One read names every namespace and writer among them and each row takes the
+    answer of its own namespace: here the chunk of `shared` copies an `external` turn
+    and the two of `ns` none. A later read of the ask holds the same rows by the answers
+    kept, one per namespace and writer, with no second read. Fails when an answer kept
+    for one namespace or writer is served to a row of another."""
+    ch = _AskWorld()
+    ch.copied = [{"namespace": "shared", "session_id": "s1", "chunk_index": 0}]
+    row = {"memory_key": "chunk:s1:0", "source_class": "", "parent_classes": [], **_WRITER}
+    rows = [row, {**row, "agent": "b"}, {**row, "namespace": "shared"}]
+    with probation.holding_out(True):
+        first = await lookups.held_by_copied_turns(
+            [dict(r) for r in rows], org="o", namespace="ns", ch=ch
+        )
+        later = await lookups.held_by_copied_turns(
+            [dict(r) for r in rows], org="o", namespace="ns", ch=ch
+        )
+        assert probation.copied_turn_holds() == {
+            ("ns", "a", "u", "s1", 0): False,
+            ("ns", "b", "u", "s1", 0): False,
+            ("shared", "a", "u", "s1", 0): True,
+        }
+    assert [bool(r.get("parent_unattested_external")) for r in first + later] == [
+        False,
+        False,
+        True,
+    ] * 2
+    assert ch.turn_reads == [[("s1", 0)]]
+    assert ch.turn_scopes == [(["ns", "shared"], [("a", "u", "s1"), ("b", "u", "s1")])]

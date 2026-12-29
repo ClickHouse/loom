@@ -480,15 +480,23 @@ def test_under_the_postgres_authority_the_parent_read_is_of_the_heads(monkeypatc
     ]
 
 
-def _turn(n: int, stored: str, *, written: int = 1, ns: str = "n") -> str:
+def _turn(n: int, stored: str, *, written: int = 1, ns: str = "n", agent: str = "a") -> str:
     """One version of evidence turn `n`, written at second `written` under the class
-    `stored`."""
+    `stored` by `agent` and the user `u`, the writer of the chunks unless a case names
+    another agent."""
     return (
-        "INSERT INTO loom.memory_evidence (evidence_id, org, namespace, agent, session_id,"
-        " role, content, content_sha256, observed_at, created_at, source_class) VALUES"
-        f" ('00000000-0000-0000-0000-{n:012x}', 'o', '{ns}', 'a', 's', 'user', 'said', '',"
-        f" '2026-01-01 08:00:00', '2026-01-01 00:00:{written:02d}', '{stored}')"
+        "INSERT INTO loom.memory_evidence (evidence_id, org, namespace, agent, user_id,"
+        " session_id, role, content, content_sha256, observed_at, created_at, source_class)"
+        f" VALUES ('00000000-0000-0000-0000-{n:012x}', 'o', '{ns}', '{agent}', 'u', 's',"
+        f" 'user', 'said', '', '2026-01-01 08:00:00', '2026-01-01 00:00:{written:02d}',"
+        f" '{stored}')"
     )
+
+
+def _unclassed(key: str, parent: str = "") -> dict[str, Any]:
+    """A chunk row that stores no class, as an injection read returns it: under its key,
+    its parent key and the agent and user that wrote it."""
+    return {"memory_key": key, "parent_memory_key": parent, "agent": "a", "user_id": "u"}
 
 
 def _copies(
@@ -510,7 +518,7 @@ def _copies(
 # Chunks `chunk:s:<index>`, whose rows store no class, by the parent key each names:
 # `own` has a live row, `missing` none. Then the turns each copies, and the chunks whose
 # `parent_unattested_external` is true while memory.ask's pool holds `external` rows out.
-_PARENT_OF = ["", "missing", "missing", "own", "", "", "", "", "", ""]
+_PARENT_OF = ["", "missing", "missing", "own", "", "", "", "", "", "", ""]
 _COPIED = [
     _turn(1, "external"),
     _turn(2, "extracted"),
@@ -521,6 +529,7 @@ _COPIED = [
     _turn(5, "extracted", written=1),
     _turn(5, "external", written=2),
     _turn(6, "external", ns="other"),
+    _turn(7, "external", agent="b"),
     _copies(0, 1),
     _copies(1, 2, key="missing"),
     _copies(1, 3, key="missing"),
@@ -533,6 +542,7 @@ _COPIED = [
     _copies(6, 1, retired=True),
     _copies(7, 6, ns="other"),
     _copies(9, None),
+    _copies(10, 7),
 ]
 _HELD_BY_TURNS = [0, 2, 3, 5]
 
@@ -573,16 +583,16 @@ def test_a_chunk_whose_row_stores_no_class_is_held_by_the_turns_it_copies(
     names no parent key, one whose parent key has no row, and one whose parent key has a
     live row of Loom's own text, since that row says nothing of the turns the chunk
     copies. A chunk whose turns store other classes, whose link to the turn is retired,
-    whose link lies in another namespace, whose link names no turn or that has no link
-    is not: the hold reads such a chunk's turns through its links alone. With the hold
-    off no chunk is held and the links are not read. Fails when a chunk without a class
-    that copies an `external` turn is not held under the hold."""
+    whose link lies in another namespace, whose link names no turn, whose link names a
+    turn another agent stored or that has no link is not: the hold reads such a chunk's
+    turns through its links alone, under the writer of its row. With the hold off no
+    chunk is held and the links are not read. Fails when a chunk without a class that
+    copies an `external` turn is not held under the hold, or when a turn of another
+    writer holds one."""
     from server.memory.domain import probation
 
     ch = RecordedCH(*parents_of_own, ddl("memory_chunk_sources"), ddl("memory_evidence"), *_COPIED)
-    chunks = [
-        {"memory_key": f"chunk:s:{i}", "parent_memory_key": key} for i, key in enumerate(_PARENT_OF)
-    ]
+    chunks = [_unclassed(f"chunk:s:{i}", key) for i, key in enumerate(_PARENT_OF)]
     with probation.holding_out(held):
         rows = asyncio.run(memory_repo.with_parent_classes(chunks, org="o", namespace="n", ch=ch))
     assert [r["parent_classes"] for r in rows] == [
@@ -599,6 +609,9 @@ def test_a_chunk_whose_row_stores_no_class_is_held_by_the_turns_it_copies(
         assert sorted(tuple(c) for c in params["chunks"]) == [
             ("s", i) for i in range(len(_PARENT_OF))
         ]
+        # The turns are read under the writer and session of the chunks' rows alone.
+        assert [tuple(w) for w in params["writers"]] == [("a", "u", "s")]
+        assert list(params["nss"]) == ["n"]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -614,7 +627,7 @@ def test_a_key_that_ends_in_no_chunk_index_is_left_out_of_the_copied_turn_read()
         ddl("memory_chunk_sources"), ddl("memory_evidence"), _turn(1, "external"), _copies(0, 1)
     )
     keys = ["chunk:s:0", "chunk:s:4294967296", "chunk:s:-1"]
-    chunks = [{"memory_key": key, "parent_memory_key": ""} for key in keys]
+    chunks = [_unclassed(key) for key in keys]
     with probation.holding_out(True):
         rows = asyncio.run(memory_repo.with_parent_classes(chunks, org="o", namespace="n", ch=ch))
     assert [r["parent_unattested_external"] for r in rows] == [True, False, False]
