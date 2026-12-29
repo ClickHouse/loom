@@ -557,6 +557,8 @@ async def test_a_deactivated_accountable_person_closes_the_binding_and_asks_for_
     # The deactivation revokes the lead's own token: another admin explains and lists.
     ops = f"ops{uuid.uuid4().hex[:6]}@example.com"
     await sso_account(w.org, ops)
+    grant = {"org": w.org, "namespace": w.docs, "subject": ops, "role": "admin"}
+    await post_op(w.client, "grants.create", grant, w.admin)
     w.admin = _admin(w.org, w.docs, ops)
     uid = await _deactivate_over_scim(w.lead, monkeypatch)
     try:
