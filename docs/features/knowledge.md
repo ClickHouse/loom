@@ -6067,8 +6067,9 @@ when its default stored it on. A mirrored one under such a window mines nothing 
 its switch, its mining view says why in `not_mined`, and turning it on is refused
 (`BAD_CONFIG`), at an assignment and its preview too: its decisions live in the
 namespace's mirror, where the window's purge removes none of them. Decisions it mined
-before a window bounded its copies are left to the decision cascade, which retires each as
-its copies leave every read. The setting is live (`loom settings set
+there before a window bounded its copies stay: once a copy is purged, the decision cascade
+hands each to an item of the list that still cites it, or keeps it with no governing item.
+The setting is live (`loom settings set
 knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no stored
 source.
 
