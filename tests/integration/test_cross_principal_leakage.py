@@ -18143,6 +18143,10 @@ def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
 
         return wait_until(ready, max_wait=30.0, description=f"the timeline of {kw}")
 
+    # On a cell a web process files a refused call under no name until it has served the
+    # org, so each serves it first: a connection of its own takes each read to any of them.
+    for _ in range(20):
+        assert _post(control_plane_url, admin, "code.repos", {"org": org}).status_code == 200
     # The calls that name no session first, Alice's call in her session last: a call's row
     # takes its time when it is stored, which is after the call is answered.
     refused_call(bob, "")
