@@ -402,13 +402,14 @@ async def test_f4_sends_its_erasures_alone_to_named_pods(
     both contended sagas are registered."""
     runner = _runner(cell, tmp_path)
     sent: list[tuple[str, str, str | None]] = []
-    chosen, pods_of = [], cell.eraser_pods
+    order, pods_of = [], cell.eraser_pods
 
     def choose() -> Any:
-        # Each floor is raised by now, so no named pod is scaled away before its kill.
-        chosen.append(bool(cell.pinned))
+        order.append("choose")
         return pods_of()
 
+    # The floors go up first, so no named pod is scaled away before its kill.
+    monkeypatch.setattr(cell, "pin_hpa", lambda: order.append("pin"))
     monkeypatch.setattr(cell, "eraser_pods", choose)
 
     def erase(scope_type: str, org: str, value: str, **kw: Any) -> None:
@@ -428,7 +429,7 @@ async def test_f4_sends_its_erasures_alone_to_named_pods(
     monkeypatch.setattr(runner, "_contend", contend)
     try:
         await runner.erase_f4()
-        assert runner.eraser == "loom-web-a" and chosen == [True]
+        assert runner.eraser == "loom-web-a" and order == ["pin", "choose"]
         pods = {"eraser": "http://10.0.0.1:7777", "eraser 2": "http://10.0.0.2:7777"}
         assert runner.wl.named == pods
         assert runner.wl.urls == {"A": cell.url}
