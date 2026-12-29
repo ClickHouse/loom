@@ -766,12 +766,50 @@ def _sole_mode_call(root: Node, helpers: dict[str, _Slots], mode: str, distinct:
     return count == 1 and not any(_rebound(scope, *names) for scope, names in checked.items())
 
 
+def _exclusive_construction(
+    roots: list[Node | None], ctor: str, owner: str, mode: _Mode, helpers: int
+) -> bool:
+    # Every registration must use the known constructor. Count the name at
+    # its definition and each forwarding call, and the mode argument once.
+    references = literals = arguments = 0
+    for tree in roots:
+        if not tree:
+            return False
+        for node in _nodes(tree, "identifier", "type_identifier", "field_identifier"):
+            name, parent = _text(node), node.parent
+            if not parent:
+                return False
+            if name == ctor:
+                references += 1
+            if name == owner:
+                if parent.type == "composite_literal":
+                    literals += 1
+                elif parent.type not in ("type_spec", "pointer_type"):
+                    return False
+            if name == mode.value:
+                if parent.type == "argument_list":
+                    arguments += 1
+                elif parent.type not in ("const_spec", "binary_expression"):
+                    return False
+            # Elided literals and changes to a copy can bypass the type name.
+            if name == mode.field and parent.type == "selector_expression":
+                expr = parent.parent
+                if (
+                    expr
+                    and expr.type == "expression_list"
+                    and expr.parent
+                    and expr == expr.parent.child_by_field_name("left")
+                ):
+                    return False
+    return references == helpers + 1 and literals == arguments == 1
+
+
 def _sole_registration(
     scripts: Mapping[str, str],
     decls: dict[str, _Decl],
     bridges: list[tuple[Link, _Slots]],
     owner: str,
-    mode: str,
+    mode: _Mode,
     distinct: set[str],
 ) -> bool:
     # Inspect all helpers together. A call can compete even if the enclosing
@@ -791,30 +829,13 @@ def _sole_registration(
     roots = {d.row.path: d.node.parent for d in decls.values()}
     root = roots.get(path)
     if not root or any(
-        (ctor in text or owner in text or mode in text) and file not in roots
+        (ctor in text or owner in text or mode.value in text) and file not in roots
         for file, text in scripts.items()
     ):
         return False
-    # A second constructor or direct literal can register the same reader
-    # without calling a known helper. Account for the one checked literal
-    # and the constructor name at its definition and each forwarding call.
-    references = literals = 0
-    for tree in roots.values():
-        if not tree:
-            return False
-        for node in _nodes(tree, "identifier", "type_identifier"):
-            name = _text(node)
-            if name == ctor:
-                references += 1
-            if name != owner or not (parent := node.parent):
-                continue
-            if parent.type == "composite_literal":
-                literals += 1
-            elif parent.type not in ("type_spec", "pointer_type"):
-                return False
-    if literals != 1 or references != len(helpers) + 1:
-        return False
-    return _sole_mode_call(root, helpers, mode, distinct)
+    return _exclusive_construction(
+        list(roots.values()), ctor, owner, mode, len(helpers)
+    ) and _sole_mode_call(root, helpers, mode.value, distinct)
 
 
 def query_sites(
@@ -878,7 +899,7 @@ def query_sites(
                 continue
             for arity in _registers(api.node, link.caller.name, slots, mode):
                 if not arity and sole is None and any(stages):
-                    sole = _sole_registration(scripts, decls, bridges, owner, mode.value, distinct)
+                    sole = _sole_registration(scripts, decls, bridges, owner, mode, distinct)
                 for stage in stages:
                     label = digest(_label(key, stage, arity))
                     found[label] = path if label not in found else ""

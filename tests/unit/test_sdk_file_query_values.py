@@ -808,3 +808,20 @@ def test_direct_construction_competes_with_the_registration(placement: str, othe
     )
     _check(_REPEATED + _CHECKED, **options)
     _check(answer=("reading.go",), **options)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "b.rules = []*Rule{{field: field, mode: scoreMode}}",
+        "b.rules = append(b.rules, []*Rule{{field: field, mode: scoreMode}, {field: field, mode: nameMode}}...)",
+        "r := *b.rules[0]; r.mode = scoreMode; b.rules = append(b.rules, &r)",
+        "pick := scoreMode; r := *b.rules[0]; r.mode = pick; b.rules = append(b.rules, &r)",
+    ],
+)
+def test_a_literal_or_copy_can_register_the_same_mode_without_a_constructor(body: str) -> None:
+    block = _SECOND.replace("return b.install(field, scoreMode)", body + "; return nil")
+    _check(_REPEATED + _CHECKED, public=_PUBLIC + block)
+    _check(_REPEATED + _CHECKED, public=_PUBLIC + block, old="More")
+    _check(_REPEATED + _CHECKED, extra="package stats\n" + block)
+    _check(answer=("reading.go",), public=_PUBLIC + block)
