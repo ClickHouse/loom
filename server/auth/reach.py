@@ -512,6 +512,27 @@ def note_served() -> None:
 
 
 @contextmanager
+def noted_apart() -> Iterator[None]:
+    """The block reads under the bound request's reach, but what it notes there (the
+    namespaces its audience cut, an unlisted cut, a reply served) stays in the block, and
+    nothing in it ticks `loom.read.audience`: for a count that serves the request nothing.
+    It shares the request's read of what the audience reads. Nothing changes outside a
+    bound request."""
+    held = _BOUND.get()
+    if held is None:
+        yield
+        return
+    apart = _Bound(held.reach, held.delegation, held.namespaces, login_handles=held.login_handles)
+    token = _BOUND.set(apart)
+    quiet = _METERED.set(False)
+    try:
+        yield
+    finally:
+        _METERED.reset(quiet)
+        _BOUND.reset(token)
+
+
+@contextmanager
 def rebound(reach: Reach) -> Iterator[None]:
     """`reach` again for what its request records after its `bound` block ended, such as
     a streamed answer's ledger row: `current` answers it. Its reads were counted in

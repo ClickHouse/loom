@@ -1467,6 +1467,18 @@ class PreconditionFailedError(LoomServerError):
     deployment state, or for `ivf` a graph still in place): the message is the sentence
     a namespace admin's `knowledge.vector_search_status` answers for the method in the
     scope's `refused`.
+    `/v1/admin/revoke_subject`, `audit.reads`, `grants.revoke`, `erasure.request`,
+    `erasure.export`, `decision.review`, `memory.verify` and `stewardship.review` answer
+    it with `reason: "too_many_spellings"` for a subject more than 1,000 pairs of handle
+    and address name. The revocation holds for the `subjects` the answer lists and for no
+    other spelling the directory pairs with the subject: revoke each of those by its exact
+    spelling. The read is refused for such a `person`: filter by the exact readers in
+    `actor`. The revoke of such an address that no verified account holds and that never
+    held a grant of its own in the namespace takes no row: revoke each account's grant by
+    the subject `grants.list` shows. The erasure and the export of such a user id record
+    nothing, and the review stores nothing of a decision such a person confirmed earlier:
+    release the accounts that store the address without holding it (`loom claim-release`),
+    then send the call again.
     `skill.decide` answers it for a publish of a skill revision whose evidence is gone
     (`reason: "evidence_unavailable"`, with `positions` and `contributors`): a
     contributor saves the revision again without those entries.

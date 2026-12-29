@@ -2467,7 +2467,9 @@ def _namespaces_search(
     rank ahead of the last row served, those of a search of several passes against the
     page its passes serve together (`coverage_tally.passes`), and cut namespaces it does
     not read mark the tally (`AudienceCut.uncounted`); its vector leg counts the shadow
-    chunks the audience withheld for their label too (`HybridSearchQuery.counts_labels`).
+    chunks the audience withheld for their label too (`HybridSearchQuery.counts_labels`),
+    and those of an assistant answer's cut apart, into the answer alone
+    (`HybridSearchQuery.answer_cut`).
     `docset`: the request's document-set filter, its facet conditions among them
     (`SearchRequest.docset`); None takes its literal filter alone (`docset_of`)."""
     from server.knowledge.app import pg_serving, source_search
@@ -2503,6 +2505,11 @@ def _namespaces_search(
             kind_keys=kind_keys,
             audience_withheld=audience_cut.names if coverage_tally.counting() else (),
             counts_labels=coverage_tally.counting() and reach.narrowed(),
+            answer_cut=coverage_tally.carried(
+                input.org,
+                besides={*namespaces, *audience_cut.names},
+                cap=settings.knowledge_search_max_namespaces,
+            ),
         )
         return await collect(
             base,

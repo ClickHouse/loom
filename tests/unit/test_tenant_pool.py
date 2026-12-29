@@ -1,4 +1,4 @@
-"""The tenant reserve every per-process pool keeps (server/core/tenant_pool.py). With
+"""The tenant reserve a `TenantPool` keeps (server/core/tenant_pool.py). With
 LOOM_TENANT_POOL_RESERVE above 0 an org holding every unit outside the reserve takes no
 more, an org holding little still enters it, a freed unit goes to the waiting org holding
 the fewest, one body past the pool less its reserve gets 413 and an org's own request cap
@@ -235,16 +235,36 @@ async def test_the_heap_picks_the_waiter_reading_every_key_would(
     assert pool.in_use == 0 and pool.held == {} and pool.waiters == 0 and not pool._heap
 
 
-def test_only_a_process_serving_requests_keeps_the_reserve(
+@pytest.mark.parametrize(
+    ("role", "serves_traffic", "fraction", "share", "places"),
+    [
+        ("server", True, 0.25, 2, 4),
+        ("server", False, 0.0, 0, 2),
+        ("worker", True, 0.0, 0, 2),
+        ("command", True, 0.0, 0, 2),
+        ("", True, 0.0, 0, 2),
+    ],
+    ids=["web", "workers-pod", "workers-child", "command", "no-role"],
+)
+def test_only_a_server_process_that_serves_traffic_keeps_the_reserve(
     monkeypatch: pytest.MonkeyPatch,
+    role: str,
+    serves_traffic: bool,
+    fraction: float,
+    share: int,
+    places: int,
 ) -> None:
+    """Fails when a process of another role, or a server process with LOOM_SERVES_TRAFFIC
+    false, keeps a share of a pool of eight, a reserved Postgres connection beside a pool of
+    two, or a part of the request pool out of an org's own request cap."""
     monkeypatch.setattr(settings, "tenant_pool_reserve", 0.25)
     monkeypatch.setattr(settings, "pg_pool_max_size", 2)
-    gate = retirement.get_gate()
-    for role, fraction, connections in (("server", 0.25, 4), ("worker", 0.0, 2), ("", 0.0, 2)):
-        monkeypatch.setattr(gate, "role", role)
-        assert tenant_pool.reserve_fraction() == fraction, role
-        assert pg._pool_size() == connections, role
+    monkeypatch.setattr(retirement.get_gate(), "role", role)
+    monkeypatch.setattr(settings, "serves_traffic", serves_traffic)
+    assert tenant_pool.reserve_fraction() == fraction
+    assert tenant_pool.share_reserve(8) == share
+    assert pg._pool_size() == places
+    assert admission.unreserved(admission.REQUESTS) == 8 - share
 
 
 # ---------------------------------------------------------------- the admission pools
@@ -795,13 +815,17 @@ async def test_nine_bucket_reads_of_one_org_run_under_its_share(
     assert bucket.peak == at_once
 
 
-@pytest.mark.parametrize(("share", "serves"), [(0.0, True), (0.25, False)])
+@pytest.mark.parametrize(
+    ("share", "server", "traffic"), [(0.0, True, True), (0.25, False, True), (0.25, True, False)]
+)
 async def test_without_a_reserve_the_bucket_slots_admit_on_room_alone(
-    bucket: _Bucket, monkeypatch: pytest.MonkeyPatch, share: float, serves: bool
+    bucket: _Bucket, monkeypatch: pytest.MonkeyPatch, share: float, server: bool, traffic: bool
 ) -> None:
-    """At a reserve of 0, and in a process that serves no request, one org takes every
-    stream and transfer slot. Fails when a pool keeps a slot back there."""
-    monkeypatch.setattr(tenant_pool, "serving", lambda: serves)
+    """At a reserve of 0, in a process that is no server process and in one that serves no
+    traffic, each bucket pool admits on room alone up to its size. Fails when a pool keeps a
+    slot back there."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: server)
+    monkeypatch.setattr(settings, "serves_traffic", traffic)
     monkeypatch.setattr(settings, "tenant_pool_reserve", share)
     monkeypatch.setattr(settings, "ch_pool_wait_ms", 60)
     opened = [await _open("org-a") for _ in range(4)]
@@ -814,6 +838,10 @@ async def test_without_a_reserve_the_bucket_slots_admit_on_room_alone(
             await _open("org-b")
         with pytest.raises(OverloadedError):
             await _bucket_read("org-b")
+    asked = [asyncio.create_task(_count("org-a")) for _ in range(6)]
+    await _until(lambda: bucket.listing == 4)
+    bucket.answer.set()
+    assert await asyncio.wait_for(asyncio.gather(*asked), 5) == [0] * 6
     for chunks in opened:
         await chunks.aclose()
     assert bucket.gets == 4
@@ -957,14 +985,17 @@ async def test_a_status_counts_under_the_org_of_its_key_whatever_key_the_caller_
     assert index_status._status_slots.held == {}
 
 
-@pytest.mark.parametrize(("share", "serves"), [(0.0, True), (0.25, False)])
+@pytest.mark.parametrize(
+    ("share", "server", "traffic"), [(0.0, True, True), (0.25, False, True), (0.25, True, False)]
+)
 async def test_without_a_reserve_eight_statuses_and_two_calls_run_at_once(
-    monkeypatch: pytest.MonkeyPatch, share: float, serves: bool
+    monkeypatch: pytest.MonkeyPatch, share: float, server: bool, traffic: bool
 ) -> None:
-    """At a reserve of 0, and in a process that serves no request, one org takes every
-    status slot and both `curator.status` turns. Fails when a pool keeps a slot or a turn
-    back there."""
-    monkeypatch.setattr(tenant_pool, "serving", lambda: serves)
+    """At a reserve of 0, in a process that is no server process and in one that serves no
+    traffic, one org takes every status slot and both `curator.status` turns. Fails when a
+    pool keeps a slot or a turn back there."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: server)
+    monkeypatch.setattr(settings, "serves_traffic", traffic)
     monkeypatch.setattr(settings, "tenant_pool_reserve", share)
     async with AsyncExitStack() as held:
         await _statuses(held, "org-a", 8)

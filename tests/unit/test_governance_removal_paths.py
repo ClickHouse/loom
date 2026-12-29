@@ -229,6 +229,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.pg_memory:redact": "memory.redact",
     "server.memory.store.pg_memory:sweep_staged": "pg.retention_sweep",
     "server.memory.store.pg_records:_delete_orphan_heads_sql": "record.retire",
+    "server.memory.store.pg_records:copy_heads": "record.write",
     "server.memory.store.pg_records:purge_writer_heads": "decision.purge",
     "server.memory.store.pg_records:purge_records": "memory.redact",
     "server.memory.store.pg_records:restamp_heads": "store.superseded",

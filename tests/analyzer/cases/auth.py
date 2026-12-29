@@ -24,7 +24,15 @@ from tests.analyzer.corpus import Case, RecordingCH
 async def _auth(ch: RecordingCH, c: dict[str, Any]) -> None:
     import contextlib
 
-    from server.auth import claims, delegation, jit, keyring, revocation, service_accounts
+    from server.auth import (
+        aliases,
+        claims,
+        delegation,
+        jit,
+        keyring,
+        revocation,
+        service_accounts,
+    )
     from server.core import grant_cache
     from server.knowledge.store import connected_accounts
 
@@ -38,6 +46,10 @@ async def _auth(ch: RecordingCH, c: dict[str, Any]) -> None:
     await jit.accounts_naming(ORG, "alice@x.io")
     await jit._ever_granted(ORG, {"namespace": NS, "owner": "alice"})
     await service_accounts.inheriting_tokens_of(ORG, "alice@x.io")
+    # What a subject revocation reads where more pairs name its subject than the whole
+    # read takes: the pairs whose email is verified, and the handles stored in any case.
+    await aliases.spellings(ORG, "alice@x.io", verified_only=True)
+    await aliases.account_handles(ORG, "alice")
     # An account's standing: its registry rows by owner, and its grants by the spellings
     # that hold them. A delegated token's creator, then a connected account's owner.
     spellings, holders = ["alice", "alice@x.io"], ["alice@x.io"]

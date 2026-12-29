@@ -13,7 +13,7 @@ from loom_chat_app.adapters.testing import MemoryPlatform, member
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.store.base import Store
 
-from core.catalogs import At, answer, card, home_opened, replies
+from core.catalogs import At, answer, card, catalogue, home_opened
 from core.turns import both_passes, put
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
@@ -24,7 +24,7 @@ async def sources(
 ) -> str:
     await put(store, platform, key, text="sources", requester=who, conversation=f"dm-{who}")
     await both_passes(store, runner)
-    return replies(platform)[-1]
+    return catalogue(platform)[-1]
 
 
 async def test_a_person_never_sees_another_s_sources(

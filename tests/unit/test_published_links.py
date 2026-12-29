@@ -80,6 +80,8 @@ def test_published_links_resolve() -> None:
             # A plugin directory serves this README without the rest of the repository.
             "integrations/claude-code-plugin/README.md",
             "integrations/codex-plugin/README.md",
+            "integrations/pipecat-clickhouse-loom/README.md",
+            "integrations/pipecat-clickhouse-loom/pyproject.toml",
         )
     )
     links = re.findall(

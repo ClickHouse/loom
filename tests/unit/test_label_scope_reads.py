@@ -139,6 +139,11 @@ _LABEL_HEADS = (
     "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
     "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
 )
+_MOVE = (
+    "a decision's move between the stores of its collection, which copies every version, "
+    "record, search document and chunk of its key with its labels, whoever may read them, "
+    "and serves none"
+)
 _PER_ITEM_KEYS = (
     "the keys of the rules an instructions plan, which reads under a `none` per-item "
     "ceiling, leaves out, under the shadows' label sets that carry items "
@@ -1249,7 +1254,22 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _PAIR,
     ),
+    **dict.fromkeys(
+        (
+            "server.memory.store.decision_moves:chunk_rows",
+            "server.memory.store.decision_moves:embedding_rows",
+            "server.memory.store.decision_moves:memory_versions",
+            "server.memory.store.record_rewrites:versions",
+            "server.memory.store.records:writer_record_ids",
+        ),
+        _MOVE,
+    ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
+    "server.memory.store.records:any_decision_record": (
+        "whether a mirror holds a decision record, which only says whether its decisions are "
+        "ranked: `decision_mirror.Admission.admit` judges each one against its item's list; it returns "
+        "no row"
+    ),
 }
 
 # The exempt functions that call the label condition only to order the rows they read, never

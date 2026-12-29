@@ -303,18 +303,57 @@ def test_a_caller_below_admin_never_reaches_the_report_reads(
 # ---- Stale sections ----
 
 
-class _Marks:
-    """The namespace's open marks that alarm, oldest first, and the parse records of their
-    documents. The two mark reads answer as their statements do: without the rows of the
-    copies their `exclude` term leaves out, before the cap or limit."""
+# The hash and version of the text the indexed document's parse record was built from.
+PARSED = ("5f" * 32, 3)
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
+
+class _Marks:
+    """The namespace's open marks that alarm, oldest first, the parse records of their
+    documents and the class each live document stores (`classes`; a document it does not
+    name has no live row). `head` and `parsed`: the hash and version of each live
+    document's text and of the text the indexed document's record was built from, the
+    same unless a test moves one. The two mark reads answer as their statements do:
+    without the rows of the copies their `exclude` term leaves out, before the cap or
+    limit."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        rows: list[dict[str, Any]],
+        classes: dict[str, str] | None = None,
+        *,
+        head: tuple[str, int] = PARSED,
+        parsed: tuple[str, int] = PARSED,
+    ) -> None:
         self.rows = rows
+        self.classes = classes or {}
+        self.head, self.parsed = head, parsed
         self.counted: list[int] = []
         self.indexed: list[list[tuple[str, str]]] = []
+        self.classed: list[list[str]] = []
         monkeypatch.setattr(knowledge_worklist.document_marks, "open_count", self.open_count)
         monkeypatch.setattr(knowledge_worklist.document_marks, "open_oldest", self.open_oldest)
         monkeypatch.setattr(knowledge_worklist.document_parses, "section_index", self.index)
+        monkeypatch.setattr(knowledge_worklist.documents_repo, "head_columns", self.heads)
+
+    async def heads(
+        self, org: str, namespace: str, uris: list[str], columns: tuple[str, ...], *, deleted: bool
+    ) -> dict[str, dict[str, Any]]:
+        """The live head of each of `uris` that has one, as `documents.head_columns`."""
+        assert (columns, deleted) == (("source_class", "content_sha256"), False)
+        self.classed.append(uris)
+        sha, version = self.head
+        return {
+            u: {
+                "source_uri": u,
+                "version": version,
+                "superseded_at": None,
+                "source_class": self.classes[u],
+                "content_sha256": sha,
+            }
+            for u in uris
+            if u in self.classes
+        }
 
     async def open_count(self, org: str, namespace: str, cap: int, *, exclude: Term) -> int:
         self.counted.append(cap)
@@ -333,8 +372,13 @@ class _Marks:
     async def index(self, org: str, keys: list[tuple[str, str]]) -> dict[Any, Any]:
         self.indexed.append(keys)
         text = "# Guide\n## Auth\n\nbody\n"
+        sha, version = self.parsed
         return {
-            k: {"sections": sections.to_record(sections.keyed(k[1], text, []))}
+            k: {
+                "content_sha256": sha,
+                "doc_version": version,
+                "sections": sections.to_record(sections.keyed(k[1], text, [])),
+            }
             for k in keys
             if k[1] == "doc://indexed.md"
         }
@@ -392,6 +436,99 @@ def test_stale_section_entries_oldest_first_with_address_and_mark_id(
     assert [e.waiting_since for e in entries] == [FILED + timedelta(days=n) for n in range(3)]
     assert not [e for e in entries if "a1b2c3d4e5f6" in str(e) or "Ada" in str(e)]
     assert reads.indexed == [[("n", "doc://indexed.md"), ("n", "doc://plain.md")]]
+
+
+@pytest.mark.parametrize(
+    ("stored", "named"),
+    [
+        ("imported", "imported"),
+        ("external", "external"),
+        # A document that stores no class, or one Loom does not know, is read as copied.
+        ("", "imported"),
+        ("legacy", "imported"),
+        # No live row says who wrote the headings the mark still holds.
+        (None, "imported"),
+        ("asserted", None),
+        ("derived", None),
+    ],
+)
+def test_a_stale_section_names_the_copied_class_of_the_document_whose_headings_it_spells(
+    monkeypatch: pytest.MonkeyPatch, stored: str | None, named: str | None
+) -> None:
+    """Fails when an entry whose label spells a heading of a document copied from outside
+    Loom, or of one whose class Loom cannot tell, names no class or another, so a reader
+    serves that heading as text written in Loom; when an entry of a document written in
+    Loom names a class; when an entry of the whole document, which quotes no heading,
+    names one; or when the class is read of a document no label quotes."""
+    auth = sections.keyed("doc://indexed.md", "# Guide\n## Auth\n\nbody\n", [])[1]
+    classes = {"doc://whole.md": "imported"}
+    if stored is not None:
+        classes["doc://indexed.md"] = stored
+    reads = _Marks(
+        monkeypatch,
+        [
+            _open("doc://indexed.md", auth.key, ("Guide", "Auth"), 0),
+            _open("doc://indexed.md", "", (), 1),
+            _open("doc://whole.md", "", (), 2),
+        ],
+        classes,
+    )
+    _, _, entries = asyncio.run(
+        knowledge_worklist.stale_sections("o", "n", 10, Caller("viewer", "bob"))
+    )
+    assert [(e.target_key, e.label, e.source_class) for e in entries] == [
+        ("doc://indexed.md", "Auth", named),
+        ("doc://indexed.md", "(whole document)", None),
+        ("doc://whole.md", "(whole document)", None),
+    ]
+    assert reads.classed == [["doc://indexed.md"]]
+
+
+OTHER_TEXT = ("6a" * 32, 4)
+
+
+@pytest.mark.parametrize(
+    ("uri", "indexed", "head", "parsed", "named"),
+    [
+        # The index of the live text spelled the label: the document's class reads it.
+        ("doc://indexed.md", True, PARSED, PARSED, None),
+        # A write that left the text moved the document's version only.
+        ("doc://indexed.md", True, (PARSED[0], 4), PARSED, None),
+        # A record stored without a hash is the live text's by its version.
+        ("doc://indexed.md", True, PARSED, ("", 3), None),
+        ("doc://indexed.md", True, (PARSED[0], 4), ("", 3), "imported"),
+        # The index is of another text than the live one.
+        ("doc://indexed.md", True, OTHER_TEXT, PARSED, "imported"),
+        # The index holds no such section, or the document has no index: the label is
+        # the path the mark stored.
+        ("doc://indexed.md", False, PARSED, PARSED, "imported"),
+        ("doc://plain.md", False, PARSED, PARSED, "imported"),
+    ],
+)
+def test_a_stale_section_label_the_live_index_did_not_spell_names_imported(
+    monkeypatch: pytest.MonkeyPatch,
+    uri: str,
+    indexed: bool,
+    head: tuple[str, int],
+    parsed: tuple[str, int],
+    named: str | None,
+) -> None:
+    """Fails when a label that spells the path its mark stored, or a section index of
+    another text than the live document's, is read by the class the document stores:
+    that class describes the live text only, so such a label names `imported`; or when a
+    label the live text's index spelled names a class for a document written in Loom."""
+    auth = sections.keyed("doc://indexed.md", "# Guide\n## Auth\n\nbody\n", [])[1]
+    _Marks(
+        monkeypatch,
+        [_open(uri, auth.key if indexed else "k9", ("Guide", "Auth"), 0)],
+        {uri: "asserted"},
+        head=head,
+        parsed=parsed,
+    )
+    _, _, (entry,) = asyncio.run(
+        knowledge_worklist.stale_sections("o", "n", 10, Caller("viewer", "bob"))
+    )
+    assert (entry.label, entry.source_class) == ("Auth" if indexed else "Guide > Auth", named)
 
 
 def test_withheld_copies_take_no_place_of_the_stale_count_or_page(
@@ -791,9 +928,9 @@ def _channels(limit: int = 10) -> tuple[int, bool, list[Entry]]:
 def test_each_waiting_channel_is_one_entry_naming_its_source_the_longest_waiting_first(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when an entry names anything but the source, the channel's id and name and
-    when it began to wait, or when the entries are not the longest waiting first across
-    the sources."""
+    """Fails when an entry names anything but the source, the channel's id and name, the
+    class that label is read by and when it began to wait, or when the entries are not
+    the longest waiting first across the sources."""
     store = _Channels(monkeypatch)
     store.add(_slack("eng"), {"C0API": _pending("eng-api", 2), "C0WEB": _pending("eng-web", 0)})
     store.add(_slack("ops"), {"C0OPS": _pending("", 1)})
@@ -809,6 +946,8 @@ def test_each_waiting_channel_is_one_entry_naming_its_source_the_longest_waiting
         state="pending_notice",
         label="#eng-web",
         waiting_since=datetime.fromisoformat(WAITED).replace(tzinfo=None),
+        # The label is the workspace's text, as every copy the sync writes of it is.
+        source_class="imported",
     )
     # A channel whose name was not read yet is labelled by its id.
     assert [(e.target_key, e.ref, e.label) for e in entries] == [
@@ -816,6 +955,7 @@ def test_each_waiting_channel_is_one_entry_naming_its_source_the_longest_waiting
         ("ops", "C0OPS", "#C0OPS"),
         ("eng", "C0API", "#eng-api"),
     ]
+    assert {e.source_class for e in entries} == {"imported"}
     assert [e.waiting_since.hour for e in entries] == [9, 10, 11]
     # Both reads after the caller's own writes: a confirmation just made is seen.
     assert store.asked == [("list", True), ("states", True)]

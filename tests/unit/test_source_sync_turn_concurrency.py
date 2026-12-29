@@ -368,6 +368,7 @@ async def test_each_turn_writes_its_own_result_under_its_own_tenant(monkeypatch)
                 credential_mode="",
                 worker_history=None,
                 rate_budget={},
+                ack_due_at="",
                 tier="",
                 tier_override="",
             )
