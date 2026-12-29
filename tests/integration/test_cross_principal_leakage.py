@@ -16528,7 +16528,8 @@ async def test_a_member_finds_a_private_thread_over_mcp_and_a_colleague_gets_not
 
 # What a coverage leg says of the time its read took (`timings._LEG_TIMES`): its `ms`, and the
 # `tier` of a vector read, which is `cold` once one of its statements took
-# `vector_cold_read_ms`, whatever rows it served.
+# `vector_cold_read_ms`, whatever rows it served. A copy: a field the server adds to its own
+# list is compared here until someone finds that it holds a time alone.
 _LEG_TIMES = ("ms", "tier")
 
 
