@@ -1794,18 +1794,17 @@ restore lost.
 Under an active hold the namespace step keeps the namespace's `ns_id` in place of steps 3
 and 4: its directory row turns `dropping`, so reads leave it out and writes answer
 `ERASURE_RUNNING`; the step re-wraps under the holds' keys what they keep, deletes the
-source keys, writes an `erased` head for each version no hold keeps, marks the namespace for
-the recount and turns the row `active` again. Its permission feed rows stay, since a mirror
-admits a read of a held copy only while its source's feed holds evidence. The user step skips each document an active
-hold names, with a `hold_waits` row per hold, and the release leg runs it once no hold names
-it ([holds on content shards](legal-holds.md#holds-on-content-shards)). Holds that cannot be
-read hold everything: the step fails with `HOLDS_UNREADABLE` before it rewrites a head or
-deletes a key, and the saga runs it again without counting the attempt. A namespace step
-that fails after it set `key_step` clears it in a transaction of its own under the same
-claim, and so does a first hold read that cannot read the holds, so a hold can be placed
-while the step waits or after the saga stops retrying; but not once step 3 turned the
-shards' rows `dropping`: from there no read serves the namespace, and only the unheld step
-can finish it.
+namespace's permission feed rows and its source keys, writes an `erased` head for each
+version no hold keeps, marks the namespace for the recount and turns the row `active` again.
+The user step skips each document an active hold names, with a `hold_waits` row per hold,
+and the release leg runs it once no hold names it ([holds on content
+shards](legal-holds.md#holds-on-content-shards)). Holds that cannot be read hold everything:
+the step fails with `HOLDS_UNREADABLE` before it rewrites a head or deletes a key, and the
+saga runs it again without counting the attempt. A namespace step that fails after it set
+`key_step` clears it in a transaction of its own under the same claim, and so does a first
+hold read that cannot read the holds, so a hold can be placed while the step waits or after
+the saga stops retrying; but not once step 3 turned the shards' rows `dropping`: from there
+no read serves the namespace, and only the unheld step can finish it.
 
 ## The masking pass
 

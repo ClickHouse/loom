@@ -239,13 +239,14 @@ async def test_a_held_namespace_keeps_its_id_and_ends_what_no_hold_keeps(
         # The document targets' kept keys on the shard, then the others' source keys.
         "held_keys",
         "kept",
-        # The holds read again; the re-wrap, the mark and the keys, last, in one
-        # transaction. The permission feeds stay, for the mirrors' reads of held copies.
+        # The holds read again; the re-wrap, the mark, the permission feeds and the keys,
+        # last, in one transaction.
         "claim:team",
         "holds:team",
         "rewrap:1",
         "key_step cleared",
         "mark:conn",
+        "feeds:team",
         "keys:team:s1",
         # Then the rule on the heads, and the namespace readable again: no fresh id.
         "rule",

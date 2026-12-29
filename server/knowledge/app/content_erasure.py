@@ -20,10 +20,10 @@ only the Postgres authority has, and ClickHouse-only and Loom Lite never import 
   transaction reads the holds again, gives the name a fresh `ns_id` and deletes the
   namespace's permission feed rows and source keys. The namespace is writable and empty at
   once; the old id's rows stay under a `dropping` placement, which no read serves, until
-  the passes remove them. Under a hold the namespace keeps its `ns_id` and its permission
-  feed rows: reads leave it out while the step re-wraps what the holds keep, deletes the
-  source keys and ends every version no hold keeps (`_drop_held`, `content_holds`), which a
-  content restore ends again (`content_holds.rule_after_restore`).
+  the passes remove them. Under a hold the namespace keeps its `ns_id`: reads leave it out
+  while the step re-wraps what the holds keep, deletes the namespace's permission feed rows
+  and source keys and ends every version no hold keeps (`_drop_held`, `content_holds`),
+  which a content restore ends again (`content_holds.rule_after_restore`).
 
 Holds that cannot be read hold everything: a step answers `HoldsUnreadableError`, and the
 saga runs it again without counting the attempt.
@@ -420,14 +420,14 @@ async def _drop_held(
     4. Under the claim, one Postgres transaction reads the holds again, refusing on a
        target the first read did not find; gives each hold with a source or repository
        target a key where it has none, re-wraps under it each source key it keeps, clears
-       the key step, records the step (`mark`) and deletes the namespace's source keys,
-       last. Then every version whose sealing key is gone and that no active
-       hold keeps gets an `erased` head, the namespace is marked for the recount, and its
-       directory row turns `active` again, the step's acknowledgement.
+       the key step, records the step (`mark`), deletes the namespace's permission feed
+       rows, and deletes its source keys, last. Then every version whose sealing key is
+       gone and that no active hold keeps gets an `erased` head, the namespace is marked
+       for the recount, and its directory row turns `active` again, the step's
+       acknowledgement.
 
-    The namespace's permission feed rows stay: a mirror admits a read of a held copy only
-    while its source's feed holds evidence. The rule reads only current heads, keys and
-    holds, so a step that stops anywhere runs again from step 2 to the same end."""
+    The rule reads only current heads, keys and holds, so a step that stops anywhere runs
+    again from step 2 to the same end."""
     org, namespace = entry.org, entry.namespace
     if entry.state != "dropping":
         async with account_change(org, owner), content_directory.writing() as w:
@@ -444,6 +444,7 @@ async def _drop_held(
         await content_directory.end_key_step(w, entry)
         if mark is not None:
             await mark(w.conn)
+        await permission_feeds.delete_namespaces(w.conn, org, [namespace])
         await source_keys.delete_namespace_keys(w.conn, org, [namespace], saga)
     await content_holds.apply_rule(entry, again)
     async with account_change(org, owner), content_directory.writing() as w:

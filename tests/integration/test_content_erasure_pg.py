@@ -9,8 +9,8 @@ key, group or person, scrubs the user's name, under any principal kind and case,
 writers' versions, a withdrawn one included, and a second run finds nothing; the user's own
 withdrawn version stays withdrawn under another writer's head, which reads still serve; a
 write of an erased revision is refused, a new one that read no head lands; an active hold
-keeps the namespace's id and its permission feed rows and ends what it does not name, its
-key step cleared; and a step that fails after its key step clears it."""
+keeps the namespace's id, deletes its permission feed rows and ends what it does not name,
+its key step cleared; and a step that fails after its key step clears it."""
 
 from __future__ import annotations
 
@@ -337,8 +337,9 @@ async def test_an_active_hold_keeps_the_namespaces_id_and_ends_what_it_does_not_
     assert (row["ns_id"], row["state"], row["key_step"]) == (entry.ns_id, "active", False)
     assert await _placement(entry) == ("active", entry.generation)
     assert len(marks) == 1 and await _keys(org) == 0 and cw._writers.operations == {}
-    # A mirror admits a read of a held copy only while its source's feed holds evidence.
-    assert await permission_feeds.read(feed) is not None
+    # Deleted as by the unheld step: the saga retires the sources before it, so nothing
+    # reads the feed again.
+    assert await permission_feeds.read(feed) is None
     # The hold names no document: the version is erased under its old id
     # (test_content_holds_pg.py runs what a hold keeps).
     assert [h.state for h in await _heads(entry, MINE)] == ["erased"]
