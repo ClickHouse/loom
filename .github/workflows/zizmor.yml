@@ -100,7 +100,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # One publisher at a time across push and scheduled runs: two at once could each create
-    # the issue of a new finding.
+    # the issue of a new finding. A later push can still cancel one that waits, and then
+    # files the same findings.
     concurrency:
       group: ${{ github.workflow }}-maintenance-issues
       cancel-in-progress: false

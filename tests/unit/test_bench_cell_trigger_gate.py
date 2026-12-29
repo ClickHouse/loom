@@ -71,6 +71,8 @@ async def test_physical_cost_diagnostics_are_bounded_and_exclude_query_text(monk
     assert "max_bytes_to_read=134217728" in sql and "max_result_bytes=16384" in sql
     pg_sql = conn.fetch.await_args.args[0]
     assert "seq_tup_read" in pg_sql and "idx_tup_fetch" in pg_sql
+    # Every table of the schema in one record would exceed the size of a record.
+    assert "n_live_tup + n_dead_tup > 0" in pg_sql
 
 
 @pytest.mark.parametrize("kind,table", [(1, 8), (2, 0), (4, 0), (7, 8191)])

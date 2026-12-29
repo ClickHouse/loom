@@ -1477,8 +1477,8 @@ async def _query_costs(ch: Any, dbs: list[str]) -> dict[str, Any]:
 async def _physical(conn: Any, ch: Any, *, query_costs: dict[str, Any]) -> dict[str, Any]:
     from server.core.ch_names import database, telemetry_database
 
-    # The tables that hold rows: a line for every table of the schema would exceed the
-    # size of one record.
+    # The tables with live or dead rows: an entry for every table of the schema would
+    # exceed the size of one record.
     pg = await conn.fetch(
         "SELECT relname, n_live_tup AS estimated_rows, "
         "pg_total_relation_size(relid) AS bytes, seq_scan, seq_tup_read, idx_scan, "
