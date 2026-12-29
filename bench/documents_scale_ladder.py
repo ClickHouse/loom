@@ -1846,13 +1846,14 @@ def check_vectors_in_copy(stores: Stores, health: dict[str, Any]) -> None:
     """Refuse unless the stores' ledger records `VECTORS_IN_COPY_MIGRATION` and the
     server's build carries it: the load stores each chunk with its vector in its copy
     row alone (`stored_chunk_columns`)."""
-    from server.knowledge.domain.vector_copy import (
-        VECTORS_IN_COPY_MIGRATION,
-        VECTORS_IN_COPY_RECORDED,
-    )
+    from server.knowledge.domain.vector_copy import VECTORS_IN_COPY_MIGRATION
 
-    ledger = VECTORS_IN_COPY_RECORDED.replace("loom._migrations", f"{stores.loom_db}._migrations")
-    if not int(stores.ch.query(ledger).result_rows[0][0]):
+    ledger = (
+        "SELECT countIf(endsWith(filename, '_chunk_vectors_in_copy.sql')), "
+        f"uniqExact(filename) FROM {stores.loom_db}._migrations FINAL"
+    )
+    recorded, total = stores.ch.query(ledger).result_rows[0]
+    if not int(recorded):
         raise SystemExit(
             f"the database of {stores.base_url} has not applied migration "
             f"{VECTORS_IN_COPY_MIGRATION} (chunk_vectors_in_copy.sql), and the load stores "
@@ -1861,11 +1862,21 @@ def check_vectors_in_copy(stores: Stores, health: dict[str, Any]) -> None:
         )
 
     schema = health.get("schema")
-    ledger_only = schema.get("ledger_only") if isinstance(schema, dict) else None
+    # Health caches the schema. Its three disjoint counts must account for the
+    # entire append-only ledger, including the migration just observed.
+    if not isinstance(schema, dict):
+        schema = {}
+    ledger_only = schema.get("ledger_only")
+    applied = schema.get("applied")
+    superseded = schema.get("superseded")
     if (
-        not isinstance(schema, dict)
-        or "error" in schema
+        "error" in schema
+        or type(applied) is not int
+        or applied < 1
+        or type(superseded) is not int
+        or superseded < 0
         or not isinstance(ledger_only, list)
+        or applied + superseded + len(ledger_only) != int(total)
         or any(
             not isinstance(filename, str) or filename.endswith("_chunk_vectors_in_copy.sql")
             for filename in ledger_only
