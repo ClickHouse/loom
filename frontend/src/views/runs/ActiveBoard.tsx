@@ -222,7 +222,7 @@ export function ActiveBoard(p: {
   /** A dialog over the board owns the keys. */
   dialogOpen?: boolean;
   /** Opens a PR's review brief by its repository. */
-  onOpenPr?: (repo: string, pr: number) => void;
+  onOpenPr?: (repo: string, pr: number, repoId: string) => void;
 }) {
   const identity = useIdentity();
   const myNamespaces = useStore((s) => s.myNamespaces);
@@ -378,7 +378,7 @@ export function ActiveBoard(p: {
   const onOpenPrRef = useRef(p.onOpenPr);
   onOpenPrRef.current = p.onOpenPr;
   const hasOpenPr = p.onOpenPr !== undefined;
-  const openPr = useCallback((repo: string, pr: number) => onOpenPrRef.current?.(repo, pr), []);
+  const openPr = useCallback((repo: string, pr: number, repoId: string) => onOpenPrRef.current?.(repo, pr, repoId), []);
 
   const fleetRef = useRef(fleet);
   fleetRef.current = fleet;

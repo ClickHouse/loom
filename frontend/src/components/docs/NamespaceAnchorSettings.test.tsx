@@ -57,6 +57,30 @@ describe("NamespaceAnchorSettings", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  // Fails when a rule that names the shared name shows the other remote's exclusions.
+  it.each(["original first", "fork first"])("chooses the named id of a shared name, %s", async (order) => {
+    const row = (namespace: string, repoId: string, repoKey: string, glob: string) =>
+      repo({ namespace, repo_key: repoKey, documents: { repo_id: repoId, auto_anchor_exclude: [glob] } as never });
+    const rows = [
+      row("code-acme-api", "r-1", "github.com/acme/api", "original/**"),
+      row("code-fork", "r-2", "github.com/me/api", "fork/**"),
+    ];
+    vi.mocked(sharedCodeRepos).mockResolvedValue(order === "fork first" ? [...rows].reverse() : rows);
+    const rules = { ...RULES, document_repo_ref: "acme/api" };
+    render(<NamespaceAnchorSettings org="acme" rules={rules} locked={false} lockedReason={null} save={vi.fn()} />);
+    expect(await screen.findByText("original/**")).toBeInTheDocument();
+    expect(screen.queryByText("fork/**")).toBeNull();
+  });
+
+  // Fails when a repository listed under another id than the rules' loses what the name found.
+  it("finds one remote by name where no row has the named id", async () => {
+    const documents = { repo_id: "mirror", auto_anchor_exclude: ["vendor/**"] } as never;
+    vi.mocked(sharedCodeRepos).mockResolvedValue([repo({ documents })]);
+    const rules = { ...RULES, document_repo_ref: "acme/api" };
+    render(<NamespaceAnchorSettings org="acme" rules={rules} locked={false} lockedReason={null} save={vi.fn()} />);
+    expect(await screen.findByText("vendor/**")).toBeInTheDocument();
+  });
+
   it("saves the one field changed", async () => {
     const save = vi.fn(async () => ({}) as never);
     render(<NamespaceAnchorSettings org="acme" rules={RULES} locked={false} lockedReason={null} save={save} />);

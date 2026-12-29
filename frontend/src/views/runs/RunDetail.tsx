@@ -266,8 +266,8 @@ function ChecksSection({
   );
 }
 
-/** Opens a pull request's review brief, by its repository (`owner/name`). */
-export type OpenPr = (repo: string, pr: number) => void;
+/** Opens a pull request's review brief, by its repository (`owner/name` and id). */
+export type OpenPr = (repo: string, pr: number, repoId: string) => void;
 
 function CodeSection({
   code,
@@ -292,7 +292,7 @@ function CodeSection({
               <li key={`${p.repo_id}\n${p.pr_number}`} className="flex flex-wrap items-center gap-2">
                 {/* Another repository's PR names no repository to open its brief in. */}
                 {onOpenPr && repo && p.repo_id === repoId ? (
-                  <Link component="button" type="button" size="sm" onClick={() => onOpenPr(repo, p.pr_number)}>
+                  <Link component="button" type="button" size="sm" onClick={() => onOpenPr(repo, p.pr_number, repoId)}>
                     {words.prLabel(p.pr_number)}
                   </Link>
                 ) : (

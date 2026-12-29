@@ -30,13 +30,15 @@ const ANCHOR_LABELS = {
   document_repo: docsText("ui.settings.document_repo"),
 };
 
-/** The listed repository the rules name: by the reference written, else by its name. */
+/** The listed repository the rules name: by the reference written, else by its id, else by
+ *  its name where all rows of the name are of one remote. */
 function chosenRepo(rules: DocumentRulesOut, repos: readonly CodeRepoSummary[]): CodeRepoSummary | null {
   if (!rules.document_repo) return null;
+  const named = repos.filter((r) => r.repo === rules.document_repo_name);
   return (
     repos.find((r) => r.repo_key && r.repo_key === rules.document_repo_ref) ??
-    repos.find((r) => r.repo === rules.document_repo_name) ??
-    null
+    repos.find((r) => r.documents?.repo_id === rules.document_repo) ??
+    (new Set(named.map((r) => r.repo_key)).size === 1 ? named[0] : null)
   );
 }
 

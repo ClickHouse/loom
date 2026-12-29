@@ -85,6 +85,51 @@ function show(target: BriefTarget, pr = 830) {
 }
 
 describe("the review brief drawer", () => {
+  // Fails when a fork and its original under one name open one another's brief.
+  it.each(["original first", "fork first"])("opens the run's own remote of a shared name, %s", async (order) => {
+    const documents = (repoId: string) => ({ repo_id: repoId }) as CodeRepoSummary["documents"];
+    const original = repo({ namespace: "code-app", primary_namespace: "code-app", documents: documents("aaa") });
+    const fork = repo({ namespace: "code-app-fork", primary_namespace: "code-app-fork", documents: documents("bbb") });
+    const rows = order === "fork first" ? [fork, original] : [original, fork];
+    sharedCodeRepos.mockResolvedValue(rows);
+    reviewBrief.mockResolvedValue(brief());
+    for (const [repoId, namespace] of [
+      ["aaa", "code-app"],
+      ["bbb", "code-app-fork"],
+    ]) {
+      reviewBrief.mockClear();
+      const page = show({ repo: "acme/app", repoId }, 7);
+      await screen.findByText("billing.f2");
+      expect(reviewBrief.mock.calls[0][1]).toEqual({ namespace });
+      page.unmount();
+    }
+  });
+
+  // Fails when a repository indexed from a mirror, under an id that is not the run's, opens nothing.
+  it("opens by name where no row has the run's id and the name is one remote's", async () => {
+    const documents = { repo_id: "mirror" } as CodeRepoSummary["documents"];
+    sharedCodeRepos.mockResolvedValue([repo({ namespace: "code-app", primary_namespace: "code-app", documents })]);
+    reviewBrief.mockResolvedValue(brief());
+    show({ repo: "acme/app", repoId: "aaa" }, 7);
+    await screen.findByText("billing.f2");
+    expect(reviewBrief.mock.calls[0][1]).toEqual({ namespace: "code-app" });
+  });
+
+  // Fails when the run of an original the viewer cannot read opens the fork's brief.
+  it("opens nothing where no row has the run's id and the name is two remotes'", async () => {
+    const fork = repo({
+      namespace: "code-app-fork",
+      primary_namespace: "code-app-fork",
+      repo_key: "github.com/me/app",
+      documents: { repo_id: "bbb" } as CodeRepoSummary["documents"],
+    });
+    const original = repo({ namespace: "code-app", readable: false, repo_key: undefined, documents: undefined });
+    sharedCodeRepos.mockResolvedValue([fork, original]);
+    show({ repo: "acme/app", repoId: "aaa" }, 7);
+    await screen.findByText(NOT_INDEXED);
+    expect(reviewBrief).not.toHaveBeenCalled();
+  });
+
   it("shows a merged PR's steps in reading order, each with Why at the merge commit", async () => {
     reviewBrief.mockResolvedValue(brief());
     codeWhy.mockResolvedValue({ verdict: "unknown", causes: [], prs: [], runs: [], related_decisions: [] });

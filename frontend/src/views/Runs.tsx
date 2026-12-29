@@ -1519,23 +1519,26 @@ export function Runs() {
     setViewParam("run_namespace", namespace === identity.namespace ? null : namespace);
   };
   // A PR opened from a run (its detail or its board row) rides the address with its repository
-  // (`?pr=`, `?pr_repo=`), so a reload reopens its review brief. The drawer resolves the
+  // (`?pr=`, `?pr_repo=`, `?pr_repo_id=`), so a reload reopens its review brief. The drawer resolves the
   // repository to its code namespace.
   const pr = prNumberOf(useUrlParam("pr") ?? "");
   const prRepo = useUrlParam("pr_repo") ?? "";
+  const prRepoId = useUrlParam("pr_repo_id") ?? "";
   const briefOpen = pr > 0 && prRepo !== "";
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   // Mounted from the first PR opened on, so closing it runs its close as any dialog's.
   const [briefMounted, setBriefMounted] = useState(briefOpen);
   if (briefOpen && !briefMounted) setBriefMounted(true);
-  const openPr = (repo: string, n: number) => {
+  const openPr = (repo: string, n: number, repoId: string) => {
     setViewParam("pr", String(n));
     setViewParam("pr_repo", repo);
+    setViewParam("pr_repo_id", repoId || null);
     redraw();
   };
   const closePr = () => {
     setViewParam("pr", null);
     setViewParam("pr_repo", null);
+    setViewParam("pr_repo_id", null);
     redraw();
   };
   // A tab choice is no navigation: it writes `?runs_tab=` in the entry. Active is the page's
@@ -1953,7 +1956,7 @@ export function Runs() {
             onOpenChange={(v) => {
               if (!v) closePr();
             }}
-            target={{ repo: prRepo }}
+            target={{ repo: prRepo, repoId: prRepoId }}
             prNumber={pr}
             // Raised over the run detail when it opened from there.
             layer={open !== null ? "confirm" : "dialog"}

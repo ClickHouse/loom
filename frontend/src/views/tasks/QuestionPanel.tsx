@@ -345,7 +345,8 @@ export function QuestionPanel({
     );
   }
   // The PR is the asking run's repository's: without the run read, it names no repository.
-  const prRepo = runReadable && run.kind === "done" && run.value.found ? (run.value.state?.repo ?? "") : "";
+  const prState = runReadable && run.kind === "done" && run.value.found ? run.value.state : undefined;
+  const prRepo = prState?.repo ?? "";
   const dismissing = dismissed === task;
   const dismiss = () => {
     if (dismissing) return;
@@ -376,7 +377,7 @@ export function QuestionPanel({
           <ReviewBriefDrawer
             open={prBrief}
             onOpenChange={setPrBrief}
-            target={{ repo: prRepo }}
+            target={{ repo: prRepo, repoId: prState?.repo_id }}
             prNumber={brief.links.prNumber}
           />
         </Suspense>

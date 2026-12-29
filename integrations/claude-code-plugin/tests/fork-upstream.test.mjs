@@ -1386,3 +1386,16 @@ test("a checkout is asked about at most eight repositories, origin, upstream and
     [wide.join("/")],
   );
 });
+
+test("of a fork and its original under one name, the checkout's own key wins over the name", () => {
+  const row = (namespace, key) => ({ repo: "org/app", namespace, branch: "main", repo_key: key, source: "config" });
+  const original = row("code-app", "github.com/org/app");
+  const fork = row("code-app-fork", "github.com/me/app");
+  for (const repos of [
+    [fork, original],
+    [original, fork],
+  ]) {
+    const hit = repoLookupOutcome({ repos }, "org/app", "main", "github.com/org/app").hit;
+    assert.equal(hit.namespace, "code-app");
+  }
+});

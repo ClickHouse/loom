@@ -274,7 +274,9 @@ export function repoLookupOutcome(repos, slug, branch = "", at = "", localDefaul
   const want = slug.includes("/") ? nameSlug(slug) : slug;
   let mine = readable.filter((r) => nameSlug(r.repo) === want && !onAnotherHost(r.repo, at));
   // `team/app` and `host/team/app` both listed: the remote's own repository, not its namesake.
-  const own = mine.filter((r) => ownRepository(r, at) || namesRemote(r.repo, at));
+  // A fork may stand under its original's name, so the name counts only where no key does.
+  const keyed = mine.filter((r) => ownRepository(r, at));
+  const own = keyed.length ? keyed : mine.filter((r) => namesRemote(r.repo, at));
   if (own.length) mine = own;
   if (!mine.length && !slug.includes("/")) {
     // A bare name (`loom`) matches the one readable repository of that name;

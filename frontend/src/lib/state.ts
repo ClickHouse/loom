@@ -226,8 +226,19 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // (`?served_key=`, with `?served_kind=` for the last two), and shows what one request
   // served (`?request=`). `?runs_tab=history` opens the list rather than the board of active
   // runs: other pages own `tab`, and a navigation keeps the keys its destination owns.
-  // `?pr=` with `?pr_repo=` opens a pull request's review brief over the page.
-  runs: ["run", "run_namespace", "agent", "served_key", "served_kind", "request", "runs_tab", "pr", "pr_repo"],
+  // `?pr=` with `?pr_repo=` (and `?pr_repo_id=`) opens a pull request's review brief over the page.
+  runs: [
+    "run",
+    "run_namespace",
+    "agent",
+    "served_key",
+    "served_kind",
+    "request",
+    "runs_tab",
+    "pr",
+    "pr_repo",
+    "pr_repo_id",
+  ],
   // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
   // with the revision shown), and the tab open on it.
   skills: ["skill", "tab", "revision"],
