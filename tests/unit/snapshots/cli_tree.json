@@ -74632,6 +74632,7 @@
             "from_clickhouse",
             "from_postgres",
             "orgs",
+            "as_org",
             "source_secret_file",
             "live",
             "abandon",
@@ -74710,6 +74711,21 @@
            "required": false,
            "help": "An org of the source to bring (repeat; default: every org it holds)",
            "metavar": null
+          },
+          {
+           "option_strings": [
+            "--as-org"
+           ],
+           "dest": "as_org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Land a single --org under a new name, history included (ClickHouse only)",
+           "metavar": "NAME"
           },
           {
            "option_strings": [

@@ -731,10 +731,16 @@ class _SearchHit(Evidence):
     _char_start: int = PrivateAttr(default=-1)
     _line_start: int | None = PrivateAttr(default=None)
     _discussion_kind: Kind | Literal[""] | None = PrivateAttr(default=None)
-    # Whether the document may be a copy of a rolling source (`rolling.may_be_rolling`);
-    # None before its row is read, which counts as rolling. Not served: a reader that
+    # Whether the document is a copy of a rolling source (`hit_documents.any_rolling`):
+    # as its row marks it (`rolling.marked`), else for a copy `_unresolved` holds as its
+    # source's window says once read. None before its row is read, which counts as
+    # rolling, and while `_unresolved` waits for that window. Not served: a reader that
     # keeps text derived from the hit past its request reads it.
     _rolling: bool | None = PrivateAttr(default=None)
+    # The row's metadata of a copy at a worker-fed source's addresses that neither its
+    # stamp nor its kind marks (`rolling.unresolved_at`), whose source's window decides
+    # `_rolling`; None for any other hit. Not served.
+    _unresolved: dict[str, Any] | None = PrivateAttr(default=None)
     # The transcriber that wrote a machine transcript (`media.transcribed_by_of`); None for
     # any other document. Not served: the discussion block carries it.
     _transcribed_by: TranscribedBy | None = PrivateAttr(default=None)

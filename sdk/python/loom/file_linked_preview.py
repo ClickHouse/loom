@@ -292,22 +292,47 @@ def _pair(request: Assessment) -> LinkedPair | None:
             return None
     if not _locations(query, (pair.caller, pair.target)):
         return None
-    if pair.caller not in preview:
-        # Every caller repeats the helper's name. Look for independent evidence
-        # on opposite sides, or both actions in code at the exact helper's caller.
-        docs = {d.path: d for d in sources._passage_docs}
-        call, definition = (edge.left, edge.right) if edge.from_left else (edge.right, edge.left)
-        report = terms.terms(query.partition(parts[0])[0], _digest)
-        a, b = first - second - report, second - first - report
-        nearby = any(
-            _in_code(docs[pair.caller], call, left - edge.terms)
-            and _in_code(docs[pair.target], definition, right)
-            for left, right in ((a, b), (b, a))
+    return pair if _supported_call(request, pair, edge, survey, parts, first, second) else None
+
+
+def _supported_call(
+    request: Assessment,
+    pair: LinkedPair,
+    edge: Link,
+    survey: _Survey,
+    parts: tuple[str, str],
+    first: set[bytes],
+    second: set[bytes],
+) -> bool:
+    sources, preview = request.sources, request.preview
+    docs = {d.path: d for d in sources._passage_docs}
+    call, definition = (edge.left, edge.right) if edge.from_left else (edge.right, edge.left)
+    # A target can answer both questions in a different function. If the
+    # caller only repeats the report or callee, check the selected spans.
+    caller, target = docs[pair.caller], docs[pair.target]
+    report = terms.terms(request.query.partition(parts[0])[0], _digest)
+    a, b = first - second, second - first
+    if pair.caller in preview:
+        return not (
+            _mentions(target, a)
+            and _mentions(target, b)
+            and not _in_code(caller, call, (a | b) - report - edge.terms)
+            and any(
+                _mentions(target, part)
+                and not _in_code(caller, call, part)
+                and not _in_code(target, definition, part)
+                for part in (a - report, b - report)
+            )
         )
-        if not nearby and (
-            not survey.first.files[pair.caller].local
-            or not survey.second.files[pair.caller].local
-            or not _previewed_call(sources, edge, preview[pair.target], docs[pair.caller], a, b)
-        ):
-            return None
-    return pair
+    # A caller outside the preview needs independent support on
+    # opposite sides, or both actions in the exact helper's caller.
+    a, b = a - report, b - report
+    nearby = any(
+        _in_code(caller, call, left - edge.terms) and _in_code(target, definition, right)
+        for left, right in ((a, b), (b, a))
+    )
+    return nearby or (
+        bool(survey.first.files[pair.caller].local)
+        and bool(survey.second.files[pair.caller].local)
+        and _previewed_call(sources, edge, preview[pair.target], caller, a, b)
+    )
