@@ -28715,8 +28715,11 @@ async def test_answer_audience_admission(monkeypatch: pytest.MonkeyPatch) -> Non
             # binding names.
             other = f"group:ops{uuid.uuid4().hex[:6]}"
             await sso_group(w.org, other, w.members[:2])
-            grant = {"org": w.org, "namespace": w.docs, "subject": other, "role": "viewer"}
-            await post_op(client, "grants.create", grant, w.admin)
+            # A bot names a person by address, and the group's grant reaches a member only
+            # under the handle the group lists, so the asker holds a grant of their own.
+            for subject in (other, asker):
+                grant = {"org": w.org, "namespace": w.docs, "subject": subject, "role": "viewer"}
+                await post_op(client, "grants.create", grant, w.admin)
             # The binding holds, its group within the member bounds and its evidence
             # fresh (the explanation names `audience_too_small`, `audience_too_large` or
             # `audience_stale` otherwise), and admits the copy `all` alone: its list names
