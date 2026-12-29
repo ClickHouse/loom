@@ -10,7 +10,7 @@ background work does and counts on no request's slots, so no request's refusal, 
 or cut is kept as every caller's none.
 
 The coded copies of every class share one (`copy_routers`), and the derived shadows'
-clusters keep one of their own (`server/knowledge/app/shadow_clusters.py`).
+clusters of both classes keep one of their own (`server/knowledge/app/shadow_routers.py`).
 """
 
 from __future__ import annotations

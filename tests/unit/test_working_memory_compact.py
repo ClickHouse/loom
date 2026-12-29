@@ -364,6 +364,11 @@ async def test_append_default_on_overflow_remains_error(monkeypatch) -> None:
         )
     assert exc.value.status_code == 422
     assert exc.value.detail["code"] == "WORKING_MEMORY_LIMIT_EXCEEDED"
+    # The refusal names the option that archives the block's oldest text instead.
+    assert exc.value.detail["message"] == (
+        "working-memory content length 111 exceeds char_limit 100; send "
+        'on_overflow="compact" to archive the block\'s oldest text and append'
+    )
     assert ch.insert_calls == []
 
 
@@ -446,6 +451,8 @@ async def test_append_on_overflow_compact_rejects_when_even_full_archive_cannot_
         )
     assert exc.value.status_code == 422
     assert exc.value.detail["code"] == "WORKING_MEMORY_LIMIT_EXCEEDED"
+    # The append asked to compact: its refusal does not name the option again.
+    assert "on_overflow" not in exc.value.detail["message"]
     assert ch.insert_calls == []
 
 

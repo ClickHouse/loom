@@ -131,9 +131,9 @@ _HISTORICAL_ROUTES = (
     "separate action with its own approval."
 )
 DECISIONS_SKIPPED = (
-    "decision_extraction: no instruction is drafted: decision extraction and a source "
-    "sync's decision mining build their prompt from fixed text, and no request, namespace or "
-    "org setting carries instructions for them"
+    "decision_extraction: no instruction is drafted: decision extraction and the decision "
+    "mining worker build their prompt from fixed text, and no request, namespace or org "
+    "setting carries instructions for them"
 )
 
 

@@ -5,25 +5,28 @@ status's existence read of the namespace and its shadow (`methods.classes_presen
 document search that reads a shadow by its own method (`search._shadow_parts`), one
 that reads a filled shadow from the coded copy by the reader's label sets
 (`server/knowledge/app/shadow_copy.py`), the shadow's clusters trained within its label
-sets and a search routed by them (`server/knowledge/app/shadow_clusters.py`), and a
-declassified document's move out of a shadow (`chunk_writes.copy_revision`).
+sets and a search routed by them (`server/knowledge/app/shadow_clusters.py`), the same
+for a shadow's memories (`server/memory/app/shadow_clusters.py`), and a declassified
+document's move out of a shadow (`chunk_writes.copy_revision`).
 
 A defect these fail on: a set of a graph on the scope, of clusters on a class whose copy
-holds no shadow's rows, of a class no shadow holds rows of, or of memory's scope, that
-answers anything but its refusal or writes a row; a dry run of clusters that writes a
-row; clusters that serve before their check, hold rows of two label sets, or read below
-the recall floor against the exact neighbours the label predicate admits, or a routed
-read that serves a reader missing an input any row of that input's set; a scan's row
-written anywhere but under the target; a status that leaves out the
-scope of a class the shadow holds rows of, lists it for one it holds none of, counts no
-rows of a shadow that holds them, shows a viewer its rows or refusals, or names the
-shadow; and a document search that serves none of a shadow's chunks to a reader of every
-namespace they came from once the shadow's method differs from its target's, or serves
-them to a reader of the target alone; a shadow's copy row outside its chunk's label set,
-a filled shadow read other than by the key ranges of set 0 and the reader's label sets,
-a row an older writer left in set 0 that is not served before the re-stamp, or not
-moved into its label set by it; and a move out of a shadow whose copy lacks a chunk
-that leaves the target with no copy row of it.
+holds no shadow's rows, or of a class no shadow holds rows of, that answers anything but
+its refusal or writes a row; a dry run of clusters that writes a row; clusters that
+serve before their check, hold rows of two label sets, or read below the recall floor
+against the exact neighbours the label predicate admits, or a routed read that serves a
+reader missing an input any row of that input's set, of documents or of memories; a
+memory written once a shadow's clusters serve that its writer copies outside its label
+set's fresh tier, or that a reader of its input misses; a scan's row written anywhere
+but under the target; a status that leaves out the scope of a class the shadow holds
+rows of, lists it for one it holds none of, counts no rows of a shadow that holds them,
+shows a viewer its rows or refusals, or names the shadow; and a document search that
+serves none of a shadow's chunks to a reader of every namespace they came from once the
+shadow's method differs from its target's, or serves them to a reader of the target
+alone; a shadow's copy row outside its chunk's label set, a filled shadow read other
+than by the key ranges of set 0 and the reader's label sets, a row an older writer left
+in set 0 that is not served before the re-stamp, or not moved into its label set by it;
+and a move out of a shadow whose copy lacks a chunk that leaves the target with no copy
+row of it.
 
 Skips without LOOM_CH_HOST.
 """
@@ -33,6 +36,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import random
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -46,16 +50,22 @@ from server.auth import namespace_labels
 from server.core import ch, instances, label_scope
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.vectors.index import budget, methods
+from server.core.vectors.index import build as index_build
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
-from server.knowledge.app import chunk_writes, shadow_clusters, shadow_copy
+from server.knowledge.app import chunk_writes, shadow_clusters, shadow_copy, shadow_routers
 from server.knowledge.domain.vector_copy import COPY_COLUMNS
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import vector_copy as copy_repo
+from server.memory.app import shadow_clusters as memory_shadow_clusters
+from server.memory.app import vector_ivf_build as memory_ivf_build
+from server.memory.app.retrieval import memory_vector_leg
+from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.store import vector_copy as memory_copy_repo
 from server.settings import settings
-from tests.integration import _in_process
+from tests.integration import _in_process, _vector_index
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 from tests.unit._fleet import lowest_live
@@ -201,12 +211,11 @@ async def test_the_scope_refuses_what_a_shadow_cannot_serve_and_writes_a_scan_un
 ) -> None:
     s = served
     admin = s.token(s.c, role="admin")
-    # Eight sets, under the op's limit per namespace; the unit cases cover each refusal
+    # Seven sets, under the op's limit per namespace; the unit cases cover each refusal
     # as a dry run too.
     for cls in ("documents", "memory", "conversations"):
         _refused(await s.set(admin, cls, "hnsw"), "label_predicate")
     _refused(await s.set(admin, "conversations", "ivf"), "method_unavailable")
-    _refused(await s.set(admin, "memory", "exact"), "scope_not_settable")
     _refused(await s.set(admin, "code", "exact"), "no_derived_scope")
     dry = await s.set(admin, "conversations", "exact", dry_run=True)
     assert dry.status_code == 200, dry.text[:400]
@@ -248,7 +257,8 @@ async def test_a_shadows_rows_list_its_scopes_and_a_search_reads_it_by_its_own_m
     listed = await s.scopes(admin)
     for cls in ("documents", "memory"):
         assert (listed[f"{cls}/derived"]["rows"] or 0) > 0, listed[f"{cls}/derived"]
-    assert listed["memory/derived"]["reason"] == "memory_scan"
+    memory = listed["memory/derived"]
+    assert (memory["source"], memory["reason"] or None) == ("default", None), memory
     assert "conversations/derived" not in listed
 
     # The target reads codes first and its shadow at full precision: a reader of both
@@ -530,7 +540,7 @@ async def build_shadow_clusters(org: str, target: str) -> list[str]:
 
     await eventually(ready, max_wait=120.0, interval=1.0, description="the shadow's clusters")
     index_state.forget(DOCUMENT_INDEX, org)
-    shadow_clusters.reset_cache()
+    shadow_routers.reset_cache()
     return outcomes
 
 
@@ -670,3 +680,207 @@ async def test_clusters_on_a_shadow_serve_its_label_sets_once_their_recall_is_ch
         hits, wanted = hits + got, wanted + of
     assert vi.recall(hits, wanted) >= vi.RECALL_FLOOR_METHOD, (hits, wanted)
     assert not await uris(alone) & {*first, *second}
+
+
+# The memories each label set of the memory case holds, each of a text unlike every
+# other's, so the write path judges none a near duplicate of another.
+MEMORIES = 12
+SYLLABLES = ("ka", "lo", "mi", "ren", "tu", "sha", "vor", "pel", "dan", "qui", "zor", "bex")
+
+
+def memory_text(label: str, i: int) -> str:
+    rng = random.Random(f"{label}-{i}")
+    words = " ".join("".join(rng.choice(SYLLABLES) for _ in range(3)) for _ in range(8))
+    return f"{words}: the {TOPICS[i % len(TOPICS)]} log"
+
+
+async def shadow_memories(s: Served, bot: str, label: str) -> list[str]:
+    """`MEMORIES` memories of the target, written by `bot` from a read of `label` alone,
+    so each is stored in the shadow in that label set; their keys."""
+    keys = []
+    for i in range(MEMORIES):
+        key = f"{label}-{i:02d}"
+        body = {"namespace": s.c, "agent": "x", "memory_key": key, "value": memory_text(label, i)}
+        out = await s.ok(bot, "memory.set", {**body, "labels": [label]})
+        assert out["input_namespaces"] == [label], out
+        keys.append(key)
+    return keys
+
+
+async def build_memory_shadow_clusters(org: str, target: str) -> list[str]:
+    """Turns of the memory shadow's `ivf` build, each as a pass of the index worker runs
+    it over the state it reads, until the build is `ready`; the outcomes."""
+    embedder = get_embedder()
+    outcomes: list[str] = []
+
+    async def ready() -> bool:
+        rows = await index_state.read_slots(
+            MEMORY_INDEX, list(memory_shadow_clusters.SLOTS), org=org
+        )
+        env = memory_ivf_build.Pass(
+            memory_ivf_build.FACTS,
+            model=embedder.model_name,
+            dim=int(embedder.dim),
+            flights=budget.Flights(),
+        )
+        state = await index_state.build_state(memory_shadow_clusters.UNIT, org, target)
+        slots = {(str(r["org"]), str(r["namespace"]), str(r["slot"])): r for r in rows}
+        outcomes.append(await memory_shadow_clusters.turn(env, slots, state))
+        return outcomes[-1] == vi.READY
+
+    await eventually(ready, max_wait=180.0, interval=1.0, description="the memory clusters")
+    return outcomes
+
+
+async def _memory_slot(org: str, target: str, slot: str) -> dict[str, Any]:
+    rows = await index_state.read_slots(MEMORY_INDEX, [slot], org=org, namespace=target)
+    return rows[0] if rows else {}
+
+
+ShadowRead = tuple[list[tuple[str, int]], list[tuple[str, int, int]], set[str]]
+
+
+def memory_shadow_reads(monkeypatch: pytest.MonkeyPatch) -> list[ShadowRead]:
+    """The key ranges each search's read of a shadow's memory copy takes, the (shadow,
+    set) pairs it reads whole and the (shadow, set, cluster) ranges it routes to, and the
+    memory keys it proposes."""
+    read: list[ShadowRead] = []
+    real = memory_copy_repo.shadow_candidates
+
+    async def recorded(org: str, **kw: Any) -> list[dict[str, Any]]:
+        found = await real(org, **kw)
+        keys = {str(r["memory_key"]) for r in found}
+        read.append((list(kw.get("pairs", ())), list(kw.get("clusters", ())), keys))
+        return found
+
+    monkeypatch.setattr(memory_copy_repo, "shadow_candidates", recorded)
+    return read
+
+
+async def test_clusters_on_a_memory_shadow_serve_its_label_sets_once_their_recall_is_checked(
+    served: Served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dry run of `ivf` on the memory scope `derived` writes nothing; the set writes its
+    rows under the target. The build copies the shadow's memories into their label sets,
+    clusters each set within itself and serves once its recall check passes. Beside the
+    target's own clusters a search reads the shadow's copy within set 0 and the sets the
+    reader holds, each clustered set by its clusters; a reader missing one input is served
+    no memory of that input's set, and a reader of the target alone none of the shadow. A
+    memory written after the serve is copied by its writer into its label set's fresh
+    tier, which the clustered read of a reader of that input probes."""
+    s = served
+    monkeypatch.setattr(settings, "vector_ivf_probes", 1)
+    # The test is the namespaces' only writer and no search holds an older state.
+    monkeypatch.setattr(index_build, "whole_after_ms", lambda: 0)
+    monkeypatch.setattr(index_build, "unread_after_ms", lambda: 0)
+    r2 = "r2-" + s.r1.split("-", 1)[1]
+    bot = s.bot(s.r1, r2, s.c)
+    first = await shadow_memories(s, bot, s.r1)
+    second = await shadow_memories(s, bot, r2)
+    model = get_embedder().model_name
+    sizes = await memory_shadow_clusters.source_set_rows(s.org, s.c, model=model)
+    labelled = sorted(n for set_id, n in sizes.items() if set_id)
+    assert len(labelled) == 2 and labelled[0] == labelled[1] > 0, sizes
+    # Each label set holds the scan threshold's rows, four clusters' worth: the clamp at
+    # the threshold keeps every cluster of a set, so the check can widen to all of them.
+    monkeypatch.setattr(settings, "vector_method_threshold_memory", labelled[0])
+    monkeypatch.setattr(settings, "vector_ivf_target_cluster_rows", labelled[0] // 4)
+    admin = s.token(s.c, role="admin")
+    ivf_slots = (methods.MEMORY_SHADOW_BUILD_SLOT, methods.MEMORY_SHADOW_METHOD_SLOT)
+
+    dry = await s.set(admin, "memory", "ivf", dry_run=True)
+    assert dry.status_code == 200, dry.text[:400]
+    assert [await _memory_slot(s.org, s.c, slot) for slot in ivf_slots] == [{}, {}]
+    wrote = await s.set(admin, "memory", "ivf")
+    assert wrote.status_code == 200, wrote.text[:400]
+    assert (await _memory_slot(s.org, s.c, methods.MEMORY_SHADOW_METHOD_SLOT))["value"] == vi.IVF
+
+    outcomes = await build_memory_shadow_clusters(s.org, s.c)
+    assert outcomes[-1] == vi.READY, outcomes
+    built = await _memory_slot(s.org, s.c, methods.MEMORY_SHADOW_BUILD_SLOT)
+    assert built["detail"]["recall"] >= vi.RECALL_FLOOR_METHOD, built
+    named = await _memory_slot(s.org, s.c, methods.MEMORY_SHADOW_GENERATION_SLOT)
+    assert methods.generation_of(named["value"]) == built["detail"]["generation"], named
+    runs = {int(set_id): (int(lo), int(hi)) for set_id, lo, hi in named["detail"]["sets"]}
+    shadow = s.c + SHADOW
+    stored = await ch.get_client().query_all(
+        "SELECT memory_key, set_id, cid FROM loom.memory_ivf"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        {"org": s.org, "ns": shadow},
+    )
+    assert len(runs) == 2 and len(stored) == sum(labelled), (runs, len(stored))
+    # Every row in a cluster of its own set's run: no cluster holds two sets' rows.
+    for r in stored:
+        lo, hi = runs[int(r["set_id"])]
+        assert lo <= int(r["cid"]) <= hi, r
+    sets = {str(r["memory_key"]): int(r["set_id"]) for r in stored}
+    set_1, set_2 = sets[first[0]], sets[second[0]]
+    status = (await s.scopes(admin, "memory"))["memory/derived"]
+    assert (status["configured"], status["serving"]) == (vi.IVF, vi.IVF), status
+
+    # The target's own scopes serve their clusters, one each: the shadow's are read beside.
+    await _vector_index.set_method(s.org, s.c, vi.IVF, spec=MEMORY_INDEX)
+    await _vector_index.memory_ivf_until_ready(s.org, s.c)
+    index_state.forget(MEMORY_INDEX, s.org)
+    shadow_routers.reset_cache()
+    memory_vector_leg.reset_caches()
+    reads = memory_shadow_reads(monkeypatch)
+    every = s.token(s.c, s.r1, r2, role="viewer")
+    one, alone = s.token(s.c, s.r1, role="viewer"), s.token(s.c, role="viewer")
+
+    async def keys(token: str, query: str) -> set[str]:
+        out = await s.ok(token, "memory.search", {"namespace": s.c, "query": query, "top_k": 10})
+        return {str(h.get("memory_key")) for h in out.get("results", [])}
+
+    async def every_served() -> bool:
+        return bool(await keys(every, memory_text(s.r1, 0)) & {*first, *second})
+
+    await eventually(every_served, max_wait=30.0, description="the shadow's memories")
+    assert any(probed for _pairs, probed, _keys in reads), reads
+
+    reads.clear()
+    seen = await keys(one, memory_text(s.r1, 0))
+    assert seen & set(first) and not seen & set(second), seen
+    assert reads, "the search read no shadow's copy"
+    for pairs, probed, _keys in reads:
+        assert set(pairs) <= {(shadow, 0), (shadow, set_1)}, reads
+        assert {(ns, k) for ns, k, _c in probed} <= {(shadow, set_1)}, reads
+        assert (shadow, set_2) not in pairs
+    reads.clear()
+    assert not await keys(alone, memory_text(s.r1, 0)) & {*first, *second}
+    assert reads == []
+
+    # A memory written once the clusters serve: its writer copies it into the fresh tier
+    # of its own label set, which a reader of that input's clustered read probes.
+    late, text = f"{s.r1}-late", memory_text(s.r1, MEMORIES)
+    body = {"namespace": s.c, "agent": "x", "memory_key": late, "value": text}
+    out = await s.ok(bot, "memory.set", {**body, "labels": [s.r1]})
+    assert out["input_namespaces"] == [s.r1], out
+
+    async def late_rows(table: str, columns: str) -> list[dict[str, Any]]:
+        return await ch.get_client().query_all(
+            f"SELECT DISTINCT {columns} FROM {table} WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND memory_key = {key:String}",
+            {"org": s.org, "ns": shadow, "key": late},
+        )
+
+    async def embedded() -> bool:
+        # Its copy rows go in right before its embedding row.
+        return bool(await late_rows("loom.memory_embeddings", "label_set_id"))
+
+    await eventually(embedded, max_wait=30.0, description="the late memory's rows")
+    labelled_as = await late_rows("loom.memory_embeddings", "label_set_id")
+    assert len(labelled_as) == 1 and labelled_as[0]["label_set_id"], labelled_as
+    set_id = vi.copy_set_id(shadow, label_set_id=int(labelled_as[0]["label_set_id"]))
+    assert set_id == set_1, (set_id, set_1)
+    copied = await late_rows("loom.memory_ivf", "set_id, cid")
+    assert [(int(r["set_id"]), int(r["cid"])) for r in copied] == [(set_1, 0)], copied
+
+    async def late_served() -> bool:
+        reads.clear()
+        return late in await keys(one, text)
+
+    await eventually(late_served, max_wait=30.0, description="the late memory")
+    assert any(
+        late in proposed and (shadow, set_1, 0) in probed for _pairs, probed, proposed in reads
+    ), reads

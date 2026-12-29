@@ -2,16 +2,18 @@
  *  selection, budget, queue and quiet period lines; the switch, budget and quiet period as
  *  inputs for the place's administrator alone, each save sending only its field; Use the
  *  deployment default sending `reset` alone; a source that cannot mine shown with its
- *  reason alone; a field an older server ignored shown as not applied; and a switch change
- *  that rewrote a chat source's notice showing the notice to post again. */
+ *  reason alone; a field an older server ignored shown as not applied; a switch change
+ *  that rewrote a chat source's notice showing the notice to post again; and a rolling
+ *  source turned on only once its warning is confirmed. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import type { MiningView } from "../../lib/decisionMining";
+import { ConfirmViewport } from "../../components/ConfirmDialog";
+import { type MiningView, ROLLING_MINING_WARNING } from "../../lib/decisionMining";
 import type { KnowledgeSourceDetail } from "../../lib/knowledgeSources";
 import { useStore } from "../../lib/state";
 import { axeViolations, unlabeledControls } from "../../test/axe";
 import { ROLE_NAMESPACE, renderAsRoles, roleState } from "../../test/renderAsRoles";
-import { act, cleanup, render, screen } from "../../test/rtl";
+import { act, cleanup, render, screen, within } from "../../test/rtl";
 import {
   BUDGET_LABEL,
   DecisionMining,
@@ -278,6 +280,70 @@ describe("DecisionMining", () => {
     expect(onChanged).toHaveBeenCalledTimes(1);
     expect(screen.getByText(/^Starting: finding the source's documents/)).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: SWITCH })).toBeChecked();
+  });
+
+  // Fails when a rolling source's switch or its reader's line does not say that its
+  // decisions, confirmed ones too, are purged with the window, when the switch does not
+  // name the shortest window mining needs, or when an attested source that keeps no window
+  // says so.
+  it("says a rolling source's mining purges its decisions with the window", async () => {
+    const drive = { kind: "gdrive", kind_options: { rolling_days: 14, rolling_rederive: true } };
+    const { reload } = shown(source({}, drive));
+    const help = /^On: decisions and what is derived from them are purged with the window/;
+    expect(screen.getByText(help)).toHaveTextContent(/Needs a window of at least 4 days\.$/);
+    await userEvent.setup().click(screen.getByRole("switch", { name: SWITCH }));
+    await settle();
+    expect(sent()).toEqual([{ name: "eng-chat", mine_decisions: true }]);
+    reload(source({}, { ...drive, terms_attested_at: "2026-12-02T09:00:00Z", kind_options: {} }));
+    expect(screen.queryByText(help)).toBeNull();
+    cleanup();
+    useStore.setState(roleState("viewer"));
+    shown(source({ mine_decisions: true }, drive));
+    expect(screen.getByText("On: decisions purged with the window, even when confirmed")).toBeInTheDocument();
+    cleanup();
+    shown(source({ mine_decisions: true }, { ...drive, terms_attested_at: "2026-12-02T09:00:00Z", kind_options: {} }));
+    expect(screen.getByText("On")).toBeInTheDocument();
+    cleanup();
+    shown(source({}, drive));
+    expect(screen.getByText("Off")).toBeInTheDocument();
+  });
+
+  // Fails when a rolling source's mining turns on with no question first, or after Cancel.
+  it("asks before turning a rolling source on, and sends nothing on Cancel", async () => {
+    const detail = source({ origin: "document", default_reason: "rolling", rolling: true }, { kind: "gdrive" });
+    const { container } = render(
+      <>
+        <DecisionMining org="dev" namespace={ROLE_NAMESPACE} detail={detail} onChanged={() => {}} />
+        <ConfirmViewport />
+      </>,
+    );
+    expect(
+      screen.getByText(
+        "Off by default: this source keeps copies for a limited window, and decisions mined from it are removed with them.",
+      ),
+    ).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: SWITCH }));
+    let dialog = await screen.findByRole("dialog", { name: "Turn on decision mining?" });
+    expect(within(dialog).getByText(ROLLING_MINING_WARNING)).toBeInTheDocument();
+    expect(await axeViolations(document.body)).toEqual([]);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await settle();
+    expect(sent()).toEqual([]);
+    expect(screen.getByRole("switch", { name: SWITCH })).not.toBeChecked();
+    await user.click(screen.getByRole("switch", { name: SWITCH }));
+    dialog = await screen.findByRole("dialog", { name: "Turn on decision mining?" });
+    await user.click(within(dialog).getByRole("button", { name: "Turn on" }));
+    await settle();
+    expect(sent()).toEqual([{ name: "eng-chat", mine_decisions: true }]);
+    expect(unlabeledControls(container)).toEqual([]);
+  });
+
+  it("turns a rolling source off with no question", async () => {
+    shown(source({ mine_decisions: true, default_reason: "set_by_admin", rolling: true }, { kind: "gdrive" }));
+    await userEvent.setup().click(screen.getByRole("switch", { name: SWITCH }));
+    await settle();
+    expect(sent()).toEqual([{ name: "eng-chat", mine_decisions: false }]);
   });
 
   it("focuses the budget input from Raise the budget beside the queued documents", async () => {

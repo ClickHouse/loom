@@ -395,6 +395,12 @@ class _SetWrite:
     # The evidence class the row stores: the caller's once every live process stores it,
     # else ''.
     evidence_class: str = ""
+    # For a memory.pin that restates a decision row and names a copied class the row
+    # alone is not read by: the class a read of that row names with its record's people
+    # (`write._class_as_read`), which a pin that sends it back does not name; `imported`
+    # with no record read for a row that stores `external`. '' for any other write, and
+    # where those people were not read.
+    class_as_read: str = ""
     memory_row: dict[str, Any] = field(default_factory=dict)
     embedder: Any = None
     excerpt: str = ""

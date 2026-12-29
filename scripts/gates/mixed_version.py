@@ -898,23 +898,43 @@ def wait_clickhouse(port: int) -> None:
     raise RuntimeError("ClickHouse did not start")
 
 
+def run_docker(*args: str) -> None:
+    """`docker *args`; a failure carries docker's own message, which `CalledProcessError`
+    leaves out of its text."""
+    try:
+        subprocess.run(["docker", *args], check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as e:
+        if said := (e.stderr or "").strip():
+            e.add_note(said)
+        raise
+
+
+@contextlib.contextmanager
+def container(name: str, create_args: list[str], keep: bool) -> Iterator[None]:
+    """Create a container from `create_args`, start it, and remove it by `name` when the
+    block exits, unless `keep`.
+
+    Created, then started: a name another container holds fails the create and leaves that
+    container alone, and a failed start (a host port taken since `_free_port`) removes this
+    one. `-v`: the images declare their data directory as an anonymous volume.
+    """
+    run_docker("create", *create_args)
+    try:
+        run_docker("start", name)
+        yield
+    finally:
+        if not keep:
+            # Unchecked: a failed removal must not hide the error that ended the block.
+            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+
+
 @contextlib.contextmanager
 def clickhouse(keep: bool, *, run_options: tuple[str, ...] = (), name: str = "") -> Iterator[int]:
     port = _free_port()
     name = name or os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
-    cmd = ["docker", "create", *clickhouse_options(name, port), *run_options, CH_IMAGE]
-    # Created, then started: a name another container holds fails the create and leaves that
-    # container alone, and a failed start (a port taken since `_free_port`) leaves this one
-    # for the `finally` to remove.
-    subprocess.run(cmd, check=True, capture_output=True)
-    try:
-        subprocess.run(["docker", "start", name], check=True, capture_output=True)
+    with container(name, [*clickhouse_options(name, port), *run_options, CH_IMAGE], keep):
         wait_clickhouse(port)
         yield port
-    finally:
-        if not keep:
-            # `-v`: the image declares its data directory as an anonymous volume.
-            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
 
 
 def sql(

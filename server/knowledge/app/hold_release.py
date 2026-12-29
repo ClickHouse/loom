@@ -10,7 +10,10 @@ a cause with no evaluator on this build keeps its records, never deletes by gues
 mirror holds no registry row: its records of a cause judged by the source's own state
 (`credential_revoked`) are judged by the row of the namespace it serves, and the others
 with none. A record the retirement queue owns (`change_id` `QUEUE`) is cancelled: the
-queue deletes the copy once nothing holds it.
+queue deletes the copy once nothing holds it. The leg reads the namespace a mirror serves
+and the source's row as decision statements at sequential consistency (each a Postgres
+statement under the Postgres authority) and calls each evaluator inside
+`ch.decision_reads()`.
 
 A restorable removal deletes only the sync worker's unchanged write: the head must be live,
 written by the sync worker with the source's tag, and older than the deferral; anything
@@ -50,7 +53,7 @@ from itertools import groupby
 from typing import Any, Final, Literal
 
 from server.core import pg
-from server.core.ch import get_client, sequential_reads
+from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.errors import HoldsUnreadableError, LegalHoldError, OverloadedError
 from server.core.logging_config import log_value
 from server.core.naming import is_mirror_name
@@ -139,7 +142,9 @@ def use_past_batches(reader: legal_holds_boot.PastBatches | None) -> None:
 def register(kind: str, cause: str, fn: Evaluator) -> None:
     """Register the evaluator of the records of `cause` of a source of `kind` ("*": every
     kind without its own). ValueError for a key another function holds, or a cause that is
-    not a removal cause. The same function from its module run again replaces its entry."""
+    not a removal cause. The same function from its module run again replaces its entry.
+    The leg calls the evaluator inside `ch.decision_reads()`, and an evaluator asks for the
+    consistency of its own reads."""
     if cause not in PRIVACY_CAUSES and cause not in RESTORABLE_CAUSES:
         raise ValueError(f"{cause!r} is not a removal cause")
     held = _EVALUATORS.get((kind, cause))
@@ -507,7 +512,8 @@ async def run_namespace(
     org: str, namespace: str, held: HeldSet, *, start: str, pass_id: str, result: LegResult
 ) -> bool:
     """Run a page of the namespace's free records from the random hash `start`. True when a
-    record of the page left `deferred`."""
+    record of the page left `deferred`. The namespace a mirror serves and the row of a
+    group's source are read inside `sequential_reads()` and `decision_reads()`."""
     page = await _free_page(org, namespace, start)
     free = [r for r in page if not held.covers(r.source_name or None, r.source_uri)]
     verdicts: dict[Verdict, list[Removal]] = defaultdict(list)
@@ -522,15 +528,18 @@ async def run_namespace(
     registry: str | None = None  # the namespace a mirror serves, once read
     for (name, cause), records in groups.items():
         where = namespace
-        if cause in _BY_REGISTRY_ROW and is_mirror_name(namespace):
-            if registry is None:
-                served = await mirrors_store.owners_of([(org, namespace)])
-                registry = served.get((org, namespace), "")
-            where = registry
-        if (where, name) not in rows:
-            rows[(where, name)] = (
-                await sources_store.latest_source(org, where, name) if name and where else None
-            )
+        # The registry rows the group is judged by: under the ClickHouse authority, decision
+        # statements at sequential consistency, one Keeper check a row on replicas.
+        with sequential_reads(), decision_reads():
+            if cause in _BY_REGISTRY_ROW and is_mirror_name(namespace):
+                if registry is None:
+                    served = await mirrors_store.owners_of([(org, namespace)])
+                    registry = served.get((org, namespace), "")
+                where = registry
+            if (where, name) not in rows:
+                rows[(where, name)] = (
+                    await sources_store.latest_source(org, where, name) if name and where else None
+                )
         src = judged_by[(name, cause)] = rows[(where, name)]
         for verdict, rs in (await _judge(src, cause, records, result)).items():
             verdicts[verdict].extend(rs)
@@ -554,7 +563,9 @@ async def run_namespace(
 async def _judge(
     src: KnowledgeSource | None, cause: str, records: list[Removal], result: LegResult
 ) -> dict[Verdict, list[Removal]]:
-    """One group's records by verdict; all `keep` when no evaluator answers for them."""
+    """One group's records by verdict; all `keep` when no evaluator answers for them. The
+    evaluator is called inside `decision_reads()`, so each ClickHouse statement it sends is
+    a decision statement at the consistency the evaluator asks for."""
     ev = evaluator_for(src, cause)
     if ev is None:
         kind = src.kind if src is not None else ""
@@ -563,7 +574,8 @@ async def _judge(
             log.info("%s: no evaluator for (%r, %r) on this build; kept", WORKER, kind, cause)
         return {"keep": records}
     try:
-        answered = await ev(src, records)
+        with decision_reads():  # every statement of an evaluator decides a verdict
+            answered = await ev(src, records)
     except Exception as e:  # noqa: BLE001 — one cause's evaluator must not stop the others
         pass_context.note_failure(e, f"release evaluator {cause}")
         return {"keep": records}

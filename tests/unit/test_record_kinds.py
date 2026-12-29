@@ -12,6 +12,7 @@ import pytest
 
 from server.memory.api.models_kinds import KindState, kind_state
 from server.memory.domain import record_kinds as rk
+from server.memory.domain.decision_schema import WINDOW_TAG
 from server.memory.domain.memory_types import (
     DEFINITION,
     JUDGED_ALONE_TYPES,
@@ -173,6 +174,21 @@ def test_a_state_writer_replaces_only_its_own_family() -> None:
     assert carried == ["set-aside:priority", "kind-status:supported", "kind-status-by:exp:A"]
     # Outside it, the caller owns no prefix again.
     assert rk.carry_state(new, HEAD) == HEAD[1:]
+
+
+def test_a_decisions_window_tag_is_written_by_its_writer_alone() -> None:
+    """Fails when a caller's write can forge or drop the window tag of a decision mined
+    from a rolling copy, which only the extractor sets (`decision_schema.WINDOW_TAG`), or
+    when the extractor's own write cannot move it."""
+    head = ["decision", "window-expires:2026-03-05T12:00:00Z"]
+    later = "window-expires:2026-03-09T12:00:00Z"
+    assert rk.carry_state(["decision", later], head) == head
+    assert rk.carry_state(["decision"], head) == head
+    with rk.state_writer((WINDOW_TAG,)):
+        assert rk.owned() == {WINDOW_TAG}
+        assert rk.carry_state(["decision", later], head) == ["decision", later]
+        assert rk.carry_state(["decision"], head) == ["decision"]
+    assert rk.owned() == frozenset()
 
 
 def test_carry_state_keeps_plain_tags_in_order_once() -> None:
