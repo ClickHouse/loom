@@ -724,50 +724,67 @@ async def document_drafts_waiting(
 
 async def masked_for_request(org: str, namespace: str, entries: list[Entry]) -> list[Entry]:
     """`entries` with the texts of each stale section masked for the request under its
-    document (`field_masking.mask_texts`), as an outline of the document masks them: the
-    label that spells headings, cut at its end, and of each open draft the change note
-    and the section addresses it clears. It runs in each call, after the kind's read:
-    one read of the kind answers the calls of every caller, and the field classes a
-    request reads are its own. Where the classes cannot be read each such text reads
-    MASKED whole, noted; it never fails the worklist."""
-    stale = [e for e in entries if e.kind == STALE_SECTION and _document_texts(e)]
+    document (`field_masking.mask_texts`), as an outline of the document masks a
+    heading: the label that spells headings, and of each open draft the change note and
+    the section addresses it clears. Each is a whole value but a label that fills
+    LABEL_CHARS: that one may end inside a value, so it is masked as a text cut at its
+    end, in a values read of its own. It runs in each call, after the kind's read: one
+    read of the kind answers the calls of every caller, and the field classes a request
+    reads are its own. Where the classes cannot be read each such text reads MASKED
+    whole, noted; it never fails the worklist."""
+    stale = [e for e in entries if e.kind == STALE_SECTION and (_cut_label(e) or _whole_texts(e))]
     if not stale:
         return entries
-    rows = [((namespace, e.target_key), _document_texts(e)) for e in stale]
+    keys = [(namespace, e.target_key) for e in stale]
+    labels, whole = [_cut_label(e) for e in stale], [_whole_texts(e) for e in stale]
     try:
-        masked = await field_masking.mask_texts(org, rows, "outline", cut=Cut.END)
+        labels = await field_masking.mask_texts(
+            org, list(zip(keys, labels, strict=True)), "outline", cut=Cut.END
+        )
+        whole = await field_masking.mask_texts(org, list(zip(keys, whole, strict=True)), "outline")
     except field_masking.FieldClassesUnavailable as unread:
         degradations.partial("namespace.worklist", "field_classes_unread", unread)
-        masked = [[MASKED] * len(texts) for _, texts in rows]
-    served = {id(e): _with_texts(e, texts) for e, texts in zip(stale, masked, strict=True)}
+        labels, whole = ([[MASKED] * len(texts) for texts in part] for part in (labels, whole))
+    served = {
+        id(e): _with_texts(e, [*label, *rest])
+        for e, label, rest in zip(stale, labels, whole, strict=True)
+    }
     return [served.get(id(e), e) for e in entries]
 
 
-def _document_texts(entry: Entry) -> list[str]:
-    """The texts of a stale section's entry that spell its document: the label, unless
-    it is the fixed words of a mark on the whole document, then each open draft's change
-    note and the section addresses it clears, in order."""
-    texts = [] if entry.label == WHOLE_DOCUMENT else [entry.label]
+def _cut_label(entry: Entry) -> list[str]:
+    """The label of a stale section's entry when it fills LABEL_CHARS, where
+    `_section_label` cuts a longer address; none for a shorter label, which is whole."""
+    return [entry.label] if len(entry.label) >= LABEL_CHARS else []
+
+
+def _whole_texts(entry: Entry) -> list[str]:
+    """The texts of a stale section's entry that spell its document whole: the label,
+    unless `_cut_label` holds it or it is the fixed words of a mark on the whole
+    document, then each open draft's change note and the section addresses it clears,
+    in order."""
+    texts = [] if entry.label == WHOLE_DOCUMENT or _cut_label(entry) else [entry.label]
     for draft in entry.open_drafts or ():
         texts += [draft.change_note, *(address for _mark_id, address in draft.clears)]
     return texts
 
 
 def _with_texts(entry: Entry, texts: list[str]) -> Entry:
-    """`entry` with `texts` in place of its `_document_texts`."""
+    """`entry` with `texts` in place of its `_cut_label` and `_whole_texts`, in that
+    order."""
     left = iter(texts)
     label = entry.label if entry.label == WHOLE_DOCUMENT else next(left)
-    drafts = entry.open_drafts
-    if drafts is not None:
-        drafts = tuple(
+    waiting = entry.open_drafts
+    if waiting is not None:
+        waiting = tuple(
             replace(
                 d,
                 change_note=next(left),
                 clears=tuple((mark_id, next(left)) for mark_id, _address in d.clears),
             )
-            for d in drafts
+            for d in waiting
         )
-    return replace(entry, label=label, open_drafts=drafts)
+    return replace(entry, label=label, open_drafts=waiting)
 
 
 async def with_open_drafts(

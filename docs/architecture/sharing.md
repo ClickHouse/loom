@@ -735,9 +735,9 @@ stack (`memory.stack`, and a context pack's), the passages a run's reliance reco
 (`run.reliance`), the items a search links to its hits (`expand.links`: a node by its own
 item, an edge as a graph's), the title and tags an assistant's citation takes from its
 document, the passage a curator draft's evidence shows (each excerpt cut on both sides),
-the label of each stale section a worklist lists (`namespace.worklist`; cut at its end)
-with the change note and the cleared sections of its document's open drafts, and the live
-broker mask.
+the label of each stale section a worklist lists (`namespace.worklist`; one that fills its
+120 characters is cut at its end) with the change note and the cleared sections of its
+document's open drafts, and the live broker mask.
 A stored live result is masked again on each page read, under the namespace each row is
 filed under, so a class revoked since the call that stored it is honoured. A synthesis
 masks each chunk, and the line a demoting mark leads a section with, before a model reads
