@@ -1381,7 +1381,6 @@ describe("the stewardship item dialog", () => {
       "bob@example.com cannot sign in; name another steward",
       "a steward is a Loom account or a group; agent:bot is neither",
       "group ops is not a live group with a member",
-      "steward: the backup owner is a person, not a group",
       "bob@example.com holds no writer or admin grant on team; grant one with grants.create, or name a group",
     ])
       expect(at(message).field, message).toBe("steward");
@@ -1392,7 +1391,15 @@ describe("the stewardship item dialog", () => {
     expect(assignRefusal(refused("bob@example.com cannot sign in; name another steward"), false).text).toBe(
       "bob@example.com cannot sign in. Choose another backup owner.",
     );
-    // The backup owner is a person: its line suggests no group.
+    // A group is valid only for an item. Both server refusals point to a person.
+    for (const message of [
+      "steward: the fallback steward is a person, not a group",
+      "a steward is a Loom account or a group; agent:bot is neither",
+    ])
+      expect(assignRefusal(refused(message), false)).toEqual({
+        field: "steward",
+        text: "Choose a person as the backup owner.",
+      });
     const ungranted = refused("bob@example.com holds no writer or admin grant on team; grant one with grants.create");
     expect(assignRefusal(ungranted, false).text).toBe(
       "bob@example.com holds no writer or admin grant on this namespace. Grant one under Members.",

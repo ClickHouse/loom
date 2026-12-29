@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useState, type KeyboardEvent } from "react";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { listStewardship } from "../api/stewardship";
-import { reviewGroups, type ReviewGroups, STEWARDSHIP_LIMIT } from "../lib/stewardship";
+import { BACKUP_OWNER_HINT, reviewGroups, type ReviewGroups, STEWARDSHIP_LIMIT } from "../lib/stewardship";
 import { queueReadSignal } from "../views/admin/queueReadSignal";
 import { fieldError } from "../components/ui/fieldError";
 import { allGrants } from "../lib/grantPages";
@@ -248,7 +248,7 @@ export function OwnerPicker({
           allowGroup ? (
             "A group names a team. Only the backup owner sees this item under Mine. Choose a person for direct follow-up."
           ) : (
-            "Choose a person as the backup owner."
+            BACKUP_OWNER_HINT
           )
         ) : (
           <>

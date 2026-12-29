@@ -118,6 +118,7 @@ export function coverageLine(coverage: KnowledgeCoverage | null | undefined): st
   return `${read}${lost.length ? `; not kept: ${lost.join(", ")}` : ""}. The text shown is what was read.`;
 }
 
+export const BACKUP_OWNER_HINT = "Choose a person as the backup owner.";
 export const ABSENT = "Review scheduling is unavailable on this deployment.";
 
 /** The days between reviews the server accepts for an item under stewardship. */
@@ -162,6 +163,12 @@ export function assignRefusal(e: unknown, groups = true, document = false): Assi
   if (isOpAbsent(e)) return { field: null, text: ABSENT };
   if (e.status !== 422) return { field: null, text: errorLine(e) };
   const said = e.serverMessage;
+  if (
+    !groups &&
+    (said === "steward: the fallback steward is a person, not a group" ||
+      said.startsWith("a steward is a Loom account or a group; "))
+  )
+    return { field: "steward", text: BACKUP_OWNER_HINT };
   const named = /^(steward|review_every_days): (.+)$/s.exec(said);
   if (named) return { field: named[1] === "steward" ? "steward" : "interval", text: sentence(named[2]) };
   // The server's line names the call that grants; the dashboard names the place.

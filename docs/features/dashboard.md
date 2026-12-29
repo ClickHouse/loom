@@ -4859,8 +4859,8 @@ rejected and rewritten in the last 30 days, and, in a namespace with a mirrored 
 source, which searches the curator counts there), **Owners & review dates** (how many
 items are in each review state and how many have nobody to act, the inbox of the
 [weekly reminder](../architecture/stewardship.md#reminders) or that reminders are off or
-not posted, the newest reminder with a link to its task, and a link to the Stewardship
-tab), **Needs a second look**
+not posted, the newest reminder with a link to its task, and a link to
+**Owners & review dates** unless the list is too large to load), **Needs a second look**
 (facts with an open report that they are incorrect or outdated, facts reported harmful,
 and facts used by runs graded fail; a reported fact's count links to its report in
 the Reports tab, or to its reports there when it has several; under a reported fact's
