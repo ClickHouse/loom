@@ -542,6 +542,34 @@ async def test_a_user_id_past_the_spellings_read_refuses_the_export_before_any_s
     assert held["reads"] == [] and held["audit"] == []
 
 
+async def test_past_the_spellings_read_a_receipts_page_is_refused_and_another_sections_served(
+    held: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A walk whose first page was served while the spellings read took every pair of its
+    user id, continued once more pairs name the id than that read takes. Fails when the
+    continuation of the read receipts answers anything but 409 `too_many_spellings`, or
+    writes an `erasure.exported` row, or when the continuation of another section, which
+    reads its rows under the user id alone, is refused or left unaudited."""
+
+    async def _one_receipt(export: h._Export, after: Any) -> tuple[list[dict[str, Any]], Any]:
+        return [{"reader": "ops", "read_at": "2026-01-01T00:00:00"}], {"k": ["r1"]}
+
+    monkeypatch.setattr(h, "_receipts_page", _one_receipt)
+    first = await h.handle_erasure_export(_input())
+    assert first.memory is not None and first.memory.next is not None
+    assert first.read_receipts is not None and first.read_receipts.next is not None
+    monkeypatch.setattr(h, "_receipts_page", _RECEIPTS_PAGE)
+    monkeypatch.setattr(h, "folded_spellings", _past_the_spellings_read)
+    with pytest.raises(PreconditionFailedError) as e:
+        await h.handle_erasure_export(ErasureExportInput(**first.read_receipts.next.arguments))
+    assert e.value.extra["reason"] == "too_many_spellings"
+    assert len(held["audit"]) == 1 and len(held["reads"]) == 1  # the first page's alone
+    page = await h.handle_erasure_export(ErasureExportInput(**first.memory.next.arguments))
+    assert page.memory is not None and page.read_receipts is None
+    assert [r["memory_key"] for r in page.memory.rows] == [f"k{n:02d}" for n in range(10, 20)]
+    assert [a["subject"].get("section") for a in held["audit"]] == [None, "memory"]
+
+
 async def test_a_persons_receipts_refuse_a_loom_user_past_the_spellings_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
