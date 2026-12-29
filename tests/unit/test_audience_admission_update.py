@@ -50,6 +50,7 @@ from server.knowledge.store import sources as source_store
 from server.settings import settings
 from server.transport.mcp_op import _PERSON_FIELD_INSTEAD
 from tests.unit import test_assigned_source as assigned
+from tests.unit.principals import acting_as
 from tests.unit.test_assigned_source import _Registry
 from tests.unit.test_assigned_source import registry as registry  # the fixture
 from tests.unit.test_discoverability import KEY, _added, _assigned_update, _not_admin, _refused
@@ -378,6 +379,33 @@ def test_the_accountable_people_resolve_in_one_read_and_are_checked_together(
     e = _refusal(_admit(*teams, dry_run=True))
     assert _reason(e) == "binding_incomplete" and BO in str(e) and ANN not in str(e)
     assert asked == [[ANN, BO, CY]] and checked == [[ANN, BO, CY], [ANN], [BO], [CY]]
+
+
+def test_an_operator_in_another_org_is_no_accountable_person_there(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an operator in another org who names no accountable person is bound as
+    the member of the org who shares its handle: there it is `platform:<subject>`, which
+    names no person of the org (`reader_identity.reader_in`)."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
+    src, sent = world.store.rows[KEY], _sent(_binding(accountable=None))
+    member = AuthInfo(
+        subject=ANN,
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.ADMIN,),
+        is_service_account=False,
+        session_id="sid",
+        first_party=True,
+    )
+    with acting_as(member):
+        resolved = asyncio.run(admission_app.resolve(src, sent, preview=False))
+    assert resolved.enrolments[0].bindings[0].accountable == ANN
+    operator = dataclasses.replace(member, org="ops", roles=(Role.PLATFORM_ADMIN,))
+    with acting_as(operator), pytest.raises(LoomServerError) as refused:
+        asyncio.run(admission_app.resolve(src, sent, preview=False))
+    assert _reason(refused.value) == "binding_incomplete"
+    assert f"platform:{ANN}" in str(refused.value)
 
 
 def test_an_unknown_key_of_a_binding_is_refused_by_name() -> None:
