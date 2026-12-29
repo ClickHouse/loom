@@ -53,6 +53,7 @@ import pytest
 from tests.integration._in_process import on_port
 from tests.integration._per_item_entry import per_item_entry
 from tests.integration._resources import unique_org
+from tests.integration._session_protection import DECLARED
 from tests.integration.fixtures.access import expected_per_item, previous_build
 from tests.integration.per_item_world import ROWS as STORED
 from tests.integration.per_item_world import PerItemWorld
@@ -912,8 +913,10 @@ async def _autogen_recall(
 ) -> tuple[set[str], list[_Sent]]:
     """`_autogen_recall.py` run against `url` on `token` at `setting` by this interpreter
     with `-S -P`, whose path then holds `target` and the standard library alone: the rows of
-    `TEXTS` it served and the requests it sent."""
+    `TEXTS` it served and the requests it sent. Its client sends `DECLARED`, as a client
+    in a process a case starts does."""
     asked = {"base_url": url, "org": org, "namespace": ENG, "token": token, "setting": setting}
+    request = json.dumps({**asked, "headers": DECLARED, "texts": [*TEXTS.values()]})
     script = Path(__file__).with_name("_autogen_recall.py")
     child = await asyncio.create_subprocess_exec(
         sys.executable,
@@ -925,7 +928,7 @@ async def _autogen_recall(
         stderr=PIPE,
         env={**os.environ, "PYTHONPATH": target},
     )
-    out, err = await child.communicate(json.dumps({**asked, "texts": [*TEXTS.values()]}).encode())
+    out, err = await child.communicate(request.encode())
     assert child.returncode == 0, err.decode()[-4000:]
     answer = json.loads(out)
     return set(answer["found"]) & RECALLED, [_Sent(**s) for s in answer["sent"]]

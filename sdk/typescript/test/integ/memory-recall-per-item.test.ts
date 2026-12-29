@@ -14,7 +14,8 @@
  * tests/integration/test_sdk_per_item_recall.py builds the rows in its own process and runs this
  * file once per setting, on a new token of the agent, with the setting, the rows and the keys the
  * setting serves in `LOOM_RECALL`; it checks the write the token sends next and, under the limits,
- * the application's own search.
+ * the application's own search. That deployment holds a mirror, so it refuses a search from a
+ * client that declares no session protection: each recall's client declares it.
  */
 import { describe, expect, it } from "vitest";
 import type { Agent } from "../../src/agent.js";
@@ -22,7 +23,7 @@ import { LoomMemoryService } from "../../src/integrations/google-adk.js";
 import { LoomMemoryRetriever } from "../../src/integrations/langchain.js";
 import { LoomMemoryStore } from "../../src/integrations/strands.js";
 import type { AutomaticPerItem } from "../../src/per-item.js";
-import { apiKey, baseUrl, recorded } from "./recorded.js";
+import { apiKey, baseUrl, protection, recorded } from "./recorded.js";
 
 // A row: its key, its text, the memory type and user it is stored under, and whether the token's
 // agent wrote it.
@@ -77,7 +78,7 @@ describe.skipIf(!baseUrl || !apiKey || !world)("memory recalls over rows drawn f
   const w = world as World;
 
   it.for(RECALLS)("$name serves the rows its setting admits", async (recall) => {
-    const { agent, sent } = recorded(org, namespace, "recaller", w.setting);
+    const { agent, sent } = recorded(org, namespace, "recaller", w.setting, protection());
     const found = new Set<string>();
     for (const row of w.rows) {
       for (const key of await recall.keys(agent, row.text, w)) found.add(key);
