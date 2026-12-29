@@ -191,7 +191,7 @@ PYEOF
       SOURCE=$ENTRY_CHECKOUT
     elif git -C "$CHECKOUT" remote get-url origin >/dev/null 2>&1; then
       SOURCE=origin
-    elif [[ -n "$ENTRY_OK" ]] && ORIGIN_URL=$(git -C "$ENTRY_CHECKOUT" remote get-url origin 2>/dev/null); then
+    elif [[ -n "$ENTRY_OK" ]] && origin_url ORIGIN_URL "$ENTRY_CHECKOUT"; then
       # the worker's checkouts name no origin, an operator's clone does
       git -C "$CHECKOUT" remote add origin "$ORIGIN_URL"
       SOURCE=origin

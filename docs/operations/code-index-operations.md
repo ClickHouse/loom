@@ -945,8 +945,9 @@ group is `code_repos_shared_gid`. Run the script under `loom code entry-lock`, w
 sets the server's umask, so what git writes in a shared checkout stays writable by the
 group. It fetches the head from the mirror. When the mirror cannot be read or
 lacks the commit, it fetches from the entry's checkout if that holds the commit, then from
-an `origin`, its own or the one the entry's checkout names. With none of them the script
-stops before it checks anything out. The script stops before it fetches when the folder
+an `origin`, its own or the one the entry's checkout names. A relative path the entry's
+checkout names as its origin is read from that checkout, as Git reads it. With none of them
+the script stops before it checks anything out. The script stops before it fetches when the folder
 it would check out is not a standalone Git checkout with a `.git` directory of its own, as
 the compiler worker requires. A folder that already holds files inside another checkout, a
 `.git` file or symlink and a linked worktree all stop it. Empty that folder or clone the

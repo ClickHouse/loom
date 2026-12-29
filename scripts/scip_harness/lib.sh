@@ -57,6 +57,20 @@ git_path() {
   printf -v "$1" '%s' "$_out"
 }
 
+# origin_url <var> <dir>: set <var> to the URL of the origin <dir> names; fails without one.
+# Git reads a relative path from the physical <dir>, which goes in front of it here. A colon
+# before the first slash makes a URL or a `host:path` instead, by git's own rule.
+origin_url() {
+  local _url _top
+  _url=$(git -C "$2" remote get-url origin 2>/dev/null && printf .) || return 1
+  _url=${_url%$'\n.'}
+  if [[ "$_url" != [/~]* && "${_url%%/*}" != *:* ]]; then
+    git_path _top "$2" --show-toplevel || return 1
+    _url=$_top/$_url
+  fi
+  printf -v "$1" '%s' "$_url"
+}
+
 # checkout_root <dir>: true when <dir> is a standalone git checkout, as the compiler worker
 # requires: a real .git directory at its top, not a .git file, a symlink or a linked worktree.
 checkout_root() {

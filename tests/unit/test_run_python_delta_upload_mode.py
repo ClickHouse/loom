@@ -598,30 +598,76 @@ def test_the_python_checkout_fetches_from_the_entry_checkout_before_a_remote(
     assert f"--commit {repos['c2']} --base {repos['c1']}" in calls
 
 
+def _pass_beside(repos, entry: Path, own: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    """A manual pass for the entry checked out at `entry`, both checkouts at c1 and the bare
+    clone unreadable, so only the entry's origin can serve git_head."""
+    _worker_checkout(own, Path(str(repos["bare"])), str(repos["c1"]))
+    fields = (str(repos["c1"]), str(repos["c2"]), f"{repos['bare']}-unreadable", "manual", str(own))
+    return _script({**repos, "checkout": entry}, **_ident(repos, "org", "code-x", *fields), **env)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        *("{root}/repo.git", "file://{root}/repo.git", "../repo.git", "./../repo"),
+        *("../with space/repo.git", "../a:b/repo.git", "link/../repo.git", "repo.git"),
+    ],
+)
+@pytest.mark.parametrize("linked", [False, True], ids=["checkout", "link"])
 def test_the_python_checkout_takes_the_entry_checkout_s_origin_when_neither_holds_git_head(
-    repos,
+    repos, origin: str, linked: bool
 ) -> None:
     """Python's own checkout, made by its worker, names no origin. When neither checkout
-    holds git_head and the bare clone cannot be read, it fetches from the entry's origin."""
-    bare = Path(str(repos["bare"]))
-    own = Path(f"{repos['checkout']}.python")
-    _worker_checkout(own, bare, str(repos["c1"]))
-    done = _script(
-        repos,
-        **_ident(
-            repos,
-            "org",
-            "code-x",
-            str(repos["c1"]),
-            str(repos["c2"]),
-            f"{bare}-unreadable",
-            "manual",
-            str(own),
-        ),
-    )
+    holds git_head and the bare clone cannot be read, it fetches from the entry's origin. Git
+    reads a relative one from the entry's physical directory, also when the entry is
+    configured through a link and Python's checkout lies beside that link."""
+    root, checkout = Path(str(repos["tmp"])).resolve(), Path(str(repos["checkout"]))
+    for name in ("with space", "a:b", "elsewhere/sub"):
+        (root / name).mkdir(parents=True)
+    for mirror in (
+        "with space/repo.git",
+        "a:b/repo.git",
+        "elsewhere/repo.git",
+        "checkout/repo.git",
+    ):
+        subprocess.run(["git", "clone", "-q", "--bare", repos["bare"], root / mirror], check=True)
+    (checkout / "link").symlink_to("../elsewhere/sub", target_is_directory=True)
+    (root / "aliases").mkdir()
+    (root / "aliases" / "checkout").symlink_to("../checkout", target_is_directory=True)
+    url = origin.format(root=root)
+    _git(checkout, "remote", "set-url", "origin", url)
+    entry = root / "aliases" / "checkout" if linked else checkout
+    own = Path(f"{entry}.python")
+    done = _pass_beside(repos, entry, own)
     assert done.returncode == 0, done.stderr
     assert _git(own, "rev-parse", "HEAD") == repos["c2"]
-    assert _git(own, "remote", "get-url", "origin") == str(bare)
+    relative = not origin.startswith(("{root}", "file:"))
+    want = f"{checkout.resolve()}/{url}" if relative else url
+    assert _git(own, "remote", "get-url", "origin") == want
+    assert _git(checkout, "remote", "get-url", "origin") == url
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        *("https://example.invalid/repo.git", "ssh://git@example.invalid/../repo.git"),
+        *("git@example.invalid:repo.git", "example.invalid:../repo.git", "file:../repo.git"),
+        *("file:///srv/repo.git", "/srv/x/../repo.git", "~/repo.git", "~git/repo.git"),
+    ],
+)
+def test_an_origin_git_reads_the_same_from_any_directory_is_taken_as_written(
+    repos, origin: str
+) -> None:
+    """A URL, a `host:path`, an absolute path and one git expands from a home directory name
+    the same repository in both checkouts. Git refuses every transport here, so nothing is
+    fetched."""
+    checkout = Path(str(repos["checkout"]))
+    _git(checkout, "remote", "set-url", "origin", origin)
+    own = Path(f"{checkout}.python")
+    done = _pass_beside(repos, checkout, own, GIT_ALLOW_PROTOCOL="none")
+    assert done.returncode == 128
+    assert _git(own, "remote", "get-url", "origin") == origin
+    assert _git(own, "rev-parse", "HEAD") == repos["c1"]
 
 
 def test_the_python_checkout_stops_when_nothing_serves_git_head(repos) -> None:
