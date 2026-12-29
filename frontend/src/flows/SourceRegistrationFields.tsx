@@ -15,6 +15,7 @@ import { docsText } from "../lib/docsText";
 import { DEFAULT_EVENT_FIELDS } from "../lib/discussion";
 import {
   addedNotMined,
+  addedPerItem,
   addFileType,
   ATTENDEES_NO_RETENTION,
   ATTENDEES_ONLY_TEXT,
@@ -47,6 +48,7 @@ import {
   NOTION_WORKSPACE_WORDS,
   notionWorkspace,
   parseFileTypes,
+  PER_ITEM_MINING_LINE,
   PRIVACY_WORDS,
   RECORDING_LINKS_HELP,
   RECORDING_LINKS_LABEL,
@@ -472,8 +474,8 @@ export function SourceRegistrationFields({
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
   const worker = form.credentialMode === "worker";
-  // Why the new shared source is never mined: kept in the namespace's mirror. Any other
-  // rolling one is mined only once its own switch is on.
+  // Why the new shared source is never mined: rolling, with copies that each have their own
+  // readers. Any other rolling one is mined only once its own switch is on.
   const notMined = addedNotMined(form);
   const rolling = isRolling({ kind: form.kind });
   // The tracker kind whose issue history the source reads; null for any other source.
@@ -675,11 +677,12 @@ export function SourceRegistrationFields({
               />
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
-            {/* A connected account's copies are mirrored, which are never mined: no control.
-                A shared source never mined, mirrored by its audience or its Who reads pick,
-                shows the reason alone, and any other rolling one has its own switch, off
-                until turned on, since it takes no default. The default sends nothing, as the
-                form cannot know the origin's default before the answer. */}
+            {/* A connected account is never mined: no control. A rolling shared source whose
+                copies each have their own readers shows the reason alone, any other rolling
+                one has its own switch, off until turned on, since it takes no default, and
+                one whose copies each have their own readers (mirrored, observed, or kept for
+                its members or attendees) says who reads its decisions. The default sends
+                nothing, as the form cannot know the origin's default before the answer. */}
             {form.credentialMode === "shared" && (
               <div>
                 {notMined ? (
@@ -709,6 +712,7 @@ export function SourceRegistrationFields({
                     />
                     <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
                       {MINING_CHOICE_HELP}
+                      {addedPerItem(form) && ` ${PER_ITEM_MINING_LINE}`}
                     </p>
                   </>
                 )}

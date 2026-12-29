@@ -26560,6 +26560,37 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_unchecked_namespace_admission.py` check N; the mixed-version gate
       does not check this rule.
 
+1059. **A per-item source's documents are mined into its namespace's mirror**
+      (`519_decision_scope_gate.sql`, no statement;
+      `decision_scope.DECISION_SCOPE_MIGRATION`). N mines a mirrored or observed source
+      that is no person's connected account, and reads its switch from the source's
+      controls (`mining_json`), never from its registration row, whose option every
+      mirrored source added before holds on. Each decision lives in the mirror, keyed by
+      its document's list origin (`~` and 16 hex after the namespace key), and is read
+      only through the current list of the item it governs from. N-1 refuses mining on
+      such a source, reads its switch from the row, mines no document of a mirror, serves
+      no decision of a mirror, which opens to no token, and reads a key that carries a
+      list origin's or a scope's digest as no decision key (`is_decision_key`). So N
+      mines a per-item document, gives a new decision a disambiguated key (`~s` and 8 hex)
+      and folds per-item decisions into `decision.precedents` and `search.query` only once
+      every live process runs migration 519, as one read of the heartbeats kept 30
+      seconds says (`instances.fleet_at_cached`); until then a per-item document waits as
+      `waiting/rollout`, and an add of a per-item source or a
+      `knowledge.source.worker_assign` that makes a mirrored assignment, either sending
+      no switch, takes no default. An add that turns a per-item source's mining on or
+      sends its mining options, an update of its switch or options, and a worker
+      assignment that sends a mirrored assignment's switch read the fleet live
+      (`machines.require_fleet`) and answer 503 `rollout_incomplete` before. The record
+      keys `scope` and `origin_item` are known to N-1, which carries them forward on a
+      version. A rollback to N-1 leaves the per-item decisions in the mirror, which N-1
+      serves to nobody and erases with the namespace, and the switches in the controls,
+      which N-1 does not read, so mining stops.
+      `tests/unit/test_schema_baseline.py` checks that the constant names the migration,
+      `tests/unit/test_decision_scope.py` that no key is disambiguated before the mark,
+      `tests/unit/test_source_mining_switch.py` that turning a mirrored source on waits
+      for it, and `tests/unit/test_mining_defaults.py` that a mirrored assignment's switch
+      and default wait for it; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

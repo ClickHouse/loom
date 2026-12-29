@@ -23,7 +23,7 @@ from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.embedder_calibration import effective_abstain_threshold
 from server.memory.app.search import pg_validation
 from server.memory.app.search.assemble import _diversify_session_cap
-from server.memory.app.search.evidence import _decorate_hits, mark_below_floor
+from server.memory.app.search.evidence import decorate_hits, mark_below_floor
 from server.memory.app.search.knobs import _noise_floor, can_promote, fill_places, tag_demoted
 from server.memory.app.search.scoring import rows_per_key
 from server.memory.app.search.telemetry import record_page
@@ -181,7 +181,7 @@ async def rising(
         rows = [h for h in rows if id(h) not in removed]
     # The verdict marked only the original window.
     _flag_below_threshold(rows, threshold)
-    _decorate_hits(rows, input=input)
+    decorate_hits(rows, input=input)
     return rows
 
 
@@ -210,7 +210,7 @@ def demote_names(
             scores["rank_score"] = hit.rank_score
             hit.explanation = ""
         demoted.append(hit)
-    _decorate_hits(demoted, input=input)
+    decorate_hits(demoted, input=input)
     if dropped:
         hits = [h for h in hits if id(h) not in dropped]
     return hits, {id(h) for h in demoted}
