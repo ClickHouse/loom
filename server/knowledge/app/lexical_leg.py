@@ -434,7 +434,7 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
         # served: hidden_text.served
         return await lexical.ranked(
             ch,
-            where if counted is None else scope,
+            where if counted is None else held.counted_where(scope, scored),
             scored,
             window=window,
             counted=counted_columns(counted),

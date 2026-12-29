@@ -16,7 +16,7 @@ from server.code.domain.extract.edges_treesitter import is_constructor_name
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.epistemic import Envelope, RepairGap, scip_coverage_from_rows
-from server.code.domain.index.state import REPAIR_KEYS
+from server.code.domain.index.state import REPAIR_KEYS, IndexState
 from server.code.domain.index.verdicts import GRAPHED_LANGS as _GRAPHED_LANGS
 from server.code.store.index import CodeRepo
 from server.core.ch import shared_work
@@ -147,6 +147,15 @@ async def repair_state(
     except Exception as e:  # noqa: BLE001 — withhold proof when freshness is unknown
         degradations.partial("code_index", "repair_state_unread", e)
         return "", "repair_state_unread"
+    return _publication(state)
+
+
+def shipment_publication(state: IndexState) -> tuple[str, RepairGap]:
+    """The shipment read includes the head and every pending repair key."""
+    return _publication({key: state_value(state, key) for key in (*REPAIR_KEYS, "git_head")})
+
+
+def _publication(state: dict[str, str]) -> tuple[str, RepairGap]:
     pending = any(state.get(k, "") not in ("", "0") for k in REPAIR_KEYS)
     return state.get("git_head", ""), "repair_pending" if pending else ""
 

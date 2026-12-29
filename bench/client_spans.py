@@ -9,6 +9,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from bench.graph_spans import GRAPH_OPS, boundary_lines, direct_read, graph_reply
+
 Row = dict[str, Any]
 _PREFIX = re.compile(r"^(?:mcp__(?:loom|plugin_clickhouse-loom_loom)__)?loom_code_(.+)$")
 _NUMBERED = re.compile(r"^\s*([1-9]\d*)(?:\t|→| )(.*)$")
@@ -218,6 +220,31 @@ class Spans:
                 ):
                     raise ValueError("unverified flow source")
                 self._source_lines(row, row["source"], full=False)
+        for site in boundary_lines(flow, flow=True):
+            # A failed walk can show the dispatch line of a frontier symbol
+            # outside every numbered window. The owner still needs a file stamp.
+            owners = flow.get("symbols", []) + flow.get("frontier", [])
+            matching = [r for r in owners if r.get("id") == site["owner"]]
+            if (
+                not matching
+                or flow.get("source_mode") == "local_read"
+                or flow.get("status") not in ("found", "no_path", "limit", "same_endpoint")
+            ):
+                raise ValueError("missing flow owner")
+            n = site["line"]
+            for owner in matching:
+                self._check_scope(owner)
+                if (
+                    owner["path"] != site["path"]
+                    or owner["indexed_commit"] != self.revision
+                    or type(owner["start_line"]) is not int
+                    or type(owner["end_line"]) is not int
+                    or not 1 <= owner["start_line"] <= n <= owner["end_line"]
+                    or owner.get("outline_only")
+                    or owner.get("source_unavailable")
+                ):
+                    raise ValueError("unverified flow boundary")
+            self._record(site["path"], n, n, site["snippet"], local=False)
 
     def _body(self, row: Row, *, numbered: bool = False) -> None:
         self._check_scope(row)
@@ -257,6 +284,13 @@ class Spans:
     def _unstamped(self, op: str, args: Row, data: Row) -> None:
         raise ValueError("no revision")
 
+    def _graph(self, op: str, args: Row, data: Row) -> None:
+        graph_reply(op, args, data)
+        if "as_of" not in data:
+            self._unstamped(op, args, data)
+        for site in boundary_lines(data):
+            self._record(site["path"], site["line"], site["line"], site["snippet"], local=False)
+
     def _answer(self, op: str, args: Row, content: str) -> None:
         data = json.loads(content)
         for source in (args, data, data.get("as_of", {})):
@@ -291,9 +325,12 @@ class Spans:
                         window["text"],
                         local=False,
                     )
+        elif op in GRAPH_OPS:
+            self._graph(op, args, data)
         elif op == "edit_context" and data.get("flow"):
             if data.get("definitions") or data.get("read_sources"):
                 raise ValueError("mixed flow and edit sources")
+            direct_read(args, data, data["flow"])
             self._flow(data["flow"])
         elif op in ("symbol", "edit_context", "search"):
             numbered = op != "search" and args.get("source_mode") == "numbered"

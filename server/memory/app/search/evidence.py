@@ -199,11 +199,14 @@ def _temporal_diff_evidence_hit(
     )
 
 
-def _decorate_hits(
+def decorate_hits(
     hits: list[Any],
     *,
     input: MemorySearchInput,
 ) -> None:
+    """Write the explanation of each of `hits` that has none: its source, its namespace
+    (`input`'s when it names none), its similarity, rank score and citation, and how
+    `input` scored it."""
     for h in hits:
         if getattr(h, "explanation", ""):
             continue

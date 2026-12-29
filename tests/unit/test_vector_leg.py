@@ -6,13 +6,15 @@ namespace, or of a fetch-only group under a source the request shows, and never 
 withheld source's group; a slice with no complete generation reads its untrained list, one
 read whole its newest complete generation's rows and no other's, and one that probes the
 lists of its best fine centres under its best coarse ones, each centre's newest row; two
-serving models of different widths score and rescore in one statement each, the leg as
-another statement's `WITH` item too; the statements read only the codes, the centres and the
-bitmaps of the caller's org, as their query log lists the tables. On fakes: the leg and
-rescoring run with the query log's text cut, and over two models with each model's arm on
-its own rows, a setting sent beside their text; rescoring and the slices' plan run with the
-keyed-read settings; rescoring runs in rounds until the stopping rule holds or the limit, a
-drained shard counted at its bound; a probe table out of shape is refused.
+serving models of different widths score and rescore in one statement each; the leg, run in
+a candidate statement (`content_search.candidate_sql`), reads only the codes, the centres
+and the bitmaps of the caller's org, as its query log lists the tables. On fakes: rescoring
+runs with the query log's text cut and the keyed-read settings, and over two models each
+model's arm runs on its own rows, a setting sent beside the text; the slices' plan runs with
+the keyed-read settings; a shard's bound counts every row it returned; rescoring runs in
+rounds until the stopping rule holds or the limit, a drained shard counted at its bound and
+asked below its last row only when a round may need it, and no round or follow-up starts
+past the cut-off; a probe table out of shape is refused.
 tests/integration/test_vector_leg_pg.py runs them on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from server.core import ch, content_directory
+from server.core import ch
 from server.insights.domain.analysis import LOG_TEXT_CUT
 from server.knowledge.app import vector_leg
 from server.knowledge.domain import vector_lists as vl
@@ -41,6 +43,7 @@ from server.knowledge.domain.access_groups import (
 )
 from server.knowledge.domain.content_vectors import code_scores, dot, int8_of, sign_code
 from server.knowledge.domain.vector_lists import COARSE, FINE, Candidate, Slice
+from server.knowledge.store import content_search as search_store
 from server.knowledge.store import vector_codes as store
 from server.settings import settings
 from server.settings.catalog import PROBE_COARSE_CEILING, KnowledgeSettings, parse_probe_table
@@ -67,6 +70,7 @@ class Shard:
         "access_principal_groups",
         "vectors",
         "pass_marks",
+        "placement",
     )
 
     def __init__(self, path: Path) -> None:
@@ -162,21 +166,40 @@ def _scope(
 
 async def _leg(
     shard: Shard,
-    query: np.ndarray,
+    query: np.ndarray | None,
     scope: AccessScope | None = None,
     *,
     slices: Sequence[Slice] = (Slice(NS, "m", 0),),
     keep: int = 100,
     coarse: int = 64,
     org: int = ORG,
-    **kw: Any,
+    queries: Mapping[str, store.LegQuery] | None = None,
+    after: Candidate | None = None,
+    shown: Sequence[UUID] = (),
 ) -> list[Candidate]:
-    queries = {"m": store.leg_query(query)}
-    statement = store.leg_sql(
-        org, slices, queries, scope or _scope(ANA), keep=keep, coarse=coarse, **kw
+    """The vector leg's rows of a candidate statement over `slices` with no lexical reads,
+    run with the settings the leg asks for."""
+    if queries is None:
+        assert query is not None
+        queries = {"m": store.leg_query(query)}
+    ns_ids = list(dict.fromkeys(s.ns_id for s in slices))
+    sql, params, run_with = search_store.candidate_sql(
+        org,
+        ns_ids,
+        slices,
+        queries,
+        scope or _scope(ANA),
+        [],
+        {},
+        0.0,
+        keep=keep,
+        lexical=0,
+        coarse=coarse,
+        shown=shown,
+        after=after,
     )
     client: Any = shard
-    return await store.leg(client, 1, statement)
+    return (await search_store.candidates(client, 1, org, sql, params, run_with)).vector
 
 
 def _docs(found: Sequence[Candidate]) -> set[int]:
@@ -447,15 +470,12 @@ async def test_two_models_of_two_widths_score_and_rescore_side_by_side(shard: Sh
     scope = _scope(ANA, ordinary=(NS, MIRROR))
     client: Any = shard
     for probes in (0, 1):
+        # The candidate statement holds the leg in its `WITH` items, and the leg's
+        # settings go with the whole: a SETTINGS clause inside an item does not reach its
+        # expressions.
         slices = [Slice(NS, "m", probes), Slice(MIRROR, "w", probes)]
-        statement = store.leg_sql(ORG, slices, queries, scope, keep=100, coarse=1)
-        found = await store.leg(client, 1, statement)
+        found = await _leg(shard, None, scope, slices=slices, coarse=1, queries=queries)
         assert _docs(found) == {*range(6), *range(10, 16)}
-        # Composed into another statement, the leg's settings go with the whole: a SETTINGS
-        # clause inside a `WITH` item does not reach its expressions.
-        composed = f"WITH leg AS ({statement.sql}) SELECT doc_key_hex FROM leg"
-        rows = await shard.query_all(composed, statement.params, settings=statement.settings)
-        assert {bytes.fromhex(r["doc_key_hex"]) for r in rows} == {c.doc_key for c in found}
         for c in found:
             n = int.from_bytes(c.doc_key, "big") % 10
             code = np.array([sign_code(int8_of(vectors[c.model][n]).values)], dtype=np.uint64)
@@ -536,7 +556,9 @@ async def test_a_codes_partition_is_read_with_its_largest_part_and_merged_into_o
 
 # -- what the statements read and send -------------------------------------------------------
 
-_LEG_TABLES = {"vector_codes", "vector_centres", "access_principal_groups"}
+# A candidate statement with no lexical reads: the leg's codes and centres, the bitmaps and
+# their counts, and `placement`.
+_LEG_TABLES = {"vector_codes", "vector_centres", "access_principal_groups", "placement"}
 
 
 # A clickhouse-local configuration that keeps a query log.
@@ -568,13 +590,25 @@ def test_the_leg_reads_the_codes_centres_and_bitmaps_and_rescoring_the_vectors(
     config.write_text(_QUERY_LOG)
     query = store.leg_query(np.ones(DIM, dtype=np.float32))
     slices = [Slice(NS, "m", 0), Slice(MIRROR, "m", 12)]
-    leg = store.leg_sql(ORG, slices, {"m": query}, _scope(ANA), keep=10, coarse=4)
-    assert leg.sql.startswith(store.LEG) and _tables(config, leg.sql, leg.params) == _LEG_TABLES
+    sql, params, _ = search_store.candidate_sql(
+        ORG,
+        [NS, MIRROR],
+        slices,
+        {"m": query},
+        _scope(ANA),
+        [],
+        {},
+        0.0,
+        keep=10,
+        lexical=0,
+        coarse=4,
+    )
+    assert _tables(config, sql, params) == _LEG_TABLES
     # The check catches a statement that reads a table by key, through a join too.
     for table in ("vectors", "heads", "segments"):
         joined = f" FROM vector_codes AS c LEFT JOIN {table} AS t ON t.doc_key = c.doc_key WHERE"
-        planted = leg.sql.replace(" FROM vector_codes WHERE", joined)
-        assert _tables(config, planted, leg.params) == {*_LEG_TABLES, table}
+        planted = sql.replace(" FROM vector_codes WHERE", joined)
+        assert _tables(config, planted, params) == {*_LEG_TABLES, table}
     candidate = Candidate(1, NS, "m", _doc(1), 101, 0, 3)
     rescore = store.rescore_sql(ORG, [candidate], {"m": query})
     assert _tables(config, rescore.sql, rescore.params) == {"vectors"}
@@ -595,39 +629,29 @@ class _Client:
         return self.rows
 
 
-async def test_the_leg_and_rescoring_cut_the_logged_text_and_rescoring_reads_by_key() -> None:
+async def test_rescoring_cuts_the_logged_text_reads_by_key_and_two_models_set_one_setting() -> None:
     query = {"m": store.leg_query(np.ones(DIM, dtype=np.float32))}
-    row = {
-        "ns_id": NS,
-        "model": "m",
-        "doc_key_hex": _doc(1).hex(),
-        "content_version": 101,
-        "chunk": 0,
-        "score": 3,
-        "hidden": 0,
-        "hidden_passage": 0,
-    }
-    client: Any = _Client([row])
-    statement = store.leg_sql(ORG, [Slice(NS, "m", 0)], query, _scope(ANA), keep=5, coarse=4)
-    [found] = await store.leg(client, 4, statement)
-    assert found == Candidate(4, NS, "m", _doc(1), 101, 0, 3)
+    client: Any = _Client()
+    found = Candidate(4, NS, "m", _doc(1), 101, 0, 3)
     await store.rescore(client, ORG, [found], query)
-    assert [s for _, s in client.sent] == [LOG_TEXT_CUT, {**ch.SHARD_KEYED_READ, **LOG_TEXT_CUT}]
+    assert [s for _, s in client.sent] == [{**ch.SHARD_KEYED_READ, **LOG_TEXT_CUT}]
     # Nothing to rescore sends nothing.
     assert await store.rescore(client, ORG, [], query) == []
-    assert len(client.sent) == 2
+    assert len(client.sent) == 1
+    # A query id goes with the statement, for a hedge to cancel it by.
+    await store.rescore(client, ORG, [found], query, query_id="q-1")
+    assert client.sent[-1][1] == {**ch.SHARD_KEYED_READ, **LOG_TEXT_CUT, "query_id": "q-1"}
+    # One model's leg asks for no setting.
+    one = store.leg_parts(ORG, [Slice(NS, "m", 0)], query, readable=[NS], keep=5, coarse=4)
+    assert one.settings == {}
     # Two models: each model's arm runs on its rows alone, a setting sent beside the text.
     alone = {"short_circuit_function_evaluation": "force_enable"}
     two = {**query, "w": query["m"]}
     slices = [Slice(NS, "m", 0), Slice(MIRROR, "w", 0)]
-    statement = store.leg_sql(ORG, slices, two, _scope(ANA), keep=5, coarse=4)
-    assert statement.settings == alone and "SETTINGS" not in statement.sql
-    await store.leg(client, 4, statement)
+    parts = store.leg_parts(ORG, slices, two, readable=[NS, MIRROR], keep=5, coarse=4)
+    assert parts.settings == alone and "SETTINGS" not in " ".join([*parts.items, parts.scan])
     await store.rescore(client, ORG, [found, Candidate(4, MIRROR, "w", _doc(2), 102, 0, 3)], two)
-    assert [s for _, s in client.sent[2:]] == [
-        {**alone, **LOG_TEXT_CUT},
-        {**ch.SHARD_KEYED_READ, **alone, **LOG_TEXT_CUT},
-    ]
+    assert client.sent[-1][1] == {**ch.SHARD_KEYED_READ, **alone, **LOG_TEXT_CUT}
 
 
 # -- the rounds ------------------------------------------------------------------------------
@@ -635,7 +659,22 @@ async def test_the_leg_and_rescoring_cut_the_logged_text_and_rescoring_reads_by_
 
 def _returned(shard: int, codes: Sequence[int], *, bound: int | None = None) -> Any:
     found = [Candidate(shard, NS, "m", _doc(shard * 1000 + c), 1, 0, c) for c in codes]
-    return vector_leg.ShardCandidates(shard, found, bound)
+    return vector_leg.ShardCandidates(shard, found, bound, found[-1] if found else None)
+
+
+async def _unsent(shard: int, part: Sequence[Candidate]) -> list[vl.Rescored]:
+    raise AssertionError("the round is recorded, not sent")
+
+
+def _recorded(rounds: list[list[int]]) -> Any:
+    """A round that records its candidates' code scores and rescores each at its code
+    score."""
+
+    async def rescore_round(batch: Sequence[Candidate], send: Any) -> list[vl.Rescored]:
+        rounds.append([c.code for c in batch])
+        return [vl.Rescored(c, float(c.code), False, 0) for c in batch]
+
+    return rescore_round
 
 
 async def _rounds(
@@ -647,12 +686,8 @@ async def _rounds(
     monkeypatch.setattr(settings, "content_rescore_margin", 0.0)
     rounds: list[list[int]] = []
 
-    async def rescore_round(org_id: int, batch: Sequence[Candidate], queries: Any) -> list[Any]:
-        rounds.append([c.code for c in batch])
-        return [vl.Rescored(c, float(c.code), False, 0) for c in batch]
-
-    monkeypatch.setattr(vector_leg, "rescore_round", rescore_round)
-    return await vector_leg.rescore(ORG, shards, {}), rounds
+    monkeypatch.setattr(vector_leg, "rescore_round", _recorded(rounds))
+    return (await vector_leg.rescore_rounds(shards, send=_unsent)).rescored, rounds
 
 
 async def test_rescoring_runs_in_rounds_until_the_best_unrescored_cannot_reach_the_tenth(
@@ -684,60 +719,110 @@ async def test_a_drained_shards_bound_counts_as_its_best_unrescored(
     assert len(rounds) == 1
 
 
-async def test_a_shards_bound_is_its_last_rows_score_when_it_filled_its_keep(
+async def test_a_drained_shard_is_asked_below_its_last_row_only_when_a_round_may_need_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    asked: list[int] = []
+
+    async def more(s: vector_leg.ShardCandidates) -> Any:
+        assert s.last is not None
+        asked.append(s.last.code)
+        return _returned(s.shard, range(20, 10, -1), bound=11)
+
+    rounds: list[list[int]] = []
+    monkeypatch.setattr(settings, "content_rescore_round", 10)
+    monkeypatch.setattr(settings, "content_rescore_limit", 100)
+    monkeypatch.setattr(settings, "content_rescore_margin", 0.0)
+    monkeypatch.setattr(vector_leg, "rescore_round", _recorded(rounds))
+    # Shard 1 returned its best 10, which the first round rescores; its unreturned rows
+    # may score up to 21, above every candidate the second round would take from shard 2.
+    shards = [_returned(1, range(30, 20, -1), bound=21), _returned(2, range(15, 5, -1))]
+    found = await vector_leg.rescore_rounds(shards, send=_unsent, more=more)
+    assert asked == [21]
+    # The second round takes the union's best 10 again, shard 1's new rows among them.
+    assert rounds == [list(range(30, 20, -1)), [20, 19, 18, 17, 16, 15, 15, 14, 14, 13]]
+    assert not found.cut and [r.score for r in found.rescored][:3] == [30.0, 29.0, 28.0]
+    # A shard whose bound is below the round's last candidate is not asked.
+    asked.clear()
+    rounds.clear()
+    shards = [_returned(1, range(30, 20, -1), bound=3), _returned(2, range(25, 5, -1))]
+    await vector_leg.rescore_rounds(shards, send=_unsent, more=more)
+    assert asked == []
+
+
+async def test_a_follow_up_reads_past_the_last_row_its_shard_returned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shard whose last rows were of a namespace the search does not serve is asked past
+    them, not past its last served candidate, and a follow-up that returns nothing ends
+    its shard's part."""
+    afters: list[int] = []
+
+    async def more(s: vector_leg.ShardCandidates) -> Any:
+        assert s.last is not None
+        afters.append(s.last.code)
+        return vector_leg.ShardCandidates(s.shard, [], None)
+
     monkeypatch.setattr(settings, "content_rescore_round", 2)
-    monkeypatch.setattr(settings, "content_rescore_limit", 2)
-    clients: list[int] = []
-    rows: list[tuple[int, int]] = []  # (doc, code score)
+    monkeypatch.setattr(settings, "content_rescore_limit", 100)
+    monkeypatch.setattr(settings, "content_rescore_margin", 0.0)
+    rounds: list[list[int]] = []
+    monkeypatch.setattr(vector_leg, "rescore_round", _recorded(rounds))
+    gone = Candidate(1, NS + 1, "m", _doc(7), 1, 0, 8)
+    rows = [*_returned(1, [10, 9]).candidates, gone]
+    shards = [vector_leg.shard_candidates(1, rows, 3, {NS})]
+    await vector_leg.rescore_rounds(shards, send=_unsent, more=more)
+    assert afters == [8] and rounds == [[10, 9]]
 
-    async def search_client(shard_id: int) -> Any:
-        clients.append(shard_id)
-        return "client"
 
-    async def leg(client: Any, shard: int, statement: store.LegStatement) -> list[Any]:
-        assert statement.params["keep"] == 2
-        return [Candidate(shard, NS, "m", _doc(d), 1, 0, c) for d, c in rows]
+async def test_rounds_and_follow_ups_past_the_cut_off_are_not_started_and_say_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def rescore_round(batch: Any, send: Any) -> Any:
+        raise AssertionError("a round started past the cut-off")
 
-    monkeypatch.setattr(content_directory, "search_client", search_client)
-    monkeypatch.setattr(store, "leg", leg)
-    query = {"m": store.leg_query(np.ones(DIM, dtype=np.float32))}
+    async def more(s: vector_leg.ShardCandidates) -> Any:
+        raise AssertionError("a shard was asked for more past the cut-off")
 
-    async def candidates() -> vector_leg.ShardCandidates:
-        planned = vector_leg.Plan([Slice(NS, "m", 0)], 64)
-        return await vector_leg.candidates(3, ORG, planned, query, _scope(), shards=4)
+    monkeypatch.setattr(vector_leg, "rescore_round", rescore_round)
+    found = await vector_leg.rescore_rounds([_returned(1, [5, 4])], send=_unsent, until=0.0)
+    assert found.cut and found.rescored == []
+    # A drained shard with the union spent is not asked once the cut-off passed.
+    drained = [_returned(1, [], bound=5)]
+    found = await vector_leg.rescore_rounds(drained, send=_unsent, more=more, until=0.0)
+    assert found.cut and found.rescored == []
 
-    rows[:] = [(1, 9), (2, 4)]
-    found = await candidates()
-    assert (found.bound, [c.code for c in found.candidates], clients) == (4, [9, 4], [3])
-    rows[:] = [(1, 9)]
-    assert (await candidates()).bound is None
+
+async def test_a_round_sends_each_shards_part_by_the_callers_send() -> None:
+    sent: list[tuple[int, list[int]]] = []
+
+    async def send(shard: int, part: Sequence[Candidate]) -> list[Any]:
+        sent.append((shard, [c.code for c in part]))
+        return [vl.Rescored(c, 1.0, False, 0) for c in part]
+
+    batch = [*_returned(2, [5, 3]).candidates, *_returned(1, [4]).candidates]
+    found = await vector_leg.rescore_round(batch, send)
+    assert sorted(sent) == [(1, [4]), (2, [5, 3])] and len(found) == 3
+
+
+def test_a_shards_bound_counts_every_row_it_returned_and_its_candidates_the_served() -> None:
+    def rows(*found: tuple[int, int, int]) -> list[Candidate]:
+        return [Candidate(3, ns, "m", _doc(d), 1, 0, c) for ns, d, c in found]
+
+    got = vector_leg.shard_candidates(3, rows((NS, 1, 9), (NS, 2, 4)), 2, {NS})
+    assert (got.bound, [c.code for c in got.candidates]) == (4, [9, 4])
+    assert vector_leg.shard_candidates(3, rows((NS, 1, 9)), 2, {NS}).bound is None
     # A chunk's two rows under two groups: the statement filled its keep, and the
     # candidates hold the chunk once.
-    rows[:] = [(1, 9), (1, 9)]
-    found = await candidates()
-    assert (found.bound, len(found.candidates)) == (9, 1)
-
-
-async def test_a_round_sends_one_statement_to_each_shard_on_its_search_service(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sent: list[tuple[str, list[int]]] = []
-
-    async def search_client(shard_id: int) -> Any:
-        return f"search-{shard_id}"
-
-    async def rescore(client: Any, org_id: int, part: Sequence[Candidate], q: Any) -> list[Any]:
-        sent.append((client, [c.code for c in part]))
-        return [vl.Rescored(c, 0.0, False, 0) for c in part]
-
-    monkeypatch.setattr(content_directory, "search_client", search_client)
-    monkeypatch.setattr(store, "rescore", rescore)
-    batch = [*_returned(2, [5, 3]).candidates, *_returned(1, [4]).candidates]
-    found = await vector_leg.rescore_round(ORG, batch, {})
-    assert sorted(sent) == [("search-1", [4]), ("search-2", [5, 3])]
-    assert len(found) == 3
+    got = vector_leg.shard_candidates(3, rows((NS, 1, 9), (NS, 1, 9)), 2, {NS})
+    assert (got.bound, len(got.candidates)) == (9, 1)
+    # The rows of a namespace the search does not serve count for the bound, which the
+    # shard's unreturned rows score at most, and are not candidates; the last row is the
+    # cursor a follow-up reads past.
+    got = vector_leg.shard_candidates(3, rows((NS, 1, 9), (MIRROR, 2, 6)), 2, {NS})
+    assert (got.bound, [c.code for c in got.candidates]) == (6, [9])
+    assert got.last is not None and got.last.ns_id == MIRROR
+    assert vector_leg.shard_candidates(3, [], 2, {NS}) == vector_leg.ShardCandidates(3, [], None)
 
 
 # -- the probe table -------------------------------------------------------------------------

@@ -27,8 +27,7 @@ import { LoomStore } from "../../src/integrations/langgraph.js";
 import { LoomMemoryStorage } from "../../src/integrations/mastra-memory.js";
 import { LoomMemoryStore } from "../../src/integrations/strands.js";
 import { type AutomaticPerItem, KEPT_WRITE_WARNING } from "../../src/per-item.js";
-import { SessionProtection } from "../../src/session-protection.js";
-import { apiKey, baseUrl, recorded, type Sent } from "./recorded.js";
+import { apiKey, baseUrl, protection, recorded, type Sent } from "./recorded.js";
 
 const org = process.env.LOOM_ORG ?? "dev";
 const namespace = process.env.LOOM_NAMESPACE ?? "store-per-item-test";
@@ -123,17 +122,6 @@ describe.skipIf(!baseUrl || !apiKey)("framework stores read back their own rows 
 describe.skipIf(!baseUrl || !keptToken || !keptNamespace || !keptUser)(
   "a store's save kept for its person on live Loom",
   () => {
-    /** A session protection handle of one client's own, whose state lasts as long as the case. */
-    function protection(): SessionProtection {
-      let state: "clean" | "protected" = "clean";
-      return new SessionProtection({
-        read: async () => state,
-        mark: async () => {
-          state = "protected";
-        },
-      });
-    }
-
     const agent = (name: string, setting: AutomaticPerItem) =>
       new Agent(org, keptNamespace, name, {
         baseUrl,
@@ -158,15 +146,18 @@ describe.skipIf(!baseUrl || !keptToken || !keptNamespace || !keptUser)(
     it("the LangGraph.js store reads a kept put back at own and true, not at false", async () => {
       const store = (setting: AutomaticPerItem) => new LoomStore(agent("langgraph", setting));
       const ns = ["trips", `ts-${randomUUID().slice(0, 8)}`];
+      // The value of one save, with a token of its own, so no save is merged into another key's row.
+      const note = () => ({ note: `partner discount ${randomUUID().replaceAll("-", "").slice(0, 16)}` });
       // Kept for the person under the person's user, read under none: at "own" the store reads
       // its kept saves back under any user, so it warns of none.
-      expect(await keptWarnings(() => store("own").put(ns, "kept-plan", { note: "partner discount" }))).toEqual([]);
+      expect(await keptWarnings(() => store("own").put(ns, "kept-plan", note()))).toEqual([]);
       const back: boolean[] = [];
       for (const setting of SETTINGS) back.push((await store(setting).get(ns, "kept-plan")) !== null);
       expect(back).toEqual([true, false, true]);
       // No read at false serves a kept row, so a put at false warns of it.
-      const put = () => store(false).put(ns, "kept-false", { note: "partner discount" });
-      expect(await keptWarnings(put)).toHaveLength(1);
+      expect(await keptWarnings(() => store(false).put(ns, "kept-false", note()))).toHaveLength(1);
+      // Each save stored a row of its own: at true the store lists as many notes as it saved.
+      expect((await store(true).search(ns)).map((i) => i.key).sort()).toEqual(["kept-false", "kept-plan"]);
     });
 
     it("the Mastra storage reads a thread kept under its resource back at own and true, not at false", async () => {
