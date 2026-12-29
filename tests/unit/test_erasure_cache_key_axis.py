@@ -664,7 +664,7 @@ def _precedent(org: str, namespace: str, key: str, window: list[str]) -> str:
     )
 
 
-# (org, the namespace asked in, the key's digit, the namespaces of the window's memory rows)
+# (org, the namespace asked in, the key's digit, the row's window_namespaces)
 _STORED = [
     ("org-a", "b", "1", ["b"]),
     ("org-a", "a", "2", ["a", "b"]),
@@ -693,7 +693,7 @@ async def test_the_namespace_step_deletes_the_orgs_precedents_whose_window_names
         f"SELECT substring(precedent_key, 1, 1) AS k FROM {_PRECEDENTS} ORDER BY k"
     )
     assert "".join(r["k"] for r in rows) == left
-    # The census's count of the same scope finds none of them left.
+    # A second run of the step counts none of them.
     assert await graph_steps.delete_ask_precedents_by_namespace("org-a", scope, ch=ch) == 0
 
 
