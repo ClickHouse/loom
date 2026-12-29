@@ -1805,8 +1805,9 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
             "copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give each "
             "other table whose TTL the retention settings set the TTL its copy carries (ALTER "
             "TABLE <table> MODIFY TTL <ttl>), give "
-            "each table of sequential quorum inserts its copy's remove_empty_parts (ALTER TABLE "
-            "<table> MODIFY SETTING or RESET SETTING), then send DROP TABLE IF EXISTS <copy> SYNC for each copy",
+            "each table of sequential quorum inserts its copy's remove_empty_parts and the order "
+            "of the settings after it (ALTER TABLE <table> MODIFY SETTING or RESET SETTING), then "
+            "send DROP TABLE IF EXISTS <copy> SYNC for each copy",
             f"would send: RESTORE {', '.join(f'TABLE {t}' for t in tables)} FROM "
             f"Disk('backups', '{path}/') SETTINGS id = 'loom-restore-{group}-<id>' ASYNC, {coded}",
         ]

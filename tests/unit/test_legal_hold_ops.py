@@ -284,6 +284,31 @@ def test_a_retention_set_while_place_waited_is_seen_under_the_directory_row(
     assert e.value.extra["reason"] == "table_ttl" and corpus.writes == []
 
 
+def test_a_hold_waits_out_a_content_erasure_between_its_hold_read_and_its_keys(
+    corpus: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority a namespace erasure reads the holds, then deletes the
+    source keys a hold would keep: a placement in between answers ERASURE_RUNNING, read
+    under the directory row. ClickHouse-only has no content namespace and reads nothing."""
+    from server.core import pg
+    from server.core.errors import ErasureRunningError
+    from server.knowledge.store import pg_legal_holds
+
+    asked: list[tuple[str, str]] = []
+
+    async def in_key_step(org: str, ns: str) -> bool:
+        asked.append((org, ns))
+        return True
+
+    monkeypatch.setattr(pg_legal_holds, "in_key_step", in_key_step)
+    assert place(_src("a")).placed and asked == []
+    written = len(corpus.writes)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    with pytest.raises(ErasureRunningError):
+        place(_src("b"))
+    assert asked == [(ORG, NS)] and len(corpus.writes) == written
+
+
 def test_an_org_default_never_reaches_documents_or_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     """org.set_retention has no hold check: its default exists only under Postgres, where
     a retention reaches neither table."""

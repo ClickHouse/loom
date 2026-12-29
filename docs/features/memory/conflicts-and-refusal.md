@@ -593,10 +593,15 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
 - `accept` writes the suggested text as that person's revision and keeps the pin and the
   protection. It takes `text` alone, and not one that is withheld: any other change is made
   on the memory, which settles the request.
-- `reject` writes nothing to the memory.
-- When the memory changed after the person read it, the answer is 409 `MEMORY_MOVED` with
-  the memory as it is now, and nothing is written. A pin on another memory of the key or a
-  lock refuses an accept as it refuses that person's own edit, and the request stays open.
+- `reject` writes nothing to the memory. Rejects of one change sent together record one
+  decision: the one that waited answers `decided: false` with `rejected`, or 503
+  `OVERLOADED` with `reason: "change_request_busy"` when the other one is still recording
+  after five seconds. The one decision rests on a read with sequential consistency ([what it
+  covers](../../architecture/clickhouse.md#read-your-writes)).
+- When the memory changed after the person read it and the change still waits, the answer is
+  409 `MEMORY_MOVED` with the memory as it is now, and nothing is written. A pin on another
+  memory of the key or a lock refuses an accept as it refuses that person's own edit, and
+  the request stays open.
 - A change that does not wait answers `decided: false` with its `state`, whichever version
   the call names, and nothing is written. The op keeps no stored answer, so a decision
   sent again with its `Idempotency-Key` is decided again and answers the state the first

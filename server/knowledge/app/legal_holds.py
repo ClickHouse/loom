@@ -29,7 +29,7 @@ from server.auth import context as auth_context
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.grant_claims import account_change
 from server.code.domain.index.repo_documents import rid_of
-from server.core import ch, label_scope, leases
+from server.core import ch, label_scope, leases, pg
 from server.core.ch import decision_reads, sequential_reads
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.datetimes import naive_utc_now_ms
@@ -37,6 +37,7 @@ from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
+    ErasureRunningError,
     GrantBusyError,
     HoldsUnreadableError,
     LegalHoldError,
@@ -108,6 +109,7 @@ from server.knowledge.domain.sources import (
     source_tags,
 )
 from server.knowledge.store import legal_holds as store
+from server.knowledge.store import pg_legal_holds
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import decision_lineage
@@ -917,6 +919,17 @@ async def _refuse_table_ttl(org: str, namespace: str) -> None:
         raise BadConfigError(message, reason="table_ttl", ttl=ttl, **extra)
 
 
+async def _refuse_key_step(org: str, namespace: str) -> None:
+    """Under the Postgres authority, refuse a placement while an erasure of a content
+    namespace the hold would keep is between its hold read and its key deletion
+    (`content_directory.begin_key_step`): it reads the holds under this directory row."""
+    if pg.enabled() and await pg_legal_holds.in_key_step(org, namespace):
+        raise ErasureRunningError(
+            "an erasure of this namespace is running: place the hold once it finishes "
+            "(erasure.status)"
+        )
+
+
 @asynccontextmanager
 async def _holds_lease(org: str, namespace: str) -> AsyncIterator[None]:
     """The lease of every write of the namespace's holds."""
@@ -1143,6 +1156,7 @@ async def handle_knowledge_legal_hold_place(
         hold = _draft(org, ns, await store.last_number(org, ns) + 1, input.reason, targets)
         async with _directory_row(org, ns):
             await _refuse_table_ttl(org, ns)  # a namespace retention set since the first check
+            await _refuse_key_step(org, ns)
             await store.write(hold_row(hold))
     return KnowledgeLegalHoldPlaceOutput(
         hold=await _answered(hold, written=True), placed=True, warnings=await rolling_warnings(hold)

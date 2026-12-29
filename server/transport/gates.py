@@ -67,10 +67,9 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   none for it: a call addressed by a row's id, and an op whose namespace only its handler
   checks.
 - `idempotency_check`: the stored answer of a key, read once the call is admitted, on
-  every op but a read-only one or one declared `replays=False`, and on every call but a
-  dry run of an op declared `dry_run_replays=False` and one the op's `keeps_answer`
-  answers false for; a store that cannot answer refuses the call (503
-  BACKEND_UNAVAILABLE). A call that kept a publication proof stores no answer
+  every op but a read-only one or one declared `replays=False`, and on every call but one
+  the op's `keeps_answer` answers false for; a store that cannot answer refuses the call
+  (503 BACKEND_UNAVAILABLE). A call that kept a publication proof stores no answer
   (`post_rows.post_handler_rows`), so its repeat finds none and runs. A stored answer is
   served to a caller who holds each role the answer records its handler was admitted at
   on a namespace. The answer of a call addressed by a row's id is served to a caller who
@@ -1501,9 +1500,9 @@ async def idempotency_check(
 ) -> Replay:
     """For an op sent with a key, once the call is admitted: the replay cache holds nothing
     for a read-only op (its retry just reads again), one with `replays=False` (its answer
-    must not outlive what it names), a dry run of one with `dry_run_replays=False` (it
-    answers a read under the caller's access now), a call the op's `keeps_answer` answers
-    false for (its handler alone decides it), or a revocation whose row would be filed
+    must not outlive what it names), a call the op's `keeps_answer` answers false for (a dry
+    run that answers a read under the caller's access now or what its handler alone judges,
+    or a call that its handler alone decides), or a revocation whose row would be filed
     under an org a move fences (`tenancy.unrecorded`), so none costs a lookup or an
     in-progress claim. Otherwise the key scoped to the verified caller, the end user its
     token is pinned to and the parties its call runs through (`acting_parties`) included (an
@@ -1542,9 +1541,8 @@ async def idempotency_check(
     from server.memory.app import private_notes
 
     idempotency.unbind()
-    unkept_dry_run = not op.dry_run_replays and getattr(input_obj, "dry_run", False) is True
     unkept_call = op.keeps_answer is not None and not op.keeps_answer(input_obj)
-    if op.read_only or not op.replays or not client_key or unkept_dry_run or unkept_call:
+    if op.read_only or not op.replays or not client_key or unkept_call:
         request_work.note_key_read()  # no answer under the key is read
         return Replay()
 
