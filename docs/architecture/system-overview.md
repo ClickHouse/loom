@@ -226,20 +226,22 @@ the gate wrote none for it (`gates.handled`): once the handler has answered or f
 the ledger row is built, and never for a call answered as for an id no namespace holds. Until
 a handler has named that
 namespace, the ledger row keeps, of the call's arguments, only the measurements, counts, flags,
-modes and fixed words (`limit`, `kind`, `role`, `status` and the like, listed in
-`event_args.UNPLACED_ROW_KEYS`). That is the row of an op addressed by a row's id, of an op
+modes and fixed words its op declares, each with a value its field takes (`limit`, `kind`,
+`role`, `status` and the like, listed in `event_args.UNPLACED_ROW_KEYS`), the `consumer` tag
+and the `traffic_class` word as the server reads them of any call, and of a text sent under
+`outcome` its digest and length. That is the row of an op addressed by a row's id, of an op
 that skips the gate's namespace check and names a namespace in one of its input fields
 (`namespace`, the `from_namespace` and `to_namespace` of `memory.copy_to` and
 `memory.cross_promote`, or the `target_namespace` of `namespace.restore`), and of a code op
-that skips that check. Such a row holds no
-text-class argument (the `value` of `memory.update_by_id`, the `reason` of `memory.redact`,
-`decision.review` and `blacklist.remove`, the `rationale` of a copy, the `description` of
-`namespace.register`, the `title` and `description` of `collection.create`, the
-`description` of `code.repo_group.set` and the `query` of `code.repo.remote_branches`), no
-key, id, path, source namespace or other name, and an empty `memory_key` column; the digest
-of its arguments covers what it keeps. Of its answer's identifier entries it keeps the same
-keys and no list under one, so no id, key, path, hash or version the answer states and none
-of the members a `code.repo_group.set` answer lists in `removed`; the counts, flags and
+that skips that check. Such a row holds no text-class argument (the `value` of
+`memory.update_by_id`, the `reason` of `memory.redact`, `decision.review` and
+`blacklist.remove`, the `rationale` of a copy, the `description` of `namespace.register`, the
+`title` and `description` of `collection.create`, the `description` of `code.repo_group.set`
+and the `query` of `code.repo.remote_branches`), no key, id, path, source namespace or other
+name, and an empty `memory_key` column; the digest of its arguments covers every argument the
+row reads under those names, copied or not. Of its answer's identifier entries it keeps the
+same keys and no list under one, so no id, key, path, hash or version the answer states and
+none of the members a `code.repo_group.set` answer lists in `removed`; the counts, flags and
 measurements derived from the answer stay. When the gate admitted the call and it then failed,
 the row keeps the error's code and class and not its message, which can name a namespace, a
 rule or a value the call sent. Which namespace the call acts in, and whether a reader of

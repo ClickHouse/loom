@@ -10,9 +10,8 @@ documents scope reads while its graph cannot serve (`fallback`), or both. A scop
 conversations; memory's are `private` and `shared`, and its status lists `chunks` beside
 them, which follows them and no set writes (`READ_ONLY`). Documents, memory and
 conversations also take `derived`, the namespace's derived shadow, whose rows a reader
-reads by their label set: it takes no graph (`derived_refusal`), the documents scope
-takes clusters trained within its label sets besides a scan, and memory's follows the
-memory scan of its fact statement, which no set writes (`READ_ONLY`).
+reads by their label set: it takes no graph (`derived_refusal`), and the documents and
+memory scopes take clusters trained within their label sets besides a scan.
 
 Every sentence a surface prints as it arrives names methods in plain words
 (`METHOD_WORDS`) and durations in one unit (`duration_text`), so no server text carries
@@ -162,23 +161,19 @@ NO_MIRROR: Final = "This namespace has no mirrored sources, so it has no mirror 
 # namespaces, each read only by a reader its label set admits. A document shadow's rows
 # are read through the coded copy by the reader's label sets as key ranges, scanned or
 # through clusters trained within each label set: a graph would rank them before that
-# per-reader predicate. A memory search ranks a shadow's memories in the statement that
-# ranks the namespace's, by its own scan, so memory's takes no set.
+# per-reader predicate. A memory shadow's are read so too, through its memories' coded
+# copy, beside the namespace's index, or scanned in the statement that ranks the
+# namespace's.
 REASON_LABEL_PREDICATE: Final = "label_predicate"
 REASON_NO_DERIVED_SCOPE: Final = "no_derived_scope"
 LABEL_PREDICATE: Final = (
     "A derived shadow takes no graph: its rows are read through a per-reader label "
     "predicate, which a graph cannot apply. Use an exact or compressed scan, or IVF on "
-    "documents (docs/architecture/vector-index-methods.md)."
+    "documents or memory (docs/architecture/vector-index-methods.md)."
 )
 NO_DERIVED_SCOPE: Final = (
     "The {cls} class has no derived shadow: only documents, memory and conversations "
     "are written to a derived shadow."
-)
-REASON_MEMORY_SCAN: Final = "memory_scan"
-MEMORY_SHADOW_FIXED: Final = (
-    "A derived shadow's memories are ranked by the memory scan, in the statement that "
-    "ranks the namespace's own; this scope has no method to set."
 )
 DERIVED_NO_FALLBACK: Final = (
     "A derived shadow takes no graph, so it has no fallback to set: its rows are read by "
@@ -359,12 +354,6 @@ DETAIL: Final[Mapping[str, str]] = {
     "unknown_method": ("The stored method is one this release does not know; {serving} serves."),
     "state_unread": "The method could not be read; {serving} serves.",
     REASON_MIRROR_REMEDY: f"{_MIRROR_READ}; they take no other method in this release.",
-    REASON_MEMORY_SCAN: (
-        "Ranked by the memory scan, in the statement that ranks the namespace's own "
-        "memories. That statement reads the compressed codes first only while "
-        "vector_search_quantized_codes is on, the memory default is not an exact scan and "
-        "the memory table holds no patch parts; otherwise it reads at full precision."
-    ),
 }
 # Why an `ivf` build failed, by the reason its `build` row names, then what its searches
 # read meanwhile (`{read}`, `ivf_read`).
@@ -466,8 +455,7 @@ def no_recommendation(scope: str, pending_build: str | None, graph_refused: str 
     """The sentence a report of `scope` with no recommended method ends with, whose
     configured method still to serve is in phase `pending_build`, and whose graph or
     clusters that would help are refused for `graph_refused` (None for none). A scope no
-    set writes (`READ_ONLY`), a mirror or memory's `chunks`, names why it has none; a
-    `derived` scope, which only memory's leaves unset, takes the other sentences."""
+    set writes (`READ_ONLY`), a mirror or memory's `chunks`, names why it has none."""
     if scope in _READ_ONLY_SCOPES:
         return NO_RECOMMENDATION[scope]
     key = pending_build or graph_refused or "other"
@@ -585,12 +573,10 @@ class ReadOnly(NamedTuple):
 READ_ONLY: Final[Mapping[tuple[VectorClass, str], ReadOnly]] = {
     ("memory", CHUNKS_SCOPE): ReadOnly(REASON_FOLLOWS_MEMORY, CHUNKS_NOT_SETTABLE),
     ("documents", MIRROR_SCOPE): ReadOnly(REASON_MIRROR_REMEDY, MIRROR_FIXED),
-    ("memory", DERIVED_SCOPE): ReadOnly(REASON_MEMORY_SCAN, MEMORY_SHADOW_FIXED),
 }
 # Their scope names, each read-only in the one class that takes it, which a report names
-# in a recommendation's place (`NO_RECOMMENDATION`). Not memory's `derived`: documents
-# and conversations take a set of their `derived` scope.
-_READ_ONLY_SCOPES: Final = frozenset(scope for _, scope in READ_ONLY) - {DERIVED_SCOPE}
+# in a recommendation's place (`NO_RECOMMENDATION`).
+_READ_ONLY_SCOPES: Final = frozenset(scope for _, scope in READ_ONLY)
 
 
 def valid_scope(cls: VectorClass, scope: str) -> bool:
@@ -626,8 +612,7 @@ def derived_refusal(cls: VectorClass, requested: str | None) -> tuple[str, str] 
     """The `reason` and the sentence a set of the scope `derived` to `requested` is
     refused with: `no_derived_scope` for a class no derived shadow holds rows of,
     `label_predicate` for a graph; None for a scan, clusters, `brute_force` or
-    `default`, which is the scope's scan, and for no method, each of which memory's scope
-    then refuses as read-only (`READ_ONLY`)."""
+    `default`, which is the scope's scan, and for no method."""
     if cls not in SHADOWED_CLASSES:
         return REASON_NO_DERIVED_SCOPE, NO_DERIVED_SCOPE.format(cls=cls)
     return DERIVED_REFUSALS.get(requested) if requested else None

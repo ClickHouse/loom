@@ -1,7 +1,7 @@
 {{- /* The regional content embedder: an open-source inference server on a GPU serving one
 embedding model over the OpenAI-compatible wire format, which the Loom pods' content
-embedder calls (server/embedding/content.py) under the Postgres authority, so it needs
-postgres.host. It batches every caller's inputs together and keeps no state.
+embedder calls (server/embedding/content.py) under the Postgres authority
+(loom.postgresAuthority). It batches every caller's inputs together and keeps no state.
 LOG_LEVEL=warn drops the server's per-request info log line and its spans are off, so no
 input reaches its log; it exports no trace. Its pods hold the release Secret's key alone, no
 service-account token, and run non-root on a read-only root filesystem. Their
@@ -11,8 +11,12 @@ contentEmbedder.previous runs a second server under its own name, of the model c
 namespaces served before, which embeds only their queries until each has switched; it
 renders with or without contentEmbedder.enabled, so a rollback keeps it too. */}}
 {{- if include "loom.contentEmbedderRuns" . }}
-{{- if not (dig "host" "" ($.Values.postgres | default dict)) }}
-{{- fail "contentEmbedder needs postgres.host: content namespaces embed only under the Postgres authority, so without it nothing calls the embedder" }}
+{{- if not (include "loom.postgresAuthority" .) }}
+{{- $routes := "env, extraEnv, secrets.extra or settingsFile" }}
+{{- if include "loom.existingSecret" . }}
+{{- $routes = "env, extraEnv or settingsFile (the render cannot read secrets.existingSecret, and secrets.extra reaches no pod beside it)" }}
+{{- end }}
+{{- fail (printf "contentEmbedder needs the Postgres authority, which content namespaces embed under: set postgres.host, or LOOM_STORAGE_AUTHORITY=postgres in %s" $routes) }}
 {{- end }}
 {{- with .Values.contentEmbedder }}
 {{- $e := . }}

@@ -18,6 +18,7 @@ import ipaddress
 import itertools
 import json
 import logging
+import math
 import os
 import re
 from collections.abc import Mapping
@@ -3484,6 +3485,85 @@ COMPOSITE_PARTS_CEILING: Final = 64
 DERIVED_PATH_CEILING: Final = 4
 
 
+@dataclass(frozen=True)
+class ProbeTable:
+    """`content_probe_table` as read: the lists a lone slice probes by its list count, the
+    slope its probes grow at past those counts, the factor on them by the caller's readable
+    share and by the slices in scope, and the coarse lists each slice probes
+    (docs/architecture/content-shards.md#the-vector-leg)."""
+
+    lists: tuple[tuple[float, float], ...]
+    slope: float
+    shares: tuple[tuple[float, float], ...]
+    slices: tuple[tuple[float, float], ...]
+    coarse: int
+
+
+_PROBE_KEYS: Final = frozenset({"lists", "slope", "shares", "slices", "coarse"})
+# The most coarse lists a search probes in a slice: the lists one centre generation holds
+# (vector_lists.LISTS_PER_GENERATION), and within the UInt32 the leg binds it as.
+PROBE_COARSE_CEILING: Final = 1 << 24
+
+
+def _positive(value: Any) -> bool:
+    """Whether a JSON value is a number above 0 that a float holds: `json.loads` reads
+    `NaN`, `Infinity` and an exponent past a float's range as floats, which a comparison
+    alone lets through."""
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value) and value > 0
+    except OverflowError:  # an integer past a float's range
+        return False
+
+
+def _points(named: Any, key: str, *, rising: bool) -> tuple[tuple[float, float], ...]:
+    """A table's [x, y] points of `key`: positive numbers, x in order, rising or falling."""
+    found = named.get(key)
+    if not isinstance(found, list) or not found:
+        raise ValueError(f"{key} is a list of [x, y] points")
+    out: list[tuple[float, float]] = []
+    for point in found:
+        numbers = isinstance(point, list) and len(point) == 2 and all(map(_positive, point))
+        if not numbers:
+            raise ValueError(f"each point of {key} is [x, y] of two positive numbers")
+        out.append((float(point[0]), float(point[1])))
+    xs = [x for x, _ in out]
+    if any((b <= a) if rising else (b >= a) for a, b in itertools.pairwise(xs)):
+        raise ValueError(f"the points of {key} go {'up' if rising else 'down'} in x")
+    return tuple(out)
+
+
+def parse_probe_table(raw: str) -> ProbeTable:
+    """`content_probe_table`, a JSON object, as a `ProbeTable`; ValueError names what is
+    missing or out of shape."""
+    named = json.loads(raw)
+    if not isinstance(named, dict) or set(named) != _PROBE_KEYS:
+        raise ValueError(f"the probe table names exactly {', '.join(sorted(_PROBE_KEYS))}")
+    shares = _points(named, "shares", rising=False)
+    if shares[0][0] > 1:
+        raise ValueError("a readable share of shares is at most 1")
+    slices = _points(named, "slices", rising=True)
+    if slices[0][0] < 1:
+        raise ValueError("a slice count of slices is at least 1")
+    slope, coarse = named["slope"], named["coarse"]
+    if not _positive(slope):
+        raise ValueError("slope is a positive number")
+    whole = isinstance(coarse, int) and not isinstance(coarse, bool)
+    if not whole or not 1 <= coarse <= PROBE_COARSE_CEILING:
+        raise ValueError(f"coarse is a whole number from 1 to {PROBE_COARSE_CEILING:,}")
+    return ProbeTable(_points(named, "lists", rising=True), float(slope), shares, slices, coarse)
+
+
+def _probe_table(raw: str) -> str:
+    parse_probe_table(raw)
+    return raw
+
+
+# Startup, the settings file and `loom settings set` refuse a table out of shape.
+ProbeTableMap = AfterValidator(_probe_table)
+
+
 class KnowledgeSettings(BaseModel):
     """Knowledge documents and conversations: chunking, search floor, thread titles."""
 
@@ -3986,6 +4066,57 @@ class KnowledgeSettings(BaseModel):
     # forwarded write and handover request; a request without it is refused. Required with
     # content_writer_port.
     content_writer_secret: str = ""
+    # Code rows a namespace's slice of a shard holds under a model before it is trained into
+    # IVF lists, read at each batch; a search scans every code row of a slice at or below it
+    # and probes the lists of a larger one, read at each search
+    # (docs/architecture/content-shards.md#training). Its rule: the largest count whose
+    # exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at least
+    # 0.995. The default is an estimate of it.
+    content_exhaustive_rows: Annotated[int, LIVE] = Field(default=1_100_000, ge=0)
+    # JSON: the IVF lists a search probes in a slice
+    # (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a
+    # lone slice read whole, interpolated in log space and grown at `slope` past its ends;
+    # `shares` and `slices`: [x, factor] on them by the caller's readable share and by the
+    # slices in scope, held at their ends; `coarse`: the coarse lists probed. Measured at
+    # shares down to 0.1; the factors below it are estimates.
+    content_probe_table: Annotated[str, ProbeTableMap, LIVE] = (
+        '{"lists": [[64, 21], [128, 31], [256, 53], [512, 85], [1023, 123]], "slope": 0.75, '
+        '"shares": [[1, 1.0], [0.3, 1.08], [0.1, 1.26], [0.01, 1.7], [0.001, 4.0]], '
+        '"slices": [[1, 1.0], [3, 0.89], [6, 0.85], [12, 0.81]], "coarse": 64}'
+    )
+    # Vector candidates a search rescores by their int8 vectors at a time, after the union of
+    # the shards' candidates.
+    content_rescore_round: Annotated[int, LIVE] = Field(default=200, ge=1)
+    # Most vector candidates a search rescores; a shard returns at most this many.
+    content_rescore_limit: Annotated[int, LIVE] = Field(default=2000, ge=1)
+    # Residual standard deviations of the code score's fit to the int8 score that the best
+    # unrescored candidate is given: rescoring stops once that estimate is less than the
+    # 10th rescored score. A calibration of the codes' error against int8.
+    content_rescore_margin: Annotated[float, LIVE] = Field(default=4.0, ge=0)
+    # Share of a `vector_codes` partition's rows outside its largest part past which the
+    # forced merge merges the partition into one part.
+    content_codes_merge_share: Annotated[float, LIVE] = Field(default=0.0025, gt=0, lt=1)
+    # Code rows a slice's IVF list holds at its training: a training gives the slice its rows
+    # over this many lists, fewer when its sample cannot hold them.
+    content_list_rows: Annotated[int, LIVE] = Field(default=355, ge=1)
+    # Fewest sample vectors a trained list keeps: a training merges a smaller list into its
+    # nearest, so no centre is one chunk's vector.
+    content_list_min_rows: Annotated[int, LIVE] = Field(default=32, ge=1)
+    # How many times its rows at training a trained slice holds before it is trained again,
+    # which bounds the rows a search scans to that many times the trained size.
+    content_retrain_growth: Annotated[float, LIVE] = Field(default=2.0, gt=1)
+    # Seconds between a slice's training checks, each started by a batch of its namespace's
+    # lowest writer bucket on the shard, or at the end of this window for a batch inside it:
+    # a check counts the slice's code rows.
+    content_training_check_seconds: Annotated[float, LIVE] = Field(default=600.0, gt=0)
+    # Most vectors a training's sample holds, as int8 values in memory: 1 GiB at 1,024
+    # dimensions. A training gives a slice at most one list per 76 of them. A server's
+    # processes run one sample and k-means at a time, which hold the sample and about half
+    # as much again: keep that within the memory a pod spares beside its web processes.
+    content_training_sample_rows: Annotated[int, LIVE] = Field(default=1_048_576, ge=1)
+    # Code rows a training's re-list, a centre recompute and a coverage check read at a time,
+    # with their int8 vectors.
+    content_relist_page_rows: Annotated[int, LIVE] = Field(default=10_000, ge=1)
 
     # ---- outbound screen (answers bound for an audience wider than the asker) ----
     # Screen assistant answers bound for an audience wider than the asker, with the email,
@@ -4329,8 +4460,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_mode_advice_window_days: Annotated[int, LIVE] = Field(default=30, ge=7, le=90)
     # The knowledge_source_sync worker: pulls each registered document source's changed
     # files into its namespace's documents. Off by default: it needs each source's
-    # credential, spends embedding calls on every changed document and model calls
-    # mining it for decisions.
+    # credential and spends embedding calls on every changed document. The setting also
+    # switches on the decision_mining worker, which spends model calls mining the synced
+    # documents, and the uploads of each namespace whose mine_uploads is on, for decisions.
     knowledge_source_sync_enabled: bool = False
     # Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth
     # is separate: it stays on for each provider whose connect_*_client_id is set.
@@ -4396,6 +4528,14 @@ class KnowledgeSettings(BaseModel):
     knowledge_observed_presenters_max: Annotated[int, LIVE] = Field(
         default=10_000, ge=1, le=100_000
     )
+    # Fewest members a group audience bound to a bot enrolled on a source may resolve to
+    # (`audience_admission` on knowledge.source.update): under a smaller group the bot reads
+    # no per-item item of the source. A runtime override is journalled: lowering it widens.
+    knowledge_audience_admission_min_members: Annotated[int, LIVE] = Field(default=2, ge=2, le=500)
+    # Most members such a group may resolve to; under a larger one, or one whose members
+    # cannot all be read, the bot reads no per-item item of the source. Below the fewest,
+    # no group qualifies. A runtime override is journalled: raising it widens.
+    knowledge_audience_admission_max_members: Annotated[int, LIVE] = Field(default=50, ge=2, le=500)
     # Most levels of groups held by groups that the org identity source's flattening walks
     # from each group: a member reached only through a deeper path is not a member of that
     # group, and each edge between groups the bound cuts is counted once per turn. 1 reads
@@ -4591,8 +4731,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_pending_notice_incident_days: Annotated[int, LIVE] = Field(
         default=3, ge=1, le=30
     )
-    # Rows of loom.documents one reads_as dry run may read to count a mirror's copies; past
-    # it that mirror's counts answer null and the dry run's hash still confirms.
+    # Rows of loom.documents one reads_as or audience admission dry run may read to count a
+    # mirror's copies; past it that mirror's counts, or each binding's, answer null and the
+    # dry run's hash still confirms.
     knowledge_source_reads_as_count_max_rows_to_read: Annotated[int, LIVE] = Field(
         default=5_000_000, ge=1
     )
@@ -11030,6 +11171,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # person's standing and their own row, then under the lease the source again
     # (sequential), their row again, and one insert. Not measured.
     "knowledge.source.presenter_set": 6000,
+    # A dry run: the registrations and the mirrors they read; the survivor's readiness: one
+    # count per other registration of the tenant kept without a reason, every one, eight at
+    # a time until the ratio passes the bound, and its newest clocks row; per retiring
+    # registration two counts over its copies and the survivor's, the first 2,000 of its
+    # copies split by whether the survivor holds them, the item check of those only it
+    # holds and the label sets carrying them (or, into a collection-wide survivor, the
+    # shared ones), and its decision tally; the readers of every namespace named in one
+    # read, the lineage grants, the group members, and per offered grant (at most 50) its
+    # renewal's dry run. Not measured.
+    "knowledge.source.consolidate": 10000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a
     # thread; a confirm adds up to 10 keyed statements under the sources lease, the
@@ -12076,6 +12227,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # copies for good before it answers: up to 20 s of pages of privacy removals, then the
     # page in hand, one count and the namespace administrators' notice. Not measured.
     "knowledge.source.remove": {"assigned": 25000, "for_good": 26000},
+    # "confirm": a dry run's reads under the tenant's lease, then per retiring registration
+    # (at most 10) its re-point in pages of 1,000 shared items (their edges, document
+    # heads and label sets) and a removal with its documents, each up to the 26 s of
+    # knowledge.source.remove's "for_good". Not measured.
+    "knowledge.source.consolidate": {"confirm": 300000},
     # "revoked": a last commit that reports revoked access, which retires the source's
     # copies before it answers: the commit itself, one count more, up to 10 s of pages
     # of knowledge.bulk_delete, then the page in hand and one count. Not measured.

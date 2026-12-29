@@ -67,6 +67,7 @@ NO_REPLAY_WRITES = {
     "knowledge.source.worker_preview": "a status that asks for a retry",
     "knowledge.source.worker_register": "a status that asks for a retry",
     "knowledge.source.presenter_set": "what only its person's own call is answered",
+    "knowledge.source.consolidate": "a read under the caller's access now",
     "memory.publish_request": "what only its person's own call is answered",
     "memory.publish_decline": "what only a holder's own call is answered",
     "memory.change_request_decide": "what only a person's own call is answered",

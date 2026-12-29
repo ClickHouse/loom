@@ -96,7 +96,8 @@ class FieldRule:
     # set_diff: an empty set bounds nothing, the widest value, so its first member
     # restricts and the last one removed widens
     empty_widest: bool = False
-    items: Literal["", "json_pairs", "jwks", "comma"] = ""  # set_diff: how members parse
+    # set_diff: how members parse
+    items: Literal["", "json_pairs", "jwks", "comma", "bindings"] = ""
     json_path: tuple[str, ...] = ()
     default: Any = None
     live_when: Mapping[str, Any] = field(default_factory=dict)
@@ -179,6 +180,9 @@ _SOURCE_TIER_SINCE: Final = 424
 # schemas/migrations/514_collection_wide_ack_gate.sql, from which a source's acknowledgement,
 # upstream rights declaration and due stamp are stored.
 _SOURCE_ACK_SINCE: Final = 514
+# schemas/migrations/517_audience_admission_gate.sql, from which a source's audience
+# admission is stored.
+_SOURCE_ADMISSION_SINCE: Final = 517
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -496,6 +500,20 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         default="",
         since=_SOURCE_ACK_SINCE,
     ),
+    # The bots enrolled on the source and the group audiences each is bound to
+    # (`audience_admission.AUDIENCE_ADMISSION`): an added binding lets its bot read the
+    # source's per-item copies under the audience, so it widens, and a removed one
+    # restricts. A binding is recorded by its bot, group and conversation, and its
+    # accountable person only by a digest, which a guessed handle would reverse: the
+    # field's record is sealed (`governance_journal.SEALED_KEYS`).
+    ("loom.knowledge_sources", "audience_admission"): FieldRule(
+        "set_diff",
+        "namespace",
+        "knowledge.source.update",
+        items="bindings",
+        json_path=("options_json", "audience_admission"),
+        since=_SOURCE_ADMISSION_SINCE,
+    ),
     # -- directory groups and source groups
     ("loom.principal_groups", "members"): FieldRule("set_diff", "org", "/scim/v2/Groups"),
     ("loom.principal_groups", "deleted"): FieldRule(
@@ -762,6 +780,14 @@ GOVERNED_SETTINGS: Final[Mapping[str, FieldRule]] = {
     # The most items a kept row's label holds: past it a write is refused and nothing is
     # stored, so a lower one refuses more writes.
     "kept_label_max_items": FieldRule("limit", "deployment", _SETTINGS_REDO, default=4_096),
+    # The members a group audience bound to an enrolled bot must number between: a lower
+    # least or a higher most lets the bot read per-item content under more groups.
+    "knowledge_audience_admission_min_members": FieldRule(
+        "limit", "deployment", _SETTINGS_REDO, lower_restricts=False, default=2
+    ),
+    "knowledge_audience_admission_max_members": FieldRule(
+        "limit", "deployment", _SETTINGS_REDO, default=50
+    ),
     "knowledge_recall_per_item_default": FieldRule(
         "rank", "deployment", _SETTINGS_REDO, order=LIMIT_ORDER, default="any"
     ),
@@ -960,8 +986,8 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "loom.knowledge_sources",
         "source options; the discovery switch, the reads_as mapping, a native source's "
         "pause, the org identity designation, the group evidence, the collection-wide "
-        "acknowledgement, the upstream rights and the due stamp inside it are governed on "
-        "their own",
+        "acknowledgement, the upstream rights, the due stamp and the audience admission "
+        "inside it are governed on their own",
         "options_json",
     ),
     **_ordinary(
@@ -1564,10 +1590,32 @@ def members(rule: FieldRule, value: Any) -> set[str]:
         return {
             f"{k}:{v}" for k, vs in pairs.items() for v in (vs if isinstance(vs, list) else [vs])
         }
+    if rule.items == "bindings":
+        # One member per (bot, binding) of a source's audience admission.
+        enrolments = decoded(value)
+        if not isinstance(enrolments, list):
+            return set()
+        return {
+            _binding_member(e.get("bot"), b)
+            for e in enrolments
+            if isinstance(e, Mapping) and isinstance(e.get("bindings"), list)
+            for b in e["bindings"]
+            if isinstance(b, Mapping)
+        }
     if rule.items == "jwks":
         keys = (decoded(value) or {}).get("keys") or []
         return {_digest(k) for k in keys} if isinstance(keys, list) else {_digest(value)}
     return {v if isinstance(v, str) else json.dumps(canon(v), sort_keys=True) for v in value}
+
+
+def _binding_member(bot: Any, binding: Mapping[str, Any]) -> str:
+    """A binding as its record names it: bot, group, conversation ('' with
+    `host_enforced`) and a digest of the accountable person, never the person; the
+    journal seals the field's record, since the digest is of a handle one could guess."""
+    host = "host_enforced" if binding.get("host_enforced") is True else ""
+    accountable = _digest(str(binding.get("accountable") or ""))[:16]
+    parts = (bot, binding.get("group"), binding.get("conversation"), host, accountable)
+    return "|".join(str(p or "") for p in parts)
 
 
 def _digest(value: Any) -> str:
