@@ -822,7 +822,9 @@ from its writer's clock before it is stored (`rows.next_version`), so one can be
 under a version below one the watermark already names, and leaves the watermark as it was. A
 grant change, a removal entry that lapses, a change to an item's list, and a hard delete by
 an erasure or the retention window write no version: each can change what a caller lists and
-leave its watermark where it was.
+leave its watermark where it was. A `total` or `today` the list remembers can be served
+after a write stored in the namespace or its shadow under a version below that name's
+newest, or after such a hard delete, for the rest of its UTC day at most.
 
 The agent list skips `FINAL` while the condition names the namespaces alone, which every
 version of a row matches alike; once it reads a label column (`LabelScope.reads_labels`)
