@@ -7,7 +7,9 @@ import re
 
 import pytest
 
-from server.code.store.index import is_test_path, skip_tests_sql
+from server.code.domain.index import test_conventions, test_gate
+from server.code.store.index import is_noise_path, is_test_path, skip_tests_sql
+from server.code.store.index.symbol_rank import SYMBOL_NOISE_PATH_RE
 
 
 def test_python_twin_matches_the_sql_shape() -> None:
@@ -81,3 +83,31 @@ def _unescape(literal: str) -> str:
 )
 def test_the_sql_predicate_skips_exactly_the_python_twins_files(path: str) -> None:
     assert _sql_skips(path) is is_test_path(path)
+
+
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("test-d/join.ts", True),
+        ("lib/test-d/join.tsx", True),
+        ("test-d/api/join.mts", True),
+        ("pkg/src/test-d/api/join.cts", True),
+        ("test-d/join.js", False),
+        ("test-d/join.py", False),
+        ("test-d/join.mtsx", False),
+        ("test-d/join.ts.bak", False),
+        ("test-d.ts", False),
+        ("contest-d/join.ts", False),
+        (".test-d/join.ts", False),
+        ("test-drafts/join.ts", False),
+    ],
+)
+def test_type_test_directories_agree_across_lookup_and_coverage(path: str, expected: bool) -> None:
+    assert not test_gate.is_test_named(path)
+    assert test_gate.is_test_path(path) is expected
+    assert bool(re.search(test_gate.TEST_PATH_PATTERN, path)) is expected
+    assert test_conventions.is_test_unit_path(path) is expected
+    assert is_test_path(path) is expected
+    assert _sql_skips(path) is expected
+    assert is_noise_path(path) is expected
+    assert bool(re.search(SYMBOL_NOISE_PATH_RE, path)) is expected

@@ -95578,6 +95578,8 @@ pub struct DecisionSampleOutput {
     pub below_gate: Vec<String>,
     #[serde(default = "default_decision_sample_output_reported_at")]
     pub reported_at: Option<String>,
+    #[serde(default = "default_decision_sample_output_per_item_counted")]
+    pub per_item_counted: Integer,
     #[serde(default = "default_decision_sample_output_public_default_origins")]
     pub public_default_origins: Vec<String>,
 }

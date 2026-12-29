@@ -34543,6 +34543,7 @@ class KnowledgeSuitesDecisionSampleOutput(TypedDict, total=False):
     by_source: NotRequired[dict[str, "SourceFigures"]]
     below_gate: NotRequired[list[str]]
     reported_at: NotRequired[Optional[str]]
+    per_item_counted: NotRequired[int]
     public_default_origins: NotRequired[list[str]]
 
 
