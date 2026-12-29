@@ -1225,12 +1225,9 @@ class ClassRun:
     async def mix_window[T](
         self, name: str, seconds: float, extra: Callable[[], Awaitable[T]]
     ) -> tuple[arms.MixWindow, T]:
-        """`extra` beside the load mix for `seconds`, as `under_mix` runs a leg's work, on
-        the caller's loop."""
-        assert self.load is not None, "the run attaches the load mix for every leg of MIXED"
-        report, got = await dsl.run_mix(self.load, mix_plan(self, seconds), self.mirrored, extra)
-        self.beside_mix(mix_row(report))
-        self.charge()
+        """`extra` beside the load mix for `seconds` on the caller's loop
+        (`run_beside_mix`)."""
+        report, _mix, got = await run_beside_mix(self, seconds, extra)
         return arms.MixWindow(name, report), got
 
     def keep(self, path: str, value: Any) -> None:
@@ -1571,6 +1568,27 @@ def mix_plan(
     return dsl.Plan(parts, dsl.MIX, dsl.PEAK_RATE, backfill_docs_per_s, left, dsl.MAX_IN_FLIGHT)
 
 
+async def run_beside_mix[T](
+    run: ClassRun,
+    seconds: float,
+    extra: Callable[[], Awaitable[T]],
+    *,
+    backfill_docs_per_s: float = MIX_BACKFILL_DOCS_PER_S,
+) -> tuple[dict[str, Any], Row, T]:
+    """`extra` beside the load mix for `seconds`, its back-fill at `backfill_docs_per_s`
+    (0 for a leg whose own writes are the back-fill): the mix's report, its row
+    (`mix_row`), whose latencies the report's `mix` takes (`ClassRun.beside_mix`), and
+    what `extra` returned. The spend is read once the mix ends, so a mix the cap stopped
+    stops the leg."""
+    assert run.load is not None, "the run attaches the load mix for every leg of MIXED"
+    plan = mix_plan(run, seconds, backfill_docs_per_s)
+    report, got = await dsl.run_mix(run.load, plan, run.mirrored, extra)
+    mix = mix_row(report)
+    run.beside_mix(mix)
+    run.charge()
+    return report, mix, got
+
+
 def under_mix[T](
     run: ClassRun,
     seconds: float,
@@ -1578,17 +1596,11 @@ def under_mix[T](
     *,
     backfill_docs_per_s: float = MIX_BACKFILL_DOCS_PER_S,
 ) -> tuple[Row, T]:
-    """`extra` beside the load mix for `seconds`, its back-fill at `backfill_docs_per_s`
-    (0 for a leg whose own writes are the back-fill): the mix's row (`mix_row`), whose
-    latencies the report's `mix` takes (`ClassRun.beside_mix`), and what `extra`
-    returned. The spend is read once the mix ends, so a mix the cap stopped stops the
-    leg."""
-    assert run.load is not None, "the run attaches the load mix for every leg of MIXED"
-    plan = mix_plan(run, seconds, backfill_docs_per_s)
-    report, got = asyncio.run(dsl.run_mix(run.load, plan, run.mirrored, extra))
-    mix = mix_row(report)
-    run.beside_mix(mix)
-    run.charge()
+    """`extra` beside the load mix on a loop of its own (`run_beside_mix`): the mix's row
+    and what `extra` returned."""
+    _report, mix, got = asyncio.run(
+        run_beside_mix(run, seconds, extra, backfill_docs_per_s=backfill_docs_per_s)
+    )
     return mix, got
 
 

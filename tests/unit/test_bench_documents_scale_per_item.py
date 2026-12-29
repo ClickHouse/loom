@@ -13,7 +13,7 @@ import json
 import threading
 import time
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -76,6 +76,8 @@ class _World:
     unfound: bool = False  # a by-id `knowledge.get` answers 200 `found: false`, as for no row
     short: str = ""  # a writer whose bulk writes store every entry of a call but its last
     uncounted: bool = False  # the outsider's folder listing answers no count
+    shed: int = 0  # the status every other by-id read of the outsider's in a window answers
+    shed_seen: Counter[str] = field(default_factory=Counter)  # by op
     runs: int = 0
     item_readers: set[str] = field(default_factory=set)  # who read items of `pi-src`
 
@@ -91,6 +93,11 @@ class _World:
         self.sent.append((who, op, body, dict(request.headers)))
         if body.get("namespace") == dpi.SRC_NS:
             self.events.append("read-src")
+        step = request.headers.get("x-request-id", "")
+        if self.shed and who == dpi.OUTSIDER and op in dpi.BY_ID and "read-" in step:
+            self.shed_seen[op] += 1
+            if self.shed_seen[op] % 2:
+                return httpx.Response(self.shed, json={"detail": {"code": "OVERLOADED"}})
         handler = getattr(self, "on_" + op.replace(".", "_").replace("/", "_"), None)
         return handler(who, body) if handler else httpx.Response(200, json={})
 
@@ -336,6 +343,14 @@ async def _arm(world: _World, args: Any) -> dict[str, Any]:
 
 
 # --- the shares ---------------------------------------------------------------------------
+
+
+def test_a_marked_row_shares_its_words_with_no_base_row_and_no_other_row() -> None:
+    marked = [dpi.marked(who, n) for who in (*dpi.WRITERS, dpi.KEEPER) for n in range(50)]
+    assert marked[0].startswith(f"{dpi.canary('writer1', 0)} ")
+    texts = {m.partition(" ")[2] for m in marked}
+    assert len(texts) == len(marked)
+    assert not texts & {dpi.words(n) for n in range(1_000)}
 
 
 def test_ten_and_fifty_percent_of_a_base_are_a_ninth_of_it_and_all_of_it() -> None:
@@ -829,20 +844,57 @@ async def test_a_refused_batch_cancels_the_batches_still_to_send(
 # --- bars ---------------------------------------------------------------------------------
 
 
-def _figures(p95: float, p99: float = 2000.0) -> dict[str, dict[str, Any]]:
-    return {"search.query": {"calls": 10, "ok": 10, "p95_ms": p95, "p99_ms": p99}}
+def _figures(
+    p95: float, p99: float = 2000.0, ok: int = 100, errors: int = 0
+) -> dict[str, dict[str, Any]]:
+    return {
+        "search.query": {"calls": 100, "ok": ok, "errors": errors, "p95_ms": p95, "p99_ms": p99}
+    }
 
 
 def test_a_read_past_the_bars_fails_and_one_within_passes() -> None:
-    assert dpi.latency_misses(_figures(1501), "admitted") == [
+    assert dpi.read_misses(_figures(1501), "admitted") == [
         "admitted search.query p95 1501 ms > 1500 ms"
     ]
-    assert dpi.latency_misses(_figures(1499), "admitted") == []
-    assert dpi.latency_misses(_figures(1000, 3001), "admitted") == [
+    assert dpi.read_misses(_figures(1499), "admitted") == []
+    assert dpi.read_misses(_figures(1000, 3001), "admitted") == [
         "admitted search.query p99 3001 ms > 3000 ms"
     ]
-    none = {"memory.list": {"calls": 3, "ok": 0, "p95_ms": 0.0, "p99_ms": 0.0}}
-    assert dpi.latency_misses(none, "outsider") == ["outsider memory.list: no call answered of 3"]
+    none = {"memory.list": {"calls": 3, "ok": 0, "errors": 3, "p95_ms": 0.0, "p99_ms": 0.0}}
+    assert dpi.read_misses(none, "outsider") == [
+        "outsider memory.list: none of 3 calls was answered"
+    ]
+
+
+def test_reads_that_mostly_fail_miss_though_those_answered_hold_the_bars() -> None:
+    assert dpi.read_misses(_figures(900, ok=10, errors=90), "admitted") == [
+        "admitted search.query: errors 90.0%"
+    ]
+    # A 429 is a bucket's refusal, not an error: the 90 calls refused by one are neither.
+    assert dpi.read_misses(_figures(900, ok=10), "admitted") == []
+    ok, failed = httpx.Response(200), httpx.Response(503)
+    sent = [(i, arms.Sent(100, failed if i % 4 else ok), arms.Sent(100, ok)) for i in range(20)]
+    assert dpi.paired_misses(arms.Paired.of(sent), "p admitted") == [
+        "p admitted searches inside a run: errors 75.0%"
+    ]
+    assert dpi.paired_misses(_paired(0.0), "p admitted") == []
+
+
+@pytest.mark.parametrize(("status", "errors"), [(503, True), (429, False)])
+async def test_an_outsiders_by_id_read_shed_under_load_is_no_leak(
+    world: _World, tmp_path: Path, status: int, errors: bool
+) -> None:
+    world.shed = status
+    row = await _arm(world, _args(tmp_path))
+    phase = row["measured"]["phases"]["per-item-10"]
+    assert phase["outsider_by_id_differs"] == {}
+    assert not any("unlike a missing id" in m for m in row["misses"])
+    for kind in dpi.BY_ID:
+        f = phase[dpi.OUTSIDER][kind]
+        assert 0 < f["ok"] < f["calls"]
+        assert f["errors"] == (f["calls"] - f["ok"] if errors else 0)
+        missed = [m for m in row["misses"] if m.startswith(f"per-item-10 outsider {kind}:")]
+        assert bool(missed) == errors
 
 
 def _paired(delta: float) -> arms.Paired:
@@ -1061,6 +1113,38 @@ async def test_the_kept_limit_is_put_back_with_expected_even_when_the_arm_raises
         "expected": dpi.KEPT_ITEMS,
         "clear": True,
     }
+
+
+async def test_a_set_of_the_kept_limit_with_no_answer_is_put_back_and_a_refused_one_is_not(
+    world: _World, tmp_path: Path
+) -> None:
+    sets: list[dict[str, Any]] = []
+    answers: list[Any] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sets.append(json.loads(request.content))
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return httpx.Response(answer, json={"detail": {"code": "CONFLICT", "message": "moved"}})
+
+    entry = dict(world.settings[dpi.KEPT_MAX])
+    # The set may have landed: it is put back, and the 409 that says it did not is no miss.
+    answers[:] = [httpx.ReadTimeout("no answer"), 409]
+    async with httpx.AsyncClient(base_url=BASE, transport=httpx.MockTransport(handle)) as http:
+        pi = dpi.PerItem(_run(world), _args(tmp_path), dpi.Held(64, entry, 0.0), http)
+        with pytest.raises(dpi.Withhold, match="failed: ReadTimeout"):
+            async with dpi.kept_limit(pi):
+                pytest.fail("the block ran without the limit")
+        assert sets[-1] == {"name": dpi.KEPT_MAX, "expected": dpi.KEPT_ITEMS, "value": 2048}
+        assert not pi.result.misses
+        # A set refused did not land: nothing is put back.
+        sets.clear()
+        answers[:] = [409]
+        with pytest.raises(dpi.Withhold, match="answered 409"):
+            async with dpi.kept_limit(pi):
+                pytest.fail("the block ran without the limit")
+        assert len(sets) == 1 and not pi.result.misses
 
 
 async def test_the_kept_limit_is_put_back_when_cancelled_while_it_is_served(

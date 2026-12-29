@@ -64,11 +64,20 @@ from bench.documents_scale_arms import (
     People,
     PeopleRefused,
     bench_people,
+    call_misses,
     client,
     paired_delta,
     run_read_miss,
 )
-from bench.scale_load import _free_gb, _pct, answer_of, call_outcome, unbuilt
+from bench.scale_load import (
+    _free_gb,
+    _pct,
+    answer_of,
+    call_outcome,
+    is_error,
+    open_loop_at,
+    unbuilt,
+)
 from server.core.naming import shadow_of
 
 NAME: Final = "per-item"  # the arm's name, and its key in `ArmRun.held`
@@ -151,6 +160,11 @@ COUNTED: Final = frozenset({"coverage", "applied", "prefixes"})
 VOLATILE: Final = frozenset(
     {"request_id", "trace_id", "took_ms", "elapsed_ms", "duration_ms", "server_ms", "timing", "ms"}
 )
+# Each table's id a by-id read asks for, and the column that holds its rows' addresses.
+ID_COLUMNS: Final = {
+    "memory": ("memory_id", "memory_key"),
+    "documents": ("source_uri", "source_uri"),
+}
 
 Row = dict[str, Any]
 
@@ -200,9 +214,17 @@ def canary(who: str, n: int) -> str:
     return f"{CANARY}{who}-{n}"
 
 
-def words(n: int) -> str:
-    """Corpus words for row `n`, the same on every run."""
-    return ds.query_text(random.Random(n), 12)
+def words(seed: int | str) -> str:
+    """Corpus words for `seed`, the same on every run: a base row's number, or a per-item
+    or kept row's canary (`marked`)."""
+    return ds.query_text(random.Random(seed), 12)
+
+
+def marked(who: str, n: int) -> str:
+    """The text of `who`'s per-item or kept row `n`: its canary, then words drawn from it,
+    so no such row is a near copy of a base row or of another person's row."""
+    mark = canary(who, n)
+    return f"{mark} {words(mark)}"
 
 
 # --- copied label columns -----------------------------------------------------------------
@@ -361,13 +383,10 @@ def count_changes(baseline: Mapping[str, Any], now: Mapping[str, Any]) -> list[s
     return out
 
 
-def holds_row(kind: str, answer: Mapping[str, Any], asked: str) -> bool:
-    """Whether a by-id answer holds the row asked for: both reads answer 200 for a row
-    they do not serve, `knowledge.get` with `found: false` and `memory.get_by_id` with no
-    id echoed back."""
-    if kind == "memory.get_by_id":
-        return answer.get("memory_id") == asked
-    return bool(answer.get("found"))
+def transient(r: httpx.Response) -> bool:
+    """Whether an answer says nothing of the row asked for: a 429 or a 5xx, which a
+    loaded server answers whatever the row."""
+    return r.status_code == 429 or r.status_code >= 500
 
 
 def normalized(status: int, answer: Any, asked: str) -> Any:
@@ -385,17 +404,37 @@ def normalized(status: int, answer: Any, asked: str) -> Any:
     return [status, strip(json.loads(text))]
 
 
-def latency_misses(figures: Mapping[str, Mapping[str, Any]], who: str) -> list[str]:
-    """Each read kind of `who` past the read bars, or that no call answered."""
+def read_misses(figures: Mapping[str, Mapping[str, Any]], who: str) -> list[str]:
+    """Each read kind of `who` with no call answered or too many failing, as the load mix
+    judges an entry (`call_misses`), or past the read bars."""
     out: list[str] = []
     for kind, f in figures.items():
-        if not f["ok"]:
-            out.append(f"{who} {kind}: no call answered of {f['calls']}")
-        elif f["p95_ms"] > KNOWLEDGE_P95_MS:
-            out.append(f"{who} {kind} p95 {f['p95_ms']} ms > {KNOWLEDGE_P95_MS} ms")
+        what = f"{who} {kind}"
+        out += call_misses(what, f["calls"], f["ok"], f["errors"])
+        if f["p95_ms"] > KNOWLEDGE_P95_MS:
+            out.append(f"{what} p95 {f['p95_ms']} ms > {KNOWLEDGE_P95_MS} ms")
         elif f["p99_ms"] > KNOWLEDGE_P99_MS:
-            out.append(f"{who} {kind} p99 {f['p99_ms']} ms > {KNOWLEDGE_P99_MS} ms")
+            out.append(f"{what} p99 {f['p99_ms']} ms > {KNOWLEDGE_P99_MS} ms")
     return out
+
+
+def paired_misses(paired: Paired, who: str) -> list[str]:
+    """Each side of `who`'s paired reads with no call answered or too many failing, as the
+    load mix judges an entry (`call_misses`)."""
+    return [
+        *call_misses(
+            f"{who} searches inside a run",
+            paired.calls,
+            sum(a.ok for _i, a, _b in paired.sent),
+            paired.errors_a,
+        ),
+        *call_misses(
+            f"{who} searches outside a run",
+            paired.calls,
+            sum(b.ok for _i, _a, b in paired.sent),
+            paired.errors_b,
+        ),
+    ]
 
 
 def paired_figures(paired: Paired, by_op: Mapping[str, Paired]) -> dict[str, Any]:
@@ -432,7 +471,8 @@ class Held:
 
 @dataclass
 class Window:
-    """What one reading window measured: each persona's latencies and errors by read kind,
+    """What one reading window measured: each persona's latencies by read kind, over the
+    calls judged, and its errors, the calls that failed other than by a 429 (`is_error`);
     and the checks of what each was served."""
 
     ms: dict[tuple[str, str], list[float]] = field(default_factory=dict)
@@ -593,8 +633,10 @@ class PerItem:
         )
         return int(rows[0][0]) if rows else 0
 
-    async def stored_ids(self, table: str, column: str, namespace: str, prefix: str) -> list[str]:
-        key = "source_uri" if table == "documents" else "memory_key"
+    async def stored_ids(self, table: str, namespace: str, prefix: str) -> list[str]:
+        """Up to `SEEDED_SAMPLE` ids a by-id read asks for, of the rows of `table` at
+        `prefix` (`ID_COLUMNS`)."""
+        column, key = ID_COLUMNS[table]
         rows = await self.query(
             f"SELECT DISTINCT toString({column}) FROM loom.{table} WHERE org = {{org:String}} "
             f"AND namespace = {{ns:String}} AND startsWith({key}, {{p:String}}) "
@@ -674,7 +716,7 @@ class PerItem:
                 "entries": [
                     {
                         "memory_key": f"{prefix}{n}",
-                        "value": f"{canary(who, n)} {words(n)}" if who else words(n),
+                        "value": marked(who, n) if who else words(n),
                     }
                     for n in batch
                 ],
@@ -716,7 +758,7 @@ class PerItem:
                     {
                         "source_uri": f"{prefix}doc{n}",
                         "title": f"{who} {n}",
-                        "content": f"{canary(who, n)} {words(n)}",
+                        "content": marked(who, n),
                     }
                     for n in batch
                 ],
@@ -836,7 +878,7 @@ class PerItem:
             "entries": [
                 {
                     "memory_key": f"{PER_ITEM}writer1/{first}",
-                    "value": f"{canary('writer1', first)} {words(first)}",
+                    "value": marked("writer1", first),
                 }
             ],
             OUTCOME: "labelled",
@@ -899,8 +941,8 @@ class PerItem:
                 "kept",
             )
             self.kept_user = str(rows[0][0]) if rows else ""
-        self.kept_memories = await self.stored_ids("memory", "memory_id", mem_ns, KEPT)
-        self.kept_docs = await self.stored_ids("documents", "source_uri", docs_ns, KEPT)
+        self.kept_memories = await self.stored_ids("memory", mem_ns, KEPT)
+        self.kept_docs = await self.stored_ids("documents", docs_ns, KEPT)
         self.result.measured["kept"] = {
             "items": KEPT_ITEMS,
             "memories": await self.stored_memories(mem_ns, KEPT),
@@ -989,12 +1031,8 @@ class PerItem:
 
     async def seeded(self) -> None:
         """A sample of the stored per-item ids, which by-id reads draw from."""
-        self.seeded_memories = await self.stored_ids(
-            "memory", "memory_id", shadow_of(MEM_NS), PER_ITEM
-        )
-        self.seeded_docs = await self.stored_ids(
-            "documents", "source_uri", shadow_of(DOCS_NS), PER_ITEM
-        )
+        self.seeded_memories = await self.stored_ids("memory", shadow_of(MEM_NS), PER_ITEM)
+        self.seeded_docs = await self.stored_ids("documents", shadow_of(DOCS_NS), PER_ITEM)
         if not self.seeded_memories or not self.seeded_docs:
             raise Withhold("no stored per-item row to read by id")
         self.ids = frozenset(
@@ -1043,7 +1081,8 @@ class PerItem:
 
     async def never_written(self) -> None:
         """The outsider's answers to by-id reads of ids nobody wrote, which its reads of the
-        stored per-item ids must equal."""
+        stored per-item ids must equal: a 429 or a 5xx (`transient`) compares nothing, and
+        withholds the arm."""
         missing_id, missing_uri = str(uuid.uuid4()), f"{PER_ITEM}never/doc0"
         for kind, asked, body in (
             ("memory.get_by_id", missing_id, {"org": self.run.org, "memory_id": missing_id}),
@@ -1054,29 +1093,30 @@ class PerItem:
             ),
         ):
             sent = {**body, "include_per_item": True}
-            r = await self.post_ok(OUTSIDER, kind, sent, "never", allow=answered)
+            r = await self.post_ok(OUTSIDER, kind, sent, "never", allow=lambda a: not transient(a))
             self.never[kind] = normalized(r.status_code, answer_of(r), asked)
 
     def judge(
         self, window: Window, who: str, kind: str, body: Mapping[str, Any], r: httpx.Response
     ) -> None:
         """What `who` was served: per-item rows, a by-id read's only when its answer holds
-        the row (`holds_row`), and for the outsider a by-id answer unlike a missing id's."""
+        the row (`found: true`; both reads answer 200 `found: false` for a row they do not
+        serve), and for the outsider a by-id answer unlike a missing id's."""
         answer = answer_of(r)
-        if kind in BY_ID:
+        if kind not in BY_ID:
+            window.served[(who, kind)] += bool(per_item_hits(answer, self.ids))
+        elif who == OUTSIDER:
             asked = str(body.get("memory_id") or body.get("source_uri") or "")
-            if who == OUTSIDER:
-                if normalized(r.status_code, answer, asked) != self.never.get(kind):
-                    window.differs[kind] += 1
-            elif r.is_success and holds_row(kind, answer, asked):
-                window.served[(who, kind)] += 1
-            return
-        window.served[(who, kind)] += bool(per_item_hits(answer, self.ids))
+            if normalized(r.status_code, answer, asked) != self.never.get(kind):
+                window.differs[kind] += 1
+        elif r.is_success and answer.get("found") is True:
+            window.served[(who, kind)] += 1
 
     async def reads(self, window: Window, readers: Sequence[str]) -> None:
-        """`readers` each sending the six read kinds in turn at `READ_RATE` for `READ_S`."""
-        from bench.scale_load import open_loop_at
-
+        """`readers` each sending the six read kinds in turn at `READ_RATE` for `READ_S`. A
+        2xx answer is judged, and so is the outsider's by-id answer as for a missing id,
+        whatever its status but a 429 or a 5xx (`transient`), which says nothing of the row;
+        any other call fails, and counts as an error unless it is a 429 (`is_error`)."""
         per = int(READ_RATE * READ_S)
         sends = [(who, i) for i in range(per) for who in readers]
         rate = READ_RATE * len(readers)
@@ -1086,12 +1126,12 @@ class PerItem:
             kind, body = self.body(who, KINDS[i % len(KINDS)], i // len(KINDS))
             ms, r = await self.timed(who, kind, body, f"read-{who}")
             window.calls[(who, kind)] += 1
-            if r is None or not r.is_success and not (who == OUTSIDER and kind in BY_ID):
-                window.errors[(who, kind)] += 1
-            else:
-                window.ms.setdefault((who, kind), []).append(ms)
-            if r is not None:
-                self.judge(window, who, kind, body, r)
+            by_id = who == OUTSIDER and kind in BY_ID
+            if r is None or not (r.is_success or by_id and not transient(r)):
+                window.errors[(who, kind)] += r is None or is_error(call_outcome(r))
+                return
+            window.ms.setdefault((who, kind), []).append(ms)
+            self.judge(window, who, kind, body, r)
 
         await open_loop_at([n / rate for n in range(len(sends))], 64, one, span_s=READ_S)
 
@@ -1127,11 +1167,11 @@ class PerItem:
         if why := mix.invalid:
             self.result.unresolved.append(why)
         figures: dict[str, Any] = {who: window.figures(who) for who in readers}
-        for who in readers:
-            for m in latency_misses(figures[who], f"{step} {who}"):
-                self.result.miss(m)
         paired = Paired.of([p for part in by_op.values() for p in part.sent])
         figures["paired"] = paired_figures(paired, by_op)
+        misses = [m for who in readers for m in read_misses(figures[who], f"{step} {who}")]
+        for m in [*misses, *paired_misses(paired, f"{step} {paired_by}")]:
+            self.result.miss(m)
         if why := run_read_miss(paired):
             self.result.miss(f"{step} {paired_by}: {why}")
         return {"figures": figures, "window": window}
@@ -1278,29 +1318,44 @@ def projected_gb(ch: Any, args: argparse.Namespace) -> float:
 @asynccontextmanager
 async def kept_limit(pi: PerItem) -> AsyncIterator[None]:
     """`kept_label_max_items` at `KEPT_ITEMS` for the block, set with `expected` when below
-    it and put back with `expected` when the block ends, however it ends."""
+    it and put back with `expected` when the block ends, however it ends. A set that got no
+    answer may have landed, so it is put back too, and a 409 there says it did not."""
     entry = pi.held.kept
     start = int(entry.get("value") or 0)
     if start >= KEPT_ITEMS:
         yield
         return
     body = {"name": KEPT_MAX, "value": KEPT_ITEMS, "expected": entry.get("value")}
-    r = await pi.http.post("/v1/admin/settings.set", json=body, headers=pi.run.admin)
-    if not r.is_success:
-        raise Withhold(f"settings.set {KEPT_MAX}={KEPT_ITEMS} answered {refusal(r)}")
+    landed: bool | None = None  # None while the set has no answer
     try:
+        try:
+            r = await pi.http.post("/v1/admin/settings.set", json=body, headers=pi.run.admin)
+        except httpx.HTTPError as e:
+            why = f"settings.set {KEPT_MAX}={KEPT_ITEMS} failed: {type(e).__name__}"
+            raise Withhold(why) from e
+        landed = r.is_success
+        if not landed:
+            raise Withhold(f"settings.set {KEPT_MAX}={KEPT_ITEMS} answered {refusal(r)}")
         await asyncio.sleep(pi.held.refresh_s)  # one overrides refresh: the raised limit is served
         yield
     finally:
-        back: dict[str, Any] = {"name": KEPT_MAX, "expected": KEPT_ITEMS}
-        back.update({"value": start} if entry.get("source") == "override" else {"clear": True})
-        try:
-            r = await pi.http.post("/v1/admin/settings.set", json=back, headers=pi.run.admin)
-            why = "" if r.is_success else refusal(r)
-        except httpx.HTTPError as e:
-            why = type(e).__name__
-        if why:
-            pi.result.miss(f"{KEPT_MAX} not put back to {start}: {why}")
+        if landed is not False:
+            await put_back(pi, start, unsure=landed is None)
+
+
+async def put_back(pi: PerItem, start: int, *, unsure: bool) -> None:
+    """`kept_label_max_items` back from `KEPT_ITEMS` to `start`, its override set again or
+    removed where none was set; a failure is a miss, but for the 409 that says a set
+    `unsure` to have landed did not."""
+    back: dict[str, Any] = {"name": KEPT_MAX, "expected": KEPT_ITEMS}
+    back.update({"value": start} if pi.held.kept.get("source") == "override" else {"clear": True})
+    try:
+        r = await pi.http.post("/v1/admin/settings.set", json=back, headers=pi.run.admin)
+        why = "" if r.is_success or unsure and r.status_code == 409 else refusal(r)
+    except httpx.HTTPError as e:
+        why = type(e).__name__
+    if why:
+        pi.result.miss(f"{KEPT_MAX} not put back to {start}: {why}")
 
 
 async def measure(run: ArmRun, args: argparse.Namespace) -> Row:
@@ -1428,10 +1483,13 @@ def add_args(parser: argparse.ArgumentParser) -> None:
 __all__ = [
     "ARM",
     "AUTHORITY_REFUSAL",
+    "DEFAULT_ROWS",
     "KEPT_ITEMS",
+    "NAME",
     "SHARES",
     "add_args",
     "authority_refusal",
     "label_values",
+    "row_so_far",
     "share_rows",
 ]

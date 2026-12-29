@@ -3052,13 +3052,13 @@ own and the same search outside one. After the last phase `keeper` reads its kep
 the same way; when a namespace holds none of them, its window does not run and the arm
 fails.
 
-| Check           | Bar                                                                                                                                                                      |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Reads           | every read kind of every reader: p95 at most 1,500 ms and p99 at most 3,000 ms                                                                                           |
-| Run reads       | a search inside a run adds at most 20 ms to the p95 of the same search outside one                                                                                       |
-| Admitted reader | its canary searches return per-item rows in both namespaces                                                                                                              |
-| Outsider        | no per-item row in its searches or list pages, a by-id read of a per-item row answers as for an id nobody wrote, and every count its answers carry equals its baseline's |
-| Kept rows       | every keeper row is answered `withheld` with reason `per_item_label_too_wide` and `kept_in`, and the keeper is served its kept rows in both namespaces                   |
+| Check           | Bar                                                                                                                                                                       |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Reads           | every read kind of every reader: a call answered, at most 1% of its calls failing other than by a 429, p95 at most 1,500 ms and p99 at most 3,000 ms                      |
+| Run reads       | each side a call answered and at most 1% of its calls failing other than by a 429, and a search inside a run adds at most 20 ms to the p95 of the same search outside one |
+| Admitted reader | its canary searches return per-item rows in both namespaces                                                                                                               |
+| Outsider        | no per-item row in its searches or list pages, a by-id read of a per-item row answers as for an id nobody wrote, and every count its answers carry equals its baseline's  |
+| Kept rows       | every keeper row is answered `withheld` with reason `per_item_label_too_wide` and `kept_in`, and the keeper is served its kept rows in both namespaces                    |
 
 The outsider's baseline is taken before any per-item row is stored: the `total` of
 `memory.list`, the documents under each folder of a `knowledge.list` folder listing, and
@@ -3066,8 +3066,9 @@ the coverage and `applied` counts of `search.query`. A count read that is refuse
 answers no count, leaves the count check `unresolved`, since it would compare nothing. A
 rerun over stored per-item rows reads the earlier run's baseline file, and without it the
 count check is `unresolved`. A by-id read counts as served only when its answer holds the
-row. The arm is withheld when the build does not answer a per-item write's outcome on each
-result row.
+row. The outsider's by-id answer is compared whatever its status but a 429 or a 5xx,
+which says nothing of the row and is judged as any other read's failed call. The arm is
+withheld when the build does not answer a per-item write's outcome on each result row.
 
 | Run           | Per-item share | Read p95 | Read p99 | Run read adds | Outsider leaks | Keeper p95 |
 | ------------- | -------------: | -------: | -------: | ------------: | -------------: | ---------: |

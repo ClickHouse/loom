@@ -11,7 +11,6 @@ import calendar
 import contextlib
 import json
 import re
-import socket
 import subprocess
 import threading
 import time
@@ -49,6 +48,7 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.settings import Settings, settings
 from server.settings._live import is_live
 from tests.integration._fake_idp import FakeIdP
+from tests.integration._ports import free_port
 from tests.unit import clickhouse_local
 from tests.unit.test_bench_documents_scale_governance import _shape
 
@@ -264,11 +264,6 @@ def _recording_idp(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     return served
 
 
-def _free_port() -> int:
-    with socket.create_server(("127.0.0.1", 0)) as held:
-        return int(held.getsockname()[1])
-
-
 def _per_item_argv(out: Path, *extra: str) -> list[str]:
     return _argv("--dim", str(LISTED.dims), "--out", str(out), *extra, corpus=LISTED.name)
 
@@ -296,7 +291,7 @@ def test_the_per_item_leg_signs_in_through_the_served_provider_and_stores_the_ar
     monkeypatch.setattr(arms, "people_preflight", signs_in)
     monkeypatch.setattr(dpi, "ARM", arms.Arm(preflight, measure, lambda args: 1.0))
     served = _recording_idp(monkeypatch)
-    port = _free_port()
+    port = free_port()
     argv = _per_item_argv(
         out, "--leg", dpi.NAME, "--idp-port", str(port), "--per-item-rows", "5000"
     )
@@ -323,7 +318,7 @@ def test_a_deployment_naming_another_issuer_withholds_the_per_item_leg_before_an
         pytest.fail("the arm ran past the people's checks")
 
     monkeypatch.setattr(dpi, "ARM", arms.Arm(reached, reached, lambda args: 1.0))  # type: ignore[arg-type]
-    port = _free_port()
+    port = free_port()
     assert dsc.main(_per_item_argv(out, "--leg", dpi.NAME, "--idp-port", str(port))) == 3
     leg = json.loads(out.read_text())["legs"][dpi.NAME]["leg"]
     assert leg["verdict"] == "withheld"
