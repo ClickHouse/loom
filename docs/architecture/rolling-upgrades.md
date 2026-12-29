@@ -27173,20 +27173,40 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       purging each copy past its expire age with no fetch, and N writes a put of such a
       copy past its re-derive age anew; N-1's leg skips worker-fed sources and N-1 answers
       such a put `unchanged`, so a copy N-1 kept is purged by N's next sweep and written
-      again by the worker's next put. A copy of such a source a legal hold kept gets a
-      deferred record from N's sweep, which N's release leg judges by the source's window
-      and N-1's removes whatever the copy's age, since N-1 reads no window for a worker-fed
-      source; the worker's next put writes it again. N mines a worker-fed source under a
-      window only on a switch an admin set, and a mirrored one not at all, refusing its
-      switch on (`BAD_CONFIG` naming `mine_decisions`); N-1 reads no window when it mines,
-      so during the roll it mines a namespace one on its origin's default and a mirrored
-      one on its switch, into the mirror, and records no copy range for either. While an
-      N-1 process may write, judged by the heartbeats of processes below the gate, kept
-      once they stop, plus the live window and the shutdown drain, N's sweep counts no read
-      of a worker-fed source's edges as complete, so a read that reaches the last edge, in
-      the namespace or the mirror, is followed by another from the first, and N stamps
-      those decisions due at once, since no range keeps them: model calls spent on
-      decisions N removes. A switch on that N-1
+      again by the worker's next put. A copy N-1 writes carries no rolling stamp, as does
+      one written before the source's terms bound its copies: N judges a suite pin of a
+      copy, `loom decisions extract` of one and the decision mining worker's pass over one
+      by the window of the source that wrote it whatever its stamp, reading the active
+      source a copy's address names, and puts a copy whose source it does not find, a
+      removed source's included, under the default window.
+      N-1 reads no window for a worker-fed source and publishes such a pin and its mining
+      worker mines such a copy, and its `loom decisions extract` refuses a copy stamped
+      while its source's terms bound its copies once they bind none, which N mines. N also
+      counts such an unstamped copy as rolling while its source's terms bound its copies
+      or once its source is removed, reading the source's window only where text derived
+      from the copy would be kept and never on a search, so an ask over one skips the
+      response cache and stores no precedent, the curator drafts nothing from one and the
+      restatement search of a decision mined from one stores no statement. N-1 still
+      judges a copy by its stamp and kind alone, so an ask, a curator pass or a
+      restatement search N-1 serves during the roll keeps text derived from an unstamped
+      one as from any other document: a response cache row until the cache's 7-day TTL, a
+      precedent until its 30-day TTL, the restatement's query in the search trace log
+      until its 180-day TTL and in a query node with no TTL, and a curator draft with no
+      TTL, which its review keeps; an erasure of their namespace removes any of them
+      sooner. A copy of such a source a legal hold kept gets a deferred record from N's
+      sweep, which N's release leg judges by the source's window and N-1's removes
+      whatever the copy's age, since N-1 reads no window for a worker-fed source; the
+      worker's next put writes it again. N mines a worker-fed source under a window only
+      on a switch an admin set, and a mirrored one not at all, refusing its switch on
+      (`BAD_CONFIG` naming `mine_decisions`); N-1 reads no window when it mines, so during
+      the roll it mines a namespace one on its origin's default and a mirrored one on its
+      switch, into the mirror, and records no copy range for either.
+      While an N-1 process may write, judged by the heartbeats of processes below the
+      gate, kept once they stop, plus the live window and the shutdown drain, N's sweep
+      counts no read of a worker-fed source's edges as complete, so a read that reaches
+      the last edge, in the namespace or the mirror, is followed by another from the
+      first, and N stamps those decisions due at once, since no range keeps them: model
+      calls spent on decisions N removes. A switch on that N-1
       takes over that default writes nothing, so N mines the source only once an admin
       sends it to N. N's sweep also stamps the decisions a mirrored source mined into the
       mirror before a window bounded its copies, and the decision cascade purges them with
@@ -27266,7 +27286,79 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       again. `tests/unit/test_audit_label.py` checks both readings of the entry; the
       mixed-version gate does not check this rule.
 
-1077. **A cached response of `memory.ask` lists the memory keys its hits quote, and the
+1077. **A `.eml` or `.mbox` upload is threaded into one document a thread**
+      (`526_mail_upload_gate.sql`, no statement; `mail_ingest.MAIL_UPLOAD_MIGRATION`). N's
+      `knowledge.ingest` reads such a file as the server format `mail` and queues its job,
+      with `format: mail` and the mailbox it is written for in its options, only once
+      `machines.fleet_at` says every live process runs the gate; below it the ingest is
+      refused 503 `OVERLOADED` (`reason: "rollout_incomplete"`) with no job written, and
+      `knowledge.formats` lists mail as not available. N-1 ingests a `.eml` or `.mbox`
+      upload sent to it as one text document every reader of the namespace reads: one a
+      client retries there after N's 503, and one sent during the roll or after a
+      rollback. N refuses a mail file sent without `mailbox` and `mail_source` or
+      `own_mail` (422 `mail_owner_needed`), so every mail upload a client sends names one
+      of them, which N-1 names in its answer's `ignored_args`; the applied-fields table
+      lists all three for `knowledge.ingest`, so each SDK raises its not-applied error and
+      the dashboard cancels the job, the job already queued. Such a job declares no
+      format and holds no mail options, and N's worker reads it as N-1 queued it, as text
+      (`job_routes.job_declared_format`), so it ends as one text document whichever
+      build's worker takes it. N-1 fails a job whose options declare `mail`, a format it
+      does not know, `unsupported_format`, so no N-1 worker runs N's job as anything else;
+      N fails one declared `mail` with no mail options, which only N-1 queues, the same
+      way. A mail upload for a mailbox writes the source's copies under the source's turn
+      lease, as a worker original's media write does; each holds `mail_upload_mailbox` in its
+      metadata, which N's `knowledge.source.worker.stored` reads to leave the copy out of
+      the worker's listing, and the job names the mailbox in the source's sync state
+      (`mail_uploaded_mailboxes`) with the hash of the members its copies' lists name and
+      the time the oldest of those lists was read. N's turn end skips a mailbox whose
+      member report has that hash while that time is within half the source's bound, and
+      otherwise renews the list of a page of its uploaded copies, those off the members
+      first, then the oldest; it drops a mailbox the card no longer names, whose copies
+      keep their lists until they are past the bound, and one with no uploaded copy
+      left. A turn N-1 commits keeps that key, as it keeps every key of the state it does
+      not write. N-1 lists such a copy, so a worker's complete listing served by N-1 reports it absent
+      and N-1 retires it, and N-1 renews no uploaded copy's list, which is then withheld
+      once it is past the source's bound: the same file uploaded again under the same
+      `source_uri` writes it again. A person's own thread is a labelled document in the
+      namespace's derived shadow, which N-1 serves by its label as it serves any labelled
+      document. A rollback leaves the labelled threads and the jobs as they are, and N-1
+      runs no mail job left pending, which ends `unsupported_format`. It does not keep the
+      uploaded copies: the first complete listing of the source it serves retires them,
+      and it withholds each one left once its list is past the source's bound, until the
+      file is uploaded again under the same `source_uri` on N.
+      `tests/unit/test_mail_ingest.py` checks the gate and N's worker taking N-1's job,
+      and the mixed-version gate does not check this rule.
+
+1078. **The report phase of an accepted correction resolves a report on the head of the
+      row its item published while that head is the plan's own write** (no migration; no
+      field and no reason code added). A memory row stored again keeps its text and its
+      trace at a later version, and a write that finds a conflicting peer stores its own
+      row a second time, flagged `conflicted`, before it answers, and each peer: the
+      head of a row a `revise` or an `add` item published can stand past the `version`
+      the item's outcome holds, at once or after a later item of the same plan is
+      written. For a report such an item fixes, N's `knowledge.corrections.apply` reads
+      the head at the item's key by the row's own read, which serves nothing. While that
+      head carries the item's trace and the hash of the item's value, N resolves the
+      report on the head's version. Over any other head N names the outcome's version
+      for a report about a target, which the report record refuses with its own code,
+      and for a report with no target stores the line `open` with `not_served_revision`
+      and calls no `knowledge.reports.update`. N-1 names the outcome's version, and for
+      a report with no target reads the head through `memory.get`, which records the
+      reviewer's read, and compares its id and version with the outcome's: over a later
+      copy of the plan's own row it stores the line `open` with `not_served_revision` at
+      every accept, and the plan stays `partly_applied`. While both serve, a repeat of
+      the accept that reaches N resolves a report N-1 left open over such a copy, and an
+      accept that reaches N-1 stores `not_served_revision` where N resolves; both builds
+      keep a line stored `resolved` or `dismissed` as it is, so N-1 opens no report N
+      resolved. Over a head at the outcome's version, and over another writer's row, the
+      two builds store the same line. Both builds store an item's outcome with the
+      version its write answered, and N stores nothing N-1 does not read: after a
+      rollback N-1 serves a report N resolved on a copy's version as any resolved report
+      and keeps its line. `tests/unit/test_knowledge_reports.py` and
+      `tests/integration/test_corrections_apply.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1079. **A cached response of `memory.ask` lists the memory keys its hits quote, and the
       premise check prints a trusted row from the window's hit of that row** (no
       migration; no wire field added or removed; a cache row keeps its shape). On N an ask
       publishes one list of keys when its window is settled, and every row of

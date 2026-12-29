@@ -246,6 +246,8 @@ class _World:
         self.compared: list[tuple[str, tuple[str, ...]]] = []
         # (address, the rolling copy its run was held to) of each run.
         self.rolling_copies: list[tuple[str, rolling.Recorded | None]] = []
+        # (address, the source and window its run judges the copy by) of each run.
+        self.mined_for: list[tuple[str, Any]] = []
         self.scans: list[dict[str, Any]] = []
         self.pages: list[tuple[str, str]] = []
         self.cost_rows: list[dict[str, Any]] = []
@@ -535,6 +537,7 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.mined.append((uri, pipeline_actor_var.get(), customer.attribution()))
         w.compared.append((uri, tuple(kw["compare_again"])))
         w.rolling_copies.append((uri, kw["rolling_copy"]))
+        w.mined_for.append((uri, kw["mined_for"]))
         w.running += 1
         w.most = max(w.most, w.running)
         try:
@@ -685,6 +688,9 @@ def test_a_source_that_does_not_mine_is_neither_scanned_nor_mined(
 
 
 def test_an_assigned_source_mines_only_with_its_controls_switch(world: _World) -> None:
+    """Fails when an assigned source mines with no switch on, or when its run is not handed
+    the source and the window its turn read (none: its terms bound nothing), so that the
+    extractor reads them again for each copy."""
     src = _assigned()
     assert src.access == NAMESPACE_ACCESS
     world.sources = [src]
@@ -694,6 +700,7 @@ def test_an_assigned_source_mines_only_with_its_controls_switch(world: _World) -
     world.controls_of(src, '{"mine_decisions": true}')
     world.run()
     assert world.uris_mined() == ["w1"]
+    assert world.mined_for == [("w1", (src, None))]
 
 
 # --- Discovery and backfill ---
@@ -2264,6 +2271,7 @@ def test_a_worker_fed_source_under_bounded_terms_mines_its_recorded_copies(
     assert window is not None
     assert world.uris_mined() == ["w1"]
     assert world.rolling_copies == [("w1", rolling.Recorded.of(1, fresh, window))]
+    assert world.mined_for == [("w1", (src, window))]
     detail = json.loads(world.states[src.name]["detail"])
     assert detail[rolling.MINED_KEY] == {"w1": [[1, 1, fresh.isoformat()]]}
 

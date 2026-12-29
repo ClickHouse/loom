@@ -277,6 +277,11 @@ def _review_parser(actions: Any) -> None:
     )
     files = review.add_mutually_exclusive_group()
     files.add_argument(
+        "--rules",
+        metavar="FILE",
+        help="preview scoped team maintenance rules, or run the selected actions with --apply",
+    )
+    files.add_argument(
         "--choose",
         action="store_true",
         help="read the guide and each change in the terminal and choose which to include",

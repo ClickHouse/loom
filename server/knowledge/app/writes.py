@@ -201,19 +201,28 @@ class _Fresh(NamedTuple):
 
 def authorship(
     input: KnowledgeAddInput | KnowledgeBulkAddInput | KnowledgeIngestInput,
+    *,
+    ingested_format: str = "",
 ) -> dict[str, str]:
     """`authorship_of` the body's agent, session and declared class, written by the actor
-    the review judges (`document_rules.review_actor`)."""
+    the review judges (`document_rules.review_actor`); an ingest's file read as
+    `ingested_format`."""
     return authorship_of(
         agent=input.agent,
         session_id=input.session_id,
         source_class=input.source_class,
         actor=document_rules.review_actor(),
+        ingested_format=ingested_format,
     )
 
 
 def authorship_of(
-    *, agent: str, session_id: str, source_class: str | None, actor: str | None = None
+    *,
+    agent: str,
+    session_id: str,
+    source_class: str | None,
+    actor: str | None = None,
+    ingested_format: str = "",
 ) -> dict[str, str]:
     """Who writes a document and what it is. The end user comes from the
     request's identity, never its body (an end-user token's `sub`, a token's
@@ -223,7 +232,8 @@ def authorship_of(
     agent is the one an end-user token signs in when it names one, else the
     body's; the session (a chat, an agent run) is the body's; the class is
     the operation's `asserted` unless the body declares a downgrade
-    (`derived`, `external`, `imported`), as `memory.set` takes it. The actor is
+    (`derived`, `external`, `imported`), as `memory.set` takes it, or the file is
+    ingested as a format of other people's words (`source_class_for`). The actor is
     `actor`, else `writer_actor()`."""
     from server.auth.context import current_auth
     from server.memory.domain.provenance import source_class_for
@@ -235,7 +245,9 @@ def authorship_of(
         "user_id": (auth.read_user_id if auth is not None else "") or "-",
         "session_id": session_id.strip() or "-",
         "actor": writer_actor() if actor is None else actor,
-        "source_class": source_class_for(default="asserted", requested=source_class),
+        "source_class": source_class_for(
+            default="asserted", requested=source_class, ingested_format=ingested_format
+        ),
     }
 
 

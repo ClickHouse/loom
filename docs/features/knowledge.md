@@ -12929,7 +12929,8 @@ The `knowledge_ingest` worker then sends the original's bytes to the extractor s
 its format is routed to, which returns the extraction artifact the server checks as
 untrusted input ([document extraction](../architecture/document-extraction.md)); the
 server parses nothing itself but a transcript upload, which it converts ([transcript
-uploads](#transcript-uploads)). It stores the artifact, cuts structural chunks, embeds
+uploads](#transcript-uploads)), and a mail upload, which it threads ([mail
+uploads](#mail-uploads)). It stores the artifact, cuts structural chunks, embeds
 them (a window whose input a live chunk at the source's address holds under the same
 model keeps that vector, as does one a live chunk elsewhere in the namespace holds when at
 most 16 windows are still missing and the namespace is small enough for that read: [vector
@@ -12959,33 +12960,39 @@ fails `revision_conflict`.
 last change, an upload's for 7 days after it expires. A failed job names why in
 `error_code`:
 
-| `error_code`            | Means                                                                                                                                                                                                  |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `format_unavailable`    | no configured extractor takes the format (none routed, it does not declare it, or it answers `format_unavailable`)                                                                                     |
-| `unsupported_format`    | an `options.format` Loom does not know, or bytes of no format the extractor reads                                                                                                                      |
-| `format_mismatch`       | the declared or named format is not what the bytes are                                                                                                                                                 |
-| `corrupt`               | the file is damaged, or the extractor's parser fails on it                                                                                                                                             |
-| `timeout`               | the extraction took longer than the extractor allows                                                                                                                                                   |
-| `resource_limit`        | the extraction passed the extractor's memory or output limit, or the artifact the server's `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`                                                                |
-| `encoding`              | the text is not valid in its encoding; declare it in `options.encoding`                                                                                                                                |
-| `invalid_option`        | an unknown encoding or SQL dialect                                                                                                                                                                     |
-| `incomplete_extraction` | coverage is incomplete and `allow_partial` was off                                                                                                                                                     |
-| `no_text`               | the file holds no text to index                                                                                                                                                                        |
-| `transcript_invalid`    | a transcript upload breaks its format; `error_message` names the field first (`turns[3].end: ...`)                                                                                                     |
-| `too_large`             | the original is over the extractor's `max_bytes`, or it cut more chunks than `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS`                                                                                        |
-| `no_extractor`          | no transcriber of the deployment takes the audio or video format ([audio and video uploads](#audio-and-video-uploads))                                                                                 |
-| `too_long`              | the audio or video is longer than the length bound this deployment transcribes                                                                                                                         |
-| `no_speech`             | the audio or video holds no speech                                                                                                                                                                     |
-| `stt_unpriced`          | the transcriber is a remote endpoint and `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` is unset                                                                                                            |
-| `revision_conflict`     | the live revision is not `expected_revision`, or a later write of the source landed after this ingest began to publish                                                                                 |
-| `checks_required`       | a [required regression suite](regression-suites.md#a-document) holds the text; `error_message` names the hash to record results for                                                                    |
-| `legal_hold`            | the publish would drop a `source:<name>` tag of a [held document](#documents-under-legal-hold); keep the tag                                                                                           |
-| `suppressed`            | a [speaker erasure](memory/retention-and-erasure.md#erasing-a-persons-words) deleted the document at this source whole, and this text still names the person; `error_message` names the keep-out entry |
-| `original_gone`         | the upload's bytes are no longer stored                                                                                                                                                                |
-| `retries_exhausted`     | the extractor, a provider or a store failed `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` times (`retrying` before)                                                                                             |
-| `invalid_artifact`      | the extractor answered with an artifact that breaks the contract                                                                                                                                       |
-| `refused`               | the extractor refused the source with a `4xx` that names no contract code                                                                                                                              |
-| `internal`              | a defect; the log line has it                                                                                                                                                                          |
+| `error_code`              | Means                                                                                                                                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `format_unavailable`      | no configured extractor takes the format (none routed, it does not declare it, or it answers `format_unavailable`)                                                                                     |
+| `unsupported_format`      | an `options.format` Loom does not know, or bytes of no format the extractor reads                                                                                                                      |
+| `format_mismatch`         | the declared or named format is not what the bytes are                                                                                                                                                 |
+| `corrupt`                 | the file is damaged, or the extractor's parser fails on it                                                                                                                                             |
+| `timeout`                 | the extraction took longer than the extractor allows                                                                                                                                                   |
+| `resource_limit`          | the extraction passed the extractor's memory or output limit, or the artifact the server's `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`                                                                |
+| `encoding`                | the text is not valid in its encoding; declare it in `options.encoding`                                                                                                                                |
+| `invalid_option`          | an unknown encoding or SQL dialect                                                                                                                                                                     |
+| `incomplete_extraction`   | coverage is incomplete and `allow_partial` was off                                                                                                                                                     |
+| `no_text`                 | the file holds no text to index                                                                                                                                                                        |
+| `transcript_invalid`      | a transcript upload breaks its format; `error_message` names the field first (`turns[3].end: ...`)                                                                                                     |
+| `mail_invalid`            | a `.eml` or `.mbox` upload is no mail Loom reads; `error_message` names the message first (`message 3: ...`)                                                                                           |
+| `mail_not_own`            | an upload for the uploader's own threads holds no thread one of their verified addresses sent or received                                                                                              |
+| `mailbox_refused`         | the mail source's guard does not admit the mailbox when the job runs; `error_message` names the rule                                                                                                   |
+| `mailbox_members_unknown` | a mirrored mail source holds no list for the mailbox yet: upload again after its next sync of the mailbox                                                                                              |
+| `mail_source_gone`        | the mail source the upload named was removed or replaced after the submit                                                                                                                              |
+| `no_threads`              | every thread of the mail upload is automated mail, or mail its sender rules leave out                                                                                                                  |
+| `too_large`               | the original is over the extractor's `max_bytes`, or it cut more chunks than `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS`                                                                                        |
+| `no_extractor`            | no transcriber of the deployment takes the audio or video format ([audio and video uploads](#audio-and-video-uploads))                                                                                 |
+| `too_long`                | the audio or video is longer than the length bound this deployment transcribes                                                                                                                         |
+| `no_speech`               | the audio or video holds no speech                                                                                                                                                                     |
+| `stt_unpriced`            | the transcriber is a remote endpoint and `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` is unset                                                                                                            |
+| `revision_conflict`       | the live revision is not `expected_revision`, or a later write of the source landed after this ingest began to publish                                                                                 |
+| `checks_required`         | a [required regression suite](regression-suites.md#a-document) holds the text; `error_message` names the hash to record results for                                                                    |
+| `legal_hold`              | the publish would drop a `source:<name>` tag of a [held document](#documents-under-legal-hold); keep the tag                                                                                           |
+| `suppressed`              | a [speaker erasure](memory/retention-and-erasure.md#erasing-a-persons-words) deleted the document at this source whole, and this text still names the person; `error_message` names the keep-out entry |
+| `original_gone`           | the upload's bytes are no longer stored                                                                                                                                                                |
+| `retries_exhausted`       | the extractor, a provider or a store failed `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` times (`retrying` before)                                                                                             |
+| `invalid_artifact`        | the extractor answered with an artifact that breaks the contract                                                                                                                                       |
+| `refused`                 | the extractor refused the source with a `4xx` that names no contract code                                                                                                                              |
+| `internal`                | a defect; the log line has it                                                                                                                                                                          |
 
 A transient failure (an extractor that cannot be reached, times out, or answers a `5xx`,
 `408`, `429` or another status that is neither a result nor a refusal; a provider or a
@@ -13112,6 +13119,57 @@ document already served); past `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` the job ends
 and the document cites its 5-minute sections. The format, the `.vtt` rules and recipes
 for converting a vendor's output are in [transcript
 uploads](../guides/transcript-uploads.md).
+
+### Mail uploads
+
+A `.eml` file (one message) or a `.mbox` file (mboxrd, at most 50,000 messages) goes
+through the same two steps, and the server threads it itself: `knowledge.formats` lists
+`mail` (`message/rfc822`, `application/mbox`) once every live process threads it, and
+until then `knowledge.ingest` answers 503 `rollout_incomplete` and queues nothing. The
+messages are grouped into threads by their conversation and reply headers, and each
+thread becomes one document, composed as a mail source's thread is
+([threads](../guides/mail-sources.md#threads)). A thread's address is the ingest's
+`source_uri` and its thread key, so the same file ingested again under the same
+`source_uri` writes the same documents and answers `unchanged` for each one that did not
+change. Each thread takes its subject as its title and is written over the revision it
+holds, so the answer names `title`, `description`, `expected_revision` and
+`allow_partial` in `ignored_args` when they are sent. A job writes at most 1,000 threads
+and ends `partial` past them, saying how many it left, and `partial` when a thread is not
+written. `knowledge.ingest_cancel` stops a running job before its next thread: it ends
+`cancelled`, and the threads it wrote stay, counted in its coverage. A job's coverage
+counts `threads` written, `not_own`, `skipped_automated` (threads whose every message is
+automated mail or from a sender the rules leave out) and `html_unread`: a message sent
+only as HTML is read as text by the extractor when its thread keeps it, and one the
+extractor cannot read is kept with no body and named in a warning. A mail file is sent
+either for a mailbox or as the uploader's own, and the submit refuses one sent with both
+or neither (422 `mail_owner_needed`). A server a release behind, which does not thread
+mail, names `mailbox`, `mail_source` and `own_mail` in `ignored_args` and stores the file
+as one text document every reader of the namespace reads: a caller that sees them there
+cancels the job (`knowledge.ingest_cancel`), as the dashboard does.
+
+- **For a mailbox.** With `mailbox` and `mail_source`, sent together by a namespace admin,
+  the threads become the copies of that mail source, read as its own threads are: by the
+  mailbox's list on a mirrored source, by every reader of the namespace otherwise. The
+  submit refuses any other caller (403) before it reads a source, then a namespace with no
+  mail source of that name (422 `no_mail_source`) and a source that does not name the
+  mailbox (422 `mailbox_unnamed`). The job asks the guard again when it runs: a mailbox it
+  no longer admits fails the job `mailbox_refused` before any thread is written. A thread
+  the source's exclusion list names, or that its retention or first-run window keeps out,
+  is not written, and its coverage names it `excluded` or `retention`; one a write
+  refuses is named by the refusal's code, such as `source_address_taken`. The copies
+  carry the source's actor and none of the upload's `metadata`, `source_link` or
+  `source_modified_at`, which the answer names in `ignored_args`; a `knowledge.ingest`
+  audit row for each part stored, written as soon as the part is, names the uploader.
+- **The uploader's own.** With `own_mail`, each thread keeps the messages one of the
+  uploader's verified addresses sent or received in `To` or `Cc`, and the others are
+  left out. A thread left with none is counted `not_own`; a file with no thread of theirs
+  fails `mail_not_own`. The submit refuses `own_mail` from a token that acts for no
+  person, such as a service account's (403 `person_required`). Each thread is written as
+  the uploader's document, class `imported`, labelled `user:<handle>` with their login
+  handle so only they read it, whichever address they sign in with, and erased with them.
+
+The steps, the dashboard's mailbox picker and a person's live mail are in [mail
+sources](../guides/mail-sources.md#uploading-mail).
 
 ### Audio and video uploads
 

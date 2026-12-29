@@ -99,7 +99,12 @@ from server.memory.app.read_coverage import present_read_coverage
 from server.memory.app.read_receipts import note_selected
 from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain import protection, trust
-from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
+from server.memory.domain.decision_schema import (
+    SCHEMA_NAME,
+    is_decision,
+    is_decision_key,
+    is_item_key,
+)
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
@@ -732,11 +737,7 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     holds does neither.
     """
     out = await _memory_history(input)
-    if (
-        out.rows
-        or not decision_mirror.is_item_key(input.memory_key)
-        or await _holds_revision(input)
-    ):
+    if out.rows or not is_item_key(input.memory_key) or await _holds_revision(input):
         return out
     found = await decision_mirror.by_key(input.org, input.namespace, input.memory_key)
     if found is None:

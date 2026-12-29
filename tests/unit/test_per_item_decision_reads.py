@@ -9,6 +9,7 @@ and check flags only when said in the item it governs from."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -263,6 +264,126 @@ async def test_a_row_read_by_id_in_a_mirror_is_served_only_as_an_admitted_decisi
     assert await handlers._per_item_admitted(ORG, COLLECTION, MIRROR, decision) == f"item-{KEY}"
     refused = SimpleNamespace(memory_type="decision", memory_key=KEY + "0")
     assert await handlers._per_item_admitted(ORG, COLLECTION, MIRROR, refused) == ""
+
+
+@dataclass
+class _Checked:
+    """What `_checked_plan`'s stubs saw: each read's name, whether it ran as private work
+    and whether its scope checks rows alone (`PerItemScope.checks_rows`); each plan
+    prepared; and the plan each check of the copies' lists was handed."""
+
+    reads: list[tuple[str, bool, bool]] = field(default_factory=list)
+    plans: list[Any] = field(default_factory=list)
+    checked: list[Any] = field(default_factory=list)
+
+
+def _checked_plan(
+    monkeypatch: pytest.MonkeyPatch, *, unread: bool = False, fails: int = 0
+) -> _Checked:
+    """The real `_plan` over a stubbed registry: a plan that binds a source of the
+    collection (its read failed when `unread`), a decision at KEY governing from ITEM, and
+    a check that admits every copy, whose read fails at its `fails`th call (none at 0).
+    The check runs its own reads as private work (`source_documents.admitted_copies`), so
+    what it is handed is the plan alone."""
+    from server.core.diagnostics import codes_only
+
+    seen = _Checked()
+
+    def note(name: str) -> None:
+        seen.reads.append((name, codes_only(), per_item_scope.current().checks_rows))
+
+    async def prepare(org: str, namespaces: list[str], **_: Any) -> Any:
+        note("plan")
+        seen.plans.append(
+            SimpleNamespace(sources={("s1", MIRROR): COLLECTION}, failed=False, unread=unread)
+        )
+        return seen.plans[-1]
+
+    async def active_decision_records(org: str, mirror: str, keys: list[str], **_: Any) -> Any:
+        note("records")
+        body = json.dumps({"scope": "C0456", "origin_item": ITEM})
+        return [SimpleNamespace(memory_key=k, record_json=body) for k in keys]
+
+    async def admitted_copies(plan: Any, collection: str, copies: Any) -> list[Any]:
+        seen.checked.append(plan)
+        plan.failed = len(seen.checked) == fails
+        return [SimpleNamespace(document={"namespace": m, "source_uri": u}) for m, u in copies]
+
+    monkeypatch.setattr(decision_mirror.source_access, "prepare", prepare)
+    monkeypatch.setattr(decision_mirror.source_access, "serves_copies", lambda names: True)
+    monkeypatch.setattr(decision_mirror, "active_decision_records", active_decision_records)
+    monkeypatch.setattr(decision_mirror.source_documents, "admitted_copies", admitted_copies)
+    return seen
+
+
+@pytest.mark.parametrize("scope", [DEFAULT, DASHBOARD], ids=["serves none", "serves them"])
+async def test_a_count_of_admitted_decisions_marks_nothing_and_notes_no_item(
+    monkeypatch: pytest.MonkeyPatch, scope: per_item_scope.PerItemScope
+) -> None:
+    """Through the real `_plan`. Fails when a check that counts the per-item content a
+    caller is admitted to (`admitted_keys` with `counting`, and a report's checks of
+    copies and decisions under one `counting_plan`) marks the request as one that read a
+    mirror, notes a governing item as served, which would attribute the caller's later
+    writes to it, prepares or reads outside private work, checks only under a scope that
+    serves per-item content, or prepares the plan again for a later check of one read."""
+    from server.core import request_work
+
+    seen = _checked_plan(monkeypatch)
+    per_item_scope.bind(scope)
+    with request_work.bind(request_work.RequestWork()), request_work.collect_served():
+        found = await decision_mirror.admitted_keys(ORG, COLLECTION, MIRROR, [KEY], counting=True)
+        assert found == {KEY}
+        plan = await decision_mirror.counting_plan(ORG, COLLECTION)
+        assert await decision_mirror.counted_copies(plan, COLLECTION, [ITEM_AT]) == {ITEM_AT}
+        held = await decision_mirror.counted_records(plan, ORG, COLLECTION, MIRROR, [KEY])
+        assert [r.memory_key for r in held] == [KEY]
+        assert not request_work.mirror_marked()
+        assert request_work.served_items() == []
+    assert seen.reads == [
+        ("records", True, False),
+        ("plan", True, True),
+        ("plan", True, True),
+        ("records", True, False),
+    ]
+    # Each check is handed the plan its read prepared, and a report's two checks share one.
+    assert seen.checked == [seen.plans[0], seen.plans[1], seen.plans[1]]
+
+
+@pytest.mark.parametrize("where", ["plan", "copy check", "decision check"])
+async def test_a_failed_plan_fails_a_count_and_admits_none_to_a_read_that_serves(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Fails when a check that counts reads a plan whose read failed, when it was
+    prepared or during a check, as one that admits nothing, which a report would store as
+    a refusal, or when a read that serves the decisions answers anything but none for it,
+    as every mirror read fails closed."""
+    from server.core.errors import BackendUnavailableError
+
+    _checked_plan(
+        monkeypatch,
+        unread=where == "plan",
+        fails={"copy check": 1, "decision check": 2}.get(where, 0),
+    )
+    per_item_scope.bind(DASHBOARD)
+    with pytest.raises(BackendUnavailableError):
+        plan = await decision_mirror.counting_plan(ORG, COLLECTION)
+        await decision_mirror.counted_copies(plan, COLLECTION, [ITEM_AT])
+        await decision_mirror.counted_records(plan, ORG, COLLECTION, MIRROR, [KEY])
+    if where == "plan":
+        with pytest.raises(BackendUnavailableError):
+            await decision_mirror.admitted_keys(ORG, COLLECTION, MIRROR, [KEY], counting=True)
+        assert await decision_mirror.admitted_keys(ORG, COLLECTION, MIRROR, [KEY]) == set()
+
+
+async def test_no_counting_plan_admits_nothing_and_reads_no_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a count under no plan, as for a caller whose plan binds no source, checks
+    a copy, reads a record of the mirror, or admits anything."""
+    seen = _checked_plan(monkeypatch)
+    assert await decision_mirror.counted_copies(None, COLLECTION, [ITEM_AT]) == set()
+    assert await decision_mirror.counted_records(None, ORG, COLLECTION, MIRROR, [KEY]) == []
+    assert (seen.reads, seen.checked) == ([], [])
 
 
 @pytest.mark.parametrize("past", [False, True])
@@ -942,6 +1063,57 @@ async def test_a_per_item_get_reads_in_the_mirror_and_audits_under_the_collectio
     assert out.source_resource_id == citation_prefix(COLLECTION, ITEM_SERVED) + "Rollout"
     assert (read, answered) == ([MIRROR], [(MIRROR, COLLECTION, ITEM)])
     assert MIRROR not in out.model_dump_json()
+
+
+@pytest.mark.parametrize("op", ["memory.get", "memory.list"])
+async def test_a_served_per_item_decision_is_recorded_in_no_exposure_row(
+    monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when memory.get or memory.list records a per-item decision it serves in the
+    collection's exposure ledger, whose counts `memory.exposure_summary` gives the
+    collection's admins, whom the decision's item list may leave out; or when it stops
+    recording the collection's own rows."""
+    from server.memory.api.models_crud import (
+        MemoryGetInput,
+        MemoryGetOutput,
+        MemoryListInput,
+        MemoryListOutput,
+        _MemoryListEntry,
+    )
+    from server.memory.app import exposure_ledger, handlers, query
+
+    exposed: list[tuple[str, str, list[str]]] = []
+    monkeypatch.setattr(
+        exposure_ledger,
+        "record_exposure",
+        lambda **row: exposed.append((row["operation"], row["namespace"], row["keys"])),
+    )
+
+    async def get(input: Any, **_: Any) -> MemoryGetOutput:
+        per_item = input.memory_key == KEY
+        return MemoryGetOutput(found=True, access=decision_mirror.PER_ITEM if per_item else "")
+
+    def entry(key: str, access: str) -> _MemoryListEntry:
+        return _MemoryListEntry(
+            memory_key=key, access=access, memory_type="decision", confidence=1.0, version=1,
+            created_at=AT,
+        )  # fmt: skip
+
+    async def listed(input: Any, decision_filter: Any, *, code_states: bool) -> MemoryListOutput:
+        entries = [entry("decision:own", ""), entry(KEY, decision_mirror.PER_ITEM)]
+        return MemoryListOutput(entries=entries, truncated=False)
+
+    monkeypatch.setattr(handlers, "_handle_memory_get", get)
+    monkeypatch.setattr(query, "_handle_memory_list", listed)
+    monkeypatch.setattr(query, "_cap_viewer_list_limit", lambda i: i)
+    if op == "memory.get":
+        for key in (KEY, "decision:own"):
+            await handlers.handle_memory_get(
+                MemoryGetInput(org=ORG, namespace=COLLECTION, memory_key=key)
+            )
+    else:
+        await query.handle_memory_list(MemoryListInput(org=ORG, namespace=COLLECTION, agent="a"))
+    assert exposed == [(op, COLLECTION, ["decision:own"])]
 
 
 # Record times a minute apart, as epoch nanoseconds, oldest first.

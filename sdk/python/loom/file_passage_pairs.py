@@ -136,7 +136,7 @@ class _Partner:
     edge: Link | None
     specific: bool
     grounded: bool
-    incoming: bool
+    competing_call: bool
 
     @property
     def rank(self) -> float:
@@ -169,12 +169,32 @@ def _action_gain(
     return (usable - current.score) * challenger / candidate.score
 
 
-def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ...]) -> _Partner:
+def _both_at_call(caller: _File, edge: Link, distinct: tuple[Set[bytes], Set[bytes]]) -> bool:
+    """One call window must support both winning passages and distinguish the questions."""
+    if caller.left.code_terms.isdisjoint(distinct[0]) or caller.right.code_terms.isdisjoint(
+        distinct[1]
+    ):
+        return False
+    sites = edge.left if edge.from_left else edge.right
+    return any(
+        i in caller.left.supported and i in caller.right.supported
+        for lo, hi in sites
+        for i in range(lo, hi)
+    )
+
+
+def _partner(
+    lead: _File,
+    other: _File,
+    words: Set[bytes],
+    distinct: tuple[Set[bytes], Set[bytes]],
+    edges: tuple[Link, ...],
+) -> _Partner:
     a, b = (lead, other) if lead.whole.path < other.whole.path else (other, lead)
     strength = 0.0
     winner = None
     specific = False
-    incoming = False
+    competing_call = False
     for edge in edges:
         if edge.kind == "construct":
             continue
@@ -192,7 +212,12 @@ def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ..
             continue
         # A stronger state link or reverse call can also connect these files.
         if edge.kind == "typed" and (edge.b if edge.from_left else edge.a) == lead.whole.path:
-            incoming = True
+            # When a single target passage covers both actions, the caller
+            # needs the same support in a passage containing this call.
+            if lead.left.supported.isdisjoint(lead.right.supported) or _both_at_call(
+                other, edge, distinct
+            ):
+                competing_call = True
         if weight > strength:
             strength, winner = weight, edge
             specific = edge.kind == "state" or (edge.kind == "typed" and hit)
@@ -223,7 +248,7 @@ def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ..
                 _action_gain(lead.right, other.right, lead.second, other.second, sites),
             )
             grounded = gain > 0
-    return _Partner(other, support, gain, strength, winner, specific, grounded, incoming)
+    return _Partner(other, support, gain, strength, winner, specific, grounded, competing_call)
 
 
 def _ambiguous_caller(lead: _File, best: _Partner, others: list[_Partner], links: Links) -> bool:
@@ -323,12 +348,10 @@ def _choose(
         and min(lead.first, lead.second) >= 0.4
         and min(lead.left.local, lead.right.local) > 0
     ):
-        # A caller that explains the symptom may supply one of the actions.
-        # Two isolated code words in its target cannot settle both.
-        if (
-            lead.left.local == lead.right.local == 1
-            and lead.left.supported.isdisjoint(lead.right.supported)
-            and any(peer.file.context > 0 and peer.incoming for peer in ranked)
+        # One word per question cannot distinguish a helper from a caller
+        # that also explains the observation.
+        if lead.left.local == lead.right.local == 1 and any(
+            p.file.context > 0 and p.competing_call for p in ranked
         ):
             return ()
         return (lead.whole.path,)
@@ -374,7 +397,7 @@ def select(
         for path, row in files.items():
             if row is not lead:
                 lo, hi = sorted((lead.whole.path, path))
-                partners.append(_partner(lead, row, words, links.get((lo, hi), ())))
+                partners.append(_partner(lead, row, words, distinct, links.get((lo, hi), ())))
         chosen = _choose(
             lead,
             partners,

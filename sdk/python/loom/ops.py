@@ -9607,7 +9607,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "stale": "",
         "audience": "audience",
     },
-    "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
+    "knowledge.ingest": {
+        "mail_source": "",
+        "mailbox": "",
+        "own_mail": "",
+        "recheck_hidden": "",
+        "transcription": "",
+    },
     "knowledge.outline": {"include_hidden": "", "reply_offset": "", "audience": "audience"},
     "knowledge.search": {
         "citation_prior": "",
@@ -27077,6 +27083,9 @@ class KnowledgeIngestInput(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    mailbox: NotRequired[str]
+    mail_source: NotRequired[str]
+    own_mail: NotRequired[bool]
     recheck_hidden: NotRequired[bool]
 
 
@@ -27120,6 +27129,9 @@ class KnowledgeIngestBody(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    mailbox: NotRequired[str]
+    mail_source: NotRequired[str]
+    own_mail: NotRequired[bool]
     recheck_hidden: NotRequired[bool]
 
 
@@ -34531,6 +34543,7 @@ class KnowledgeSuitesDecisionSampleOutput(TypedDict, total=False):
     by_source: NotRequired[dict[str, "SourceFigures"]]
     below_gate: NotRequired[list[str]]
     reported_at: NotRequired[Optional[str]]
+    per_item_counted: NotRequired[int]
     public_default_origins: NotRequired[list[str]]
 
 
@@ -41710,6 +41723,16 @@ class ProposalPolicy(TypedDict, total=False):
     min_passes: NotRequired[int]
     max_fails: NotRequired[int]
     reject_after_fails: NotRequired[int]
+    promotion: NotRequired[Optional["TeamPromotion"]]
+
+
+class TeamPromotion(TypedDict, total=False):
+    "Publish eligible team copies on a passing grade. Omit to keep review manual."
+
+    key_prefix: Required[str]
+    topic: Required[str]
+    min_passes: NotRequired[int]
+    min_contributors: NotRequired[int]
 
 
 class MemoryProvenanceInput(TypedDict, total=False):

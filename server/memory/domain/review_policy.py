@@ -17,6 +17,7 @@ from server.core.errors import AuthInsufficientError, OverloadedError
 from server.core.naming import is_shadow
 from server.core.principals import HUMAN_PREFIX
 from server.memory.domain.proposal_review import (
+    is_automatic,
     other_name,
     permitted,
     row_field,
@@ -291,7 +292,7 @@ def enforce_policy(
         scope = rule_scope(row)
         if scope not in rules:
             raise OverloadedError(RULE_UNREAD, retry_after_s=1)
-        if is_person(writer) and rules[scope] != WRITER_PROPOSALS:
+        if not is_automatic() and is_person(writer) and rules[scope] != WRITER_PROPOSALS:
             continue
         if not rule_on(rules[scope]):
             continue
@@ -299,7 +300,7 @@ def enforce_policy(
         target = heads.get(other_name(row_identity(row))) if compared(row, rules) else None
         if any(is_served(h) and served_sha256(h) == served_sha256(row) for h in (head, target)):
             continue
-        if permitted(head, row):
+        if not is_automatic() and permitted(head, row):
             continue
         message = MEMBER_REQUIRED if rules[scope] == WRITER_PROPOSALS else REVIEW_REQUIRED
         raise AuthInsufficientError(message, reason="review_required")
@@ -408,6 +409,12 @@ ROUTES: tuple[Route, ...] = (
         "the shared scope with 403 review_required",
     ),
     Route(
+        COMMIT_CHECK,
+        ("run.grade",),
+        "records the grade. A team promotion rule may publish a matching copy only "
+        "when neither review rule holds it at commit.",
+    ),
+    Route(
         OP_REFUSAL,
         ("learnings.review", "memory.promote"),
         "adds a row to the shared tier, or promotes a candidate: refused before the first "
@@ -459,7 +466,6 @@ ROUTES: tuple[Route, ...] = (
             "memory.unpin",
             "memory.verify",
             "observe.crystallize",
-            "run.grade",
             "run.retract_credit",
             "stewardship.review",
         ),
