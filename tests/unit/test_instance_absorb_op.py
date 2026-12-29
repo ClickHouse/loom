@@ -2446,6 +2446,7 @@ def test_rename_requires_one_clickhouse_org_and_a_distinct_name() -> None:
         "decision_mining_spend",
         "learnings_queue",
         "corrections",
+        "memory_user_corrections",
         "categories",
         "memory_categories",
     ],
@@ -2525,3 +2526,23 @@ def test_another_deployments_rename_names_the_org_to_bring(
     assert "acme as west" in advice
     assert "--org west" in advice
     assert "--org acme" not in advice
+
+
+def test_a_last_fence_does_not_send_the_operator_to_the_wrong_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ia, "_landed_rows", lambda *args: [])
+    monkeypatch.setattr(cc, "begun_absorbs", lambda *args: {})
+    checked = _checked(held=("acme", "later"))
+    refusal = ia._Taken(
+        "another deployment took every org",
+        "use its stores",
+        at=_TAKEN_AT,
+        rename=("later", "east"),
+    )
+    for selected in (["acme"], ["acme", "later"]):
+        advice = str(ia._taken_elsewhere(checked, "absorb:d:*", refusal, selected=selected))
+        assert "each selected org" in advice
+        assert "--org east" not in advice
+    advice = str(ia._taken_elsewhere(checked, "absorb:d:later", refusal, selected=["later"]))
+    assert "--org east" in advice

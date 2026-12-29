@@ -76,14 +76,22 @@ class _Taken(AbsorbRefused):
     ) -> None:
         if rename:
             old, new = rename
-            fact = f"{fact}. That deployment received {old} as {new}"
-            advice = f"{advice}. To bring {old} from that deployment, select `--org {new}`"
+            fact = f"{fact}. That pass brought {old} as {new}"
         super().__init__(f"{fact}{sep}{advice}")
         self.fact = fact
         self.advice = advice
         self.at = at
         self.orgs = orgs
         self.rename = rename
+
+    def recovery(self, selected: Sequence[str]) -> str:
+        """A whole-source fence can name only the last of several renames."""
+        if not self.rename:
+            return str(self)
+        old, new = self.rename
+        if set(selected) == {old}:
+            return f"{self}. To bring {old} from that deployment, select `--org {new}`"
+        return f"{self}. Check the destination name of each selected org in its own absorb record"
 
 
 Say = Callable[[str], None]
@@ -533,7 +541,7 @@ def _absorb_checked(
             raise checked.moved_away
         _refuse_absorbed_elsewhere(checked, named)
     except _Taken as e:
-        raise _taken_elsewhere(checked, absorb_id, e) from None
+        raise _taken_elsewhere(checked, absorb_id, e, selected=named) from None
     done = cc.recorded(dst, target.database, absorb_id)
     if not done:
         _refuse_unheld(request.orgs, checked, absorb_id)
@@ -1187,7 +1195,9 @@ def _abandon_line(absorb_id: str) -> str:
     )
 
 
-def _taken_elsewhere(checked: _Checked, absorb_id: str, refused: _Taken) -> AbsorbRefused:
+def _taken_elsewhere(
+    checked: _Checked, absorb_id: str, refused: _Taken, *, selected: Sequence[str] = ()
+) -> AbsorbRefused:
     """`refused`, a refusal of a source or orgs another deployment took, with what to do
     here. Where this deployment serves any of those orgs from the source as well
     (`_served_from`), the deletion of each on one of the two deployments, in place of the
@@ -1200,7 +1210,8 @@ def _taken_elsewhere(checked: _Checked, absorb_id: str, refused: _Taken) -> Abso
         o for o in _served_from(checked, absorb_id, refused, landed) if taken is None or o in taken
     ]
     if not both:
-        return AbsorbRefused(f"{refused}{_abandon_hint(checked, absorb_id)}")
+        advice = refused.recovery(selected or checked.held_there)
+        return AbsorbRefused(f"{advice}{_abandon_hint(checked, absorb_id)}")
     mapped = dict(pair for row, _ in landed if (pair := _rename(row["move_id"])))
     if refused.rename or any(o in mapped for o in both):
         names = ", ".join(f"{o} as {mapped[o]}" if o in mapped else o for o in both)
@@ -1364,6 +1375,8 @@ def _check_rename(src: Any, database: str, org: str) -> None:
         "decision_mining_spend": upload,
         "learnings_queue": "source_kind IN {draft_kinds:Array(String)}",
         "corrections": "1",
+        # Replayed turns use the org to find the user's original decision.
+        "memory_user_corrections": "1",
         # Re-registering a category computes its id from the org and name.
         "categories": "1",
         "memory_categories": "1",
@@ -1540,7 +1553,9 @@ class _Landing:
             _refuse_moved_away(src, source.database, dst, target.database)
             _refuse_absorbed_elsewhere(self.checked, self.source_orgs)
         except _Taken as e:
-            raise _taken_elsewhere(self.checked, self.absorb_id, e) from None
+            raise _taken_elsewhere(
+                self.checked, self.absorb_id, e, selected=self.source_orgs
+            ) from None
 
     def _revocations(self, say: Say, held: list[str]) -> None:
         """With ClickHouse alone, copy the orgs' token revocations before the identity
