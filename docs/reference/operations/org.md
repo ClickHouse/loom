@@ -430,7 +430,7 @@ The org's current setting; enabled and unlocked when it was never set.
 
 The org's owner address, '' when it has none.
 
-`POST /v1/org.owner.get` · not served over MCP · role `org_admin` · idempotent · experimental
+`POST /v1/org.owner.get` · not served over MCP · role `org_admin` · idempotent, no replay · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

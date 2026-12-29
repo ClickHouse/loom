@@ -7619,6 +7619,7 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         False,
+        replays=False,
     ),
     "org.owner.set": OpSpec(
         "org.owner.set",

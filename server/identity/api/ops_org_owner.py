@@ -23,6 +23,8 @@ OPERATIONS: list[Operation] = [
         skip_namespace_authz=True,
         maturity="experimental",
         idempotent=True,
+        # The answer names a person's address, which the replay cache would keep a copy of.
+        replays=False,
     ),
     # An org admin's own token (`authz.holds_org_admin`): a platform admin's is refused.
     Operation(
