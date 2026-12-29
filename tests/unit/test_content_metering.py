@@ -810,7 +810,7 @@ async def test_what_the_batches_commit_counts_until_the_next_read(
     assert quotas.reads == []
 
 
-async def test_a_batch_adds_nothing_to_a_read_that_landed_while_it_committed(
+async def test_a_read_that_landed_while_a_batch_committed_gets_only_its_fall_in_documents(
     quotas: Quotas,
 ) -> None:
     """A read that lands after the batch took `last_read`, before its first insert, may

@@ -988,27 +988,44 @@ async def test_a_batch_counts_toward_its_orgs_quota_once_it_commits(
     assert await cw.run(b, [_write("doc://b")]) == [Refusal.QUOTA_DOCUMENTS]
 
 
-@pytest.mark.parametrize("op", [Op.WRITE, Op.DELETE])
-async def test_a_batch_adds_nothing_to_a_read_that_lands_while_it_commits(
-    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, op: Op
+_WRITTEN = cm.Usage(documents=10, written_bytes=cm.entry_bytes(_write()))
+_DELETE = Entry("doc://b", Op.DELETE, over=Read(100, cb.head_version(1, 1)), content_version=100)
+
+
+@pytest.mark.parametrize(
+    ("entry", "seeded", "landed", "usage_after", "next_write"),
+    [
+        # The read counts the new document and its bytes already.
+        pytest.param(
+            _write(), cm.Usage(documents=9), _WRITTEN, _WRITTEN, Refusal.QUOTA_DOCUMENTS, id="write"
+        ),
+        # The read still counts the deleted document.
+        pytest.param(
+            _DELETE,
+            cm.Usage(documents=10),
+            cm.Usage(documents=10),
+            cm.Usage(documents=9),
+            None,
+            id="delete",
+        ),
+    ],
+)
+async def test_a_read_that_lands_while_a_batch_commits_gets_only_its_fall_in_documents(
+    fakes: _Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    entry: Entry,
+    seeded: cm.Usage,
+    landed: cm.Usage,
+    usage_after: cm.Usage,
+    next_write: Refusal | None,
 ) -> None:
     """The read due at the batch's check runs beside its commit, so it may count the batch's
     `metering` rows or not. Once it lands, the batch adds no document or byte to it and a
     deletion still takes its document off: both err toward admitting, so an org at its
     documents limit that deletes a document has room for a new one."""
     org_quota.set_limit("acme", org_quota.DOCUMENTS, 10)
-    if op is Op.WRITE:
-        entry = _write()
-        size = cm.entry_bytes(entry)
-        # The read counts the new document and its bytes already.
-        seeded, landed = cm.Usage(documents=9), cm.Usage(documents=10, written_bytes=size)
-        after, then = landed, [Refusal.QUOTA_DOCUMENTS]
-    else:
-        fakes.heads = [_head(100, cb.head_version(1, 1))]
-        entry = Entry(URI, Op.DELETE, over=Read(100, cb.head_version(1, 1)), content_version=100)
-        # The read still counts the deleted document.
-        seeded = landed = cm.Usage(documents=10)
-        after, then = cm.Usage(documents=9), [None]
+    # The deletion's live head; the write's document is new.
+    fakes.heads = [_head(100, cb.head_version(1, 1), uri="doc://b")]
     content_quotas.seed("acme", seeded)
     content_quotas._of("acme").due = 0.0
     metered = asyncio.Event()
@@ -1029,8 +1046,8 @@ async def test_a_batch_adds_nothing_to_a_read_that_lands_while_it_commits(
     monkeypatch.setattr(shard_writes, "insert", heads_after_the_read)
     b = _bucket()
     assert await cw.run(b, [entry]) == [None]
-    assert content_quotas._of("acme").usage == after
-    assert await cw.run(b, [_write("doc://b")]) == then
+    assert content_quotas._of("acme").usage == usage_after
+    assert await cw.run(b, [_write("doc://c")]) == [next_write]
 
 
 async def test_the_byte_quota_refuses_a_write_and_admits_a_deletion(
