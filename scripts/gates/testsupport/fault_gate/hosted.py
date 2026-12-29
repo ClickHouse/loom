@@ -724,15 +724,11 @@ class HostedRunner(Runner):
         self.fact(f"held_{int(delay_s)}s", self._counts("ch", "delayed") - self.delays)
 
     async def drop_guarded_insert(self) -> None:
-        self.drops = self._counts("ch", "drops")
+        self.drops = self._drops()
         await self.set_mode("ch", "drop_response", match=GUARDED.decode())
 
-    async def wait_dropped(self) -> None:
-        for _ in range(600):  # a minute at most
-            if self._counts("ch", "drops") != self.drops:
-                break
-            await asyncio.sleep(0.1)
-        await self.ch_pass()
+    def _drops(self) -> int:
+        return self._counts("ch", "drops")
 
     async def check_late_sends(self) -> None:
         """No publication insert that started after its deadline wrote a row, on any of the

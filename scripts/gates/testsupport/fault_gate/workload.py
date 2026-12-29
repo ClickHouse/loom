@@ -35,9 +35,9 @@ AGENT = "fg"
 PERSON = ("Ana Ruiz", "ana.ruiz@example.com")
 OTHER = ("Ben Ortiz", "ben.ortiz@example.com")
 REQUESTER = "fault-gate"
-# What a runner's four CPUs answer, over every org: past that rate the servers refuse nearly
-# every request, and the run acknowledges fewer writes, not more. The probe
-# (`Workload._probe`) adds its searches once erasures complete.
+# Over every org. At 20 of each a runner's four CPUs were overloaded: the servers refused
+# nearly every request, so the run acknowledged fewer writes, not more. One of each leaves
+# room for a fault's catch-up and the searches `Workload._probe` adds once erasures complete.
 WRITES_PER_S = 1.0
 READS_PER_S = 1.0
 # Requests one org may have in flight, so a stalled store does not pile up thousands.
@@ -99,9 +99,26 @@ class Answer:
         """Whether to send the call again. A 500 is a failure, not a refusal."""
         return self.status in (0, 429, 502, 503, 504) or self.retryable
 
+    @property
+    def given_up(self) -> bool:
+        """Whether the client or a proxy stopped waiting, so a server may still run the call."""
+        return self.status in (0, 504) and not self.unsent
+
+    @property
+    def lost(self) -> bool:
+        """Whether a server may have done the call though its answer does not say so."""
+        refused = not self.unknown and (400 <= self.status < 500 or self.status == 503)
+        return not (self.unsent or refused or 200 <= self.status < 300)
+
     def __str__(self) -> str:
         said = f"{self.status} {self.code}"
         return f"{said} ({self.error})" if self.error else said
+
+
+def refused_for_good(a: Answer | Write) -> bool:
+    """Whether the server refused the call for what it says: sent again, it would be refused
+    again."""
+    return 400 <= a.status < 500 and a.status != 429 and not a.retryable
 
 
 def sign_as_the_servers(root: str = schedule.JWT_SECRET) -> None:
@@ -367,7 +384,7 @@ class Workload:
     def _record(self, w: Write, a: Answer) -> None:
         w.answered = time.time()
         w.status, w.code, w.committed, w.unknown_outcome = a.status, a.code, a.committed, a.unknown
-        w.retryable = a.retryable
+        w.retryable, w.given_up, w.lost = a.retryable, a.given_up, a.lost
         self.ledger.writes.append(w)
         if w.op in oracle.MEMORY_WRITES:
             self._of_key[w.ident()].append(w)
@@ -784,13 +801,11 @@ class Workload:
                     "failed": a.status == 500,
                 }
             )
-            final = 400 <= a.status < 500 and a.status != 429 and not a.retryable
-            answered = not a.unknown and (400 <= a.status < 500 or a.status == 503)
-            unsure = not (a.unsent or answered)
-            lost = lost or unsure
+            lost = lost or a.lost
+            final = refused_for_good(a)
             if final and not lost:
                 break
-            again = time.monotonic() + (LOST_S if unsure else 0.0)
+            again = time.monotonic() + (LOST_S if a.lost else 0.0)
             # The list answers for the last request too, and for an earlier one whose answer
             # was lost.
             until = max(end, time.monotonic() + RESEND_S)
@@ -1143,13 +1158,12 @@ class Workload:
         run would go on to judge a store that holds next to nothing. memory.bulk_set answers
         200 and names a refused entry's reason in its verdict."""
         for w in self.ledger.writes[self._checked :]:
-            refused = 400 <= w.status < 500 and w.status != 429 and not w.retryable
             if w.op == "memory.bulk_set":
                 skipped = any(n.startswith("skipped_") or n == "rejected_pinned" for n in w.lists)
                 nowhere = skipped or not (w.version or w.lists or w.keeper)
             else:
                 nowhere = not w.stored
-            if refused or (w.status == 200 and nowhere):
+            if refused_for_good(w) or (w.status == 200 and nowhere):
                 raise RuntimeError(
                     f"the preload's {w.op} of {w.org}/{w.namespace}/{w.key} was refused:"
                     f" {w.status} {w.code or w.verdict or ', '.join(w.lists)}"

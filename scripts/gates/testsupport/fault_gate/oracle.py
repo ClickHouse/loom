@@ -36,6 +36,8 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from server.core.rmt_carry import send_bound_s
+from server.core.write_deadline import DEADLINE_S
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
 from server.erasure.domain.scopes import SESSION_NAMESPACE_COLUMNS, session_columns
 
@@ -85,6 +87,11 @@ class Write:
     committed: bool | None = None
     unknown_outcome: bool = False
     retryable: bool = False
+    # Its client or a proxy stopped waiting, so a server may still be running it.
+    given_up: bool = False
+    # A server may have done it, though its answer does not say so: narrower than `unknown`,
+    # which takes a plain 503 too.
+    lost: bool = False
     version: int = 0
     memory_id: str = ""
     row_status: str = ""
@@ -116,6 +123,11 @@ class Write:
         if self.acknowledged():
             return False
         return self.status == 0 or self.unknown_outcome or self.status >= 500
+
+    def open_until(self) -> float:
+        """The last moment it may have landed: its answer, or for one given up on, the last
+        moment a server lets an admitted call start a write, and that write's own bound."""
+        return self.answered + (DEADLINE_S + send_bound_s() if self.given_up else 0.0)
 
     def ident(self, key: str | None = None) -> Ident:
         return (
@@ -418,7 +430,7 @@ def open_after(ws: Sequence[Write], after: Write) -> list[Write]:
     return [
         u
         for u in ws
-        if u is not after and (u.unknown() or u.pending()) and u.answered >= after.sent - 1.0
+        if u is not after and (u.unknown() or u.pending()) and u.open_until() >= after.sent - 1.0
     ]
 
 
@@ -698,7 +710,7 @@ def replayed_documents(reads: Sequence[Read], writes: Sequence[Write], report: R
             floor = max(acked, key=lambda u: u.sent)
             # Any revision still open when the floor was sent, or sent since, may have landed
             # last.
-            candidates = [u for u in ws if u.answered >= floor.sent and u.sent < r.answered]
+            candidates = [u for u in ws if u.open_until() >= floor.sent and u.sent < r.answered]
             if w.id in {u.id for u in candidates}:
                 continue
             report.add("I1", read_ref(r), f"served {w.sentinel} of {w.key} after {floor.sentinel}")
@@ -841,9 +853,18 @@ def invariant_2(
                 )
     for row in snapshot.unreadable:
         report.add("I2", row, "a sealed row in a table read as text")
+    # A write its client gave up on before the request may land once the saga is done, as no
+    # erasure refuses a write admitted before it. A covered write's rows are found above.
+    open_at_cut = {
+        str(e.id)
+        for e in erasures
+        if any(w.given_up and e.holds(w) and w.sent < e.t_send < w.open_until() for w in writes)
+    }
     for scope, tables in snapshot.residue.items():
         for table, count in tables.items():
-            if count:
+            if count and scope.split()[-1] in open_at_cut:
+                report.notes.append(f"{scope}: {count} rows in {table}, a write open at its cut")
+            elif count:
                 report.add("I2", scope, f"{count} rows left in {table}")
 
 

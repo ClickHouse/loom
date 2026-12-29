@@ -130,6 +130,13 @@ class Runner:
         if phase.budget_min and took > phase.budget_min:
             self.report["overruns"].append(f"{phase.name}: {took:.1f} min of {phase.budget_min}")
 
+    def exit_code(self) -> int:
+        """The finished run's exit code: 1 for a violation, a phase past its budget or a fault
+        that proved nothing."""
+        self.report["unproven"] = unproven(stop_times_of(self), len(self.wl.judged))
+        violations = any(o["violations"] for o in self.report["oracles"])
+        return int(bool(violations or self.report["overruns"] or self.report["unproven"]))
+
     async def opened(self, fault: str) -> None:
         """Called as `fault` opens, before the step that starts it."""
 
@@ -309,16 +316,19 @@ class Runner:
 
     async def drop_guarded_insert(self) -> None:
         """The response to the next guarded insert dropped, so its sender retries it."""
-        self.drops = sum(p.drops for p in self._ch_proxies())
+        self.drops = self._drops()
         for p in self._ch_proxies():
             self.d.proxies.set(p, "drop_response", match=GUARDED)
 
     async def wait_dropped(self) -> None:
         for _ in range(600):  # a minute at most
-            if sum(p.drops for p in self._ch_proxies()) != self.drops:
-                break
+            if self._drops() != self.drops:
+                return await self.ch_pass()
             await asyncio.sleep(0.1)
-        await self.ch_pass()
+        raise GateError("F2.drop: no guarded insert's response was dropped in a minute")
+
+    def _drops(self) -> int:
+        return sum(p.drops for p in self._ch_proxies())
 
     async def check_late_sends(self) -> None:
         """No guarded insert (a publication insert, or under ClickHouse-only a leased one)
@@ -914,8 +924,8 @@ def stop_times(
             "stop_s": round(stop, 1),
             "5xx": codes,
             "acknowledged": sum(w.acknowledged() for w in met),
-            "unknown_outcome": sum(w.unknown() for w in met),
-            "refused": sum(not (w.acknowledged() or w.unknown()) for w in met),
+            "unknown_outcome": sum(w.lost and not w.acknowledged() for w in met),
+            "refused": sum(not (w.acknowledged() or w.lost) for w in met),
             "key_reads_judged": sum(start <= at <= healed for at in judged),
             "erasures_taken_after_heal": [
                 e.scope_type for e in asked if e.accepted and e.accepted > healed
@@ -925,9 +935,33 @@ def stop_times(
     return out
 
 
+def stop_times_of(runner: Runner) -> dict[str, Any]:
+    ledger = runner.wl.ledger
+    return stop_times(runner.marks, ledger.writes, ledger.erasures, runner.wl.judged)
+
+
+def unproven(met: Mapping[str, Mapping[str, Any]], judged: int) -> list[str]:
+    """What a run without a violation still did not test: a fault (`stop_times`) every write
+    of which was refused or that met none, and a run that judged no read of a key for its
+    version (`judged`). F2.drop is left out: `wait_dropped` fails unless it met an insert, and
+    it heals at that insert, so few writes fall in it. Reads are counted over the run, since a
+    fault can refuse every read."""
+    out = [
+        f"{fault}: no write was acknowledged or left unknown while it held"
+        for fault, m in met.items()
+        if fault != "F2.drop" and not m["acknowledged"] + m["unknown_outcome"]
+    ]
+    return out if judged else [*out, "no read of a key owed an acknowledged version"]
+
+
 def write_artifact(path: Path, runner: Runner) -> None:
-    """The report, with each erasure request a server answered with an error of its own: the
-    gate sends one again, since its saga may exist, so nothing else would show it."""
+    """The report, with each fault's stop times and each erasure request a server answered with
+    an error of its own: the gate sends one again, since its saga may exist, so nothing else
+    would show it."""
     failed = [a for a in runner.wl.ledger.other if a.get("failed")]
-    report = {**runner.report, "erasure_requests_failed": failed}
+    report = {
+        **runner.report,
+        "stop_times": stop_times_of(runner),
+        "erasure_requests_failed": failed,
+    }
     path.write_text(json.dumps(report, indent=2, default=str))

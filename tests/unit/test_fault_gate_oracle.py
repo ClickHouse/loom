@@ -39,6 +39,8 @@ from scripts.gates.testsupport.fault_gate.oracle import (
     unfound,
 )
 from server.core import pg_code_repos, pg_registry, seal
+from server.core.rmt_carry import send_bound_s
+from server.core.write_deadline import DEADLINE_S
 from server.erasure.app import saga_steps
 from server.erasure.store import census, mutations
 from tests.integration import _stores
@@ -277,6 +279,21 @@ def test_the_extractors_rewrites_are_the_first_versions_of_a_text_with_entities(
     assert [json.loads(line) for line in asked[0].splitlines()] == [list(_ident("k-1"))]
     snap = Snapshot(extracted=extracted)
     assert child.load(json.loads(json.dumps(child.dump(snap)))).extracted == snap.extracted
+
+
+def test_a_write_given_up_on_may_land_after_a_later_one() -> None:
+    """A server may start a write until its deadline after it admitted the call, so one whose
+    client stopped waiting can replace a write sent since. Past the deadline it cannot."""
+    world = _world()
+    slow = _set(3, "k-3", at=0.0, answered=60.0, status=0, version=0, memory_id="")
+    last = _set(4, "k-3", at=300.0, version=300_050_000_000)
+    world.writes += [slow, last]
+    world.stored(slow, version=310_000_000_000)
+    _fails(world, "I1", "request 4")
+    slow.given_up = True
+    _passes(world)
+    last.sent = slow.answered + DEADLINE_S + send_bound_s() + 2.0
+    _fails(world, "I1", "request 4")
 
 
 def test_an_open_delete_explains_a_key_tombstoned_after_the_last_version() -> None:
@@ -550,6 +567,23 @@ def test_a_covered_sentinel_served_from_a_row_outside_the_scope_is_a_copy() -> N
     doc = Hit(A, NS, "https://docs.example.com/fg-a/ns-1/k-9", 0, ("fg:fg-a:1",))
     world.reads.append(Read(60, "knowledge.search", A, 130.0, 130.5, hits=(doc,)))
     _passes(world)
+
+
+def test_residue_of_a_write_open_at_the_cut_is_noted() -> None:
+    """No erasure refuses a write a server admitted before it, so one whose client gave up
+    first may land once the saga is done. The rest of the scopes still count zero."""
+    world = _world()
+    e = _erased(world)
+    world.snapshot.residue[str(e.id)] = {"loom.memory": 1}
+    _fails(world, "I2", str(e.id))
+    late = _set(9, "k-9", at=e.t_send - 70.0, status=0, version=0, memory_id="")
+    late.user_id = e.value
+    late.answered, late.given_up = e.t_send - 10.0, True
+    world.writes.append(late)
+    _passes(world)
+    late.answered = e.t_send - 10_000.0
+    late.sent = late.answered - 60.0
+    _fails(world, "I2", str(e.id))
 
 
 def test_residue_in_a_quiet_scope_fails() -> None:

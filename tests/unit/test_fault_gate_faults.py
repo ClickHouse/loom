@@ -8,6 +8,7 @@ the embedder while no server runs."""
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
 import sys
@@ -30,7 +31,7 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     ReplicatedDeployment,
     behind,
 )
-from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times, write_artifact
+from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times, unproven, write_artifact
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
 from scripts.gates.testsupport.fault_gate.workload import TIMEOUT_S, Workload
 from server.cli.journal_replay import PG_JOURNAL_RESTORED, REISSUE
@@ -38,10 +39,11 @@ from server.cli.restore_report import text_path
 from server.erasure.store import org_deletions
 
 
-def _write(n: int, sent: float, status: int) -> Write:
-    return Write(
-        n, "memory.set", "fg-a", "ns-1", "k-1", sent=sent, answered=sent + 0.5, status=status
-    )
+def _write(n: int, sent: float, status: int, **kw: Any) -> Write:
+    """One sent at `sent`; status 0 is an answer that never came unless `lost` says the
+    request was not sent."""
+    at = {"sent": sent, "answered": sent + 0.5, "lost": status == 0}
+    return Write(n, "memory.set", "fg-a", "ns-1", "k-1", status=status, **(at | kw))
 
 
 def test_stop_times_count_each_fault_within_its_own_window() -> None:
@@ -192,14 +194,70 @@ def test_a_replica_short_of_the_only_entry_of_a_log_is_behind() -> None:
     assert behind(busy, 1) == 1 and behind(busy, 2) == 0
 
 
+def test_a_run_fails_on_a_fault_no_write_met_and_on_no_judged_read() -> None:
+    marks = [
+        ("F1a", "open", 10.0),
+        ("F1a", "heal", 20.0),
+        ("F3", "open", 30.0),
+        ("F3", "heal", 40.0),
+    ]
+    marks += [("F2.drop", "open", 50.0), ("F2.drop", "heal", 50.1)]
+    # An answer of unknown outcome is a write the fault met; a refusal is none, nor is a
+    # request no server received.
+    writes = [_write(1, 12.0, 0), _write(2, 32.0, 429), _write(4, 33.0, 503)]
+    writes.append(_write(5, 34.0, 0, lost=False))
+    met = stop_times(marks, writes, [], [])
+    assert (met["F3"]["unknown_outcome"], met["F3"]["refused"]) == (0, 3)
+    unmet = "F3: no write was acknowledged or left unknown while it held"
+    assert unproven(met, 1) == [unmet]
+    assert unproven(met, 0) == [unmet, "no read of a key owed an acknowledged version"]
+
+    def code(writes: list[Write], **report: Any) -> int:
+        ledger = SimpleNamespace(writes=writes, erasures=[])
+        runner = Runner(cast(Any, None), cast(Any, SimpleNamespace(ledger=ledger, judged=[1.0])), 1)
+        runner.marks = marks
+        runner.report |= report
+        return runner.exit_code()
+
+    served = [*writes, _write(3, 33.0, 200)]
+    assert code(writes) == 1 and code(served) == 0
+    assert code(served, overruns=["F3"]) == 1
+    assert code(served, oracles=[{"violations": ["I1"]}]) == 1
+
+
+async def test_a_drop_that_met_no_insert_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def no_sleep(_: float) -> None:
+        return None
+
+    healed: list[bool] = []
+    proxy = SimpleNamespace(drops=3)
+
+    class _Runner(Runner):
+        def _ch_proxies(self) -> Any:
+            return [proxy]
+
+        async def ch_pass(self) -> None:
+            healed.append(True)
+
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+    runner = _Runner(cast(Any, None), cast(Any, None), 1)
+    runner.drops = 3
+    with pytest.raises(GateError, match="F2.drop"):
+        await runner.wait_dropped()
+    proxy.drops = 4
+    await runner.wait_dropped()
+    assert healed == [True]
+
+
 def test_the_report_names_an_erasure_request_the_server_failed(tmp_path: Path) -> None:
     """It is sent again, since its saga may exist, so nothing else would show the 500."""
     requests = [{"op": "erasure.request", "id": 1, "failed": True}, {"id": 2, "failed": False}]
-    ledger = SimpleNamespace(other=[*requests, {"op": "memory.delete"}])
-    runner = SimpleNamespace(report={"seed": 7}, wl=SimpleNamespace(ledger=ledger))
+    ledger = SimpleNamespace(other=[*requests, {"op": "memory.delete"}], writes=[], erasures=[])
+    wl = SimpleNamespace(ledger=ledger, judged=[])
+    runner = SimpleNamespace(report={"seed": 7}, marks=[], wl=wl)
     write_artifact(tmp_path / "report.json", cast(Runner, runner))
     report = json.loads((tmp_path / "report.json").read_text())
-    assert report == {"seed": 7, "erasure_requests_failed": requests[:1]}
+    assert report == {"seed": 7, "stop_times": {}, "erasure_requests_failed": requests[:1]}
 
 
 class _Logs(ClickHouseDeployment):
