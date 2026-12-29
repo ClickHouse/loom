@@ -120,6 +120,8 @@ class EvidenceItem:
     # meeting's words and keeps no class (`check_flags.check_lines`). The pack fences the
     # section that prints it (`context_layout.fence_section`). Never printed.
     copied: bool = False
+    # A relocation or dispute note belongs with the text. Never print one alone.
+    text_lead: str = ""
 
 
 @dataclass(frozen=True)
@@ -177,7 +179,7 @@ def _line(item: EvidenceItem) -> str:
     source = "" if item.source == "fact" else f" source={item.source}"
     labels = f"{source}{item.author}{_derived(item)}{date}{item.discussion_labels}{marker}{code}"
     rest = cut_mark(item.rest_call) if item.rest_call else ""
-    lead = served_label.lead(item.served_label) + item.names_lead
+    lead = served_label.lead(item.served_label) + item.names_lead + item.text_lead
     body = f"- [{label_part(item.citation)}{labels}] {lead}{item.text}{rest}"
     return one_item("\n".join([body, *item.after]))
 
@@ -248,7 +250,9 @@ def _snippet_shares(
                 reserved[i] = needs[i]
                 room -= needs[i]
             continue
-        label = replace(item, text="")
+        # A relocation note comes out of this hit's share, as when it was
+        # part of the excerpt. It must not shrink an earlier hit's share.
+        label = replace(item, text="", text_lead="")
         marked = replace(label, rest_call=item.rest_call or call)
         minimum = min(needs[i], _stored(_line(marked)) + SNIPPET_MIN)
         if minimum <= room or (room == available and _stored(_line(label)) + 3 <= room):
@@ -499,7 +503,13 @@ def pack_evidence(
             if not overflow_pointers:
                 break
             # Keep warnings and related claims with the evidence they qualify.
-            if item.whole or item.others or item.after or item.citation in followers:
+            if (
+                item.whole
+                or item.text_lead
+                or item.others
+                or item.after
+                or item.citation in followers
+            ):
                 continue
             if not fitted.add(item, pointer=True):
                 continue

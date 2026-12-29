@@ -2215,7 +2215,14 @@ def _hit_citation(h: Any, home: str) -> str:
 
 
 def _hit_evidence(
-    h: Any, home: str, *, group: str, score: float, author: str, changed_in: str = ""
+    h: Any,
+    home: str,
+    *,
+    group: str,
+    score: float,
+    author: str,
+    changed_in: str = "",
+    keep_move_note: bool = False,
 ) -> EvidenceItem:
     """A search hit as one line of a recalled section. Its section says which group it
     is capped in, the score it is ordered by, how its writer is named and whether the
@@ -2241,10 +2248,12 @@ def _hit_evidence(
         unconfirmed=served_label.unconfirmed_of(h),
     )
     checks = tuple(check_lines(getattr(h, "check_flags", None) or ()))
+    moved = _code_now(h, event or label.startswith(served_label.UPSTREAM_MARK))
     return EvidenceItem(
         citation=_hit_citation(h, home),
         whole=served_whole(h),
-        text=_code_now(h, event or label.startswith(served_label.UPSTREAM_MARK)) + served,
+        text_lead=moved if keep_move_note else "",
+        text=served if keep_move_note else moved + served,
         served_label=label,
         names_lead=replaced_names.lead(h),
         source=getattr(h, "source", "fact") or "fact",
@@ -2607,11 +2616,8 @@ def _put_memories(
             score=float(getattr(h, "rank_score", 0.0) or 0.0),
             author=_hit_author(actors, input, h, label=_writer_label),
             changed_in=session_change.changed_in(tags_of[id(h)]),
+            keep_move_note=input.overflow_pointers,
         )
-        # Snippet fitting can otherwise leave only the relocation note for a
-        # later hit reached by an overflow pointer.
-        if input.overflow_pointers and getattr(h, "code_moved", None):
-            item = replace(item, whole=True)
         section.add(item, h)
     room = _section_budget(input, "memories", st.default_section_tokens.get("memories", 300))
     if input.snippet_chars is not None:
@@ -2718,10 +2724,8 @@ class _MemoryLines:
         for hit, item, detail, lead, claims in zip(
             self.hits, self.items, details, leads, under, strict=True
         ):
-            # A lead alone would revive a claim omitted by snippet fitting.
-            line = item
-            if lead and item.text.strip():
-                line = replace(item, text=f"{lead} {item.text}", whole=True)
+            # A lead alone must not revive a claim omitted by snippet fitting.
+            line = replace(item, text_lead=f"{lead} {item.text_lead}") if lead else item
             if detail is not None and disputed(detail):
                 listed = tuple(
                     cited.get(o.memory_key) or f"memory:{home}/{o.memory_key}"
@@ -2852,9 +2856,8 @@ def _knowledge_item(
             f"knowledge:{h.namespace or input.namespace}/{h.source_uri}"
             + (f"#{h.section}" if getattr(h, "section", "") else "")
         ),
-        # Keep the note with its passage. A pointer would show only the note.
-        whole=h._lowered_by is not None,
-        text=f"{h.stale_note.strip()}\n{h.content}" if h._lowered_by is not None else h.content,
+        text_lead=f"{h.stale_note.strip()}\n" if h._lowered_by is not None else "",
+        text=h.content,
         source="knowledge",
         group=h.source_uri,
         # The passages come in served order, a stale one already moved below its fresh

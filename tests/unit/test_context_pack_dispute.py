@@ -468,6 +468,24 @@ async def test_overflow_does_not_print_a_move_note_cut_by_snippet_fitting(
     assert tight.item_receipts["memories"] == [Item(MEMORY, "n", A, 1)]
 
 
+async def test_move_note_does_not_take_room_from_an_earlier_snippet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = "active user churn rate for last month was 5%, while the annual rate was 11%."
+    moved = _hit(B, text="active user. " + "b" * 140)
+    moved.code_moved = [
+        CodeLink(code_namespace="n", state="moved", was_path="old.py", path="new.py")
+    ]
+    hits = [_hit(A, text=first), moved]
+    tight = await _memories(
+        monkeypatch, hits, tokens=80, snippet_chars=1000, overflow_pointers=True
+    )
+    section = tight.sections["memories"]
+    assert first in section
+    assert "(code moved: `old.py` is now `new.py`) active user." in section
+    assert len(tight.item_receipts["memories"]) == 2
+
+
 async def test_a_lead_is_measured_as_the_section_stores_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
