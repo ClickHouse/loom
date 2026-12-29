@@ -6,6 +6,8 @@ import userEvent from "@testing-library/user-event";
  *  behind them: it ends once every read scheduled before it has left and the answers that
  *  were ready are drawn, however late the runner is. */
 async function painted(): Promise<void> {
+  // On the first render the poll loads before it can schedule its own afterPaint.
+  await act(() => vi.dynamicImportSettled());
   await act(async () => {
     await new Promise<void>((resolve) => {
       afterPaint(resolve);
