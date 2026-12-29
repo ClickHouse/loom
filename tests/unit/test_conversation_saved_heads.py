@@ -541,8 +541,8 @@ async def test_list_thread_shows_each_messages_saver(monkeypatch) -> None:
 
 # --- the Postgres-mode mutation inventory --------------------------------------------------
 
-# A ClickHouse UPDATE whose table is a conversation table or the variable `table`, or a
-# text handed over as `mutation=`.
+# An `ALTER TABLE … UPDATE` or an `UPDATE … SET` whose table is a conversation table or
+# the variable `table`, or a text handed over as `mutation=`.
 _UPDATE = re.compile(
     r"ALTER\s+TABLE\s+(?:loom\.conversation(?:s|_embeddings)\b|\{+table\}+)\s+UPDATE\b"
     r"|\bUPDATE\s+(?:loom\.conversation(?:s|_embeddings)\b|\{+table\}+)\s+SET\b"
@@ -664,6 +664,9 @@ def test_a_literal_after_another_tables_alter_is_that_tables_command() -> None:
     or a comment, is no mutation's text of its own. One that follows either conversation
     table, a table in a replacement field, a table whose name ends in a replacement
     field, or a comma stays a mutation's text."""
+    # No space ends the `loom.conversation{rest}` literal, on purpose: the piece before
+    # the field is then the last text the literal holds, and a walker that kept it past
+    # the field would read `loom.conversation` as the table and join the next literal.
     source = (
         "run(\n"
         '    "ALTER TABLE loom.blacklist "  # the table\n'
@@ -722,14 +725,18 @@ def _update_senders() -> set[str]:
     that ends with `ALTER TABLE` and another table of `loom` is that table's command
     (`_other_tables_joined`); any other mutation's text is listed, whatever its table.
 
-    The scan does not read: a text a helper builds (`_acts_scrub` in
-    server/erasure/store/steps_memory.py); a constant imported from another module; in a
-    class method, a constant's name, or a mutation's text that no `mutation=` precedes; a
-    mutation's text whose first column is interpolated, unless `mutation=` precedes it;
-    a statement written as one text whose table is a variable not named `table`; a
-    conversation statement split anywhere but right before its `UPDATE` (after `ALTER
-    TABLE`, inside the table's name, or between the table and `SET`); and a mutation's
-    text in single quotes."""
+    The scan reads a literal that holds a statement's head whole, from `ALTER TABLE` or
+    `UPDATE` to the `UPDATE` or `SET` after the table, and a double-quoted text that
+    opens with `UPDATE <column> =`, which is how it reads a statement split right before
+    the `UPDATE` of an `ALTER`. Among what it does not read: a text a helper builds
+    (`_acts_scrub` in server/erasure/store/steps_memory.py); a constant imported from
+    another module; in a class method, a constant's name, or a mutation's text that no
+    `mutation=` precedes; a mutation's text whose first column is interpolated, unless
+    `mutation=` precedes it; a statement written as one text whose table is a variable
+    not named `table`; a conversation statement whose head is split anywhere else (after
+    `ALTER TABLE`, inside the table's name, between `UPDATE` and the table, or between
+    the table and `SET`); and a mutation's text in single quotes, or one that does not
+    open at its quote."""
     found = set()
     for path in sorted((ROOT / "server").rglob("*.py")):
         source = path.read_text()

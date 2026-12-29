@@ -1289,10 +1289,10 @@ tombstone heads; save and unsave write saved heads and version rows of the
   (`tests/unit/test_clickhouse_mutation_inventory.py`) stay for ClickHouse-only.
   `tests/unit/test_conversation_saved_heads.py` lists each function its scan finds
   sending an `UPDATE` whose table is a conversation table or the variable `table`, or a
-  mutation's text that starts at `UPDATE` and names no table, which its sender hands
-  over beside the table, with why the Postgres authority sends no state column through
-  it, and names the stamp writers as exempt. The scan's docstring names what it does
-  not read.
+  mutation's text that starts at `UPDATE` and names no table (its sender hands the
+  table over beside it). Each entry says why the Postgres authority sends no state
+  column through it, and the stamp writers are named as exempt. The scan's docstring
+  names what it does not read.
 
 ### Write marks
 
