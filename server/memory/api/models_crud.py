@@ -1267,7 +1267,8 @@ class MemoryAutoRetirementsInput(ReplyResume, PerItemInput, AudienceInput):
     # across pages, so a page can hold more; it holds fewer only on the last page, or with
     # `next_cursor` set when its read reached its bound.
     limit: int = Field(default=50, ge=1, le=200)
-    # The `next_cursor` of the previous page; unset, the newest page.
+    # The `next_cursor` of the previous page, sent with the same `since` and filters as that
+    # page, else refused 422 `CURSOR_INVALID`; unset, the newest page.
     cursor: str | None = None
 
 

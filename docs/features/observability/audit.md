@@ -615,21 +615,24 @@ caller who reads that row, by `audit.list`, `erasure.export`, the audit tail of
 label
 ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
 
-A row the caller is not served takes no place on a page and tells the caller nothing of
-itself. A page reads on past such rows until it holds `limit` rows or the rows end, so a
-page is short only at the end or at the bound below, and a run of such rows at the end
-gives no page of its own.
-`next_cursor` is sealed under the server's signing root and bound to the caller, the org
-and the filters: a client reads no time or request id in it, and a cursor of another
-listing or caller, an edited one or one another build issued answers 422 `CURSOR_INVALID`,
-after which the client starts the listing again without a cursor. A page reads at most
-50,000 rows past its `limit`, more only to finish the write it ends inside, and stops
-after 2 seconds once it has read more than 10,000. It then answers the rows it holds,
-possibly none, with a `next_cursor` to read on: a short page with a cursor says only that
-at least 10,000 rows were left out. The cursor's length is the same whatever row it stands
-at and whatever filters it is bound to. The reads a page makes past its first are counted
-in no `Server-Timing`, so the ClickHouse statements and bytes it shows are the same whether
-rows were left out or not.
+A row the caller is not served takes no place on a page, and the page answers none of its
+content, time or request id. A page reads on past such rows until it holds `limit` rows or
+the rows end, so a page is short only at the end or at the bound below, and a run of such
+rows at the end gives no page of its own.
+`next_cursor` is sealed under the server's signing root and bound to the caller, the org,
+`since` and every filter: a client reads no time or request id in it, and a cursor sent
+with another `since` or other filters, by another caller, edited, or issued by another
+build answers 422 `CURSOR_INVALID`, after which the client starts the listing again
+without a cursor. The cursor's length is the same whatever row it stands at and whatever
+filters it is bound to. A page reads at most 50,000 rows past its `limit`, more only to
+finish the write it ends inside, and starts no read after its first once 2 seconds have
+passed. It then answers the rows it holds, possibly none, with a `next_cursor` to read on,
+so a short page with a cursor says that rows were left out after the previous page.
+A page's reads and the label filter run as private work: no `Server-Timing` part counts
+them, so the ClickHouse statements, rows and bytes it shows are the same whether rows were
+left out or not, and `system.query_log` attributes them to the op alone (`audit.list`), with
+no request id. What remains is the page's time: `app` and `handler` grow with the rows a
+page reads past, and so does a page's wait when it is cut by the time bound.
 
 A `namespace.restore` row that names where its snapshot was taken (`source_org`,
 `source_namespace`) and a `procedure.fork` row, which names the namespace of the original
@@ -661,7 +664,7 @@ audit tail of `namespace.snapshot` answer these rows the same way.
 | `term_kind`  | only the history of terms of this kind                               |
 | `term_name`  | with `term_kind`, only those of the term with this exact name        |
 | `limit`      | 1–500, default 50                                                    |
-| `cursor`     | `next_cursor` from the previous page; send the same filters with it  |
+| `cursor`     | `next_cursor` of the last page; other `since` or filters: 422        |
 | `fields`     | project the output rows to these fields                              |
 
 `term_kind` and `term_name` read

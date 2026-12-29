@@ -1,4 +1,5 @@
-"""An audit read tells its caller nothing of the rows it is not served.
+"""An audit read's rows, cursor and counted work tell its caller nothing of the rows it is
+not served.
 
 `audit.list` needs only the viewer role and filters by event type and actor in the
 statement, then leaves out the rows the caller's label scope does not admit
@@ -7,9 +8,10 @@ would tell a viewer who pages one row at a time each hidden row's time and reque
 how many there are: one empty page each. These tests fail when a page is short or empty
 while served rows remain, when rows left out at the end answer a page of their own, when a
 cursor holds a hidden row's time or request id, when a cursor of another listing or caller,
-an edited one or one of the previous build is read, when a page reads past its bound, or
-when a snapshot's audit tail, an export's audit section, a lineage's audit chain or the
-retirements list counts or lists a row the caller is not served.
+an edited one or one of the previous build is read, when a page reads past its bound, when
+`Server-Timing` counts a page's reads, or when a snapshot's audit tail, an export's audit
+section, a lineage's audit chain or the retirements list counts or lists a row the caller
+is not served.
 """
 
 from __future__ import annotations
@@ -221,26 +223,55 @@ async def test_a_page_that_leaves_no_row_out_takes_one_read(
     assert page.next_cursor is not None and store.reads == [4]
 
 
-async def test_a_pages_counted_work_is_the_same_with_or_without_rows_left_out(
+async def test_server_timing_is_the_same_with_or_without_rows_left_out(
     viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`Server-Timing` shows the statements and bytes the request's work bag counts. A page
-    that reads on past rows left out does so as private work, so the counted statements
-    and bytes are those of its first read either way. A page that counted every read fails
-    here: its statement count would tell that rows were left out."""
-    shown = [_row(n, hidden=False) for n in (7, 4, 3, 1)]
-    counted = []
+    """`Server-Timing` shows the statements, rows and bytes the request's work bag counts.
+    Every read of a page, its first included, runs as private work, so its counted parts
+    are the same whether the page read past rows left out or not: here the hidden rows sit
+    among the page's first rows, which a counted first read would show in its rows and
+    bytes. A page that counted its first read fails here."""
+    from server.transport.http import server_timing_header
+
+    shown = [_row(n, hidden=False) for n in (7, 4)]
+    headers = []
     for hidden in ([], [_row(6, hidden=True), _row(5, hidden=True)]):
-        _store(monkeypatch, *shown, *hidden)
+        store = _store(monkeypatch, *shown, *hidden)
         bag = request_work.begin()
         try:
             page = await handler.handle_audit_list(_asked(limit=2))
+            headers.append(server_timing_header(0, 0, narrowed=False))
         finally:
             request_work._current.set(None)
         assert [r.request_id for r in page.rows] == ["shown-read-0007", "shown-read-0004"]
-        assert page.next_cursor is not None
-        counted.append((bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes))
-    assert counted[0] == counted[1] == (1, 4, 400)
+        assert page.next_cursor is None and store.reads
+        assert (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes) == (0, 0, 0)
+    assert headers[0] == headers[1] == "app;dur=0, handler;dur=0"
+
+
+async def test_a_pages_reads_carry_the_op_alone_in_their_log_comment(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page's reads run as private work, which sends an empty `log_comment`, but name
+    their op there (`ch.op_named`), so an operator can trace a long scan to `audit.list`
+    in `system.query_log`; the request id stays off, so the compute meter, which joins
+    `<op> <request id>` to the request's ledger row, counts none of it."""
+    from server.core import ch
+
+    comments: list[str] = []
+    store = _store(monkeypatch, _row(3, hidden=True), _row(2, hidden=False))
+    read = store.list_page
+
+    async def logged(*a: Any, **k: Any) -> list[AuditRow]:
+        comments.append(ch.query_settings()["log_comment"])
+        return await read(*a, **k)
+
+    monkeypatch.setattr(handler.audit_repo, "list_page", logged)
+    with ch.query_tag("audit.list req-123"):
+        page = await handler.handle_audit_list(_asked(limit=1))
+        assert ch.query_settings()["log_comment"] == "audit.list req-123"
+    assert [r.request_id for r in page.rows] == ["shown-read-0002"]
+    assert comments and set(comments) == {"audit.list"}
 
 
 async def test_a_page_stops_at_its_scan_bound_with_a_cursor_that_tells_nothing(
@@ -283,12 +314,14 @@ async def test_a_page_reads_no_more_than_its_scan_bound(
     assert len(store.seen) == 1 + 50
 
 
-async def test_a_page_stops_at_its_time_bound_once_it_read_past_its_size(
+async def test_a_page_starts_no_read_after_its_first_past_its_time_bound(
     viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Past `SCAN_S` a page stops only once it has read more than `SCAN_ROWS_MIN` rows past
-    its own size, so a page cut short by time says only that at least that many rows were
-    left out."""
+    """Once `SCAN_S` has passed a page starts no further read, from its second on, and
+    answers the rows it serves with a cursor that tells nothing of the rows it read, so an
+    org-wide read, which sorts the window's rows again for each read, sorts them once per
+    page when its reads are slow. A time bound that waits for some count of rows read
+    fails here: the first page reads on."""
     from server.insights.app import audit_pages
 
     clock = ManualClock()
@@ -298,18 +331,16 @@ async def test_a_page_stops_at_its_time_bound_once_it_read_past_its_size(
         return clock.t
 
     monkeypatch.setattr(audit_pages, "elapsed_s", elapsed)
-    monkeypatch.setattr(audit_pages, "SCAN_ROWS_MIN", 4)
-    monkeypatch.setattr(audit_pages, "READ_ROWS_MAX", 4)
     hidden = [_row(n, hidden=True) for n in range(2, 11)]
     store = _store(monkeypatch, *hidden, _row(1, hidden=False))
     first = await handler.handle_audit_list(_asked(limit=1))
     assert first.rows == [] and first.next_cursor is not None
     assert _tells_of(first.next_cursor, hidden) == []
+    assert store.reads == [3]
     pages = await _walk(_asked(limit=1, cursor=first.next_cursor))
     assert [r.request_id for p in pages for r in p.rows] == ["shown-read-0001"]
-    # The first page reads 2 rows past its size, within the time bound's 4, then 4 more,
-    # past the time bound, where it stops.
-    assert store.reads == [3, 5, 3, 5]
+    # Each page reads its own size, one more and the row it looks ahead to, once.
+    assert store.reads == [3] * (1 + len(pages))
 
 
 async def test_a_cursor_of_another_listing_an_edited_one_or_the_previous_builds_is_refused(
@@ -442,11 +473,15 @@ async def test_an_export_audit_section_reads_past_the_rows_it_leaves_out(
     async def by_namespace(org, namespaces, *, limit, shown, after, as_of):  # type: ignore[no-untyped-def]
         return [r for r in rows if after is None or AUDIT_KEY.of(r) > tuple(after)][:limit]
 
-    async def as_read(org, events, audit_rows):  # type: ignore[no-untyped-def]
-        return events, [r for r in audit_rows if not json.loads(r["subject"])["labelled"]]
+    async def label_served(org, audit_rows):  # type: ignore[no-untyped-def]
+        return [r for r in audit_rows if not json.loads(r["subject"])["labelled"]]
+
+    async def as_answered(org, events, audit_rows):  # type: ignore[no-untyped-def]
+        return events, audit_rows
 
     monkeypatch.setattr(store_exports, "export_audit_namespaces", by_namespace)
-    monkeypatch.setattr(h, "_as_the_caller_reads", as_read)
+    monkeypatch.setattr(h, "_label_served", label_served)
+    monkeypatch.setattr(h, "_as_answered", as_answered)
     request = ErasureExportInput(
         org=ORG, scope_type="namespace", scope_value=NS, requester="ops", section_limit=1
     )

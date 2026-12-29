@@ -839,14 +839,15 @@ describe("ReviewQueue", () => {
     expect(screen.queryByText("Can these claims coexist?")).toBeNull();
   });
 
-  it("stops when a server repeats a cursor and explains the incomplete search", async () => {
+  it("stops after ten pages of one batch and explains the incomplete search", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: pairOf("a", "b", 10), next_before_version: null });
-    vi.mocked(listAuditLog).mockResolvedValue({ rows: [], next_cursor: "same" });
+    let page = 0;
+    vi.mocked(listAuditLog).mockImplementation(async () => ({ rows: [], next_cursor: `sealed-${++page}` }));
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }));
     expect(await screen.findByText(/could not check the full resolver history/i)).toBeVisible();
-    expect(listAuditLog).toHaveBeenCalledTimes(2);
+    expect(listAuditLog).toHaveBeenCalledTimes(10);
     expect(screen.queryByRole("button", { name: "Load older suggestions" })).toBeNull();
   });
 

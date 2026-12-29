@@ -33,7 +33,9 @@ from server.insights.domain.compliance import (
     check_window,
 )
 from server.operations.base import Role
+from tests.unit import clickhouse_local
 from tests.unit._audit_key_fake import fake_audit_key
+from tests.unit.clickhouse_local import ddl
 
 NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
 SINCE = datetime(2026, 1, 1, tzinfo=UTC)
@@ -86,46 +88,40 @@ def test_an_empty_window_is_refused(since: datetime, until: datetime) -> None:
     assert refused.value.to_detail()["reason"] == "window_invalid"
 
 
-async def test_the_audit_estimate_tells_nothing_of_one_rows_time_or_size() -> None:
-    """The audit file's count takes rows the caller is not served too. Over a window cut to
-    the millisecond, moving an end across such a row, or a row's subject a byte longer,
-    would move the estimate. It counts over whole UTC days and rounds up to whole units,
-    so two windows inside the same days answer the same, a multiple of the unit."""
-    from server.insights.domain.compliance import AUDIT_ESTIMATE_UNIT, Window
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_the_audit_estimate_depends_on_no_labelled_row(tmp_path: Path) -> None:
+    """The audit file's estimate counts only the rows whose subject carries no labels, each
+    of which every reader of its namespace is served, so labelled rows the caller may not be
+    served, however many or large, move it by nothing. An estimate that counted them would
+    tell an org admin who polls it how many such rows a window holds and how large they
+    are."""
+    import json
+
+    from server.insights.domain.compliance import Window
     from server.insights.store.compliance import audit_estimate
 
-    day = datetime(2026, 3, 2, tzinfo=UTC)
-    # (ts, subject length): a row at 10:00:00.005 the caller is not served among others.
-    stored = [(day + timedelta(hours=h), 40) for h in (1, 5, 30)]
-    stored.append((day + timedelta(hours=10, milliseconds=5), 900))
+    ch = clickhouse_local.KeptCH(tmp_path, ddl("audit_log"))
+    day = datetime(2026, 3, 2)
+    window = Window(day.replace(tzinfo=UTC), (day + timedelta(days=1)).replace(tzinfo=UTC))
 
-    class _CH:
-        def __init__(self) -> None:
-            self.windows: list[tuple[datetime, datetime]] = []
+    def row(minute: int, subject: dict) -> dict:
+        return {
+            "ts": (day + timedelta(minutes=minute)).isoformat(sep=" "),
+            "event_type": "memory.set",
+            "org": "acme",
+            "namespace": "team",
+            "actor": "sa:writer",
+            "subject": json.dumps(subject, sort_keys=True),
+            "request_id": f"r{minute}",
+        }
 
-        async def query_one(self, sql: str, params: dict) -> dict:
-            since, until = params["since"], params["until"]
-            self.windows.append((since, until))
-            sizes = [n for ts, n in stored if since <= ts < until]
-            mean = sum(sizes) / len(sizes) if sizes else 0.0
-            return {"n": len(sizes), "mean_subject": mean}
-
-    ch = _CH()
-    windows = [
-        Window(day + timedelta(hours=10, milliseconds=5), day + timedelta(hours=40)),
-        Window(day + timedelta(hours=10, milliseconds=6), day + timedelta(hours=41)),
-        Window(day, day + timedelta(days=1, hours=23, minutes=59)),
-    ]
-    sizes = [await audit_estimate("acme", "", {}, w, row_bytes=235, ch=ch) for w in windows]
-    assert sizes == [AUDIT_ESTIMATE_UNIT] * 3
-    assert set(ch.windows) == {(day, day + timedelta(days=2))}
-    # A day that holds no row is estimated as one that holds a few.
-    empty = Window(day + timedelta(days=5, hours=1), day + timedelta(days=5, hours=2))
-    assert await audit_estimate("acme", "", {}, empty, row_bytes=235, ch=ch) == AUDIT_ESTIMATE_UNIT
-    # A larger count is still a whole number of units.
-    stored.extend((day + timedelta(minutes=m), 2_000) for m in range(600))
-    larger = await audit_estimate("acme", "", {}, windows[0], row_bytes=235, ch=ch)
-    assert larger > AUDIT_ESTIMATE_UNIT and larger % AUDIT_ESTIMATE_UNIT == 0
+    await ch.insert("loom.audit_log", [row(m, {"memory_key": f"k{m}"}) for m in (1, 5, 9)])
+    plain = await audit_estimate("acme", "", {}, window, row_bytes=235, ch=ch)
+    assert plain == 3 * (235 + len(json.dumps({"memory_key": "k1"}, sort_keys=True)))
+    label = {"namespace": "team~derived", "input_namespaces": ["r1#0"], "label_set_id": 7}
+    labelled = {"memory_key": "hidden", "pad": "x" * 900, "row_labels": [label]}
+    await ch.insert("loom.audit_log", [row(m, labelled) for m in (2, 3, 7)])
+    assert await audit_estimate("acme", "", {}, window, row_bytes=235, ch=ch) == plain
 
 
 def _auth(role: Role) -> AuthInfo:

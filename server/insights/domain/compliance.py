@@ -171,27 +171,6 @@ class Window:
     until: datetime  # aware UTC, exclusive
 
 
-# The unit the audit file's estimate is rounded up to. The estimate counts the rows the
-# caller is not served too, so it is coarse: one MiB holds thousands of rows, and is small
-# beside `compliance_export_max_bytes` (64 MiB at least).
-AUDIT_ESTIMATE_UNIT: Final = 1 << 20
-
-
-def whole_days(window: Window) -> Window:
-    """`window` widened outward to whole UTC days: what the audit file's estimate counts
-    over, so moving an end within a day tells nothing of a row's time."""
-    day = timedelta(days=1)
-    since = window.since.replace(hour=0, minute=0, second=0, microsecond=0)
-    until = window.until.replace(hour=0, minute=0, second=0, microsecond=0)
-    return Window(since, until if until == window.until else until + day)
-
-
-def coarse_bytes(n: int) -> int:
-    """`n` bytes rounded up to whole `AUDIT_ESTIMATE_UNIT`s, one at least: neither a row's
-    size nor whether the window holds a row shows below a unit."""
-    return max(1, -(-n // AUDIT_ESTIMATE_UNIT)) * AUDIT_ESTIMATE_UNIT
-
-
 def _utc(at: datetime) -> datetime:
     return at.astimezone(UTC) if at.tzinfo is not None else at.replace(tzinfo=UTC)
 

@@ -348,16 +348,15 @@ def audited(held: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, 
         word = {"counts": "withheld"} if "counts" in subject else {}
         return json.dumps(subject | blank | word)
 
-    async def _as_read(org, events, rows):
-        subjects = [(r, json.loads(r["subject"])) for r in rows]
-        return events, [
-            {**r, "subject": _answered(subject)}
-            for r, subject in subjects
-            if not subject.get("labelled")
-        ]
+    async def _label_served(org, rows):
+        return [r for r in rows if not json.loads(r["subject"]).get("labelled")]
+
+    async def _as_answered(org, events, rows):
+        return events, [{**r, "subject": _answered(json.loads(r["subject"]))} for r in rows]
 
     monkeypatch.setattr(store_exports, "export_audit_by_subject_substring", _audit)
-    monkeypatch.setattr(h, "_as_the_caller_reads", _as_read)
+    monkeypatch.setattr(h, "_label_served", _label_served)
+    monkeypatch.setattr(h, "_as_answered", _as_answered)
     return state
 
 
@@ -406,33 +405,47 @@ async def test_a_users_audit_page_fills_with_the_rows_whose_answered_subject_nam
     assert [r["request_id"] for r in rows] == ["r06"] and after is None
 
 
-async def test_a_users_audit_page_stops_at_its_bound_of_reads_and_the_walk_reads_on(
+async def test_a_users_audit_page_stops_at_its_scan_bound_and_the_walk_reads_on(
     audited: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A page reads at most `_AUDIT_READS` pages of stored rows, each after the
-    first of `_AUDIT_BATCH` rows or `section_limit` when that is more. Fails when a
-    page of rows the caller is answered none of reads past the bound, when the page that
-    stops there has no next position, or when the walk does not reach the row past them."""
-    monkeypatch.setattr(h, "_AUDIT_BATCH", 4)
-    monkeypatch.setattr(h, "_AUDIT_READS", 3)
+    """A page reads as every audit page does (`audit_pages.fill`): first `section_limit`
+    rows and one more, then four times as many, at most `SCAN_ROWS_MAX` rows past its own
+    size. Fails when a page of rows the caller is answered none of reads past the bound,
+    when the page that stops there has no next position, or when the walk does not reach
+    the row past them."""
+    from server.insights.app import audit_pages
+
+    monkeypatch.setattr(audit_pages, "SCAN_ROWS_MAX", 8)
     audited["rows"] = [
         *(_audited(n, {"source": "ana"}) for n in range(20)),
         _audited(20, {"user_id": "ana"}),
     ]
     export = _user_export(2, "ana")
     rows, after = await h._user_page(export, "audit_log", None)
-    # The first read is of a page of `section_limit` rows and one more, which says whether
-    # another follows, the next two of `_AUDIT_BATCH` and one more.
-    assert rows == [] and after == _position(9)
-    assert [limit for _after, limit in audited["reads"]] == [3, 5, 5]
+    # The first read asks 3 rows and the one more that says whether another follows, the
+    # next the 6 left of the bound and one more.
+    assert rows == [] and after == _position(8)
+    assert [limit for _after, limit in audited["reads"]] == [4, 7]
     served, pages = [], 1
     while after is not None:
         audited["reads"].clear()
         rows, after = await h._user_page(export, "audit_log", after)
         served += [r["request_id"] for r in rows]
         pages += 1
-        assert len(audited["reads"]) <= 3
+        assert len(audited["reads"]) <= 2
     assert served == ["r20"] and pages == 3
+
+
+async def test_an_audit_page_that_leaves_no_row_out_takes_one_read(
+    audited: dict[str, Any],
+) -> None:
+    """The first read holds the page and the served row after it, so a page with a next
+    one and nothing left out reads once. A first read of `section_limit` rows alone fails
+    here: it reads again to learn that a served row follows."""
+    audited["rows"] = [_audited(n, {"user_id": "ana"}) for n in range(6)]
+    rows, after = await h._user_page(_user_export(2, "ana"), "audit_log", None)
+    assert [r["request_id"] for r in rows] == ["r00", "r01"] and after == _position(1)
+    assert [limit for _after, limit in audited["reads"]] == [4]
 
 
 async def test_a_persons_audit_row_naming_two_of_their_user_ids_is_served_once(

@@ -178,12 +178,12 @@ The plan and the stream refuse the same way:
   whole file). The access files are counted from one page each: `grants` is
   `admin.users`' count of users times the grants per user on its first page, `bots` the
   org's bots, `credentials` its first page, and `governance` one row a namespace in scope.
-  The `audit` count takes the rows the caller's label scope leaves out too, so it runs
-  over the window widened to whole UTC days, each row adds its mean subject's length to
-  the 235 bytes, and the estimate is rounded up to whole MiB, one at least: it tells
-  nothing of such a row's time or size. A larger pack answers 422
-  `pack_too_large` with each file's estimate in `sections`. A pack that grows past the
-  limit while it streams stops there.
+  The `audit` count takes only the rows whose subject carries no labels (`row_labels`),
+  which every reader of their namespace is served, and each adds its mean subject's
+  length to the 235 bytes: the estimate depends on no row a caller can be refused, so a
+  caller who reads labelled rows gets a file larger than its estimate. A larger pack
+  answers 422 `pack_too_large` with each file's estimate in `sections`. A pack that grows
+  past the limit while it streams stops there, the audit file's labelled rows included.
 - **One export per org at a time**: another answers 409 `export_running`.
 - **Every section readable before the first byte**: each section's first page is read
   before the stream starts, so a section that cannot be read answers 503

@@ -1641,13 +1641,14 @@ function follow(before: QueuedConflict[], after: QueuedConflict[], i: number): n
   return Math.max(after.length - 1, 0);
 }
 
-// Bound a click even on a replica that ignores the filter or repeats a cursor. Read both
-// directions before offering a pair: a tied judgement can be on the next page or batch.
+// Bound a click at ten pages a batch, even on a replica that ignores the filter: each cursor
+// is sealed afresh, so a repeated position does not show. Read both directions before
+// offering a pair: a tied judgement can be on the next page or batch.
 async function resolverHistory(scope: { org: string; namespace: string }, ids: string[], signal: AbortSignal) {
   const events: AuditEntry[] = [];
   const stop = queueReadSignal(signal);
   for (let start = 0; start < ids.length; start += 500) {
-    const seen = new Set<string>();
+    let followed = 0;
     let cursor: string | undefined;
     do {
       const page = await listAuditLog(scope, {
@@ -1661,8 +1662,8 @@ async function resolverHistory(scope: { org: string; namespace: string }, ids: s
       if (signal.aborted) return null;
       events.push(...page.rows);
       cursor = page.next_cursor ?? undefined;
-      if (cursor && (seen.has(cursor) || seen.size >= 9)) return null;
-      if (cursor) seen.add(cursor);
+      if (cursor && followed === 9) return null;
+      followed += 1;
     } while (cursor);
   }
   return events.sort((a, b) => auditInstant(b.ts) - auditInstant(a.ts));

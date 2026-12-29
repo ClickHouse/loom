@@ -1238,6 +1238,9 @@ pinned to one user (`read_user_id`) gets only that user's rows. A page holds abo
 default): a record is never split across pages, and one whose rows the read scope or the
 caller's label scope leaves out takes no place on a page, which reads on past it, as an
 `audit.list` page does ([reading the trail](../observability/audit.md#reading-the-trail)).
+`next_cursor` is sealed and bound to the caller, its read scope, `since` and the other
+arguments: sent with another `since` or other arguments, or by another caller, it is
+refused 422 `CURSOR_INVALID`, and the client starts again without a cursor.
 `memory.statuses` reads which retirements still stand.
 
 #### The Auto-resolved tab
