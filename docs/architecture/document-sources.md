@@ -5696,28 +5696,32 @@ A read channel's entry records whether the notice its members were last told nam
 decision mining (`mining_notice`: `named`, `not_named`, or `pending` once the source's
 mining was turned on over it). The call that confirms a notice sets it: an add, an update
 naming channels to add or read again, from the notice it attested; an entry a sync turn
-places, from the source's mining, which its confirmation's notice named; a member-access
-source's turn, `not_named`, since nothing of the mirror is mined. An entry an older build
-wrote holds none, and a turn writes `named` for it on a source that mines and `not_named`
-otherwise (`slack.normalize_mining_notice`), so the upgrade changes no channel's mining.
+places, from the source's mining, which its confirmation's notice named: a member-access
+source's by the switch in its controls (`slack_sources.notice_mines`). An entry an older
+build wrote holds none, and a turn writes `named` for it on a source that mines and
+`not_named` otherwise (`slack.normalize_mining_notice`), so the upgrade changes no
+channel's mining; no older build mined a member-access source, and turning its mining on
+marks such an entry `pending` first.
 An entry that holds no walk keeps none: it is set again when the channel is read.
 
-Turning mining on (`slack_sources.update`, gated by `SLACK_MINING_NOTICE_MIGRATION`) marks
-every entry that holds a walk and is not `named` as `pending` under the namespace's sources
-lease and records when (`mining_on_at`). A turn already running writes its entries back as
-it read them, so the waiting state is derived rather than stored: a channel of a source
-that mines that is read now (a channel item's own entry with status `ok`, or a followed or
-offered channel being read) and whose entry is not `named` shows status
-`mining_pending_notice` (`slack_sources.mining_waiting`), whichever of `pending` and
-`not_named` it holds. `confirm_channels` takes such a channel and stores its confirmation
-in `mining_confirmed` ({channel id: `at`, `notice_sha256`}), which no turn writes. It
-builds the notice before the sources lease, so a source whose mining changed by the time
-it holds the lease is refused, retryable (`OVERLOADED`). The next turn marks the entry
-`named` when the confirmation is not older than the entry's `read_from`, keeping its walk.
-Answers, the work list and the decision mining worker count an untaken confirmation at once. A channel whose copies stay and that is not read now (past the
-follow limit, archived, or the app removed from it) keeps them unmined, and is neither
-listed nor confirmed: once read again it is listed, or `named` at once by a read again
-that attested the notice that names mining.
+Turning mining on (`slack_sources.update`, gated by `SLACK_MINING_NOTICE_MIGRATION`, and
+for a member-access source, whose switch is sent alone into its controls,
+`slack_sources.mining_turned_on`) marks every entry that holds a walk and is not `named` as
+`pending` under the namespace's sources lease and records when (`mining_on_at`). A turn
+already running writes its entries back as it read them, so the waiting state is derived
+rather than stored: a channel of a source that mines that is read now (a channel item's own
+entry with status `ok`, or a followed or offered channel being read) and whose entry is not
+`named` shows status `mining_pending_notice` (`slack_sources.mining_waiting`), whichever of
+`pending` and `not_named` it holds. `confirm_channels` takes such a channel and stores its
+confirmation in `mining_confirmed` ({channel id: `at`, `notice_sha256`}), which no turn
+writes. It builds the notice before the sources lease, so a source whose mining changed by
+the time it holds the lease is refused, retryable (`OVERLOADED`). The next turn marks the
+entry `named` when the confirmation is not older than the entry's `read_from`, keeping its
+walk. Answers, the work list and the decision mining worker count an untaken confirmation
+at once. A channel whose copies stay and that is not read now (past the follow limit,
+archived, or the app removed from it) keeps them unmined, and is neither listed nor
+confirmed: once read again it is listed, or `named` at once by a read again that attested
+the notice that names mining.
 
 One predicate, `mining.notice_hold`, says whether a model may read a Slack document: not
 when the source records no entry for its channel or its address names no channel
@@ -6707,7 +6711,9 @@ namespace only on a person's statement that its readers are the channels' audien
   a source whose cycle does not complete lets the copies age to admitting nobody rather
   than serve a list that may be stale. The access list stores no `checked_at` of its own,
   since the listing row is its time, so an unchanged list compares equal between turns.
-  Mirrored copies are never mined.
+  Mirrored copies are mined only while the source's switch, in its controls, is on: each
+  decision is stored in the mirror and read only by the people its item's list admits
+  ([per-item decisions](decision-lineage.md#per-item-decisions)).
 - **Namespace access** (`access: "namespace"`) keeps the row in the namespace and needs
   `audience_attested`, a person-only option stored as the SHA-256 of its fixed text and
   the time (`kinds.slack.AUDIENCE_ATTESTATION`); the add's audit row holds the hash.

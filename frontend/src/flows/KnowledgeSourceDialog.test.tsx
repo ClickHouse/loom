@@ -25,8 +25,8 @@ import { sharedCodeRepos } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import {
   ATTENDEES_ONLY_TEXT,
-  MIRRORED_NOT_MINED,
-  NOT_SHOWN_TO_ALL_NOT_MINED,
+  PER_ITEM_MINING_LINE,
+  ROLLING_NOT_MINED,
   notRemovedForGoodMessage,
   PRIVACY_WORDS,
   RECORDING_PER_ITEM_LINE,
@@ -1215,24 +1215,24 @@ describe("AddSourceDialog's kinds", () => {
     expect(retention()).not.toBeChecked();
   });
 
-  // Fails when a source kept for each meeting's attendees, which is never mined, offers
-  // the mining control or sends the choice made before its audience was.
-  it("shows why a source kept for its attendees is not mined, in place of the mining control", async () => {
+  // Fails when a source kept for each meeting's attendees hides the mining control, does
+  // not say who reads its decisions, or drops the choice made.
+  it("offers the mining control for a source kept for its attendees, saying who reads its decisions", async () => {
     renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "calls" } });
     fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
     await choose("Reads", "Whole account");
     fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
+    expect(screen.queryByText(PER_ITEM_MINING_LINE, { exact: false })).toBeNull();
     await choose(MINING, "On");
     fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
-    expect(screen.queryByLabelText(MINING)).toBeNull();
-    expect(screen.getByText(`${MINING}: ${MIRRORED_NOT_MINED}`)).toBeInTheDocument();
+    expect(screen.getByLabelText(MINING)).toBeInTheDocument();
+    expect(screen.getByText(PER_ITEM_MINING_LINE, { exact: false })).toBeInTheDocument();
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(1));
-    expect(sentBody(0)).toMatchObject({ config: { audience: "participants" } });
-    expect(sentBody(0)).not.toHaveProperty("mine_decisions");
+    expect(sentBody(0)).toMatchObject({ config: { audience: "participants" }, mine_decisions: true });
   });
 
   it("sends a Zoom source's recording links, on unless turned off, and fails when they were not added", async () => {
@@ -2220,7 +2220,7 @@ describe("AddSourceDialog's Who reads", () => {
   });
 
   // Fails when a per-item pick of a rolling source keeps its mining switch, or sends the
-  // switch turned on before the pick: the server mines only a collection-wide source.
+  // switch turned on before the pick: the server mines no per-item rolling source.
   it("shows why a per-item rolling source is not mined and sends no switch", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
       dryRun ? answer(true, { paths: BOTH }) : answer(false, { access_rule: PER_ITEM_RULE }),
@@ -2231,7 +2231,7 @@ describe("AddSourceDialog's Who reads", () => {
     await check();
     fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
     expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
-    expect(screen.getByText(`${MINING}: ${NOT_SHOWN_TO_ALL_NOT_MINED}`)).toBeInTheDocument();
+    expect(screen.getByText(`${MINING}: ${ROLLING_NOT_MINED}`)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
     await waitFor(() => expect(onAdded).toHaveBeenCalled());
     expect(sentBody(1)).toMatchObject({ access: "mirrored", dry_run: false });

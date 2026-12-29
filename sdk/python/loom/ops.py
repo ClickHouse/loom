@@ -13060,6 +13060,7 @@ class DecisionRow(TypedDict, total=False):
     record_id: NotRequired[str]
     lineage_folded: NotRequired[int]
     rederiving: NotRequired[bool]
+    access: NotRequired[Literal["", "per_item"]]
 
 
 class Confirmation(TypedDict, total=False):
@@ -36944,6 +36945,7 @@ class MemorySearchHit(TypedDict, total=False):
     source_resource_id: NotRequired[str]
     source_class: NotRequired[str]
     audience_label: NotRequired[str]
+    access: NotRequired[Literal["", "per_item"]]
     verified: NotRequired[bool]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     event: NotRequired[Optional["EventFlag"]]

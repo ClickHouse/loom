@@ -330,6 +330,21 @@ async def test_a_clear_deletes_only_where_a_read_finds_the_org() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_clear_reads_then_runs_its_guard_then_deletes() -> None:
+    log: list[tuple[str, str]] = []
+    target = _CH(log, found=[0, 1])
+    table = cell_move_copy.ChTarget("dst.t", False)
+
+    async def guard() -> None:
+        log.append(("guard", ""))
+
+    assert not await cell_move_copy.clear_ch(target, table, "x", before=guard)
+    assert log == [("probe", "dst.t")]
+    assert await cell_move_copy.clear_ch(target, table, "x", before=guard)
+    assert log[1:] == [("probe", "dst.t"), ("guard", ""), ("execute", "DELETE FROM dst.t")]
+
+
+@pytest.mark.asyncio
 async def test_a_partition_id_that_is_not_clickhouses_is_refused() -> None:
     with pytest.raises(cell_move_copy.NotCopyable):
         await cell_move_copy.copy_ch_unit(None, None, None, MOVE, TABLE, "x' OR 1", threads=1)

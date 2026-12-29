@@ -4551,8 +4551,9 @@ settings:
   # content_candidate_threads: 32
 
   # Candidates past the page a content search's head check reads in the same round,
-  # which replace in order the page's candidates it refuses
-  # (docs/architecture/content-shards.md#a-content-search). [live]
+  # which replace in order the page's candidates it refuses; also the glossary-only
+  # candidates past the page's quarter that completion and fusion keep, to replace those
+  # the page drops (docs/architecture/content-shards.md#a-content-search). [live]
   # content_page_margin: 20
 
   # Candidates of the fused list a refill round's head check reads, once the margin's
@@ -4587,6 +4588,19 @@ settings:
   # search started may be for a search to join it; an older one may have stalled, so the
   # search sends its own (docs/architecture/content-shards.md#a-content-search). [live]
   # content_shared_read_budgets: 4.0
+
+  # Whether a content search runs the glossary leg when its request sends no `glossary`
+  # (docs/architecture/content-shards.md#the-glossary-leg): on, each one scores a
+  # matched governed definition's other names as its term's words in its lexical leg;
+  # off, only a request that sends `glossary: true` does. On: on a measured corpus the
+  # leg raised alias recall@10 from 0.15 to 0.39 and kept canonical recall@10 (0.79 to
+  # 0.82). [live]
+  # content_search_glossary: true
+
+  # The most of a matched definition's other names a content search's lexical leg looks
+  # for, the first in the definition's order: each reads its words' postings ranges on
+  # every shard in scope. [live]
+  # content_glossary_names_max: 8
 
   # Share of content searches a process samples for the recall check, chosen by request
   # id (docs/architecture/content-shards.md#the-recall-check). The default samples about

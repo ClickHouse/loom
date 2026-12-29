@@ -1782,6 +1782,7 @@ export interface DecisionRow {
   record_id?: string;
   lineage_folded?: number;
   rederiving?: boolean;
+  access?: "" | "per_item";
 }
 
 export interface Confirmation {
@@ -14615,7 +14616,7 @@ export interface KnowledgeSourceAddInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only, or as Editor for `access: mirrored`… */
   credential?: string;
-  /** Shared credential only: whether decisions are mined from the source's documents; null takes the origin's default (reported in `applied`), off for a rolling… */
+  /** Shared credential only: whether decisions are mined from the source's documents, a mirrored or observed source's read only by the people each item's list… */
   mine_decisions?: boolean | null;
   /** Shared credential only: the source's decision mining options, its daily budget, quiet period, the containers mined and the facet rules that exclude documents… */
   mining?: KnowledgeSourceMiningOptions | null;
@@ -17230,7 +17231,7 @@ export interface KnowledgeSourceUpdateInput {
   include?: string[] | null;
   /** Recording only: the whole config, replacing the stored one and checked as on add (scope, ids, users, exclude_users, backfill_days, participants_notified… */
   config?: Record<string, unknown> | null;
-  /** Turn decision mining of the source's documents on or off; default unchanged. A source shown to every reader of its namespace mines, native or assigned to a… */
+  /** Whether decisions are mined from the source's documents: a native source, one assigned to a worker (mapped, table and push sources included), and a mirrored or… */
   mine_decisions?: boolean | null;
   /** The source's decision mining options: its daily budget, quiet period, the containers mined and the facet rules that exclude documents. Only the fields sent… */
   mining?: KnowledgeSourceMiningOptions | null;
@@ -20703,6 +20704,7 @@ export interface MemorySearchHit {
   source_resource_id?: string;
   source_class?: string;
   audience_label?: string;
+  access?: "" | "per_item";
   verified?: boolean;
   use_guidance?: UseGuidance | null;
   event?: EventFlag | null;

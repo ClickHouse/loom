@@ -5943,11 +5943,20 @@ once mining is on, a channel told a notice without it is read and not mined (sta
 ([turning mining on](../guides/slack-channels.md#turning-mining-on)). Turning mining on
 for one waits for every process to run a build that holds such channels back
 (`OVERLOADED`, `rollout_incomplete`). `list` and `inspect` answer `mine_decisions` for
-every source. It is `false` for a mirrored source, which is never mined, and
-`knowledge.source.update` refuses `true` for one, and for a rolling Drive source
-(`BAD_CONFIG`). On a source of the `crawl` credential mode it also refuses `false` named
-alone (`BAD_CONFIG`): the switch changes nothing there, and an update of such a source
-registers it again.
+every source. A mirrored or observed source mines too, but for a person's connected
+account: each item's decisions are stored in the namespace's mirror and read only by the
+people that item's list admits
+([per-item decisions](../architecture/decision-lineage.md#per-item-decisions)). Its switch
+is read from its controls, as a worker source's is, and never from its registration: an
+add stores its origin's default there, controls that hold no switch read off, and a
+namespace admin turns it on or off with `mine_decisions` sent alone or with `mining`
+(`OVERLOADED`, `rollout_incomplete` until every live process mines such a source); the
+source card says who reads its decisions. `knowledge.source.update` refuses `true` for a
+person's connected account and for a mirrored or observed rolling Drive source
+(`BAD_CONFIG`). A source of the `crawl` credential mode takes no kind options, so it is a
+rolling Drive source, and the update also refuses `false` named alone there
+(`BAD_CONFIG`): the switch changes nothing, and an update of such a source registers it
+again.
 
 Nobody has to confirm a row: an unpinned extracted row is served as it is, and a later
 write of the document revises or retires the extractor's own rows. A frozen row (pinned,
@@ -5996,12 +6005,13 @@ worker subject takes it from the shape its first assignment declares (`email` fo
 `email_thread`, else `document`). A switch sent with the add or with the assignment that
 makes the source is stored as sent: one other than its origin's default as set by an
 admin, and one equal to it as the default, which is what the add that confirms a Slack
-notice sends. A source whose documents are never mined (a mirrored one) takes no default,
-stores off and refuses `true` (`BAD_CONFIG`). A rolling Drive source defaults off
-whatever its origin, with reason `rolling`: its decisions are removed with its window, so
-turning it on is an admin's act. The setting is live (`loom settings set
-knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no stored
-source.
+notice sends. A mirrored source takes the default for its origin too, stored with its
+controls. A source whose documents are never mined (a person's connected account, a
+mirrored or observed rolling Drive source) takes no default, stores off and refuses `true`
+(`BAD_CONFIG`). A native rolling Drive source defaults off whatever its origin, with reason
+`rolling`: its decisions are removed with its window, so turning it on is an admin's act.
+The setting is live (`loom settings set knowledge_mine_decisions_default_origins
+meeting,chat`), and changing it changes no stored source.
 
 A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
 the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the
@@ -6326,7 +6336,9 @@ with no usable model mines nothing. A source left for a later pass shows why in
 a document that waits shows `not_searchable`, `rolling_due` for a rolling copy whose
 decisions would come due within 7 hours (looked at again every 30 minutes until it is
 derived again), `rolling_unrecorded` for a rolling copy its turn could not record yet,
-`facets_pending` for a source with exclusion rules, `pending_notice` or
+`facets_pending` for a source with exclusion rules, `rollout` for a document of a
+per-item source until every live process reads a decision in the namespace's mirror
+through its item's list, `pending_notice` or
 `no_entry` for a Slack channel that waits for its notice, or
 `label:<reason>` while its decisions' label cannot be derived or kept yet
 ([labels](../architecture/labels.md#mined-decisions)): the label its document gives them,
@@ -6417,7 +6429,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `extracted`                        | Documents mined at their revision, each with or without a decision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `flagged_pinned`                   | 0: the decision mining worker counts the decision rows it tags `source-changed` rather than rewriting them (frozen, or with a recorded outcome) in its pass's outcome (`loom.worker_status`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `unextracted`                      | Documents given up on until they are written again: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `extract_error`                    | The newest reason a document of the source failed (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), waits (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `not_searchable`, `facets_pending`, `pending_notice`, `no_entry`, `label:<reason>`, `rederiving`) or is queued (`budget`, `paused`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `extract_error`                    | The newest reason a document of the source failed (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), waits (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `not_searchable`, `facets_pending`, `rollout`, `pending_notice`, `no_entry`, `label:<reason>`, `rederiving`) or is queued (`budget`, `paused`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 From the command line, `loom knowledge source list --namespace <namespace>` prints the
 op's answer as JSON on stdout and, for each source that holds files, these lines on

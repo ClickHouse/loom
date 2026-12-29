@@ -117,8 +117,11 @@ async def test_removal_reads_the_target_before_every_batch_and_statement(monkeyp
         marked[name] = then
         return 1
 
-    async def clear_ch(client, table, org):
+    async def clear_ch(client, table, org, *, before):
+        assert before is guard
+        await before()
         events.append(f"ch {table.physical}")
+        return True
 
     async def exists(*_args):
         return True
@@ -129,9 +132,6 @@ async def test_removal_reads_the_target_before_every_batch_and_statement(monkeyp
     async def ch_found(store):
         return {n: SimpleNamespace(physical=n, projected=False) for n in ch_tables}
 
-    async def count(*_args):
-        return 1
-
     async def records(store, the):
         events.append("records")
 
@@ -140,7 +140,6 @@ async def test_removal_reads_the_target_before_every_batch_and_statement(monkeyp
     monkeypatch.setattr(remove, "_pg_holds", exists)
     monkeypatch.setattr(remove, "_pg_tables", pg_found)
     monkeypatch.setattr(remove, "_ch_tables", ch_found)
-    monkeypatch.setattr(remove, "_ch_count", count)
     monkeypatch.setattr(remove, "_move_records", records)
     deleted = await remove.empty(remove.Store(None, None, {}), THE, guard)
     assert deleted["postgres_rows"]["loom.namespaces"] == 1
@@ -157,6 +156,54 @@ async def test_removal_reads_the_target_before_every_batch_and_statement(monkeyp
     # Each batch of `code_repos` marks the org for every process's next registry read.
     assert marked.pop("code_repos") is pg_code_repos.mark
     assert set(marked.values()) == {None}
+
+
+class _CountedCH:
+    """A cell's ClickHouse whose probe finds the org in `holding` alone, logging each read
+    and statement by the table it names."""
+
+    def __init__(self, events: list[str], holding: str) -> None:
+        self.events, self.holding = events, holding
+
+    def _probe(self, sql: str) -> dict[str, int]:
+        table = sql.split(" FROM ")[2].split()[0]
+        self.events.append(f"read {table}")
+        return {"n": int(table == self.holding)}
+
+    async def query_one(self, sql: str, params: Any) -> dict[str, int]:
+        return self._probe(sql)
+
+    async def query_all(self, sql: str, params: Any, *, settings: Any = None) -> list[Any]:
+        return [self._probe(sql)]
+
+    async def execute(self, sql: str, params: Any, *, settings: Any) -> None:
+        self.events.append(sql.split(" WHERE ")[0])
+
+
+async def test_removal_reads_each_clickhouse_table_once(monkeypatch):
+    events: list[str] = []
+    first, second = inventory.removed(inventory.CLICKHOUSE)[:2]
+
+    async def guard() -> None:
+        events.append("guard")
+
+    async def pg_found(store):
+        return set()
+
+    async def ch_found(store):
+        return {n: cell_move_copy.ChTarget(n, False) for n in (first, second)}
+
+    async def records(store, the):
+        events.append("records")
+
+    monkeypatch.setattr(remove, "_pg_tables", pg_found)
+    monkeypatch.setattr(remove, "_ch_tables", ch_found)
+    monkeypatch.setattr(remove, "_move_records", records)
+    store = remove.Store(None, _CountedCH(events, first), {})
+    deleted = await remove.empty(store, THE, guard)
+    # The read that finds the org decides the delete, which follows its own guard.
+    assert events == [f"read {first}", "guard", f"DELETE FROM {first}", f"read {second}", "records"]
+    assert deleted == {"postgres_rows": {}, "clickhouse_tables": [first]}
 
 
 @pytest.mark.parametrize(
