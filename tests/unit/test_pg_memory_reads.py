@@ -444,6 +444,18 @@ async def test_keys_by_ids_filter_every_namespace_before_the_pick(fake: _PG) -> 
 
 
 @pytest.mark.asyncio
+async def test_successor_ids_read_the_superseded_heads_in_scope(fake: _PG) -> None:
+    a = str(uuid.uuid4())
+    fake.rows = [{"namespace": "m", "memory_id": uuid.UUID(a), "superseded_by": _MID}]
+    found = await pg_memory.successor_ids("o", ["n", "m"], [a], scope=OWN_SESSION)
+    assert found == {("m", a): _MID}
+    sql, args = fake.only()
+    assert args == ([uuid.UUID(a)], "o", ["m", "n"], "u", "s")
+    assert "AND user_id = $4 AND session_id = $5" in sql
+    assert "IS NULL AND row->>'status' = 'superseded' ORDER BY" in sql
+
+
+@pytest.mark.asyncio
 async def test_active_heads_by_ids_pick_among_the_active_copies(fake: _PG) -> None:
     a = str(uuid.uuid4())
     fake.rows = [_record(_whole_head(a))]

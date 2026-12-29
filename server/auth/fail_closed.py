@@ -119,16 +119,16 @@ async def gather_noted[T](limit: int, aws: Iterable[Awaitable[T]]) -> list[T]:
     return [result for result, _ in done]
 
 
-def marks_unverified[**P](check: Callable[P, Awaitable[None]]) -> Callable[P, Awaitable[None]]:
+def marks_unverified[**P, R](check: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
     """A PermissionError `check` raises after `note_unreadable` gets
     `unverified = True`. A failed read stays noted for the enclosing check,
     which may refuse on its own account after this one returned."""
 
     @functools.wraps(check)
-    async def checked(*args: P.args, **kwargs: P.kwargs) -> None:
+    async def checked(*args: P.args, **kwargs: P.kwargs) -> R:
         token = _unreadable.set(False)
         try:
-            await check(*args, **kwargs)
+            return await check(*args, **kwargs)
         except PermissionError as e:
             if _unreadable.get():
                 setattr(e, "unverified", True)  # noqa: B010 — PermissionError declares no field

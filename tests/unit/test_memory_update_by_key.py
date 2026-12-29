@@ -16,6 +16,7 @@ from fastapi import HTTPException
 
 from server.core import pg_lease
 from server.core.hashing import served_content_sha256
+from server.core.principals import actor_for
 from server.memory.api.models_crud import MemoryUpdateInput
 from server.memory.app import handlers as mem_handlers
 from server.memory.app import restore as _restore_mod
@@ -711,7 +712,6 @@ async def test_a_revisions_audit_row_names_the_caller_not_the_earlier_writer(
 ) -> None:
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
-    from server.memory.domain import trust
     from server.operations.base import Role
 
     ch = audited([_cand(_ID_A)], _row(actor="human:alice"))
@@ -733,7 +733,7 @@ async def test_a_revisions_audit_row_names_the_caller_not_the_earlier_writer(
         set_current_auth(None)
     assert out.updated
     [row] = _audit_rows(ch)
-    assert row["actor"] == (trust.actor_for("bob", is_service_account=False) if token else "-")
+    assert row["actor"] == (actor_for("bob", is_service_account=False) if token else "-")
 
 
 # ---- a keyed update applies once ---------------------------------------------------

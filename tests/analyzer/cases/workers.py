@@ -5,7 +5,7 @@ the instance export's shadow probe."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from tests.analyzer.cases._common import NS, ORG, rows_by_substring
@@ -511,6 +511,7 @@ async def _conflict_resolver(ch: RecordingCH, c: dict[str, Any]) -> None:
     await queue.unjudged_conflicted_rows(limit=10, held=held, ch=ch)
     value = ("00000000-0000-0000-0000-000000000001", "a" * 64)
     await queue.asserted_versions(ORG, NS, [value], sessions=[value[0]], ch=ch)
+    await queue.kept_session_ids(ORG, NS, dict([value]), ch=ch)
 
 
 async def _audit_publish(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -520,6 +521,14 @@ async def _audit_publish(ch: RecordingCH, c: dict[str, Any]) -> None:
     ts = datetime(2026, 1, 1, tzinfo=UTC)
     row = {"org": ORG, "namespace": NS, "ts": ts, "row_hash": "a" * 64}
     await pg_publish.insert_audit_rows([row], ch=ch, retried=True)
+
+
+async def _registry_columns(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The columns the repository registry's table has, which its copy at the first Postgres
+    boot and a restore read."""
+    from server.core import pg_code_repos
+
+    await pg_code_repos.clickhouse_columns(ch)
 
 
 async def _authority_record(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -650,6 +659,7 @@ async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import document_parses as P
 
     await P.currency(ORG, [(NS, "doc://a")], ch=ch)
+    await P.link_targets(ORG, {(NS, "doc://a"): ("sha", 1)}, links_since=4, ch=ch)
     await P.page_parses(ORG, {(NS, "doc://a"): ("sha", 1)}, warnings=True, ch=ch)
     await P.decisions_behind_page(ORG, None, batch=200, version=6, ch=ch)
     await P.decisions_behind_page(ORG, (NS, "doc://a"), batch=200, version=6, ch=ch)
@@ -1189,6 +1199,25 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The stamp read of the withhold bound: the active assigned sources of a request's
     # namespaces.
     await sources.assigned_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
+    # The read gate's native sources holding an acknowledgement deadline, and the grace
+    # stamp pass over every org's collection-wide sources, without a deadline and with
+    # one, from the start and from a cursor.
+    await sources.ack_due_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
+    await sources.collection_wide_page(stamped=False, after=("", "", ""), limit=500, ch=ch)
+    await sources.collection_wide_page(stamped=True, after=(ORG, NS, "decks"), limit=500, ch=ch)
+    # Who declared the upstream rights of a namespace's sources, a row per source within
+    # its declaration's span.
+    jan, feb = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 2, 1, tzinfo=UTC)
+    await sources.declarers(
+        ORG,
+        NS,
+        [
+            sources.Declaration("decks", "per_item", jan, jan + timedelta(minutes=10)),
+            sources.Declaration("wiki", "none", feb, feb + timedelta(minutes=10)),
+        ],
+        events=["knowledge.source.update", "knowledge.source.worker_assign"],
+        ch=ch,
+    )
     # Whether a namespace was made as an agent's home, by its directory tag.
     await sources.trust_made(
         ORG, NS, prefix="machine:", claim_tag="machine:agent-signup:claimed", ch=ch
@@ -1506,6 +1535,7 @@ def cases() -> list[Case]:
             {},
         ),
         Case("boot.authority_record", "server.core.pg_profile", _authority_record, {}),
+        Case("boot.registry_columns", "server.core.pg_code_repos", _registry_columns, {}),
         Case("cli.export_shadow_probe", "server.cli.instance_export", _export_shadow_probe, {}),
         Case(
             "cli.reextract_sessions",

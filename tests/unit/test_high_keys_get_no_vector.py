@@ -45,21 +45,18 @@ async def test_a_merged_row_that_reads_as_high_gets_no_vector(
         async def embed(self, text: str) -> list[float]:
             raise AssertionError("a high merged row is never embedded")
 
-    async def _mem(rows: Any, **_: Any) -> None:
-        inserted.append("loom.memory")
-
     async def _fence(items: Any, **_: Any) -> None:
         fenced.extend(items)
 
     async def _links(**_: Any) -> None:
         return None
 
-    monkeypatch.setattr(memory_repo, "insert_memory_versions", _mem)
     monkeypatch.setattr(high_fence, "fence_high", _fence)
     monkeypatch.setattr("server.memory.app.evidence.link_belief_sources", _links)
     cluster = [
         {
             "memory_id": "m-a",
+            "content_sha256": "a" * 64,
             "namespace": "n",
             "version": 1,
             "memory_key": "a",
@@ -69,6 +66,7 @@ async def test_a_merged_row_that_reads_as_high_gets_no_vector(
         },
         {
             "memory_id": "m-b",
+            "content_sha256": "b" * 64,
             "namespace": "n",
             "version": 1,
             "memory_key": "b",
@@ -81,6 +79,32 @@ async def test_a_merged_row_that_reads_as_high_gets_no_vector(
     async def _no_heads(*_a: Any, **_k: Any) -> list[Any]:
         return []
 
+    members = [
+        memory_repo.MemoryRow.model_validate(
+            dict(
+                r,
+                org="o",
+                agent="a",
+                user_id="-",
+                session_id="-",
+                value=r["memory_key"],
+                confidence=1,
+                pinned=False,
+                created_at=datetime(2026, 9, 1),
+                expires_at=None,
+            )
+        )
+        for r in cluster
+    ]
+
+    async def _sources(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {row.memory_id: row for row in members}
+
+    async def _heads(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {memory_repo.identity_key(row): row for row in members}
+
+    monkeypatch.setattr("server.memory.store.lifecycle.heads_by_ids_for_write", _sources)
+    monkeypatch.setattr("server.memory.store.write_fence.memory_rows_by_identity_keys", _heads)
     monkeypatch.setattr("server.memory.store.live_heads_of_key", _no_heads)
     row = await consolidate._write_canonical(
         _CH(),

@@ -7,7 +7,7 @@ import re
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom import file_stream_sizes
-from loom.file_intent import LocationPair, simple_report
+from loom.file_intent import LocationPair, paired_locations, simple_report
 from loom.file_lookups import _assigned, _body
 from loom.file_selection import _EXCLUSION
 from loom.file_validators import _bindings, _digest, _name
@@ -187,6 +187,22 @@ def request(query: str, pair: LocationPair) -> Request | None:
                 _digest(use[2]),
             )
     return None
+
+
+_ROLES = (
+    (_PARAMETER, _KEYWORD),
+    (_QUOTES, _FORWARD),
+    (_SUM, _DIVIDE),
+    (_CALLBACK, _CONSUME),
+)
+
+
+def requested(query: str) -> bool:
+    """Both questions can fit one flow while their operands or the report disagree."""
+    pair = paired_locations(query)
+    return pair is not None and any(
+        first.fullmatch(pair.first) and second.fullmatch(pair.second) for first, second in _ROLES
+    )
 
 
 def package_names(source: str) -> frozenset[str]:

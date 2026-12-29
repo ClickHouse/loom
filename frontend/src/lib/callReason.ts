@@ -203,6 +203,8 @@ export const PAGE_OP_MIN_ROLE = {
   "conflicts.resolve": "admin",
   "conflicts.allowlist_remove": "admin",
   "learnings.review": "admin",
+  "memory.consolidate": "writer",
+  "memory.consolidate_apply": "writer",
   "memory.dedup_list": "admin",
   "knowledge.dedup_list": "admin",
   "memory.definitions.list": "admin",

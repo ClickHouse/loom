@@ -330,6 +330,21 @@ async def test_a_clear_deletes_only_where_a_read_finds_the_org() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_clear_reads_then_runs_its_guard_then_deletes() -> None:
+    log: list[tuple[str, str]] = []
+    target = _CH(log, found=[0, 1])
+    table = cell_move_copy.ChTarget("dst.t", False)
+
+    async def guard() -> None:
+        log.append(("guard", ""))
+
+    assert not await cell_move_copy.clear_ch(target, table, "x", before=guard)
+    assert log == [("probe", "dst.t")]
+    assert await cell_move_copy.clear_ch(target, table, "x", before=guard)
+    assert log[1:] == [("probe", "dst.t"), ("guard", ""), ("execute", "DELETE FROM dst.t")]
+
+
+@pytest.mark.asyncio
 async def test_a_partition_id_that_is_not_clickhouses_is_refused() -> None:
     with pytest.raises(cell_move_copy.NotCopyable):
         await cell_move_copy.copy_ch_unit(None, None, None, MOVE, TABLE, "x' OR 1", threads=1)
@@ -393,7 +408,10 @@ def test_the_directory_refuses_a_move_of_an_org_that_is_not_active_and_placed_on
         (_found(state="deleting"), "is deleting: only an active org moves"),
         (_found(state=None), "is not in the directory"),
         (_found(move={**move, "to_cell": "eu-3"}), "goes elsewhere"),
-        (_found(move={**move, "state": "aborted"}), "loom cell move abort"),
+        (_found(move={**move, "state": "aborted"}), "run `loom cell move abort` to end it"),
+        (_found(move={**move, "state": "flipping"}), "run `loom cell move abort` to end it"),
+        # `abort` refuses a flipped move: removal ends it.
+        (_found(move={**move, "state": "flipped"}), "run `loom cell move remove` to end it"),
         (_found(cell="eu-3"), "placed on 'eu-3'"),
         # Before the first precopy, what the router's open would refuse.
         (_found(move=None, refusal="cell 'eu-2' is closed to new orgs"), "closed to new"),

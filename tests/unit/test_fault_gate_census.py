@@ -237,15 +237,13 @@ def test_a_worker_and_a_lease_helper_a_few_imports_from_the_directory_count(tree
     _plant(
         tree, "server/knowledge/store/shard_rows.py", "from server.core import content_directory\n"
     )
-    _plant(
-        tree, "server/knowledge/app/masking.py", "from server.knowledge.store import shard_rows\n"
-    )
+    _plant(tree, "server/knowledge/app/sweep.py", "from server.knowledge.store import shard_rows\n")
     _plant(
         tree,
-        "server/knowledge/workers/content_masking.py",
-        "from server.knowledge.app import masking\n",
+        "server/knowledge/workers/content_sweep.py",
+        "from server.knowledge.app import sweep\n",
     )
-    _plant_worker(tree, "content_masking", "server.knowledge.workers.content_masking")
+    _plant_worker(tree, "content_sweep", "server.knowledge.workers.content_sweep")
     helper = "server/knowledge/app/writer_lease.py"
     _plant(tree, helper, "from server.core import leases\n")
     _plant(
@@ -255,12 +253,12 @@ def test_a_worker_and_a_lease_helper_a_few_imports_from_the_directory_count(tree
     )
     assert census.check(tree, registered=()) == [
         f"{helper} imports server.core.leases and assigns no LEASE_KINDS",
-        "worker content_masking has no fault case or census row",
+        "worker content_sweep has no fault case or census row",
     ]
     _plant(tree, helper, 'from server.core import leases\n\nLEASE_KINDS = ("planted-writer",)\n')
     assert census.check(tree, registered=()) == [
         "lease planted-writer has no fault case or census row",
-        "worker content_masking has no fault case or census row",
+        "worker content_sweep has no fault case or census row",
     ]
 
 

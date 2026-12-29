@@ -285,6 +285,104 @@ async def test_a_sweep_deletes_the_other_orgs_rows_and_leaves_a_fenced_orgs(
             await sweeper.close()
 
 
+# A head of org $1 that expired $4 ago.
+_EXPIRED_HEAD = (
+    "INSERT INTO loom.context_offloads (org, namespace, blob_key, agent, sha256, "
+    "content_bytes, created_at, expires_at, write_id, location) VALUES ($1, 'ns', $2, 'a', "
+    "'s', 1, now() - interval '2 hours', now() - $4::interval, gen_random_uuid(), $3)"
+)
+
+
+@pytest.mark.asyncio
+async def test_an_offload_sweep_leaves_out_an_org_fenced_between_its_read_and_its_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The offloads sweep reads expired heads, deletes their objects, then the heads: an org
+    a move fenced while the objects went keeps its heads, and the other orgs' go."""
+    from datetime import timedelta
+
+    from server.core import object_store
+    from server.memory.store import pg_context_offloads
+
+    async with _cell() as (dsn, admin):
+        await admin.execute(
+            cell_triggers.create_statement("context_offloads", cell_triggers.FENCE_TRIGGER)
+        )
+        sweeper = await _session(dsn)
+        monkeypatch.setattr(pg, "fetch", sweeper.fetch)
+        monkeypatch.setattr(pg, "fetchval", sweeper.fetchval)
+        deleted: list[list[str]] = []
+        fenced_as = "held"
+
+        async def delete_locations(locations: list[str]) -> None:
+            deleted.append(sorted(locations))
+            await admin.execute(_STATE, "x", fenced_as)
+
+        monkeypatch.setattr(object_store, "delete_locations", delete_locations)
+        try:
+            # x's head expired last, so each sweep reads it after y's.
+            await admin.execute(_EXPIRED_HEAD, "x", "kx", "ch:#offload/x", timedelta(minutes=1))
+            x_expiry = await admin.fetchval("SELECT expires_at FROM loom.context_offloads")
+            for state in ("moving", "sealed", "moved", "incoming"):
+                await admin.execute(_STATE, "x", "held")
+                await admin.execute(
+                    _EXPIRED_HEAD, "y", f"ky-{state}", f"ch:#offload/{state}", timedelta(hours=1)
+                )
+                fenced_as = state
+                gone, last = await pg_context_offloads.sweep_expired(10)
+                # The cursor is the latest expiry read: x's head, which the delete kept.
+                assert gone == 1 and last == x_expiry, state
+                assert deleted.pop() == [f"ch:#offload/{state}", "ch:#offload/x"], state
+                left = await admin.fetch("SELECT org, blob_key FROM loom.context_offloads")
+                assert [tuple(r) for r in left] == [("x", "kx")], state
+            # Held again, its expired head goes with the next sweep.
+            await admin.execute(_STATE, "x", "held")
+            fenced_as = "held"
+            assert (await pg_context_offloads.sweep_expired(10))[0] == 1
+            assert await admin.fetch("SELECT org FROM loom.context_offloads") == []
+        finally:
+            await sweeper.close()
+
+
+_QUIET_JOB = (
+    "INSERT INTO loom.jobs (org, id, kind, state, lease_until, created_at) VALUES ($1, "
+    "gen_random_uuid(), 'code_scip', 'done', now() - interval '40 days', "
+    "now() - interval '40 days')"
+)
+
+
+@pytest.mark.asyncio
+async def test_an_upload_jobs_delete_leaves_out_an_org_fenced_since_its_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The upload jobs' sweep reads its candidates, then deletes those still quiet: an org a
+    move fenced between the two keeps its job, and the other orgs' go."""
+    from server.core import election_fence, jobs
+
+    async with _cell() as (dsn, admin):
+        await admin.execute(cell_triggers.create_statement("jobs", cell_triggers.FENCE_TRIGGER))
+        sweeper = await _session(dsn)
+        monkeypatch.setattr(pg, "fetch", sweeper.fetch)
+        try:
+            await admin.execute(_QUIET_JOB, "x")
+            await admin.execute(_QUIET_JOB, "y")
+            with election_fence.bound(election_fence.UNFENCED):
+                found = await jobs.enqueued_candidates("code_scip", 86400, after=None, limit=10)
+                assert sorted(c.org for c in found) == ["x", "y"]
+                await admin.execute(_STATE, "x", "moving")
+                deleted = await jobs.delete_quiet("code_scip", 86400, found)
+                assert [d.org for d in deleted] == ["y"]
+                left = await admin.fetch("SELECT org FROM loom.jobs")
+                assert [r["org"] for r in left] == ["x"]
+                # Held again, the same candidates' delete takes its job.
+                await admin.execute(_STATE, "x", "held")
+                deleted = await jobs.delete_quiet("code_scip", 86400, found)
+                assert [d.org for d in deleted] == ["x"]
+            assert await admin.fetch("SELECT org FROM loom.jobs") == []
+        finally:
+            await sweeper.close()
+
+
 _OUTBOX_ROW = (
     "INSERT INTO loom.governance_outbox (org, record_id, committed_at, kind, effect, filed_on, "
     "change_id, body) VALUES ($1, gen_random_uuid(), $2, 'memory.delete', 'restrictive', "

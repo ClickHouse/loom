@@ -574,7 +574,10 @@ OpName = Literal[
     "org.list",
     "org.list_ontology",
     "org.model_calls",
+    "org.owner.get",
+    "org.owner.set",
     "org.plan_ontology",
+    "org.platform_grants",
     "org.register_ontology",
     "org.retention",
     "org.scim.issue",
@@ -1218,7 +1221,10 @@ OP_NAMES: tuple[str, ...] = (
     "org.list",
     "org.list_ontology",
     "org.model_calls",
+    "org.owner.get",
+    "org.owner.set",
     "org.plan_ontology",
+    "org.platform_grants",
     "org.register_ontology",
     "org.retention",
     "org.scim.issue",
@@ -5199,6 +5205,7 @@ OPS: dict[str, OpSpec] = {
         60000,
         True,
         False,
+        client_timeout_s=300,
         replays=False,
     ),
     "knowledge.update_metadata": OpSpec(
@@ -7601,6 +7608,30 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "org.owner.get": OpSpec(
+        "org.owner.get",
+        "OrgOwnerGetInput",
+        "OrgOwnerGetBody",
+        "OrgOwnerGetOutput",
+        True,
+        "org_admin",
+        "experimental",
+        200,
+        False,
+        False,
+    ),
+    "org.owner.set": OpSpec(
+        "org.owner.set",
+        "OrgOwnerSetInput",
+        "OrgOwnerSetBody",
+        "OrgOwnerSetOutput",
+        True,
+        "org_admin",
+        "experimental",
+        400,
+        True,
+        False,
+    ),
     "org.plan_ontology": OpSpec(
         "org.plan_ontology",
         "OrgPlanOntologyInput",
@@ -7610,6 +7641,18 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         3000,
+        False,
+        False,
+    ),
+    "org.platform_grants": OpSpec(
+        "org.platform_grants",
+        "OrgPlatformGrantsInput",
+        "OrgPlatformGrantsBody",
+        "OrgPlatformGrantsOutput",
+        True,
+        "org_admin",
+        "experimental",
+        50,
         False,
         False,
     ),
@@ -13060,6 +13103,7 @@ class DecisionRow(TypedDict, total=False):
     record_id: NotRequired[str]
     lineage_folded: NotRequired[int]
     rederiving: NotRequired[bool]
+    access: NotRequired[Literal["", "per_item"]]
 
 
 class Confirmation(TypedDict, total=False):
@@ -17447,7 +17491,7 @@ class ProtectedPrefixOut(TypedDict, total=False):
 
 
 class CollectionListInput(TypedDict, total=False):
-    "List the collections the caller can read, by name."
+    "Find document collections and their namespaces for knowledge.list."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -17462,7 +17506,7 @@ class CollectionListInput(TypedDict, total=False):
 
 
 class CollectionListBody(TypedDict, total=False):
-    "List the collections the caller can read, by name."
+    "Find document collections and their namespaces for knowledge.list."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -28089,7 +28133,7 @@ class KnowledgeLinksConfirmOutput(TypedDict, total=False):
 
 
 class KnowledgeListInput(TypedDict, total=False):
-    "Paginated listing of the documents of one namespace or several, for curation tools."
+    "Browse stored documents by namespace or collection."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -28126,7 +28170,7 @@ class KnowledgeListInput(TypedDict, total=False):
 
 
 class KnowledgeListBody(TypedDict, total=False):
-    "Paginated listing of the documents of one namespace or several, for curation tools."
+    "Browse stored documents by namespace or collection."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -29317,6 +29361,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     rerank: NotRequired[str]
     brute_force: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    link_graph: NotRequired[bool]
     glossary: NotRequired[bool]
     glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
@@ -29421,6 +29466,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     rerank: NotRequired[str]
     brute_force: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    link_graph: NotRequired[bool]
     glossary: NotRequired[bool]
     glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
@@ -29512,6 +29558,8 @@ class SearchHit(TypedDict, total=False):
     locator: NotRequired[Optional[dict[str, Any]]]
     keys_matched: NotRequired[list[str]]
     glossary_name: NotRequired[str]
+    link_score: NotRequired[Optional[float]]
+    link_alerts: NotRequired[list["LinkAlert"]]
     noise: NotRequired[bool]
     hidden_spans: NotRequired[int]
     synced_from: NotRequired[Optional["SyncedFrom"]]
@@ -29552,6 +29600,13 @@ class Alternate(TypedDict, total=False):
     title: NotRequired[str]
     synced_from: NotRequired[Optional["SyncedFrom"]]
     why: Required[Literal["same_text", "same_link", "replaced"]]
+
+
+class LinkAlert(TypedDict, total=False):
+    "Another hit in this search supersedes or contradicts this hit."
+
+    relation: Required[Literal["supersedes", "contradicts"]]
+    ref: Required[str]
 
 
 class CodeLink(TypedDict, total=False):
@@ -30325,7 +30380,11 @@ class KnowledgeSourceAccessRule(TypedDict, total=False):
     recheck_after_s: NotRequired[Optional[int]]
     acknowledged_at: NotRequired[Optional[str]]
     reader_count: NotRequired[Optional[int]]
-    acknowledgement: NotRequired[Optional[Literal["ok", "ack_due", "declaration_due"]]]
+    acknowledgement: NotRequired[Optional[Literal["ok", "ack_due", "declaration_due", "withheld"]]]
+    acknowledgement_due_at: NotRequired[Optional[str]]
+    upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
+    upstream_rights_at: NotRequired[Optional[str]]
+    upstream_rights_by: NotRequired[Optional[str]]
     public_grant: NotRequired[bool]
 
 
@@ -31576,7 +31635,7 @@ class UnfurlStoredView(TypedDict, total=False):
 
 
 class KnowledgeSourceListInput(TypedDict, total=False):
-    "A namespace's document sources, each with its sync state and who reads its copies."
+    "List document connections and sync status in a namespace or collection."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -31591,7 +31650,7 @@ class KnowledgeSourceListInput(TypedDict, total=False):
 
 
 class KnowledgeSourceListBody(TypedDict, total=False):
-    "A namespace's document sources, each with its sync state and who reads its copies."
+    "List document connections and sync status in a namespace or collection."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -33828,6 +33887,7 @@ class DecisionSwitchPreview(TypedDict, total=False):
     "The decisions mined from a source's copies that a switch of its access concerns."
 
     move: NotRequired[int]
+    retire: NotRequired[int]
 
 
 class WorkerSpecSummary(TypedDict, total=False):
@@ -36940,6 +37000,7 @@ class MemorySearchHit(TypedDict, total=False):
     source_resource_id: NotRequired[str]
     source_class: NotRequired[str]
     audience_label: NotRequired[str]
+    access: NotRequired[Literal["", "per_item"]]
     verified: NotRequired[bool]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     event: NotRequired[Optional["EventFlag"]]
@@ -36960,6 +37021,7 @@ class MemorySearchHit(TypedDict, total=False):
     derived_from: NotRequired[list[str]]
     score_components: NotRequired[dict[str, float]]
     resolved_from: NotRequired[Optional[str]]
+    matched_via_superseded: NotRequired[Optional[str]]
     entity_via: NotRequired[Optional[str]]
 
 
@@ -47390,11 +47452,13 @@ class LostParent(TypedDict, total=False):
 class OrgCreateInput(TypedDict, total=False):
     name: Required[str]
     display_name: NotRequired[str]
+    owner_email: NotRequired[str]
 
 
 class OrgCreateBody(TypedDict, total=False):
     name: Required[str]
     display_name: NotRequired[str]
+    owner_email: NotRequired[str]
 
 
 class OrgClaimed(TypedDict, total=False):
@@ -47415,6 +47479,7 @@ class OrgClaimed(TypedDict, total=False):
     deleted_at: NotRequired[Optional[str]]
     owner_claim: Required[str]
     claim_url: Required[str]
+    emailed: NotRequired[bool]
 
 
 class OrgDeleteInput(TypedDict, total=False):
@@ -47807,6 +47872,35 @@ class OrgModelCallsOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
 
 
+class OrgOwnerGetInput(TypedDict, total=False):
+    org: Required[str]
+
+
+class OrgOwnerGetBody(TypedDict, total=False):
+    org: NotRequired[str]
+
+
+class OrgOwnerGetOutput(TypedDict, total=False):
+    org: Required[str]
+    owner_email: Required[str]
+
+
+class OrgOwnerSetInput(TypedDict, total=False):
+    org: Required[str]
+    owner_email: Required[str]
+
+
+class OrgOwnerSetBody(TypedDict, total=False):
+    org: NotRequired[str]
+    owner_email: Required[str]
+
+
+class OrgOwnerSetOutput(TypedDict, total=False):
+    org: Required[str]
+    owner_email: Required[str]
+    changed: Required[bool]
+
+
 class OrgPlanOntologyInput(TypedDict, total=False):
     "Preview what applying a loom-ontology/1 file to the org's vocabulary would change,"
 
@@ -47870,6 +47964,32 @@ class OrgPlanOntologyOutput(TypedDict, total=False):
     offered_per_input: NotRequired[int]
     version: NotRequired[Optional[str]]
     reach: NotRequired[Optional["Reach"]]
+
+
+class OrgPlatformGrantsInput(TypedDict, total=False):
+    org: Required[str]
+    limit: NotRequired[int]
+
+
+class OrgPlatformGrantsBody(TypedDict, total=False):
+    org: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class OrgPlatformGrantsOutput(TypedDict, total=False):
+    org: Required[str]
+    grants: NotRequired[list["PlatformGrantEntry"]]
+    truncated: NotRequired[bool]
+
+
+class PlatformGrantEntry(TypedDict, total=False):
+    namespace: Required[str]
+    subject: Required[str]
+    role: Required[Literal["viewer", "writer", "admin"]]
+    granted_by: Required[str]
+    granted_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
 
 
 class OrgRegisterOntologyInput(TypedDict, total=False):
@@ -48174,6 +48294,7 @@ class OrgUpdateInput(TypedDict, total=False):
     version: Required[int]
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
+    owner_email: NotRequired[str]
     state: NotRequired[Optional[Literal["active", "suspended"]]]
     add_org_admin: NotRequired[str]
     remove_org_admin: NotRequired[str]
@@ -48184,6 +48305,7 @@ class OrgUpdateBody(TypedDict, total=False):
     version: Required[int]
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
+    owner_email: NotRequired[str]
     state: NotRequired[Optional[Literal["active", "suspended"]]]
     add_org_admin: NotRequired[str]
     remove_org_admin: NotRequired[str]
@@ -48947,7 +49069,7 @@ class ProfileRenderInput(TypedDict, total=False):
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
-    format: NotRequired[str]
+    format: NotRequired[Literal["xml", "markdown"]]
     labels: NotRequired[Optional[list[str]]]
     scope: NotRequired[str]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
@@ -48968,7 +49090,7 @@ class ProfileRenderBody(TypedDict, total=False):
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
-    format: NotRequired[str]
+    format: NotRequired[Literal["xml", "markdown"]]
     labels: NotRequired[Optional[list[str]]]
     scope: NotRequired[str]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]

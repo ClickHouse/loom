@@ -135,15 +135,29 @@ the identity columns `agent`, `user_id` and `session_id` sit beside `body`.
 
 Inside `ch.quorum_writes()`:
 
-- Each insert is a quorum insert: `insert_quorum = 'auto'`,
-  `insert_quorum_parallel = 1` and `insert_quorum_timeout = 35000`, unless its caller set
-  its own `insert_quorum`. The wait ends past Keeper's default session timeout, by when a
-  replica that died without a clean shutdown has lost its active node. Parallel quorum
-  inserts let two removals write one table at once.
-- An insert refused with `TOO_FEW_LIVE_REPLICAS` (285), `UNKNOWN_STATUS_OF_INSERT` (319) or
-  `TIMEOUT_EXCEEDED` (159) is retried once with `insert_quorum` set to the active replica
-  count `system.replicas` reports, the same block under the same deduplication token. A
-  second failure raises.
+- Unless the caller supplies a quorum, each batch reads the table's `total_replicas` from
+  `system.replicas`. Exactly one registered replica sets `insert_quorum = 1`. An automatic
+  quorum can wait for a second acknowledgement after a replica is dropped. All other counts
+  select `insert_quorum = 'auto'`. A stopped replica still counts, and the next batch counts
+  a replacement as soon as it joins. A table that is not replicated ignores the quorum.
+  A count that fails keeps the automatic quorum.
+- These batches use `insert_quorum_parallel = 1` and `insert_quorum_timeout = 35000`.
+  The wait ends past Keeper's default session timeout, by when a replica that died without
+  a clean shutdown has lost its active node. Parallel quorum inserts let two removals write
+  one table at once.
+- When `CHClient.insert` selects the quorum and the insert returns `TOO_FEW_LIVE_REPLICAS`
+  (285), `UNKNOWN_STATUS_OF_INSERT` (319) or `TIMEOUT_EXCEEDED` (159), it retries the same
+  block once with the same deduplication token. The retry sets `insert_quorum` to the
+  active replica count from `system.replicas`, with a minimum of one. A second failure
+  raises. A caller that supplies a quorum receives the first quorum error.
+- The marking of removed receipts counts replicas once per slice. It writes the markers
+  without insert deduplication and checks for unmarked receipts. If any remain, it writes
+  the missing markers under the same cutoff and quorum, up to three attempts in all.
+- The purge of a document that a label's item set holds retires the set under an automatic
+  quorum of its own (`document_purge._retire_item_sets`), so on one replica that purge
+  fails until a second one joins. Closing a deleted row's open publication requests
+  (`publication_requests.close`) asks for the same quorum: on one replica the request can
+  stay open, with a warning in the log, and the deletion stands.
 - A mutation sent with `mutations_sync = 2` that raises `UNFINISHED` (341) because some
   replicas are inactive answers as done: every active replica applied it, and the
   replicated log carries it to the inactive one when it returns. One warning per table a
@@ -620,9 +634,14 @@ cluster lease `governance_journal_drain`, so one process appends at a time. A pa
    it saw, reads the window's ids a page at a time and appends the late rows (stragglers);
 5. checks the oldest outbox day that ended 8 days ago and lies behind the watermark, 2,000
    record ids a pass, appending any the journal lacks, and drops the day once the journal
-   holds each: a whole ClickHouse partition, or one fenced Postgres delete. A page whose
-   rows read back short of its absent ids is checked again on the next pass, and the day
-   stays.
+   holds each: a whole ClickHouse partition, or one Postgres delete under the workers term,
+   which deletes nothing once a later term has begun ([background
+   workers](failure-and-recovery.md#background-workers)). In Postgres the read of the oldest
+   day, the check and the delete leave out the rows of each org a move fences at the cell:
+   the check reads those orgs once when it begins, and the delete also leaves out an org
+   fenced since. Those rows stay until the move has ended there ([moving an
+   org](cells.md#moving-an-org)). A page whose rows read back short of its absent ids is
+   checked again on the next pass, and the day stays.
 
 A pass reads no further page once 20 seconds have gone, and leaves steps 4 and 5 to a later
 pass while it is behind. It counts as appended only the records it wrote, never one a

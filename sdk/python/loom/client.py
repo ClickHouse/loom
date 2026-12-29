@@ -4820,6 +4820,22 @@ class OrgOps:
             "_ops.OrgModelCallsOutput", await self._agent.call("org.model_calls", body, **options)
         )
 
+    async def owner_get(
+        self, body: _ops.OrgOwnerGetBody | None = None, /, **options: Any
+    ) -> _ops.OrgOwnerGetOutput:
+        """`org.owner.get`."""
+        return cast(
+            "_ops.OrgOwnerGetOutput", await self._agent.call("org.owner.get", body, **options)
+        )
+
+    async def owner_set(
+        self, body: _ops.OrgOwnerSetBody | None = None, /, **options: Any
+    ) -> _ops.OrgOwnerSetOutput:
+        """`org.owner.set`."""
+        return cast(
+            "_ops.OrgOwnerSetOutput", await self._agent.call("org.owner.set", body, **options)
+        )
+
     async def plan_ontology(
         self, body: _ops.OrgPlanOntologyBody | None = None, /, **options: Any
     ) -> _ops.OrgPlanOntologyOutput:
@@ -4827,6 +4843,15 @@ class OrgOps:
         return cast(
             "_ops.OrgPlanOntologyOutput",
             await self._agent.call("org.plan_ontology", body, **options),
+        )
+
+    async def platform_grants(
+        self, body: _ops.OrgPlatformGrantsBody | None = None, /, **options: Any
+    ) -> _ops.OrgPlatformGrantsOutput:
+        """`org.platform_grants`."""
+        return cast(
+            "_ops.OrgPlatformGrantsOutput",
+            await self._agent.call("org.platform_grants", body, **options),
         )
 
     async def register_ontology(

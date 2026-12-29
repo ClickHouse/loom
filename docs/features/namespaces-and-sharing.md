@@ -1624,7 +1624,10 @@ the `observed_waiting` kind the observed sources where people wait to be listed
 ([below](#people-waiting-on-an-observed-source-in-the-worklist)),
 the `accountable_person_needed` kind the bots' audience bindings whose accountable person
 is no longer an active person of the org
-([below](#bindings-that-need-an-accountable-person-in-the-worklist)),
+([below](#bindings-that-need-an-accountable-person-in-the-worklist)), the
+`acknowledgement_due` and `declaration_due` kinds the sources read by every reader of
+the namespace that are due an acknowledgement or a declaration
+([below](#sources-due-an-acknowledgement-in-the-worklist)),
 the `question` kind the questions agents asked
 a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 `correction` kind the
@@ -1654,8 +1657,9 @@ decisions that wait for review, decisions whose owner left, proposals, link sugg
 change requests, duplicates, learnings, drafted answers, proposed live operations, skill
 drafts, document drafts, suite drafts, extractor audits, channels waiting for their notice,
 channels a propose item offered, observed sources where people wait, bindings that need an
-accountable person, questions, corrections, labelled outputs, publication requests, declined
-publications, memories whose items left, memories kept for people who left, then memories
+accountable person, sources due an acknowledgement, sources due a declaration, questions,
+corrections, labelled outputs, publication requests, declined publications, memories whose
+items left, memories kept for people who left, then memories
 that name something of a replaced decision, so what is served wrong comes first, then what
 waits unserved, then what may only need a look.
 The conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
@@ -1710,7 +1714,8 @@ whether anything of it waits. Every kind above is listed to every viewer, except
 listed to a writer, and `entity_suggestion`, `stale_term`, `report`, `answer_report`,
 `duplicate`, `curator_draft`, `live_operation`, `suite_draft`, `extractor_audit_due`,
 `channel_pending_notice`, `channel_proposed`, `observed_waiting`,
-`accountable_person_needed` and `kept_person_inactive`, which are listed to an admin.
+`accountable_person_needed`, `kept_person_inactive`, `acknowledgement_due` and
+`declaration_due`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit,
 read scope and label scope (two under the Postgres memory authority, where a call that
@@ -1900,8 +1905,15 @@ name (folded, and what `memory.definitions.disputes` takes as `term`), `state` t
 dispute's state, and `label` its names joined by ", ", cut to 120 characters with "…" as
 the last. `agent` is `-`, `revision` null and `ref` empty: no definition of a dispute is
 preferred, so the entry names no memory. `waiting_since` is when the newest of its
-definitions was written. An entry carries nothing of a definition: no key, id, hash,
-term as written, alias, body or declared scope.
+definitions was written. An entry carries nothing else of a definition: no key, id,
+hash, term as written, alias, body or declared scope. The names in `label` are text the
+dispute's definitions hold, so the entry names in `source_class` the class they are read
+by: the strictest copied class of those definitions (`imported` over `external`) when
+one of them was copied from outside Loom. Over MCP the label of such an entry is fenced
+([provenance](provenance.md#copied-text-reaching-a-model)). The `target_key` and `ref`
+of an entry of any kind are addresses, what a caller sends back to act on it, and are
+served as stored. An entry whose definitions were all written in Loom carries no
+`source_class`.
 
 `total` is the disputes listed. The kind is `capped`, and its total a floor, when the
 dispute read compared fewer definitions than the namespace holds (more than
@@ -2102,15 +2114,25 @@ state (`changed`, `moved`, `unresolved` or `missing`), `label` the section as
 `knowledge.get`'s `stale_sections` names it (at most 120 characters), or
 `(whole document)`, and `waiting_since` when the mark first alarmed. An entry
 names no commit, author, path or name of the code; `knowledge.get` serves those to a
-caller who reads the repository. A copy of a source that is withheld is neither listed
-nor counted. The count stops at 1,000 and is then `capped`. A writer settles a section
-by fixing the text where it is owned, or by confirming the mark with
+caller who reads the repository. The label spells headings, so an entry names in
+`source_class` the copied class they are read by, and over MCP the label of an entry
+that names one is fenced ([provenance](provenance.md#copied-text-reaching-a-model)). A
+label that the section index of the document's live text spelled is read by the
+document's class: `imported` or `external` for a document copied from outside Loom,
+`imported` for one that stores no class, and none for a document written in Loom. Any
+other label names `imported`: one that spells the path its mark stored, or an index of
+another text than the live one, quotes headings the live document's class does not
+describe. An entry of the whole document names none. A copy of a source that is withheld
+is neither listed nor counted. The count stops at 1,000 and is then `capped`. A writer
+settles a section by fixing the text where it is owned, or by confirming the mark with
 `knowledge.update_metadata` after reading the change. To a writer of the namespace, an
 entry also carries `open_drafts`: the document's drafts that wait for review, each with
 the sections publishing it clears, which the writer leaves to the draft
-([reviewing drafts](./living-documents.md#reviewing-drafts)). It is null to a viewer and
-when the drafts could not be read, which the answer's `degraded` names as
-`open_drafts_unread`.
+([reviewing drafts](./living-documents.md#reviewing-drafts)). The headings in
+`open_drafts[].clears_marks` are section addresses, what a caller sends back to name a
+section, and are served as stored; a draft's `change_note` under an entry that names a
+class is fenced by that class. `open_drafts` is null to a viewer and when the drafts
+could not be read, which the answer's `degraded` names as `open_drafts_unread`.
 
 #### Possibly stale terms in the worklist
 
@@ -2426,11 +2448,14 @@ name, `ref` the channel's id, `agent` `-`, `revision` null and `state` `pending_
 `waiting_since` is when the channel began to wait for its notice. That time starts again
 when the channel waits again: at the first sync after a confirmation given for a notice
 that has since changed, or on its return from private or shared. An entry carries no
-message and no member. The entries are ordered by `waiting_since`, oldest first, then by
-source and channel id. `total` counts the channels, not their sources, and is exact: the
-read has no scan cap, so `capped` is never set. The count the curator's scheduled pass
-[stores each day](#stored-findings) is that number of channels, and
-`namespace.findings_history` shows it to an admin only.
+message and no member. The name and the id in `label` are the workspace's text, which the
+sync stores as `imported` on every copy it writes of a channel, so each entry names
+`imported` in `source_class`, and over MCP its label is fenced
+([provenance](provenance.md#copied-text-reaching-a-model)). The entries are ordered by
+`waiting_since`, oldest first, then by source and channel id. `total` counts the
+channels, not their sources, and is exact: the read has no scan cap, so `capped` is never
+set. The count the curator's scheduled pass [stores each day](#stored-findings) is that
+number of channels, and `namespace.findings_history` shows it to an admin only.
 
 A channel leaves the kind when an admin confirms it: `knowledge.source.update` with its
 id in `confirm_channels` and `members_notified: true` (`settle_op:
@@ -2504,6 +2529,29 @@ bot as `ref`, the group audience as `label`, `state` `accountable_person_inactiv
 person. A binding leaves the kind when an admin names a new accountable person for it or
 removes it (`settle_op: knowledge.source.update` with `audience_admission`, after its dry
 run; `settle_role: admin`).
+
+#### Sources due an acknowledgement in the worklist
+
+The `acknowledgement_due` kind lists the namespace's sources that every reader of it
+reads and that need a person's acknowledgement of what they expose, holding none that
+covers them now; the `declaration_due` kind lists its sources assigned to a worker that
+have not declared whether their upstream restricts items per reader (`upstream_rights`).
+Both are listed to an admin of the namespace (`listing_role: admin`); a writer or a viewer
+gets them in `not_listed` with `cause: role`.
+
+Each source is one entry, the earliest deadline first, with `target_kind` `source`,
+`target_key` the source's name, `state` `ack_due` or `declaration_due` before its
+deadline and `withheld` from it, `waiting_since` when the source was added, and a `label`
+that names the deadline. A source stored before every live process kept
+acknowledgements is due with no deadline until the first `knowledge_source_retire` pass
+after that stamps one, `knowledge_collection_wide_ack_grace_days` ahead. Past it the
+source is withheld: it serves nothing, its sync stores nothing new and no decision is
+mined from it, while its deletions still apply, and a search of the namespace names it
+in a `source_withheld` coverage note. A person admin settles it over HTTP
+(`settle_op: knowledge.source.update`, `settle_role: admin`): Renew on the source's card,
+or `knowledge.source.update` with `dry_run` and then `collection_wide_ack`, acknowledges
+it; a declaration in the source's Edit assignment, or `upstream_rights` on the update,
+declares it. The source serves again within 30 seconds.
 
 #### Questions in the worklist
 
@@ -2661,6 +2709,8 @@ loom worklist --namespace <ns> --kind channel_pending_notice  # the followed cha
 loom worklist --namespace <ns> --kind channel_proposed     # the channels a propose item offered, for an admin
 loom worklist --namespace <ns> --kind observed_waiting     # the observed sources where people wait to be listed, for an admin
 loom worklist --namespace <ns> --kind accountable_person_needed  # the audience bindings whose accountable person left, for an admin
+loom worklist --namespace <ns> --kind acknowledgement_due  # the sources due an acknowledgement, for an admin
+loom worklist --namespace <ns> --kind declaration_due      # the worker sources due a declaration, for an admin
 loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
 loom worklist --namespace <ns> --kind change_request       # the memories agents ask a person to change
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin

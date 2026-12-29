@@ -410,8 +410,8 @@ _DISCLOSURE = (
     "Whether a row drawn from the source's items may be published to readers an item's "
     "list leaves out: declassify_role (by a person who holds the declassify role on the "
     "collection and is on every item's list) or off. A mirrored source also answers off "
-    "when its controls could not be read or store a value this build does not write "
-    "(`degraded` names disclosure_unread)."
+    "when its controls could not be read or store a disclosure value this build does not "
+    "write (`degraded` names disclosure_unread)."
 )
 # A source read's counts of an assigned source's access lists, answered only to a namespace
 # admin and dropped when None, and what each says.
@@ -2714,9 +2714,23 @@ class KnowledgeSourceAccessRule(BaseModel):
     # Of a `collection_wide` source that takes an acknowledgement: `ok` while it holds one
     # no grant has widened since, `ack_due` while it lacks one or a grant widened it past
     # its count, `declaration_due` while a source assigned to a worker has not declared its
-    # upstream's rights; None for a source that takes none, and from a build that does
-    # not state it.
-    acknowledgement: Literal["ok", "ack_due", "declaration_due"] | None = None
+    # upstream's rights, `withheld` once either is past its deadline, when the source
+    # serves, syncs and mines nothing new until a person acknowledges or declares; None
+    # for a source that takes none, and from a build that does not state it.
+    acknowledgement: Literal["ok", "ack_due", "declaration_due", "withheld"] | None = None
+    # Of a source whose `acknowledgement` is not `ok`: the deadline (UTC) it is withheld
+    # from, or was; None while it has none yet, which the next retirement pass stamps once
+    # every live process keeps acknowledgements, and for any other source.
+    acknowledgement_due_at: datetime | None = None
+    # Of a `collection_wide` source assigned to a worker: whether its upstream restricts
+    # items per reader, as a person declared it, and when (UTC); None while it declares
+    # neither, and for any other source.
+    upstream_rights: Literal["per_item", "none"] | None = None
+    upstream_rights_at: datetime | None = None
+    # On list and inspect, of a source with `upstream_rights`: who declared it, the token
+    # subject the audit row of the update or assignment that stored it names; None when
+    # that row cannot be read.
+    upstream_rights_by: str | None = None
     # Of a source with an `acknowledgement` and `acknowledged_at`: whether a `public` grant
     # on its own collection opens it past the reader count it names; one on a collection
     # above opens only that collection. False otherwise.
@@ -3430,10 +3444,11 @@ class KnowledgeSourceEntry(BaseModel):
     # `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with
     # the SHA-256 hex of a document id a copy's address; '' for every other source.
     uri_prefix: str = ""
-    # Whether decisions are mined from the source's documents: a source shown to every
-    # reader of its namespace, native or assigned to a worker (mapped, table and push
-    # sources included), with mining turned on, and a rolling Drive source only once an
-    # admin turned mining on for it. A connected or crawl source is mirrored and never
+    # Whether decisions are mined from the source's documents, with mining turned on: a
+    # native source, one assigned to a worker (mapped, table and push sources included),
+    # and a mirrored or observed source, whose decisions only the people each item's list
+    # admits read. A native rolling Drive source mines only once an admin turned mining on
+    # for it, and a mirrored or observed one never; a person's connected account is never
     # mined.
     mine_decisions: bool = False
     mining: KnowledgeSourceMiningView | None = Field(
@@ -3599,7 +3614,8 @@ class KnowledgeSourceEntry(BaseModel):
 
 
 class KnowledgeSourceListInput(ReplyResume, PerItemInput, AudienceInput):
-    """A namespace's document sources, each with its sync state and who reads its copies.
+    """List document connections and sync status in a namespace or collection.
+    Use knowledge.list for stored documents.
     Any reader of the namespace may list them; the credential is never returned."""
 
     org: str = Field(..., description="The org.")
@@ -4040,11 +4056,14 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     mine_decisions: bool | None = Field(
         None,
         description="Shared credential only: whether decisions are mined from the source's "
-        "documents; null takes the origin's default (reported in `applied`), off for a "
-        "rolling gdrive source whatever its origin (reason rolling, no setting), and a "
-        "rolling gdrive source, mined only when sent true with a rolling_days window of at "
-        "least 4 days, has its decisions, confirmed or not, and the rows derived from them "
-        "purged with that window.",
+        "documents, a mirrored or observed source's read only by the people each item's list "
+        "admits; null takes the origin's default (reported in `applied`), off for a rolling "
+        "gdrive source whatever its origin (reason rolling, no setting). true is refused "
+        "(BAD_CONFIG) for a mirrored or observed rolling gdrive source; a native rolling "
+        "gdrive source is mined only when sent true with a rolling_days window of at least 4 "
+        "days, and its decisions, confirmed or not, and the rows derived from them are purged "
+        "with that window. true for a mirrored or observed source answers 503 "
+        "rollout_incomplete until every Loom process mines it.",
     )
     mining: KnowledgeSourceMiningOptions | None = Field(
         None,
@@ -4408,8 +4427,9 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     """Add items to a registered document source or remove them, change a gdrive source's file
     kinds, patch a source's decision mining options (`mining`: daily budget, quiet period,
     selection and exclusions; sent with no other change but, for a source assigned to a
-    worker subject, `mine_decisions`), turn its decision mining on or off (`mine_decisions`;
-    for a source assigned to a worker subject, sent with no other change but `mining`), a
+    worker subject or a mirrored or observed source, `mine_decisions`), turn its decision
+    mining on or off (`mine_decisions`; for a source assigned to a worker subject or a
+    mirrored or observed source, sent with no other change but `mining`), a
     recording source's recording links (`recording_links`, turned on with `confirm`), or a
     Slack source's opt-out reaction (`optout_reaction`, set with `confirm`) and backfill
     window (`backfill_days`: a wider one is read over the next sync passes, a narrower one
@@ -4541,23 +4561,26 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     )
     mine_decisions: bool | None = Field(
         None,
-        description="Turn decision mining of the source's documents on or off; default "
-        "unchanged. A source shown to every reader of its namespace mines, native or assigned "
-        "to a worker (mapped, table and push sources included); a connected or crawl source "
-        "is mirrored and never mined. false stops mining from the next document and leaves "
-        "the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source. A "
-        "rolling gdrive source is mined only once true is sent for it, with a rolling_days "
-        "window of at least 4 days: its decisions, confirmed or not, and the rows derived "
-        "from them are purged with the window. For a source assigned to a worker it is sent "
-        "with no other change but `mining`, by a namespace admin, and answers 503 "
-        "rollout_incomplete until every Loom process mines with the decision mining worker.",
+        description="Whether decisions are mined from the source's documents: a native "
+        "source, one assigned to a worker (mapped, table and push sources included), and a "
+        "mirrored or observed source, whose decisions only the people each item's list admits "
+        "read. A person's connected account is never mined. Default unchanged; false stops "
+        "mining from the next document and leaves the decisions already mined; true is "
+        "refused (BAD_CONFIG) for a person's connected account and a mirrored or observed "
+        "rolling gdrive source. A native rolling gdrive source is mined only once true is "
+        "sent for it, with a rolling_days window of at least 4 days: its decisions, confirmed "
+        "or not, and the rows derived from them are purged with the window. For a source "
+        "assigned to a worker, or a mirrored or observed one, it is sent with no other change "
+        "but `mining`, by a namespace admin, and answers 503 rollout_incomplete until every "
+        "Loom process mines it.",
     )
     mining: KnowledgeSourceMiningOptions | None = Field(
         None,
         description="The source's decision mining options: its daily budget, quiet period, "
         "the containers mined and the facet rules that exclude documents. Only the fields "
         "sent change. Sent with no other change but `mine_decisions` on a source assigned to "
-        "a worker, by a namespace admin, for a source that may mine (BAD_CONFIG otherwise); "
+        "a worker or a mirrored or observed source, by a namespace admin, for a source that "
+        "may mine (BAD_CONFIG otherwise); "
         "503 rollout_incomplete until every Loom process mines with a budget. A changed "
         "selection or exclusion judges again, at their next mining, the documents the old "
         "ones left out.",
@@ -4737,7 +4760,8 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         description="Namespace admins only, sent with no other change but "
         "collection_wide_ack, on a source assigned to a worker: "
         + _UPSTREAM_RIGHTS[0].lower()
-        + _UPSTREAM_RIGHTS[1:],
+        + _UPSTREAM_RIGHTS[1:]
+        + " Either value is taken only from a person over HTTP (403 person_only).",
     )
     group_evidence: KnowledgeSourceGroupEvidence | None = Field(
         None,
@@ -5356,10 +5380,11 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with
     # the SHA-256 hex of a document id a copy's address; '' for every other source.
     uri_prefix: str = ""
-    # Whether decisions are mined from the source's documents: a source shown to every
-    # reader of its namespace, native or assigned to a worker (mapped, table and push
-    # sources included), with mining turned on, and a rolling Drive source only once an
-    # admin turned mining on for it. A connected or crawl source is mirrored and never
+    # Whether decisions are mined from the source's documents, with mining turned on: a
+    # native source, one assigned to a worker (mapped, table and push sources included),
+    # and a mirrored or observed source, whose decisions only the people each item's list
+    # admits read. A native rolling Drive source mines only once an admin turned mining on
+    # for it, and a mirrored or observed one never; a person's connected account is never
     # mined.
     mine_decisions: bool = False
     mining: KnowledgeSourceMiningView | None = Field(
@@ -5391,9 +5416,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     )
     audience_admission: list[KnowledgeSourceAudienceEnrolmentStored] | None = Field(
         default=None,
-        description="To a namespace admin, with sign-in on: the bots enrolled on the source "
-        "and the group audiences each reads its per-item copies under, [] for none. Else null, "
-        "as on a source that takes and holds none.",
+        description="Null unless a namespace admin asks with sign-in on: the bots enrolled "
+        "on the source and the group audiences each reads its copies under, [] for none; null "
+        "too on a source that takes no enrolment and holds none.",
     )
     # Whether the worker of a source assigned to a worker subject also reads its users and
     # groups in identity turns (`identity_stream`, set by `worker_assign`); false for every
@@ -6069,7 +6094,10 @@ class WorkerAssignFields(BaseModel):
         "instead. Ignored by the preview.",
     )
     upstream_rights: Literal["per_item", "none"] | None = Field(
-        default=None, description=_UPSTREAM_RIGHTS + " Left out, a held source keeps its own."
+        default=None,
+        description=_UPSTREAM_RIGHTS
+        + " A source that does not hold `none` takes it only from a person over HTTP (403 "
+        "person_only). Left out, a held source keeps its own.",
     )
     preview_sha256: str = Field(
         "",
@@ -6093,14 +6121,25 @@ LOSING_REACH_MAX = 200  # not a setting: a wire bound clients validate against
 
 
 class DecisionSwitchPreview(BaseModel):
-    """The decisions mined from a source's copies that a switch of its access concerns."""
+    """The decisions mined from a source's copies that a switch of its access concerns.
+
+    Counted from their lineage: only decisions the source's copies alone support, and one
+    a person stands behind only while one of those copies is held. A widening moves the
+    `move` decisions into the namespace with their ids and keys and removes the `retire`
+    ones, which the namespace's copies are mined for again; a narrowing keeps the `move`
+    decisions in the namespace and retires the `retire` ones with the namespace's copies,
+    and the mirror's copies are mined again."""
 
     move: int = Field(
         0,
         ge=0,
-        description="Decisions mined from the source's copies that a person confirmed or "
-        "pinned, or whose outcome was recorded: the switch keeps them when the copies "
-        "leave the namespace.",
+        description="Decisions mined from the source's copies that a person confirmed, "
+        "pinned or edited, or whose outcome was recorded.",
+    )
+    retire: int = Field(
+        0,
+        ge=0,
+        description="Decisions mined from the source's copies that nobody reviewed.",
     )
 
 
@@ -6116,10 +6155,12 @@ class KnowledgeSourceWorkerAssignInput(PerItemInput, WorkerAssignFields, Audienc
     `namespace` widens who reads the copies, so it needs the `preview_sha256` of
     knowledge.source.worker_assign_preview for the switch (409 PRECONDITION_FAILED,
     `reason` `preview_required` without it, `preview_changed` when the preview no longer
-    holds); a switch while the previous one's copies are being retired answers
-    SOURCE_RETIRING, and one that waits for every live process to read a switch answers
-    503 OVERLOADED `rollout_incomplete`. A namespace administrator other than the worker
-    subject assigns, and the subject's kind decides the namespace
+    holds), and then moves the decisions people confirmed, pinned or edited into the
+    namespace and removes the unreviewed ones (any later assignment moves those it left,
+    named `decisions_left` in `degraded`); a switch while the previous one's copies are
+    being retired answers SOURCE_RETIRING, and one that waits for every live process to
+    read a switch answers 503 OVERLOADED `rollout_incomplete`. A namespace administrator
+    other than the worker subject assigns, and the subject's kind decides the namespace
     (SOURCE_WORKER_NAMESPACE): an agent's subject syncs only the agent's own namespace;
     any other subject, a service account that runs a worker for a team, syncs only a
     shared namespace, one that is no agent's own and takes a shared source. Only a
@@ -6194,9 +6235,10 @@ class KnowledgeSourceWorkerAssignPreviewInput(PerItemInput, WorkerAssignFields, 
     match later are included and how many items are named. For a switch of a held
     source's `access` it also says which way, the copies the source holds now and, for a
     switch to `namespace`, the `preview_sha256` the assignment confirms it with, and for
-    either way the people who read the copies; a switch to `mirrored` also names the
-    grant subjects who lose reach and the decisions people stand behind. It takes no
-    lease, so it describes the moment it read: the assignment makes every check again."""
+    either way the people who read the copies and the decisions mined from them that move
+    with them or retire; a switch to `mirrored` also names the grant subjects who lose
+    reach. It takes no lease, so it describes the moment it read: the assignment makes
+    every check again."""
 
 
 class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
@@ -6261,8 +6303,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
     )
     decisions: DecisionSwitchPreview | None = Field(
         None,
-        description="With a narrowing: the decisions mined from the source's copies that "
-        "people stand behind; null otherwise.",
+        description="With a switch: the decisions mined from the source's copies that move "
+        "and those that retire, as of this preview and outside `preview_sha256`; null "
+        "otherwise.",
     )
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(
         None,
@@ -6381,9 +6424,16 @@ class ConsolidateGrantOffer(BaseModel):
     opens: list[ConsolidateOpened] = Field(
         default_factory=list,
         max_length=CONSOLIDATE_OPENS_MAX,
-        description="The other sources at and under the namespace the grant opens, at most 20.",
+        description="The other sources at and under the namespace that every reader of their "
+        "namespace reads, which the grant opens, each listed only where you read its "
+        "namespace, by namespace and name, at most 20; a source read per item or by its "
+        "owner alone is not listed.",
     )
-    opens_truncated: bool = Field(False, description="The grant opens more sources than listed.")
+    opens_truncated: bool = Field(
+        False,
+        description="More such sources than `opens` lists: past 20. A source in a namespace "
+        "you do not read, or read per item or by its owner alone, is not counted.",
+    )
     renewal: GrantRenewalPreview = Field(
         default_factory=GrantRenewalPreview,
         description="What grants.create renews with it: the acknowledgements it widens and "

@@ -914,7 +914,7 @@ async def _write(
         source_modified_at=(
             datetime.fromtimestamp(last.time, UTC).isoformat() if last is not None else None
         ),
-        source_class="imported",
+        source_class=docs.SOURCE_CLASS,
     )
     pass_context.check_stop()  # a stopped pass or a lost lease writes nothing
     try:

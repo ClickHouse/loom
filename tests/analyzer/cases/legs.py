@@ -326,6 +326,21 @@ async def _replaced_facts(ch: RecordingCH, c: dict[str, Any]) -> None:
     await ch.query_all(replaced_facts_sql(" AND ".join(where), names), params)
 
 
+async def _superseded_naming(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The replaced facts that use a name of the query, under the fact leg's conditions."""
+    from server.memory.app.search.sql import superseded_naming_sql
+    from server.memory.domain.replaced_names import names as names_of
+    from server.memory.domain.search_sql import _build_where, names_key_sql
+    from server.memory.store.names_replaced import naming_sql
+
+    q = _q(include_superseded=True, user_id="alice" if c["user_id"] else None)
+    where, params = _build_where(q)
+    names = names_key_sql(q, params, alias="")
+    uses = naming_sql(names_of(c["query"]), params)
+    params["qv"] = params.pop("q")
+    await ch.query_all(superseded_naming_sql(" AND ".join(where), names, uses), params)
+
+
 async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.retrieval import (
         fetch_derived_aggregate,
@@ -1116,6 +1131,14 @@ async def _proposal_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await whole_rows(ORG, NS, [head], ch=ch)
 
 
+async def _any_decision_record(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The probe of whether a mirror holds a decision record (`any_decision_record`): one
+    row on the sort key's (org, namespace, schema_name) prefix."""
+    from server.memory.store import records
+
+    await records.any_decision_record(ORG, NS, ch=ch)
+
+
 async def _memory_webhooks(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import webhooks
 
@@ -1842,6 +1865,12 @@ def cases() -> list[Case]:
             _replaced_facts,
             {"category": (False, True), "user_id": (False, True)},
         ),
+        Case(
+            "superseded_naming",
+            HS,
+            _superseded_naming,
+            {"query": ("redis", "redis or REDIS_URL"), "user_id": (False, True)},
+        ),
         # The arms that read loom.memory_embeddings outside the fact leg
         Case(
             "anchor_pool",
@@ -1977,6 +2006,7 @@ def cases() -> list[Case]:
             rows=_CITED_ROWS,
         ),
         Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),
+        Case("memory_repo.any_decision_record", MR, _any_decision_record, {}),
         Case(
             "deep_evidence",
             DE,

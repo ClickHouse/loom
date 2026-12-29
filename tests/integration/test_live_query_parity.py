@@ -44,6 +44,8 @@ pytestmark = pytest.mark.lite_differs(
 SURFACES = ("http", "python_call", "python_live", "loom_call", "loom_live_query", "mcp_loom_query")
 # The fields of a call's answer every surface carries alike.
 COMPARED = ("id", "op", "status", "reason", "rows", "columns", "constants", "rewrite")
+# The fields of a call that hold what the source returned: no surface trims inside them.
+AS_SENT = ("rows", "columns", "constants")
 
 
 async def _parity_source(
@@ -132,15 +134,20 @@ def _kept(value: Any) -> Any:
 
 
 def _calls(out: dict[str, tuple[dict[str, Any], str]]) -> dict[str, list[dict[str, Any]]]:
-    """Each surface's calls, by the fields every surface carries alike, as `_kept`."""
+    """Each surface's calls, by the fields every surface carries alike. What the source
+    returned (`AS_SENT`) is compared as sent, an unset or empty field left out on every
+    surface; the rest as `_kept`."""
     return {
         surface: [
-            _kept(
-                {
-                    **{k: call.get(k) for k in COMPARED},
-                    "digest": (call.get("receipt") or {}).get("digest"),
-                }
-            )
+            {
+                **_kept(
+                    {
+                        **{k: call.get(k) for k in COMPARED if k not in AS_SENT},
+                        "digest": (call.get("receipt") or {}).get("digest"),
+                    }
+                ),
+                **{k: call[k] for k in AS_SENT if call.get(k)},
+            }
             for call in answer["calls"]
         ]
         for surface, (answer, _) in out.items()

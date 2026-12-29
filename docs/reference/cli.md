@@ -934,6 +934,8 @@ python scripts/codegen/docs_reference.py
 | `loom repo-group set` | create a group, or set or change its members | `<name>`, `--member`, `--add`, `--remove`, `--description`, `--if-version`, `--json`, `--org`, `--server`, `--profile` |
 | `loom repo-group delete` | delete a group | `<name>`, `--yes`, `--json`, `--org`, `--server`, `--profile` |
 | `loom docs` | Loom's documents from a terminal with the stored session (`loom docs --help`; `loom knowledge`, in the server package, manages their sources and schema checks). |  |
+| `loom docs collections` | find readable document collections and their namespaces | `--org`, `--audience`, `--server`, `--profile`, `--json`, `--cursor` |
+| `loom docs sources` | check connections that supply documents and their sync status | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json` |
 | `loom docs ls` | list a folder: its documents and subfolders | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<prefix>`, `--tag`, `--all-tags`, `--since`, `--until`, `--no-tag`, `--order`, `--in`, `-l` |
 | `loom docs cat` | print a document, or a range of its lines or characters | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<address>`, `--lines`, `--chars`, `--reply-chars`, `-n`, `--turns`, `--fresh`, `--include-hidden` |
 | `loom docs grep` | print the lines of documents that match a pattern | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<pattern>`, `<prefix>`, `-E`, `-i`, `-C`, `--in`, `--limit`, `--include-hidden` |
@@ -1162,7 +1164,7 @@ python scripts/codegen/docs_reference.py
 | `loom settings reset` | Remove the override: back to the env or the default. | `<name>`, `--expect` |
 | `loom settings history` | Recorded changes, newest first: who, the value before and after. | `<name>`, `--limit`, `--json` |
 | `loom secrets` | Credentials, signing keys and the audit key stored sealed in the deployment's stores. |  |
-| `loom secrets reseal` | Seal again under the sealing root what LOOM_SEALING_SECRET_PREVIOUS opens. | `--to-sealing-root`, `--dry-run`, `--check`, `--check-open` |
+| `loom secrets reseal` | Seal again under the sealing root what LOOM_SEALING_SECRET_PREVIOUS opens. | `--from-1-4`, `--to-sealing-root`, `--dry-run`, `--check`, `--check-open` |
 | `loom secrets rotate` | Make a new audit key. | `--audit-key` |
 | `loom signing-key` | The token signing keys beside LOOM_JWT_SECRET, kept in ClickHouse (in Postgres under the Postgres authority). |  |
 | `loom signing-key rotate` | Add a key; it signs once every process has loaded it. | `--algorithm`, `--activate-in` |

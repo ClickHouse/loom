@@ -47,7 +47,7 @@ REPO_DOCUMENTS_COLLECTION_MIGRATION: Final = 303
 # The gate migration whose build gives each remote under one `repo` name a host of its own
 # (`repos.repo_host`): the pass brings the documents of a host an older build does not
 # know over once every live process runs it.
-HOST_PER_REMOTE_MIGRATION: Final = 519
+HOST_PER_REMOTE_MIGRATION: Final = 522
 
 DEFAULT_PATHS: tuple[str, ...] = ("**/*.md",)
 MAX_PATHS = 20  # not a setting: the wire's bound on the option's globs
@@ -70,6 +70,9 @@ BODY_MARKS_DEFAULT: BodyMarks = "demote"
 
 # What a file's document is tagged, beside its repository's `repo:<id>`.
 KIND_TAG = "source-kind:repo_file"
+# The class a file's document is stored with: its text is the repository's, copied from
+# outside Loom. A draft from code that quotes the repository's prose stores it too.
+SOURCE_CLASS: Final = "imported"
 # The metadata key of how many directory levels became the document's `path:` tags,
 # written only when the option names some.
 PATH_SEGMENTS_KEY = "repo_path_segments"

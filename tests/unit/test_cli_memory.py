@@ -1556,6 +1556,7 @@ def test_consolidate_out_says_what_the_preview_costs(
         "Nothing is written to memory.\n"
     )
     assert "Previewing" not in out
+    assert out.splitlines()[-1] == "1 cluster previewed from 40 memories; 0 could not be merged"
 
 
 @pytest.mark.parametrize(
@@ -1603,8 +1604,21 @@ def test_a_preview_with_no_cluster_says_so_and_still_writes_the_file(
     out_file = tmp_path / "clusters.json"
     wire = _wired(monkeypatch, tmp_path, _Merges(_previewed(0)))
     code, out, _ = _merge(capsys, "--out", str(out_file))
-    assert (code, out) == (0, "No near-duplicates among 40 memories.\n")
+    assert code == 0
+    assert out == (
+        "No near-duplicates among 40 eligible memories. "
+        "The preview skips open conflicts and memories kept with Allow both.\n"
+    )
     assert json.loads(out_file.read_text(encoding="utf-8")) == _previewed(0)
+    for count, message in (
+        (0, "No eligible memories in this preview. Check the selected agent and user."),
+        (1, "Only one eligible memory. A merge needs at least two."),
+    ):
+        wire.preview = {**_previewed(0), "examined": count}
+        code, out, _ = _merge(capsys, "--out", str(out_file))
+        assert code == 0
+        assert out.startswith(message)
+        assert json.loads(out_file.read_text(encoding="utf-8")) == wire.preview
     wire.preview = _previewed(0, clusters_found=2, clusters_failed=2)
     code, out, _ = _merge(capsys, "--out", str(out_file))
     assert (code, out) == (0, "0 clusters previewed from 40 memories; 2 could not be merged\n")

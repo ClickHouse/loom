@@ -111,6 +111,26 @@ describe("a removal refused because the documents are in a collection", () => {
     await openDocuments(placedToast());
   });
 
+  it("opens the panel on the card left once the removal retired the branch it was asked through", async () => {
+    // "main" is listed first, so the removal goes through it; the documents are in "master".
+    const master = { ...row, namespace: "code-a", branch: "master", docs_namespace: "code-a" };
+    let listed = [master, { ...row, namespace: "code-z", branch: "main", docs_namespace: "code-a" }];
+    stubCodeFetch(() => listed, { "/v1/tracker.source.list": { sources: [], self_service: true } });
+    vi.mocked(removeCodeRepoAll).mockImplementation(async () => {
+      listed = [master];
+      return {
+        org: "dev",
+        repo: "acme/app",
+        removed: [{ org: "dev", namespace: "code-z", repo: "acme/app", branch: "main" }],
+        refused: [{ namespace: "code-a", branch: "master", code: "DOCUMENTS_PLACED", message: "", retired: false }],
+      } as unknown as Awaited<ReturnType<typeof removeCodeRepoAll>>;
+    });
+    await removeRepository();
+    await vi.waitFor(() => placedToast());
+    await screen.findByText(/^1 branch ·/);
+    await openDocuments(placedToast());
+  });
+
   it("names the two steps when a branch is refused with it, and opens the Documents panel", async () => {
     vi.mocked(removeCodeRepoAll).mockResolvedValue({
       org: "dev",

@@ -5,11 +5,11 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from keyword import iskeyword
 from pathlib import PurePosixPath
 from textwrap import dedent
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from loom.file_annotations import names_annotation
 from loom.file_intent import (
@@ -22,11 +22,23 @@ from loom.file_intent import (
     inline_names,
     location_request,
     pair_text,
+    registration_order,
     sentences,
     simple_report,
 )
 from loom.file_scopes import script_source
 from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
+
+if TYPE_CHECKING:
+    from loom.file_sources import SourceCatalog
+
+
+class LinkedPair(NamedTuple):
+    """One possible cross-file call. A unique name alone cannot establish binding."""
+
+    caller: str
+    target: str
+    basis: Literal["indexed_call", "unique_name"]
 
 
 @dataclass(frozen=True)
@@ -41,6 +53,109 @@ class FileSelection:
     definition: dict[str, Any] | None
     preview: dict[str, Any] | None
     shortlist: tuple[str, ...]
+    # Single-namespace replies can omit the namespace from every hit.
+    _namespace: str = field(default="", kw_only=True, compare=False, repr=False)
+
+    _request: tuple[str, bytes] | None = field(
+        default=None, kw_only=True, compare=False, repr=False
+    )
+
+    def linked_pair(
+        self, query: str, *, sources: SourceCatalog, expected_commit: str
+    ) -> LinkedPair | None:
+        """Suggest a caller and a possible target for two related questions.
+
+        Use the same reader's complete, authorized source catalog at the
+        preview commit. The pair guides inspection and may reach outside
+        the preview. It leaves the original shortlist and replies intact.
+        """
+        from loom.file_linked_preview import suggest
+
+        preview = self._catalog_preview(query, sources, expected_commit)
+        return suggest(query.strip(), sources, preview) if preview else None
+
+    def candidate_lines(
+        self, query: str, *, sources: SourceCatalog, texts: Mapping[str, str], expected_commit: str
+    ) -> tuple[tuple[str, tuple[int, ...]], ...]:
+        """Compare local implementation candidates on an open preview.
+
+        Supply the same authorized text used for the source catalog. Each
+        candidate has up to three one-based line numbers. The set can
+        include new files. Inspect them before making a selection.
+        """
+        from loom.file_candidate_lines import suggest
+
+        if not isinstance(texts, Mapping):
+            return ()
+        preview = self._catalog_preview(query, sources, expected_commit)
+        if not preview or not self.preview:
+            return ()
+        openings = {row["path"]: dict(row) for row in self.preview["results"]}
+        return suggest(query.strip(), sources, preview, texts, openings)
+
+    def _catalog_preview(
+        self, query: str, sources: SourceCatalog, expected_commit: str
+    ) -> dict[str, str]:
+        from loom.file_preview_lines import _display_files
+        from loom.file_sources import SourceCatalog, _digest
+
+        if (
+            type(query) is not str
+            or not isinstance(sources, SourceCatalog)
+            or self.shortlist
+            or self.path is not None
+            or self.definition is not None
+            or not isinstance(self.preview, Mapping)
+            or not self._namespace
+            or sources.catalog.path_prefix
+            or self.preview.get("org", sources.catalog.org) != sources.catalog.org
+            or self.preview.get("namespace", self._namespace) != self._namespace
+            or self._namespace != sources.catalog.namespace
+            or sources.catalog.commit != expected_commit
+        ):
+            return {}
+        query = query.strip()
+        if not 1 <= len(query) <= 256 or not query.isprintable():
+            return {}
+        if self._request != (sources.catalog.org, _digest(query)):
+            return {}
+        files = _display_files(
+            self._namespace, self.preview, expected_commit, org=sources.catalog.org
+        )
+        if (
+            not files
+            or any(not p.endswith(sources.catalog.extension) for p in files)
+            or not files.keys() <= {m.path for m in sources.catalog._modules}
+        ):
+            return {}
+        return files
+
+    def preview_lines(
+        self,
+        query: str,
+        *,
+        namespace: str,
+        sources: Mapping[str, str],
+        expected_commit: str,
+    ) -> tuple[tuple[str, tuple[int, ...]], ...]:
+        """Suggest lines to display for an open choice, or () to keep the preview.
+
+        Supply the same reader's authorized source text at the specified commit.
+        The result keeps the implementation paths in rank order. Line numbers
+        start at one and can have gaps. The preview and shortlist stay intact.
+        """
+        if (
+            self.path is not None
+            or self.shortlist
+            or self.definition is not None
+            or not self.preview
+            or not namespace
+            or namespace != self._namespace
+        ):
+            return ()
+        from loom.file_preview_lines import suggest
+
+        return suggest(query, namespace, self.preview, sources, expected_commit)
 
 
 def definition_request(name: str) -> dict[str, Any]:
@@ -639,6 +754,7 @@ def _requested_count(query: str) -> tuple[str, str] | None:
     return requested
 
 
+_ONE_LOCATION = re.compile(r"\b(?:single|same|one|1) (?:[\w-]+ ){0,2}(?:files?|paths?)\b", re.I)
 _OTHER_INTENT = re.compile(
     r"\b(?:tests?|testing|fixtures?|examples?|docs?|documentation|guides?|tutorials?|manuals?)\b",
     re.I,
@@ -841,7 +957,51 @@ def _preview_conflict(
     return _competing_declaration(query, stem, names, rivals)
 
 
+_ADDED_WRAPPERS = r"(?:i|we) (?:added|installed|registered|supplied|attached|configured)"
+
+
+def needs_wrapper_order(query: str, paths: Iterable[str]) -> bool:
+    """Neither a matching name nor a preview can establish how the wrappers nest."""
+    return (
+        len(query) <= 256
+        and re.match(_ADDED_WRAPPERS + " ", query, re.I) is not None
+        and len(re.findall(r"\bwhere\b", query, re.I)) == 2
+        and re.search(r"\b(?:wrap|chain|decorate|nesting|wrapping|composition)\b", query, re.I)
+        is not None
+        and re.search(r"\b(?:first|last)\b", query, re.I) is not None
+        and re.search(r"\b(?:outermost|innermost|outside|inside)\b", query, re.I) is not None
+        and any(p.endswith((".ts", ".tsx", ".mts", ".cts")) for p in paths)
+    )
+
+
+_OUTPUT_UNIT = r"(?:log|record|output|event|message)"
+_FIELD_OUTPUT = re.compile(rf"\b(?P<format>[a-z]+) (?P<unit>{_OUTPUT_UNIT})s?\b")
+_CUSTOM_FIELD = r"(?:custom|extra|user|user-provided|supplied|provided|existing|original)"
+_STANDARD_FIELD = r"(?:built[- ]in|standard|reserved|default|actual)"
+_FIELD_CONFLICT = r"(?:collides|clashes|conflicts)"
+_FIELD_MOVE = re.compile(
+    rf"where (?:are (?:the )?(?:collisions|clashes|conflicts) with (?:the )?{_STANDARD_FIELD} "
+    rf"([a-z]+)(?: field)?|is (?:the )?{_CUSTOM_FIELD} (?:([a-z]+) )?(?:field|value)) "
+    r"(?:renamed|moved(?: aside)?|prefixed|relocated)"
+)
+
+
+def needs_field_transfer(query: str, paths: Iterable[str]) -> bool:
+    """Two locations for a collision need the same key, even when names match."""
+    text = " ".join(query.lower().split())
+    return bool(
+        len(text) <= 256
+        and "field" in text
+        and _FIELD_OUTPUT.search(text)
+        and len(re.findall(r"\bwhere\b", text)) == 2
+        and (_FIELD_MOVE.search(text) or re.search(rf"\b{_FIELD_CONFLICT}\b", text))
+        and any(path.endswith(".go") for path in paths)
+    )
+
+
 def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...] | None:
+    if needs_wrapper_order(query, files) or needs_field_transfer(query, files):
+        return None
     anchors = _anchors(query)
     chosen = _declarations(query, anchors, rows, files)
     if not chosen:
@@ -1276,7 +1436,7 @@ def _exact_owner(
 def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[str, ...]:
     """Suggest implementation files for triage. The caller keeps the full preview."""
     files = _checked_files(namespace, preview)
-    if not files:
+    if not files or (registration_order(query) and len(_ordered_anchors(query)) >= 2):
         return ()
     choices = _suggest(query, namespace, preview, files)
     if len(choices) == 1 and len(files) > 1 and (roles := class_roles(query)):

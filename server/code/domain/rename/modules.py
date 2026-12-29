@@ -41,6 +41,7 @@ from server.code.domain.extract.lang_python import (
 )
 from server.code.domain.extract.lang_typescript import _ROOT_ALIASES, IMPORT_EXTS
 from server.code.domain.extract.lang_typescript_imports import import_candidates, package_dirs_for
+from server.code.domain.extract.name_scope import root_python_path
 from server.code.domain.rename.facts import (
     DOTTED_NAME,
     FileFacts,
@@ -113,7 +114,10 @@ class ModuleSet:
 
 def module_name(path: str) -> str:
     """The module a Python file is to an import: `pkg/__init__.py` and `pkg.pyi` are `pkg`."""
-    return module_scope(path).removesuffix(f".{STUB_SCOPE}").removesuffix(".__init__")
+    scope = module_scope(path)
+    if root := root_python_path(scope):
+        return root.removesuffix(".py")
+    return scope.removesuffix(f".{STUB_SCOPE}").removesuffix(".__init__")
 
 
 def names_module(path: str, dotted: str) -> bool:

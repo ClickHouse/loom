@@ -261,7 +261,7 @@ def test_a_semantic_search_runs_no_keys_leg(monkeypatch: pytest.MonkeyPatch) -> 
 def test_cited_chunks_expand_ranges_over_what_was_read() -> None:
     from server.memory.domain.corpus_synthesis import cited_chunks
 
-    read = {("a", 0), ("a", 1), ("a", 2), ("b", 4)}
+    read = {chunk: chunk for chunk in [("a", 0), ("a", 1), ("a", 2), ("b", 4)]}
     assert cited_chunks(["a#0-2", "b#4", "a#1", "b#9"], read) == [
         ("a", 0),
         ("a", 1),

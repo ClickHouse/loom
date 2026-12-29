@@ -6778,6 +6778,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::OrgIdentitySourceOutput>, crate::CallFailure> {
         self.call("org.identity_source", &request, options)
     }
+    /// Call `org.platform_grants`.
+    pub fn org_platform_grants(
+        &self,
+        request: crate::OrgPlatformGrantsInput,
+    ) -> Result<crate::OrgPlatformGrantsOutput, crate::Error> {
+        self.org_platform_grants_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.platform_grants` with per-request options and metadata.
+    pub fn org_platform_grants_with_options(
+        &self,
+        request: crate::OrgPlatformGrantsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgPlatformGrantsOutput>, crate::CallFailure> {
+        self.call("org.platform_grants", &request, options)
+    }
     /// Call `org.scim.issue`.
     pub fn org_scim_issue(
         &self,
@@ -6913,6 +6930,40 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::OrgIssuersDeleteOutput>, crate::CallFailure> {
         self.call("org.issuers.delete", &request, options)
+    }
+    /// Call `org.owner.get`.
+    pub fn org_owner_get(
+        &self,
+        request: crate::OrgOwnerGetInput,
+    ) -> Result<crate::OrgOwner, crate::Error> {
+        self.org_owner_get_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.owner.get` with per-request options and metadata.
+    pub fn org_owner_get_with_options(
+        &self,
+        request: crate::OrgOwnerGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgOwner>, crate::CallFailure> {
+        self.call("org.owner.get", &request, options)
+    }
+    /// Call `org.owner.set`.
+    pub fn org_owner_set(
+        &self,
+        request: crate::OrgOwnerSetInput,
+    ) -> Result<crate::OrgOwnerSet, crate::Error> {
+        self.org_owner_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.owner.set` with per-request options and metadata.
+    pub fn org_owner_set_with_options(
+        &self,
+        request: crate::OrgOwnerSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgOwnerSet>, crate::CallFailure> {
+        self.call("org.owner.set", &request, options)
     }
     /// Call `org.domain.add`.
     pub fn org_domain_add(

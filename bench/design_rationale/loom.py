@@ -39,6 +39,28 @@ PRE_EDIT_BUDGET = 300
 # One document's extraction: per window, its reads and support checks, each with its
 # own provider timeout.
 EXTRACT_TIMEOUT_S = 3600
+# How long a run org's minted token lasts: a run with every arm takes hours.
+TOKEN_TTL_S = 2 * 86400
+
+
+def auth_on(base_url: str) -> bool:
+    """Whether the server refuses a call that carries no token."""
+    body = {"org": "bench", "namespace": "bench", "query": "x", "top_k": 1, "rerank": "none"}
+    return (
+        httpx.post(f"{base_url.rstrip('/')}/v1/memory.search", json=body, timeout=120).status_code
+        == 401
+    )
+
+
+def org_admin_token(org: str) -> str:
+    """An admin of `org` over every namespace of it, signed with the key of this checkout's
+    `.env`. A token's namespaces are its own org's, and each run makes its own orgs, so the
+    run mints one for each."""
+    from server.auth import keyring
+    from server.auth.jwt import mint_token
+
+    keyring.load_for_offline_mint()
+    return mint_token(AGENT, org, ["*"], ["admin"], ttl_seconds=TOKEN_TTL_S)
 
 
 def tokens(text: str) -> int:
@@ -108,14 +130,18 @@ class Loom:
     """Each arm's namespace lives in its own org: a search fans out over every namespace
     of its org, so arms sharing one would read each other's rows."""
 
-    def __init__(self, base_url: str, token: str = ""):
+    def __init__(self, base_url: str, *, mint: bool = False):
         self.base_url = base_url.rstrip("/")
-        self.token = token
+        # Under auth, each org's own admin token (`org_admin_token`); none with auth off.
+        self.mint = mint
+        self.tokens: dict[str, str] = {}
         self.client = httpx.Client(timeout=LOOM_TIMEOUT_S)
         self.orgs: dict[str, str] = {}
 
     def bind(self, namespace: str, org: str) -> None:
         self.orgs[namespace] = org
+        if self.mint and org not in self.tokens:
+            self.tokens[org] = org_admin_token(org)
 
     def close(self) -> None:
         self.client.close()
@@ -128,7 +154,7 @@ class Loom:
             self.client,
             self.base_url + path,
             body,
-            token=self.token,
+            token=self.tokens.get(str(body.get("org", "")), ""),
             attempts=3,
             timeout_s=LOOM_TIMEOUT_S,
         )
@@ -302,8 +328,8 @@ class Loom:
             "params": {"name": "loom_search", "arguments": arguments},
         }
         headers = {"Accept": "application/json, text/event-stream", "Mcp-Session-Id": session}
-        if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
+        if token := self.tokens.get(self.orgs[namespace], ""):
+            headers["Authorization"] = f"Bearer {token}"
         r = self.client.post(self.base_url + "/mcp", json=body, headers=headers)
         r.raise_for_status()
         reply = r.json()

@@ -356,8 +356,9 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     assert ran == _names(steps) & replay.PG_STEPS
     # Every Postgres-only step of the scope: the namespace's own have no user axis (the
     # suites', the vector index state's, the unsent task events' and the allowlist's, each
-    # of which names user '-': `steps_pg.PG_NAMESPACE_ONLY`, and the source registry's), and
-    # a user's access heads, aliases and attestations no namespace axis.
+    # of which names user '-': `steps_pg.PG_NAMESPACE_ONLY`, the source registry's and the
+    # content directory's), and a user's access heads, aliases and attestations no namespace
+    # axis.
     namespace_only = {
         "pg_suites.delete",
         "pg_vector_state.delete",
@@ -366,6 +367,7 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
         "pg_knowledge_sources.retire",
         "pg_source_push.delete",
         "pg_knowledge_mirrors.forget",
+        "content_shards.drop",
     }
     other = namespace_only if scope_type == "user_id" else {*_ACCESS, *_ALIASES, *_PRINCIPALS}
     assert PG_ONLY_STEPS - other <= ran and "idempotency.delete" in ran

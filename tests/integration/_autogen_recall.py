@@ -6,11 +6,18 @@ target on `PYTHONPATH`, so no module comes from the server's environment. It imp
 nothing of the test tooling.
 
 It reads one request on stdin, a JSON object: `base_url`, `org`, `namespace`, `token`,
-`setting` (the client's `automatic_per_item`) and `texts`. For each text, `LoomMemory`'s
-`update_context` reads the memories that match it as a user message, and the script prints
-one JSON object: `found`, the memory keys each read served, and `sent`, each request the
-client sent with its op, its read mark, the `include_per_item` it sent ("-" for none), and
-whether its answer is marked `mirrored` and which fields it names in `ignored_args`."""
+`setting` (the client's `automatic_per_item`), `families` (a directory) and `texts`. Each
+text is read by a client of its own: an `Agent` that binds a new session protection family
+created under `families` and declares it, and a `LoomMemory` over that agent, whose
+`update_context` reads the memories that match the text as a user message. A deployment
+that holds a mirror refuses a search from a client that declares no session protection.
+`update_context` is automatic work, which a family stops once an answer to it is marked,
+so one family cannot read every text.
+
+The script prints one JSON object. `found` holds the memory keys each read served. `sent`
+holds each request a client sent: its op, its read mark, the `include_per_item` it sent
+("-" for none), whether its answer is marked `mirrored`, and the fields it names in
+`ignored_args`."""
 
 from __future__ import annotations
 
@@ -25,6 +32,7 @@ from autogen_core.models import UserMessage
 from loom import Agent
 from loom.integrations.autogen import LoomMemory
 from loom.per_item import FIELD, READ_HEADER
+from loom.session_protection import SessionProtection
 
 
 async def recall(asked: dict[str, Any]) -> dict[str, Any]:
@@ -44,18 +52,20 @@ async def recall(asked: dict[str, Any]) -> dict[str, Any]:
         )
 
     found: list[str] = []
-    async with Agent(
-        asked["org"],
-        asked["namespace"],
-        "recaller",
-        base_url=asked["base_url"],
-        api_key=asked["token"],
-        auto_run=False,
-        automatic_per_item=asked["setting"],
-    ) as agent:
-        agent.transport._client.event_hooks["response"].append(heard)
-        memory = LoomMemory(agent, top_k=10, honour_abstain=False)
-        for text in asked["texts"]:
+    for text in asked["texts"]:
+        async with Agent(
+            asked["org"],
+            asked["namespace"],
+            "recaller",
+            base_url=asked["base_url"],
+            api_key=asked["token"],
+            auto_run=False,
+            automatic_per_item=asked["setting"],
+            session_protection=SessionProtection.create(base=asked["families"]),
+            declare_session_protection=True,
+        ) as agent:
+            agent.transport._client.event_hooks["response"].append(heard)
+            memory = LoomMemory(agent, top_k=10, honour_abstain=False)
             context = BufferedChatCompletionContext(buffer_size=4)
             await context.add_message(UserMessage(content=text, source="user"))
             result = await memory.update_context(context)

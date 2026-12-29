@@ -41,8 +41,10 @@ AccessCode = Literal[
     # Reads leave the item out: a copy of a source assigned to a worker whose connection
     # nobody verified within the bound, or whose copies a switch to mirrored access left in
     # the namespace, a document of a source set to withhold whose deletion clock is past
-    # its bound, any mirrored copy while sign-in is off, or a connected or crawl source's
-    # copy while mirrored sources are off. Nobody reads it, whatever its list says.
+    # its bound, a copy or a document of a source read collection-wide past the deadline of
+    # an acknowledgement or an `upstream_rights` declaration it lacks, any mirrored copy
+    # while sign-in is off, or a connected or crawl source's copy while mirrored sources
+    # are off. Nobody reads it, whatever its list says.
     "copy_withheld",
     # The copy has no current access list: nobody reads it.
     "list_unread",

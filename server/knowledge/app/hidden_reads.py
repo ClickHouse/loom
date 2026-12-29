@@ -1,8 +1,9 @@
 """The text a read serves of a document whose original hid passages, counted.
 
-`served` is `hidden_text.served` for one op, and `served_slice` its form for a slice of
-the text: they count a person's opted-in read (`loom.knowledge.hidden_reads`) and stored
-spans that did not verify against the text (`loom.knowledge.hidden_spans_stale`);
+`served` is `hidden_text.served` for one op, `served_slice` its form for a slice of the
+text, and `counted` the count of a text served otherwise: they count a person's opted-in
+read (`loom.knowledge.hidden_reads`) and stored spans that did not verify against the text
+(`loom.knowledge.hidden_spans_stale`);
 `count_marked` counts the passages a write stored as its caller marked them: an ingest's,
 a source sync's or an instance import's (`loom.knowledge.hidden_passages_marked`), not a
 head's a write of the same text keeps.
@@ -26,7 +27,14 @@ def served(
     include: bool = False,
 ) -> hidden_text.Served:
     """`hidden_text.served` for one read of `op`, counted."""
-    s = hidden_text.served(content, hidden_json, visible, include=include)
+    return counted(
+        hidden_text.served(content, hidden_json, visible, include=include), op=op, include=include
+    )
+
+
+def counted(s: hidden_text.Served, *, op: str, include: bool = False) -> hidden_text.Served:
+    """Count `s`, the text one read of `op` served: a person's opted-in read that listed
+    passages, or spans that did not verify."""
     if s.stale or (include and s.passages):
         metrics.record_hidden_read(op=op, stale=s.stale)
     return s

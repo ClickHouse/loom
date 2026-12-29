@@ -1903,12 +1903,18 @@ between cells](../operations/cell-move.md).
   org listed `moving`, `sealed`, `moved` or `incoming`, from the listing with no read, and
   `takes_work` refuses their items. The cell-wide retention sweeps leave out the same orgs'
   rows (`org_registry.pg_unfenced_sql`), since the fence would fail a multi-org delete whole
-  on one of them, and a walk over namespaces passes them by (`org_registry.fenced`). The
-  governance outbox's day check leaves out the same orgs but a `moved` one whose move has
-  ended here, whose rows its delete takes as any org's, as the ClickHouse partition drop
-  does. It reads the orgs it leaves out when it begins (`governance_outbox.fenced_orgs`) and
-  leaves them out of its reads and of the day's delete, which also leaves out an org fenced
-  since, so the delete removes only rows the check read.
+  on one of them, and a walk over namespaces passes them by (`org_registry.fenced`). A sweep
+  that reads its rows before it deletes them (the context offloads', the upload jobs')
+  leaves those orgs out of both statements, so an org fenced between the two keeps its rows.
+  The offloads sweep deletes the objects before the heads, so an org fenced inside its batch
+  keeps its expired heads without their objects. No read serves an expired head, and the
+  sweep's [rescan from the head](storage-authority.md#retention-sweeps) deletes those heads
+  once the org is unfenced, since its cursor may already have passed them. The governance
+  outbox's day check leaves out the same orgs but a `moved` one whose move has ended here,
+  whose rows its delete takes as any org's, as the ClickHouse partition drop does. It reads
+  the orgs it leaves out when it begins (`governance_outbox.fenced_orgs`) and leaves them
+  out of its reads and of the day's delete, which also leaves out an org fenced since, so
+  the delete removes only rows the check read.
 - **Inserts.** A waited batch that a move's constraint refuses with `VIOLATED_CONSTRAINT` is
   sent again one org at a time, so the other orgs' rows land. The insert then raises 503
   `ORG_MOVING` naming the orgs whose rows were refused, one org's batch included, after
@@ -1959,7 +1965,8 @@ no move route: the step's outcome is unknown (exit 4), not refused.
   cells' rows, refuses an org that is not active or not placed on the source, a cell that
   is not serving, a closed or full target, and adds the org to the target's `placed`; an
   abort takes it back. A takeover names the owner it replaces; an abort's owner is replaced
-  by no run, and only it aborts or releases. The operator routes live under
+  only by another `abort`'s, a `recover`'s or a `restore`'s, and only an `abort`'s or a
+  `recover`'s owner aborts the move or releases its cells. The operator routes live under
   `/cells/v1/operator/moves` (check, open, list, newest first, read, `recovery`, `placed`,
   `arrivals`, and a move's `owner`, `waited`, `org`, `flipping`, `flipped`, `abort`,
   `release`, `backed-up`, `removing`, `done`, `restored` and `recovered`), refused 404
@@ -2193,24 +2200,29 @@ xid or a snapshot from before the step's commit (at most `--wait`, 60 s by defau
   waited for, until `--max-window`), a C2 reader row that would hold 9c past it the same way
   (checked before the seal and before 9a), or a failed check gives C1 the org back: the
   constraints dropped, C1's row `held`, the move's dirty and claimed rows deleted; C2's
-  verified units and the move stay (exit 3). Any other stop before 9a lifts the same way and
-  exits by its cause: a refusal 2, a blocker 5, SIGTERM or an unknown error 4 with a line
-  saying to run the same command again, which an interruption by Ctrl-C prints too before it
-  ends the command. Before the drain, `apply` refuses (exit 2) an org whose directory row is
-  not `active`, C1 readers behind the move's last change, and a C2 reader row of a build
-  before the readers' migration younger than a day, which C2's switch would wait on. After
-  the drain, a window whose prediction (the drain's last pass plus the seal's margin) is
-  past `--max-window` lifts the run. Parked deliveries, an abandoned or failed erasure, the
-  org's rows in a table that stops a move, or a drain past its timeout stop the run named
-  (exit 5), lifted. A ClickHouse unit C1 still changes during its read after the last pass
-  has copied it again three times lifts the run, since no later pass copies it. A suspension
-  that commits before 9a refuses the flip, so the run lifts. A 9a call that fails otherwise
-  (a timeout, a lost connection, a 5xx) stops the run with C1 `sealed` (exit 4): the router
-  may still commit that call. The re-run's takeover changes the move's owner under its row
-  lock, so it is ordered after the call, and a late call under the old owner is refused: the
-  re-run finds the move `open` and lifts, or `flipping` and finishes. From 9a on a router's
-  refusal, such as a 404 from a router replica of an earlier build, exits 4 too: C1 no
-  longer serves the org.
+  verified units and the move stay (exit 3); so does a read of C1's directory row that the
+  router did not answer (a timeout, a 503, an answer that is not the router's) before the
+  seal. Any other stop from the drain to 9a lifts the same way and exits by its cause: a
+  refusal 2, a blocker 5, SIGTERM or an unknown error 4, with a line saying to run the same
+  command again, which an interruption by Ctrl-C prints too before it ends the command. A
+  lift that fails leaves C1's row under the move, so such a stop exits 4 instead, its cause
+  named, and the re-run lifts first. A stop before the drain, which first takes C1's row
+  from `held`, has nothing to lift and exits by its cause the same way: an unanswered read
+  of C1's directory row 3, a lost reply to the read of the org's directory row 4. There
+  `apply` refuses (exit 2) an org whose directory row is not `active`, C1 readers behind the
+  move's last change, and a C2 reader row of a build before the readers' migration younger
+  than a day, which C2's switch would wait on. After the drain, a window whose prediction
+  (the drain's last pass plus the seal's margin) is past `--max-window` lifts the run.
+  Parked deliveries, an abandoned or failed erasure, the org's rows in a table that stops a
+  move, or a drain past its timeout stop the run named (exit 5), lifted. A ClickHouse unit
+  C1 still changes during its read after the last pass has copied it again three times lifts
+  the run, since no later pass copies it. A suspension that commits before 9a refuses the
+  flip, so the run lifts. A 9a call that fails otherwise (a timeout, a lost connection, a
+  5xx) stops the run with C1 `sealed` (exit 4): the router may still commit that call. The
+  re-run's takeover changes the move's owner under its row lock, so it is ordered after the
+  call, and a late call under the old owner is refused: the re-run finds the move `open` and
+  lifts, or `flipping` and finishes. From 9a on a router's refusal, such as a 404 from a
+  router replica of an earlier build, exits 4 too: C1 no longer serves the org.
 - **The re-run.** A run that stopped before 9a is lifted by the next one, right after its
   takeover and before any check that may refuse it (both cells' versions and builds, the
   tables it copies), so a refusal leaves C1 serving the org; it then starts again from the
@@ -2269,8 +2281,8 @@ then:
    `code_repos` and `namespaces` after the ClickHouse statements, each batch of `code_repos`
    marking the org in `code_repos_changes` so every C1 process drops its repository entries
    at its next registry read, then the org's move records and its `loom.orgs` row. Before
-   each batch and statement it reads C2's row: anything but `held` under the move and the
-   removal's owner stops it (exit 5), since a restore of C2 seals that row;
+   each batch and ClickHouse delete it reads C2's row: anything but `held` under the move
+   and the removal's owner stops it (exit 5), since a restore of C2 seals that row;
 5. proves C1 empty: no removed table or table whose rows refuse a move at `plan` holds a row
    of the org on any replica, nor does any table with an `org` column the inventory does not
    name;
@@ -2318,27 +2330,28 @@ its backup (`server/cli/cell_restore_moves.py`).
   the org's row at the cell under the move and that owner; a re-run records again. Until a
   `recover` settles those records the router refuses every owner but a `recover`'s, so
   `apply`, `abort`, `backed-up` and `remove` stop, and the restore names
-  `loom cell move recover --org X`. `recover` (`server/cli/cell_move_recover.py`) ends a
-  move that was `open` or `aborted` as `abort` does, C1 staying the authority, and settles
-  the records. For a `flipping` or `flipped` move C2 becomes or stays the authority: it puts
-  the move's fence on both cells again, since a restore may bring their tables back without
-  it, and each of C2's stores is judged on its own by the restores no `recover` has settled.
-  Its Postgres by the org's row as it came back, read through an earlier restore's seal:
-  `held` under the move, 9c's commit, holds the copy and every write C2 accepted up to the
-  point, and any other row holds no write C2 accepted. Its ClickHouse only when a restore
-  gave its point: a point an hour or more past the store's W holds the copy, a point before
-  an hour past T may lack it, and a point between the two is refused, since it may hold
-  writes C2 took while the store lacked the copy. Unless C2's row is `held` under the move
-  already, `recover` copies again from C1, whole, each store judged lacking and no other,
-  since C1 has taken no write of the org since its seal, and a store it does not copy keeps
-  the writes C2 accepted; it then writes C2's registry row and task stamps again (9a, 9b),
-  which a run may have stopped before, and switches C2. Its end settles the records and
-  records the end of each copy again as that store's W, which clears the recorded backups.
-  Once removal has started C1's copy is not whole, and `recover` stops instead, naming the
-  backup to restore each lacking store from. Where removal had finished at C1 (its row
-  `moved` with no move) before the router recorded `done`, `recover` leaves C1 alone, and
-  `remove` then ends the move. The router keeps a stopped move's cells until a `recover`
-  settles it, so `check` finds every move a restore stopped.
+  `loom cell move recover --org <org> --to <cell> --source-env <file>`. `recover`
+  (`server/cli/cell_move_recover.py`) ends a move that was `open` or `aborted` as `abort`
+  does, C1 staying the authority, and settles the records. For a `flipping` or `flipped`
+  move C2 becomes or stays the authority: it puts the move's fence on both cells again,
+  since a restore may bring their tables back without it, and each of C2's stores is judged
+  on its own by the restores no `recover` has settled. Its Postgres by the org's row as it
+  came back, read through an earlier restore's seal: `held` under the move, 9c's commit,
+  holds the copy and every write C2 accepted up to the point, and any other row holds no
+  write C2 accepted. Its ClickHouse only when a restore gave its point: a point an hour or
+  more past the store's W holds the copy, a point before an hour past T may lack it, and a
+  point between the two is refused, since it may hold writes C2 took while the store lacked
+  the copy. Unless C2's row is `held` under the move already, `recover` copies again from
+  C1, whole, each store judged lacking and no other, since C1 has taken no write of the org
+  since its seal, and a store it does not copy keeps the writes C2 accepted; it then writes
+  C2's registry row and task stamps again (9a, 9b), which a run may have stopped before, and
+  switches C2. Its end settles the records and records the end of each copy again as that
+  store's W, which clears the recorded backups. Once removal has started C1's copy is not
+  whole, and `recover` stops instead, naming the backup to restore each lacking store from.
+  Where removal had finished at C1 (its row `moved` with no move) before the router recorded
+  `done`, `recover` leaves C1 alone, and `remove` then ends the move. The router keeps a
+  stopped move's cells until a `recover` settles it, so `check` finds every move a restore
+  stopped.
 - **No move names the cell.** Every move it took part in has ended, so each org's row
   follows its placement: `held` with no move columns where the org is placed on the cell,
   and `moved` to the cell it is placed on, naming the org's host there, where that is
@@ -2546,25 +2559,28 @@ cell.
 ### Owner claims
 
 `org.create` and a verified self-service sign-up answer a one-time owner claim, which is how
-an org gets its first org admin. Backfilled and configured orgs get none, nor does an org
-created before owner claims: a platform admin issues one with
+an org gets its first org admin. An `org.create` that names `owner_email` mails the claim to
+that address instead and answers none. Backfilled and configured orgs get none, nor does an
+org created before owner claims: a platform admin issues one with
 `org.update(reissue_owner_claim)`, and with no router so does the host
 ([with no router](#with-no-router)).
 
 - **The claim.** S is an HMAC under a key the first cell derives from its root secret, over
   the length-prefixed org, its create request's hash and its claim version
-  (`server/core/org_admins.py`). The directory stores only `owner_claim_sha256`, a SHA-256
-  over S, the org and, for a sign-up's own claim, the verified email (router migration
-  `007_org_owner_claim.sql`), with its expiry (`LOOM_ORG_OWNER_CLAIM_TTL_HOURS`) and claim
-  version. S is 32 bytes of key material, so the hash cannot be tested against candidate
-  emails, and the directory holds no email. A reissued claim covers no email. A replayed
-  create recomputes S and answers it while the org is unclaimed and unexpired, and none once
-  it is claimed or expired. A platform admin's replay also answers the claim the admin
-  reissued, and after a rotation of the first cell's root secret, when the recomputed S no
-  longer matches, it reissues the claim. A sign-up's replay never answers a reissued claim
-  and never reissues. The sync worker copies the claim columns into `loom.orgs`.
-- **The landing.** The owner posts the org, S and, for a sign-up's own claim, the email to
-  `/org/claim` on the org's cell: in a form, never in a URL, where logs and history would
+  (`server/core/org_admins.py`). The directory stores S only as `owner_claim_sha256`, a
+  SHA-256 over S, the org and the email the claim is bound to, empty for an unbound claim
+  (router migration `007_org_owner_claim.sql`), with its expiry
+  (`LOOM_ORG_OWNER_CLAIM_TTL_HOURS`) and claim version. A sign-up's claim is bound to its
+  verified email, a claim `org.create` or a reissue mails to the address it was sent to, and
+  a claim answered in the response to no email. The binding is read from the hash alone: a
+  check tries the posted email, then none, and a bound claim admits only with its email. A
+  replayed create recomputes S and answers it while the org is unclaimed and unexpired, and
+  none once it is claimed or expired. A platform admin's replay also answers the claim the
+  admin reissued, and after a rotation of the first cell's root secret, when the recomputed
+  S no longer matches, it reissues the claim. A sign-up's replay never answers a reissued
+  claim and never reissues. The sync worker copies the claim columns into `loom.orgs`.
+- **The landing.** The owner posts the org, S and, for a claim bound to an email, the email
+  to `/org/claim` on the org's cell: in a form, never in a URL, where logs and history would
   keep it. The landing checks the post against the cell's copy and that the cell holds the
   org, writes nothing, sets no cookie, and answers a page that names the org and carries the
   claim in a same-origin redeem form. The claim URL org.create, its replay and a reissue
@@ -2609,8 +2625,8 @@ created before owner claims: a platform admin issues one with
   it. As under JIT, a grant already made to that name is the owner's. The redeem makes none
   where JIT would make none, beside an active password account of the email or a revoked
   account of it, and answers 503, spending nothing, when a JIT sign-in of the email lands
-  meanwhile, so the retry binds that account. A sign-up's own claim needs the email it was
-  made for. Under `'password'` the owner chooses an account name (its subject and first
+  meanwhile, so the retry binds that account. A claim bound to an email needs the email it
+  was made for. Under `'password'` the owner chooses an account name (its subject and first
   namespace, under self-signup's rules) and a password, and signs in at the org's cell host
   from then on: the page the redeem answers links the sign-in with the org (`/?org=<org>`),
   which fills in its Org field, since a sign-in that names no org signs in to the default
@@ -2644,6 +2660,36 @@ created before owner claims: a platform admin issues one with
   whose redeem adds one more org admin. `org.list(unclaimed_before=<time>)` lists the
   created orgs whose claim expired unredeemed before it; deleting one is `org.delete`'s, a
   release later.
+- **The owner address.** The directory row keeps the org's `owner_email` (migration
+  `521_org_owner_email.sql`, router migration `015_org_owner_email.sql`): the address
+  `org.create` named or a sign-up verified, trimmed and lowercased, empty for an org created
+  without one. The create's request hash covers it, so a create of the name with another
+  address answers `ORG_EXISTS`. A create that names one refuses with 409
+  `PRECONDITION_FAILED` (`no_mail`) before writing anything where the deployment sends no
+  mail, and answers 503 (`claim_not_mailed`) when the mail server did not take the mail: the
+  org exists, and the retried create, a replay, mails the same claim again. Its answer's
+  `emailed` says whether it mailed the claim: a replay once the claim is spent or expired
+  mails nothing. `org.update(reissue_owner_claim)` with `owner_email` binds the new claim to
+  that address and mails it there; the row's address stays as it is. A resend of the reissue
+  would name the version it moved, so a mail not taken answers the new version with
+  `emailed` false, and the caller reissues again at it. An org admin of the org, or a
+  platform admin, reads the address with `org.owner.get`, which with no router answers none
+  for an org in use with no row and 404 for a name in no use. Only an org admin changes it,
+  with `org.owner.set` on a token of the org that its principal uses itself and that holds
+  org_admin among its own roles (`authz.holds_org_admin`): a platform admin's token, of the
+  org or of another, and a `*`, scoped or delegated token are refused, as is a third-party
+  client's session. With no router the change gives an org in use with no row its row first,
+  as the host's `loom org admin add` does. The address is stored trimmed and lowercased,
+  with no confirmation mail: the dashboard shows it to every admin of the org. The org's
+  cell serves both ops, and the router takes the change only from the cell the org is placed
+  on (404 for another) and only for an active or suspended org. No audit row holds the
+  address, since `loom.audit_log` outlives the org: `org.create`'s and `org.update`'s record
+  whether one was named, `org.owner.set`'s whether it changed, and the router's
+  `org_owner_set` the version. The deletion's tombstone blanks it. The cell's copy in
+  `loom.orgs` has no address, so the carry of a row a directory restore rewound blanks it,
+  since the restored address may be one the org's admins replaced: the org has none until an
+  admin sets it again. Under the Postgres authority with no router there is no directory,
+  and both ops answer 503 `ORG_REGISTRY_UNAVAILABLE`.
 
 ### Self-service sign-up
 
@@ -2664,12 +2710,12 @@ authority 503 `ORG_SIGNUP_NEEDS_QUOTA` until both `LOOM_ORG_DEFAULT_MAX_MEMORIES
 - The link is the org, the display name, the email, a 24-hour expiry and a nonce, sealed
   under the root secret, so a proxy or access log of the URL holds no email. Its
   `GET /org/signup/verify` changes nothing (mail scanners open links) and answers a page
-  whose form posts the link back. Only that POST acts, and only the POST that creates the org
-  shows its claim. A directory row with this link's request hash (the name, the display
-  name, the origin `self_service` and the nonce, never the email) is a replay, which answers
-  the org without the claim and counts no limit, so whoever reads the link in a log after
-  its owner confirmed it gets no claim. Under `'oidc'` an email that already reaches an
-  account is refused before anything is created, since its owner could not redeem the claim.
+  whose form posts the link back. Only that POST acts, and only the POST that creates the
+  org shows its claim. A directory row with this link's request hash (the name, the display
+  name, the origin `self_service`, the nonce and the email) is a replay, which answers the
+  org without the claim and counts no limit, so whoever reads the link in a log after its
+  owner confirmed it gets no claim. Under `'oidc'` an email that already reaches an account
+  is refused before anything is created, since its owner could not redeem the claim.
 - Limits reuse `loom.auth_attempts`, whose keys are stored only as HMACs. Every per-email
   limit counts the mailbox: the address after NFKC, trimming and lowercasing, with the
   domain as its IDNA A-label, a `+tag` dropped, and dots dropped at a provider whose

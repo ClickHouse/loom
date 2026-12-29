@@ -34,13 +34,16 @@ def request_facts(
     header: a model chose to make it, so it is never automatic and never an earlier client's
     read. Reads no store."""
     # Lazy: server.auth.context pulls in authz → operations → handlers (`writer_actor`).
+    from server.auth import reach
     from server.auth.own_namespace import person_behind
     from server.auth.sign_in_client import is_dashboard_session
     from server.memory.app.provenance import writer_actor
 
-    caller_kind: CallerKind = (
-        "dashboard" if is_dashboard_session(auth) else "people" if person_behind(auth) else "other"
-    )
+    caller_kind: CallerKind = "other"
+    if is_dashboard_session(auth):
+        caller_kind = "dashboard"
+    elif person_behind(auth, reach.org_of(auth)):
+        caller_kind = "people"
     persons_export = op == "erasure.export" and getattr(input_obj, "scope_type", None) == "user_id"
     own_actor = writer_actor()
     return RequestFacts(

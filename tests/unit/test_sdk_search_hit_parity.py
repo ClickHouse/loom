@@ -51,15 +51,18 @@ def test_hit_keeps_source_role_decision_stage_and_user_contradiction() -> None:
         "similarity": 0.9,
     }
     hit = _parse_search_hit(
-        base | {"said_by": "mixed", "stage": "undecided", "contradicted_by_user": "2026-11-18"}
+        base
+        | {"said_by": "mixed", "stage": "undecided", "contradicted_by_user": "2026-11-18"}
+        | {"access": "per_item"}
     )
+    assert hit.access == "per_item"
     assert (hit.said_by, hit.stage, hit.contradicted_by_user) == (
         "mixed",
         "undecided",
         "2026-11-18",
     )
     bare = _parse_search_hit(base)
-    assert (bare.said_by, bare.stage, bare.contradicted_by_user) == ("", "", "")
+    assert (bare.said_by, bare.stage, bare.contradicted_by_user, bare.access) == ("", "", "", "")
 
 
 def test_hit_keeps_scope_and_out_of_date_event() -> None:

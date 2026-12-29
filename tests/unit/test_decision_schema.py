@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import pytest
 
-from server.memory.app.decisions import decision_key
 from server.memory.domain import decision_schema as schema
+from server.memory.domain.decision_scope import decision_key
 
 # memory_type, tags, is_decision, is_whole_row
 ROWS = [

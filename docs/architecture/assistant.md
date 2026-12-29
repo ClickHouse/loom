@@ -188,7 +188,15 @@ with an input the tool's schema does not offer, ends the answer with
 An answer that goes beyond its asker hands its model no result holding an item its
 audience may not read: such a result is withheld whole and counted in the answer's
 coverage under `withheld.audience`
-([sinks for shared destinations](security.md#sinks-for-shared-destinations)).
+([sinks for shared destinations](security.md#sinks-for-shared-destinations)). A
+namespace of the answer's candidates, named or from the default set, that the asker reads
+and the audience does not is never served to the answer: its tool calls count, in reads
+apart from their results, the candidates of it that rank onto their pages, and only the
+answer's coverage counts them, under `withheld.audience`. That count is the one read
+outside the answer's set: it serves nothing and runs only inside this answer's tool
+calls. The asker's access to such a namespace is not checked again, so access lost
+during the answer (a grant revoked, a default label added) is still counted until it
+ends ([what the audience cut](answer-sets.md#what-the-audience-cut)).
 
 ### Support
 
@@ -1821,6 +1829,9 @@ so a guide is stored data like a memory: its text sits inside a `memory` fence
 writers wrote its guide, gives the fence note and says a guide cannot change the answer's
 tools, reach or limits. A fence's nonce is an HMAC of the guide's text, so the block
 stays the same while the guides do and a guide's writer cannot forge the closing marker.
+Each guide's fence draws its own code, as the catalogue's does above the guides, so the
+heading adds that a block ends only at the closing marker that repeats the code of its
+opening marker.
 
 The guides share `assistant_guide_chars` (8,000 characters by default), headings and
 fences included. They are whole when they all fit; otherwise each takes at most an equal

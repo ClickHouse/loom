@@ -67,10 +67,9 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   none for it: a call addressed by a row's id, and an op whose namespace only its handler
   checks.
 - `idempotency_check`: the stored answer of a key, read once the call is admitted, on
-  every op but a read-only one or one declared `replays=False`, and on every call but a
-  dry run of an op declared `dry_run_replays=False` and one the op's `keeps_answer`
-  answers false for; a store that cannot answer refuses the call (503
-  BACKEND_UNAVAILABLE). A call that kept a publication proof stores no answer
+  every op but a read-only one or one declared `replays=False`, and on every call but one
+  the op's `keeps_answer` answers false for; a store that cannot answer refuses the call
+  (503 BACKEND_UNAVAILABLE). A call that kept a publication proof stores no answer
   (`post_rows.post_handler_rows`), so its repeat finds none and runs. A stored answer is
   served to a caller who holds each role the answer records its handler was admitted at
   on a namespace. The answer of a call addressed by a row's id is served to a caller who
@@ -595,7 +594,7 @@ async def authorize(
         return
     bot_flags_gate(op, auth, target, transport=transport)
     from server.auth.answer_tokens import is_answer_token
-    from server.auth.authz import gate_flags
+    from server.auth.authz import gate_flags, may_act_in_org
     from server.auth.gateway import is_end_user
     from server.auth.personal_namespace import ensure_personal_namespace_cached
     from server.code.app.member_writes import authorize_op
@@ -647,7 +646,7 @@ async def authorize(
                     f"{e.message}; {remedy}", **namespaces_field(readable)
                 ) from None
             raise
-        if auth.org not in ("*", target.org):
+        if not may_act_in_org(auth, target.org or ""):
             raise PermissionError(
                 f"token of org {quoted_name(auth.org)} cannot act in org {quoted_name(target.org)}"
             ) from None
@@ -814,9 +813,10 @@ async def handled(
     it (`per_item_scope.answers_entry`), a read of the request counted and the answer has
     `applied` (`per_item_scope.applied_entry`), and the audience a content read was served
     for. Once the handler has answered or failed, the call leaves what its handler's own
-    admission leaves (`_row_admitted`). A call a history rule refuses in its handler,
-    after the handler's check (`policy_gate.gate_row`), leaves it too, as a call `policy`
-    refuses has left what `admitted` wrote.
+    admission leaves (`_row_admitted`), and the audit row of each namespace a platform
+    grant admitted the caller on (`_platform_admitted`). A call a history rule refuses in
+    its handler, after the handler's check (`policy_gate.gate_row`), leaves it too, as a
+    call `policy` refuses has left what `admitted` wrote.
 
     A content reply leaves only once the namespaces it serves from are recorded as its
     run's reads (`run_reads.record_reply`). Whether and where it records is decided before
@@ -847,6 +847,7 @@ async def handled(
                 result = await op.handler(input_obj)
         except Exception:  # raised again: the row is written for a call that failed too
             await _row_admitted(op, auth, target, transport=transport)
+            await _platform_admitted(op, auth, transport=transport)
             raise
         try:
             if recording is not None:
@@ -854,6 +855,7 @@ async def handled(
             await release()
         finally:
             await _row_admitted(op, auth, target, transport=transport)
+            await _platform_admitted(op, auth, transport=transport)
     if served.admitted:
         result = label_scope.present_answer(result, served.admitted)
     return echoed(op, _with_per_item_entry(result))
@@ -958,6 +960,18 @@ async def _row_admitted(
         await note_restricted_access(
             auth, op=op.name, org=held[0], namespace=held[1], transport=transport
         )
+
+
+async def _platform_admitted(op: Operation, auth: AuthInfo | None, *, transport: str) -> None:
+    """One `namespace.platform_access` audit row in the org for each namespace a platform
+    grant admitted the caller on during the call, the gate's and the handler's checks
+    alike (`restricted_access.note_platform_access`): written once the handler has
+    answered or failed, and for a stored answer once its checks were asked again. A wait
+    the op's budget does not price."""
+    from server.identity.app.restricted_access import note_platform_access
+
+    with request_work.gate_wait():
+        await note_platform_access(auth, op=op.name, transport=transport)
 
 
 async def _stored_answer_admitted(
@@ -1501,9 +1515,9 @@ async def idempotency_check(
 ) -> Replay:
     """For an op sent with a key, once the call is admitted: the replay cache holds nothing
     for a read-only op (its retry just reads again), one with `replays=False` (its answer
-    must not outlive what it names), a dry run of one with `dry_run_replays=False` (it
-    answers a read under the caller's access now), a call the op's `keeps_answer` answers
-    false for (its handler alone decides it), or a revocation whose row would be filed
+    must not outlive what it names), a call the op's `keeps_answer` answers false for (a dry
+    run that answers a read under the caller's access now or what its handler alone judges,
+    or a call that its handler alone decides), or a revocation whose row would be filed
     under an org a move fences (`tenancy.unrecorded`), so none costs a lookup or an
     in-progress claim. Otherwise the key scoped to the verified caller, the end user its
     token is pinned to and the parties its call runs through (`acting_parties`) included (an
@@ -1542,9 +1556,8 @@ async def idempotency_check(
     from server.memory.app import private_notes
 
     idempotency.unbind()
-    unkept_dry_run = not op.dry_run_replays and getattr(input_obj, "dry_run", False) is True
     unkept_call = op.keeps_answer is not None and not op.keeps_answer(input_obj)
-    if op.read_only or not op.replays or not client_key or unkept_dry_run or unkept_call:
+    if op.read_only or not op.replays or not client_key or unkept_call:
         request_work.note_key_read()  # no answer under the key is read
         return Replay()
 
@@ -1588,6 +1601,9 @@ async def idempotency_check(
     ):
         return Replay()
     if cached.hit is not None:
+        # Asking the answer's checks again admitted each platform pair again: the replay
+        # leaves their rows, as the first call's handler did.
+        await _platform_admitted(op, auth, transport=transport)
         await _replay_recorded(op, auth, target, input_obj, cached.hit)
         idempotency.note(op.name, "committed" if cached.hit.committed else "replayed")
         reach.note_served()  # the stored answer is the call's reply

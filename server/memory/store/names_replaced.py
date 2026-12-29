@@ -10,6 +10,7 @@ lowercase excerpt, then the newest version at each key; the caller decides each 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Any, Final, NamedTuple
 
 from server.core.repo_base import _CHClient, _default_client
@@ -156,13 +157,35 @@ def _pattern(name: Name) -> str:
     return gap.join(map(re.escape, name.key.split()))
 
 
+def _is_plain(name: Name) -> bool:
+    return name.kind == "word" and name.needs != "tick"
+
+
+def naming_sql(names: Sequence[Name], params: dict[str, Any]) -> str:
+    """The test that an excerpt may use one of `names`, over the bare column, binding what
+    it compares in `params`. The caller decides each row (`replaced_names.mentions`)."""
+    tests = []
+    for i, name in enumerate(names):
+        tokens = f"{{name{i}_tokens:Array(String)}}"
+        if _is_plain(name):
+            params[f"name{i}_tokens"] = _spellings(name.key)
+            tests.append(f"hasAnyTokens(content_excerpt_lc, {tokens})")
+            continue
+        params |= {f"name{i}_tokens": name.parts, f"name{i}_pattern": _pattern(name)}
+        tests.append(
+            f"(hasAllTokens(content_excerpt_lc, {tokens})"
+            f" AND match(content_excerpt_lc, {{name{i}_pattern:String}}))"
+        )
+    return f"({' OR '.join(tests)})"
+
+
 async def rows_naming(
     org: str, namespace: str, name: Name, *, ch: _CHClient | None = None
 ) -> tuple[list[NamingRow], bool]:
     """The live memories of the namespace that may use `name`, one a key, and whether they
     are too many to tell: `NAMING_ROWS` of them hold a plain word, and then none is read."""
     ch = ch or _default_client()
-    word = name.kind == "word" and name.needs != "tick"
+    word = _is_plain(name)
     scope = {"org": org, "ns": namespace}
     match: dict[str, Any] = (
         {"tokens": _spellings(name.key)}
