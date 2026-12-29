@@ -94,14 +94,16 @@ _QUALIFIER = re.compile(
 
 def coordinated_actions(query: str, *, report: bool = False) -> tuple[str, str] | None:
     """Keep the verb and object of each predicate with a shared subject."""
-    if " and " not in query.lower() or not (parts := sentences(query)):
+    if len(query) > 256 or " and " not in query.lower():
         return None
-    if report and len(parts) < 2:
+    text = _PREFACE.sub("", query.replace("’", "'").strip().removesuffix("?"), count=1)
+    asks = list(_REQUEST.finditer(text))
+    if len(asks) != 1 or asks[0][0].lower() not in ("who", "what"):
         return None
-    subject, _, rest = parts[-1].action.partition(" ")
-    if subject.lower() not in ("who", "what"):
+    if report and not text[: asks[0].start()].strip(" .!,;"):
         return None
-    predicates = re.split(r",? +and +", rest.lstrip(), flags=re.I)
+    rest = text[asks[0].end() :].lstrip()
+    predicates = re.split(r",? +and +(?:then +)?", rest, flags=re.I)
     if len(predicates) != 2:
         return None
     actions = []

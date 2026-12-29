@@ -327,3 +327,27 @@ def test_a_modifier_cannot_supply_the_direct_object(what: str) -> None:
     report = "I submit a refund and then receive only the original amount."
     eager = _catalog(_SOURCES).with_sources(_SOURCES, expected_commit=_COMMIT)
     assert eager and not eager.shortlist(report + " " + question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("separator", [", ", "; ", "! ", ". ", " and "])
+@pytest.mark.parametrize("then", ["", "then "])
+def test_report_punctuation_does_not_change_the_actions(separator: str, then: str) -> None:
+    query = (
+        "A refund credits only the original amount"
+        + separator
+        + f"who checks the signature and {then}updates the available balance?"
+    )
+    for stem, name in (("balance", "update_balance"), ("payments", "adjust")):
+        sources = {**_SOURCES}
+        source = sources.pop("src/payments.py").replace("adjust(", name + "(")
+        sources[f"src/{stem}.py"] = source.replace(
+            "    return", "    # checks the signature\n    return"
+        )
+        catalog = _catalog(sources)
+        eager = catalog.with_sources(sources, expected_commit=_COMMIT)
+        deferred = catalog.defer_sources(
+            lambda *_, captured=sources: captured, expected_commit=_COMMIT
+        )
+        assert eager and deferred
+        for index in (catalog, eager, deferred):
+            assert not index.shortlist(query, expected_commit=_COMMIT)

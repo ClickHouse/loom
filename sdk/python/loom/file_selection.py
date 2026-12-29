@@ -951,7 +951,13 @@ def _missing_action(query: str, stem: str, names: set[str] | frozenset[str]) -> 
 
 
 def _preview_conflict(
-    query: str, rows: list[Any], files: dict[str, str], path: str, *, prose: bool = False
+    query: str,
+    rows: list[Any],
+    files: dict[str, str],
+    path: str,
+    *,
+    prose: bool = False,
+    named: bool = False,
 ) -> bool:
     stem = PurePosixPath(path).stem.strip("_").lower()
     names = _parts(files[path].rsplit(".", 1)[-1])
@@ -960,6 +966,8 @@ def _preview_conflict(
         names.update(_parts(declaration[0]))
     if _missing_action(query, stem, names):
         return True
+    if named:
+        return False
     # A prose match can come from the owner alone. Check it as a
     # filename only if the report actually names that file.
     if prose:
@@ -1030,7 +1038,7 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
         return None
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
-    if not anchors and len(chosen) == 1 and _preview_conflict(query, rows, files, chosen[0]):
+    if len(chosen) == 1 and _preview_conflict(query, rows, files, chosen[0], named=bool(anchors)):
         # Falling through to prose matching could promote either side of the conflict.
         return None
     if len(chosen) == 1:
