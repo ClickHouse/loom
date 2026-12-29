@@ -1030,7 +1030,7 @@ async def test_an_unread_rule_refuses_the_proposers_batch(
 
 
 @needs_clickhouse
-@pytest.mark.parametrize("case", ["usual", "regraded", "scheduled", "bounded"])
+@pytest.mark.parametrize("case", ["usual", "regraded", "scheduled", "bounded", "ambiguous"])
 async def test_graded_copy_is_published_once_across_member_keys(
     bench: _Bench, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -1043,11 +1043,15 @@ async def test_graded_copy_is_published_once_across_member_keys(
     from server.memory.domain.delete_marks import copy_rule_trace
 
     policy = pp.ProposalPolicy(
-        promotion=pp.TeamPromotion(key_prefix="tips/", topic="lesson", min_contributors=2)
+        promotion=pp.TeamPromotion(
+            key_prefix="tips/", topic="lesson", min_contributors=1 if case == "ambiguous" else 2
+        )
     )
     keys = ["tips/a", "tips/b", "tips/c", "tips/d"]
     consent = set()
     for n, key in enumerate(keys, 1):
+        if case == "ambiguous" and n in (2, 4):
+            continue
         origin = copy_rule_trace(f"member-{n}", 1)
         consent.add((origin, f"notes-{n}", f"member-{n}"))
         value = "Check replica lag before the rollout." if n <= 2 else "Check the replica queue."
@@ -1083,8 +1087,19 @@ async def test_graded_copy_is_published_once_across_member_keys(
     monkeypatch.setattr(team, "_consents", AsyncMock(return_value=consent))
     # A harm report on the second group must leave the first group eligible.
     monkeypatch.setattr(team.usage, "usage_totals", AsyncMock(return_value={_id(4): (0, 1, 0)}))
-    if case in ("scheduled", "bounded"):
+    if case in ("scheduled", "bounded", "ambiguous"):
         monkeypatch.setattr(team.settings, "memory_proposals_scan_cap", 2)
+    if case == "ambiguous":
+        # Another identity holds a pending proposal on the second key.
+        await bench.seed(_row(5, keys[2], "An unrelated proposal."))
+        assert await p.apply_policy(
+            "o", "n", [keys[0], keys[2]], publication_only=True, ch=bench.ch
+        ) == [(keys[0], "accept", grades[keys[0]])]
+        heads = await bench.table()
+        assert heads[(keys[0], _id(1))][0] == "active"
+        for n in (3, 5):
+            assert heads[(keys[2], _id(n))] == ("proposed", 1)
+        return
     if case == "scheduled":
         from server.core import ch
         from server.memory.workers import curator as worker

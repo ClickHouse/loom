@@ -1186,7 +1186,12 @@ async def apply_policy(
     # The pending rows under the graded keys, of every identity: each names the text
     # whose runs count.
     heads = await memory_repo.pending_heads_by_keys(
-        org, namespace, keys, cap=settings.memory_proposals_scan_cap, ch=ch
+        org,
+        namespace,
+        keys,
+        cap=settings.memory_proposals_scan_cap,
+        unambiguous_only=publication_only,
+        ch=ch,
     )
     if not heads:
         return []

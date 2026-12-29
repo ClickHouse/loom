@@ -791,6 +791,23 @@ async def test_parked_memory_rows_prevent_a_stale_queue(monkeypatch, count_only)
     assert not ch.calls
 
 
+async def test_postgres_publication_skips_ambiguous_keys_before_the_cap(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from server.core import pg
+    from server.memory.store import pending_heads_by_keys, pg_memory
+
+    rows = [
+        {"memory_key": key, "agent": agent, "content_sha256": _HASH}
+        for key, agent in [("tips/a", "-"), ("tips/a", "other"), ("tips/b", "-")]
+    ]
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "live_key_heads", AsyncMock(return_value=rows))
+    keys = ["tips/a", "tips/b"]
+    assert await pending_heads_by_keys("o", "n", keys, cap=2, unambiguous_only=True) == [rows[2]]
+    assert await pending_heads_by_keys("o", "n", keys, cap=2) == rows
+
+
 async def test_parked_memory_rows_hold_automatic_publication(monkeypatch):
     """A parked active or rejected copy can be absent from the group in ClickHouse."""
     from unittest.mock import AsyncMock

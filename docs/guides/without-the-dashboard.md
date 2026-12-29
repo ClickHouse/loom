@@ -807,7 +807,7 @@ preferences, names, credentials, customer information and temporary observations
 the private workflow. Grant each contributor read access to their own source and
 write access to the team. The team reviewer only needs access to the team.
 
-1. Open **Review queue → Curator → Manage contributions → Share team lessons** in the
+1. Open **Memories → Copy rules → Share team lessons** in the
    team namespace. Choose your source and a topic. The presets cover investigations,
    decisions, limits and runbooks. Use **Custom topic** for a different key path and tag.
 2. **Save paused and preview** lists matching keys and explains refusals. Review who

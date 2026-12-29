@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -109,19 +108,18 @@ async def candidates(
                 keys.extend(members)
         if not keys:
             return {}
-        current = await memory.pending_heads_by_keys(org, namespace, keys, cap=cap, ch=ch)
+        current = await memory.pending_heads_by_keys(
+            org, namespace, keys, cap=cap, unambiguous_only=True, ch=ch
+        )
         if len(current) > cap:
             return {}
-        counts = Counter(h["memory_key"] for h in current)
         whole = await memory.whole_rows(org, namespace, current, ch=ch)
         supported = await _supported(org, namespace, list(whole.values()), ch)
 
     valid = {
         row.memory_key: row
         for row in whole.values()
-        if counts[row.memory_key] == 1
-        and team_contribution.qualifies(row, rule)
-        and row.memory_id in supported
+        if team_contribution.qualifies(row, rule) and row.memory_id in supported
     }
     selected = {}
     for digest, members in groups.items():
