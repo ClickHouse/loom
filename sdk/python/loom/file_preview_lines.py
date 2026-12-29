@@ -19,6 +19,7 @@ def _terms(text: str) -> set[str]:
 
 class _Line(NamedTuple):
     size: int
+    wire_size: int
     terms: set[str]
 
 
@@ -54,6 +55,8 @@ def _excerpt(row: Mapping[str, Any], source: str | None, asked: set[str]) -> _Ex
         if text[n - 1] != shown:
             return None
         opening.append(n)
+    if row["body"].endswith("\n") != (opening[-1] < len(text)):
+        return None
     anchor = next(
         (n for n in opening if text[n - 1].strip() and not text[n - 1].lstrip().startswith("@")),
         opening[0],
@@ -65,8 +68,11 @@ def _excerpt(row: Mapping[str, Any], source: str | None, asked: set[str]) -> _Ex
         raw = text[n - 1]
         line = raw.removesuffix("\r") if n < len(text) else raw
         if len(line) <= 144 and line.replace("\t", "").isprintable():
-            size = len(str(n)) + len(raw.encode()) + 2  # tab and LF
-            lines[n] = _Line(size, _terms(line) & asked)
+            # LF-separated displays count one separator per line, less one
+            # per file. The wire preserves CRLF and a missing final LF.
+            size = len(str(n)) + len(line.encode()) + 2
+            wire_size = size + (raw != line) - (n == len(text))
+            lines[n] = _Line(size, wire_size, _terms(line) & asked)
     if not set(opening) <= lines.keys():
         return None
     original = set().union(*(lines[n].terms for n in opening))
@@ -105,6 +111,17 @@ def _best(page: _Excerpt, seen: set[str], spare: int) -> _Window | None:
     return best
 
 
+def _sizes(pages: list[_Excerpt], selected: list[tuple[int, ...]]) -> tuple[int, int, int]:
+    lines = [p.lines[n] for p, numbers in zip(pages, selected, strict=True) for n in numbers]
+    # A caller splitting on LF alone keeps each CR but joins even
+    # unterminated lines with a separator.
+    return (
+        sum(line.size for line in lines),
+        sum(line.wire_size for line in lines),
+        sum(max(line.size, line.wire_size) for line in lines),
+    )
+
+
 def _choose(pages: list[_Excerpt]) -> tuple[tuple[str, tuple[int, ...]], ...]:
     seen = set().union(*(page.original for page in pages))
     spare = [
@@ -123,17 +140,22 @@ def _choose(pages: list[_Excerpt]) -> tuple[tuple[str, tuple[int, ...]], ...]:
         return ()
     window, winner = choices[0]
     selected = [p.opening for p in pages]
+    budget = _sizes(pages, selected)
     selected[winner] = window.numbers
+
+    def fits() -> bool:
+        return all(
+            used <= limit for used, limit in zip(_sizes(pages, selected), budget, strict=True)
+        )
+
     # A longer window may borrow one uninformative line from another
     # opening only if that path still has at least two lines.
-    saving = window.saving
-    for size, n, other in sorted(spare, reverse=True):
-        if saving >= 0:
+    for _, n, other in sorted(spare, reverse=True):
+        if fits():
             break
         if winner != other and len(selected[other]) > 2:
             selected[other] = tuple(line for line in selected[other] if line != n)
-            saving += size
-    if saving < 0:
+    if not fits():
         return ()
     return tuple((p.path, numbers) for p, numbers in zip(pages, selected, strict=True))
 

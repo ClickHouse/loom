@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from io import StringIO
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -18,14 +19,14 @@ _BODY = "def handle(parcel):\n    queue = pending()\n    first = queue.pop()\n  
 
 
 def _row(path: str = _PATH, text: str = _BODY, **changes: Any) -> dict[str, Any]:
-    lines = text.removesuffix("\n").split("\n")
+    lines = list(StringIO(text, newline="\n"))
     return {
         "path": path,
         "symbol": "",
         "kind": "function",
         "start_line": 1,
         "end_line": len(lines),
-        "body": "".join(f"{n}\t{line}\n" for n, line in enumerate(lines[:3], 1)),
+        "body": "".join(f"{n}\t{line}" for n, line in enumerate(lines[:3], 1)),
         "granularity": "preview",
         "elided": False,
         "next": f"code.read expected_commit={_HEAD}",
@@ -97,6 +98,46 @@ async def test_sharing_bytes_keeps_the_other_path_its_anchor_and_its_matching_li
     alone = await _choice(_answer(_row(text=text)))
     assert not alone.preview_lines(
         _ASK, namespace="code-lib", sources={other: helper, _PATH: text}, expected_commit=_HEAD
+    )
+
+
+@pytest.mark.parametrize(
+    ("lent", "ending", "fits"),
+    [
+        ("11", "\n", False),  # The last line can lend only 13 bytes.
+        ("1\n", "", False),  # A separator between lines would cost one byte too many.
+        ("11\n", "\n", True),
+        ("11", "", True),
+        ("11\n", "", True),
+        ("11\n", "\r\n", False),
+        ("1\r\n", "\n", False),
+    ],
+)
+async def test_lending_fits_both_physical_endings_and_lf_separators(
+    lent: str, ending: str, fits: bool
+) -> None:
+    other = "src/other.py"
+    texts = {
+        other: "def fetch():\n    x\n    return " + lent,
+        _PATH: "def run():\n    a\n    b\n    return route_code(parcel)" + ending,
+    }
+    choice = await _choice(_answer(*(_row(path, text) for path, text in texts.items())))
+    selected = choice.preview_lines(
+        _ASK, namespace="code-lib", sources=texts, expected_commit=_HEAD
+    )
+    assert selected == (((other, (1, 2)), (_PATH, (1, 4))) if fits else ())
+
+
+async def test_an_internal_crlf_and_unterminated_final_line_cannot_cancel_out() -> None:
+    texts = {
+        "src/other.py": "def fetch():\n    x\n    return 11111\n",
+        _PATH: "def run():\n    a\n    b\n    route_code = 0\r\n    missing",
+    }
+    choice = await _choice(_answer(*(_row(path, text) for path, text in texts.items())))
+    # Splitting on LF keeps the CR in line four. Joining numbered lines
+    # would then cost one extra byte even though the physical sizes match.
+    assert not choice.preview_lines(
+        _ASK, namespace="code-lib", sources=texts, expected_commit=_HEAD
     )
 
 
