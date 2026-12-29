@@ -27625,7 +27625,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       runs, and N's replay of one moves it before its first step and after its last; a
       session erasure moves none on either build. Both builds read a mark the same way. So
       the precedents whose window names a memory row of the namespace are deleted, and the
-      org's mark is moved around the steps, by a saga build N runs.
+      org's mark is moved around the steps, by a saga build N runs. An
       `ask_precedents.delete` that either build recorded as completed is not run again,
       unless the saga's last census counted a row of `loom.memory_ask_precedents`, and a
       saga resumed on N moves both marks. No operator step: a `namespace` erasure

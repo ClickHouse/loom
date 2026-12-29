@@ -469,9 +469,12 @@ def test_a_bump_whose_insert_fails_logs_one_warning_and_still_sets_the_namespace
     """Fails when `bump` raises what its mark's insert raised, logs it other than as one
     warning, or does not go on to set the namespace's key on ClickHouse alone."""
 
+    class _Lost(Exception):
+        pass
+
     class _Broken(_KeyCH):
         async def insert(self, table, rows, settings=None, **kw):
-            raise RuntimeError("boom")
+            raise _Lost("boom")
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     ch = _Broken()
@@ -479,6 +482,7 @@ def test_a_bump_whose_insert_fails_logs_one_warning_and_still_sets_the_namespace
         assert asyncio.run(m.bump("org-a", "a", "erasure", ch=ch)) is None
     (record,) = [r for r in caplog.records if r.name == m.log.name]
     assert record.levelno == logging.WARNING
+    assert "org-a/a/erasure" in record.getMessage() and "boom" in record.getMessage()
     [(sql, params, tag)] = ch.statements
     assert sql == m._KEY_INSERT and params == {"key": "org-a\x1fa"}
     assert tag == m.KEY_QUERY_TAG
