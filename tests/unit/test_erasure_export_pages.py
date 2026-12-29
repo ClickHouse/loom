@@ -14,7 +14,7 @@ from pydantic import ValidationError as PydanticError
 
 from server.auth.aliases import TooManySpellings
 from server.auth.context import set_current_auth
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.core.key_range import key_json
 from server.erasure.api.erasure import ErasureExportInput
 from server.erasure.app import handlers as h
@@ -555,6 +555,29 @@ async def test_a_persons_receipts_refuse_a_loom_user_past_the_spellings_read(
     with pytest.raises(PreconditionFailedError) as e:
         await h._receipts_page(replace(_person_export(), request=request), None)
     assert e.value.extra["reason"] == "too_many_spellings"
+
+
+async def test_a_persons_receipts_answer_503_to_a_requester_who_is_not_org_wide(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the receipts of a person who is a Loom user past the spellings read
+    answer a requester without the org-wide role anything but the retryable 503, whose
+    text names no bound and no account: that requester's export names no user id of the
+    person."""
+    monkeypatch.setattr(h.person_export, "folded_spellings", _past_the_spellings_read)
+    scope = {"preview_id": PREVIEW, "namespaces": ["ns"], "identifiers": {"emails": ["a@x"]}}
+    request = ErasureExportInput(
+        org=ORG, scope_type="speaker", scope_value=json.dumps(scope), requester="ops@example.com"
+    )
+    export = _person_export()
+    assert export.person is not None
+    person = replace(export.person, view="namespace_admin", org_wide=False)
+    assert person.user_ids == () and person.loom_users == ("u1", "u2")
+    with pytest.raises(OverloadedError) as e:
+        await h._receipts_page(replace(export, request=request, person=person), None)
+    detail = e.value.to_detail()
+    assert detail["retry_after_s"] == 2 and "reason" not in detail
+    assert "pairs" not in e.value.message and "claim-release" not in e.value.message
 
 
 async def test_a_receipts_page_reads_the_callers_receipts_narrowed_and_resumes(

@@ -441,10 +441,12 @@ async def _erasure_reaching(
     return "user" if erased & {s.casefold() for s in spellings} else None
 
 
-def _refusal(forbidden: str | None) -> Exception:
-    """The refusal of a store on a request path: 409 for an actor past the spellings read
-    (`past_bound`), which no retry clears, else a retryable 503."""
-    if forbidden == "past_bound":
+async def _refusal(org: str, namespace: str, forbidden: str | None) -> Exception:
+    """The refusal of a store on a request path: a retryable 503, or, for an actor past
+    the spellings read (`past_bound`) and a caller with the admin role on the decision's
+    namespace (`authz.row_reach`), the 409 that names the bound and the accounts to
+    release, which no retry clears."""
+    if forbidden == "past_bound" and await row_reach(org, namespace, Role.ADMIN):
         return PreconditionFailedError(
             f"more than {aliases.WHOLE_TIE_ROWS:,} pairs of handle and address name the "
             "person whose confirmation this decision holds, more than the check for their "
@@ -473,15 +475,16 @@ async def persist_adopted(
     it); nothing while a namespace erasure runs or the ledger cannot be read (`refuse`:
     503, `skip`: None), or for an actor that more pairs of handle and address name than
     the spellings read takes while the ledger holds a user erasure of the org (`refuse`:
-    409 `too_many_spellings`, `skip`: None). The first read takes every user erasure the
-    ledger holds, so the record of such an actor is stored as it is only where none could
-    name them. The ledger is read again after the insert, from the first read's start, so
-    an erasure that began meanwhile deletes or scrubs what was stored: the ledger holds
-    an erasure before its first step runs, and one that begins after the second read
-    finds the record stored."""
+    409 `too_many_spellings` to an admin of the namespace and 503 to any other caller,
+    `_refusal`; `skip`: None). The first read takes every user erasure the ledger holds,
+    so the record of such an actor is stored as it is only where none could name them. The
+    ledger is read again after the insert, from the first read's start, so an erasure that
+    began meanwhile deletes or scrubs what was stored: the ledger holds an erasure before
+    its first step runs, and one that begins after the second read finds the record
+    stored."""
     stored, forbidden = await _stored_or_forbidden(org, namespace, row, record)
     if stored is None and on_unread == "refuse":
-        raise _refusal(forbidden)
+        raise await _refusal(org, namespace, forbidden)
     return stored
 
 
@@ -532,7 +535,7 @@ async def _store_adopted(
     record explains stored and added: a review never writes over a confirmation it does
     not hold as a record. An erasure that forbids storing it refuses the review (503),
     and so does a confirmer past the spellings read while the ledger holds a user erasure
-    of the org (409, `persist_adopted`)."""
+    of the org (409 to an admin of the namespace, else 503; `persist_adopted`)."""
     extra = _unstored(records, adopted(records, facts))
     if extra is None:
         return records

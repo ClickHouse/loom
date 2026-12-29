@@ -25,6 +25,7 @@ from server.memory.store import MemoryRow
 from server.memory.store import decision_reviews as store
 from server.memory.store.pg_memory import HeadMoved
 from server.observability import degradations
+from server.operations.base import Role
 from tests.unit.test_memory_verify import _sha, _token, _wire
 
 MID = "22222222-2222-4222-8222-222222222222"
@@ -819,12 +820,75 @@ async def test_an_attester_past_the_spellings_read_stores_nothing_and_answers_40
     next, which no retry clears, and a worker path skips the record."""
     ledger.users = [_ANOTHER_USER]
     monkeypatch.setattr(dr.aliases, "spellings", _past_the_read)
+    asked = _reach(monkeypatch, admin=True)
     assert await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="skip") is None
+    assert asked == []  # a worker path asks for no caller's role
     ledger.calls.clear()  # the next call's reads are a first round again
     with pytest.raises(PreconditionFailedError) as e:
         await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="refuse")
     assert e.value.extra["reason"] == "too_many_spellings"
     assert "`loom claim-release`" in e.value.message and world.records == []
+    assert asked == [("o", "ns", Role.ADMIN)]
+
+
+def _reach(monkeypatch: pytest.MonkeyPatch, *, admin: bool | None) -> list[tuple[str, str, Role]]:
+    """Answer the caller's reach on a namespace: the writer role always, the admin role as
+    `admin` says (None: it could not be verified). The checks asked, in order."""
+    asked: list[tuple[str, str, Role]] = []
+
+    async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
+        asked.append((org, namespace, role))
+        return admin if role >= Role.ADMIN else True
+
+    monkeypatch.setattr(dr, "row_reach", row_reach)
+    return asked
+
+
+@pytest.mark.parametrize("admin", [False, None])
+async def test_an_attester_past_the_spellings_read_answers_503_to_a_caller_who_is_no_admin(
+    world: _World, ledger: _Ledger, monkeypatch: pytest.MonkeyPatch, admin: bool | None
+) -> None:
+    """Fails when a request path's refusal for an actor past the spellings read names the
+    bound to a caller without the admin role on the decision's namespace, one whose role
+    could not be verified included: that caller is answered the retryable 503 of an
+    erasure fence, and nothing is stored."""
+    ledger.users = [_ANOTHER_USER]
+    monkeypatch.setattr(dr.aliases, "spellings", _past_the_read)
+    asked = _reach(monkeypatch, admin=admin)
+    with pytest.raises(OverloadedError) as e:
+        await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="refuse")
+    detail = e.value.to_detail()
+    assert detail.get("retry_after_s", 2) == 2 and "reason" not in detail
+    assert "pairs" not in e.value.message and "claim-release" not in e.value.message
+    assert asked == [("o", "ns", Role.ADMIN)] and world.records == []
+
+
+@pytest.mark.parametrize("path", ["memory.verify", "stewardship.review"])
+@pytest.mark.parametrize("admin", [True, False])
+async def test_a_review_of_a_decision_a_person_past_the_read_confirmed_answers_by_role(
+    world: _World, monkeypatch: pytest.MonkeyPatch, path: str, admin: bool
+) -> None:
+    """Fails when memory.verify or stewardship.review of a decision whose earlier
+    confirmer is past the spellings read answers a caller with the admin role on its
+    namespace anything but 409 `too_many_spellings`, or any other caller anything but the
+    retryable 503, or stores a record."""
+    world.erasure = "past_bound"
+    attested = _decision(verified_by="human:carol", verified_sha256=SHA, verified_at=T0)
+    world.heads[MID] = attested
+    _wire(monkeypatch, attested)
+    set_current_auth(_token("bob"))
+    _reach(monkeypatch, admin=admin)
+    with pytest.raises(PreconditionFailedError if admin else OverloadedError) as e:
+        if path == "memory.verify":
+            await _verify()
+        else:
+            await dr.on_stewardship(attested, result="confirmed", actor="human:bob")
+    detail = e.value.to_detail()
+    if admin:
+        assert detail["reason"] == "too_many_spellings"
+    else:
+        assert detail.get("retry_after_s", 2) == 2 and "reason" not in detail
+    assert world.records == []
 
 
 @pytest.mark.parametrize("on_unread", ["skip", "refuse"])
