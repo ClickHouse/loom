@@ -33,16 +33,20 @@ vi.mock("./CatalogueComposites", () => ({
 
 const ADMIN: KnowledgeCatalogOutput = fixture.admin;
 const COMPOSITE: CatalogCard = fixture.composite;
+const LIVE: CatalogCard = fixture.live;
 const VIEWER: KnowledgeCatalogOutput = fixture.viewer;
 const EMPTY: KnowledgeCatalogOutput = { sources: [], repository_sets: [], pushed_sets: [], summary: [], next: null };
-// An answer with no source's card: only repository document sets, or only pushed sets.
+// Answers with no source's card: only repository document sets, only pushed sets, only a
+// live source's card or only a composite read.
 const SETS_ONLY: KnowledgeCatalogOutput = { ...EMPTY, repository_sets: ADMIN.repository_sets };
 const PUSHED_ONLY: KnowledgeCatalogOutput = { ...EMPTY, pushed_sets: ADMIN.pushed_sets };
+const LIVE_ONLY: KnowledgeCatalogOutput = { ...EMPTY, sources: [LIVE] };
+const COMPOSITE_ONLY: KnowledgeCatalogOutput = { ...EMPTY, sources: [COMPOSITE] };
 const WAIT = { timeout: 5000 };
 // The opening line, and the sentences it adds for an admin whose cards carry spend, rate and
-// lint.
+// lint findings.
 const INTRO =
-  "Each source has a card here that says what it holds and how current it is. Agents read the catalogue, including each source's example questions, to choose where to look before they search.";
+  "Each source has a card here that says what the source holds and how current it is. Agents read the catalogue, including each source's example questions, to choose where to look before they search.";
 const adminIntro = (noun: PlaceNoun) =>
   `${INTRO} You administer this ${noun}, so the cards also show spend over the last 30 days, upstream rate and lint findings. On a source's card, Edit card… changes it.`;
 // Every part a card shows, the contract included: what each read of the tab names.
@@ -109,10 +113,9 @@ describe("the Catalogue tab", () => {
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
-  // Fails when the tab does not open with what the catalogue is, with sources or without,
-  // draws it as a heading, tells a reader who does not administer the place, or an admin of
-  // a tab with no source's card, of the spend, rate, lint findings or Edit card only an
-  // admin's source cards carry, or names the wrong place.
+  // Fails when the tab does not open with what the catalogue is, draws it as a heading or
+  // names the wrong place, or tells a viewer, or an admin whose tab has no source's card,
+  // about spend, rate, lint findings or Edit card.
   it.each([
     ["a viewer, with sources", false, VIEWER, "namespace", false],
     ["a viewer, with no source", false, EMPTY, "namespace", false],
@@ -120,6 +123,8 @@ describe("the Catalogue tab", () => {
     ["an admin, with no source", true, EMPTY, "namespace", false],
     ["an admin, with only repository document sets", true, SETS_ONLY, "namespace", false],
     ["an admin, with only pushed sets", true, PUSHED_ONLY, "namespace", false],
+    ["an admin, with only a live source's card", true, LIVE_ONLY, "namespace", false],
+    ["an admin, with only a composite read", true, COMPOSITE_ONLY, "namespace", false],
     ["a collection's admin", true, ADMIN, "collection", true],
   ] as const)("says what the catalogue is to %s", async (_who, admin, answer, noun, adminLine) => {
     answers = [page(answer)];
@@ -145,16 +150,6 @@ describe("the Catalogue tab", () => {
     show(true);
     expect(await screen.findByText(/req-123/, {}, WAIT)).toBeInTheDocument();
     expect(screen.getByText(INTRO)).toBeVisible();
-  });
-
-  // Fails when an admin whose answer the server sent without lint, as it does to a caller it
-  // does not take as the namespace's admin, is told of spend, rate, lint findings or Edit card.
-  it("leaves the admin's sentences out when the server ignored lint", async () => {
-    answers = [page({ ...ADMIN, ignored_args: ["lint"] })];
-    show(true);
-    expect(await screen.findByText(LINT_ABSENT, {}, WAIT)).toBeInTheDocument();
-    expect(screen.getByText(INTRO)).toBeVisible();
-    expect(screen.queryByText(/You administer/)).toBeNull();
   });
 
   // Fails when an admin's tab leaves out the spend, rate or lint the answer carries, or
@@ -293,11 +288,15 @@ describe("the Catalogue tab", () => {
     expect(screen.getByRole("region", { name: "Composite reads" })).toBeInTheDocument();
   });
 
-  // Fails when an admin is not told that the server sent no lint, or a viewer is.
+  // Fails when an admin is not told that the server sent no lint, or a viewer is, or when an
+  // admin whose answer the server sent without lint, as it does to a caller it does not take
+  // as the namespace's admin, is told about spend, rate, lint findings or Edit card.
   it("says when the server ignored lint", async () => {
     answers = [page({ ...ADMIN, ignored_args: ["lint"] })];
     show(true);
     expect(await screen.findByText(LINT_ABSENT, {}, WAIT)).toBeInTheDocument();
+    expect(screen.getByText(INTRO)).toBeVisible();
+    expect(screen.queryByText(/You administer/)).toBeNull();
     cleanup();
     answers = [page({ ...VIEWER, ignored_args: ["lint"] })];
     show(false);

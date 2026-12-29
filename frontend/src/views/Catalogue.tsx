@@ -20,9 +20,9 @@ export const LINT_ABSENT = "Lint findings are not available from this server.";
 // state and clocks), and what an agent's catalogue read carries by default beyond what the
 // tab shows (each source's example questions).
 const CATALOGUE_INTRO =
-  "Each source has a card here that says what it holds and how current it is. Agents read the catalogue, including each source's example questions, to choose where to look before they search.";
-/** The opening line's addition for a namespace admin whose answer carries their parts:
- *  what only their cards show, and where a source's card is edited. */
+  "Each source has a card here that says what the source holds and how current it is. Agents read the catalogue, including each source's example questions, to choose where to look before they search.";
+/** The opening line's addition for a namespace admin whose answer carries spend, rate and
+ *  lint findings: what only their cards show, and where a source's card is edited. */
 const adminIntro = (noun: PlaceNoun) =>
   `You administer this ${noun}, so the cards also show spend over the last 30 days, upstream rate and lint findings. On a source's card, ${EDIT_CARD} changes it.`;
 
@@ -97,12 +97,11 @@ export function Catalogue({
   );
   const again = () => setNonce((n) => n + 1);
 
-  // Plain text, not a heading: the tab's name is its title. The server ignores `lint` for a
-  // caller it does not take as the namespace's admin, whose cards then carry no admin parts.
-  const intro = (adminParts: boolean) => (
+  // Plain text, not a heading: the tab's name is its title.
+  const intro = (adminSentences: boolean) => (
     <p className="text-sm text-text-muted">
       {CATALOGUE_INTRO}
-      {adminParts && ` ${adminIntro(noun)}`}
+      {adminSentences && ` ${adminIntro(noun)}`}
     </p>
   );
   if (read.kind !== "ready")
@@ -140,11 +139,14 @@ export function Catalogue({
     </ul>
   );
   const empty = !sources.length && !repositorySets.length && !pushedSets.length;
-  // Only a source's card carries spend, rate and lint findings, and only it has Edit card.
-  const sourceCards = sources.some((c) => c.type === "source");
+  // An admin's sentences need a source's card, the only card with spend, rate and lint
+  // findings and Edit card, and an answer with lint: the server ignores `lint` for a caller
+  // it does not take as the namespace's admin, whose cards then carry no spend, rate or lint
+  // findings.
+  const anySourceCard = siblings.length > 0;
   return (
     <div className="space-y-4" aria-busy={busy || undefined}>
-      {intro(admin && !lintIgnored && sourceCards)}
+      {intro(admin && !lintIgnored && anySourceCard)}
       <div className="flex flex-wrap items-center justify-end gap-3">
         {admin && lintIgnored && <p className="mr-auto text-sm text-text-muted">{LINT_ABSENT}</p>}
         <Button type="secondary" htmlType="button" iconLeft="refresh" onClick={again}>
