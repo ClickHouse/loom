@@ -17459,7 +17459,7 @@ var operationPolicies = map[string]operationPolicy{
 	"org.list_ontology":                      {idempotent: true, readOnly: false, replays: true},
 	"org.model_calls":                        {idempotent: true, readOnly: false, replays: true},
 	"org.owner.get":                          {idempotent: true, readOnly: false, replays: true},
-	"org.owner.set":                          {idempotent: true, readOnly: false, replays: true},
+	"org.owner.set":                          {idempotent: true, readOnly: false, replays: false},
 	"org.plan_ontology":                      {idempotent: true, readOnly: false, replays: true},
 	"org.platform_grants":                    {idempotent: true, readOnly: false, replays: true},
 	"org.register_ontology":                  {idempotent: true, readOnly: false, replays: true},

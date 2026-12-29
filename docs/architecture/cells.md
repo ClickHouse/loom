@@ -2679,7 +2679,10 @@ org created before owner claims: a platform admin issues one with
   org_admin among its own roles (`authz.holds_org_admin`): a platform admin's token, of the
   org or of another, and a `*`, scoped or delegated token are refused, as is a third-party
   client's session. With no router the change gives an org in use with no row its row first,
-  as the host's `loom org admin add` does. The address is stored trimmed and lowercased,
+  as the host's `loom org admin add` does. The replay cache keeps no copy of the address
+  returned by `org.owner.set`. Even with an idempotency key, each call checks the admin's
+  own role and sets the requested address. If the address already matches, the call writes
+  nothing and returns `changed: false`. The address is stored trimmed and lowercased,
   with no confirmation mail: the dashboard shows it to every admin of the org. The org's
   cell serves both ops, and the router takes the change only from the cell the org is placed
   on (404 for another) and only for an active or suspended org. No audit row holds the

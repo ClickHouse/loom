@@ -7631,6 +7631,7 @@ OPS: dict[str, OpSpec] = {
         400,
         True,
         False,
+        replays=False,
     ),
     "org.plan_ontology": OpSpec(
         "org.plan_ontology",

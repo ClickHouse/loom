@@ -37,5 +37,7 @@ OPERATIONS: list[Operation] = [
         audit=True,
         audit_subject=h.audit_subject,
         retains_no_payload=True,
+        # The reply holds the address. Only the handler checks the admin's own role.
+        replays=False,
     ),
 ]

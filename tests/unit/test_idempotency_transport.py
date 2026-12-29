@@ -84,6 +84,18 @@ def test_no_key_a_read_or_a_no_replay_op_reads_nothing(reads: list[Any]) -> None
     assert reads == []
 
 
+def test_a_keyed_owner_change_leaves_the_address_out_of_replay(reads: list[Any]) -> None:
+    from server.identity.api.models_org_owner import OrgOwnerSetInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["org.owner.set"]
+    body = OrgOwnerSetInput(org="acme", owner_email="owner@example.org")
+    assert op.retains_no_payload
+    replay = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", body, transport="http"))
+    assert replay == gates.Replay()
+    assert reads == []
+
+
 def test_a_keyed_write_that_is_not_idempotent_is_checked(reads: list[Any]) -> None:
     decided = _decide(_op(idempotent=False), None, "k", _In(text="x"))
     assert decided.scope is not None and reads == [(decided.scope.key, decided.body_hash)]

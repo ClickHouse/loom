@@ -85,6 +85,7 @@ NO_REPLAY_WRITES = {
     "instance.bundle.put_part": "other orgs' rows",
     "instance.transfer.delete": "other orgs' rows",
     "org.create": "an owner claim, a secret",
+    "org.owner.set": "the owner address, which only the handler admits the caller to set",
     "org.update": "an owner claim, a secret, where it reissues one",
     "org.delete": "the deletion under way, which its directory answers a resend with",
     "org.sso.set": (
