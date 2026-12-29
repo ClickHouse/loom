@@ -194,11 +194,15 @@ def query_tokens(text: str, *, min_len: int) -> list[str]:
     return _kept(words((text or "").translate(_INVISIBLE).lower()), min_len)
 
 
-def run_tokens(text: str, *, min_len: int) -> list[str]:
+def run_tokens(text: str, *, min_len: int, literal: bool = False) -> list[str]:
     """The query's terms as the session plane's views and statements write them:
     `splitByNonAlpha` over the lower-cased text, which keeps a run of a script written
-    without spaces whole; kept and de-duplicated as `query_tokens` keeps them."""
-    return _kept(_RUN.findall((text or "").translate(_INVISIBLE).lower()), min_len)
+    without spaces whole; kept and de-duplicated as `query_tokens` keeps them. `literal`
+    keeps invisible characters, for a phrase that is also matched as it was typed."""
+    text = text or ""
+    if not literal:
+        text = text.translate(_INVISIBLE)
+    return _kept(_RUN.findall(text.lower()), min_len)
 
 
 def _kept(tokens: Iterable[str], min_len: int) -> list[str]:
