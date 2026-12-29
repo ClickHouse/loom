@@ -1802,7 +1802,7 @@ describe("a transcription projection", () => {
         {
           text:
             "Not every Loom process on this deployment transcribes a source's audio and video yet, so nothing is " +
-            "transcribed until every one runs the build that does.",
+            "transcribed for now; a later dry run or check names any kind no transcriber takes.",
           warning: true,
         },
       ]);
@@ -1832,6 +1832,67 @@ describe("a transcription projection", () => {
     };
     expect(transcriptionLines(uncounted)).toEqual([noQuota]);
     expect(transcriptionLines({ ...uncounted, route: "unpriced" })).toEqual([unpriced, noQuota]);
+  });
+
+  // Fails when a recording source at a daily quota of 0 is not warned that nothing is
+  // transcribed, as a Drive source is: in its backfill's line when meetings were counted,
+  // and in place of the hours when none was.
+  it("warns a recording source at a quota of 0 as it warns a Drive source", () => {
+    const zero = { ...recording, daily_quota_hours: 0, backfill_days_at_quota: null };
+    const lines = transcriptionLines(zero);
+    expect(lines.map((l) => l.text)).toEqual([
+      "About 1,234.5 h of audio to transcribe every 30 days, about $444.42; this namespace transcribes up to 0.0 h " +
+        "a day.",
+      "First backfill: about 3,703.5 h of audio over the last 90 days, about $1,333.26, and this namespace " +
+        "transcribes nothing until knowledge_stt_daily_audio_seconds is raised.",
+      "That is more than the daily quota transcribes in 30 days (knowledge_stt_daily_audio_seconds): meetings " +
+        "wait longer and longer for a transcript.",
+    ]);
+    expect(lines.map((l) => l.warning)).toEqual([false, true, true]);
+    const none = {
+      ...zero,
+      audio_hours_per_window: 0,
+      files_counted: 0,
+      backfill_hours: 0,
+      fits: true,
+      cost_usd_per_window: 0,
+      backfill_cost_usd: 0,
+    };
+    expect(transcriptionLines(none)).toEqual([
+      {
+        text: "This namespace's daily quota is 0, so it transcribes nothing until knowledge_stt_daily_audio_seconds is raised.",
+        warning: true,
+      },
+    ]);
+  });
+
+  // Fails when the cost of a projection some of whose hours a local transcriber takes reads
+  // as the cost of every hour: it prices only the remote transcriber's (`partly_local`).
+  it("says a cost covers only the remote transcriber's hours when a local one takes the rest", () => {
+    const share = " for the hours the remote transcriber takes";
+    expect(transcriptionLines({ ...recording, partly_local: true }).map((l) => l.text)).toEqual([
+      `About 1,234.5 h of audio to transcribe every 30 days, about $444.42${share}; this namespace transcribes up ` +
+        "to 24.0 h a day.",
+      `First backfill: about 3,703.5 h of audio over the last 90 days, about 155 days at the daily quota, about $1,333.26${share}.`,
+      "That is more than the daily quota transcribes in 30 days (knowledge_stt_daily_audio_seconds): meetings " +
+        "wait longer and longer for a transcript.",
+    ]);
+    const once = {
+      ...drive,
+      audio_hours_per_window: null,
+      window_days: null,
+      daily_quota_hours: 0,
+      backfill_hours: 30,
+      backfill_days_at_quota: null,
+      backfill_cost_usd: 10.8,
+      route: "remote" as const,
+      partly_local: true,
+    };
+    expect(transcriptionLines(once).map((l) => l.text)).toEqual([
+      "Each audio or video file is transcribed once, as it is new or changed; this namespace transcribes up to 0.0 h a day.",
+      `First sync: about 30.0 h of audio, about $10.80${share}, and this namespace transcribes nothing until ` +
+        "knowledge_stt_daily_audio_seconds is raised.",
+    ]);
   });
 
   // Fails when a source with some media types of a kind on an unpriced remote route and the

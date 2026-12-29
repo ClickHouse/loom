@@ -248,7 +248,8 @@ def mailbox_exposure(
 
 
 def _members(entry: Mapping[str, Any] | None) -> int | None:
-    """A mailbox's member count from its latest complete report; None with none."""
+    """A mailbox's member count from its latest report, when that listing was complete;
+    None otherwise."""
     report = member_report(entry)
     return report.count if report is not None else None
 

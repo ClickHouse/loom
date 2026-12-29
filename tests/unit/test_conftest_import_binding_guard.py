@@ -112,6 +112,12 @@ def test_a_module_imported_before_the_test_is_not_checked(probe) -> None:
     assert not _double_bound_at_import(before)
 
 
+def test_the_op_registry_is_imported_before_a_test_runs() -> None:
+    """`_op_registry_imported`: a run of this file alone, which does not import the registry,
+    holds its modules before any test, so no test first imports them inside its own window."""
+    assert sys.modules.get("server.operations.registry") is not None
+
+
 # The fixture itself, in a fresh process: scip_delta binds CodeRepo when first imported,
 # and scip_full holds scip_delta's apply_delta, which reads CodeRepo from scip_delta's
 # globals, so scip_full must go too; both were first imported in the leaking test, and

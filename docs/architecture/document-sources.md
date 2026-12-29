@@ -6155,11 +6155,13 @@ settle a request while one channel lacks the app.
 A Slack turn starts behind the [sync gate](source-governance.md#the-sync-gate) like every
 served source's: when the namespace's legal holds, the source's controls, its exclusion
 rules or the namespace's speaker suppression cannot be read, nothing is listed or written
-and the source reads `blocked`. The turn reads none of them itself: it takes the bound
-gate (`source_gate.current()`), its held set and its cut-off, and fails `gate_missing`
-before any request when none is bound. A token that lost `reactions:read` while an
-opt-out reaction is set ends the turn `credential_invalid` before any read, since every
-listing would then answer no reaction.
+and the source reads `blocked`. The turn takes the bound gate (`source_gate.current()`),
+its held set and its cut-off, and fails `gate_missing` before any request when none is
+bound. Of the four it reads only the legal holds again, by address: before each of its
+purge calls and before it writes a thread without its messages past retention
+([older versions and originals](legal-holds.md#older-versions-and-originals)). A token
+that lost `reactions:read` while an opt-out reaction is set ends the turn
+`credential_invalid` before any read, since every listing would then answer no reaction.
 
 Each listed thread parent is admitted in one order before anything is fetched:
 

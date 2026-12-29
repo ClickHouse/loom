@@ -14809,10 +14809,12 @@ export interface KnowledgeSourceTranscription {
   backfill_days?: number | null;
   /** Days the first sync or backfill takes at the namespace's daily quota; null when the quota is 0. */
   backfill_days_at_quota?: number | null;
-  /** USD the window's hours cost on a priced remote transcriber (knowledge_stt_price_per_minute_usd); null for a local one or no price. */
+  /** USD the window's hours cost on a priced remote transcriber (knowledge_stt_price_per_minute_usd), only those it takes when partly_local is set; null for a local… */
   cost_usd_per_window?: number | null;
   /** USD the first sync or backfill costs on a priced remote transcriber; null as for cost_usd_per_window. */
   backfill_cost_usd?: number | null;
+  /** On route remote, a local transcriber takes some of the hours counted, which cost nothing: cost_usd_per_window and backfill_cost_usd price only the hours the… */
+  partly_local?: boolean;
   /** The transcriber the source's audio and video would go to: local or remote; none when nothing is transcribed, as this deployment has no transcriber for them, so… */
   route: "local" | "remote" | "none" | "unpriced" | "unread";
   /** Each media kind the source includes no file of which is transcribed, with why; a kind some of whose files a transcriber takes is not named. Empty when every… */
@@ -17756,7 +17758,7 @@ export interface KnowledgeSourceWorkerCounts {
   mailbox_refused?: number;
   /** Email threads of a mirrored source not stored because their access list names more than addresses, or hashes otherwise than the mailbox's latest member report… */
   access_mismatch?: number;
-  /** Email threads of a mirrored source not stored because no complete member report of their mailbox is stored yet: each is sent again at the next pass. */
+  /** Email threads of a mirrored source not stored because their mailbox's latest member report is missing or was of an incomplete listing, or not sent because the… */
   mailbox_members_unknown?: number;
   /** Email threads of a mirrored source not stored because their access list is past LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES, which is never truncated: to store them… */
   acl_too_large?: number;
@@ -17992,7 +17994,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   dropped_elements?: Record<string, number>;
   /** With `done`, of a mail source, to a server that lists `mail_sources`: the evidence of every mailbox the worker's mapping names, those the claim withheld… */
   mailbox_evidence?: KnowledgeSourceWorkerMailboxEvidence[] | null;
-  /** With `done`, of a mail source, to a server that lists `mail_terms`: what the worker's listing of each mailbox's delegates or members found. A mirrored mail… */
+  /** With `done`, of a mail source, to a server that lists `mail_terms`: what the worker's listing of each mailbox's delegates or members found, in place of the… */
   mailbox_members?: KnowledgeSourceWorkerMailboxMembers[] | null;
   /** The upstream's estimate of the documents the turn's listing names, when it gives one; null keeps the turn's last. */
   total_estimate?: number | null;

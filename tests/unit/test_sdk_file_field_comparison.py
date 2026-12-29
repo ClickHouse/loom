@@ -6,6 +6,7 @@ import sys
 from dataclasses import replace
 from math import nextafter
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from loom.file_candidate_lines import _compare, _supports_both
@@ -13,6 +14,8 @@ from loom.file_candidate_lines import suggest as inspect
 from loom.file_catalog import from_files
 from loom.file_field_comparison import Comparison, plan, suggest
 from loom.file_linked_preview import Assessment, _questions
+from loom.file_selection import FileSelection, LinkedPair
+from loom.file_sources import _digest
 
 _HEAD = "a" * 40
 _REPORT = (
@@ -71,7 +74,7 @@ def _case(
     files: list[dict[str, Any]] = []
     for index, (path, text) in enumerate(texts.items()):
         lines = text.splitlines()
-        declarations = []
+        declarations: list[dict[str, Any]] = []
         for n, line in enumerate(lines, 1):
             if not line.startswith(("func ", "export function ")):
                 continue
@@ -86,6 +89,21 @@ def _case(
                     kind="function",
                 )
             )
+        if "type Store struct" in text:
+            n = lines.index("type Store struct{}") + 1
+            declarations.append(
+                dict(
+                    name="Store",
+                    qualified_name="/.shipping::Store",
+                    start_line=n,
+                    end_line=n,
+                    tier="treesitter",
+                    kind="struct",
+                )
+            )
+        for row in declarations:
+            if "*Store" in lines[row["start_line"] - 1] and row["kind"] == "function":
+                row["qualified_name"] = "/.shipping::Store::" + row["name"]
         files.append(
             dict(
                 path=path,
@@ -411,3 +429,95 @@ def test_an_abbreviated_lookup_key_needs_a_guarded_element_and_matching_collecti
     ]:
         other = texts | {"screen.go": texts["screen.go"].replace(before, after)}
         assert _empty(_case(other, query=query), other)
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "paired",
+        "header",
+        "foreign",
+        "missing",
+        "free",
+        "changed",
+        "kind",
+        "other",
+        "field",
+        "returned",
+        "failure",
+    ],
+)
+def test_only_checked_method_bindings_give_a_pair(
+    mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {
+        "packing.go": _GO["packing.go"]
+        .replace("func submit", "func (s *Store) submit")
+        .replace("dispatch(item)", "s.dispatch(item)"),
+        "screen.go": _GO["screen.go"].replace("func dispatch", "func (s *Store) dispatch"),
+    }
+    if mode != "missing":
+        files["screen.go"] += "type Store struct{}\n"
+    if mode == "foreign":
+        files["screen.go"] = files["screen.go"].replace("package shipping", "package returns")
+    if mode == "free":
+        files = dict(_GO)
+    if mode == "header":
+        files["packing.go"] = "//go:build production\n" + files["packing.go"]
+    if mode == "returned":
+        files["packing.go"] = files["packing.go"].replace("    item :=", "    return\n    item :=")
+    if mode == "field":
+        files["screen.go"] += "// The reader checks Postcode here.\n"
+    request = _case(files)
+    path = "screen.go"
+    opening = dict(
+        path=path,
+        start_line=2,
+        end_line=8,
+        symbol="dispatch",
+        kind="function",
+        via="both",
+        body="".join(f"{n}\t{files[path].splitlines()[n - 1]}\n" for n in range(2, 5)),
+        granularity="preview",
+        elided=False,
+        next=f"code.read expected_commit={_HEAD}",
+    )
+    if mode == "kind":
+        opening["kind"] = "class"
+    if mode in ("other", "field"):
+        n = len(files[path].splitlines())
+        opening.update(
+            kind="other",
+            symbol="",
+            start_line=n,
+            end_line=n,
+            body=f"{n}\t{files[path].splitlines()[-1]}\n",
+        )
+    choice = FileSelection(
+        None,
+        None,
+        dict(as_of=dict(status="fresh", commit=_HEAD), retrieval_risk="low", results=[opening]),
+        (),
+        _namespace="source",
+        _request=("org", _digest(_REPORT)),
+    )
+    if mode == "failure":
+        monkeypatch.setattr("loom.file_field_comparison.go_loader", Mock(side_effect=ValueError()))
+    if mode == "changed":
+        files["packing.go"] += "\n"
+    lines = choice.candidate_lines(
+        _REPORT, sources=request.sources, texts=files, expected_commit=_HEAD
+    )
+    pair, excerpts = choice.inspect_preview(
+        _REPORT, sources=request.sources, texts=files, expected_commit=_HEAD
+    )
+    assert choice.linked_pair(_REPORT, sources=request.sources, expected_commit=_HEAD) is None
+    if mode in ("paired", "field"):
+        assert pair == LinkedPair("packing.go", "screen.go", "indexed_call") and not excerpts
+        assert lines == (("packing.go", (4, 5, 12)), ("screen.go", (3, 4, 6)))
+    elif mode == "returned":
+        assert pair is None and lines == excerpts
+    elif mode == "changed":
+        assert pair is None and not lines and not excerpts
+    else:
+        assert pair is None and lines and lines == excerpts

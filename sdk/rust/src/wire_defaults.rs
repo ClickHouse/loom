@@ -12910,6 +12910,9 @@ fn default_knowledge_source_transcription_cost_usd_per_window() -> Option<f64> {
 fn default_knowledge_source_transcription_backfill_cost_usd() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_transcription_partly_local() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_transcription_untranscribed() -> Vec<KnowledgeSourceUntranscribed> {
     serde_json::from_str("[]").expect("schema default")
 }

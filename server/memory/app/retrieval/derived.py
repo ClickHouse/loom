@@ -515,9 +515,12 @@ async def fetch_current_state_observation(
 
     # The hit quotes this row under no key of its own: the row's namespace and label go to
     # the run's record here, a derived shadow's included, and the hit keeps the row's
-    # identity, namespace and label columns, which a parked page tests its reader against.
+    # identity, namespace and label columns, which a parked page tests its reader against,
+    # and the row's key as stored (`derived_from`): a cached model response of memory.ask
+    # lists the hit under that key beside its own.
     note_selected(namespace, [row])
-    attr = str(row.get("memory_key") or "").strip() or "value"
+    repeated = str(row.get("memory_key") or "")
+    attr = repeated.strip() or "value"
     sim = 1.0 - float(row.get("distance") or 1.0)
     as_of = f" (as of {event_date})" if event_date else ""
     excerpt = f"current {attr} = {value}{as_of}"
@@ -534,6 +537,7 @@ async def fetch_current_state_observation(
             source="observation",
             source_class=provenance.copied_of(stored),
             repeats_unattested_external=read_row_is_probationary(row),
+            derived_from=[repeated] if repeated else [],
             score_components={"observation_cosine": sim, "rank_score": sim},
             identity=row_identity(row),
             row_namespace=row_namespace(row),

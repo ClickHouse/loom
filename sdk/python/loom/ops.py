@@ -30517,6 +30517,7 @@ class KnowledgeSourceTranscription(TypedDict, total=False):
     backfill_days_at_quota: NotRequired[Optional[int]]
     cost_usd_per_window: NotRequired[Optional[float]]
     backfill_cost_usd: NotRequired[Optional[float]]
+    partly_local: NotRequired[bool]
     route: Required[Literal["local", "remote", "none", "unpriced", "unread"]]
     untranscribed: NotRequired[list["KnowledgeSourceUntranscribed"]]
     meeting_transcripts: NotRequired[bool]
