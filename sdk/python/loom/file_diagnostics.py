@@ -687,7 +687,22 @@ def from_str_input(fn: Node, mod: _Module) -> tuple[str, str] | None:
     return arg[1], associated[1]
 
 
-def _reads_token(reader: Node) -> bool:
+def _some_bindings(condition: Node, names: tuple[str, ...]) -> bool:
+    """A reference, wildcard or item path is not a fresh binding."""
+    pattern = condition.child_by_field_name("pattern")
+    if not pattern or pattern.type != "tuple_struct_pattern":
+        return False
+    items = _steps(pattern)
+    if len(items) != 2 or _text(items[0]) != "Some":
+        return False
+    values = _steps(items[1]) if items[1].type == "tuple_pattern" else items[1:]
+    return len(values) == len(names) and all(
+        v.type == "identifier" and _text(v) == name and name != "_"
+        for v, name in zip(values, names, strict=True)
+    )
+
+
+def _reads_token(reader: Node, mod: _Module) -> bool:
     """Each successful branch returns the consumed character and its unmodified suffix."""
     if (
         reader.end_byte - reader.start_byte > 2048
@@ -697,7 +712,11 @@ def _reads_token(reader: Node) -> bool:
         )
     ):
         return False
-    body = _steps(reader.child_by_field_name("body"))
+    scope = reader.child_by_field_name("body")
+    if not scope:
+        return False
+    suffixes: set[str] = set()
+    body = _steps(scope)
     while len(body) == 1 and body[0].type == "if_expression":
         branch = body[0]
         condition = branch.child_by_field_name("condition")
@@ -707,13 +726,18 @@ def _reads_token(reader: Node) -> bool:
             rf"letSome\((\w+)\)={arg[1]}\.strip_prefix\(('[^']')\)",
             _code(condition),
         )
-        if not match or _code(branch.child_by_field_name("consequence")) != (
-            f"{{Some(({match[2]},{match[1]}))}}"
+        if (
+            not match
+            or not _some_bindings(condition, (match[1],))
+            or _code(branch.child_by_field_name("consequence"))
+            != (f"{{Some(({match[2]},{match[1]}))}}")
         ):
             return False
+        suffixes.add(match[1])
         body = _steps(branch.child_by_field_name("alternative"))
         if len(body) == 1 and _code(body[0]) == "{None}":
-            return True
+            # A pattern named by a constant tests only that suffix.
+            return not (_shadowed(scope, suffixes) or _shadowed(mod.root, suffixes))
     return False
 
 
@@ -785,10 +809,11 @@ def _delimited(fn: Node, mod: _Module, owner: str) -> tuple[str, str, _Boundary]
     token, tail, name = matched.groups()
     if (
         token == tail
+        or not _some_bindings(condition, (token, tail))
         or name in (source, signature[0])
         or name in mod.imports
         or not (reader := mod.functions.get(name))
-        or not _reads_token(reader)
+        or not _reads_token(reader, mod)
     ):
         return None
     branch = steps[0].child_by_field_name("consequence")
@@ -820,8 +845,8 @@ def _delimited(fn: Node, mod: _Module, owner: str) -> tuple[str, str, _Boundary]
     prelude = {"Option", "Some", "None", "Result", "Ok", "Err"}
     protected = prelude | {owner, error, failure.enum}
     if (
-        _shadowed(mod.root, prelude)
-        or _shadowed(scope, protected | {name})
+        _shadowed(mod.root, prelude | {token, tail})
+        or _shadowed(scope, protected | {name, token, tail})
         or _shadowed(branch, protected)
     ):
         return None

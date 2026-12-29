@@ -843,3 +843,48 @@ def test_a_reader_that_consumes_everything_cannot_reach_the_limit(body):
 def test_a_delimiter_needs_the_right_failure_and_direction(bad: str) -> None:
     local = _catalog(_PREFIX).with_sources(_PREFIX, expected_commit=_HEAD)
     assert local and not local.shortlist(bad + " " + _REJECTED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        'const EMPTY: &str = "";',
+        'const empty: &str = "";',
+        'const r#empty: &str = "";',
+        "#[cfg(not(test))]\nuse crate::empty;",
+        "use crate::EMPTY as empty;",
+    ],
+)
+@pytest.mark.parametrize("where", ["reader", "parser"])
+def test_an_existing_binding_can_limit_a_token_or_the_suffix(origin, where):
+    name = "EMPTY" if "const EMPTY" in origin else "empty"
+    texts = dict(_PREFIX)
+    if where == "reader":
+        texts[_READ] = texts[_READ].replace(_MARKER, _MARKER.replace("tail", name))
+    else:
+        texts[_READ] = texts[_READ].replace(_SPECIAL, _SPECIAL.replace("tail", name))
+    texts[_READ] = origin + "\n" + texts[_READ]
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("initial", "changed"),
+    [
+        ("if let Some(tail)", "if let Some(ref tail)"),
+        ("if let Some((ch, tail))", "if let Some((ch, ref tail))"),
+        ("if let Some((ch, tail))", "if let Some((ref ch, tail))"),
+    ],
+)
+def test_only_plain_match_bindings_carry_the_token_and_suffix(initial, changed):
+    altered = _PREFIX[_READ].replace(initial, changed)
+    assert altered != _PREFIX[_READ]
+    if initial == "if let Some(tail)":
+        altered = altered.replace("', tail))", "', reftail))")
+    elif "ref tail" in changed:
+        altered = altered.replace("rest = tail.", "rest = reftail.")
+    else:
+        altered = altered.replace("MarkerInList(ch)", "MarkerInList(refch)")
+    texts = {**_PREFIX, _READ: altered}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
