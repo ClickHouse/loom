@@ -27557,13 +27557,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       before the first upload; the mixed-version gate does not check this rule.
 1083. **A text printed on one line with its fence markers holds no line break of any
       kind** (no migration, no setting, no wire field; `one_line` in
-      `server/memory/domain/prompt_fence.py`). Where a reply or a prompt prints a fenced
-      text and its markers on one line, N writes as a blank every character that ends a
-      line (a carriage return, a next-line control and a line or paragraph separator among
-      them), where N-1 writes a line feed alone, so a text that holds one prints on one
-      line on N and on several on N-1. Nothing stored changes, and a client reads either
-      line. A rollback needs no step. `tests/unit/test_prompt_fence.py` checks N's side;
-      the mixed-version gate does not check this rule.
+      `server/memory/domain/prompt_fence.py`). In a text printed on one line with its
+      markers through `data_on_line` or as a document owner's path (a copied hit's line in
+      an MCP text, a copied row's line and a document's title and path in a file hook's
+      block, a copied hit's type in a reader block), N writes as a blank every character
+      that ends a line (a carriage return, a next-line control and a line or paragraph
+      separator among them), where N-1 writes a line feed alone, so a text that holds one
+      prints on one line on N and, to a reader that ends a line at that character, on
+      several on N-1. A line that splits its text on blanks before it is fenced (a check's
+      line, the candidate lines of a deep ask) is the same on both builds. Nothing stored
+      changes, and a client reads either line. A rollback needs no step.
+      `tests/unit/test_prompt_fence.py` checks N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 
