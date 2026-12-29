@@ -105,17 +105,6 @@ class EntryLockLost(Exception):
         super().__init__(f"lease {name} lost")
 
 
-def _lost() -> leases.Lease | None:
-    """The enclosing fenced block's lease once it is lost, else None."""
-    lease = _current.get()
-    return None if lease is None or lease.held else lease
-
-
-def lease_lost() -> bool:
-    """The enclosing fenced block's lease was lost (False outside one)."""
-    return _lost() is not None
-
-
 def current_holder() -> str:
     """The holder of the enclosing fenced block's lease ('' outside one)."""
     lease = _current.get()
@@ -125,7 +114,8 @@ def current_holder() -> str:
 def check_held() -> None:
     """Raise `EntryLockLost` when the lease of the enclosing fenced block (`entry_lock`,
     `pass_lease`, `fenced`) was lost. No store call; outside a block, nothing."""
-    if (lease := _lost()) is not None:
+    lease = _current.get()
+    if lease is not None and not lease.held:
         raise EntryLockLost(lease.name)
 
 
