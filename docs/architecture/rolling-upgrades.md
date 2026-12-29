@@ -26544,6 +26544,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       grants, `tests/unit/test_analysis_app.py` checks that N's probe finds a missing
       removal timestamp, and the mixed-version gate checks that the stored entities are
       at N's version while both builds answer `insights.query`.
+
 1058. **The replicated tables that take sequential quorum inserts keep their empty parts**
       (no migration, no stored form): N's `loom migrate`, and a boot of N that applies
       migration files, sets `remove_empty_parts = 0` on them after the files
