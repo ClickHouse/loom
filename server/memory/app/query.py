@@ -427,8 +427,8 @@ class _Watermark(NamedTuple):
     later of: the namespace's newest (`own`, 0 for a kept list, which lists no row of the
     namespace itself) and the newest among the shadow rows the request reads (`shadow`, 0
     for a request that reads none). `served` hides the earlier of the two, so the check
-    after a list's rows compares all three; its counts key on `served` and `own`, beside
-    the newest version of the whole shadow (`_shadow_version`)."""
+    after a list's rows compares all three; the key of its counts takes the first two
+    (`_list_counts_cache`)."""
 
     served: int
     own: int
@@ -521,12 +521,11 @@ async def _handle_memory_list(
         )
         return _project_entries(out, keep)
 
-    # The change watermark (`_change_watermark`) is the namespace's newest version or, when
-    # that is later, the newest among the rows of its derived shadow the request reads. A
-    # poller that sends the one it has learns "nothing moved" from the reads behind it, the
-    # label scope's load among them, instead of the page, the total and the today-count
-    # under FINAL. As a decimal string: the value is above 2^53 and a JavaScript client
-    # rounds a number that large (the watermark would never match).
+    # A poller that sends the change watermark it has learns "nothing moved" from the reads
+    # behind it (`_change_watermark`), the label scope's load among them, instead of the
+    # page, the total and the today-count under FINAL. As a decimal string: the value is
+    # above 2^53 and a JavaScript client rounds a number that large (the watermark would
+    # never match).
     mark = await _change_watermark(input)
     namespace_version = str(mark.served) if mark.served else ""
     known = input.known_version
@@ -816,15 +815,12 @@ async def _list_counts(
     decision_filter: DecisionFilter | None,
 ) -> tuple[int, int]:
     """The total and today counts, the second 0 for a list that skips it (`_count_today`),
-    remembered per (scope, label scope, change watermark, the namespace's newest version
-    beside it (`mark`), newest version of the whole derived shadow (`_shadow_version`), UTC
-    day), and not at all for a list that names no watermark. Not remembered under an
-    `instruction_state` filter: a sync changes the ids it matches and leaves the watermark
-    as it was; nor where the rows matched move with no write (`_moves_with_time`), an
-    origin filter's lineage edges among them."""
-    # The two counts under FINAL are remembered per (scope, label scope, change watermark,
-    # namespace version, shadow version, UTC day) — a changed page recomputes them once, not
-    # on every poll that saw a change.
+    remembered under the key the comment of `_list_counts_cache` lists, so a changed page
+    counts under FINAL once and not on every poll that saw the change, and not at all for a
+    list that names no watermark. Not remembered under an `instruction_state` filter: a
+    sync changes the ids it matches and leaves the watermark as it was; nor where the rows
+    matched move with no write (`_moves_with_time`), an origin filter's lineage edges among
+    them."""
     from datetime import UTC, datetime
 
     import server.memory.store as memory_repo
