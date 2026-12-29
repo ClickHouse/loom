@@ -34,10 +34,10 @@ _TAIL = re.compile(
     r"(?: (?:the |its )?(?:input|value|argument|it))?(?: (?:to|into) ([a-z]+))?)?",
     re.I,
 )
-# A plural stem would collapse a unit ending in s to a different unit.
-# Every guard `_kind` accepts is one of these tests.
-_GUARD = re.compile(r"\bis\b|==|\bisinstance\b")
+# Every guard `_kind` accepts, in its ASCII spelling, holds one of these.
+_GUARD_TEXT = re.compile(r"\bis\b|==|\bisinstance\b")
 _BUILTINS = {"bool", "int", "float", "isinstance"}
+# A plural stem would collapse a unit ending in s to a different unit.
 _UNITS = {
     "millisecond": ("ms", "second", 1000),
     "microsecond": ("us", "second", 1000000),
@@ -282,7 +282,7 @@ def _may_match(sources: Mapping[str, str]) -> bool:
     without both nothing matches, so nothing is parsed."""
     texts = sources.values()
     return any("class" in t and "{" in t for t in texts) and any(
-        "raise" in t and _GUARD.search(t) for t in texts
+        "raise" in t and _GUARD_TEXT.search(t) for t in texts
     )
 
 

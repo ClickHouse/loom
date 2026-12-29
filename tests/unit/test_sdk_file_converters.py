@@ -88,7 +88,7 @@ def test_a_class_table_references_a_guarded_conversion(
         (_TABLE, "class Parcel", "class ParcelAgain"),
         (_IMPL, "amount is None", "amount is not None"),
         (_IMPL, "amount is None", "other is None"),
-        (_IMPL, "raise TypeError", "return TypeError"),
+        (_IMPL, "raise TypeError('missing')", "return TypeError('missing')  # not a raise"),
         (_IMPL, "int(amount)", "int(other)"),
         (_IMPL, "total * 1000", "other * 1000"),
         (_IMPL, "total * 1000", "total / 1000"),
