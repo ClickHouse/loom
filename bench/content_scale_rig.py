@@ -7,9 +7,11 @@ means for the coarse ones) at the catalog's list size, minimum list rows and tra
 sample, so a slice's lists are the ones a writer and a training would give it. A query picks
 its best coarse lists, as many as `content_probe_table` names, and ranks the fine lists
 under them by its dot product with their centres as stored (int8 values times scale), as the
-candidate statement does; after each list probed it records the rows scanned so far, every
-row of each probed list whether the caller reads it or not, and its recall: the share of the
-exact int8 top 10 over the rows it reads that the probed lists hold (`ivf_records`). The
+candidate statement does (`probe_orders`); after each list probed it records the rows
+scanned so far, every row of each probed list whether the caller reads it or not, and its
+recall: the share of the exact int8 top 10 over the rows it reads that the probed lists hold
+(`ivf_records`). The records of a slice too large to hold here are made the same way from
+its lists and truth as its shard gives them (`probe_records`, `content_scale_slices`). The
 codes' records are the share of that top 10 within the best N rows by the server's sign-code
 score (`code_records`).
 
@@ -145,22 +147,59 @@ def ivf_records(
     truth = top_k(values, scales, queries, TOP, readable)
     position = np.searchsorted(lists.ids, lists.rows)
     sizes = np.bincount(position, minlength=len(lists.ids)).astype(np.float64)
-    out = np.zeros((len(queries), 2, len(lists.ids)), dtype=np.float32)
-    for i, q in enumerate(np.asarray(queries, dtype=np.float32)):
-        under = np.isin(lists.parents, _best(lists.coarse @ q)[:coarse])
-        order = _best(np.where(under, lists.centres @ q, -np.inf))
-        probed = int(under.sum())
-        rank = np.empty(len(order), dtype=np.int64)
-        rank[order] = np.arange(len(order))
-        found = truth[i][truth[i] >= 0]
+    orders = probe_orders(lists.centres, queries, lists.parents, lists.coarse, coarse)
+    return probe_records(orders, sizes, [position[t[t >= 0]] for t in truth])
+
+
+def probe_orders(
+    centres: np.ndarray,
+    queries: np.ndarray,
+    parents: np.ndarray,
+    coarse_centres: np.ndarray,
+    coarse: int,
+) -> list[np.ndarray]:
+    """Each query's probe order: the positions of the fine lists under its best `coarse`
+    coarse lists, best centre first, equal scores by position. `centres` and
+    `coarse_centres` are float32, one row a list, and `parents` each fine list's coarse
+    list, an index into `coarse_centres`."""
+    out = []
+    for q in np.asarray(queries, dtype=np.float32):
+        under = np.flatnonzero(np.isin(parents, _best(coarse_centres @ q)[:coarse]))
+        out.append(under[_best(centres[under] @ q)])
+    return out
+
+
+def probe_records(
+    orders: Sequence[np.ndarray],
+    sizes: np.ndarray,
+    truth: Sequence[np.ndarray],
+    reach: float | None = None,
+) -> np.ndarray:
+    """Records shaped (queries, 2, probes) from each query's probe order (`probe_orders`),
+    each list's rows (`sizes`) and each query's truth as the positions of its rows' lists:
+    after each list a query probes, its recall and the rows scanned; past its last probe its
+    records stay at their last value. With `reach`, they stop at the first probe count whose
+    mean recall over the queries reaches it (every list when none does)."""
+    count = len(sizes)
+    recalls, scanned = [], []
+    for i, (order, found) in enumerate(zip(orders, truth, strict=True)):
+        found = np.asarray(found, dtype=np.int64)
         if not len(found):
             raise ValueError(f"query {i} reads no row")
-        hits = np.bincount(rank[position[found]], minlength=len(order))
-        hits[probed:] = 0
-        scanned = sizes[order]
-        scanned[probed:] = 0
-        out[i, 0] = np.cumsum(hits) / len(found)
-        out[i, 1] = np.cumsum(scanned)
+        rank = np.full(count, count, dtype=np.int64)  # a list never probed holds no hit
+        rank[order] = np.arange(len(order))
+        hits = np.bincount(rank[found], minlength=count + 1)[:count]
+        rows = np.zeros(count, dtype=np.float64)
+        rows[: len(order)] = sizes[order]
+        recalls.append(np.cumsum(hits) / len(found))
+        scanned.append(np.cumsum(rows))
+    probes = count
+    if reach is not None:
+        reached = np.flatnonzero(np.mean(recalls, axis=0) >= reach - 1e-12)
+        probes = int(reached[0]) + 1 if len(reached) else count
+    out = np.zeros((len(recalls), 2, probes), dtype=np.float32)
+    out[:, 0] = np.asarray(recalls)[:, :probes]
+    out[:, 1] = np.asarray(scanned)[:, :probes]
     return out
 
 

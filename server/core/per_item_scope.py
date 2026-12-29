@@ -191,11 +191,12 @@ class PerItemScope:
     # per-item rows (`Rows.OWN` or `Rows.ADMITTED`); None for any other read.
     own_kept: OwnKept | None = None
     # True while a read checks its rows' items where no document is served, as its request
-    # serves none or it serves no row (`checking_rows`), or while a request that serves its
-    # own per-item rows alone (`Rows.OWN`) checks the items of the label sets it reads
-    # (`namespace_labels._readable_item_sets`): `source_access.prepare` marks no mirror, and
-    # `namespace_labels._note_taken` notes only the sets that carry no items; the read notes
-    # what it serves.
+    # serves none or it serves no row (`checking_rows`), while a count of an assistant
+    # answer's cut reads the rows its request serves (`coverage_tally.apart`), or while a
+    # request that serves its own per-item rows alone (`Rows.OWN`) checks the items of the
+    # label sets it reads (`namespace_labels._readable_item_sets`): `source_access.prepare`
+    # marks no mirror, and `namespace_labels._note_taken` notes only the sets that carry no
+    # items; the read notes what it serves.
     checks_rows: bool = False
     # The `(shadow, label set id)` pairs a read under `checking_rows` checks the items of;
     # None for every set.

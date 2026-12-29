@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import LocationPair, simple_report
+from loom.file_intent import LocationPair, paired_locations, simple_report
 from loom.file_lookups import _body
 from loom.file_selection import _EXCLUSION, _ordered_anchors
 from loom.file_validators import _bindings, _digest, _name
@@ -96,6 +96,12 @@ def request(query: str, pair: LocationPair) -> Request | None:
         _prefixes(left[2]),
         _prefixes(missing),
     )
+
+
+def requested(query: str) -> bool:
+    """Both questions can fit the form while the report contradicts an operand."""
+    pair = paired_locations(query)
+    return pair is not None and bool(_SPLIT.fullmatch(pair.first) and _KEY.fullmatch(pair.second))
 
 
 def _stripped(expr: ast.expr, padding: str) -> str:

@@ -1281,19 +1281,69 @@ export function tracebackEvidence({ name, traceback }, reply, repo, token) {
   return { id: unit.unit_id, path: unit.path, name, matches };
 }
 
-// A single call site does not identify all definitions. Check the
-// entire chain before copying any location into the prompt.
-export function definitionPathPointer(lookup, response, token) {
-  const { flow } = response;
+const FLOW_REVISION = /^(?!0{40}$)[a-f0-9]{40}$/u;
+
+function currentFlowEvidence(part, repo) {
+  return (
+    part &&
+    typeof part === "object" &&
+    !Array.isArray(part) &&
+    (part.org === undefined || part.org === repo.org) &&
+    (part.namespace === undefined || part.namespace === repo.namespace) &&
+    (part.repo === undefined || part.repo === repo.repo) &&
+    (part.branch === undefined || part.branch === repo.branch) &&
+    (part.head === undefined || part.head === repo.asOf) &&
+    (part.epistemic === undefined || part.epistemic === "lower_bound") &&
+    !part.ambiguous &&
+    !part.abstain &&
+    !part.partial &&
+    !part.truncated &&
+    !part.degraded &&
+    !part.candidates?.length &&
+    !part.overlay &&
+    !part.overlay_head_sha &&
+    !part.overlay_note &&
+    !part.stale &&
+    !part.stale_reason &&
+    !part.memo_stale &&
+    !part.page_stale &&
+    !part.page_fallback &&
+    (part.lag_commits === undefined || part.lag_commits === 0) &&
+    (part.failing_tiers === undefined || (Array.isArray(part.failing_tiers) && !part.failing_tiers.length))
+  );
+}
+
+// The published head covers the walk. Each file can have an older
+// revision, but all its definitions must come from that same revision.
+export function definitionPathPointer(lookup, response, repo, token) {
+  const flow = response?.flow;
+  const state = response?.as_of;
+  const status = repo?.status;
+  const prefixes = repo?.prefixes ?? [];
   if (
-    !flow ||
+    typeof flow?.head !== "string" ||
+    !FLOW_REVISION.test(flow.head) ||
+    flow.head !== repo?.asOf ||
+    !currentFlowEvidence(status, repo) ||
+    status.fetch_overdue ||
+    status.git_head !== flow.head ||
+    !Array.isArray(prefixes) ||
+    !currentFlowEvidence(response, repo) ||
+    !currentFlowEvidence(flow, repo) ||
+    (state != null &&
+      (!currentFlowEvidence(state, repo) ||
+        (state.status !== undefined && state.status !== "fresh") ||
+        (state.commit !== undefined && state.commit !== flow.head))) ||
+    response.at_commit ||
+    response.ignored_args?.length ||
+    response.coverage?.complete === false ||
+    response.set_changed ||
+    response.next_cursor ||
+    response.cut != null ||
     flow.status !== "found" ||
-    flow.stop ||
-    response.ambiguous ||
-    response.abstain ||
-    response.partial ||
-    response.epistemic === "partial" ||
-    response.as_of?.stale
+    flow.epistemic !== "lower_bound" ||
+    (flow.shortest !== undefined && flow.shortest !== true) ||
+    flow.stop
   )
     return "";
   const { symbols, hops } = flow;
@@ -1307,23 +1357,28 @@ export function definitionPathPointer(lookup, response, token) {
     return "";
   const locations = [];
   const ids = new Set();
+  const revisions = new Map();
   for (const [i, s] of symbols.entries()) {
     if (
-      typeof s?.id !== "string" ||
+      !currentFlowEvidence(s, repo) ||
+      typeof s.id !== "string" ||
       !s.id ||
       ids.has(s.id) ||
       typeof s.path !== "string" ||
       s.path.length > 480 ||
+      (prefixes.length && !prefixes.some((p) => typeof p === "string" && s.path.startsWith(p))) ||
       !Number.isSafeInteger(s.start_line) ||
       !Number.isSafeInteger(s.end_line) ||
       s.end_line < s.start_line ||
       !LOCATION.test(s.path + ":" + s.start_line) ||
       redactSecrets(s.path, token) !== s.path ||
       typeof s.indexed_commit !== "string" ||
-      !/^[a-f0-9]{40}$/u.test(s.indexed_commit)
+      !FLOW_REVISION.test(s.indexed_commit) ||
+      (revisions.has(s.path) && revisions.get(s.path) !== s.indexed_commit)
     )
       return "";
     ids.add(s.id);
+    revisions.set(s.path, s.indexed_commit);
     const endpoint = i === 0 ? lookup.name : i === hops.length ? lookup.flowTo : "";
     const names = flowNames(s, token);
     if (
@@ -1336,7 +1391,12 @@ export function definitionPathPointer(lookup, response, token) {
     if (i < hops.length) {
       const step = hops[i];
       if (
-        step?.caller !== s.id ||
+        !currentFlowEvidence(step, repo) ||
+        !["treesitter", "scip"].includes(step.tier) ||
+        !Number.isFinite(step.confidence) ||
+        step.confidence > 1 ||
+        step.confidence < (step.tier === "scip" ? 1 : 0.8) ||
+        step.caller !== s.id ||
         step.callee !== symbols[i + 1]?.id ||
         step.path !== s.path ||
         !Number.isSafeInteger(step.line) ||

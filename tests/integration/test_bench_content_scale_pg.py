@@ -7,28 +7,50 @@ stack on a local disk refused for cold figures; a search over them, its query em
 the generator's vector, answering the same page warm, with the shards' file caches dropped
 and fully cold, every cache-drop statement accepted by the server; each search's statements
 found in the query log under its own tag; and, the term statistics refreshed over the
-namespace-wide documents, the exact hybrid truth's top 10 met by the search. And a load over
+namespace-wide documents, the exact hybrid truth's top 10 met by the search. A load over
 every namespace of the ladder, several writes in flight at the writers' default batch timer,
 starting from the server's default pool wait, which the loader raises while it writes,
-landing every document and vector."""
+landing every document and vector. And a slice trained by its writer read as rung H1 reads
+one (`bench/content_scale_slices.py`): its lists and their rows, each query's ranking by the
+server's int8 score with the queries sent as a table larger than a form field holds, each
+reader's top 10 from it by the server's bitmap scoring as the exact top 10 over the
+documents the reader reads, and its records over its own lists; and a slice grown since its
+training, short of the retraining growth, trained by its writer on the rows it holds at the
+harness's call (`hosted.trained_at_rows`). And rung H2's legs
+(`bench/content_scale_hosted.py`) on the two pooled shards: the ladder's namespaces and a
+neighbour org's spread over both, the neighbour holding the first documents the load writes
+and no others; the org leg's whole-org searches reaching both shards complete, each with its
+candidate statements' CPU from every replica's query log; and the latency leg's searches at
+a rate, each answer complete, with the search service's replicas counted and its busiest
+replica's CPU a second read from every replica's metric log, then the victim's beside the
+neighbour's load in a process of its own."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from bench import content_scale_corpus as corpus
+from bench import content_scale_fit as fits
+from bench import content_scale_gates as gates
+from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
 from bench import content_scale_rig as rig
 from bench import content_scale_run as run
-from server.core import ch, content_directory
+from bench import content_scale_slices as slices
+from server.core import ch, content_directory, rmt_carry
 from server.knowledge.app import content_search
+from server.knowledge.app import content_writer as cw
+from server.knowledge.store import vector_codes
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.integration._content_shards import Shards, settle_term_changes, writer_shards
 from tests.integration._resources import unique_org
 from tests.integration.test_content_writers_pg import _namespace
+from tests.integration.test_vector_training_pg import _train
 
 pytestmark = pytest.mark.asyncio
 
@@ -185,3 +207,178 @@ async def test_a_load_over_every_namespace_lands_at_the_default_batch_timer(
     for d in docs:
         chunks[entries[load.namespace_of(d.index)].ns_id] += len(d.texts)
     assert {int(r["ns_id"]): int(r["n"]) for r in rows} == chunks
+
+
+async def test_a_trained_slice_gives_each_reader_its_exact_top_and_records_over_its_lists(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "ladder-lists")
+    monkeypatch.setattr(load, "ORG", entry.org)
+    # Lists of 8 rows for a slice of any size, the send bound a training waits out short,
+    # and no batch starting a check: the test trains the slice once its rows are in.
+    monkeypatch.setattr(settings, "content_exhaustive_rows", 0)
+    monkeypatch.setattr(settings, "content_list_rows", 8)
+    monkeypatch.setattr(settings, "content_list_min_rows", 2)
+    monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.05)
+    monkeypatch.setattr(cw, "_check_training", lambda _b, _shard: None)
+    spec = corpus.Spec(seed=5, dims=load.width(entry), topics=8, words=20)
+    layout = corpus.Layout(DOCUMENTS, fixed_groups=GROUPS, wide_every=WIDE_EVERY)
+    docs = list(corpus.documents(spec, 0, DOCUMENTS))
+    await load.write_batch(entry, docs, layout)
+    await _train(entry)
+
+    shard = entry.shard_of_bucket(0)
+    search = await content_directory.search_client(shard)
+    writer = await content_directory.writer_client(shard)
+    model = entry.models[0]
+    generation = await slices.settled(writer, entry.org_id, entry.ns_id, model, 60.0)
+    lists = await slices.lists_of(search, entry.org_id, entry.ns_id, model, generation)
+
+    rows = [(d, c) for d in docs for c in range(len(d.texts))]
+    assert lists.total == len(rows)
+    assert len(lists.centres.lists) > 1
+    assert set(lists.rows) == {int(x) for x in lists.centres.lists}
+    assert await slices.parts(search, entry.ns_id) >= 1
+
+    # Queries at the model's full width, more than a form field of 128 KiB would hold.
+    queries = np.asarray([q.vector for q in corpus.queries(spec, 24)], dtype=np.float32)
+    assert len(slices.query_table(queries).files[0].data) > 128 * 1024
+    ranked = await slices.top_rows(search, entry, lists, queries, len(rows))
+    assert len(ranked) == len(queries)
+    probe_orders = slices.orders(lists, queries)
+    values, scales = corpus.int8_rows(np.concatenate([d.vectors for d in docs]))
+    for granted in ([0, 1, 2, 3], [0, 2]):
+        scope = hosted.reader_scope(entry, granted)
+        groups = await slices.readable_groups(search, entry.org_id, entry.ns_id, scope)
+        readable = np.asarray(
+            [layout.group_of(d.index) in (None, *granted) for d, _ in rows], dtype=bool
+        )
+        truth = rig.top_k(values, scales, queries, rig.TOP, readable)
+        for i, want in enumerate(truth):
+            top = slices.readable_top(ranked[i], groups)
+            assert top is not None
+            exact = (values[want].astype(np.float32) @ queries[i]) * scales[want]
+            assert np.allclose(ranked[i].scores[top], exact, rtol=1e-5), (granted, i)
+        stats = await vector_codes.slice_stats(search, entry.org_id, {entry.ns_id: model}, scope)
+        assert stats[entry.ns_id].readable == int(readable.sum())
+        records = slices.records(lists, probe_orders, ranked, groups)
+        assert records is not None
+        assert records[:, 1, -1].max() <= lists.total
+        assert records[:, 0, -1].mean() >= slices.REACH
+
+
+async def test_a_slice_grown_since_its_training_is_trained_on_the_rows_it_holds(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "ladder-retrain")
+    monkeypatch.setattr(load, "ORG", entry.org)
+    monkeypatch.setattr(settings, "content_exhaustive_rows", 0)
+    monkeypatch.setattr(settings, "content_list_rows", 8)
+    monkeypatch.setattr(settings, "content_list_min_rows", 2)
+    monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.05)
+    monkeypatch.setattr(slices, "SETTLE_POLL_S", 0.1)
+    # No batch starts a check: the test trains the first half, then the harness the whole.
+    check = cw._check_training
+    monkeypatch.setattr(cw, "_check_training", lambda _b, _shard: None)
+    spec = corpus.Spec(seed=5, dims=load.width(entry), topics=8, words=20)
+    layout = corpus.Layout(DOCUMENTS, fixed_groups=GROUPS, wide_every=WIDE_EVERY)
+    docs = list(corpus.documents(spec, 0, DOCUMENTS))
+    await load.write_batch(entry, docs[: DOCUMENTS // 2], layout)
+    await _train(entry)
+    await load.write_batch(entry, docs[DOCUMENTS // 2 :], layout)
+    monkeypatch.setattr(cw, "_check_training", check)
+
+    shard = entry.shard_of_bucket(0)
+    writer = await content_directory.writer_client(shard)
+    model = entry.models[0]
+    before = await slices.settled(writer, entry.org_id, entry.ns_id, model, 60.0)
+    rows = sum(len(d.texts) for d in docs)
+    # Grown short of `content_retrain_growth` times its rows: the writer trains it no more.
+    assert before.rows < rows
+    source = hosted.Source(fits.GENERATOR, [], lambda wanted: iter(()))
+    harness = hosted.Run(
+        SimpleNamespace(training_wait=120.0), {"n": entry}, {}, source, exhaustive_rows=0
+    )
+
+    await hosted.trained_at_rows(harness, ["n"])
+
+    after = await slices.settled(writer, entry.org_id, entry.ns_id, model, 60.0)
+    assert after.generation > before.generation
+    assert after.rows == rows
+
+
+async def test_h2s_legs_search_the_org_over_both_shards_beside_a_neighbour(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(load, "ORG", unique_org("ladder-h2"))
+    monkeypatch.setattr(gates, "NEIGHBOUR_COUNTS", (1,))
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[content_search.OP], content_search.ORG, 60_000)
+    # The cluster every replica's logs are read through: the test ClickHouse's own.
+    monkeypatch.setattr(settings, "ch_cluster", "default")
+    a, b = shards.pooled
+    spread = [a, b] * (len(load.NAMESPACES) // 2)
+    entries = await hosted.placed(spread)
+    neighbour = load.neighbour(1)
+    neighbours = {neighbour: await hosted.placed(spread, neighbour)}
+    assert {ns: e.shard_ids() for ns, e in entries.items()} == {
+        ns: (s,) for ns, s in zip(load.NAMESPACES, spread, strict=True)
+    }
+    spec = corpus.Spec(seed=7, dims=load.width(entries[hosted.FIXED]), topics=8, words=30)
+    total = 8 * len(load.NAMESPACES)
+    args = SimpleNamespace(
+        rung="H2",
+        latency_queries=2,
+        in_flight=2,
+        neighbour_documents=total // 2,
+        neighbour_concurrency=1,
+        peak_rate=4.0,
+        peak_seconds=1.0,
+    )
+    source = hosted.generator_source(spec, total, 4, total // 2)
+    run = hosted.Run(
+        args,
+        entries,
+        hosted.layouts(total),
+        source,
+        neighbours=neighbours,
+        exhaustive_rows=settings.content_exhaustive_rows,
+    )
+
+    loaded = await hosted.load_corpus(run, [1], lambda n: hosted.org_point(run, n))
+
+    assert (loaded["documents"], loaded["left_out"]) == (total, 0)
+    assert run.mirrored == {neighbour: total // 2}
+    with load.generator_embeds(source.queries):
+        for text in run.query_texts:
+            got = await content_search.search(
+                neighbour, list(load.NAMESPACES), text, run.caller, limit=50, whole_org=True
+            )
+            assert (got.shards, got.answered, got.coverage) == (2, 2, [])
+            assert got.hits
+            assert {load.document_of(h.source_uri) for h in got.hits} <= set(range(total // 2))
+
+    [point] = run.org_points
+    for cls in gates.CLASSES:
+        for found in point["classes"][cls].values():
+            assert found["complete"] == len(run.query_texts)
+            # ns0 is on one shard; the first five and the whole org span both
+            assert found["shards"] == (1 if cls == "one" else 2)
+            assert all(cpu is not None and cpu > 0 for cpu in found["cpu_s"]), (cls, found)
+
+    found = await hosted.peak(run, np.random.default_rng(0))
+
+    assert found["parts"] >= 1
+    for mix in found["mixes"]:
+        assert mix["errors"] == 0 and mix["offered_rate"] == args.peak_rate
+        assert mix["sent"] >= 1 and mix["answered_rate"] > 0
+        assert mix["late_p99_ms"] is not None
+        assert mix["replicas"] and mix["replicas"][0] >= 1
+        assert mix["replica_cpu_s"] is not None and mix["replica_cpu_s"] > 0
+        for figures in mix["classes"].values():
+            assert figures["searches"] >= 1 and figures["p99_ms"] > 0
+            assert figures["incomplete"] == 0
+    assert [r["neighbours"] for r in found["victim"]] == [0, 1]
+    for row in found["victim"]:
+        assert (row["errors"], row["neighbour_errors"]) == (0, 0)
+        assert row["incomplete"] == dict.fromkeys(gates.CLASSES, 0)
+        assert all(ms is not None for ms in row["p99_ms"].values())

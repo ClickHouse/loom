@@ -22,9 +22,9 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import (
-    QUORUM_SETTINGS,
     class_timeout_s,
     decision_reads,
+    removal_quorum,
     sequential_reads,
     statement_timeout,
 )
@@ -139,7 +139,9 @@ def _unmarked_sql(table: str, where: str) -> str:
     return f"SELECT count() AS unmarked {scope} AND {_unmarked(scope)}"
 
 
-async def _mark_slice(ch: _CHClient, table: str, where: str, piece: dict[str, Any]) -> int:
+async def _mark_slice(
+    ch: _CHClient, table: str, where: str, piece: dict[str, Any], quorum: dict[str, Any]
+) -> int:
     """Writes one slice's markers, then those its check still finds missing, up to
     `MARK_ATTEMPTS` inserts in all: how many receipts the last check finds unmarked."""
     for attempt in range(MARK_ATTEMPTS):
@@ -148,7 +150,7 @@ async def _mark_slice(ch: _CHClient, table: str, where: str, piece: dict[str, An
         await ch.execute(
             _insert_sql(table, where, retry=attempt > 0),
             params=piece,
-            settings=QUORUM_SETTINGS,
+            settings=quorum,
             dedup=False,
         )
         # A read, not the insert's rows written, which cannot show a receipt it missed.
@@ -182,10 +184,10 @@ async def mark(
     of `where` (its whole predicate, `org` included, as the delete runs it) under `params`
     removes, written before it, a slice at a time: consecutive hours from the stream's
     start holding at most `MARK_SLICE_MAX` receipts, an hour past it alone, the last slice
-    running to the time its first insert begins. Each slice is one quorum insert and its
-    check, each under the delete's deadline class, so the marking of a large scope is
-    bounded by its largest hour. A receipt stamped after the last slice lies in a window
-    no seal holds yet, as a window is sealed `audit_checkpoint_grace_seconds` after it
+    running to the time its first insert begins. Each slice is a replica count, one quorum
+    insert and its check, each under the delete's deadline class, so the marking of a large
+    scope is bounded by its largest hour. A receipt stamped after the last slice lies in a
+    window no seal holds yet, as a window is sealed `audit_checkpoint_grace_seconds` after it
     closes, so the delete may take it unmarked, and a reader still active cannot keep the
     step from finishing.
 
@@ -214,8 +216,11 @@ async def mark(
             return
         starts = [start, *_slice_starts(hours)]
         for lo, hi in zip(starts, [*starts[1:], None], strict=True):
+            # The bound follows the replica read, so receipts stamped in a second before it
+            # are in the slice. Retries keep it.
+            quorum = await removal_quorum(ch, MARKERS)
             piece = {**bound, "marker_from": lo, "marker_to": hi or _now()}
-            unmarked = await _mark_slice(ch, table, where, piece)
+            unmarked = await _mark_slice(ch, table, where, piece, quorum)
             if unmarked:
                 raise MarkersShort(
                     f"unmarked receipts of {table} from {lo:%Y-%m-%d %H:%M}: {unmarked}"

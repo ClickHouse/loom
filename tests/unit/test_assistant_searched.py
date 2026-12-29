@@ -396,6 +396,28 @@ def test_a_narrowed_skip_falls_short_of_nothing() -> None:
     assert [(leg.state, leg.reason, leg.hits) for leg in union.legs] == [("searched", None, 4)]
 
 
+def test_a_leg_the_audience_kept_part_of_the_askers_reach_from_reads_so() -> None:
+    """A leg the answer's audience cut a part of (`audience_legs`) reads partly searched
+    for the audience where it was searched, skipped for it where no block holds it, and
+    as it was where it fell further short; an answer for an audience names neither in
+    its summary. Fails when the leg reads whole, or one cut alone yields no coverage."""
+    live = LegCoverage(leg="live", state="searched", hits=2)
+    union = coverage_union([_search(_block(live))], audience_legs=("live",), narrowed=True)
+    assert union is not None and not union.complete
+    assert [(g.leg, g.state, g.reason, g.hits) for g in union.legs] == [
+        ("live", "partial", "audience", 2)
+    ]
+    assert "audience" not in union.summary
+    alone = coverage_union([], audience_legs=("live",), narrowed=True)
+    assert alone is not None
+    assert [(g.leg, g.state, g.reason) for g in alone.legs] == [("live", "skipped", "audience")]
+    failed = LegCoverage(leg="live", state="unavailable", reason="timeout")
+    union = coverage_union([_search(_block(failed))], audience_legs=("live",))
+    assert union is not None
+    assert [(g.state, g.reason) for g in union.legs] == [("unavailable", "timeout")]
+    assert coverage_union([]) is None
+
+
 def test_a_source_behind_in_one_block_leaves_the_union_incomplete() -> None:
     leg = LegCoverage(leg="knowledge", state="searched", hits=1)
     current = SourceCoverage(name="team-wiki", kind="wiki", state="current", lag_bound_s=60)

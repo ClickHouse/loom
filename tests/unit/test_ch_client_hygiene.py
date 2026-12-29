@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import time
 from contextlib import AsyncExitStack
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -60,6 +61,8 @@ class _FakeAsync:
 
     async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
         await self._act("query", sql, settings)
+        if sql == ch_mod.TOTAL_REPLICAS:
+            return SimpleNamespace(column_names=("n",), result_rows=[(2,)])
         return _Result()
 
     async def command(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
@@ -558,7 +561,9 @@ async def test_a_bound_that_cuts_a_quorum_insert_between_its_two_sends_knows_it_
         with ch_mod.quorum_writes():
             await c.insert("loom.t", [{"a": 1}])
 
-    cut = await _cut_once(lambda: [k for _, k, _s in fake.calls if "system.replicas" in k], _insert)
+    cut = await _cut_once(
+        lambda: [k for _, k, _s in fake.calls if k == ch_mod._ACTIVE_REPLICAS], _insert
+    )
     assert ch_mod.timeout_cut_a_write(cut) is True
     assert [k for k, _key, _s in fake.calls].count("insert") == 1
 

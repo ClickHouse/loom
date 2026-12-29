@@ -386,6 +386,29 @@ A repeated subject alone cannot identify the action. When the strongest
 passages are in different files or are too close to call, this check
 leaves the question open.
 
+These comparisons match words. They skip a report that names an indexed
+class or another declaration with a distinctive spelling, and a report
+that fits one of the narrower checks on this page. An annotation counts
+as a name when it is indexed, has a capital or an underscore, follows
+“marked with” or a similar phrase, or stands beside the word “decorator”
+or “annotation.” With two questions, they also skip a capitalized name
+that a question gives as the one who acts, as in “where does Ledger
+apply the credit,” even when it is not indexed. A word in capitals such
+as JSON does not count as a name, and neither does a single capitalized
+word at the start of a sentence. A question without a report, or one
+whose words single out one file, can still get a suggestion from the
+whole-file match after a narrower check declines.
+
+For a Python validator, give both the accepted and rejected spellings.
+For example, “Our validator accepts Red_Box but rejects Red_Box_.
+Which rule forbids the trailing underscore, and why does the accepted
+label keep its case?” The client checks a literal character pattern
+and a caller that discards the validator’s result and returns its
+original argument. The caller must also rank first for the report.
+This check uses linked declarations in a verified snapshot of up to
+1 MiB. It reads a limited set of string operations without running
+code or patterns from the checkout.
+
 For a Python function that caches a collection before filtering it,
 name the collection and filter. For example, “Our playlist groups tags
 of music entries during playback. Where is the complete list saved

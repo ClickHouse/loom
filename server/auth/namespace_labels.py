@@ -1982,6 +1982,27 @@ def _items_memo_apart() -> Iterator[None]:
         items_memo.reset(token)
 
 
+@contextmanager
+def scopes_apart() -> Iterator[None]:
+    """Inside the block, the request's label scopes are built in memos of their own: the
+    scopes (`scope_memo`), the gate checks of their label namespaces (`reach_memo`) and the
+    items they load (`_items_memo_apart`). For a count that serves no row: it neither
+    spends nor waits on what the request's reads load, and the request's reads never take
+    a scope or a check it made, whose notes stayed with it. The tasks the block starts
+    share its memos. A request with no principal keeps no scope."""
+    from server.auth import context
+
+    auth = context.current_auth()
+    scopes = scope_memo.set(None if auth is None else (auth, {}))
+    gates = reach_memo.set(GateChecks())
+    try:
+        with _items_memo_apart():
+            yield
+    finally:
+        reach_memo.reset(gates)
+        scope_memo.reset(scopes)
+
+
 async def scope_apart(org: str, sets: Mapping[str, Collection[int]]) -> tuple[LabelScope, bool]:
     """The request's scope over the targets of the shadows `sets` names, read apart from the
     request, for a count that serves no row: it checks the items of those label sets alone,

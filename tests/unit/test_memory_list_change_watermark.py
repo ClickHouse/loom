@@ -1,8 +1,11 @@
 """Memory.list carries a change watermark.
 
 The Memories view refetches a 100-row page, a total and a today-count under
-FINAL every 8 s. The answer carries the namespace's newest version; a caller that sends it back gets `unchanged`
-with no rows when the namespace has not moved — one small read."""
+FINAL every 8 s. The answer carries the later of the namespace's newest version and the
+newest among the rows of its derived shadow the request reads; a caller that sends it back
+gets `unchanged` with no rows while it stands — the read of the namespace's newest version
+and the load of the request's label scope, and one read more for a request that reads rows
+of the shadow."""
 
 from __future__ import annotations
 
@@ -13,11 +16,56 @@ import pytest
 
 from server.memory import store as memory_repo
 
+SHADOW = "team~derived"
+
 
 class _Calls:
     version = 0
     lists = 0
     counts = 0
+
+
+def _listed(**more: Any) -> Any:
+    from server.memory.api.models_crud import MemoryListInput
+
+    return MemoryListInput(org="acme", namespace="team", agent="*", limit=100, **more)
+
+
+class _Shadow:
+    """`team` and its derived shadow as the store answers a request whose label scope reads
+    the shadow's sets 3 and 5: each name's newest version (`namespace_version`), and the
+    newest among the shadow's rows the request may read, those of every set it reads and,
+    asked with `kept_sets`, those of its person's kept rows (`readable_shadow_version`)."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, own: int, shadow: int) -> None:
+        from server.core import label_scope
+
+        self.newest = {"team": own, SHADOW: shadow}
+        self.readable = self.kept = shadow
+        self.asked: list[tuple[int, ...]] = []
+
+        async def namespace_version(org: str, ns: str, **kw: Any) -> int:
+            return self.newest[ns]
+
+        async def readable_shadow_version(org: str, label: Any, *, kept_sets: Any = ()) -> int:
+            self.asked.append(tuple(kept_sets))
+            return self.kept if kept_sets else self.readable
+
+        async def scope(org: str, targets: Any, **kw: Any) -> label_scope.LabelScope:
+            return label_scope.LabelScope(targets=("team",), shadows={SHADOW: (3, 5)})
+
+        monkeypatch.setattr(memory_repo, "namespace_version", namespace_version)
+        monkeypatch.setattr(memory_repo, "readable_shadow_version", readable_shadow_version)
+        monkeypatch.setattr(label_scope, "scope", scope)
+
+    def write(self, version: int, *, read: bool, kept: bool = False) -> None:
+        """A write stored in the shadow alone at `version`: one the request may read with
+        `read`, a kept row of its person with `kept`."""
+        self.newest[SHADOW] = version
+        if read:
+            self.readable = version
+        if kept:
+            self.kept = version
 
 
 @pytest.fixture(autouse=True)
@@ -79,34 +127,85 @@ async def test_a_stale_or_absent_known_version_gets_the_full_answer_with_the_wat
 
 
 @pytest.mark.asyncio
-async def test_a_write_stored_in_the_shadow_alone_is_counted_again(
+async def test_a_shadow_write_the_request_reads_moves_the_watermark(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A labelled or kept write of a new key, and a disclosure in place, store a version in
-    the namespace's derived shadow and none in the namespace: a list that counts rows of
-    the shadow remembers its counts under the shadow's newest version too."""
-    from server.core import label_scope, naming
-    from server.memory.api.models_crud import MemoryListInput
+    the namespace's derived shadow and none in the namespace. The watermark of a request
+    that may read the write moves, so its poll reads the page and counts again."""
     from server.memory.app.query import _handle_memory_list
 
-    shadow = naming.shadow_of("team")
-    newest = {"team": 4200, shadow: 7}
+    store = _Shadow(monkeypatch, own=4200, shadow=4100)
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4200"
+    store.write(4300, read=True)
+    polled = await _handle_memory_list(_listed(known_version="4200"), None)
+    assert polled.unchanged is False and polled.namespace_version == "4300"
+    assert (_Calls.lists, _Calls.counts) == (2, 4)
+    same = await _handle_memory_list(_listed(known_version="4300"), None)
+    assert same.unchanged is True and (_Calls.lists, _Calls.counts) == (2, 4)
 
-    async def namespace_version(org: str, ns: str, **kw: Any) -> int:
-        return newest[ns]
 
-    async def reads_a_shadow_set(org: str, targets: Any, **kw: Any) -> label_scope.LabelScope:
-        return label_scope.LabelScope(targets=("team",), shadows={shadow: (3,)})
+@pytest.mark.asyncio
+async def test_a_shadow_write_the_request_may_not_read_leaves_the_watermark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write stored in the shadow for other readers moves no watermark of a request that
+    may not read it: its poll answers unchanged. Such a write can still take a row out of
+    the request's list, a revision that adds an entry it does not hold, so a list that
+    reads the page counts again, under the newest version of the whole shadow."""
+    from server.memory.app.query import _handle_memory_list
 
-    monkeypatch.setattr(memory_repo, "namespace_version", namespace_version)
-    monkeypatch.setattr(label_scope, "scope", reads_a_shadow_set)
-    listed = MemoryListInput(org="acme", namespace="team", agent="*", limit=100)
+    store = _Shadow(monkeypatch, own=4200, shadow=4100)
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4200"
+    store.write(4300, read=False)
+    polled = await _handle_memory_list(_listed(known_version="4200"), None)
+    assert polled.unchanged is True and polled.namespace_version == "4200"
+    assert (_Calls.lists, _Calls.counts) == (1, 2), "no page, no total, no today"
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4200"
+    assert _Calls.counts == 4, "the shadow's newest version moved: counted again"
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4200"
+    assert _Calls.counts == 4, "the same two versions remember the counts"
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_write_below_a_readable_shadow_row_counts_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write draws its version before it is stored, so one can be stored in the namespace
+    under a version below that of a shadow row the request reads: the watermark stays that
+    row's. The counts are remembered under the namespace's newest version beside it, so
+    the next list counts again."""
+    from server.memory.app.query import _handle_memory_list
+
+    store = _Shadow(monkeypatch, own=4100, shadow=4300)
     for _ in range(2):
-        assert (await _handle_memory_list(listed, None)).namespace_version == "4200"
-    assert _Calls.counts == 2, "the same two versions remember the counts"
-    newest[shadow] = 8
-    assert (await _handle_memory_list(listed, None)).namespace_version == "4200"
-    assert _Calls.counts == 4
+        assert (await _handle_memory_list(_listed(), None)).namespace_version == "4300"
+    assert _Calls.counts == 2, "the same versions remember the counts"
+    store.newest["team"] = 4200
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4300"
+    assert _Calls.counts == 4, "the namespace's newest version moved: counted again"
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4300"
+    assert _Calls.counts == 4, "the same versions remember the counts"
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_write_below_the_watermark_during_the_page_read_serves_no_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check after the rows compares the namespace's newest version beside the
+    watermark: a write stored in the namespace while the page is read, under a version
+    below the watermark, leaves the answer with no version rather than one that covers
+    rows it does not."""
+    from server.memory.app.query import _handle_memory_list
+
+    store = _Shadow(monkeypatch, own=4100, shadow=4300)
+
+    async def list_by_namespace(identity: Any, **kw: Any) -> list[Any]:
+        store.newest["team"] = 4200
+        return []
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == ""
 
 
 @pytest.mark.asyncio
@@ -183,6 +282,36 @@ def test_the_watermark_read_has_no_final_and_no_value_column() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_shadow_watermark_reads_the_rows_the_label_scope_admits() -> None:
+    """One statement over the shadow's rows of the label sets the scope reads, of the kept
+    sets alone when asked, with no FINAL and no value column: a version of another set
+    never raises the answer."""
+    from server.core import label_scope
+    from server.memory.store import reads
+
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    class _Client:
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+            seen.append((sql, dict(params)))
+            return {"v": 4300}
+
+    label = label_scope.LabelScope(targets=("team",), shadows={SHADOW: (3, 5)})
+    client: Any = _Client()
+    assert await reads.readable_shadow_version("acme", label, ch=client) == 4300
+    assert await reads.readable_shadow_version("acme", label, kept_sets=(3,), ch=client) == 4300
+    (every, bound), (kept, kept_bound) = seen
+    for sql in (every, kept):
+        assert sql.startswith("SELECT max(version) AS v FROM loom.memory WHERE org = {org:String}")
+        assert "FINAL" not in sql and "value" not in sql
+    # The shadow's rows of the sets the scope reads, and no row of the namespace itself.
+    assert SHADOW in bound.values() and "team" not in bound.values()
+    assert [3, 5] in [list(v) for v in bound.values() if isinstance(v, list | tuple)]
+    assert "kept_sets" not in bound and "kept_sets" not in every
+    assert "label_set_id IN {kept_sets:Array(UInt64)}" in kept and kept_bound["kept_sets"] == [3]
+
+
+@pytest.mark.asyncio
 async def test_a_version_the_rows_were_read_under_is_the_only_one_served(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -204,27 +333,45 @@ async def test_a_version_the_rows_were_read_under_is_the_only_one_served(
 
 
 @pytest.mark.asyncio
-async def test_a_kept_list_watches_the_derived_shadow(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A kept list's rows are all of the namespace's derived shadow, whose writes leave the
-    namespace's own version as it was, so its watermark is the shadow's."""
+async def test_a_kept_list_watches_the_persons_kept_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A kept list's rows are the person's kept rows of the namespace's derived shadow, so
+    its watermark is the newest version among those: a kept write of the person moves it,
+    and no other write stored in the shadow does, one the request may read included."""
     from server.memory.api.models_crud import MemoryListInput
     from server.memory.app import kept_count
     from server.memory.app.query import _handle_memory_list
 
-    watched: list[str] = []
-
-    async def nsv(org: str, ns: str, **kw: Any) -> int:
-        watched.append(ns)
-        return 4200
-
     async def kept_list_sets(org: str, namespace: str) -> tuple[int, ...]:
         return (3,)
 
-    monkeypatch.setattr(memory_repo, "namespace_version", nsv)
     monkeypatch.setattr(kept_count, "kept_list_sets", kept_list_sets)
+    store = _Shadow(monkeypatch, own=4200, shadow=4100)
     kept = {"org": "acme", "namespace": "team", "agent": "*", "kept_only": True}
     out = await _handle_memory_list(MemoryListInput(**kept, limit=100), None)
-    assert out.namespace_version == "4200" and _Calls.lists == 1
-    assert watched == ["team~derived", "team~derived"]
-    same = await _handle_memory_list(MemoryListInput(**kept, known_version="4200"), None)
-    assert same.unchanged is True
+    assert out.namespace_version == "4100" and _Calls.lists == 1
+    assert store.asked == [(3,), (3,)], "the person's kept sets, before the page and after it"
+    store.write(4300, read=True, kept=True)
+    moved = await _handle_memory_list(MemoryListInput(**kept, known_version="4100"), None)
+    assert moved.unchanged is False and moved.namespace_version == "4300"
+    store.write(4400, read=True)
+    same = await _handle_memory_list(MemoryListInput(**kept, known_version="4300"), None)
+    assert same.unchanged is True and same.namespace_version == "4300"
+
+
+@pytest.mark.asyncio
+async def test_a_kept_list_of_no_kept_row_names_no_watermark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app import kept_count
+    from server.memory.app.query import _handle_memory_list
+
+    async def no_kept_set(org: str, namespace: str) -> tuple[int, ...]:
+        return ()
+
+    monkeypatch.setattr(kept_count, "kept_list_sets", no_kept_set)
+    store = _Shadow(monkeypatch, own=4200, shadow=4100)
+    kept = {"org": "acme", "namespace": "team", "agent": "*", "kept_only": True}
+    out = await _handle_memory_list(MemoryListInput(**kept, known_version="4100"), None)
+    assert (out.unchanged, out.namespace_version, out.entries) == (False, "", [])
+    assert store.asked == [] and _Calls.lists == 0

@@ -754,11 +754,18 @@ async def test_the_kept_list_and_its_reads_check_the_items_of_the_persons_sets_a
     async def version(org: str, namespace: str, **kw: Any) -> int:
         return 7
 
+    watched: list[tuple[tuple[int, ...], Any]] = []
+
+    async def kept_version(org: str, label: Any, *, kept_sets: Any = ()) -> int:
+        watched.append((tuple(kept_sets), per_item_scope.current().checked_sets))
+        return 7
+
     async def admit(*args: Any, **kw: Any) -> bool:
         return False
 
     monkeypatch.setattr(label_scope, "scope", bounded)
     monkeypatch.setattr(memory_repo, "namespace_version", version)
+    monkeypatch.setattr(memory_repo, "readable_shadow_version", kept_version)
     monkeypatch.setattr(memory_repo, "list_by_namespace", store_read("page", []))
     monkeypatch.setattr(memory_repo, "count_by_namespace", store_read("count", 0))
     monkeypatch.setattr(pg_validation, "admit", admit)
@@ -770,6 +777,9 @@ async def test_the_kept_list_and_its_reads_check_the_items_of_the_persons_sets_a
 
     assert out.entries == [] and out.namespace_version == "7"
     assert {s.checked_sets for s in reads.bound} == {mine}
+    # The watermark is the newest version among the rows of those sets, read before the
+    # page and after it.
+    assert watched == [((3, 4), mine)] * 2
     assert listed == [("page", (3, 4), mine), ("count", (3, 4), mine), ("count", (3, 4), mine)]
 
 
