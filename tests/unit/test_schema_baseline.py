@@ -647,7 +647,7 @@ def test_the_journal_files() -> None:
         "515_rolling_mining_gate.sql",
         "516_memory_shadow_clusters_gate.sql",
         "517_audience_admission_gate.sql",
-        "516_mail_terms_gate.sql",
+        "518_mail_terms_gate.sql",
     ]
 
 

@@ -512,7 +512,7 @@ async def test_the_cards_are_read_once_for_the_mailboxes_and_the_mining_view(
     assert cards is not None and set(cards) == {(src.name, src.source_id)}
     assert len(source.reads) == 1
     entry: Any = SimpleNamespace(mailboxes=None)
-    await source_ops._fill_mailboxes([src], [entry], {}, reader, cards)
+    await source_ops._fill_mailboxes([src], [entry], {}, reader, cards, {})
     assert entry.mailboxes is None
     assert await source_ops._mail_cards([src], reader, set(), op="knowledge.source.list") == {}
     native = dataclasses.replace(src, worker_subject="")

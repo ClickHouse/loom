@@ -26404,51 +26404,53 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_ledger_scrub_args.py` and `tests/unit/test_event_args.py` check
       N; the mixed-version gate does not check this rule.
 
-926. **A mail source is read per thread by its mailbox's delegates or members, and keeps
-     what its provider's terms allow** (`471_mail_terms_gate.sql`, no statement;
-     `mail_guard.MAIL_TERMS_MIGRATION`). N lists `mail_terms` among a claim's
-     `server_features` only once `instances.fleet_at_cached` says every live process runs
-     the gate. Only then does N's worker send `outside_bodies` in its declared contract's
-     terms, which N-1's closed terms model refuses, and a commit's `mailbox_members`, each
-     thread's list from its own listing of the mailbox, which N-1's commit model ignores,
-     so no N-1 process would check a thread against it; below it N's worker sends neither.
-     N holds a mirrored thread's put to its mailbox's member report
-     and answers `mailbox_members_unknown`, `access_mismatch` and `acl_too_large` only past
-     the gate, since below it no worker reports members, and refuses such a put 503
-     `fleet_unread` while it cannot read the live processes rather than skip the check; a
-     worker that does not know those statuses fails its turn on them, and it sends no
-     member list, so none of a mirrored mail source's threads could be written from it
-     anyway. The card fields
-     `external_senders`, `sender_exclusions`, `automated_senders` and `attachment_names`,
-     and terms that state `outside_bodies`, are taken on `knowledge.source.worker_assign`,
-     its preview and `knowledge.source.update` only past the gate (503 `OVERLOADED`,
-     `reason: "rollout_incomplete"`): N-1 reads the mail column without them and rewrites
-     it without them, and drops `outside_bodies` from the terms it writes. From N's deploy,
-     with no gate, N composes a thread with an outside sender's body only when the terms in
-     force say `outside_bodies: allow`, where N-1 keeps every body, so a thread N-1 writes
-     during the roll keeps its outside bodies until N writes it again. A new mail source
-     assigned on N with no `access` is mirrored, and one sent `access: namespace` needs its
-     preview's `preview_sha256`; N-1 makes either one every reader of the namespace reads,
-     with no confirmation. A mirrored mail source writes no thread until the gate, since its
-     puts carry no list. N's rolling leg sweeps a worker-fed source whose terms in force
-     bound its copies, purging each copy past its expire age with no fetch, and N writes a
-     put of such a copy past its re-derive age anew; N-1's leg skips worker-fed sources and
-     N-1 answers such a put `unchanged`, so a copy N-1 kept is purged by N's next sweep and
-     written again by the worker's next put. A copy of such a source a legal hold kept gets
-     a deferred record from N's sweep, which N's release leg judges by the source's window
-     and N-1's removes whatever the copy's age, since N-1 reads no window for a worker-fed
-     source; the worker's next put writes it again. The answer fields `mail_terms_line`,
-     `external_senders_effective` and, on list and inspect, the stored sender fields, the
-     commit counts and a thread part's `omitted_bodies`, `external_left_out` and
-     `excluded_left_out` are additive. A rollback leaves the sender fields and
-     `outside_bodies` stored, which N-1 ignores and drops at its next write of the card,
-     and the member reports in the sync state, which N-1's commit keeps or replaces. N-1
-     ignores the whole sender block, so a thread it writes after the rollback keeps outside
-     bodies, the messages of `sender_exclusions` senders and of outside senders under
-     `external_senders: exclude`, and attachment names under `attachment_names: off`,
-     until N writes it again; N-1 also stops sweeping worker-fed sources. `tests/unit/test_mail_access.py`,
-     `tests/unit/test_rolling_sweep.py` and `source_worker/tests/test_mail_members.py`
-     check the gate, and the mixed-version gate does not check this rule.
+1055. **A mail source is read per thread by its mailbox's delegates or members, and keeps
+      what its provider's terms allow** (`518_mail_terms_gate.sql`, no statement;
+      `mail_guard.MAIL_TERMS_MIGRATION`). N lists `mail_terms` among a claim's
+      `server_features` only once `instances.fleet_at_cached` says every live process runs
+      the gate. Only then does N's worker send `outside_bodies` in its declared contract's
+      terms, which N-1's closed terms model refuses, and a commit's `mailbox_members`,
+      each thread's list from its own listing of the mailbox, which N-1's commit model
+      ignores, so no N-1 process would check a thread against it; below it N's worker
+      sends neither. N holds a mirrored thread's put to its mailbox's member report and
+      answers `mailbox_members_unknown`, `access_mismatch` and `acl_too_large` only past
+      the gate, since below it no worker reports members, and refuses such a put 503
+      `fleet_unread` while it cannot read the live processes rather than skip the check; a
+      worker that does not know those statuses fails its turn on them, and it sends no
+      member list, so none of a mirrored mail source's threads could be written from it
+      anyway. The card fields `external_senders`, `sender_exclusions`, `automated_senders`
+      and `attachment_names`, and terms that state `outside_bodies`, are taken on
+      `knowledge.source.worker_assign`, its preview and `knowledge.source.update` only
+      past the gate (503 `OVERLOADED`, `reason: "rollout_incomplete"`): N-1 reads the mail
+      column without them and rewrites it without them, and drops `outside_bodies` from
+      the terms it writes. From N's deploy, with no gate, N composes a thread with an
+      outside sender's body only when the terms in force say `outside_bodies: allow`,
+      where N-1 keeps every body, so a thread N-1 writes during the roll keeps its outside
+      bodies until N writes it again. A new mail source assigned on N with no `access` is
+      mirrored, and one sent `access: namespace` needs its preview's `preview_sha256`; N-1
+      makes either one every reader of the namespace reads, confirmed by the
+      collection-wide acknowledgement alone (rule 1044). A mirrored mail source writes no
+      thread until the gate, since its puts carry no list. N's rolling leg sweeps a
+      worker-fed source whose terms in force bound its copies, purging each copy past its
+      expire age with no fetch, and N writes a put of such a copy past its re-derive age
+      anew; N-1's leg skips worker-fed sources and N-1 answers such a put `unchanged`, so
+      a copy N-1 kept is purged by N's next sweep and written again by the worker's next
+      put. A copy of such a source a legal hold kept gets a deferred record from N's
+      sweep, which N's release leg judges by the source's window and N-1's removes
+      whatever the copy's age, since N-1 reads no window for a worker-fed source; the
+      worker's next put writes it again. The answer fields `mail_terms_line`,
+      `external_senders_effective` and, on list and inspect, the stored sender fields, the
+      commit counts and a thread part's `omitted_bodies`, `external_left_out` and
+      `excluded_left_out` are additive. A rollback leaves the sender fields and
+      `outside_bodies` stored, which N-1 ignores and drops at its next write of the card,
+      and the member reports in the sync state, which N-1's commit keeps or replaces. N-1
+      ignores the whole sender block, so a thread it writes after the rollback keeps
+      outside bodies, the messages of `sender_exclusions` senders and of outside senders
+      under `external_senders: exclude`, and attachment names under
+      `attachment_names: off`, until N writes it again; N-1 also stops sweeping worker-fed
+      sources. `tests/unit/test_mail_access.py`, `tests/unit/test_rolling_sweep.py` and
+      `source_worker/tests/test_mail_members.py` check the gate, and the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

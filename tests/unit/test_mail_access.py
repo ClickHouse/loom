@@ -17,6 +17,8 @@ import pytest
 
 from server.core import instances, ttl_cache
 from server.core.errors import BackendUnavailableError, LoomServerError, OverloadedError
+from server.identity.app import collection_readers
+from server.identity.app.collection_readers import Readers
 from server.knowledge.api.models_contract import TermsInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerCommitInput
 from server.knowledge.api.models_sources import (
@@ -40,6 +42,7 @@ from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as source_store
 from server.settings import settings
 from tests.unit import test_source_worker_ops as ops
+from tests.unit._fleet import lowest_live
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_assigned_source import _body, _Registry
 from tests.unit.test_assigned_source import registry as registry  # the fixture
@@ -589,12 +592,23 @@ def test_the_terms_line_names_whose_limit_it_is(
     assert rules.terms_line(declared, admin) == line
 
 
+def _readers(monkeypatch: pytest.MonkeyPatch, *people: str) -> None:
+    """The people the namespace's grants admit (`collection_readers.readers`), whom a
+    preview of a source every reader of the namespace reads counts."""
+
+    async def readers(org: str, namespace: str, **_: Any) -> Readers:
+        return Readers(frozenset(people))
+
+    monkeypatch.setattr(collection_readers, "readers", readers)
+
+
 async def test_the_preview_answers_the_terms_line_and_a_new_mail_source_reads_per_thread(
     registry: _Registry, writes: _Writes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the preview leaves out the Terms line or words it under other terms than
     the call sends, or a new mail source sent with no `access` is read by every reader."""
     _person_facts(monkeypatch)
+    _readers(monkeypatch, "ada@example.com")
     body = _mail_body(mailboxes=[HELP]).model_dump(exclude_unset=True)
     with _caller(person=False):
         out = await assigned.handle_knowledge_source_worker_assign_preview(
@@ -619,6 +633,7 @@ async def test_every_reader_reads_a_new_mail_source_only_once_its_preview_confir
     """Fails when a new mail source is made readable by every reader of the namespace
     without the hash of the preview that showed who that is, or with a stale one."""
     _person_facts(monkeypatch)
+    _readers(monkeypatch, "ada@example.com")
     grants = [("ada@example.com", "reader")]
 
     async def namespace_grants(org: str, namespace: str) -> list[tuple[str, str]]:
@@ -667,6 +682,7 @@ async def test_a_namespace_source_made_a_mail_source_is_confirmed_as_a_new_one_i
     that showed who then reads its threads, or when a mail source held so is asked for one
     again."""
     _person_facts(monkeypatch)
+    _readers(monkeypatch, "ada@example.com")
 
     async def namespace_grants(org: str, namespace: str) -> list[tuple[str, str]]:
         return [("ada@example.com", "reader")]
@@ -727,14 +743,9 @@ async def test_the_entry_carries_the_terms_line_and_the_stored_sender_fields_to_
             return True
 
     entry = KnowledgeSourceEntry.model_construct()
-    await source_ops._fill_mailboxes(
-        [src],
-        [entry],
-        {},
-        _Admin(),  # type: ignore[arg-type]
-        {},
-        op="knowledge.source.list",
-    )
+    admin: Any = _Admin()
+    cards = await source_ops._mail_cards([src], admin, set(), op="knowledge.source.list")
+    await source_ops._fill_mailboxes([src], [entry], {}, admin, cards, {})
     assert entry.mail_terms_line == "Terms: known after the worker's first pass"
     assert entry.external_senders_effective == "omit_bodies"
     stored = {
@@ -750,22 +761,17 @@ async def test_the_entry_carries_the_terms_line_and_the_stored_sender_fields_to_
 # ---- the gate ----
 
 
-@pytest.mark.parametrize(("fleet", "open_"), [(None, False), (False, False), (True, True)])
+@pytest.mark.parametrize(
+    ("lowest", "open_"),
+    [(None, False), (rules.MAIL_TERMS_MIGRATION - 1, False), (rules.MAIL_TERMS_MIGRATION, True)],
+)
 async def test_mail_terms_open_only_once_every_process_runs_the_gate(
-    monkeypatch: pytest.MonkeyPatch, fleet: bool | None, open_: bool
+    monkeypatch: pytest.MonkeyPatch, lowest: int | None, open_: bool
 ) -> None:
     """Fails when an unread fleet, or one with a process below the gate, reads as open."""
-    asked: list[int] = []
-
-    async def fleet_state(_ch: Any, migration: int) -> bool | None:
-        asked.append(migration)
-        return fleet
-
-    monkeypatch.setattr(instances, "fleet_state", fleet_state)
     monkeypatch.setattr(instances, "get_client", lambda: None)
-    ttl_cache.clear_all()
+    lowest_live(monkeypatch, lowest)
     assert await mail_access.mail_terms_open() is open_
-    assert asked == [rules.MAIL_TERMS_MIGRATION]
 
 
 def test_the_claim_lists_mail_terms_only_past_the_gate(world: ops._World) -> None:
@@ -989,13 +995,12 @@ def test_a_mirrored_thread_put_while_the_fleet_is_unread_is_refused_never_writte
     _Mail(monkeypatch, HELP)
     _open(world)
     claim = _reported(world, A, B)
-    fleet_state = instances.fleet_state
+    cached = instances.fleet_state_cached
 
-    async def unread(ch: Any, migration: int) -> bool | None:
-        return None if migration == rules.MAIL_TERMS_MIGRATION else await fleet_state(ch, migration)
+    async def unread(migration: int) -> bool | None:
+        return None if migration == rules.MAIL_TERMS_MIGRATION else await cached(migration)
 
-    monkeypatch.setattr(instances, "fleet_state", unread)
-    instances._fleet.clear()
+    monkeypatch.setattr(instances, "fleet_state_cached", unread)
     with pytest.raises(BackendUnavailableError) as refused:
         ops._put(claim, _thread(access=_access(world, A)))
     assert (refused.value.extra["reason"], refused.value.extra["retry_after_s"]) == (

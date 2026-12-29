@@ -70,8 +70,8 @@ export const MAIL_WORDS = {
   automatedExclude: "Leave out",
   automatedInclude: "Include",
   attachmentNames: "List attachment names and sizes in each message's turn; content is never read.",
-  wide: (grants: number, noun: string) =>
-    `Every reader of this ${noun} reads each thread (${grants.toLocaleString("en-US")} ${grants === 1 ? "grant" : "grants"}), not only each mailbox's delegates or members.`,
+  wide: (readers: number, noun: string) =>
+    `Every reader of this ${noun} reads each thread, not only each mailbox's delegates or members: ${readers.toLocaleString("en-US")} ${readers === 1 ? "person" : "people"} through grants on it${noun === "collection" ? " and the collections above it" : ""}.`,
   refused: "Remove or change each refused mailbox before saving.",
   unapplied:
     "The server that answered does not read mail sources yet, so no guard would check these mailboxes. Try again once every Loom process runs this release.",

@@ -2301,7 +2301,7 @@
                 "storage": "x",
                 "bounded_days": 1,
                 "note": "x",
-                "outside_bodies": "x"
+                "outside_bodies": "allow"
               },
               "credential_mode": "x",
               "data_sets": [
@@ -2704,7 +2704,7 @@
                 "storage": "x",
                 "bounded_days": 1,
                 "note": "x",
-                "outside_bodies": "x"
+                "outside_bodies": "allow"
               },
               "credential_mode": "x",
               "data_sets": [

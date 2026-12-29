@@ -3133,14 +3133,14 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `switch` | `Literal['', 'narrow', 'widen']` | How the assignment switches a held source's access: `narrow` (namespace to mirrored: the copies stop being shown to every reader at once, and each document is sent again with its list), `widen` (mirrored to namespace: every reader of the… |
 | `copies` | `int` | With a switch: the source's live copies now, where they live now. |
 | `access_stale` | `int` | With a switch of a mirrored source: of `copies`, those whose access list is past the source's bound now; 0 otherwise. |
-| `readers` | `int` | With a switch, or a new mail source sent `access: namespace`: the people who read the copies now (narrow) or will (widen), through grants on the namespace and its ancestors, each group expanded through its members, the count a… |
+| `readers` | `int` | With a switch, a new mail source sent `access: namespace`, or a held namespace source the call makes a mail source: the people who read the copies now (narrow) or will (widen), through grants on the namespace and its ancestors, each group… |
 | `losing_reach` | `list[str]` | With a narrowing: every reader of the collection: the subjects of live grants on it and on each parent above it you can see. |
 | `losing_reach_truncated` | `bool` | More readers than listed: over 200, or a parent you cannot see grants someone not listed. |
 | `decisions` | `DecisionSwitchPreview \| None` | With a narrowing: the decisions mined from the source's copies that people stand behind; null otherwise. |
 | `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. |
 | `mail_terms_line` | `str \| None` | Of a mail source: the line its card shows for its terms, how long copies are kept and whether outside senders' bodies are stored, as the server words it; clients print it unchanged. |
 | `external_senders_effective` | `Literal['include', 'omit_bodies', 'exclude'] \| None` | Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say `outside_bodies: allow`. |
-| `preview_sha256` | `str` | With a widening (a switch to namespace, or a new mail source sent `access: namespace`): send it with knowledge.source.worker_assign to confirm the call; '' otherwise. |
+| `preview_sha256` | `str` | With a widening (a switch to namespace, a new mail source sent `access: namespace`, or a held namespace source the call makes a mail source): send it with knowledge.source.worker_assign to confirm the call; '' otherwise. |
 | `paths` | `list[KnowledgeSourcePathOffer]` | The Who reads offers, each an `access` value the assignment takes, offered once every live process stores it. |
 | `exposure` | `KnowledgeSourceExposure \| None` | What the source exposes, when an offer, or the source as the assignment would store it, needs the acknowledgement; null otherwise. |
 | `reader_count` | `int \| None` | With `exposure`: the people the namespace's grants admit. |

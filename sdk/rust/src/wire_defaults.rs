@@ -10558,7 +10558,7 @@ fn default_terms_view_bounded_days() -> Option<Integer> {
 fn default_terms_view_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_terms_view_outside_bodies() -> Option<String> {
+fn default_terms_view_outside_bodies() -> Option<TermsViewOutsideBodies> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_contract_view_data_sets() -> Vec<DataSetView> {
@@ -14451,6 +14451,21 @@ fn default_knowledge_source_inspect_output_external_senders_effective(
 ) -> Option<KnowledgeSourceInspectOutputExternalSendersEffective> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_external_senders(
+) -> Option<KnowledgeSourceInspectOutputExternalSenders> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_sender_exclusions() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_automated_senders(
+) -> Option<KnowledgeSourceInspectOutputAutomatedSenders> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_attachment_names(
+) -> Option<KnowledgeSourceInspectOutputAttachmentNames> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_knowledge_source_rate_budget_declared_rps() -> Option<f64>
 {
     serde_json::from_str("null").expect("schema default")
@@ -15076,6 +15091,21 @@ fn default_knowledge_source_entry_mail_terms_line() -> Option<String> {
 }
 fn default_knowledge_source_entry_external_senders_effective(
 ) -> Option<KnowledgeSourceEntryExternalSendersEffective> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_external_senders() -> Option<KnowledgeSourceEntryExternalSenders>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_sender_exclusions() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_automated_senders() -> Option<KnowledgeSourceEntryAutomatedSenders>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_attachment_names() -> Option<KnowledgeSourceEntryAttachmentNames>
+{
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_rate() -> Option<KnowledgeSourceRate> {

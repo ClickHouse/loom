@@ -199,8 +199,14 @@ with `access: namespace` or with `access` left out, which keeps the access it ho
 `access: mirrored` with the shape to have its threads read per thread instead. The hash
 covers what the preview showed: the worker subject, the spec digest, the mailboxes and the
 sender fields, with the namespace's live grants. `loom knowledge source assign` shows that
-preview, the namespace's live grants and the command that confirms it, every option it
-was given included; the dashboard's review says so and its save sends the hash.
+preview, the people who then read the threads through grants on the namespace and the
+collections above it, and the command that confirms it, every option it was given
+included; the dashboard's review says so and its save sends the hash. A source carrying
+mail that every reader of the namespace reads also takes the acknowledgement of what it
+exposes and who reads it
+([a collection-wide copy of per-item content](../architecture/document-sources.md#a-collection-wide-copy-of-per-item-content)):
+the same preview answers its `ack_hash`, which the assignment sends as
+`collection_wide_ack` beside `preview_sha256`.
 
 The worker lists each mailbox's members at every pass, from the same call that reads its
 evidence, and sends the list with every put of one of its threads, as the thread's access

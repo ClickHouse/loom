@@ -291,9 +291,13 @@ async def test_a_draw_reads_the_switch_of_an_assigned_source_from_its_controls(
         drawn.append(mining)
         raise LookupError
 
+    async def windows(sources: list[KnowledgeSource]) -> dict[str, None]:
+        return {s.source_id: None for s in sources}  # none rolls
+
     monkeypatch.setattr(app.store, "latest_task", latest_task)
     monkeypatch.setattr(app, "list_sources", list_sources)
     monkeypatch.setattr(app, "read_controls", read_controls)
+    monkeypatch.setattr(app.source_windows, "windows", windows)
     monkeypatch.setattr(app, "mirrors_of", mirrors_of)
     monkeypatch.setattr(app, "_drawn_rows", drawn_rows)
     with pytest.raises(LookupError):
