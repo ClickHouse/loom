@@ -265,6 +265,11 @@ def _record_read_exposure(operation: str, input: Any, keys: list[str]) -> None:
 # last part, or until the bound drops it: a write stored under a version below the one of
 # the three it would move (a write draws its version before its insert), and a delete that
 # writes no version (an erasure, the retention window).
+# The total a list counts again under a scope serving every per-item row its caller's check
+# admits (`_counts_noting_left_out`) is an entry too, under that scope's label scope and
+# the request's own two versions: a per-item row the request leaves out is a shadow row it
+# does not read, so one stored under a version below the whole shadow's newest moves no
+# part of that key, and the count of the rows left out stays short for the rest of the day.
 # The scopes and the filters are one digest in the key, so a key does not follow the filters
 # and arguments a request sent; the org and the namespace stay as text.
 _list_counts_cache: TtlCache[tuple[Any, ...], tuple[int, int]] = TtlCache(
@@ -431,11 +436,14 @@ def _moves_with_time(input: MemoryListInput, decision_filter: DecisionFilter | N
 def _version_misses(input: MemoryListInput, decision_filter: DecisionFilter | None) -> bool:
     """Whether a list's answer can change while the namespace version stands still, so a
     `known_version` poll reads the page: its rows move with no write (`_moves_with_time`),
-    or a person filter's keys do, which the person's records and grants in other
-    namespaces and their account give. The counts stay cached under a person filter:
-    their key holds the keys the person resolved to."""
-    return _moves_with_time(input, decision_filter) or (
-        decision_filter is not None and bool(decision_filter.tag_groups)
+    the ids an `instruction_state` filter matches do with a sync, which writes the refs
+    and no version of the namespace, or a person filter's keys do, which the person's
+    records and grants in other namespaces and their account give. The counts stay cached
+    under a person filter: their key holds the keys the person resolved to."""
+    return (
+        _moves_with_time(input, decision_filter)
+        or bool(input.instruction_state)
+        or (decision_filter is not None and bool(decision_filter.tag_groups))
     )
 
 
@@ -565,7 +573,7 @@ async def _handle_memory_list(
             namespace_version=namespace_version,
             unchanged=True,
         )
-    # After the watermark, so a poll that learns "nothing moved" reads no ref.
+    # After the watermark, so a poll that learns "nothing moved" builds no id filter.
     ids = await _memory_id_filter(input)
     if ids is None:
         return _project_entries(
@@ -585,9 +593,9 @@ async def _handle_memory_list(
     )
     # Sampled before the rows and again after them: the answer names a version only when
     # neither of the two it is the later of (`_Watermark`) moved in between. A write that
-    # moves either, the earlier one too (a shadow row stored under a newer namespace
-    # version, or the reverse), may be in the page or not, so no version is served then (a
-    # pager reads it as moved).
+    # moves either, the earlier one too (a shadow row stored below the namespace's newest
+    # version, or a namespace row below the readable shadow's), may be in the page or not,
+    # so no version is served then (a pager reads it as moved).
     if namespace_version and not count_only and await _change_watermark(input) != mark:
         mark, namespace_version = _Watermark(0, 0), ""
     rows, truncated, rows_read, per_item, mirror_cursor = await _list_page(input, rows, leg)
@@ -844,11 +852,9 @@ async def _list_counts(
     under an `instruction_state` filter: a sync changes the ids it matches and leaves the
     watermark as it was; and one whose matched rows move with no write
     (`_moves_with_time`), an origin filter's lineage edges among them."""
-    from datetime import UTC, datetime
-
     import server.memory.store as memory_repo
 
-    _today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+    _today_start = naive_utc_now().replace(hour=0, minute=0, second=0, microsecond=0)
     # The rows the request may read (the counts' own load answers from the request's memo):
     # two readers of one namespace and filters count different rows once removals lapse.
     label = await label_scope.scope(input.org, [input.namespace])

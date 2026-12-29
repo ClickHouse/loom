@@ -1274,6 +1274,7 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "delete_namespaces": _none,
             "source_link_hosts": _no_rows,
             "read_mail": _no_map,
+            "read_ack_fields": _no_map,
         },
         unread: {
             "insert": _none,

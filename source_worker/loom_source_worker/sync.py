@@ -186,10 +186,14 @@ copy. Those the reader could not read and those the server did not keep count
 `links_invalid` and `facets_invalid`, and what the copy's derive did not store, as each
 answer counts it, `links_invalid`, `links_refused` by reason, `links_capped` and
 `facets_dropped`, which the source's sync block shows. A reader that reads under a table contract
-(`sync_types.ReportsContract`) has every last commit of the turn carry it as
-`table_contract`, with what the turn's contract checks found, also when they ended the
-turn, unless the turn binds a revision of the spec. An older server ignores all three and
-names them ignored.
+(`sync_types.ReportsContract`) has every commit of the turn once it is bound carry it as
+`table_contract`, with what the profile does with the table's access columns and what the
+turn's contract checks found, also when they ended the turn, unless the turn binds a
+revision of the spec: the server stores the last commit's. A turn whose profile ignores
+the access columns sends a commit before its first upload, from which the server
+withholds a source no person acknowledged, so no copy of the turn reaches every reader
+first. An older server ignores all three and names them ignored; one that stores the
+contract but reads no access columns stores the last commit's without them.
 
 A reader that converts a document's HTML counts the elements the conversion left out,
 by kind (`SyncDocument.dropped`). Each commit once the turn has counted one carries the
@@ -1514,6 +1518,11 @@ class _Turn(_Paced):
             self._deadline += self._last_batch_s
             self._length_s += self._last_batch_s
             self._last_batch_s = 0.0
+        if self._ignores_access_columns():
+            # Before any upload, the access probe's included: from this commit the server
+            # withholds a source no person acknowledged, so no copy of the turn is served
+            # to every reader of the namespace first.
+            await self._commit()
         if self._qualify:
             try:
                 await self._qualify_spec()
@@ -1534,6 +1543,14 @@ class _Turn(_Paced):
                 self._members = reader.mailbox_members()
                 self._members_read_at = _utc_now().isoformat()
         return await self._sync(reader)
+
+    def _ignores_access_columns(self) -> bool:
+        """Whether the bound reader reads under a table contract whose profile reads none
+        of the table's access columns (`acl_columns` other than `use`), in a turn of the
+        source's own spec: such a turn reports it in a commit before its first upload."""
+        if self._table_contract is None or self._revision_turn:
+            return False
+        return self._table_contract.contract_summary().get("acl_columns") not in (None, "", "use")
 
     def _gate_absence(self, reader: SourceReader) -> None:
         """Whether the turn retires a copy `reader`'s listing does not name
@@ -1672,18 +1689,19 @@ class _Turn(_Paced):
         rows the listing named up to its checkpoint and, with `ends_page`, the page that
         checkpoint ends; the turn keeps them only when it landed too, as it keeps the
         cursor. The last commit carries the reader's options and counts, from a reader
-        that reports them, its table contract and what the contract checks found, from a
-        reader that reads under one, `absence_cut` when the deadline cut the absence
-        check, `absence_checked` when that check ran to its end, `absence_retires` false
+        that reports them, `absence_cut` when the deadline cut the absence check,
+        `absence_checked` when that check ran to its end, `absence_retires` false
         when the turn retires no copy by absence (`_absence_retires`), `held` when the
         turn kept its cursor on a page with a document that may read at the next pass,
         and the evidence of a mail source's mailboxes (`mailbox_evidence`). Each commit
         once the reader is bound names the digest of its field profile, '' for none
         (`fields_digest`), each once a document failed says why the turn's failed so far
         (`failed_reasons`), each once a conversion left an element out carries the
-        turn's `dropped_elements` so far, and each once the reader estimated the
-        listing's documents the estimate (`total_estimate`). A server that does not read
-        these names them ignored and records the rest. `disabled_action`, sent only when
+        turn's `dropped_elements` so far, each once the reader estimated the listing's
+        documents the estimate (`total_estimate`), and each from a reader that reads under
+        a table contract that contract and what its checks found (`table_contract`). A
+        server that does not read these names them ignored and records the rest.
+        `disabled_action`, sent only when
         set, says what an upstream admin does to turn the API on again after
         `upstream_disabled`; `observed_api_version`, sent unless None, the version the
         upstream reported with `api_version_changed`."""
@@ -1708,7 +1726,7 @@ class _Turn(_Paced):
         if done and self._reports is not None and not self._revision_turn:
             arguments["reader_options"] = self._reports.options()
             arguments["reader_stats"] = self._reports.counters()
-        if done and self._table_contract is not None and not self._revision_turn:
+        if self._table_contract is not None and not self._revision_turn:
             arguments["table_contract"] = self._table_contract.contract_summary()
         if done and self._absence_cut:
             arguments["absence_cut"] = True

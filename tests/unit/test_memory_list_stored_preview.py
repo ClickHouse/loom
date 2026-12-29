@@ -101,10 +101,15 @@ def test_a_truncated_preview_row_reads_its_stored_hash_not_the_preview() -> None
 
 @pytest.mark.asyncio
 async def test_counts_are_remembered_per_namespace_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime
+
     from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app import query
     from server.memory.app.query import _handle_memory_list, reset_list_counts_cache
 
     reset_list_counts_cache()
+    # The counts' key ends in the UTC day: every list of the case falls on one day.
+    monkeypatch.setattr(query, "naive_utc_now", lambda: datetime(2031, 5, 1, 12))
     calls = {"counts": 0, "version": 4200}
 
     async def nsv(org: str, ns: str, **kw: Any) -> int:
