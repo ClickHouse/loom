@@ -747,7 +747,8 @@ export function ReviewQueue() {
   // Count with each sidebar refresh and after each decision. Only an admin can see entities.
   const entityReason = callReason("entity.suggestions", queueRole, whoami, identity.namespace);
   const entityAdmin = entityReason === null;
-  const fullRead = useStore((s) => s.reviewPolls[scopeKey]);
+  const poll = useStore((s) => s.reviewPolls[scopeKey]);
+  const fullRead = poll?.order;
   const canCount = held !== "failed";
   const [suggested, setSuggested] = useState<(SuggestionCounts & { scope: string; entityAdmin: boolean }) | null>(null);
   useAbortableEffect(
@@ -1140,7 +1141,7 @@ export function ReviewQueue() {
     memory && wholeNamespace && held && held !== "failed" && !held.hidden.includes("names_replaced")
       ? held.counts.names_replaced
       : undefined;
-  const check = held && held !== "failed" && held.earlierCheck?.decisions === decisions ? held.earlierCheck : undefined;
+  const check = held && held !== "failed" && poll?.check?.decisions === decisions ? poll.check : undefined;
   const recheck = !!notice && !!earlier?.capped && !earlier.n;
   useEarlierCountNotice(recheck, check, earlier);
 

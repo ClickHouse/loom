@@ -12,6 +12,7 @@ import type {
   SkillRow,
   WhoAmI,
 } from "../../api";
+import { recheckEarlierCount } from "../../lib/earlierCheck";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { readReviewCounts, reviewDecided, useStore } from "../../lib/state";
 import { invalidateShared, resetReviewWork, sharedHealth } from "../../lib/sharedReads";
@@ -3324,47 +3325,175 @@ describe("ReviewQueue", () => {
     },
   );
 
-  it.each(["abc", "acb", "bac", "bca", "cab", "cba"])(
-    "keeps earlier decisions from a usable poll across two overlapping polls (%s)",
+  // Start the manual check before, between and after the two polls. Poll A
+  // counts seven earlier decisions or loses access. C counts six conflicts
+  // but runs out of time on earlier decisions. The targeted check counts two.
+  it.each(["amc", "acm", "mac", "mca", "cam", "cma"])(
+    "keeps earlier decisions across two overlapping polls returning in order %s",
     async (sequence) => {
-      const work = counted({ conflict: 1 });
-      work.counts.names_replaced.capped = true;
-      vi.mocked(readReviewWork).mockResolvedValue(work);
-      vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
-      seed("ns-a", "admin");
-      render(<ReviewQueue />);
-      const retry = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
       const id = { org: ORG, namespace: "ns-a" };
-      const newer = counted({ conflict: 6 });
-      newer.counts.names_replaced.capped = true;
-      const finish: Record<string, () => void> = {};
-      const defer = (name: string, answer?: ReviewWork) =>
-        vi.mocked(readReviewWork).mockReturnValueOnce(
-          new Promise((resolve, reject) => {
-            finish[name] = () => (answer ? resolve(answer) : reject(new ApiError({ status: 502 })));
-          }),
-        );
-
-      // The first poll is still running when the cache expires. Only that poll
-      // answers the earlier-decisions question. The last one counts conflicts.
-      invalidateShared("review_work:");
-      defer("a", counted({ conflict: 4, names_replaced: 7 }));
-      const first = readReviewCounts(id);
-      defer("b");
-      await userEvent.click(retry);
-      invalidateShared("review_work:");
-      defer("c", newer);
-      const last = readReviewCounts(id);
-
-      for (const response of sequence)
-        await act(async () => {
+      for (const [start, first, manual, expected] of [
+        ["mac", 200, 502, 7],
+        ["amc", 200, 502, 7],
+        ["acm", 200, 502, 7],
+        ["mac", 200, 200, 7],
+        ["amc", 200, 200, 2],
+        ["acm", 200, 200, 2],
+        ["mac", 200, 403, 7],
+        ["amc", 200, 403, 0],
+        ["acm", 200, 403, "failed"],
+        ["acm", 403, 200, 2],
+        ["acm", 403, 403, "failed"],
+        ["acm", 403, 502, 0],
+      ] as const) {
+        const initial = counted({ conflict: 1 });
+        initial.counts.names_replaced.capped = true;
+        const last = counted({ conflict: 6 });
+        last.counts.names_replaced.capped = true;
+        invalidateShared("review_work:");
+        vi.mocked(readReviewWork).mockResolvedValueOnce(initial);
+        await readReviewCounts(id);
+        const finish: Record<string, () => void> = {};
+        const calls: Record<string, Promise<unknown>> = {};
+        for (const name of start) {
+          invalidateShared("review_work:");
+          vi.mocked(readReviewWork).mockReturnValueOnce(
+            new Promise((resolve, reject) => {
+              finish[name] = () => {
+                const status = name === "a" ? first : name === "m" ? manual : 200;
+                if (status !== 200) reject(new ApiError({ status }));
+                else if (name === "a") resolve(counted({ conflict: 4, names_replaced: 7 }));
+                else if (name === "m") resolve(counted({ names_replaced: 2 }));
+                else resolve(last);
+              };
+            }),
+          );
+          calls[name] = name === "m" ? recheckEarlierCount(id) : readReviewCounts(id).catch(() => {});
+        }
+        for (const response of sequence) {
           finish[response]();
-        });
-      await Promise.all([first, last]);
-      expect(tabNames()).toEqual(["Conflicts6", "Upstream changes7"]);
-      expect(retry).not.toBeInTheDocument();
+          await calls[response];
+        }
+        const check = expect(
+          useStore.getState().reviewWork[`${ORG}/ns-a`],
+          `start ${start}, A ${first}, manual ${manual}`,
+        );
+        if (expected === "failed") check.toBe("failed");
+        else
+          check.toMatchObject({
+            counts: { conflict: { n: 6 }, names_replaced: { n: expected, capped: expected === 0 } },
+          });
+      }
     },
   );
+
+  it.each(["poll first", "check first"])(
+    "keeps a newer authorized count for earlier decisions after an older refusal (%s)",
+    async (order) => {
+      for (const kind of ["denied", "restricted"]) {
+        const id = { org: ORG, namespace: "ns-a" };
+        const initial = counted({ conflict: 1 });
+        initial.counts.names_replaced.capped = true;
+        invalidateShared("review_work:");
+        vi.mocked(readReviewWork).mockResolvedValueOnce(initial);
+        await readReviewCounts(id);
+        invalidateShared("review_work:");
+        let release = () => {};
+        let answer = () => {};
+        const restricted = counted({ conflict: 4 });
+        delete restricted.counts.names_replaced;
+        restricted.hidden.push("names_replaced");
+        vi.mocked(readReviewWork)
+          .mockReturnValueOnce(
+            new Promise((resolve, reject) => {
+              release = () => (kind === "denied" ? reject(new ApiError({ status: 403 })) : resolve(restricted));
+            }),
+          )
+          .mockReturnValueOnce(
+            new Promise((resolve) => {
+              answer = () => resolve(counted({ names_replaced: 7 }));
+            }),
+          );
+        const poll = readReviewCounts(id).catch(() => {});
+        const check = recheckEarlierCount(id);
+        if (order === "poll first") {
+          release();
+          await poll;
+        }
+        answer();
+        await check;
+        if (order === "check first") {
+          release();
+          await poll;
+        }
+        const work = useStore.getState().reviewWork[`${ORG}/ns-a`];
+        if (!work || work === "failed") throw Error(`lost the later authorized read after ${kind}`);
+        expect(work.counts.names_replaced.n).toBe(7);
+        expect(work.hidden).not.toContain("names_replaced");
+        expect(work.counts.conflict?.n).toBe(kind === "denied" ? undefined : 4);
+      }
+    },
+  );
+
+  it.each([401, 403])(
+    "retries a refused check of earlier decisions on the next visit, sharing the new poll (%i)",
+    async (status) => {
+      const work = counted({ conflict: 1 });
+      work.counts.names_replaced.capped = true;
+      vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+      vi.mocked(readReviewWork).mockResolvedValue(work);
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      const again = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
+      vi.mocked(readReviewWork).mockRejectedValueOnce(new ApiError({ status }));
+      await userEvent.click(again);
+      expect(await screen.findByText(/Queue counts are unavailable/)).toBeVisible();
+      cleanup();
+      const before = vi.mocked(readReviewWork).mock.calls.length;
+      vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 4, names_replaced: 7 }));
+      render(<ReviewQueue />);
+      await act(async () => {
+        await readReviewCounts({ org: ORG, namespace: "ns-a" });
+      });
+      expect(readReviewWork).toHaveBeenCalledTimes(before + 1);
+      expect(tabNames()).toEqual(["Conflicts4", "Upstream changes7"]);
+    },
+  );
+
+  it("announces a usable count for earlier decisions when a pending check falls back to the overlapping poll", async () => {
+    const work = counted({ conflict: 1 });
+    work.counts.names_replaced.capped = true;
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const retry = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
+    invalidateShared("review_work:");
+    let release = () => {};
+    let answer = () => {};
+    vi.mocked(readReviewWork)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          release = () => resolve(counted({ conflict: 4, names_replaced: 7 }));
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          answer = () => reject(new ApiError({ status: 502 }));
+        }),
+      );
+    const poll = readReviewCounts({ org: ORG, namespace: "ns-a" });
+    await userEvent.click(retry);
+    toast.mockClear();
+    await act(async () => {
+      release();
+      await poll;
+    });
+    expect(retry).toHaveAttribute("aria-busy", "true");
+    await act(async () => answer());
+    expect(tabNames()).toEqual(["Conflicts4", "Upstream changes7"]);
+    expect(toast.mock.calls.filter(([msg]) => msg === "Review memories about 7 earlier decisions.")).toHaveLength(1);
+  });
 
   it.each(["counted", "hidden"])(
     "keeps earlier decisions unavailable after a newer poll fails and an old one arrives (%s)",

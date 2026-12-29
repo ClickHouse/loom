@@ -4,119 +4,117 @@ import type { Identity } from "../api";
 import { accessRefused, type KindCount, readReviewWork, type ReviewWork } from "../api/reviewWork";
 import { nextReviewRead, saveWorklist, useStore } from "./state";
 
-export interface ReviewSnapshot extends ReviewWork {
-  earlierCheck?: EarlierCheck;
-}
-
 /** A capped zero says the search ran out of time. A positive floor is still useful. */
 export function usableEarlierCount(count: KindCount | undefined): count is KindCount {
   return !!count && (count.n > 0 || !count.capped);
 }
 
 /** A role restriction supersedes a count. An incomplete poll may omit it. */
-function withEarlierCount(work: ReviewWork, earlierCheck: EarlierCheck, count: KindCount | undefined): ReviewSnapshot {
+function withEarlierCount(work: ReviewWork, count: KindCount | undefined): ReviewWork {
   const counts = { ...work.counts };
   if (count) counts.names_replaced = count;
   else delete counts.names_replaced;
   return {
     ...work,
-    earlierCheck,
     counts,
     unknown: work.unknown.filter((k) => k !== "names_replaced"),
-    hidden: !count && !work.hidden.includes("names_replaced") ? [...work.hidden, "names_replaced"] : work.hidden,
+    hidden: count
+      ? work.hidden.filter((k) => k !== "names_replaced")
+      : work.hidden.includes("names_replaced")
+        ? work.hidden
+        : [...work.hidden, "names_replaced"],
   };
 }
 
-/** The queue keeps the check with its snapshot. The sidebar can apply a poll
- * to that check without loading this module on every page. */
-export class EarlierCheck {
-  constructor(
-    readonly order: number,
-    readonly decisions: number,
-    // A poll already on screen when the reviewer clicked cannot answer this check.
-    readonly countedThrough: number,
-    readonly phase: "checking" | "answered" | "incomplete" = "checking",
-    readonly fallback?: KindCount,
-    // A refused check may leave only the counts a later poll authorized.
-    readonly newerPoll: ReviewWork | "failed" = "failed",
-  ) {}
-
-  afterPoll(
-    prior: ReviewWork,
-    work: ReviewWork | "failed",
-    poll: number,
-    pending: number | undefined,
-    latest: number,
-  ): ReviewSnapshot | "failed" | null {
-    const held = prior.counts.names_replaced;
-    const older = poll < this.order;
-    const restricted = work !== "failed" && work.hidden.includes("names_replaced");
-    // Two polls can overlap a manual check. Only the newest poll sets other
-    // counts, but either can supply a missing count for earlier decisions.
-    if (older && this.phase !== "answered" && poll > this.countedThrough && work !== "failed" && !restricted) {
-      const found = work.counts.names_replaced;
-      if (usableEarlierCount(found)) {
-        const check = new EarlierCheck(this.order, this.decisions, poll, this.phase, found, this.newerPoll);
-        return withEarlierCount(poll < latest ? prior : work, check, this.phase === "checking" ? held : found);
-      }
-    }
-    if (poll < latest) return null;
-    if (restricted) return work;
-    if (older) return work === "failed" ? null : withEarlierCount(work, this, held);
-    // The poll started during the retry, or the retry is still available.
-    // Replace the count only when the poll has an answer.
-    if (pending === this.order || (held?.capped && !held.n)) {
-      const next: ReviewWork = work === "failed" ? { counts: {}, hidden: prior.hidden, unknown: [] } : work;
-      if (!usableEarlierCount(next.counts.names_replaced)) {
-        const check =
-          this.phase === "checking"
-            ? new EarlierCheck(this.order, this.decisions, this.countedThrough, this.phase, this.fallback, work)
-            : this;
-        return withEarlierCount(next, check, held);
-      }
-    }
-    return work;
-  }
+/** Every poll that overlaps one click reports to that click. The snapshot
+ * is immutable, even when a newer poll answers while the click is in flight. */
+export interface EarlierCheck {
+  order: number;
+  decisions: number;
+  phase: "checking" | "answered" | "incomplete";
+  pending: boolean;
+  afterPoll: (poll: number, work: ReviewWork | "failed", refused: boolean) => boolean;
 }
 
-/** A decision or a later conclusive poll supersedes the manual check. */
+/** Keep the newest full worklist and the newest usable answer independently.
+ * A poll can finish its other counts but run out of time on earlier decisions. */
 export async function recheckEarlierCount(id: Pick<Identity, "org" | "namespace">): Promise<void> {
   const scope = `${id.org}/${id.namespace}`;
-  const { reviewWork, reviewDecisions, reviewPolls } = useStore.getState();
+  const { reviewWork, reviewDecisions: decisions, reviewPolls } = useStore.getState();
   const initial = reviewWork[scope];
-  if (!initial || initial === "failed" || !initial.counts.names_replaced || initial.hidden.includes("names_replaced"))
-    return;
-  // The same request can still be in flight when the reviewer returns from another page.
-  if (initial.earlierCheck?.phase === "checking" && initial.earlierCheck.decisions === reviewDecisions) return;
+  if (!initial || initial === "failed" || initial.hidden.includes("names_replaced")) return;
+  const incomplete = initial.counts.names_replaced;
+  if (!incomplete?.capped || incomplete.n) return;
+  const active = reviewPolls[scope]?.check;
+  if (active?.pending && active.decisions === decisions) return;
+
   const order = nextReviewRead();
-  useStore.setState({
-    reviewWork: {
-      ...reviewWork,
-      [scope]: { ...initial, earlierCheck: new EarlierCheck(order, reviewDecisions, reviewPolls[scope] ?? 0) },
-    },
-  });
-  const result = await readReviewWork(id, { fresh: true }, ["names_replaced"]).catch((error: unknown) =>
-    accessRefused(error) ? ("denied" as const) : null,
-  );
-  const state = useStore.getState();
-  if (state.reviewDecisions !== reviewDecisions) return;
-  const poll = state.reviewPolls[scope] ?? 0;
-  const work = state.reviewWork[scope];
-  if (!work || work === "failed" || (work.earlierCheck && work.earlierCheck.order > order)) return;
-  const check = work.earlierCheck;
-  if (result === "denied") {
-    if (poll < order) saveWorklist(scope, order, "failed");
-    else if (check?.order === order) saveWorklist(scope, poll, check.newerPoll);
-    return;
+  const start = reviewPolls[scope]?.order ?? 0;
+  let latest = start;
+  let full: ReviewWork | "failed" = initial;
+  let snapshot: ReviewWork | "failed" = initial;
+  let pending = true;
+  let answer: KindCount | "hidden" | "refused" | undefined;
+  let answeredAt = start;
+
+  function current() {
+    const now = useStore.getState();
+    return (
+      now.reviewDecisions === decisions &&
+      now.reviewWork[scope] === snapshot &&
+      (now.reviewPolls[scope]?.order ?? 0) === latest
+    );
   }
-  if (check?.order !== order || check.phase !== "checking") return;
-  const hidden = result?.hidden.includes("names_replaced");
-  const count = hidden ? undefined : result?.counts.names_replaced;
-  const answered = hidden || usableEarlierCount(count);
-  const next = withEarlierCount(
-    work,
-    new EarlierCheck(order, reviewDecisions, check.countedThrough, answered ? "answered" : "incomplete"),
-    answered ? count : (check.fallback ?? work.counts.names_replaced),
+
+  function accept(at: number, work: ReviewWork | "failed", refused: boolean) {
+    if (at <= answeredAt) return;
+    const count = work === "failed" ? undefined : work.counts.names_replaced;
+    if (refused) answer = "refused";
+    else if (work !== "failed" && work.hidden.includes("names_replaced")) answer = "hidden";
+    else if (usableEarlierCount(count)) answer = count;
+    else return;
+    answeredAt = at;
+  }
+
+  function publish() {
+    // An endpoint refusal clears the whole older worklist. A newer authorized
+    // read of one kind can restore just that kind, with no other counts.
+    const hidden = answer === "hidden";
+    const found = typeof answer === "object" && (!pending || answeredAt > order) ? answer : undefined;
+    const denied = answer === "refused" && (latest === answeredAt || answeredAt === order);
+    const phase = denied || hidden || found ? "answered" : pending ? "checking" : "incomplete";
+    const check: EarlierCheck = { order, decisions, pending, phase, afterPoll };
+    if (denied) snapshot = full;
+    else {
+      const work: ReviewWork = full === "failed" ? { counts: {}, hidden: [], unknown: [] } : full;
+      snapshot = withEarlierCount(work, hidden ? undefined : (found ?? incomplete));
+    }
+    saveWorklist(scope, latest, snapshot, check);
+  }
+
+  function afterPoll(poll: number, work: ReviewWork | "failed", refused: boolean) {
+    if (!current() || poll <= start) return false;
+    // A transient failure before the click contributes no counts or restrictions.
+    if (poll < order && work === "failed" && !refused) return true;
+    if (poll > latest) {
+      latest = poll;
+      full = work;
+    }
+    accept(poll, work, refused);
+    publish();
+    return true;
+  }
+
+  publish();
+  const result = await readReviewWork(id, { fresh: true }, ["names_replaced"]).catch((error: unknown) =>
+    accessRefused(error) ? ("refused" as const) : ("failed" as const),
   );
-  useStore.setState({ reviewWork: { ...state.reviewWork, [scope]: next } });
+  if (!current()) return;
+  pending = false;
+  if (result === "refused" && order > latest) {
+    latest = order;
+    full = "failed";
+  }
+  accept(order, result === "refused" ? "failed" : result, result === "refused");
+  publish();
 }

@@ -13,8 +13,8 @@ import {
 import { VIEW_LOADERS } from "../views/registry";
 import { sameIdentity } from "./boot";
 import { accessRefused, PartialWorklist, type ReviewWork } from "../api/reviewWork";
-import type { ReviewSnapshot } from "./earlierCheck";
-import { invalidateReviewWork, sharedReviewWork } from "./sharedReads";
+import type { EarlierCheck } from "./earlierCheck";
+import { forgetShared, invalidateReviewWork, sharedReviewWork } from "./sharedReads";
 import { NAMESPACE_NAME, canReadNamespace, isCollectionName, sameAnswer, withReached } from "./namespace";
 import { hasOwnReach, readsOrg } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
@@ -794,9 +794,9 @@ export interface AppState {
   /** The latest Review queue counts of each namespace (`org/namespace`), whoever read them
    *  (`readReviewCounts`): the sidebar's badge and the page's tabs draw the same answer.
    *  `failed` when that read failed. */
-  reviewWork: Record<string, ReviewSnapshot | "failed">;
-  /** Start order of each namespace's last settled poll, including failed polls. */
-  reviewPolls: Record<string, number>;
+  reviewWork: Record<string, ReviewWork | "failed">;
+  /** Keep request order even when a refusal clears the visible worklist. */
+  reviewPolls: Record<string, { order: number; check?: EarlierCheck }>;
   inspect: (
     memoryKey: string | null,
     opts?: {
@@ -1124,37 +1124,45 @@ export function nextReviewRead() {
 const pollOrder = new WeakMap<Promise<ReviewWork>, { poll: number; pending?: number }>();
 
 /** Remember the last full read or endpoint refusal so an older poll cannot restore its counts. */
-export function saveWorklist(scope: string, order: number, work: ReviewSnapshot | "failed") {
+export function saveWorklist(scope: string, order: number, work: ReviewWork | "failed", check?: EarlierCheck) {
   useStore.setState((s) => ({
     reviewWork: { ...s.reviewWork, [scope]: work },
-    reviewPolls: { ...s.reviewPolls, [scope]: order },
+    reviewPolls: { ...s.reviewPolls, [scope]: { order, check } },
   }));
 }
 
 /** The sidebar and queue share each namespace's worklist. An older full read may
  * refresh other counts while a reviewer rechecks earlier decisions. */
 export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
-  const { reviewDecisions: asked, reviewWork } = useStore.getState();
+  const { reviewDecisions: asked, reviewWork, reviewPolls } = useStore.getState();
   const scope = `${id.org}/${id.namespace}`;
   const current = reviewWork[scope];
-  const checkAtStart = current && current !== "failed" ? current.earlierCheck : undefined;
-  const request = sharedReviewWork(id);
+  const checkAtStart = current ? reviewPolls[scope]?.check : undefined;
+  let request = sharedReviewWork(id);
+  const cached = pollOrder.get(request);
+  // A refused manual check can leave an earlier successful read in the cache.
+  // A newer poll already in flight is safe for the next visitor to join.
+  if (current === "failed" && cached && cached.poll <= (reviewPolls[scope]?.order ?? 0)) {
+    forgetShared(`review_work:${scope}`);
+    request = sharedReviewWork(id);
+  }
   const timing = pollOrder.get(request) ?? {
     poll: nextReviewRead(),
-    pending: checkAtStart?.phase === "checking" ? checkAtStart.order : undefined,
+    pending: checkAtStart?.pending ? checkAtStart.order : undefined,
   };
   pollOrder.set(request, timing);
   const { poll, pending } = timing;
   const keep = (work: ReviewWork | "failed", refused = false) => {
     const state = useStore.getState();
-    const latest = state.reviewPolls[scope] ?? 0;
+    const latest = state.reviewPolls[scope]?.order ?? 0;
     if (state.reviewDecisions !== asked || latest === poll) return;
-    const prior = state.reviewWork[scope];
-    if (!refused && prior && prior !== "failed" && prior.earlierCheck?.decisions === asked) {
-      const next = prior.earlierCheck.afterPoll(prior, work, poll, pending, latest);
-      if (next) saveWorklist(scope, Math.max(latest, poll), next);
+    const check = state.reviewPolls[scope]?.check;
+    if (
+      check?.decisions === asked &&
+      (poll < check.order || check.order === pending || check.phase === "incomplete") &&
+      check.afterPoll(poll, work, refused)
+    )
       return;
-    }
     if (poll > latest) saveWorklist(scope, poll, work);
   };
   return request.then(
