@@ -291,6 +291,9 @@ async def test_same_window_hits_and_a_changed_memory_misses(monkeypatch) -> None
 
     ch = _CH()
     window = [_mem("k1", "The dose is 20 mg."), _mem("k2", "Taken at breakfast.")]
+    # As an ask does before it synthesizes: a synthesis of memory rows with no keys
+    # published stays outside the cache.
+    synthesis._publish_window_keys(window, [])
 
     inner1 = _Inner()
     await synthesis._synthesize(

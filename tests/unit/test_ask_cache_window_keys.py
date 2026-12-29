@@ -270,6 +270,39 @@ async def test_an_observation_of_a_key_stored_with_white_space_lists_the_key_as_
     assert (row["text"], row["window_keys"]) == (ANSWER, ["observation:user_city", stored])
 
 
+@pytest.mark.asyncio
+async def test_an_ask_starts_with_no_key_an_earlier_ask_published(prec_env: Any) -> None:
+    """A context runs its asks one after the other, and the list of keys an ask
+    published stays in it. The next ask empties the list when it starts, so a model call
+    it makes before it settles its own window lists none of the earlier ask's keys.
+    Here the ask finds nothing and answers without a window: the list is empty after
+    it. Fails when an ask starts with the list it found."""
+    from server.llm.cache import current_window_keys, set_window_keys
+
+    set_window_keys(["earlier"])
+    prec_env.hits = []
+    out = await _ask(precedents=False)
+    assert out.source != "synthesized" and prec_env.llm.calls == []
+    assert current_window_keys() == ()
+
+
+@pytest.mark.asyncio
+async def test_a_synthesis_of_memory_rows_with_no_published_keys_stays_outside_the_cache(
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A synthesis prints the window's rows. When its ask has published no keys, a row
+    stored for the response would list none, and a delete by a memory's key would not
+    find it: the call runs outside the cache, and the answer is served. Fails when the
+    response is stored under no key."""
+    from server.memory.app.ask import pool
+
+    monkeypatch.setattr(pool, "_publish_window_keys", lambda *rows: None)
+    out = await _ask(precedents=False)
+    await settle()
+    assert out.source == "synthesized" and len(prec_env.llm.calls) == 1
+    assert cache.rows == {}
+
+
 def _record(parent: str) -> Any:
     """The hit of a typed record whose memory is `parent` ('' for a record no memory was
     written for), as the record leg builds it and the search serves it."""

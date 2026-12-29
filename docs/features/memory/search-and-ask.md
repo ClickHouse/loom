@@ -1071,15 +1071,16 @@ premise check among them, are cached under the request's `llm_cache` and the rul
 [response cache](../../architecture/llm-architecture.md#response-cache). The ask
 publishes one list of keys when its window is settled, and every model response it caches
 from then on lists it: the keys of each row of the window and of each ranked row the
-window leaves out. A hit is listed under its own key and, where it carries them, under
-the keys of the memories it quotes: a chunk's parent memory (`parent_memory_key`), the
-memories a session digest compressed, and the memory a current-state observation repeats.
-A synthesis prompt stands for the ranked rows the window leaves out with one line (their
-count, a date span and some of their keys), the choice of the facts whose source turns to
-open prints them as candidates, and the consistency check reads an answer written from
-such a prompt. A hit that carries no key of a memory row (an entity summary, a computed
-row, a typed record or a session passage with no parent memory) is listed under its own
-key.
+window leaves out. An ask starts with an empty list, and a synthesis that prints memory
+rows while the list is empty runs outside the cache. A hit is listed under its own key
+and, where it carries them, under the keys of the memories it quotes: a chunk's parent
+memory (`parent_memory_key`), the memories a session digest compressed, and the memory a
+current-state observation repeats. A synthesis prompt stands for the ranked rows the
+window leaves out with one line (their count, a date span and some of their keys), the
+choice of the facts whose source turns to open prints them as candidates, and the
+consistency check reads an answer written from such a prompt. A hit that carries no key
+of a memory row (an entity summary, a computed row, a typed record or a session passage
+with no parent memory) is listed under its own key.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text

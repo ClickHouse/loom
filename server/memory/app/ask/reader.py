@@ -161,16 +161,17 @@ def _ac_premise_default() -> Any:
 
 
 async def _trusted_in_pool(search_input: Any, memories: list[Any]) -> list[tuple[Any, Any]]:
-    """The window's hits whose stored row is pinned or human-verified, each with its
-    row's trust (`TrustedRow`), in window order, a row once. One FINAL read of the
-    window's keys, matched to the hits by row (`hit_row_key`): a key holds a row for
-    each writer and session, so a hit whose leg read no identity, or whose own row the
-    read did not return, is not trusted. Nor is a hit whose leg did not read the namespace
-    its row is in (`stored_namespace`): the wire names a labelled row under its target,
-    and the row is stored in the target's derived shadow, so the wire's namespace does not
-    say which of the two rows the hit is. Fails open to none: the load of the request's
-    label scope, the read and the match are one step, and an error in any of them leaves
-    the ask without the check."""
+    """The window's hits whose stored row is pinned or human-verified, each with its row's
+    trust (`TrustedRow`), in window order, a row once. One FINAL read of the window's
+    keys, matched to the hits by row (`hit_row_key`): a key holds a row for each writer
+    and session, so a hit whose own row the read did not return is not trusted. Nor is a
+    hit whose leg read no identity (`names_row`): its key names no writer, which no stored
+    row's does, and the condition states it. Nor is a hit whose leg did not read the
+    namespace its row is in (`stored_namespace`): the wire names a labelled row under its
+    target, and the row is stored in the target's derived shadow, so the wire's namespace
+    does not say which of the two rows the hit is. Fails open to none: the load of the
+    request's label scope, the read and the match are one step, and an error in any of
+    them leaves the ask without the check."""
     from server.memory.app.answer_consistency import trusted_rows
     from server.memory.store.sql import attested_sql
 

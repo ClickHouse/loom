@@ -908,23 +908,24 @@ the memory keys its prompt was written from (`window_keys`), so erasure and reda
 delete it by key. A `memory.ask` publishes one list of keys when its window is settled
 (`server/memory/app/ask/synthesis.py`), and every model response it caches from then on
 lists it: the keys of each row of the window and of each ranked row the window leaves out.
-A hit is listed under its own key and, where it carries them, under the keys of the
-memories it quotes: a chunk's parent memory (`parent_memory_key`), the memories a session
-digest compressed, and the memory a current-state observation repeats. The parent of a
-chunk of a long value is the memory it was cut from. The parent of a session passage is the
-first memory its extraction served; the other memories that extraction served are linked in
-`loom.memory_chunk_sources` and not on the hit, so the row does not list them. A synthesis
-prompt stands for the ranked rows the window leaves out with one line (their count, a date
-span and some of their keys), the choice of the facts whose source turns to open prints
-them as candidates, and the consistency judge reads an answer written from such a prompt. A
-user erasure also deletes the rows that carried a summary of the user's memories (tagged
-`consolidated` and `src:<key>`), since that summary quotes them under another identity's
-key. A `memory.ask` whose plan source access marks answers under
-[private work](live-broker.md#private-work) and `llm.cache.bypass()`, so its calls neither
-read nor write the cache (`server/memory/app/ask/source_context.py`), as
-[the mirror's rule](document-sources.md#the-mirror) asks of every cache shared across
-readers. A model call of `memory.ask` whose prompt holds a raw session turn (a turn read
-from the evidence rows or from a batch still waiting for extraction), a source passage, the
+An ask starts with an empty list, and a synthesis that prints memory rows while the list is
+empty runs outside the cache. A hit is listed under its own key and, where it carries them,
+under the keys of the memories it quotes: a chunk's parent memory (`parent_memory_key`),
+the memories a session digest compressed, and the memory a current-state observation
+repeats. The parent of a chunk of a long value is the memory it was cut from. The parent of
+a session passage is the first memory its extraction served; the other memories that
+extraction served are linked in `loom.memory_chunk_sources` and not on the hit, so the row
+does not list them. A synthesis prompt stands for the ranked rows the window leaves out
+with one line (their count, a date span and some of their keys), the choice of the facts
+whose source turns to open prints them as candidates, and the consistency judge reads an
+answer written from such a prompt. A user erasure also deletes the rows that carried a
+summary of the user's memories (tagged `consolidated` and `src:<key>`), since that summary
+quotes them under another identity's key. A `memory.ask` whose plan source access marks
+answers under [private work](live-broker.md#private-work) and `llm.cache.bypass()`, so its
+calls neither read nor write the cache (`server/memory/app/ask/source_context.py`), as [the
+mirror's rule](document-sources.md#the-mirror) asks of every cache shared across readers. A
+model call of `memory.ask` whose prompt holds a raw session turn (a turn read from the
+evidence rows or from a batch still waiting for extraction), a source passage, the
 request's recent turns or a run's notes runs outside the cache the same way
 (`server/memory/app/ask/synthesis.py`), and so does the consistency judge of an ask that
 sent such a prompt: a memory key names a memory row, never the evidence row a turn or a

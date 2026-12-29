@@ -614,6 +614,7 @@ async def _synthesize(
     )
     _SYNTH_CALLS.set(int(_SYNTH_CALLS.get() or 0) + 1)
     unkeyed = _holds_unkeyed_text(memories, raw_evidence, recent_block, scratchpad)
+    unkeyed = unkeyed or _unpublished(memories)
     if unkeyed:
         _UNKEYED_PROMPT.set(True)  # the answer's judge reads it (`_audit_answer`)
     # Labelled so the synthesis call is its own series, not llm.other.
@@ -780,6 +781,16 @@ def _rendered_keys(memories: list[Any], omitted: list[Any] | None = None) -> lis
         *(other.memory_key for m in memories for other in other_claims(m)),
         *_named_keys(omitted or []),
     ]
+
+
+def _unpublished(memories: list[Any]) -> bool:
+    """Whether a synthesis prints memory rows while its ask has published no keys
+    (`_publish_window_keys`). A response stored for it would list none, and no delete by
+    a memory's key would find it, so the call runs outside the cache as one whose prompt
+    holds text no memory key names does."""
+    from server.llm.cache import current_window_keys
+
+    return bool(memories) and not current_window_keys()
 
 
 def _publish_window_keys(pool: list[Any], omitted: list[Any]) -> None:
