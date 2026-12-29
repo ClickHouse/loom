@@ -296,6 +296,13 @@ def test_another_local_import_root_keeps_the_package_veto(other: str) -> None:
         "importlib.import_module(name)",
         "sys.path.insert(0, local)",
         "import runpy\nrunpy.run_module(name)",
+        "from pkgutil import resolve_name as load\nload(name)",
+        "from pydoc import locate\nlocate(name)",
+        "import pkgutil as util\nutil.resolve_name(name)",
+        "import pydoc\npydoc.locate(name)",
+        "load('lib:state')",
+        "load('lib/state.py')",
+        "load('state')",
     ],
 )
 def test_a_reachable_or_uncertain_import_keeps_parameter_writes(instruction: str) -> None:
@@ -304,6 +311,70 @@ def test_a_reachable_or_uncertain_import_keeps_parameter_writes(instruction: str
     files["lib/bridge.py"] = "from . import state\ndef read(): pass\n"
     for path in (versions._INDEX, versions._DESKTOP, "lib/__init__.py"):
         _declines({**files, path: files[path] + "\n" + instruction + "\n"}, versions._QUERY)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "from pkgutil import resolve_name\nresolve_name('lib.state').restore",
+        "from pydoc import locate as load\nload('lib.state.restore')",
+        "import pkgutil\npkgutil.resolve_name('lib.state:restore')",
+        "plugin('lib.state:patch')",
+        "apply_patch",
+    ],
+)
+def test_a_module_passed_to_a_loader_or_patch_can_be_replaced(call: str) -> None:
+    files = _package(versions._FILES)
+    files["lib/state.py"] = _RESTORE
+    files[versions._INDEX] += f"\n{call}(desktop, 'bundle_names', archive.bundle_names)\n"
+    _declines(files, versions._QUERY)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "from . import state\nstate.restore",
+        "from . import state as other\nother.restore",
+        "from .state import restore as update\nupdate",
+        "from .state import restore\nrestore",
+        "from pydoc import locate\nlocate('lib.state.restore')",
+        "from pkgutil import resolve_name\nresolve_name('lib.state:restore')",
+    ],
+)
+def test_an_entry_point_can_call_the_writer_before_the_generator(call: str) -> None:
+    files = _package(versions._FILES)
+    files["lib/state.py"] = _RESTORE
+    files["lib/main.py"] = f"""from . import desktop, archive
+{call}(desktop, 'bundle_names', archive.bundle_names)
+from .index import local_bundles
+names = list(local_bundles([]))
+"""
+    _declines(files, versions._QUERY)
+
+
+@pytest.mark.parametrize(
+    ("method", "call"), [("__init__", "Installer"), ("__call__", "Installer()")]
+)
+def test_implicit_calls_can_run_the_writer(method: str, call: str) -> None:
+    files = _package(versions._FILES)
+    files["lib/state.py"] = f"""from . import desktop, archive
+class Installer:
+    def {method}(self, obj, field, value):
+        setattr(obj, field, value)
+{call}(desktop, 'bundle_names', archive.bundle_names)
+"""
+    _declines(files, versions._QUERY)
+
+
+def test_an_installed_writer_can_be_called_in_another_module() -> None:
+    files = _package(versions._FILES)
+    files["lib/state.py"] = _RESTORE + "def install(cls): cls.restore_state = restore\n"
+    files["lib/main.py"] = """from . import desktop, archive, state
+class Settings: pass
+state.install(Settings)
+Settings.restore_state(desktop, 'bundle_names', archive.bundle_names)
+"""
+    _declines(files, versions._QUERY)
 
 
 @pytest.mark.parametrize(

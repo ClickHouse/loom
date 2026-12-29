@@ -222,7 +222,7 @@ def _writes(tree: ast.Module) -> set[str]:
     return fields
 
 
-def _dynamic_receivers(fn: ast.FunctionDef) -> Iterator[ast.Name]:
+def _dynamic_receivers(fn: ast.FunctionDef, *, method: bool) -> Iterator[ast.Name]:
     nodes = [n for stmt in fn.body for n in ast.walk(stmt)]
     nested = (
         ast.ClassDef,
@@ -235,6 +235,8 @@ def _dynamic_receivers(fn: ast.FunctionDef) -> Iterator[ast.Name]:
     if any(isinstance(n, nested) for n in nodes):
         return
     args = fn.args.posonlyargs + fn.args.args
+    if not args or (method and (fn.name != "__get__" or len(args) != 3)):
+        return
     writes = _bindings(fn)
     names = {arg.arg for arg in args[: len(args) - len(fn.args.defaults)] if writes[arg.arg] == 1}
 
@@ -249,7 +251,9 @@ def _dynamic_receivers(fn: ast.FunctionDef) -> Iterator[ast.Name]:
         if isinstance(n, ast.Subscript)
         and isinstance(n.ctx, ast.Store)
         and isinstance(n.value, ast.Name)
-        and dynamic(n.slice)
+        and isinstance(n.slice, ast.Attribute)
+        and isinstance(n.slice.value, ast.Name)
+        and n.slice.value.id == args[0].arg
     }
     for node in nodes:
         match node:
@@ -257,14 +261,22 @@ def _dynamic_receivers(fn: ast.FunctionDef) -> Iterator[ast.Name]:
                 ast.Name("setattr") | ast.Attribute(ast.Name("object"), "__setattr__"),
                 [ast.Name() as receiver, key, _],
                 [],
-            ) if receiver.id in names and dynamic(key):
+            ) if (
+                not method and receiver.id == args[0].arg and receiver.id in names and dynamic(key)
+            ):
                 yield receiver
             case ast.Assign([ast.Name(alias)], ast.Attribute(ast.Name() as receiver, "__dict__")):
-                if receiver.id in names and uses[alias] == 2 and alias in stores:
+                if (
+                    method
+                    and receiver.id == args[1].arg
+                    and receiver.id in names
+                    and uses[alias] == 2
+                    and alias in stores
+                ):
                     yield receiver
 
 
-def _parameter_writes(tree: ast.Module) -> bool:
+def _parameter_writes(tree: ast.Module, references: Counter[str]) -> bool:
     """Keep the package veto unless every unknown write is through an unchanged argument."""
     unknown: set[ast.Name] = set()
     for owner, field in _mutations(tree):
@@ -274,24 +286,28 @@ def _parameter_writes(tree: ast.Module) -> bool:
             if not isinstance(owner, ast.Name):
                 return False
             unknown.add(owner)
-    references = Counter(
-        n.id if isinstance(n, ast.Name) else n.attr
-        for n in ast.walk(tree)
-        if isinstance(n, (ast.Name, ast.Attribute)) and isinstance(n.ctx, ast.Load)
-    )
-    # Installing a method without reading it does not invoke the function.
+    # Only a direct method installation on an argument can account for a reference.
     installed: Counter[str] = Counter()
-    for stmt in ast.walk(tree):
-        match stmt:
-            case ast.Assign([ast.Attribute(_, field)], ast.Name(name)) if not references[field]:
-                installed[name] += 1
+    for installer in tree.body:
+        if not isinstance(installer, ast.FunctionDef) or installer.decorator_list:
+            continue
+        args = installer.args.posonlyargs + installer.args.args
+        if len(args) != 1 or installer.args.defaults or _bindings(installer)[args[0].arg] != 1:
+            continue
+        for stmt in installer.body:
+            match stmt:
+                case ast.Assign([ast.Attribute(ast.Name(obj), field)], ast.Name(name)) if (
+                    obj == args[0].arg and not references[field]
+                ):
+                    installed[name] += 1
+    direct = set(tree.body)
     for fn in _visible_items(tree):
         if (
             isinstance(fn, ast.FunctionDef)
             and not fn.decorator_list
             and references[fn.name] == installed[fn.name]
         ):
-            unknown.difference_update(_dynamic_receivers(fn))
+            unknown.difference_update(_dynamic_receivers(fn, method=fn not in direct))
     return not unknown
 
 
@@ -299,18 +315,25 @@ _DYNAMIC = frozenset(
     "exec eval globals locals vars getattr modules import_module __path__ __builtins__ "
     "__dict__ __import__ __getattr__ __getattribute__ __package__ __loader__ meta_path "
     "path_hooks load_module exec_module run_module run_path "
-    "find_spec spec_from_file_location".split()
+    "find_spec spec_from_file_location resolve_name locate".split()
 )
 
 
-def _imports(tree: ast.Module, roots: set[str]) -> set[str] | None:
+def _imports(tree: ast.Module, roots: set[str], writers: set[str]) -> set[str] | None:
     """Follow explicit sibling imports only. An absolute local import needs a search path."""
     siblings: set[str] = set()
+    modules: set[str] = set()
+    qualified: set[ast.Name] = set()
+    values: set[str] = set()
     external: set[ast.Name] = set()
     for node in ast.walk(tree):
         # Import aliases, definitions, handlers and patterns may all rebind __import__.
         if getattr(node, "name", None) in _DYNAMIC:
             return None
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            qualified.add(node.value)
+        if isinstance(node, ast.Name) and node not in qualified:
+            values.add(node.id)
         match node:
             case ast.ImportFrom(module, names, level):
                 if any(a.name == "*" for a in names):
@@ -324,6 +347,7 @@ def _imports(tree: ast.Module, roots: set[str]) -> set[str] | None:
                     siblings.add(module)
                 else:
                     siblings.update(a.name for a in names)
+                    modules.update(a.asname or a.name for a in names)
             case ast.Import(names):
                 if any(a.name.partition(".")[0] in roots for a in names):
                     return None
@@ -332,6 +356,11 @@ def _imports(tree: ast.Module, roots: set[str]) -> set[str] | None:
                     external.add(fn)
             case ast.Name("__import__") if node in external:
                 continue
+            case ast.Constant(str(value)):
+                path = value.lstrip("./").replace("/", ".").replace(":", ".")
+                root, dot, _ = path.partition(".")
+                if root in writers or (dot and root in roots):
+                    return None
             case (
                 ast.Attribute(ast.Name("sys"), "path") | ast.alias("sys", str()) | ast.alias("path")
             ):
@@ -340,7 +369,8 @@ def _imports(tree: ast.Module, roots: set[str]) -> set[str] | None:
                 return None
             case ast.Name(name) | ast.Attribute(_, name) | ast.arg(name) if name in _DYNAMIC:
                 return None
-    return siblings
+    # A sibling passed as a value can be patched even without an explicit import.
+    return siblings if modules.isdisjoint(values) else None
 
 
 def _functions(
@@ -509,6 +539,26 @@ def _isolated_calls(
     }
 
     @cache
+    def references() -> Counter[str]:
+        """An entry point outside the import closure can invoke a writer before either call."""
+        names: Counter[str] = Counter()
+        for path in paths:
+            for node in ast.walk(trees[path]):
+                match node:
+                    case (
+                        ast.Name(name, ast.Load())
+                        | ast.Attribute(_, name, ast.Load())
+                        | ast.alias(name)
+                    ):
+                        names[name] += 1
+                    case ast.Constant(str(value)):
+                        # Dotted names and module:member lookups can bypass ordinary imports.
+                        member = value.rpartition(":")[2].rpartition(".")[2]
+                        if member.isidentifier():
+                            names[member] += 1
+        return names
+
+    @cache
     def local(root: str) -> bool:
         package = root.removesuffix("/__init__.py")
         name = package.removeprefix("src/")
@@ -517,12 +567,13 @@ def _isolated_calls(
             name.isidentifier()
             and "src/__init__.py" not in paths
             and not any(p == other + ".py" or p.startswith(other + "/") for p in paths)
-            and all(_parameter_writes(trees[p]) for p in scope.unknown[root])
+            and all(_parameter_writes(trees[p], references()) for p in scope.unknown[root])
         )
 
     @cache
     def imports(path: str) -> set[str] | None:
-        return _imports(trees[path], roots)
+        writers = {p.rpartition("/")[2][:-3] for p in scope.unknown[_package(path)]}
+        return _imports(trees[path], roots, writers)
 
     @cache
     def clean(path: str) -> bool:
