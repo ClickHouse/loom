@@ -664,7 +664,6 @@ function RecheckEarlierDecisions({ visible }: { visible: boolean }) {
       setPhase("incomplete");
       return;
     }
-    forgetShared(`review_work:${scope}`);
     const next = withEarlierCount(work, earlierCheck, count);
     useStore.setState({ reviewWork: { ...state.reviewWork, [scope]: next } });
     if (!count || !button.current) return;
@@ -762,7 +761,7 @@ export function ReviewQueue() {
   // Count with each sidebar refresh and after each decision. Only an admin can see entities.
   const entityReason = callReason("entity.suggestions", queueRole, whoami, identity.namespace);
   const entityAdmin = entityReason === null;
-  const fullRead = held === "failed" ? held : held?.poll;
+  const fullRead = useStore((s) => s.reviewPolls[scopeKey]);
   const [suggested, setSuggested] = useState<(SuggestionCounts & { scope: string; entityAdmin: boolean }) | null>(null);
   useAbortableEffect(
     (_signal, live) => {

@@ -195,6 +195,84 @@ test("an admin can recheck the count for earlier decisions without reloading the
   ]);
 });
 
+for (const expired of [false, true]) {
+  test(`returning to the queue during an older poll keeps earlier decisions current (cache ${expired ? "expired" : "shared"})`, async ({
+    page,
+  }) => {
+    await page.clock.install();
+    await installApi(page);
+    await page.route("**/v1/conflicts.list", (r) =>
+      r.fulfill({ json: { rows: [], total: 0, open_conflicts: 0, next_before_version: null } }),
+    );
+    let polls = 0,
+      release = () => {};
+    const resume = new Promise<void>((r) => {
+      release = r;
+    });
+    await page.route("**/v1/namespace.worklist", async (r) => {
+      const body = posted(r);
+      const kinds = body.kinds as string[] | undefined;
+      if (!body.count_only || !kinds) return r.fallback();
+      const target = kinds.includes("names_replaced");
+      const single = kinds.length === 1;
+      const poll = target && !single ? ++polls : 0;
+      if (poll === 2) await resume;
+      if (poll > 2)
+        return r.fulfill({ status: 403, json: { detail: { code: "AUTH_INSUFFICIENT", message: "Restricted." } } });
+      return r.fulfill({
+        json: {
+          kinds: kinds.map((kind) => {
+            const groups = single ? 2 : poll === 2 ? 7 : 0;
+            return kind === "names_replaced"
+              ? { kind, total: groups * 3, groups_total: groups, capped: poll === 1, settle_role: "writer" }
+              : { kind, total: kind === "conflict" ? 1 : 0, settle_role: "admin" };
+          }),
+        },
+      });
+    });
+    await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=conflicts`);
+    const controls = page.getByRole("navigation", { name: "Sections" });
+    const queue = controls.getByRole("link", { name: /Review queue/ });
+    const badge = queue.getByRole("img", { name: /items? you can decide/ });
+    const retry = page.getByRole("button", { name: "Recheck count", exact: true });
+    const tab = page.getByRole("tab", { name: /Upstream changes/ });
+    await expect(retry).toBeVisible();
+    await expect(badge).toHaveText("1");
+    for (let i = 0; i < 5; i++) await page.clock.fastForward(60010);
+    await expect.poll(() => polls).toBe(2);
+    const older = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/v1/namespace.worklist") &&
+        res.request().postDataJSON().kinds?.length > 1 &&
+        res.request().postDataJSON().kinds.includes("names_replaced") &&
+        res.status() === 200,
+    );
+    try {
+      await retry.click();
+      await expect(tab).toHaveText(/Upstream changes\s*2/);
+      await expect(badge).toHaveText("3");
+      await controls.getByRole("link", { name: "Memories", exact: true }).click();
+      await expect(page.getByRole("heading", { level: 1, name: "Memories" })).toBeVisible();
+      if (expired) await page.clock.fastForward(26000);
+      await queue.click();
+      await expect(page.getByRole("heading", { level: 1, name: "Review queue" })).toBeVisible();
+      if (expired) await expect(page.getByText(/Queue counts are unavailable/)).toBeVisible();
+    } finally {
+      release();
+    }
+    await older;
+    await page.waitForLoadState("networkidle");
+    expect(polls).toBe(expired ? 3 : 2);
+    if (expired) {
+      await expect(badge).toHaveCount(0);
+      await expect(tab).toHaveText("Upstream changes");
+    } else {
+      await expect(badge).toHaveText("3");
+      await expect(tab).toHaveText(/Upstream changes\s*2/);
+    }
+  });
+}
+
 for (const width of [320, 390]) {
   test(`duplicate keys that differ at the end stay readable at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 });
@@ -247,6 +325,31 @@ for (const width of [320, 390]) {
         const action = page.getByRole("button", { name, exact: true });
         await expect(action).toBeInViewport({ ratio: 1 });
       }
+      const menu = page.getByRole("button", { name: "Actions for " + copy.memory_key, exact: true });
+      const removeOriginal = copy.memory_id === "first";
+      await menu.click();
+      const item = page.getByRole("menuitem", {
+        name: removeOriginal ? "Delete original…" : "Delete this copy…",
+        exact: true,
+      });
+      await expect(item).toBeVisible();
+      expect(await item.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await item.click();
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toContainText(removeOriginal ? "Delete the original?" : "Delete this copy?");
+      for (const text of [
+        prefix + "original",
+        copy.memory_key,
+        copy.agent,
+        "dispatcher",
+        "ID original",
+        "ID " + copy.memory_id,
+      ])
+        await expect(dialog).toContainText(text);
+      await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+      expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await expect(dialog).toBeHidden();
     }
     expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
   });

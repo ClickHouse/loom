@@ -794,6 +794,8 @@ export interface AppState {
    *  (`readReviewCounts`): the sidebar's badge and the page's tabs draw the same answer.
    *  `failed` when that read failed. */
   reviewWork: Record<string, ReviewSnapshot | "failed">;
+  /** Start order of each namespace's last settled poll, including failed polls. */
+  reviewPolls: Record<string, number>;
   inspect: (
     memoryKey: string | null,
     opts?: {
@@ -1026,6 +1028,7 @@ export const useStore = create<AppState>((set, get) => ({
   runsNeedYou: null,
   reviewDecisions: 0,
   reviewWork: {},
+  reviewPolls: {},
   inspect: (inspectedMemoryKey, opts) => {
     const { identity, deniedNamespace } = get();
     // A memory opens in the namespace the page reads (the palette searches that one): a
@@ -1112,8 +1115,7 @@ export function reviewDecided(): void {
 }
 
 interface ReviewSnapshot extends ReviewWork {
-  /** Order in which the whole poll and the separate count of earlier decisions started. */
-  poll?: number;
+  /** Start order of the separate check for earlier decisions. */
   earlierCheck?: number;
 }
 
@@ -1165,15 +1167,18 @@ export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promi
     if (state.reviewDecisions !== asked) return;
     const held = state.reviewWork[scope];
     const prior = held === "failed" ? null : held;
-    if (prior?.poll && prior.poll >= poll) return;
-    let next: ReviewSnapshot | "failed" = work === "failed" ? work : { ...work, poll };
+    if ((state.reviewPolls[scope] ?? 0) >= poll) return;
+    let next: ReviewSnapshot | "failed" = work;
     if (prior?.earlierCheck && prior.earlierCheck > poll) {
       if (next === "failed") return;
       if (!next.hidden.includes("names_replaced")) {
         next = withEarlierCount(next, prior.earlierCheck, prior.counts.names_replaced);
       }
     }
-    useStore.setState({ reviewWork: { ...state.reviewWork, [scope]: next } });
+    useStore.setState({
+      reviewWork: { ...state.reviewWork, [scope]: next },
+      reviewPolls: { ...state.reviewPolls, [scope]: poll },
+    });
   };
   return request.then(
     (work) => {

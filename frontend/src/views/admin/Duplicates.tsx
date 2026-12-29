@@ -166,7 +166,7 @@ function MemoryDuplicates({
           <CopyCount groups={list.rows} />
           {list.rows.slice(0, visible).some((c) => c.canonical_key && c.duplicates.length > 0) && (
             <p className="mb-2 text-sm text-text-muted">
-              Loom keeps the canonical memory in search. Open a copy to compare both texts.
+              The original is the canonical memory Loom keeps in search. Open a copy to compare both texts.
             </p>
           )}
           <CapNote shown={list.rows.length} />
@@ -244,19 +244,21 @@ function MemoryCluster({
   }
 
   const others = cluster.dup_count - 1;
-  const decide = async (duplicateId: string, duplicateKey: string, decision: MemoryDuplicateDecision) => {
+  const decide = async (copy: MemoryDuplicateCluster["duplicates"][number], decision: MemoryDuplicateDecision) => {
     // Keeping one of the two deletes the other; it can be restored for 14 days.
     if (decision !== "keep_both") {
       const keepsDuplicate = decision === "keep_duplicate";
       const orphaned =
         keepsDuplicate && others > 0
-          ? ` ${others === 1 ? "The other duplicate of it loses its" : `The other ${others} duplicates of it lose their`} canonical; Repair orphaned duplicates brings them back.`
+          ? ` ${others === 1 ? "The other copy loses its" : "The other " + others + " copies lose their"} link to the original. Use Repair orphaned duplicates to bring ${others === 1 ? "it" : "them"} back.`
           : "";
-      const deleted = keepsDuplicate ? cluster.canonical_key : duplicateKey;
-      const resting = restingNow(scope, [deleted]);
+      const original = `${cluster.canonical_key} (${cluster.canonical_agent || "Unnamed writer"}, ID ${cluster.canonical_id})`;
+      const duplicate = `${copy.memory_key || "Unnamed memory"} (${copy.agent || "Unnamed writer"}, ID ${copy.memory_id})`;
+      const [removed, kept] = keepsDuplicate ? [original, duplicate] : [duplicate, original];
+      const resting = restingNow(scope, [keepsDuplicate ? cluster.canonical_key : copy.memory_key]);
       const ok = await confirmAction({
-        title: `Delete ${deleted}?`,
-        message: `It can be restored for 14 days from Memories → Recently deleted.${orphaned}${
+        title: keepsDuplicate ? "Delete the original?" : "Delete this copy?",
+        message: `Delete ${removed}. Keep ${kept}. Restore the deleted memory within 14 days from Memories → Recently deleted.${orphaned}${
           resting ? ` ${deleteAdds(resting.n)}` : ""
         }`,
         confirmLabel: "Delete",
@@ -266,7 +268,7 @@ function MemoryCluster({
     }
     setWorking(true);
     try {
-      const result = await resolveMemoryDuplicate(scope, cluster, duplicateId, decision);
+      const result = await resolveMemoryDuplicate(scope, cluster, copy.memory_id, decision);
       if (decision === "keep_duplicate" && !result.canonical_tombstoned) {
         // Rewritten or deleted since the call read it: the pair is settled all the same.
         toast(`${cluster.canonical_key} changed or was deleted meanwhile; this did not delete it`, "error");
@@ -284,7 +286,7 @@ function MemoryCluster({
     <li>
       <Panel>
         <p className="text-xs text-text-muted [overflow-wrap:anywhere]">
-          {cluster.dup_count + 1} memories · Canonical{" "}
+          {cluster.dup_count + 1} memories · Original{" "}
           <span className="font-mono text-text">{cluster.canonical_key}</span> · {cluster.canonical_agent}
           {cluster.dup_count > cluster.duplicates.length &&
             ` · ${cluster.duplicates.length} of its ${cluster.dup_count} duplicates shown`}
@@ -322,7 +324,7 @@ function DuplicateRow({
   beginLookup: () => AbortSignal;
   duplicate: MemoryDuplicateCluster["duplicates"][number];
   busy: boolean;
-  decide: (duplicateId: string, duplicateKey: string, decision: MemoryDuplicateDecision) => Promise<void>;
+  decide: (copy: MemoryDuplicateCluster["duplicates"][number], decision: MemoryDuplicateDecision) => Promise<void>;
 }) {
   const [comparing, setComparing] = useState(false);
   const controls = useRef<HTMLDivElement>(null);
@@ -358,7 +360,7 @@ function DuplicateRow({
           htmlType="button"
           disabled={busy}
           aria-label={`Keep both: ${d.memory_key}`}
-          onClick={() => void decide(d.memory_id, d.memory_key, "keep_both")}
+          onClick={() => void decide(d, "keep_both")}
         >
           Keep both
         </Button>
@@ -366,16 +368,16 @@ function DuplicateRow({
           name={d.memory_key}
           items={[
             {
-              label: `Keep this one, delete ${cluster.canonical_key}`,
+              label: "Delete original…",
               disabled: busy,
               danger: true,
-              onSelect: () => void decide(d.memory_id, d.memory_key, "keep_duplicate"),
+              onSelect: () => void decide(d, "keep_duplicate"),
             },
             {
-              label: `Keep ${cluster.canonical_key}, delete this one`,
+              label: "Delete this copy…",
               disabled: busy,
               danger: true,
-              onSelect: () => void decide(d.memory_id, d.memory_key, "keep_canonical"),
+              onSelect: () => void decide(d, "keep_canonical"),
             },
           ]}
         />
@@ -387,7 +389,7 @@ function DuplicateRow({
             scope={scope}
             memoryId={cluster.canonical_id}
             memKey={cluster.canonical_key}
-            label="Canonical"
+            label="Original"
             refocus={refocus}
           />
           <MemoryText
