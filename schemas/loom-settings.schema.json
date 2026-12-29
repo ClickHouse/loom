@@ -3292,11 +3292,53 @@
           "type": "string",
           "description": "Content namespaces' embedding provider under the Postgres authority (docs/architecture/content-shards.md#the-content-embedder): \"\" is the embedding provider, cut to content_embedding_model's prefix; \"compatible\" is the OpenAI-compatible endpoint at content_embedding_base_url serving that model."
         },
+        "content_exhaustive_rows": {
+          "default": 1100000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Code rows a namespace's slice of a shard holds under a model before it is trained into IVF lists; at or below it the slice keeps one list (docs/architecture/content-shards.md#training). Its rule: the largest count whose exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at least 0.995. The default is an estimate of it."
+        },
+        "content_list_min_rows": {
+          "default": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Fewest sample vectors a trained list keeps: a training merges a smaller list into its nearest, so no centre is one chunk's vector."
+        },
+        "content_list_rows": {
+          "default": 355,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Code rows a slice's IVF list holds at its training: a training gives the slice its rows over this many lists, fewer when its sample cannot hold them."
+        },
         "content_model_switches": {
           "default": 4,
           "minimum": 1,
           "type": "integer",
           "description": "Content namespaces of the cell that change embedding model at once (docs/architecture/content-shards.md#a-change-of-model): each holds both models' vectors and codes on its shards until its switch ends."
+        },
+        "content_relist_page_rows": {
+          "default": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Code rows a training's re-list, a centre recompute and a coverage check read at a time, with their int8 vectors."
+        },
+        "content_retrain_growth": {
+          "default": 2.0,
+          "exclusiveMinimum": 1,
+          "type": "number",
+          "description": "How many times its rows at training a trained slice holds before it is trained again, which bounds the rows a search scans to that many times the trained size."
+        },
+        "content_training_check_seconds": {
+          "default": 600.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds between a slice's training checks, each started by a batch of its namespace's lowest writer bucket on the shard, or at the end of this window for a batch inside it: a check counts the slice's code rows."
+        },
+        "content_training_sample_rows": {
+          "default": 1048576,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most vectors a training's sample holds, as int8 values in memory: 1 GiB at 1,024 dimensions. A training gives a slice at most one list per 76 of them. A server's processes run one sample and k-means at a time, which hold the sample and about half as much again: keep that within the memory a pod spares beside its web processes."
         },
         "content_writer_batch_seconds": {
           "default": 10.0,

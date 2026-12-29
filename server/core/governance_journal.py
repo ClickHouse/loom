@@ -633,6 +633,29 @@ _PATHS: dict[str, PathRule] = {
             "search's candidates, and the head check decides what is served"
         ),
     ),
+    # A content slice's training deleting every generation of a model's space but the one
+    # it keeps (`vector_codes.delete_centres_but`, `delete_codes_but`).
+    "knowledge.vector_training": PathRule(
+        "housekeeping",
+        frozenset({"content.vector_centres", "content.vector_codes"}),
+        "worker",
+        reason=(
+            "deletes the centres and code rows of a generation no search reads: the one a "
+            "training replaced once the next is complete, or one a stopped training left "
+            "incomplete; the generation kept holds a code row of every chunk"
+        ),
+    ),
+    # A content slice's centre recompute replacing its centres (`vector_codes.replace_centres`).
+    "knowledge.centre_recompute": PathRule(
+        "housekeeping",
+        frozenset({"content.vector_centres"}),
+        "worker",
+        reason=(
+            "deletes the centre rows a recompute replaced with the unit means of what their "
+            "lists keep, after inserting the new ones: a centre is derived from the code "
+            "rows, which stay"
+        ),
+    ),
     "reembed.delete_old": PathRule(
         "housekeeping",
         frozenset(

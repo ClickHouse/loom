@@ -121,8 +121,7 @@ sources run only where the pass is deployment-wide: on the pod that holds a fres
 deployment lease, asked again before each source, and in every process where the sync is
 not sharded. A pod that leaves such work to the holder does not idle while there is any,
 so a pod the lease moves to, whose sync loop runs on, takes it within one sync interval.
-A process mines only the sources it turned, and judges its sync leg without the sources
-it left to another process
+A process judges its sync leg without the sources it left to another process
 ([source failures](../features/knowledge.md#source-failures-and-the-workers-health)).
 Turns of one namespace that start together, up to the concurrency on each process that
 syncs, queue on its sources lease at their start and at their state write, and wait up to
@@ -131,8 +130,8 @@ syncs, queue on its sources lease at their start and at their state write, and w
 Each turn has its own document budget, `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`
 (500 by default): the files it fetches and writes and the documents it retires, an
 unchanged listed file not counted. A turn that reaches it ends with `cut_reason`
-`documents` and leaves the others running. The pass's retirement of removed sources and
-its mining share one more budget of that size. A turn handles its listed items newest
+`documents` and leaves the others running. The pass's retirement of removed sources has
+one more budget of that size. A turn handles its listed items newest
 first, by their revision time: a turn cut at its budget has written the newest, and the
 next turn, which lists again, starts at the newest it did not write, so an item edited
 during a backfill moves to the front and is stored at its new revision. The first full
@@ -148,7 +147,7 @@ had one.
 **A pass a dependency outage holds.** While the process holds the embedder or a store
 ([a dependency that is down](failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)),
 a sync pass starts no turn, mirrored or not, and one that the hold met midway starts no
-further turn and mines nothing; the request worker starts no prompt turn either. The
+further turn; the request worker starts no prompt turn either. The
 pass marks itself behind, so the next one runs after
 `LOOM_KNOWLEDGE_SOURCE_SYNC_HELD_INTERVAL_SECONDS` (60 s; 10 to 300), not the sync
 interval or the idle interval: the first turn after the dependency recovers starts at
@@ -224,12 +223,12 @@ hold is one sync interval after a turn that served a request and found nothing t
 write; `sync_now`, `update` and `loom knowledge sync --full` end it
 ([the hold](source-push.md#from-a-delivery-to-a-turn)). The turn is the poll pass's (`_sync_one`), recorded under the request worker's name, so a
 source's state, counts and documents are what a poll turn writes. It is a reduced turn:
-the archive import legs of the request worker's pass share 30 s, a GitHub source lists
-only the boards whose last listing started a sync interval before, and all such turns of
-a process handle `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN` documents per sync
-interval between them, one turn's budget. So the source's next poll turn does not wait
-half a sync interval on a workers pod: the turn records `prompt_synced_at` beside
-`last_synced_at`, and a pod does not count it as a recent turn. A poll turn clears a
+the archive import legs of the request worker's pass share 30 s, a GitHub prompt turn
+lists only the boards whose last listing started a sync interval before, and all such
+turns of a process handle `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN` documents per
+sync interval between them, one turn's budget. So the source's next poll turn does not
+wait half a sync interval on a workers pod: the prompt turn records `prompt_synced_at`
+beside `last_synced_at`, and a pod does not count it as a recent turn. A poll turn clears a
 pending marker at its start, so a request the poll pass served starts no second turn. A
 source whose last turn failed gets no marker and no early turn: its provider sees no more
 requests than polling sends. The marker is latency only: with the worker stopped, a
@@ -8020,15 +8019,15 @@ writes sends nothing from this one (`source_state_notices.record`).
 
 ClickHouse, additive migrations:
 
-| Table                              | Key                                                           | Holds                                                                                                                                                                                                                                                                                                                                                                       |
-| ---------------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.knowledge_sources` (columns) | `(org, namespace, name)`                                      | `source_kind`, `credential_mode` (default `shared`), `access` (default `namespace`), `owner_subject`, `items_json`, `options_json` (a crawl's `directory_subject` and `subjects`; `mine_decisions: false` on a shared source whose mining is off; a shared native source's `kind_options`, a Drive source's `rolling_days` and `rolling_rederive` among them), `secret_enc` |
-| `loom.knowledge_mirrors`           | `(org, namespace, mirror)`                                    | `deleted` (written once a namespace erasure or the mirror-erase command has erased the mirror); at most one live mirror per namespace                                                                                                                                                                                                                                       |
-| `loom.knowledge_mirror_latch`      | one row                                                       | `set_at`: the deployment once had the switch on; the mirror-erase command deletes it last. It holds no memory content. Under the Postgres authority it is a Postgres row, which also holds the boot copy's `keeper_copied_at`, and the erase clears `set_at` and keeps the row ([the latch under the Postgres authority](#the-latch-under-the-postgres-authority)).         |
-| `loom.documents` (column)          | as today; in a mirror `source_uri` is `<address>#<source id>` | `access_json`: a mirrored document's permission list (`emails`, `owner`, `groups`, `domains`, `anyone`, `unread`); empty elsewhere; under the Postgres authority it rides in the head's `row` jsonb, no migration                                                                                                                                                           |
-| `loom.knowledge_source_listings`   | `(org, namespace, source_id)`                                 | `name`, `started_at` (the start of the source's last complete listing), `version`; `namespace` is the mirror                                                                                                                                                                                                                                                                |
-| `loom.knowledge_group_members`     | `(org, namespace, source_id, group)`                          | `name`, `members`, `read_at`, `deleted`, `version`; `namespace` is the mirror                                                                                                                                                                                                                                                                                               |
-| `loom.connected_accounts`          | `(org, subject, kind)`                                        | `connection_id`, `account_id`, `workspace_id`, `account_email_enc`, `scopes`, `credential_enc`, `active`, `refresh_id`, `connected_at`, `disconnected_at`, `version`                                                                                                                                                                                                        |
+| Table                              | Key                                                           | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.knowledge_sources` (columns) | `(org, namespace, name)`                                      | `source_kind`, `credential_mode` (default `shared`), `access` (default `namespace`), `owner_subject`, `items_json`, `options_json` (a crawl's `directory_subject` and `subjects`; `mine_decisions: false` on a shared source whose mining is off, and `mining_enabled_at` on one an admin turned mining on for while it was rolling; a shared native source's `kind_options`, a Drive source's `rolling_days` and `rolling_rederive` among them), `secret_enc` |
+| `loom.knowledge_mirrors`           | `(org, namespace, mirror)`                                    | `deleted` (written once a namespace erasure or the mirror-erase command has erased the mirror); at most one live mirror per namespace                                                                                                                                                                                                                                                                                                                          |
+| `loom.knowledge_mirror_latch`      | one row                                                       | `set_at`: the deployment once had the switch on; the mirror-erase command deletes it last. It holds no memory content. Under the Postgres authority it is a Postgres row, which also holds the boot copy's `keeper_copied_at`, and the erase clears `set_at` and keeps the row ([the latch under the Postgres authority](#the-latch-under-the-postgres-authority)).                                                                                            |
+| `loom.documents` (column)          | as today; in a mirror `source_uri` is `<address>#<source id>` | `access_json`: a mirrored document's permission list (`emails`, `owner`, `groups`, `domains`, `anyone`, `unread`); empty elsewhere; under the Postgres authority it rides in the head's `row` jsonb, no migration                                                                                                                                                                                                                                              |
+| `loom.knowledge_source_listings`   | `(org, namespace, source_id)`                                 | `name`, `started_at` (the start of the source's last complete listing), `version`; `namespace` is the mirror                                                                                                                                                                                                                                                                                                                                                   |
+| `loom.knowledge_group_members`     | `(org, namespace, source_id, group)`                          | `name`, `members`, `read_at`, `deleted`, `version`; `namespace` is the mirror                                                                                                                                                                                                                                                                                                                                                                                  |
+| `loom.connected_accounts`          | `(org, subject, kind)`                                        | `connection_id`, `account_id`, `workspace_id`, `account_email_enc`, `scopes`, `credential_enc`, `active`, `refresh_id`, `connected_at`, `disconnected_at`, `version`                                                                                                                                                                                                                                                                                           |
 
 This is an authentication control registry, keyed by canonical sign-in owner across
 namespaces, like the sign-in and revocation registries. It is not a memory-content row:

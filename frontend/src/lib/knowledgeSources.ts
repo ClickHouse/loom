@@ -1011,9 +1011,9 @@ export interface KnowledgeSource {
   /** How many documents the source's exclusion list keeps out of it; 0 for a source with
    *  no list and for a list the server cannot read. Absent from an older server. */
   excluded?: number;
-  /** Whether decisions are mined from the source's documents; false on a mirrored or
-   *  rolling Drive source, which is never mined. An assigned source reads its controls'
-   *  switch. Absent from an older server. */
+  /** Whether decisions are mined from the source's documents; false on a mirrored source,
+   *  which is never mined, and on a rolling Drive source until an admin turns mining on for
+   *  it. An assigned source reads its controls' switch. Absent from an older server. */
   mine_decisions?: boolean;
   /** The source's decision mining, to a caller shown its sync block: the one view the
    *  card's Decision mining block prints. Absent from an older server. */
@@ -1246,10 +1246,18 @@ export const ROLLING_DAYS_PROBLEM = `Rolling window: ${ROLLING_DAYS_MIN} to ${RO
 export const ROLLING_REDERIVE_LABEL = "Re-derive copies within the window";
 export const ROLLING_REDERIVE_HELP =
   "On: each copy is fetched and derived again before its window ends. Off: no copy is derived again; one changes only when its file does.";
-/** Why a rolling source has no mining switch. */
-export const ROLLING_NOT_MINED = "Off: rolling sources are not mined";
 /** Why a source kept in the namespace's mirror has no mining switch. */
 export const MIRRORED_NOT_MINED = "Off: sources kept for their members or attendees are not mined";
+/** Why a source whose Who reads pick is other than collection-wide has no mining switch:
+ *  the server's refusal (`mining.NOT_SHOWN_TO_ALL`). */
+export const NOT_SHOWN_TO_ALL_NOT_MINED =
+  "Off: decisions are mined only from a source shown to every reader of its namespace";
+/** The shortest window a rolling source is mined with: the server refuses mining below it. */
+export const ROLLING_MINING_MIN_DAYS = 4;
+/** What the mining switch of a rolling source does, under it. */
+export const ROLLING_MINING_HELP = `On: decisions and what is derived from them are purged with the window, even when confirmed. Needs a window of at least ${ROLLING_MINING_MIN_DAYS} days.`;
+/** A rolling source's mining, in its details. */
+export const ROLLING_MINED_LINE = "On: decisions purged with the window, even when confirmed";
 /** A connected or crawl Drive source's window: the defaults, which it cannot change. */
 export const ROLLING_DEFAULT_LINE = `Copies re-derived before they are ${ROLLING_DEFAULT_DAYS} days old: the default for this source type`;
 
@@ -1318,6 +1326,14 @@ export function rollingDaysValid(text: string, attested = false): boolean {
 /** Whether a source holds a terms attestation, as its entry says. */
 export function termsAttested(s: Pick<KnowledgeSource, "terms_attested_at">): boolean {
   return !!s.terms_attested_at;
+}
+
+/** Whether a source's copies are under a rolling window, as the server's `rolling_of`
+ *  reads it: a rolling source that sets `rolling_days`, or holds no terms attestation. */
+export function underWindow(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options" | "terms_attested_at">,
+): boolean {
+  return isRolling(s) && (typeof s.kind_options?.rolling_days === "number" || !termsAttested(s));
 }
 
 /** A Drive source's terms, as its details say them: the limit on how long a derived copy
@@ -4422,6 +4438,9 @@ export interface SourceForm {
   /** Shared credential only: whether decisions are mined from the documents; the default
    *  for the source's origin sends nothing. */
   mineDecisions: MiningChoice;
+  /** Shared rolling source only: whether an admin turned mining on, which is off for a new
+   *  source: a rolling source is mined only when sent on. */
+  mineRolling: boolean;
   /** Shared credential only: the repository its documents describe (`repoValue`); "" none. */
   repo: string;
   /** Shared credential only: whether its documents are to be tagged `author:<name>`. */
@@ -4468,19 +4487,22 @@ export function linearTeams(f: SourceForm): boolean {
 }
 
 /** Why the new shared source the form adds is never mined, shown in place of its mining
- *  control, whose choice the add then leaves out: a rolling source, or one kept in the
- *  namespace's mirror (private channels or teams for their members, meetings for their
- *  attendees); "" when it may be mined. */
+ *  control, whose choice the add then leaves out, rolling or not: a Who reads pick other
+ *  than collection-wide, or one kept in the namespace's mirror (private channels or teams
+ *  for their members, meetings for their attendees); "" when it may be mined. */
 export function addedNotMined(f: SourceForm): string {
-  if (isRolling({ kind: f.kind })) return ROLLING_NOT_MINED;
+  if (f.access !== "" && f.access !== "namespace") return NOT_SHOWN_TO_ALL_NOT_MINED;
   const members = f.kind === "slack" ? f.privateChannels === "members" : linearTeams(f) && f.privateTeams === "members";
   return members || attendeesOnly(f) ? MIRRORED_NOT_MINED : "";
 }
 
 /** The `mine_decisions` an add sends: the switch for On and Off, none for the default for
- *  the source's origin or for a source never mined. */
+ *  the source's origin or for a source never mined. A rolling source takes no default: it
+ *  sends true when its own switch is on, and nothing otherwise. */
 function addMiningBody(f: SourceForm): { mine_decisions?: boolean } {
-  return f.mineDecisions === "default" || addedNotMined(f) ? {} : { mine_decisions: f.mineDecisions === "on" };
+  if (addedNotMined(f)) return {};
+  if (isRolling({ kind: f.kind })) return f.mineRolling ? { mine_decisions: true } : {};
+  return f.mineDecisions === "default" ? {} : { mine_decisions: f.mineDecisions === "on" };
 }
 
 /** Whether the form sends an app's client credentials: a shared tracker source whose
@@ -4660,6 +4682,7 @@ export function emptySourceForm(): SourceForm {
     clientId: "",
     clientSecret: "",
     mineDecisions: "default",
+    mineRolling: false,
     repo: "",
     authorTags: "default",
     comments: false,
@@ -5942,16 +5965,16 @@ export function sourceFormFingerprint(f: SourceForm): string {
   // keeping it beside another registration are what was checked: changing them keeps the
   // check. A slack source's private access is: the check reads other scopes and channels
   // for it, and its notice names who finds the copies. So is a tracker source's: who reads
-  // the copies, which the check answers, follows from it.
+  // the copies, which the check answers, follows from it. The Who reads pick is made from
+  // the check's own offers: a pick keeps the check, with the mining switch a pick other
+  // than collection-wide leaves out of the add (`addedNotMined`).
   const {
     members_notified: _,
     recording_links: __,
     kind_options: ___,
     duplicate_reason: _____,
-    // The Who reads pick is made from the check's own offers: a pick keeps the check.
-    access: ______,
     ...checked
-  } = sourceAddBody("", "", f, true) as Record<string, unknown>;
+  } = sourceAddBody("", "", { ...f, access: "" }, true) as Record<string, unknown>;
   if (checked.config && typeof checked.config === "object") {
     // A recording source's statement is not what was checked either.
     const { participants_notified: ____, ...config } = checked.config as Record<string, unknown>;

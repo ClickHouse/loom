@@ -2565,16 +2565,19 @@ class KnowledgeSourceSync(BaseModel):
     # refused (a read or write it needed was refused for a reason of the moment, or
     # failed), out_of_time (its model reads ran past the pass's read deadline),
     # too_large_for_pass (it ran out of a whole pass's read time) or failed:<error>; or why
-    # documents wait: not_searchable (their chunks are not searchable yet),
+    # documents wait: not_searchable (their chunks are not searchable yet), rolling_due (a
+    # rolling copy whose decisions would come due too soon waits for its next derivation),
+    # rolling_unrecorded (a rolling copy waits for a later turn to record its revision),
     # facets_pending (their facets are not derived at their revision yet, for a source
     # with exclusion rules), pending_notice or no_entry (a chat channel's members were not
     # told that a model reads it), over_cap, switched_off, switch_unread, no_model, held,
     # label:<reason> (label:rollout_incomplete until every live build stores a decision's
     # label and keeps its removals on its record, label:derivation_pending until the label
     # state can be read, label:document_revised for a document written again while the run
-    # read it) or rederiving (a decision a candidate would be placed onto is being stated
-    # again after a privacy removal); or why documents are queued: budget (the source's
-    # daily mining budget is spent) or paused (it is 0). '' when none.
+    # read it, or a rolling copy derived again since the worker recorded its revision) or
+    # rederiving (a decision a candidate would be placed onto is being stated again after
+    # a privacy removal); or why documents are queued: budget (the source's daily mining
+    # budget is spent) or paused (it is 0). '' when none.
     extract_error: str = ""
     identities: KnowledgeSourceIdentities | None = Field(
         default=None,
@@ -3415,8 +3418,9 @@ class KnowledgeSourceEntry(BaseModel):
     uri_prefix: str = ""
     # Whether decisions are mined from the source's documents: a source shown to every
     # reader of its namespace, native or assigned to a worker (mapped, table and push
-    # sources included), with mining turned on. A connected or crawl source is mirrored
-    # and never mined, nor is a rolling Drive source.
+    # sources included), with mining turned on, and a rolling Drive source only once an
+    # admin turned mining on for it. A connected or crawl source is mirrored and never
+    # mined.
     mine_decisions: bool = False
     mining: KnowledgeSourceMiningView | None = Field(
         default=None,
@@ -4022,7 +4026,10 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     mine_decisions: bool | None = Field(
         None,
         description="Shared credential only: whether decisions are mined from the source's "
-        "documents; null takes the default for the source's origin, reported in `applied`.",
+        "documents; null takes the origin's default (reported in `applied`), and a rolling "
+        "gdrive source, mined only when sent true with a rolling_days window of at least 4 "
+        "days, has its decisions, confirmed or not, and the rows derived from them purged "
+        "with that window.",
     )
     mining: KnowledgeSourceMiningOptions | None = Field(
         None,
@@ -4510,10 +4517,12 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "unchanged. A source shown to every reader of its namespace mines, native or assigned "
         "to a worker (mapped, table and push sources included); a connected or crawl source "
         "is mirrored and never mined. false stops mining from the next document and leaves "
-        "the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source and "
-        "a rolling gdrive source. For a source assigned to a worker it is sent with no other "
-        "change but `mining`, by a namespace admin, and answers 503 rollout_incomplete until "
-        "every Loom process mines with the decision mining worker.",
+        "the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source. A "
+        "rolling gdrive source is mined only once true is sent for it, with a rolling_days "
+        "window of at least 4 days: its decisions, confirmed or not, and the rows derived "
+        "from them are purged with the window. For a source assigned to a worker it is sent "
+        "with no other change but `mining`, by a namespace admin, and answers 503 "
+        "rollout_incomplete until every Loom process mines with the decision mining worker.",
     )
     mining: KnowledgeSourceMiningOptions | None = Field(
         None,
@@ -5301,8 +5310,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     uri_prefix: str = ""
     # Whether decisions are mined from the source's documents: a source shown to every
     # reader of its namespace, native or assigned to a worker (mapped, table and push
-    # sources included), with mining turned on. A connected or crawl source is mirrored
-    # and never mined, nor is a rolling Drive source.
+    # sources included), with mining turned on, and a rolling Drive source only once an
+    # admin turned mining on for it. A connected or crawl source is mirrored and never
+    # mined.
     mine_decisions: bool = False
     mining: KnowledgeSourceMiningView | None = Field(
         default=None,

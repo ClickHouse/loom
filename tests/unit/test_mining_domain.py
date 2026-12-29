@@ -48,10 +48,14 @@ def test_a_native_source_mines_by_its_row_switch() -> None:
     assert not mining.mines(_native(active=False), "")
 
 
-def test_a_rolling_source_is_refused_with_why() -> None:
+def test_a_rolling_source_mines_only_once_an_admin_turned_mining_on() -> None:
+    """Fails when a rolling source is refused, or mines by its stored switch alone."""
     rolling = _native(kind_options={})
-    assert mining.refusal(rolling) == mining.ROLLING_NOT_MINED
-    assert not mining.eligible(rolling) and not mining.mines(rolling, ON)
+    assert mining.refusal(rolling) == "" and mining.eligible(rolling)
+    assert not mining.mines(rolling, "") and not mining.served_mines(rolling)
+    turned_on = dataclasses.replace(rolling, mining_enabled_at=T0.isoformat())
+    assert mining.mines(turned_on, "") and mining.served_mines(turned_on)
+    assert not mining.mines(dataclasses.replace(turned_on, mine_decisions=False), "")
 
 
 def test_an_assigned_source_mines_by_its_controls_switch_alone() -> None:
