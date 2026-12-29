@@ -1225,18 +1225,18 @@ async def _scored(
     found nor reads as missed, and none of its names settles a set. No per-item decision,
     and no decision whose key's judged record carries a label (`MinedOn.carries_label`),
     pairs with any gold there. Every admin's read serves what carries no label, so the
-    first half is the same whoever reports. The
-    second, which the report answers its caller with, reads every item the caller's read
-    serves a head of, and so adds the per-item items whose copies the caller's list admits
-    (`adding`) and the items that carry a label the caller's label condition admits, the
-    per-item decisions of its mirror that quote them and that the caller is admitted to
-    (`decision_sample.per_item_on_items`), and the decisions whose judged record carries a
-    label and is the one the caller reads (`decision_sample.mined_on_items`); it is the
-    first when it adds none. A per-item item is a set of its own and the scope of its own gold,
-    so adding it changes no other item's pairs; an item that carries a label may share a
-    set, so its names settle that set in the second half alone. A per-item item the
-    caller's list refuses, or an item whose label the caller's condition leaves out, has
-    no head here, so neither its turn map nor its text is read."""
+    first half is the same whoever reports. The second, which the report answers its
+    caller with, reads every item the caller's read serves a head of, and so adds the
+    per-item items whose copies the caller's list admits (`adding`) and the items that
+    carry a label the caller's label condition admits, the per-item decisions of its
+    mirror that quote them and that the caller is admitted to
+    (`decision_sample.per_item_on_items`), and the decisions whose judged record carries
+    a label and is the one the caller reads (`decision_sample.mined_on_items`); it is the
+    first when it adds none. A per-item item is a set of its own and the scope of its own
+    gold, so adding it changes no other item's pairs; an item that carries a label may
+    share a set, so its names settle that set in the second half alone. A per-item item
+    the caller's list refuses, or an item whose label the caller's condition leaves out,
+    has no head here, so neither its turn map nor its text is read."""
     per_item_at = {ds.item_address(r) for r in rows if r["per_item"]}
     stored_heads = {
         a: h for a, h in caller_heads.items() if a not in carrying and a not in per_item_at

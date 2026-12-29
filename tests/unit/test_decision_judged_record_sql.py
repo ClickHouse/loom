@@ -3,74 +3,105 @@ on clickhouse-local, against `loom.memory_records` as schema.sql has it: the ext
 active record when it holds one at the key, else the first by writer, and of one writer's
 racing records the newest; a superseded record is never the one. The record `_active` takes
 from a reader's own read (`decision_sample._preferred`) is the same one for a reader who
-reads every record, and another one, which `mined_on_items` then drops, for a reader who
-does not read the judged record."""
+reads every record, and another one or none, which `mined_on_items` then drops, for a
+reader who does not read the judged record. Each key's rows are shaped so that the pick
+changes when the order loses the key it pins, in the statement or in `_preferred`; the
+last key, the record id, only in `_preferred`, as the statement reads a tie in sort-key
+order whether it orders by the id or not."""
 
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, NamedTuple
 
 import pytest
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.memory.app import decision_sample
+from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.store import records
-from server.memory.store.records import JudgedRecord
+from server.memory.store.records import DecisionRecord, JudgedRecord
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
-pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 ORG, NS = "acme", "policies"
 ENTRY = "finance#1:default_label"
-EXTRACTOR = ("loom-decisions", "-", "-")
+# A writer whose agent sorts before the extractor's, so that writer order alone does not
+# put the extractor's record first.
+ANN = ("analyst", "ann", "-")
 ALICE, BOB = ("reviewer", "alice", "-"), ("reviewer", "bob", "-")
+AT = datetime.min.replace(tzinfo=UTC)
 COLUMNS = (
     "org, namespace, schema_name, memory_key, record_id, identity_agent, user_id, session_id, "
     "status, version, reach_removed"
 )
 
 
+class _Record(NamedTuple):
+    key: str
+    n: int
+    writer: tuple[str, str, str]
+    version: int
+    status: str = "active"
+    removed: tuple[str, ...] = ()
+
+
+RECORDS = [
+    # The extractor's record, carrying the removal, beside another writer's that sorts
+    # first by writer and has the higher version: the extractor-first key alone picks it.
+    _Record("k1", 11, ANN, 9),
+    _Record("k1", 12, EXTRACTOR_WRITER, 1, removed=(ENTRY,)),
+    # No extractor's record: the first writer by name, whose record carries the removal,
+    # has the lower version and the larger id: the writer key alone picks it.
+    _Record("k2", 21, BOB, 2),
+    _Record("k2", 22, ALICE, 1, removed=(ENTRY,)),
+    # Two racing records of the extractor, the newer on the larger id: the version key
+    # alone picks it.
+    _Record("k3", 31, EXTRACTOR_WRITER, 1),
+    _Record("k3", 32, EXTRACTOR_WRITER, 5),
+    # The extractor's record was superseded: another writer's active one.
+    _Record("k4", 41, EXTRACTOR_WRITER, 9, status="superseded"),
+    _Record("k4", 42, BOB, 1),
+    # The key's only active record carries the removal.
+    _Record("k5", 51, EXTRACTOR_WRITER, 1, removed=(ENTRY,)),
+    # Two racing records of the extractor at one version: the smaller id, which pins
+    # `_preferred`'s last key when the read returns the larger first.
+    _Record("k6", 61, EXTRACTOR_WRITER, 3),
+    _Record("k6", 62, EXTRACTOR_WRITER, 3),
+]
+KEYS = sorted({r.key for r in RECORDS})
+
+
 def _rid(n: int) -> str:
     return f"00000000-0000-0000-0000-{n:012d}"
 
 
-def _row(
-    key: str,
-    n: int,
-    writer: tuple[str, str, str],
-    version: int,
-    *,
-    status: str = "active",
-    removed: tuple[str, ...] = (),
-) -> str:
-    agent, user_id, session_id = writer
+# The record each key is judged by, and whether it carries a label.
+JUDGED = {
+    "k1": JudgedRecord(_rid(12), True),
+    "k2": JudgedRecord(_rid(22), True),
+    "k3": JudgedRecord(_rid(32), False),
+    "k4": JudgedRecord(_rid(42), False),
+    "k5": JudgedRecord(_rid(51), True),
+    "k6": JudgedRecord(_rid(61), False),
+}
+
+
+def _row(r: _Record) -> str:
+    agent, user_id, session_id = r.writer
     return (
-        f"('{ORG}', '{NS}', 'decision', '{key}', '{_rid(n)}', '{agent}', '{user_id}', "
-        f"'{session_id}', '{status}', {version}, {list(removed)!r})"
+        f"('{ORG}', '{NS}', 'decision', '{r.key}', '{_rid(r.n)}', '{agent}', '{user_id}', "
+        f"'{session_id}', '{r.status}', {r.version}, {list(r.removed)!r})"
     )
 
 
-ROWS = [
-    # The extractor's record, carrying a removal, beside a newer one by another writer.
-    _row("k1", 11, ALICE, 9),
-    _row("k1", 12, EXTRACTOR, 1, removed=(ENTRY,)),
-    # No extractor's record: the first writer by name, whose record carries the removal.
-    _row("k2", 21, BOB, 1),
-    _row("k2", 22, ALICE, 2, removed=(ENTRY,)),
-    # Two racing records of the extractor: the newest.
-    _row("k3", 31, EXTRACTOR, 5),
-    _row("k3", 32, EXTRACTOR, 1),
-    # The extractor's record was superseded: another writer's active one.
-    _row("k4", 41, EXTRACTOR, 9, status="superseded"),
-    _row("k4", 42, BOB, 1),
-]
-KEYS = ["k1", "k2", "k3", "k4"]
 SETUP = (
     ddl("memory_records"),
     ddl("memory"),
-    f"INSERT INTO loom.memory_records ({COLUMNS}) VALUES {', '.join(ROWS)}",
+    f"INSERT INTO loom.memory_records ({COLUMNS}) VALUES {', '.join(map(_row, RECORDS))}",
 )
 
 
@@ -91,15 +122,25 @@ def _taken(monkeypatch: pytest.MonkeyPatch, unheld: tuple[str, ...]) -> dict[str
     return {key: r.record_id for (_, key), r in taken.items()}
 
 
+def test_preferred_takes_the_extractors_record_else_the_first_writers_newest() -> None:
+    """`_preferred` alone, over each key's active records in either order: it takes the
+    record each key is judged by, so a key dropped from it fails here."""
+    for key in KEYS:
+        active = [
+            DecisionRecord(r.key, "{}", AT, False, _rid(r.n), r.writer, version=r.version)
+            for r in RECORDS
+            if r.key == key and r.status == "active"
+        ]
+        for read in (active, active[::-1]):
+            assert min(read, key=decision_sample._preferred).record_id == JUDGED[key].record_id
+
+
+@needs_clickhouse
 def test_each_key_is_judged_by_the_extractors_record_else_the_first_writers_newest() -> None:
-    assert _judged() == {
-        "k1": JudgedRecord(_rid(12), True),
-        "k2": JudgedRecord(_rid(22), True),
-        "k3": JudgedRecord(_rid(31), False),
-        "k4": JudgedRecord(_rid(42), False),
-    }
+    assert _judged() == JUDGED
 
 
+@needs_clickhouse
 def test_a_reader_who_reads_every_record_takes_the_record_each_key_is_judged_by(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -110,13 +151,20 @@ def test_a_reader_who_reads_every_record_takes_the_record_each_key_is_judged_by(
     assert _taken(monkeypatch, ()) == judged
 
 
+@needs_clickhouse
 def test_a_reader_who_does_not_read_the_judged_record_takes_another_or_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Without the removal, the reader reads Alice's record at k1, which is not the one k1
-    is judged by, and no record at k2 but Bob's, which is not either: `mined_on_items`
-    keeps neither decision for it."""
+    """Without the removal, the reader reads Ann's record at k1 and Bob's at k2, neither
+    the one its key is judged by, and no record at k5: `mined_on_items` keeps none of the
+    three decisions for it."""
     judged = {key: j.record_id for key, j in _judged().items()}
     taken = _taken(monkeypatch, (ENTRY,))
-    assert taken == {"k1": _rid(11), "k2": _rid(21), "k3": _rid(31), "k4": _rid(42)}
-    assert {key for key in KEYS if taken[key] != judged[key]} == {"k1", "k2"}
+    assert taken == {
+        "k1": _rid(11),
+        "k2": _rid(21),
+        "k3": _rid(32),
+        "k4": _rid(42),
+        "k6": _rid(61),
+    }
+    assert {key for key in KEYS if taken.get(key) != judged[key]} == {"k1", "k2", "k5"}
