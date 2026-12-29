@@ -8,7 +8,9 @@ proposal's.
 
 A defect these fail on: a page that keeps or drops such a decision by the proposal's
 edge, so `has_check_flags` and `participant_mine` judge a source the served row never
-shows. Skips without the `clickhouse` binary."""
+shows. Each kind read from a decision row lists a row of the namespace's derived shadow
+the request's label condition admits, as the worklist counts it. Skips without the
+`clickhouse` binary."""
 
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope, naming
 from server.memory.store import review_queue as store
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -110,3 +113,46 @@ def test_a_decision_is_paged_by_its_own_source_never_its_proposals(kind: str) ->
     assert _page(kind, has_check_flags=True) == [own]
     assert _page(kind, has_check_flags=False) == [("decision:2", "slack://c2")]
     assert _page(kind, participant_mine=True) == [own]
+
+
+SHADOW = naming.shadow_of(NS)
+READ_SET = 7
+OWNER = "decision:owner:k-ana"
+# A writer's recorded decision whose row a labelled write stored in the shadow, its owner
+# tag carried; its record stays in the namespace, and a narrowing stated it again.
+SHADOW_SETUP = [
+    *TABLES,
+    ddl("memory_records"),
+    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+    " memory_type, value, version, memory_id, status, tags, label_set_id, input_namespaces)"
+    f" VALUES ('{ORG}', '{SHADOW}', 'writer', '-', '-', 'decision:9', 'decision',"
+    f" 'Decided.', 1, '{_id(9)}', 'active', ['{OWNER}'], {READ_SET}, ['r1#0'])",
+    "INSERT INTO loom.memory_records (record_id, org, namespace, schema_id, schema_name,"
+    " memory_key, identity_agent, status, version) VALUES"
+    f" ('{_id(90)}', '{ORG}', '{NS}', '{_id(91)}', 'decision', 'decision:9', 'writer',"
+    " 'active', 1)",
+    "INSERT INTO loom.decision_rederivations (org, namespace, agent, memory_key, record_id,"
+    " removal_id, cause, due_at, state, on_fail, next_at, version) VALUES"
+    f" ('{ORG}', '{NS}', 'writer', 'decision:9', '{_id(90)}', 'r', 'removed', now64(3),"
+    " 'done', 'move', now64(3), 1)",
+]
+
+
+def _shadow_page(kind: str, reads: label_scope.LabelScope) -> list[tuple[str, str, list[str]]]:
+    f = store.QueueFilters(origins=("recorded",), since=None, kinds=(kind,))
+    params = store.queue_keys_params(ORG, NS, f, aliases=(), caller="", after=None, limit=10)
+    params["unadmitted"] = [_id(9)]
+    names = label_scope.namespaces_sql(reads, params)
+    sql = store.queue_keys_sql(f, names, after=False, params=params, owner_tags=[OWNER])
+    return [(r["memory_key"], r["mid"], list(r["kinds"])) for r in run(SHADOW_SETUP, sql, params)]
+
+
+@pytest.mark.parametrize("kind", ["returned", "owner_inactive", "owner_unadmitted"])
+def test_a_decision_row_in_the_shadow_the_request_reads_is_listed(kind: str) -> None:
+    """Fails when a kind read from decision rows keeps only the namespace's own rows
+    beside the label condition, which lets in the shadow's rows the request reads: the
+    queue misses a decision the worklist counts."""
+    reads = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (READ_SET,)})
+    assert _shadow_page(kind, reads) == [("decision:9", _id(9), [kind])]
+    # A request that reads no set of the shadow lists nothing.
+    assert _shadow_page(kind, label_scope.LabelScope(targets=(NS,))) == []

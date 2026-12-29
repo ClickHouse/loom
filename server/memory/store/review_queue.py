@@ -36,8 +36,9 @@ No statement aliases anything `AS memory_id`: the alias would shadow the UUID co
 WHERE, ORDER BY and LIMIT BY. The id is served as `mid`.
 
 S-Q1 reads the decision rows of `loom.memory` and the records of `loom.memory_records`
-under the request's namespace condition (`label_scope`), after the merge: a row the
-request may not read waits for no one there. The record fields that name a lead only
+under the request's namespace condition (`label_scope`) alone, after the merge: a row the
+request may not read waits for no one there, and a row of the namespace's derived shadow
+it reads is listed, as the worklist counts it. The record fields that name a lead only
 select records among those, and the edge, proposal, review and turn tables hold no label
 column.
 
@@ -160,7 +161,7 @@ _X_ARMS: Final = {
     "returned": f"""SELECT agent, user_id, session_id, memory_key,
            'returned' AS kind, {SAID_AT} AS at
     FROM loom.memory FINAL
-    WHERE org = {{org:String}} AND /*names*/ AND namespace = {{ns:String}}{_KEY_AT}
+    WHERE org = {{org:String}} AND /*names*/{_KEY_AT}
       AND memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'active'
       AND NOT (startsWith(verified_by, 'human:') AND {attested_sql()})
       AND (agent, user_id, session_id, memory_key) IN (
@@ -185,12 +186,12 @@ _X_ARMS: Final = {
     "owner_inactive": f"""SELECT agent, user_id, session_id, memory_key,
            'owner_inactive' AS kind, {SAID_AT} AS at
     FROM loom.memory FINAL
-    WHERE org = {{org:String}} AND /*names*/ AND namespace = {{ns:String}}{_KEY_AT}
+    WHERE org = {{org:String}} AND /*names*/{_KEY_AT}
       AND /*owned*/""",
     "owner_unadmitted": f"""SELECT agent, user_id, session_id, memory_key,
            'owner_unadmitted' AS kind, {SAID_AT} AS at
     FROM loom.memory FINAL
-    WHERE org = {{org:String}} AND /*names*/ AND namespace = {{ns:String}}{_KEY_AT}
+    WHERE org = {{org:String}} AND /*names*/{_KEY_AT}
       AND memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'active'
       AND toString(memory_id) IN {{unadmitted:Array(String)}}""",
 }
