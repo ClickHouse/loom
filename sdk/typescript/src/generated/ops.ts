@@ -18446,8 +18446,10 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
 }
 
 export interface DecisionSwitchPreview {
-  /** Decisions mined from the source's copies that a person confirmed or pinned, or whose outcome was recorded: the switch keeps them when the copies leave the… */
+  /** Decisions mined from the source's copies that a person confirmed, pinned or edited, or whose outcome was recorded. */
   move?: number;
+  /** Decisions mined from the source's copies that nobody reviewed. */
+  retire?: number;
 }
 
 export interface WorkerSpecSummary {
@@ -18496,7 +18498,7 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   losing_reach?: string[];
   /** More readers than listed: over 200, or a parent you cannot see grants someone not listed. */
   losing_reach_truncated?: boolean;
-  /** With a narrowing: the decisions mined from the source's copies that people stand behind; null otherwise. */
+  /** With a switch: the decisions mined from the source's copies that move and those that retire, as of this preview and outside `preview_sha256`; null otherwise. */
   decisions?: DecisionSwitchPreview | null;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;

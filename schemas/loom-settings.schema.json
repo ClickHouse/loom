@@ -3271,6 +3271,27 @@
           "type": "number",
           "description": "Share of a `vector_codes` partition's rows outside its largest part past which the forced merge merges the partition into one part."
         },
+        "content_compaction_group_page": {
+          "default": 10000,
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Access groups of a namespace one compaction run records as unreferenced, and deletes with their members once a run a day later finds them unreferenced still (docs/architecture/content-shards.md#access-groups). Read at each run; the default is an estimate."
+        },
+        "content_compaction_part_batch": {
+          "default": 64,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Parts of a table one compaction statement rewrites without the rows its patch parts mask, each statement applied before the next, since a rewrite of a whole table runs at the merge pool's pace. Read at each table; the default is an estimate."
+        },
+        "content_compaction_pass_seconds": {
+          "default": 7200,
+          "maximum": 86400,
+          "minimum": 600,
+          "type": "integer",
+          "description": "Seconds one compaction pass of content shards may run (docs/architecture/content-shards.md#the-compaction-pass); a shard it leaves midway is compacted again by the next pass."
+        },
         "content_embedding_base_url": {
           "default": "",
           "type": "string",
@@ -3351,6 +3372,20 @@
           "minimum": 1,
           "type": "integer",
           "description": "Code rows a slice's IVF list holds at its training: a training gives the slice its rows over this many lists, fewer when its sample cannot hold them."
+        },
+        "content_masking_interval_seconds": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between masking passes, each of which deletes from every content shard the rows of the versions whose heads ended them since its last run and every row of a dropped namespace (docs/architecture/content-shards.md#the-masking-pass)."
+        },
+        "content_masking_pass_seconds": {
+          "default": 3000,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds one masking pass may run over every shard; a shard it does not reach, or leaves midway, is masked again by the next pass."
         },
         "content_model_switches": {
           "default": 4,

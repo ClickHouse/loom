@@ -1157,6 +1157,16 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # (`replace_centres`, on `vector_centres`). Outside the masking pass's hourly
         # mutations: one pair a training, one a recompute.
         ("server/knowledge/store/vector_codes.py", ""): 3,
+        # The masking pass's deletes on a content shard, tables of the shard's database,
+        # none of which carries a projection: its one delete on each table, from the table
+        # its caller passes (`mask_sql`), and, module constants, the `placement` rows below
+        # a dropped namespace's `dropped` row and its restore markers in `pass_sets`.
+        ("server/erasure/store/content_passes.py", "mask_sql"): 1,
+        ("server/erasure/store/content_passes.py", ""): 2,
+        # A deleted access group's rows and members, on `access_groups` and
+        # `access_members`, tables of the shard's database, neither of which carries a
+        # projection.
+        ("server/knowledge/store/access_groups.py", "delete"): 1,
         # The deployment move and instance absorb commands' own records, in the database
         # the store is configured with: rows of `deployment_moves` and `move_partitions`,
         # neither of which carries a projection.
@@ -1191,6 +1201,10 @@ _UNREAD_HELPER_CALLS = Counter(
         # A method's parameter: the ClickStack backend's OpenTelemetry tables, in the
         # database it is configured with.
         ("server/erasure/app/backends.py", "_delete_where", "run_lightweight_delete"): 1,
+        # The tables a dropped namespace leaves (`content_passes.DROPPED`), a tuple built
+        # from the census: tables of a content shard's database, none of which carries a
+        # projection.
+        ("server/erasure/app/content_masking.py", "mask_shard", "mask"): 1,
         # An index spec's state table, an attribute: `loom.memory_vector_state` or
         # `loom.chunk_vector_state`.
         (

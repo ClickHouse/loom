@@ -64,6 +64,20 @@ def _under_hold(entry: Entry) -> HoldsUnreadableError:
     )
 
 
+async def held_namespaces(org: str, namespaces: Sequence[str]) -> set[str]:
+    """Those of `namespaces` of `org` whose documents an active hold keeps: the masking and
+    compaction passes leave them as they are, as the steps refuse them, until the hold reads
+    on content shards exist."""
+    if not namespaces:
+        return set()
+    owners = await hold_owners(org, list(namespaces))
+    async with pg.connection() as conn:
+        held = await pg_legal_holds.active_namespaces(
+            conn, org, sorted({owners.get(ns, ns) for ns in namespaces})
+        )
+    return {ns for ns in namespaces if owners.get(ns, ns) in held}
+
+
 # -- the user step -----------------------------------------------------------------------
 
 
@@ -193,7 +207,7 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
             retry_after_s=30,
         )
     owner = await _hold_owner(entry)
-    async with content_writer.operation_leases(org, namespace, entry.writer_buckets):
+    async with content_writer.operation_leases(org, namespace, range(entry.writer_buckets)):
         async with account_change(org, owner), content_directory.writing() as w:
             held = await _held(w, entry, owner)
             if held:

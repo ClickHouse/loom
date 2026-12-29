@@ -2709,8 +2709,9 @@ async def owned_ends(
 async def lineage_holders(org: str, address: str) -> list[Address]:
     """Where each decision whose lineage holds a `restates` or `revises` link to the
     decision `address` stores it, and its address, in every namespace and with no reach
-    check: only the lineage writer reads it, to send each such decision's set without the
-    link once `address` is purged. At most `LINEAGE_HOLDERS_MAX`; one keyed read."""
+    check: only the lineage writer reads it, to send each such decision's set once
+    `address` is purged, without the link, or with it naming where a move put the
+    decision. At most `LINEAGE_HOLDERS_MAX`; one keyed read."""
     with query_step_tag("knowledge.links.lineage_holders"), decision_reads():
         return await store.holders_at(
             org,

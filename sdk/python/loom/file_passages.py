@@ -6,7 +6,7 @@ import re
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import log1p
 from typing import TYPE_CHECKING
 
@@ -20,6 +20,7 @@ from loom.file_selection import (
 )
 
 if TYPE_CHECKING:
+    from loom.file_passage_terms import Document
     from loom.file_sources import _Document
 
 SECTION_LINES = 8  # Compare overlapping pairs of eight-line sections.
@@ -32,7 +33,8 @@ _UNSUPPORTED = re.compile(
     r"\b(?:defin(?:e[ds]?|itions?)|declar(?:e[ds]?|ations?)|implementations?|"
     r"follow|walk|functions?|methods?|tests?|fixtures?|examples?|docs?|documentation|readme|trac(?:e|ing)|"
     r"callers?|callees?|dependenc(?:y|ies)|files?|paths?|except|exclude|"
-    r"ignore|avoid|not|never|omit|skip|compare|versus|instead|unless|where\s+in|at\s+what\s+point)\b",
+    r"ignore|avoid|not|never|omit|skip|compare|versus|"
+    r"instead|unless|where\s+in|at\s+what\s+point)\b",
     re.I,
 )
 _NON_SOURCE = frozenset(
@@ -73,6 +75,129 @@ def question(query: str) -> str:
     if len(query[:start].split()) < 4:
         return ""
     return ask
+
+
+_SCOPE = re.compile(
+    r"\b(?:except|exclud(?:e[ds]?|ing)|ignore|avoid|not|never|omit|skip|compare|versus|"
+    r"instead|unless|without|rather than|other than|no|only (?:use|read))\b|n['’]t\b",
+    re.I,
+)
+_DIFFERENT_REQUEST = re.compile(
+    r"\b(?:defin(?:e[ds]?|itions?)|declar(?:e[ds]?|ations?)|implementations?|"
+    r"follow|walk|trac(?:e|ing)|files?|paths?|"
+    r"find|show|locate|return me|tell me|please|identify|give me|also include|"
+    r"tests|fixtures?|examples?|doc(?:s|umentation)?|readme|guides?|tutorials?)\b",
+    re.I,
+)
+_DIRECTIVE = re.compile(
+    r"(?:^|[,.?!;] |\b(?:and|also|then) )(?:(?:could|can|will|would) you )?"
+    r"(?:(?:just|only|first|then|also|now) )*"
+    r"(?:answer|reply|work|respond|limit|restrict|confine|narrow|stick|stay|leave out|"
+    r"rule out|disregard|open|show|list|explain|search|read|inspect|check|give|include|print|"
+    r"return|look|use|tell|focus|provide|name|summarize|describe|compare|point|consider)\b",
+    re.I,
+)
+
+
+_LIMITED = re.compile(
+    r"(?:^|[,.?!;] |\bthen )(?:(?:please|can you|could you|you must) )?"
+    r"(?:only|just|limit|restrict|focus|confine|narrow|stick|stay|rule out|disregard|"
+    r"skip|omit|ignore|avoid|never|without)\b|"
+    r"\b(?:scope|exclud(?:e[ds]?|ing)|except (?:for|the)|"
+    r"(?:and|also) (?:skip|omit|ignore|avoid)|(?:do|must|should)(?: not|n['’]t) read|"
+    r"(?:leave|keep|rule)(?: [\w-]+){0,8} out|restrict (?:the )?search|off[ -]limits|"
+    r"nothing else|(?:must|should) be (?:omitted|skipped|ignored)|"
+    r"(?:only|just) (?:want|need|request|interested)|only (?:in|on|the|my|our|this|that)|"
+    r"(?:search|inspect|cover|use|read|check|include|want|need|request) (?:just|only)|"
+    r"(?:only|alone)(?=[.?!;,]|$)|no (?:results|files|matches|code|suggestions)|"
+    r"without (?:opening|using|mentioning|checking|searching|reading|inspecting)"
+    r" (?:the|this|that|your|my|our|their|an?)|"
+    r"\w+\.(?:py|java|go|rs|[cm]?[jt]sx?))\b|"
+    r"(?:\b(?:not|never)|n['’]t) (?:open|search|check|include|want|need|show|list|"
+    r"look|mention|consider|access|inspect|touch|use)\b",
+    re.I,
+)
+
+
+def restricted_report(query: str) -> bool:
+    """A live preview must honor the same explicit limits as local ranking."""
+    asks = list(_ASK.finditer(query))
+    return len(asks) == 2 and bool(_LIMITED.search(query[: asks[0].start(1)].strip()))
+
+
+def _observed(context: str) -> bool:
+    if not context:
+        return True
+    if len(context.split()) < 4 or _DIRECTIVE.search(context) or _LIMITED.search(context):
+        return False
+    # Keep first-person symptom descriptions. An arbitrary gerund may
+    # instead narrow the search ("without opening the second file").
+    text = re.sub(r"\bused to (?:omit|skip|ignore)\b", "", context, flags=re.I)
+    if re.search(r"\b(?:we|i|my|our)\b", text, re.I):
+        text = re.sub(
+            r"(?<=\w) without (?=(?:[a-z]+ing (?:it|them|even)\b|"
+            r"calling (?:my|our)\b|an? [a-z]+\b))",
+            " ",
+            text,
+            flags=re.I,
+        )
+    text = re.sub(r"\b\w+[.]\w+ instead of \w+\b", "", text, flags=re.I)
+    text = re.sub(r"\b(?:has|have|had|with|and) no (?=[a-z]+\b)", " ", text, flags=re.I)
+    if re.match(r"(?:we|i)\b", text, re.I):
+        text = re.sub(
+            r"\band never (?!use|show|include|read|check|search|want|need|open|mention)",
+            " ",
+            text,
+            flags=re.I,
+        )
+    return not _SCOPE.search(text)
+
+
+def actions(query: str) -> tuple[str, str, str] | None:
+    """Split a report and two questions without reinterpreting owner or scope requests."""
+    if not 1 <= len(query) <= 256 or len(query.split()) < 16 or not query.endswith("?"):
+        return None
+    if (
+        query.count("?") > 2
+        or not query.isprintable()
+        or any(c in query for c in ("/", "\\", "`"))
+        or _DIFFERENT_REQUEST.search(query)
+        or _OTHER_OWNER.search(query)
+        or _context_only(query)
+        or _requested_count(query)
+    ):
+        return None
+    asks = list(_ASK.finditer(query))
+    if len(asks) != 2:
+        return None
+    first, second = asks
+    if first.start(1) > query.index("?") or second.start(1) < first.end(1):
+        return None
+    context = query[: first.start(1)].strip(" ,.;")
+    left = query[first.start(1) : second.start()].strip(" ,;?")
+    right = query[second.start(1) : -1].strip()
+    if not _observed(context):
+        return None
+    if not re.search(
+        r"\b(?:and|plus|also|then)\b|[?;]", query[second.start() : second.start(1)], re.I
+    ):
+        return None
+    if re.search(
+        r"\b(?:caller|callee|dependency|dependencies|list of)\b", left + " " + right, re.I
+    ):
+        return None
+    if _SCOPE.search(left + " " + right):
+        return None
+    for ask in left, right:
+        if len(ask.split()) < 3 or not re.fullmatch(r"(?:[a-zA-Z0-9, -]|(?<=\w)['’](?=\w))+", ask):
+            return None
+        # "Test" can describe the client in the observation and the question.
+        nouns = ask
+        if re.search(r"\bin (?:a|the) test\b", context, re.I):
+            nouns = re.sub(r"\btest (?=[a-z]+ [a-z]+\b)", "", ask, flags=re.I)
+        if _ordered_anchors(ask) or _OTHER_INTENT.search(nouns) or _DIRECTIVE.search(ask):
+            return None
+    return context, left, right
 
 
 _DOC = re.compile(r"""^\s*(?:[rbftu]{0,2})['"]""", re.I)
@@ -125,6 +250,8 @@ class Layout:
     ends: tuple[int, ...]
     code: bytes
     title: frozenset[bytes]
+    average: int = 50
+    factor: float = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +259,15 @@ class Match:
     path: str
     score: float
     local: int
+    windows: Mapping[int, float] = field(default_factory=dict, repr=False, compare=False)
+
+    literals: int = 0
+
+    def near(self, ranges: tuple[tuple[int, int], ...]) -> float:
+        if self.score <= 0:
+            return 0.0
+        peak = max((self.windows.get(i, 0.0) for a, b in ranges for i in range(a, b)), default=0.0)
+        return min(1.0, peak / self.score)
 
 
 def _eligible(path: str) -> bool:
@@ -143,11 +279,12 @@ def _eligible(path: str) -> bool:
     )
 
 
-def _score(doc: _Document, weights: Mapping[bytes, float]) -> Match:
+def _score(doc: _Document | Document, weights: Mapping[bytes, float]) -> Match:
     # Visit the postings for words in the request only. A word can contribute to two windows.
     ends, code = doc.layout.ends, doc.layout.code
     counts: dict[int, Counter[bytes]] = defaultdict(Counter)
     body: dict[int, Counter[bytes]] = defaultdict(Counter)
+    evidence: dict[int, set[bytes]] = defaultdict(set)
     for word in weights:
         for i in doc.positions.get(word, ()):
             block = bisect_right(ends, i)
@@ -156,40 +293,45 @@ def _score(doc: _Document, weights: Mapping[bytes, float]) -> Match:
                     counts[j][word] += 1
                     if code[i]:
                         body[j][word] += 1
+                        if code[i] == 1:
+                            evidence[j].add(word)
     # Saturate repeats inside the window. Discount text outside the body.
-    best, local = 0.0, 0
+    best, local, literals = 0.0, 0, 0
     peaks: dict[bytes, float] = {}
+    windows = {}
+    average = doc.layout.average
     for start, words in counts.items():
         left = ends[start - 1] if start else 0
         right = ends[min(start + 1, len(ends) - 1)]
-        all_norm = 0.65 + 0.35 * (right - left) / 50
-        code_norm = 0.65 + 0.35 * code.count(1, left, right) / 50
+        all_norm = 0.65 + 0.35 * (right - left) / average
+        code_norm = 0.65 + 0.35 * ((right - left) - code.count(0, left, right)) / average
         score = 0.0
         for k, n in words.items():
             m = body[start][k]
             value = weights[k] * (0.75 * m / (m + code_norm) + 0.25 * n / (n + all_norm))
             peaks[k] = max(value, peaks.get(k, 0.0))
             score += value
+        windows[start] = score
         if score > best:
-            best, local = score, len(body[start])
+            best, local = score, len(evidence[start])
+            literals = len(body[start]) - local
     title = sum(w for k, w in weights.items() if k in doc.layout.title)
     # A coherent passage carries most of the weight. Give a repeated term
     # elsewhere in the file no more credit than its strongest occurrence.
     value = 0.85 * best + 0.15 * (sum(peaks.values()) + title)
-    return Match(doc.path, value, local)
+    return Match(doc.path, value * doc.layout.factor, local, windows, literals)
 
 
 def ranked(documents: tuple[_Document, ...], words: set[bytes], literal: set[bytes]) -> list[Match]:
-    docs = [d for d in documents if _eligible(d.path)]
-    freq = {
-        w: sum(w in d.positions or w in d.layout.title for d in docs)
-        for w in sorted(words | literal)
-    }
-    weights = {
-        w: log1p((len(docs) + 0.5) / (n + 0.5)) * (1.5 if w in literal else 1.0)
-        for w, n in freq.items()
-        if n
-    }
+    return rank(
+        tuple(d for d in documents if _eligible(d.path)),
+        {w: 1.5 if w in literal else 1.0 for w in words | literal},
+    )
+
+
+def rank(docs: tuple[_Document | Document, ...], boosts: Mapping[bytes, float]) -> list[Match]:
+    freq = {w: sum(w in d.positions or w in d.layout.title for d in docs) for w in sorted(boosts)}
+    weights = {w: log1p((len(docs) + 0.5) / (n + 0.5)) * boosts[w] for w, n in freq.items() if n}
     # Avoid materializing thousands of windows for a common word in generated code.
     if sum(len(d.positions.get(w, ())) for d in docs for w in weights) > 32768:
         return []
