@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -1257,8 +1258,11 @@ def _print_next(source: Side, target: Side, steps: Steps) -> None:
     if target.shape == POSTGRES:
         print("  LOOM_STORAGE_AUTHORITY=postgres")
         print(f"  LOOM_PG_DSN={_masked_dsn(target.pg_dsn)}")
-        if settings.sql_surface_pg_host:
-            print(f"  LOOM_SQL_SURFACE_PG_HOST={settings.sql_surface_pg_host}")
+        if host := settings.sql_surface_pg_host:
+            # An operator may have pasted a URL containing credentials.
+            if not re.fullmatch(r"(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?", host):
+                host = "<the Postgres host:port reachable from ClickHouse>"
+            print(f"  LOOM_SQL_SURFACE_PG_HOST={host}")
         print(
             "  LOOM_PG_DURABILITY=local, unless the target Postgres runs a synchronous "
             "standby (the default, synchronous, refuses to start without one)"

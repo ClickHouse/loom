@@ -1416,10 +1416,16 @@ def test_postgres_move_explains_which_address_clickhouse_uses(
     plan = capsys.readouterr().out
     assert "LOOM_SQL_SURFACE_PG_HOST" in plan and "Docker" in plan
     assert "unprinted" not in plan
-    monkeypatch.setattr(settings, "sql_surface_pg_host", "postgres:5432")
-    dm._print_next(source, target, steps)
-    out = capsys.readouterr().out
-    assert "LOOM_SQL_SURFACE_PG_HOST=postgres:5432" in out and "unprinted" not in out
+    for host in ("postgres:5432", "[::1]:5432", "postgres"):
+        monkeypatch.setattr(settings, "sql_surface_pg_host", host)
+        dm._print_next(source, target, steps)
+        out = capsys.readouterr().out
+        assert f"LOOM_SQL_SURFACE_PG_HOST={host}" in out and "unprinted" not in out
+    for host in ("user:unprinted@postgres:5432", "postgres:5432?password=unprinted", "[unprinted"):
+        monkeypatch.setattr(settings, "sql_surface_pg_host", host)
+        dm._print_next(source, target, steps)
+        out = capsys.readouterr().out
+        assert "LOOM_SQL_SURFACE_PG_HOST=<" in out and "unprinted" not in out
     dm._print_next(source, source, steps)
     assert "LOOM_SQL_SURFACE_PG_HOST" not in capsys.readouterr().out
 
