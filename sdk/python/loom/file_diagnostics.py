@@ -356,7 +356,9 @@ def _writes(value: Node | None, sink: str, binding: str = "") -> bool:
     return "\\" not in text and bool(text.strip())
 
 
-def _diagnostic_method(catalog: FileCatalog, mod: _Module, owner: str) -> Node | None:
+def _diagnostic_method(
+    catalog: FileCatalog, root: _Module, mod: _Module, owner: str
+) -> Node | None:
     """Display and Debug share a qualified name. Match each span to its own trait."""
     qualified = f"crate::{mod.path[4:-3]}::{owner}::fmt"
     rows = [d for d in catalog._owners.get("fmt", ()) if d.qualified == qualified]
@@ -368,6 +370,11 @@ def _diagnostic_method(catalog: FileCatalog, mod: _Module, owner: str) -> Node |
     if (
         not display
         or namespace in mod.imports
+        # A self import binds the last component of the path.
+        or mod.imports.get("self", display) != display
+        or namespace in root.imports
+        or root.imports.get("self", "").endswith(f"::{namespace}::")
+        or _shadowed(root.root, {namespace}, imports=set(_items(root.root)))
         or mod.imports.get("fmt", namespace + "::") != namespace + "::"
         or _shadowed(mod.root, {namespace, "Display", "Debug", "fmt", owner}, imports=plain)
     ):
@@ -441,10 +448,12 @@ def _formatter(mod: _Module, method: Node | None) -> tuple[str, list[Node]] | No
     return params[1], _steps(method.child_by_field_name("body"))
 
 
-def _formats(catalog: FileCatalog, mod: _Module, error: str, failure: _Failure) -> bool:
+def _formats(
+    catalog: FileCatalog, root: _Module, mod: _Module, error: str, failure: _Failure
+) -> bool:
     field, enum, variant, payload = failure
     if variant not in mod.types.get(enum, set()) or not (
-        display := _formatter(mod, _diagnostic_method(catalog, mod, error))
+        display := _formatter(mod, _diagnostic_method(catalog, root, mod, error))
     ):
         return False
     sink, steps = display
@@ -1106,7 +1115,7 @@ def _rendered(
         or target[1] == module
         or not (other := load(target[1]))
         or other.imports.get(error) != f"crate::{module}::"
-        or not _formats(catalog, other, error, failure)
+        or not _formats(catalog, root, other, error, failure)
     ):
         return None
     if failure.payload:

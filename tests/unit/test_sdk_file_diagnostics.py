@@ -294,6 +294,9 @@ def test_a_message_only_written_by_debug_is_not_the_diagnostic():
     [
         ("impl Display", "#[cfg(test)] impl Display"),
         ("impl Display for Issue {", "impl Display for Issue { #![cfg(test)]"),
+        ("impl Display for Issue {", "impl Display for Issue { #![r#cfg(any())]"),
+        ("impl Display for Issue {", "impl Display for Issue { #![cfg_attr(all(), r#cfg(any()))]"),
+        ("impl Debug for Issue {", "impl Debug for Issue { #![r#cfg_attr(all(), cfg(any()))]"),
         ("impl Debug for Issue {", "impl Debug for Issue { #![cfg(test)]"),
         ("fn fmt", "#[cfg(test)] fn fmt"),
         ("self, Debug, Display", "self, Display"),
@@ -1151,3 +1154,36 @@ def test_escapes_alone_are_not_words(fmt):
     texts = {**_PREFIX, _WRITE: _PREFIX[_WRITE].replace("marker {} must stand alone", fmt)}
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("proxy", [True, False])
+def test_the_import_must_identify_the_standard_formatter(proxy):
+    texts = _formatters()
+    shadow = """
+        pub mod fmt {
+            pub use ::std::fmt::{Formatter, Result, Debug};
+            pub trait Display { fn fmt(&self, sink: &mut Formatter) -> Result; }
+        }
+    """
+    if proxy:
+        texts[_LIB] += "pub mod proxy { pub mod std {" + shadow + "} }"
+        texts[_WRITE] = texts[_WRITE].replace(
+            "use std::fmt::{self, Debug, Display};",
+            "use crate::proxy::std::{self}; use std::fmt; use std::fmt::{Debug, Display};",
+        )
+        assert "use crate::proxy" in texts[_WRITE]
+    else:
+        texts[_LIB] += "extern crate self as core;" + shadow
+        texts[_WRITE] = texts[_WRITE].replace("std::fmt", "core::fmt")
+    texts[_LIB] += """
+        impl std::fmt::Display for intake::Issue {
+            fn fmt(&self,sink:&mut std::fmt::Formatter)->std::fmt::Result {
+                sink.write_str("actual error")
+            }
+        }
+    """
+    catalog = _catalog(texts)
+    eager = catalog.with_sources(texts, expected_commit=_HEAD)
+    lazy = catalog.defer_sources(lambda commit, paths: texts, expected_commit=_HEAD)
+    for local in (eager, lazy):
+        assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
