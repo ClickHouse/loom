@@ -1778,10 +1778,11 @@ each namespace of the scope that has a directory row, its shadow and mirrors amo
    `active` one, read back: no head of the old id lands from here, and no read serves it.
 4. Under the claim again, one Postgres transaction reads the holds again, gives the name a
    fresh `ns_id`, `active`, with released lease rows and `key_step` cleared (`renumber`),
-   for the scope's last namespace records the step in the erasure's ledger row, and deletes
-   the namespace's source keys, last. The fresh id's `active` `placement` rows go in after
-   it; a write that comes first is refused by the head-insert guard and retried. The
-   namespace is writable and empty at once.
+   for the scope's last namespace records the step in the erasure's ledger row, deletes the
+   namespace's [permission feed](document-sources.md#permission-feeds) rows, and deletes its
+   source keys, last. The fresh id's `active` `placement` rows go in after it; a write that
+   comes first is refused by the head-insert guard and retried. The namespace is writable
+   and empty at once.
 
 The old id's rows, sealed and unsealed, stay under its `dropping` row until the masking pass
 drops them ([the masking pass](#the-masking-pass)), and so do its lease rows. A namespace
@@ -1794,7 +1795,8 @@ Under an active hold the namespace step keeps the namespace's `ns_id` in place o
 and 4: its directory row turns `dropping`, so reads leave it out and writes answer
 `ERASURE_RUNNING`; the step re-wraps under the holds' keys what they keep, deletes the
 source keys, writes an `erased` head for each version no hold keeps, marks the namespace for
-the recount and turns the row `active` again. The user step skips each document an active
+the recount and turns the row `active` again. Its permission feed rows stay, since a mirror
+admits a read of a held copy only while its source's feed holds evidence. The user step skips each document an active
 hold names, with a `hold_waits` row per hold, and the release leg runs it once no hold names
 it ([holds on content shards](legal-holds.md#holds-on-content-shards)). Holds that cannot be
 read hold everything: the step fails with `HOLDS_UNREADABLE` before it rewrites a head or
