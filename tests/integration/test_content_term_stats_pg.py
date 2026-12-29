@@ -12,6 +12,7 @@ import math
 import time
 import uuid
 from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
 
@@ -20,7 +21,6 @@ from server.core import ch, content_directory
 from server.core.content_directory import Entry
 from server.knowledge.app import content_bm25, content_term_stats
 from server.knowledge.domain import content_postings as postings
-from server.knowledge.store import content_postings as store
 from server.knowledge.store import content_search as search_store
 from server.knowledge.store import content_term_stats as rollup
 from server.settings import settings
