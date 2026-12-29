@@ -27,7 +27,7 @@ from server.core.errors import ValidationError
 from server.core.hashing import served_content_sha256
 from server.core.naming import SENTINEL
 from server.core.repo_base import _CHClient
-from server.knowledge.app import document_reads, suite_stores
+from server.knowledge.app import document_reads, source_windows, suite_stores
 from server.knowledge.domain import rolling, suite_pins, suites
 from server.knowledge.domain.suite_pins import Current, PinRef, ToResolve
 from server.knowledge.store import documents
@@ -138,11 +138,13 @@ async def _refuse_rolling(org: str, namespace: str, wanted: Sequence[ToResolve])
     document of a rolling source, whose terms keep its derived copies a bounded number of
     days (`pin_rolling`), as its registered source of the copy's kind says when there is
     one: a copy stamped while its source rolled keeps the stamp after an attestation
-    lifts the bound. A pin holds no copy, but a suite exists to keep checking it. Run
-    after every pin resolved, so the refusal names only a document the namespace holds;
-    a pin kept as stored is not read again. One batched read of the documents' labels,
-    no text, and one registry read of each distinct source a copy that may be rolling
-    names (`rolling.may_be_rolling`)."""
+    lifts the bound, and a worker-fed source's window is that of its terms in force
+    (`source_windows.windows`). A pin holds no copy, but a suite exists to keep checking
+    it. Run after every pin resolved, so the refusal names only a document the namespace
+    holds; a pin kept as stored is not read again. One batched read of the documents'
+    labels, no text, one registry read of each distinct source a copy that may be rolling
+    names (`rolling.may_be_rolling`), and the sync states and cards of those a worker
+    feeds."""
     uris = sorted({item[1] for _, _, item in wanted if item[0] == "document_revision"})
     if not uris:
         return
@@ -153,20 +155,18 @@ async def _refuse_rolling(org: str, namespace: str, wanted: Sequence[ToResolve])
     names = {str(m.get("source_name") or "") for m in meta.values() if rolling.may_be_rolling(m)}
     names.discard("")
     held = {name: await sources_store.get_source(org, namespace, name) for name in sorted(names)}
+    windows = await source_windows.windows([s for s in held.values() if s is not None])
     for case_id, index, item in wanted:
         found = meta.get(item[1]) if item[0] == "document_revision" else None
         if found is None or not rolling.may_be_rolling(found):
             continue
         name = str(found.get("source_name") or "")
         src = held.get(name)
-        if (
-            src is not None
-            and src.kind == found.get("source_kind")
-            and rolling.rolling_of(src) is None
-        ):
-            # Attested with no window: its terms bound no copy, whatever the copy's stamp.
+        own = windows.get(src.source_id) if src is not None else None
+        if src is not None and src.kind == found.get("source_kind") and own is None:
+            # No window now: its terms bound no copy, whatever the copy's stamp.
             continue
-        window = rolling.document_rolling(found, src)
+        window = rolling.document_rolling(found, src, own)
         if window is not None:
             raise ValidationError(
                 f"case {case_id!r}: `pins[{index}].key` names a document of the rolling "

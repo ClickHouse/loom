@@ -7,9 +7,11 @@ from dataclasses import replace
 from hashlib import sha256
 
 import pytest
+from loom import file_linked_preview as preview
 from loom.file_passage_links import Link, Links
 from loom.file_passage_pairs import select
-from loom.file_passages import Match
+from loom.file_passage_terms import Document
+from loom.file_passages import Layout, Match, _score
 
 _A, _B, _C = "a.py", "b.py", "c.py"
 _SAVE = sha256(b"save").digest()
@@ -19,7 +21,10 @@ _TERMS = frozenset({_SAVE, _SHARED}), frozenset({_SEND, _SHARED})
 
 
 def _rank(a: float, b: float, c: float) -> list[Match]:
-    rows = [Match(p, s, 3 if s else 0, {0: s}) for p, s in ((_A, a), (_B, b), (_C, c))]
+    rows = [
+        Match(p, s, 3 if s else 0, {0: s}, supported=frozenset({0}) if s else frozenset())
+        for p, s in ((_A, a), (_B, b), (_C, c))
+    ]
     return sorted(rows, key=lambda m: (-m.score, m.path))
 
 
@@ -122,6 +127,46 @@ def test_displacing_the_leader_requires_an_unexplained_action(missing: bool) -> 
     assert select(whole, left, right, whole, _TERMS, calls) == ((_B, _C) if missing else (_A,))
 
 
+def test_a_busy_pair_needs_one_call_connecting_both_actions() -> None:
+    whole = _rank(10, 9, 8)
+    whole[1] = replace(whole[1], windows={0: 9, 3: 6})
+    whole[2] = replace(whole[2], windows={0: 8, 5: 6})
+    left, right = _rank(0, 10, 0), _rank(7, 5, 10)
+    left[0] = replace(left[0], windows={0: 1, 3: 10})
+    right[0] = replace(right[0], windows={0: 1, 5: 10})
+    # Ignoring an ambiguous pair would promote an unrelated fallback.
+    assert select(whole, left, right, whole, _TERMS, {}) == (_A, _B)
+    first = replace(_call(_B, _C, b"parse"), left=((3, 4),))
+    second = replace(_call(_B, _C, b"load"), right=((5, 6),))
+    third = _call(_B, _C, b"visit")
+    bridge = replace(third, left=first.left, right=second.right)
+    split = _links(first, second, third, replace(bridge, from_left=False))
+    assert not select(whole, left, right, whole, _TERMS, split)
+    calls = _links(first, second, bridge)
+    assert select(whole, left, right, whole, _TERMS, calls) == (_B, _C)
+    assert select(whole, right, left, whole, (_TERMS[1], _TERMS[0]), calls) == (_B, _C)
+    left[0] = replace(left[0], local=0, literals=2)
+    assert not select(whole, left, right, whole, _TERMS, calls)
+
+
+def test_other_clients_of_an_unnamed_helper_need_a_local_witness() -> None:
+    whole = _rank(10, 9, 5)
+    left, right = _rank(0, 10, 0), _rank(10, 9, 7)
+    right[0] = replace(right[0], windows={0: 7, 4: 10})
+    call, rival = _call(_B, _A, b"visit"), _call(_C, _A, b"visit")
+    # A stronger link to another symbol can hide a competing caller.
+    state = replace(_call(_A, _C, b"index"), kind="state", weight=1.0)
+    assert select(whole, left, right, whole, _TERMS, _links(call, state)) == (_A, _B)
+    shared = _links(call, rival, state)
+    assert not select(whole, left, right, whole, _TERMS, shared)
+    other_site = _links(call, replace(rival, left=((4, 5),)), state)
+    assert select(whole, left, right, whole, _TERMS, other_site) == (_A, _B)
+    outgoing = _links(_call(_A, _B, b"visit"), _call(_C, _B, b"visit"), state)
+    assert select(whole, left, right, whole, _TERMS, outgoing) == (_A, _B)
+    right[0] = replace(right[0], windows={0: 10})
+    assert select(whole, left, right, whole, _TERMS, shared) == (_A, _B)
+
+
 def test_constructor_requires_the_observed_caller_and_a_named_destination() -> None:
     whole = _rank(10, 4, 6)
     left, right = _rank(10, 6, 1), _rank(10, 1, 2)
@@ -188,3 +233,137 @@ def test_a_link_to_one_action_cannot_explain_a_distant_match_on_the_other(caller
     assert select(whole, left, right, whole, _TERMS, _links(edge)) == (_A, _B)
     left[1] = replace(left[1], windows={8: 8})
     assert not select(whole, left, right, whole, _TERMS, _links(edge))
+
+
+def test_a_winning_link_needs_action_support_at_each_endpoint() -> None:
+    def ranks(a: float, b: float, c: float) -> preview._Ranks:
+        return preview._Ranks({m.path: m for m in _rank(a, b, c)}, 1)
+
+    survey = preview._Survey(ranks(1, 0.9, 0.8), ranks(1, 0.7, 0.6), ranks(0.5, 0.7, 1))
+    edge = replace(_call(_B, _C, _SHARED), right=((1, 2),))
+    # A high scoring report window at the target is unrelated to either action.
+    whole = dict(survey.whole.files)
+    whole[_C] = replace(whole[_C], windows={0: 0.7, 1: 0.8})
+    trial = survey._replace(whole=preview._Ranks(whole, 1))
+    assert preview._connection(trial, edge, {_A, _B, _C}, _A, set()) is None
+    assert preview._connection(survey, _call(_B, _C, _SHARED), {_A, _B, _C}, _A, set())
+
+
+@pytest.mark.parametrize("target, caller", [(_A, _B), (_B, _A)])
+def test_an_unmentioned_shared_helper_must_identify_the_call(target: str, caller: str) -> None:
+    def ranks(peak: str) -> preview._Ranks:
+        files = {
+            p: Match(p, 1 if p == peak else 0.5, 2, {0: 1 if p == peak else 0.5})
+            for p in (_A, _B, _C)
+        }
+        return preview._Ranks(files, 1)
+
+    survey = preview._Survey(ranks(target), ranks(caller), ranks(target))
+    edge = _call(caller, target, _SHARED)
+    competitor = _call(_C, target, _SHARED)
+    links = _links(edge, competitor)
+    assert not preview._ambiguous(survey, edge, links, set())
+    first = dict(survey.first.files)
+    first[caller] = replace(first[caller], windows={0: 0.6, 2: 1})
+    first[target] = replace(first[target], windows={5: 0.5})
+    separate = survey._replace(first=preview._Ranks(first, 1))
+    assert preview._ambiguous(separate, edge, links, set())
+    assert not preview._ambiguous(separate, edge, links, {_SHARED})
+    assert not preview._ambiguous(separate, edge, _links(edge), set())
+    assert not preview._ambiguous(separate._replace(whole=ranks(caller)), edge, links, set())
+
+
+@pytest.mark.parametrize("caller", [_A, _B])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_a_generic_link_needs_the_winning_code_terms_at_the_call(
+    caller: str, reverse: bool
+) -> None:
+    whole = _rank(10, 9, 8)
+    left, right = _rank(5, 8, 10), _rank(10, 7, 3)
+    edge = _call(caller, _B if caller == _A else _A, sha256(b"helper").digest())
+
+    def choose(near: frozenset[int], link: Link = edge, at_call: float = 4) -> tuple[str, ...]:
+        left[1] = replace(left[1], windows={0: at_call, 8: 8}, supported=near)
+        if reverse:
+            return select(whole, right, left, whole, (_TERMS[1], _TERMS[0]), _links(link))
+        return select(whole, left, right, whole, _TERMS, _links(link))
+
+    assert not choose(frozenset({8}))
+    assert not choose(frozenset({8}), at_call=5)
+    assert choose(frozenset({8}), at_call=6) == (_A, _B)
+    assert choose(frozenset({0, 8})) == (_A, _B)
+    specific = replace(edge, symbol=_SAVE, terms=frozenset({_SAVE}))
+    assert choose(frozenset({8}), specific) == (_A, _B)
+    left[2] = replace(left[2], local=0)
+    assert choose(frozenset({8})) == (_A, _B)
+
+
+def test_shared_words_in_a_comment_cannot_repeat_an_executable_match() -> None:
+    # Three copies of the same two terms. Only the middle one has its
+    # second term outside code. Windows each cover two adjacent sections.
+    layout = Layout((2, 4, 6, 8, 10, 12), bytes([1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0]), frozenset())
+    doc = Document(_A, layout, {_SAVE: (0, 4, 8), _SEND: (1, 5, 9)}, b"", bytes(6))
+    match = _score(doc, {_SAVE: 1.0, _SEND: 1.0}, code_only=False)
+    assert match.local == 2
+    assert match.supported == frozenset({0, 3, 4})
+    assert match.windows[1] > 0 and match.windows[2] > 0
+
+
+def test_a_distant_second_action_cannot_pull_in_an_unrelated_caller() -> None:
+    whole = _rank(10, 6, 1)
+    left, right = _rank(10, 5, 1), _rank(6, 10, 1)
+    edge = _call(_B, _A, sha256(b"helper").digest())
+    assert select(whole, left, right, whole, _TERMS, _links(edge)) == (_A, _B)
+    # The caller's best match is in another routine. Its call site has
+    # only a weak match and the leading file already covers both actions.
+    right[0] = replace(right[0], windows={0: 3, 8: 10}, supported=frozenset({8}))
+    assert select(whole, left, right, whole, _TERMS, _links(edge)) == (_A,)
+    right[0] = replace(right[0], windows={0: 5, 8: 10})
+    assert not select(whole, left, right, whole, _TERMS, _links(edge))
+
+
+@pytest.mark.parametrize("peak", [3.0, 3.0000000000000004])
+def test_normalizing_each_score_cannot_break_a_tie_at_the_link(peak: float) -> None:
+    whole = _rank(10, 9, 8)
+    left, right = _rank(3, 4, 5), _rank(10, 7, 3)
+    edge = _call(_A, _B, sha256(b"helper").digest())
+    left[1] = replace(left[1], windows={0: peak, 8: 4}, supported=frozenset({8}))
+    assert not select(whole, left, right, whole, _TERMS, _links(edge))
+
+
+def test_two_isolated_terms_do_not_rule_out_a_caller_matching_the_report() -> None:
+    whole = _rank(10, 4, 1)
+    left, right = _rank(10, 0, 0), _rank(10, 0, 0)
+    left[0] = replace(left[0], local=1)
+    right[0] = replace(right[0], local=1, windows={5: 10}, supported=frozenset({5}))
+    caller = _links(_call(_B, _A, _SHARED))
+    outgoing = _links(_call(_A, _B, _SHARED))
+    assert not select(whole, left, right, whole, _TERMS, caller)
+    assert select(whole, left, right, whole, _TERMS, outgoing) == (_A,)
+    assert select(whole, left, right, _rank(9, 0, 2), _TERMS, caller) == (_A,)
+    right[0] = replace(right[0], windows={0: 8, 5: 10}, supported=frozenset({0, 5}))
+    assert select(whole, left, right, whole, _TERMS, caller) == (_A,)
+
+
+def test_the_caller_need_not_be_the_first_file_in_a_tie() -> None:
+    whole = _rank(10, 4, 4)
+    left, right = _rank(10, 0, 0), _rank(10, 0, 0)
+    left[0] = replace(left[0], local=1)
+    right[0] = replace(right[0], local=1, windows={3: 10}, supported=frozenset({3}))
+    edges = _links(_call(_A, _B, _SHARED), _call(_C, _A, _SHARED))
+    assert not select(whole, left, right, whole, _TERMS, edges)
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_a_stronger_state_link_does_not_hide_an_incoming_call(reverse: bool) -> None:
+    whole = _rank(10, 4, 1)
+    left, right = _rank(10, 0, 0), _rank(10, 0, 0)
+    left[0] = replace(left[0], local=1)
+    right[0] = replace(right[0], local=1, windows={3: 10}, supported=frozenset({3}))
+    caller = _call(_B, _A, _SHARED)
+    state = replace(caller, kind="state", weight=1.2)
+    edges = _links(state, caller) if reverse else _links(caller, state)
+    assert not select(whole, left, right, whole, _TERMS, edges)
+    assert select(
+        whole, left, right, whole, _TERMS, _links(state, replace(caller, weight=0.1))
+    ) == (_A,)

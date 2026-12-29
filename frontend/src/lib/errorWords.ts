@@ -252,7 +252,7 @@ export const INGEST_RETRY_SENTENCES: Readonly<Record<string, string>> = {
 
 /** Refusals about the token itself, not the caller's role (the assistant's, in
  *  `server/assistant/app/runtime.py`, and a coding-agent token asked for from a token that
- *  is no single sign-on or `loom login` session; docs/reference/errors.md). */
+ *  is no dashboard or `loom login` sign-in session; docs/reference/errors.md). */
 const TOKEN_REASONS = new Set(["org_wide", "narrowed", "token_expires_soon", "sign_in_required"]);
 
 /** The code's own sentence, when it says more than its category or status. */
@@ -314,22 +314,20 @@ export const ROLLOUT_LINE = "Loom is finishing an upgrade on its servers; try ag
 
 /** The lines for a connected-account call refused for how the person signed in (403
  *  `AUTH_INSUFFICIENT`, reason `sign_in_session_required`,
- *  server/knowledge/app/connected_accounts.py): no role is missing, only a single sign-on
- *  sign-in can connect accounts, so the line says how to get one. Signing out helps only
- *  where this host's sign-in page offers single sign-on (`__LOOM_SSO`); behind a proxy that
- *  supplies the token there is no sign-out, and the proxy's sign-in is the one refused. */
+ *  server/knowledge/app/connected_accounts.py): no role is missing, only the person's own
+ *  sign-in session can connect accounts, and this page holds a token that names none (one
+ *  opened from a link, a minted one), so the line says to sign in again, with a password or
+ *  single sign-on alike. Behind a proxy that supplies the token there is no sign-out, and
+ *  the proxy's sign-in is the one refused. */
 export const SIGN_IN_SESSION_LINES = {
-  signIn: "Connected accounts need a single sign-on sign-in. Sign out, then sign in with single sign-on.",
-  noSso:
-    "Connected accounts need a single sign-on sign-in, which this sign-in page does not offer. Ask an admin to set up single sign-on.",
-  proxy:
-    "Connected accounts need your own single sign-on sign-in, and the sign-in this page's proxy supplies cannot hold them.",
+  signIn:
+    "Connected accounts need your own sign-in session, which this page's token is not. Sign out, then sign in again.",
+  proxy: "Connected accounts need your own sign-in session, which the sign-in this page's proxy supplies cannot hold.",
 };
 
 function signInSessionLine(err: ApiError): string | undefined {
   if (err.code !== "AUTH_INSUFFICIENT" || err.detail.reason !== "sign_in_session_required") return undefined;
-  if (window.__LOOM_PROXY_AUTH) return SIGN_IN_SESSION_LINES.proxy;
-  return window.__LOOM_SSO ? SIGN_IN_SESSION_LINES.signIn : SIGN_IN_SESSION_LINES.noSso;
+  return window.__LOOM_PROXY_AUTH ? SIGN_IN_SESSION_LINES.proxy : SIGN_IN_SESSION_LINES.signIn;
 }
 
 /** A call refused until every live server runs this release. The code and the reason together:

@@ -440,6 +440,7 @@ _ANSWERED: list[tuple[tuple[str, ...], dict[str, Any], list[str]]] = [
     (
         (
             "auth.sso_signin",
+            "auth.password_signin",
             "auth.sso_linked",
             "auth.password_link_made",
             "auth.password_set",

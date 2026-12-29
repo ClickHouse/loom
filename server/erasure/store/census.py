@@ -67,6 +67,7 @@ from server.erasure.store.predicates import (
     ENTITY_PAIR_PERSON,
     ENTITY_PERSON,
     ENTITY_PERSON_BRANCHES,
+    EVENT_NS_UP_TO,
     FEEDBACK_NS_EQ,
     FEEDBACK_PERSON_UP_TO,
     HANDLE_CALLER_UP_TO,
@@ -91,7 +92,9 @@ from server.erasure.store.predicates import (
     REPORT_PERSON,
     RUN_CHECK_CALLER_UP_TO,
     RUN_INTENT_CALLER_UP_TO,
+    RUN_READ_NS_UP_TO,
     RUN_READ_READER_UP_TO,
+    RUN_READ_SESSION_UP_TO,
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
     SEARCH_TRACE_READER_UP_TO,
@@ -122,6 +125,7 @@ from server.erasure.store.predicates import (
     USER_SUMMARY_IDS,
     USER_SUMMARY_VECTORS,
     USER_WINDOW_KEYS,
+    chunk_source_user,
     table_session_pred,
     user_params,
 )
@@ -203,9 +207,9 @@ CANONICAL_OWNER_TABLES: dict[str, str] = {
 
 
 # One census row per substrate: the user-scope predicate (None → namespace-only), and the
-# saga step that owns it in each scope. The census counts every row in scope, a tombstoned
-# one too, and zero is the only pass. The session scope counts only the rows with a
-# `session_step`.
+# saga step that owns it in each scope. The census counts every row a predicate selects, a
+# tombstoned one too, and zero is the only pass. The session scope counts only the rows with
+# a `session_step`.
 @dataclass(frozen=True)
 class Substrate:
     table: str
@@ -214,7 +218,9 @@ class Substrate:
     user_step: str | None
     # The namespace-scope predicate for a table the plain `namespace` column does not
     # scope alone: "1" counts org-wide (no namespace column), ANSWER_NS_EQ a code answer
-    # asked in the namespace or quoting its memory; None → the namespace predicate.
+    # asked in the namespace or quoting its memory, a `*_UP_TO` predicate only the rows up
+    # to the second the erasure was recorded in, but for the item rows of `loom.run_reads`;
+    # None → the namespace predicate.
     ns_pred: str | None = None
     # The rows of the namespace scope its `namespace` column does not name, counted beside
     # those it does: a derived shadow's clusters, which its target holds
@@ -229,7 +235,8 @@ class Substrate:
     # `scopes.SESSION_TABLES`, in the derived shadow too for a table of
     # `scopes.SESSION_SHADOW_TABLES`, there alone for one of
     # `scopes.SESSION_SHADOW_ONLY_TABLES`), or org-wide when `ns_pred` is "1", or by
-    # `session_where` for a table that has no session column.
+    # `session_where` for a table that has no session column or whose count is bounded in
+    # time.
     session_step: str = ""
     session_where: str | None = None
     # The rows of the scope no count takes as residue (None: every row is).
@@ -496,7 +503,7 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     Substrate(
         "loom.memory_chunk_sources",
-        USER_PARENT_KEYS,
+        chunk_source_user(USER_PARENT_KEYS),
         "source_links.tombstone",
         "source_links.tombstone",
     ),
@@ -805,12 +812,16 @@ _CENSUS: tuple[Substrate, ...] = (
     # the session, by the namespace its requests named as their own. A document's purge
     # deletes the reads of its address (`item`). A person erasure takes the reads that
     # name the person by an identifier that is no Loom user id, as it takes their receipts.
+    # Each scope counts up to the second the erasure was recorded in, since its readers go
+    # on adding rows, but for a namespace's item rows, which end with its documents.
     Substrate(
         "loom.run_reads",
         RUN_READ_READER_UP_TO,
         "run_reads.delete",
         "run_reads.delete",
+        ns_pred=RUN_READ_NS_UP_TO,
         session_step="run_reads.delete",
+        session_where=RUN_READ_SESSION_UP_TO,
         speaker_step="speaker.receipts",
     ),
     # The usage ledger names, on an agent's label, the run and the principal that posted
@@ -989,7 +1000,7 @@ _CENSUS: tuple[Substrate, ...] = (
         "live_handles.delete",
         "live_handles.delete",
     ),
-    Substrate("loom.events", UID, "events.delete", "events.delete"),
+    Substrate("loom.events", UID, "events.delete", "events.delete", ns_pred=EVENT_NS_UP_TO),
     Substrate("loom.memory_drops", None, "memory_drops.delete", None),
     # memory.delete_version's owed checks: a row's identity and key, 30-day TTL.
     Substrate(
@@ -1582,7 +1593,10 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
     "content.placement": (
         "a namespace's ids, generation, state and cell, and its org and namespace names"
     ),
-    "content.metering": "hourly counts per namespace and metric; no document or person",
+    "content.metering": (
+        "counts per namespace, metric and hour, or minute for the drain's settled queue rows; "
+        "no document or person"
+    ),
     "content.writer_epochs": "a writer bucket's epochs per namespace; ids and times only",
     "content.pass_marks": "the passes' watermarks and marks per namespace; no document",
     "content.embed_queue": (
@@ -1638,8 +1652,9 @@ CONTENT_MASKS: dict[str, tuple[str, ...]] = {
 #                                       itself. Not counted here: a namespace
 #                                       erasure keeps the rollup's namespace
 #                                       rows, as it keeps the events.
-#   subject_last_seen.delete         — an end user's newest-call row: an
-#                                       identifier, no memory content.
+#   subject_last_seen.delete         — the newest-call rows of the subjects
+#                                       that name the user: an identifier and a
+#                                       time, no memory content.
 #   consolidated.tombstone           — loom.memory rows under another identity,
 #                                       their search rows, code links and event
 #                                       refs. The memory and search rows count
@@ -1669,7 +1684,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # both on the cell's service and keyed by the directory's ids. The masking pass deletes
     # a dropped namespace's rows of both by (org_id, ns_id) once its shard rows are gone (no
     # refresh writes a slice that is not `active`, and one that wrote it meanwhile takes its
-    # rows back); every other scope's batch log rows leave with the table's 8-day TTL
+    # rows back); every other scope's batch log rows leave with the table's 9-day TTL
     # (docs/architecture/content-writers.md#the-batch-log). An org's deletion takes the batch
     # logs by `org_id` (`org_scope.BATCH_LOGS`) and the term statistics by `org`
     # (docs/architecture/content-shards.md#term-statistics).
@@ -2720,16 +2735,24 @@ _BESIDE_OTHER_ROWS = frozenset(
 # `run_reads_retention_days`. A read of a name that holds nothing leaves one, so counting
 # it would take the name from the writer who searched it first.
 _NOT_INHERITED = frozenset({"loom.run_reads"})
+# Census tables whose own namespace predicate only adds a bound in time to the `namespace`
+# column, so it is no reason to leave them out of a namespace lookup.
+_BOUNDED_BY_TIME = frozenset({"loom.events", "loom.run_reads"})
 
 
 def namespace_tables() -> list[str]:
     """The census tables that hold a namespace's rows under its `namespace` column:
     the namespace scope's substrates less those with a predicate of their own (counted
-    org-wide, or by the namespace asked in and the memory namespace quoted), those
-    whose rows sit beside rows of the others (`_BESIDE_OTHER_ROWS`) and those no read
-    serves to an owner of the name (`_NOT_INHERITED`)."""
+    org-wide, or by the namespace asked in and the memory namespace quoted) other than a
+    bound in time (`_BOUNDED_BY_TIME`), those whose rows sit beside rows of the others
+    (`_BESIDE_OTHER_ROWS`) and those no read serves to an owner of the name
+    (`_NOT_INHERITED`)."""
     left_out = _BESIDE_OTHER_ROWS | _NOT_INHERITED
-    return [s.table for s in _CENSUS if s.ns_pred is None and s.table not in left_out]
+    return [
+        s.table
+        for s in _CENSUS
+        if (s.ns_pred is None or s.table in _BOUNDED_BY_TIME) and s.table not in left_out
+    ]
 
 
 def step_owners(scope_type: str) -> dict[str, tuple[str, ...]]:
@@ -3045,15 +3068,17 @@ async def table_residue(
     contact_keys: Sequence[str] | None = None,
 ) -> dict[str, int]:
     """Rows still in scope per ClickHouse table, one count() per table, or per branch of
-    its user predicate (`Substrate.counted`): every row, a tombstoned one too, since an
-    erasure deletes them all. A user scope needs the user's `spellings` and `contact_keys`
-    (`saga_steps.census_spellings`, `saga_steps.census_contact_keys`): a count without
-    either passes with rows left. It counts the writer and the resolver on the memories
-    `named`, read here unless the caller read them (`_user_named`)."""
+    its user predicate (`Substrate.counted`): a tombstoned row too, since an erasure
+    deletes them all, and where a predicate bounds them in time only up to `recorded_at`. A user
+    scope needs the user's `spellings` and `contact_keys` (`saga_steps.census_spellings`,
+    `saga_steps.census_contact_keys`): a count without either passes with rows left. It
+    counts the writer and the resolver on the memories `named`, read here unless
+    the caller read them (`_user_named`)."""
     if scope_type == "speaker":
         raise TypeError("a speaker census is speaker_saga.speaker_residue")
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org}
+    # `recorded_at` is where the counts bounded in time stop (the `*_UP_TO` predicates).
+    params: dict[str, Any] = {"org": org, "recorded_at": recorded_at()}
     ns_list = isinstance(scope_value, (list, tuple))
     if scope_type == "namespace":
         params["ns"] = [str(x) for x in scope_value] if ns_list else scope_value
@@ -3076,12 +3101,6 @@ async def table_residue(
         # entity as link ends name it and their person asserters, and the entity person
         # keys of their verified emails.
         params |= user_params(org, scope_value, spellings, contact_keys)
-        # Where the count of the user's read receipts, citation credits, search traces,
-        # code calls, answer feedback and decision stratum rows stops
-        # (`RECEIPT_READER_UP_TO`, `CREDIT_CITER_UP_TO`, `SEARCH_TRACE_READER_UP_TO`,
-        # `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`, `FEEDBACK_PERSON_UP_TO`,
-        # `STRATA_PERSON_UP_TO`).
-        params["recorded_at"] = recorded_at()
     # The rows a legal hold keeps are not residue: the document steps skipped them. Of a
     # user's upload records, those of an original a held head not yet published names too.
     unpublished = await steps_held.bind_held(

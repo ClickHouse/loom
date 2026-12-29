@@ -1081,6 +1081,7 @@ class LiteDeployment(Deployment):
 
 
 SHARD_CONFIG = ROOT / "dev" / "clickhouse-shard"
+SYSTEM_LOGS = ROOT / "deploy" / "clickhouse-config" / "system_logs.xml"
 SHARDS = ("pooled-1", "pooled-2", "dedicated")
 
 
@@ -1119,6 +1120,7 @@ class ContentDeployment(PostgresDeployment):
             argv = ["docker", "run", "-d", "--name", name, "--memory", "1536m"]
             argv += ["-e", f"CLICKHOUSE_USER={CH_USER}", "-e", f"CLICKHOUSE_PASSWORD={CH_PASSWORD}"]
             argv += ["-v", f"{SHARD_CONFIG / 'storage.xml'}:{config}/config.d/shard-storage.xml:ro"]
+            argv += ["-v", f"{SYSTEM_LOGS}:{config}/config.d/system_logs.xml:ro"]
             argv += ["-v", f"{SHARD_CONFIG / 'profile.xml'}:{config}/users.d/shard-profile.xml:ro"]
             self.containers.append(name)
             self.run([*argv, "-p", "127.0.0.1::8123", image])

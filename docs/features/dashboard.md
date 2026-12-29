@@ -70,8 +70,12 @@ or with auth off, is dropped without asking.
 `loom init --agent NAME` signs an agent up on its own and prints a claim code a person enters
 once at `/oauth/agent-claim`, with a password of their own, to claim the namespace; they then
 sign in here with the namespace name and that password. The token sits in the browser's local
-storage; a stored token the server refuses (expired or revoked) ends the session on the next
-call, from any page, and so does another tab dropping the token; a sign-out in another tab
+storage. A password sign-in keeps its session's refresh token beside it, and the page replaces
+the access token with the next one before it ends, or once the server refuses it, one tab at a
+time; a server that cannot answer the refresh keeps the session for the next try. A stored
+token the server refuses (expired or revoked), with no refresh token or with one the server
+refuses too, ends the session on the next call, from any page, and so does another tab
+dropping the token; a sign-out in another tab
 reloads this one to the sign-in screen instead. Mid-session a card among the toasts says so,
 over any open dialog (a pointer reaches it at once; a keyboard user closes the dialog to reach
 it), and the page stays as it is. **Sign in in a new tab** signs in there, and this tab uses
@@ -83,8 +87,9 @@ sign-in session's, with SSO on, the screen starts the sign-in again by itself (o
 minutes per tab), so a person still signed in at the identity provider returns to the page they
 were on. A minted token, and a refused `#token=` link, wait for a click instead, since either
 may be the way in while the identity provider is down. **Sign out** forgets the token here, and
-ends the server-side session of a sign-in session's token (the dashboard's SSO token, or a
-`loom login` access token opened with `#token=`). A minted token opened with `#token=` is only
+ends the server-side session of a sign-in session's token (a password sign-in's, through its
+refresh token, the dashboard's SSO token, or a `loom login` access token opened with
+`#token=`). A minted token opened with `#token=` is only
 forgotten here: it may be the one a CLI or CI job uses.
 
 ## The pages
@@ -2569,25 +2574,36 @@ The panel has three tabs. The address records the open tab in `sources_tab`.
   repository document sets and the pushed sets follow. A namespace admin's cards add the
   spend over 30 days, the upstream rate and the card's lint findings, and **Edit card…**
   on a source's card; the tab shows only what the answer carries, so a reader sees what
-  the API answers them. When the Catalogue is empty, readers who can add a source see
-  **Show Sources**. It opens the Sources tab and moves focus there. Other readers see
-  who can add sources to the current namespace or collection. The tab omits these
-  instructions when adding sources is off, when the namespace or collection takes no new
-  sources, and until the Sources list has been read.
-  Past 20 pages of cards it says more exist and names `loom sources catalog`; a failed
-  read shows the error with its request id, and a server without the catalogue has no
-  Catalogue tab. A card with
-  [mode advice](../architecture/source-contract.md#mode-advice) shows it under
-  **Mode advice** to every reader: the window and when it was computed, then one row per
-  move with its data set, its rung now and the rung advised, and its reasons in words,
-  with their figures only on an admin's card. **Apply** shows on a move the server marks
-  applicable, which is a namespace admin's: it asks "Change `<data set>` from `<rung>` to
-  `<rung>`? This is audited." and sends the advised rung unchanged in one
-  `knowledge.source.update`, as the data set's mode, or, for a move to a rolling window
-  on a Drive source whose mode is its window (one Loom syncs, not a worker's), as the
-  window's days. The focus moves to the card's name, the tab and the Sources list read
-  again and the move is gone. A refusal, or a server a release behind that ignores or
-  refuses the field, shows as a failure in the open step and changes nothing.
+  the API answers them. The server ignores the request for lint findings from a caller it
+  does not take as the namespace's admin, such as one whose admin grant it could not
+  verify. Once a source's card is shown, the tab then says "Lint findings show only to an
+  admin of this namespace, and this read did not confirm you as one. Refresh to ask
+  again." ("collection" in a collection). With no source's card on the tab, it says
+  "This read did not confirm you as an admin of this namespace, so the admin actions are
+  hidden. Refresh to ask again." ("collection" in a collection) instead. The tab offers
+  such a caller no **Edit card…** and no change to a composite read, since both need the
+  admin grant. Where the tab's read took the caller as admin and the composite list's did
+  not, as for a platform admin without the admin role on a restricted namespace, the
+  Composite reads section offers no change and says "Changing composite reads needs the
+  admin role on this namespace, which this read did not find for you." ("collection" in a
+  collection). When the Catalogue is empty, readers who can add a source see **Show
+  Sources**. It opens the Sources tab and moves focus there. Other readers see who can add
+  sources to the current namespace or collection. The tab omits these instructions when
+  adding sources is off, when the namespace or collection takes no new sources, and until
+  the Sources list has been read. Past 20 pages of cards it says more exist and names
+  `loom sources catalog`; a failed read shows the error with its request id, and a server
+  without the catalogue has no Catalogue tab. A card with [mode
+  advice](../architecture/source-contract.md#mode-advice) shows it under **Mode advice**
+  to every reader: the window and when it was computed, then one row per move with its
+  data set, its rung now and the rung advised, and its reasons in words, with their
+  figures only on an admin's card. **Apply** shows on a move the server marks applicable,
+  which is a namespace admin's: it asks "Change `<data set>` from `<rung>` to `<rung>`?
+  This is audited." and sends the advised rung unchanged in one `knowledge.source.update`,
+  as the data set's mode, or, for a move to a rolling window on a Drive source whose mode
+  is its window (one Loom syncs, not a worker's), as the window's days. The focus moves to
+  the card's name, the tab and the Sources list read again and the move is gone. A
+  refusal, or a server a release behind that ignores or refuses the field, shows as a
+  failure in the open step and changes nothing.
 - **Live**: the namespace's [live sources](../guides/live-clickhouse-registration.md#from-the-dashboard),
   read when the tab opens and every 30 seconds while it is shown, each row with its name,
   engine, state (ready, pending, refused, or stale with when its check expired) and when
@@ -2634,15 +2650,16 @@ applied move moves the focus to the **Contract** heading, reads the advice, the 
 with the Overview's tier and the Sources list again.
 
 **Edit card…**, at the end of the Overview's card for the place's administrator and on a
-source's card in the Catalogue, opens one dialog for every text field of the card: the
-description (500 characters), up to 8 tags, the authority grade, the examples as a JSON
-list (a parse error names its line and column), **Archived on** and **Preferred
-sources**, and each item's description and, on a channel, its tags, in pages of 50 with a
-filter. The items are the card's own, so a followed channel has its row. Save sends only
-the changed fields in one call. A refusal of the card lint shows the server's sentence
-and each finding, and nothing is saved; advice is shown before the dialog closes. When
-a server a release behind ignores a field, the dialog names it ("Saved without the
-authority grade. Try again after the upgrade.") and stays open.
+source's card in the Catalogue when the server answers its reader as that administrator,
+opens one dialog for every text field of the card: the description (500 characters), up
+to 8 tags, the authority grade, the examples as a JSON list (a parse error names its line
+and column), **Archived on** and **Preferred sources**, and each item's description and,
+on a channel, its tags, in pages of 50 with a filter. The items are the card's own, so a
+followed channel has its row. Save sends only the changed fields in one call. A refusal
+of the card lint shows the server's sentence and each finding, and nothing is saved;
+advice is shown before the dialog closes. When a server a release behind ignores a field,
+the dialog names it ("Saved without the authority grade. Try again after the upgrade.")
+and stays open.
 
 In **Access**, **Explain access** takes an item (its address as its source names it) and a
 person (an email or a sign-in subject), and says whether that person can read the item
@@ -5229,7 +5246,9 @@ routes serve the dashboard; they are not an integration surface.
   call without a token that names no namespace still lands in `LOOM_DEFAULT_NAMESPACE`,
   on the ops whose transport fills one ([HTTP](../reference/http-api.md#request),
   [MCP](../reference/mcp.md#sessions-and-identity)).
-  The picker offers no joining and no invites, and connected accounts need sign-in on.
+  The picker offers no joining and no invites, and connected accounts need sign-in on
+  (`LOOM_AUTH_REQUIRED=true`, with `LOOM_IDENTITY_PROVIDER` unset or not `single-user`),
+  where a password sign-in is enough.
 - With sign-in on, choosing a namespace in the picker also saves it server-side as the person's default,
   so a sign-in and a `*` token that names no namespace before `*` pick up the same
   namespace on their next call; a list token saves where its mint recorded

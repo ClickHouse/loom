@@ -23,6 +23,7 @@ from server.core.errors import (
     DerivationRequiredError,
     PerItemLabelOverLimitError,
     QuotaExceededError,
+    ValidationError,
 )
 from server.core.label_scope import ItemRef
 from server.memory.api.models_bulk import (
@@ -784,24 +785,50 @@ async def test_each_entry_to_write_alone_past_the_bound_is_refused_on_its_own(
 async def test_an_entry_refused_before_a_write_counts_rejected_once(
     calls: Calls, monkeypatch: pytest.MonkeyPatch, dry_run: bool
 ) -> None:
-    """Fails when an entry refused for its label or past the bound on writes alone, which
-    reaches neither the batch path nor a write alone, ticks nothing on
-    `loom.memory.writes`; when an entry one of the two wrote is counted here again; or
-    when a dry run ticks."""
+    """Fails when an entry that reaches neither the batch path nor a write that counts it
+    ticks nothing on `loom.memory.writes`: one refused for its label, one whose body the
+    write alone rejects, one whose label is for a person the request's user is not, one
+    past the bound on writes alone; when an entry one of the two paths wrote is counted
+    here again; or when a dry run ticks."""
     counted: list[str] = []
     monkeypatch.setattr(metrics, "record_memory_write", lambda *, outcome: counted.append(outcome))
-    monkeypatch.setattr(labels, "ALONE_MAX", 1)
-    await bulk_labels.write_labelled(
+    monkeypatch.setattr(labels, "ALONE_MAX", 3)
+    body_of = bulk_labels._alone_body
+
+    def alone_body(input: Any, entry: Any, label: Any, **options: bool) -> Any:
+        if entry.memory_key == "invalid":
+            MemorySetInput.model_validate({"org": "acme"})
+        return body_of(input, entry, label, **options)
+
+    async def file_under_person(_ctx: Any, label: LabelSet, body: Any) -> LabelSet:
+        if body.memory_key == "for_another":
+            raise ValidationError(labels.PERSON_ENTRY_USER_TEXT, reason="person_entry_user")
+        return label
+
+    monkeypatch.setattr(bulk_labels, "_alone_body", alone_body)
+    monkeypatch.setattr(labels, "file_under_person", file_under_person)
+    out, _ = await bulk_labels.write_labelled(
         _input(
             {"memory_key": "plain", "value": "one"},
             {"memory_key": "labelled", "value": "two", "labels": ["r1"]},
             {"memory_key": "refused", "value": "three", "labels": ["refused"]},
-            {"memory_key": "past", "value": "four", "labels": ["r1"]},
+            {"memory_key": "invalid", "value": "four", "labels": ["r1"]},
+            {"memory_key": "for_another", "value": "five", "labels": ["r1"]},
+            {"memory_key": "past", "value": "six", "labels": ["r1"]},
         ),
         op="memory.bulk_set",
         dry_run=dry_run,
     )
-    assert counted == ([] if dry_run else ["rejected", "rejected"])
+    assert [r.conflict_verdict for r in out.written] == [
+        "",
+        "",
+        "derivation_required",
+        "write_refused",
+        "person_entry_user",
+        "labelled_entries_over_limit",
+    ]
+    assert [b.memory_key for b in calls.alone] == ["labelled"]
+    assert counted == ([] if dry_run else ["rejected"] * 4)
 
 
 async def test_a_refused_entry_names_only_mcp_fields_over_mcp(

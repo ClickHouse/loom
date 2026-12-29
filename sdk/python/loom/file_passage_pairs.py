@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from itertools import combinations
-from math import sqrt
+from math import isclose, sqrt
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Set
+    from collections.abc import Iterable, Set
 
     from loom.file_passage_links import Link, Links
     from loom.file_passages import Match
@@ -53,16 +53,34 @@ def _covers(a: _File, b: _File, minimum: float) -> bool:
     return max(a.first, b.first) >= minimum and max(a.second, b.second) >= minimum
 
 
+def connects_actions(
+    first: tuple[Match, Match], second: tuple[Match, Match], edges: Iterable[Link]
+) -> bool:
+    """One call must reach the best local passage for each action on opposite sides."""
+
+    def peak(m: Match) -> int:
+        # Match.local belongs to the first window with the highest score.
+        return max(m.windows, key=m.windows.__getitem__) if m.local and m.windows else -1
+
+    peaks = (peak(first[0]), peak(second[1])), (peak(second[0]), peak(first[1]))
+    return any(
+        any(lo <= x < hi for lo, hi in edge.left) and any(lo <= y < hi for lo, hi in edge.right)
+        for edge in edges
+        for x, y in peaks
+    )
+
+
 def _direct(
     a: _File, b: _File, lead: _File, terms: tuple[Set[bytes], Set[bytes]], edges: tuple[Link, ...]
-) -> bool:
-    """Receipt calls can explain both actions even if a third file describes the symptom."""
+) -> bool | None:
+    """None means a competing pair is ambiguous and must also block a fallback."""
     if min(a.score, b.score) < 0.25:
         return False
     directions: set[bool] = set()
     first: set[bytes] = set()
     second: set[bytes] = set()
     names: dict[bool, set[bytes]] = {True: set(), False: set()}
+    calls = []
     for edge in edges:
         if edge.kind not in ("typed", "construct"):
             continue
@@ -80,6 +98,7 @@ def _direct(
             continue
         if min(x, y) > 0.1:
             names[edge.from_left].add(edge.symbol)
+            calls.append(edge)
         if sqrt(x * y) >= 0.6:
             directions.add(edge.from_left)
             if edge.terms & terms[0]:
@@ -95,13 +114,17 @@ def _direct(
     if first and second and len(first | second) >= 2:
         return True
     # Displacing the leader requires several distinct calls in the same direction.
-    return (
+    supported = {direction for direction, symbols in names.items() if len(symbols) >= 3}
+    if (
         a is not lead
         and b is not lead
         and min(lead.first, lead.second) < 0.25
         and max(a.context, b.context) >= 0.5
-        and max(map(len, names.values())) >= 3
-    )
+        and supported
+    ):
+        candidates = (e for e in calls if e.from_left in supported)
+        return True if connects_actions((a.left, b.left), (a.right, b.right), candidates) else None
+    return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,20 +133,48 @@ class _Partner:
     support: float
     gain: float
     strength: float
-    symbol: bytes | None
+    edge: Link | None
     specific: bool
     grounded: bool
+    incoming: bool
 
     @property
     def rank(self) -> float:
         return self.support + 0.35 * min(0.4, max(0.0, self.gain))
 
+    @property
+    def symbol(self) -> bytes | None:
+        return self.edge.symbol if self.edge else None
+
+
+def _action_gain(
+    current: Match,
+    candidate: Match,
+    leader: float,
+    challenger: float,
+    sites: tuple[tuple[int, int], ...],
+) -> float:
+    """Use the file score only where its winning code terms occur together."""
+    peak = candidate.peak(sites)
+    if not peak or not candidate.score:
+        return -leader
+    usable = candidate.score
+    if current.local and not any(
+        i in candidate.supported for lo, hi in sites for i in range(lo, hi)
+    ):
+        usable = min(peak, usable)
+    # Blending equal window scores can round a tie into a tiny advantage.
+    if isclose(usable, current.score, rel_tol=1e-12):
+        return 0.0
+    return (usable - current.score) * challenger / candidate.score
+
 
 def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ...]) -> _Partner:
     a, b = (lead, other) if lead.whole.path < other.whole.path else (other, lead)
     strength = 0.0
-    symbol: bytes | None = None
+    winner = None
     specific = False
+    incoming = False
     for edge in edges:
         if edge.kind == "construct":
             continue
@@ -137,30 +188,103 @@ def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ..
         hit = bool(edge.terms & words)
         if hit and edge.kind == "typed":
             weight *= 1.2
-        if weight >= (0.5 if edge.kind == "state" else 0.4) and weight > strength:
-            strength, symbol = weight, edge.symbol
+        if weight < (0.5 if edge.kind == "state" else 0.4):
+            continue
+        # A stronger state link or reverse call can also connect these files.
+        if edge.kind == "typed" and (edge.b if edge.from_left else edge.a) == lead.whole.path:
+            incoming = True
+        if weight > strength:
+            strength, winner = weight, edge
             specific = edge.kind == "state" or (edge.kind == "typed" and hit)
     # One strong link is enough. Repeated calls to the same helper add no votes.
     left, right = other.first - lead.first, other.second - lead.second
-    gain = max(left, right) if symbol is not None else (left + right) / 2
-    support = other.score + (0.25 if symbol is not None else 0.0)
-    if symbol is None:
+    gain = max(left, right) if winner else (left + right) / 2
+    support = other.score + (0.25 if winner else 0.0)
+    if winner is None:
         # Without a connection the observation is the only common ground.
         grounded = min(lead.context, other.context) > 0
+    elif gain <= 0:
+        grounded = True
     else:
-        # Credit an improvement only at a site that can explain it. A caller
-        # can match the other action by accident in a distant routine.
-        grounded = gain <= 0 or any(
-            (left > 0 and other.left.near(site)) or (right > 0 and other.right.near(site))
+        sites = tuple(
+            span
             for edge in edges
-            if edge.symbol == symbol
-            for site in (edge.left if other is a else edge.right,)
+            if edge.symbol == winner.symbol and edge.from_left == winner.from_left
+            for span in (edge.left if other is a else edge.right)
         )
-    return _Partner(other, support, gain, strength, symbol, specific, grounded)
+        grounded = (left > 0 and other.left.near(sites) > 0) or (
+            right > 0 and other.right.near(sites) > 0
+        )
+        # An unrelated passage can win the whole-file comparison for a generic
+        # helper. Compare only support at the link if it drops winning terms.
+        if grounded and not specific:
+            gain = max(
+                _action_gain(lead.left, other.left, lead.first, other.first, sites),
+                _action_gain(lead.right, other.right, lead.second, other.second, sites),
+            )
+            grounded = gain > 0
+    return _Partner(other, support, gain, strength, winner, specific, grounded, incoming)
+
+
+def _ambiguous_caller(lead: _File, best: _Partner, others: list[_Partner], links: Links) -> bool:
+    edge = best.edge
+    target = lead.whole.path
+    if not edge or best.specific or (edge.b if edge.from_left else edge.a) != target:
+        return False
+    if not competing_caller(edge, (p.file.whole.path for p in others), links):
+        return False
+    a, b = (best.file, lead) if edge.from_left else (lead, best.file)
+    return not connects_actions((a.left, b.left), (a.right, b.right), (edge,))
+
+
+def competing_caller(edge: Link, others: Iterable[str], links: Links) -> bool:
+    """Does another candidate call this declaration at the same range?"""
+    target = edge.b if edge.from_left else edge.a
+    # Another client's strongest link can hide its call to this same helper.
+    site = edge.right if edge.from_left else edge.left
+    for path in others:
+        if path in {edge.a, edge.b}:
+            continue
+        pair = (path, target) if path < target else (target, path)
+        for call in links.get(pair, ()):
+            if (
+                call.kind in ("typed", "named")
+                and call.symbol == edge.symbol
+                and call.from_left == (path < target)
+                and (call.right if call.from_left else call.left) == site
+            ):
+                return True
+    return False
+
+
+def _ambiguous_recipient(
+    best: _Partner, others: list[_Partner], links: Links, action: Set[bytes]
+) -> bool:
+    """The same passage can call one helper to store a value and another to send it."""
+    edge = best.edge
+    if not edge or edge.kind != "typed":
+        return False
+    caller = edge.a if edge.from_left else edge.b
+    start, end = (edge.left if edge.from_left else edge.right)[0]
+    for rival in others:
+        path = rival.file.whole.path
+        pair = (caller, path) if caller < path else (path, caller)
+        for call in links.get(pair, ()):
+            if call.kind == "typed" and call.from_left == (caller < path):
+                lo, hi = (call.left if call.from_left else call.right)[0]
+                if max(lo, start) < min(hi, end) and not (edge.terms - call.terms) & action:
+                    return True
+    return False
 
 
 def _choose(
-    lead: _File, partners: list[_Partner], close: bool, weak: bool, observed: bool
+    lead: _File,
+    partners: list[_Partner],
+    close: bool,
+    weak: bool,
+    observed: bool,
+    links: Links,
+    recipient_action: Set[bytes] | None,
 ) -> tuple[str, ...]:
     ranked = sorted(partners, key=lambda p: -p.rank)
     if ranked:
@@ -184,6 +308,12 @@ def _choose(
             stronger = best.gain > 0 and max(best.file.first, best.file.second) == 1
             if not stronger and not best.specific and best.strength < 2 / 3:
                 return ()
+            if _ambiguous_caller(lead, best, ranked[1:], links):
+                return ()
+            if recipient_action is not None and _ambiguous_recipient(
+                best, ranked[1:], links, recipient_action
+            ):
+                return ()
             return lead.whole.path, best.file.whole.path
     if (
         observed
@@ -193,6 +323,14 @@ def _choose(
         and min(lead.first, lead.second) >= 0.4
         and min(lead.left.local, lead.right.local) > 0
     ):
+        # A caller that explains the symptom may supply one of the actions.
+        # Two isolated code words in its target cannot settle both.
+        if (
+            lead.left.local == lead.right.local == 1
+            and lead.left.supported.isdisjoint(lead.right.supported)
+            and any(peer.file.context > 0 and peer.incoming for peer in ranked)
+        ):
+            return ()
         return (lead.whole.path,)
     return ()
 
@@ -204,6 +342,8 @@ def select(
     context: list[Match],
     terms: tuple[Set[bytes], Set[bytes]],
     links: Links,
+    *,
+    recipient_action: Set[bytes] | None = None,
 ) -> tuple[str, ...]:
     """Return an empty tuple when either action lacks evidence or the files are ambiguous."""
     if len(whole) < 2 or whole[0].score < 2.5 or not left or not right:
@@ -218,7 +358,12 @@ def select(
     chosen: tuple[str, ...] = ()
     for x, y in combinations(files, 2):
         edges = links.get((x, y))
-        if edges and _direct(files[x], files[y], lead, distinct, edges):
+        if not edges:
+            continue
+        decision = _direct(files[x], files[y], lead, distinct, edges)
+        if decision is None:
+            return ()
+        if decision:
             if chosen:
                 return ()
             chosen = (x, y) if files[x].score >= files[y].score else (y, x)
@@ -236,6 +381,8 @@ def select(
             whole[1].score >= 0.9 * whole[0].score,
             min(left[0].score, right[0].score) < 0.5,
             bool(context and context[0].score > 0),
+            links,
+            recipient_action,
         )
     if not chosen:
         return ()

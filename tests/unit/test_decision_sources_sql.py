@@ -320,3 +320,16 @@ async def test_a_sources_edges_come_in_keyset_pages_of_its_own_namespace(ch: Kep
         pages.append([(e.key[4], e.source_uri) for e in page])
         after = (page[-1].key[4], page[-1].source_uri)
     assert pages == [[("decision:1", "a.md"), ("decision:1", "b.md")], [("decision:2", "a.md")]]
+
+
+async def test_a_mirrored_sources_edges_are_those_its_id_ends(ch: KeptCH) -> None:
+    """Fails when a read given a mirrored source's suffix answers an edge citing the copy
+    another source of the same name keeps in the mirror, or when a read with none leaves
+    out an edge of the name."""
+    for key, uri in (("decision:1", "a.md#s1"), ("decision:2", "a.md#s0")):
+        edge = _edge(key=key, uri=uri, source_name="calls")
+        await _put(ch, replace(edge, key=("mirror", *edge.key[1:]), doc_namespace="mirror"))
+    own = await store.edges_of_source("o", "mirror", "calls", limit=10, uri_suffix="#s1", ch=ch)
+    assert [(e.key[4], e.source_uri) for e in own] == [("decision:1", "a.md#s1")]
+    every = await store.edges_of_source("o", "mirror", "calls", limit=10, ch=ch)
+    assert [e.key[4] for e in every] == ["decision:1", "decision:2"]

@@ -157,7 +157,7 @@ The bundled ClickHouse starts with the files in `deploy/clickhouse-config/`:
 | `lemmatizers.xml` + `deploy/lemmagen3/` | The English lemmatizer for ad-hoc `lemmatize('en', …)` queries. Loom lemmatizes in Python.                              |
 | `nlp_user_settings.xml`                 | The `loom_reader` user and profile (below), the per-tenant quota, and the experimental NLP and AI SQL flags.            |
 | `keeper.xml`                            | An embedded single-node Keeper, so the `KeeperMap` tables work.                                                         |
-| `system_logs.xml`                       | The system logs that [log retention](#log-retention) names keep 30 days; `text_log` from Information up.                |
+| `system_logs.xml`                       | The logs [log retention](#log-retention) names keep 30 days; `text_log` from Information up, `trace_log` as addresses.  |
 | `named_collections.xml`                 | Named collections for ClickHouse's `ai*` SQL functions. Git-ignored; defines none as shipped; keys come via `from_env`. |
 
 - **Read-only user.** Loom runs the reads a caller shapes (`code.grep`, a patterned
@@ -946,12 +946,12 @@ part. `system.text_log` takes every level the server logs: at the default trace 
 nearly every row is Trace or Debug, several for each statement.
 
 The bundled ClickHouse and the Helm chart's dev ClickHouse keep 30 days of each of these
-logs, and `system.text_log` from Information up, from
-`deploy/clickhouse-config/system_logs.xml`. The server's log file still keeps every
-level, and `send_logs_level = 'trace'` returns one statement's lines to the client.
-ClickHouse reads the file when it starts. A `helm upgrade` that changes it rolls the dev
-ClickHouse, but an installer upgrade that keeps the ClickHouse image does not restart it:
-after one that changes the file, run
+logs, `system.text_log` from Information up and the stacks of `system.trace_log` as
+addresses, from `deploy/clickhouse-config/system_logs.xml`. The server's log file still
+keeps every level, and `send_logs_level = 'trace'` returns one statement's lines to the
+client. ClickHouse reads the file when it starts. A `helm upgrade` that changes it rolls
+the dev ClickHouse, but an installer upgrade that keeps the ClickHouse image does not
+restart it: after one that changes the file, run
 `docker compose --project-directory ~/.loom restart clickhouse`. On a self-managed
 server, put the same file in `/etc/clickhouse-server/config.d/` and restart the server:
 
@@ -971,6 +971,7 @@ server, put the same file in `/etc/clickhouse-server/config.d/` and restart the 
         <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
     </text_log>
     <trace_log>
+        <symbolize>false</symbolize>
         <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
     </trace_log>
     <part_log>
@@ -993,13 +994,30 @@ the blocks of the logs the server writes. A server whose configuration gives a l
 `<engine>` does not start with a `<ttl>` for it: drop the `<ttl>` from that log's block
 and put the TTL in the engine.
 
+`system.trace_log` keeps each stack as addresses. By default ClickHouse resolves them to
+function names and source lines as it writes the log, which can take a CPU core. With
+`<symbolize>false</symbolize>` the log's `symbols` and `lines` columns stay empty, and a
+query resolves a stack when it reads it:
+
+```sql
+SELECT arrayMap(a -> demangle(addressToSymbol(a)), trace) AS functions,
+       arrayMap(a -> addressToLine(a), trace) AS source_lines
+FROM system.trace_log
+ORDER BY event_time DESC
+LIMIT 10
+SETTINGS allow_introspection_functions = 1;
+```
+
+The addresses are those of the server's own build: run the query on the server that wrote
+the rows, before you upgrade its ClickHouse.
+
 When a log's definition changes, ClickHouse renames the existing table on the next start
 to the first free name of `<log>_0`, `<log>_1` and so on, keeps it with its rows and its
 old TTL, and creates the log again. A TTL is part of the definition, and so are the
-columns a ClickHouse release can change; a `<level>` is not. The first start with this
-file renames each log whose TTL it adds or changes, and a server that ran with no TTL
-keeps those rows until you drop them. List the renamed tables, their size and the
-statement that drops each:
+columns a ClickHouse release can change; `<level>` and `<symbolize>` are not. The first
+start with this file renames each log whose TTL it adds or changes, and a server that
+ran with no TTL keeps those rows until you drop them. List the renamed tables, their
+size and the statement that drops each:
 
 ```sql
 SELECT name, formatReadableDecimalSize(total_bytes) AS size,
@@ -1602,7 +1620,7 @@ claims and grants are in [tokens and grants](../guides/tokens-and-grants.md).
 | Mode            | Who authenticates people                          | Tokens come from                           | Account lifecycle                   | Use for                        |
 | --------------- | ------------------------------------------------- | ------------------------------------------ | ----------------------------------- | ------------------------------ |
 | `single-user`   | nobody                                            | none; every call is the default identity   | n/a                                 | one person on one machine      |
-| `trust-network` | Loom (email + argon2id password in the dashboard) | sign-in (365-day token), `loom mint-token` | first claim wins; operator releases | a team that trusts its members |
+| `trust-network` | Loom (email + argon2id password in the dashboard) | sign-in (a session), `loom mint-token`     | first claim wins; operator releases | a team that trusts its members |
 | `gateway`       | your identity layer                               | your minter, signed with the shared secret | yours                               | an organisation with SSO       |
 
 ### Trust-network: self-signup

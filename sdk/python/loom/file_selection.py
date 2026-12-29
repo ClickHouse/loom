@@ -19,6 +19,7 @@ from loom.file_intent import (
     class_roles,
     class_subject,
     command_text,
+    coordinated_actions,
     inline_names,
     location_request,
     pair_text,
@@ -69,10 +70,10 @@ class FileSelection:
         preview commit. The pair guides inspection and may reach outside
         the preview. It leaves the original shortlist and replies intact.
         """
-        from loom.file_linked_preview import suggest
+        from loom.file_linked_preview import Assessment
 
         preview = self._catalog_preview(query, sources, expected_commit)
-        return suggest(query.strip(), sources, preview) if preview else None
+        return Assessment(query.strip(), sources, preview).pair if preview else None
 
     def candidate_lines(
         self, query: str, *, sources: SourceCatalog, texts: Mapping[str, str], expected_commit: str
@@ -83,18 +84,45 @@ class FileSelection:
         candidate has up to three one-based line numbers. The set can
         include new files. Inspect them before making a selection.
         """
+        return self._inspect_preview(query, sources, texts, expected_commit, pair_first=False)[1]
+
+    def inspect_preview(
+        self, query: str, *, sources: SourceCatalog, texts: Mapping[str, str], expected_commit: str
+    ) -> tuple[LinkedPair | None, tuple[tuple[str, tuple[int, ...]], ...]]:
+        """Try a linked pair first, then compare lines if the preview stays open.
+
+        Supply the same reader's complete catalog and source texts at the
+        preview commit. Rankings are shared only during this call. A pair
+        is a reading suggestion and takes precedence over candidate lines.
+        """
+        return self._inspect_preview(query, sources, texts, expected_commit, pair_first=True)
+
+    def _inspect_preview(
+        self,
+        query: str,
+        sources: SourceCatalog,
+        texts: Mapping[str, str],
+        expected_commit: str,
+        *,
+        pair_first: bool,
+    ) -> tuple[LinkedPair | None, tuple[tuple[str, tuple[int, ...]], ...]]:
         from loom.file_candidate_lines import suggest
+        from loom.file_linked_preview import Assessment
 
         if not isinstance(texts, Mapping):
-            return ()
-        preview = self._catalog_preview(query, sources, expected_commit)
+            return None, ()
+        preview = self._catalog_preview(query, sources, expected_commit, test_hits=True)
         if not preview or not self.preview:
-            return ()
+            return None, ()
+        request = Assessment(query.strip(), sources, preview)
+        # A test-only preview can suggest implementation lines but never a pair.
+        if pair_first and not all(_TEST_PATH.search(p) for p in preview) and request.pair:
+            return request.pair, ()
         openings = {row["path"]: dict(row) for row in self.preview["results"]}
-        return suggest(query.strip(), sources, preview, texts, openings)
+        return None, suggest(request, texts, openings)
 
     def _catalog_preview(
-        self, query: str, sources: SourceCatalog, expected_commit: str
+        self, query: str, sources: SourceCatalog, expected_commit: str, *, test_hits: bool = False
     ) -> dict[str, str]:
         from loom.file_preview_lines import _display_files
         from loom.file_sources import SourceCatalog, _digest
@@ -120,8 +148,14 @@ class FileSelection:
         if self._request != (sources.catalog.org, _digest(query)):
             return {}
         files = _display_files(
-            self._namespace, self.preview, expected_commit, org=sources.catalog.org
+            self._namespace,
+            self.preview,
+            expected_commit,
+            org=sources.catalog.org,
+            test_hits=test_hits,
         )
+        if test_hits and files and all(_TEST_PATH.search(p) for p in files):
+            return files
         if (
             not files
             or any(not p.endswith(sources.catalog.extension) for p in files)
@@ -620,8 +654,7 @@ def preview_opening(row: Mapping[str, Any]) -> list[str] | None:
 
 
 def _preview_files(rows: list[Any], namespace: str, commit: str) -> dict[str, str]:
-    candidates: dict[str, str] = {}
-    seen: set[str] = set()
+    files: dict[str, str] = {}
     for row in rows:
         if not isinstance(row, Mapping):
             return {}
@@ -632,15 +665,13 @@ def _preview_files(rows: list[Any], namespace: str, commit: str) -> dict[str, st
             or len(path) > 1024
             or not repository_path(path)
             or not isinstance(symbol, str)
-            or path in seen
+            or path in files
             or not preview_opening(row)
             or row.get("next") != f"code.read expected_commit={commit}"
         ):
             return {}
-        seen.add(path)
-        if implementation_path(path):
-            candidates[path] = symbol.replace("::", ".")
-    return candidates
+        files[path] = symbol.replace("::", ".")
+    return files
 
 
 def _ordered_anchors(query: str) -> tuple[str, ...]:
@@ -687,7 +718,9 @@ def _declarations(
     return (path,) if ("." + symbol).endswith("." + next(iter(anchors))) else ()
 
 
-def _checked_files(namespace: str, preview: Mapping[str, Any]) -> dict[str, str]:
+def _checked_files(
+    namespace: str, preview: Mapping[str, Any], *, test_hits: bool = False
+) -> dict[str, str]:
     state = preview.get("as_of")
     rows = preview.get("results")
     if (
@@ -710,7 +743,10 @@ def _checked_files(namespace: str, preview: Mapping[str, Any]) -> dict[str, str]
     commit = state.get("commit")
     if not isinstance(commit, str) or not re.fullmatch("[0-9a-f]{40}", commit):
         return {}
-    return _preview_files(rows, namespace, commit)
+    files = _preview_files(rows, namespace, commit)
+    if test_hits and all(_TEST_PATH.search(p) for p in files):
+        return files
+    return {p: symbol for p, symbol in files.items() if implementation_path(p)}
 
 
 _WHERE = re.compile(
@@ -933,20 +969,38 @@ def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
     )
 
 
+def _missing_action(query: str, stem: str, names: set[str] | frozenset[str]) -> bool:
+    if not (actions := coordinated_actions(query, report=True)):
+        return False
+    evidence = names | _parts(stem)
+    left, right = (_parts(step) - _CONNECTIVES for step in actions)
+    return evidence.isdisjoint(left - right) or evidence.isdisjoint(right - left)
+
+
 def _preview_conflict(
-    query: str, rows: list[Any], files: dict[str, str], path: str, *, prose: bool = False
+    query: str,
+    rows: list[Any],
+    files: dict[str, str],
+    path: str,
+    *,
+    prose: bool = False,
+    named: bool = False,
 ) -> bool:
     stem = PurePosixPath(path).stem.strip("_").lower()
+    names = _parts(files[path].rsplit(".", 1)[-1])
+    first = next(row for row in rows if row["path"] == path)
+    if first["symbol"].count("::") > 1 and (declaration := _function_names(first, competing=True)):
+        names.update(_parts(declaration[0]))
+    if _missing_action(query, stem, names):
+        return True
+    if named:
+        return False
     # A prose match can come from the owner alone. Check it as a
     # filename only if the report actually names that file.
     if prose:
         parts = sentences(query)
         if len(parts) != 2 or not _mentions_stem(parts[0].text, stem):
             return False
-    names = _parts(files[path].rsplit(".", 1)[-1])
-    first = next(row for row in rows if row["path"] == path)
-    if first["symbol"].count("::") > 1 and (declaration := _function_names(first, competing=True)):
-        names.update(_parts(declaration[0]))
     rivals = (
         _spelling(pair[1], all_words=True)
         for row in rows
@@ -1011,7 +1065,7 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
         return None
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
-    if not anchors and len(chosen) == 1 and _preview_conflict(query, rows, files, chosen[0]):
+    if len(chosen) == 1 and _preview_conflict(query, rows, files, chosen[0], named=bool(anchors)):
         # Falling through to prose matching could promote either side of the conflict.
         return None
     if len(chosen) == 1:

@@ -109,6 +109,17 @@ The journal, numbering, runner directives and the rules for writing a migration 
   Lite copies the rows at boot instead: the boot takes time in proportion to the table and
   needs free disk about its size
   ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
+- **Imported evidence.** Migration 524 adds the importing user to the replacement keys of
+  `memory_chunks` and `memory_chunk_sources`. On an installation with rows, stop the
+  writers and apply `loom migrate --target 523` to add the columns first. From 1.4 do so
+  after step 5 of [the full stop](#the-full-stop-from-14). Run the table rebuild above
+  for each populated table, then `loom migrate`. Verify the rows and drop each rollback
+  copy with the same tool and `--drop-pre-rebuild --yes` before resuming traffic.
+  Erasure cannot reach those copies. Keep the extended keys once users have imported
+  evidence, since the shorter keys can collapse their copies. The rebuild preserves
+  existing rows and tombstones. It cannot recover a copy already lost in a merge.
+  Restart any evidence export that spans the upgrade. The server refuses an incompatible
+  chunk cursor with `CURSOR_INVALID` and the CLI stops if a server resets a page.
 - **Postgres files under a vacuum or a dump.** Under the Postgres authority each file of
   `schemas/pg_migrations/` applies in one transaction under a 5 s `lock_timeout`, tried
   five times, about 35 s in all. Every schema change a file makes to an existing table
@@ -148,6 +159,11 @@ loom migrate --dry-run --strict    # pending files; exit 1 on ledger-only rows (
 loom migrate                       # apply pending migrations
 loom migrate --target N            # apply through file number N only
 ```
+
+A boot with no file pending sets none of the table settings `loom migrate` sets after the
+files. On self-hosted replicas run `loom migrate` once after an upgrade that brings no file,
+so the tables of sequential quorum inserts keep their empty parts
+([code 289](./troubleshooting.md#reads-fail-with-code-289-replica_is_not_in_quorum)).
 
 `make migrate`, `make migrate-status` and `make migrate-dry` run the same module from a
 checkout.

@@ -1277,10 +1277,11 @@ settings:
   # has only `workload_exchanges_per_trust`. [restart]
   # workload_exchanges_per_agent: 300
 
-  # Browser self-signup: "off" (endpoint 404s) or "open" (/v1/auth/self-signup mints
-  # JWTs scoped to the requested namespace). A non-loopback bind refuses "open" unless
-  # identity_provider is "trust-network", allow_insecure is set, or oauth_login_provider
-  # is "oidc" (which closes sign-up). [restart]
+  # Browser self-signup: "off" (endpoint 404s) or "open" (/v1/auth/self-signup claims
+  # the requested namespace as a password account and starts its sign-in session). A
+  # non-loopback bind refuses "open" unless identity_provider is "trust-network",
+  # allow_insecure is set, or oauth_login_provider is "oidc" (which closes sign-up).
+  # [restart]
   # self_signup: "off"
 
   # Default org for self-signed tokens. [restart]
@@ -4549,6 +4550,44 @@ settings:
   # is an estimate. [live]
   # content_compaction_group_page: 10000
 
+  # The object store prefix the shards of content warehouses that no ClickHouse Cloud
+  # service backs up are backed up to (docs/architecture/content-shards.md#backups), as
+  # ClickHouse's S3() takes it: https://<bucket>.s3.<region>.amazonaws.com/<prefix>, or
+  # http(s)://<host>/<bucket>/<prefix> for another S3 API store. Each shard's service
+  # writes there with the static keys its `<s3>` configuration holds for the endpoint,
+  # or with its own credentials (environment, instance role) where Loom's ClickHouse
+  # user has `s3_allow_server_credentials_in_user_queries`; without either it refuses
+  # every backup. Loom lists and deletes the backups with boto3's credentials (the `aws`
+  # extra). A deployment with such a warehouse refuses to start without it. [restart]
+  # content_backup_destination: ""
+
+  # Hours between a content shard's backups: Loom's of a shard, and the most a
+  # ClickHouse Cloud warehouse's backup period may be. A shard whose newest complete
+  # backup started more than twice this long ago is reported. [live]
+  # content_backup_hours: 24
+
+  # Days back any of which a content shard's restore can reach: Loom takes a full backup
+  # each this many days and increments between, and keeps each chain until the next full
+  # one is this old; a ClickHouse Cloud warehouse's backup retention must cover it and a
+  # backup period. The batch logs a restore replays are kept 9 days, so this window,
+  # content_backup_hours and 3 hours must fit in 9 days. [live]
+  # content_backup_window_days: 7
+
+  # Backups of content shards one service of a warehouse Loom backs up runs at once: a
+  # look starts none for a shard while this many others run there, so a warehouse's
+  # shards do not all back up in the same hour beside its inserts and merges. A shard
+  # whose due backup waits or starts more than two hours after it fell due is reported.
+  # Read at each look; the default is an estimate. [live]
+  # content_backup_concurrency: 2
+
+  # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
+  # Cloud service is read from. [restart]
+  # content_cloud_api_url: "https://api.clickhouse.cloud"
+
+  # The ClickHouse Cloud organization that holds the content warehouses' services.
+  # [restart]
+  # content_cloud_organization: ""
+
   # Code rows a namespace's slice of a shard holds under a model before it is trained
   # into IVF lists, read at each batch; a search scans every code row of a slice at or
   # below it and probes the lists of a larger one, read at each search
@@ -4712,6 +4751,64 @@ settings:
   # Code rows a training's re-list, a centre recompute and a coverage check read at a
   # time, with their int8 vectors. [live]
   # content_relist_page_rows: 10000
+
+  # Seconds between passes of the embedding drain, which sends each content shard's
+  # queued chunks to the content embedder and steps the namespaces that change model
+  # (docs/architecture/content-shards.md#the-embedding-drain). [restart]
+  # content_embed_drain_interval_seconds: 10
+
+  # Seconds one embedding drain pass may run: each shard's turn takes an even share of
+  # what is left. A sync turn's backpressure leaves out an org's backlog on a shard read
+  # over less (docs/architecture/content-shards.md#backpressure). [restart]
+  # content_embed_drain_pass_seconds: 300
+
+  # Seconds a shard's embedding drain lease, and the lease of the model switches' steps,
+  # live past their last renewal. [restart]
+  # content_embed_drain_lease_ttl_seconds: 30
+
+  # Most chunks one drain batch sends to the embedder, whose keys it unwraps in one
+  # statement. [live]
+  # content_embed_drain_batch_chunks: 1000
+
+  # Queued chunks a shard's drain reads ahead: its round-robin runs over as many orgs as
+  # this holds a batch of, reads each an even share at a time, at least a batch, and
+  # moves on to the next orgs once it picked this many. [live]
+  # content_embed_drain_read_chunks: 10000
+
+  # Tokens a round of the drain's round-robin gives each org with queued chunks, times
+  # its weight (`/v1/admin/content_embedding.set`): with a chunk, the most an org takes
+  # ahead of its share. [live]
+  # content_embed_drain_quantum_tokens: 8192
+
+  # Seconds the drain keeps its read of the tokens an org with a daily embedding budget
+  # was sent today, beside the tokens it sent since: each process draining one of the
+  # org's shards may send what was left at its read, so P of them may pass the budget by
+  # P - 1 times that, plus a batch each. [live]
+  # content_embed_budget_read_seconds: 60.0
+
+  # Hours of its drain share an org's queued chunks may hold before a sync turn of its
+  # sources in content namespaces pauses
+  # (docs/architecture/content-shards.md#backpressure). [live]
+  # content_embed_backlog_pause_hours: 6.0
+
+  # Hours an org's oldest open extraction job (an upload or a transcription) may wait
+  # before a sync turn of its sources in content namespaces pauses. [live]
+  # content_extract_backlog_pause_hours: 1.0
+
+  # Sync turns of one org's sources in content namespaces that the cell runs at once;
+  # `knowledge_source_sync_concurrency` stays the cap of one process. [live]
+  # content_sync_org_turns: 4
+
+  # Files past which one query of a reconciliation turn of a Drive source in a content
+  # namespace is cut, at the first page whose files then hold more than one stamp; the
+  # next turn lists on from where it stopped
+  # (docs/architecture/content-shards.md#change-feeds). [live]
+  # content_source_reconcile_query_files: 5000
+
+  # Changes one turn of a Drive source in a content namespace reads from its change
+  # list, up to the page that passes it; the next turn reads on from where it stopped.
+  # [live]
+  # content_source_feed_changes_per_turn: 10000
 
   # --- outbound screen (answers bound for an audience wider than the asker) ---
 

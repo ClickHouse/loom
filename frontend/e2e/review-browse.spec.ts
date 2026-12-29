@@ -153,6 +153,384 @@ test("the resolver history distinguishes pairs from individual memories", async 
   expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
 });
 
+for (const [groups, capped, notice, via] of [
+  [0, false, "No memories need review for earlier decisions."],
+  [1, false, "Review memories about 1 earlier decision."],
+  [2, false, "Review memories about 2 earlier decisions."],
+  [3, true, "Review memories about at least 3 earlier decisions."],
+  [2, false, "Review memories about 2 earlier decisions.", "Browse"],
+  [0, false, "No memories need review for earlier decisions.", "Memories"],
+] as const) {
+  test(`an admin can recheck the count for earlier decisions without reloading the queue (${groups}${via ? " via " + via : ""})`, async ({
+    page,
+  }) => {
+    if (!via) await page.setViewportSize({ width: 375, height: 850 });
+    await installApi(page);
+    await page.route("**/v1/conflicts.list", (route) =>
+      route.fulfill({ json: { rows: [], total: 0, open_conflicts: 0, next_before_version: null } }),
+    );
+    const attempts: Record<string, unknown>[] = [];
+    let finish = () => {};
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    await page.route("**/v1/namespace.worklist", async (route) => {
+      const body = posted(route);
+      const kinds = body.kinds as string[] | undefined;
+      if (!body.count_only || !kinds) return route.fallback();
+      const target = kinds.length === 1 && kinds[0] === "names_replaced";
+      if (target) {
+        attempts.push(body);
+        if (via) await pending;
+      }
+      return route.fulfill({
+        json: {
+          kinds: kinds.map((kind) => {
+            if (kind === "names_replaced")
+              return target
+                ? { kind, total: groups * 3, groups_total: groups, capped, settle_role: "writer" }
+                : { kind, total: 0, groups_total: 0, capped: true, settle_role: "writer" };
+            return { kind, total: kind === "proposal" ? 4 : kind === "conflict" ? 1 : 0, settle_role: "admin" };
+          }),
+        },
+      });
+    });
+    await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=conflicts`);
+    const retry = page.getByRole("button", { name: "Recheck count", exact: true });
+    await expect(retry).toBeVisible();
+    await expect(page.getByText(/Counts unavailable for/)).toContainText("Upstream changes");
+    expect(attempts).toHaveLength(0);
+    expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+    try {
+      await retry.press("Enter");
+      if (via) {
+        await expect.poll(() => attempts.length).toBe(1);
+        if (via === "Browse") {
+          await page.getByRole("button", { name: "Browse", exact: true }).click();
+          await expect(retry).toHaveCount(0);
+          await page.getByRole("button", { name: "To decide", exact: true }).click();
+        } else {
+          const nav = page.getByRole("navigation", { name: "Sections" });
+          await nav.getByRole("link", { name: "Memories", exact: true }).click();
+          await expect(page.getByRole("heading", { name: "Memories", level: 1 })).toBeVisible();
+          await nav.getByRole("link", { name: /Review queue/ }).click();
+        }
+        await expect(retry).toHaveAttribute("aria-busy", "true");
+        await retry.press("Enter");
+      }
+    } finally {
+      finish();
+    }
+    const upstream = page.getByRole("tab", { name: /Upstream changes/ });
+    if (groups) await expect(upstream).toHaveText(new RegExp(`Upstream changes\\s*${groups}${capped ? "\\+" : ""}$`));
+    else await expect(upstream).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Review queue", level: 1 })).toBeFocused();
+    await expect(
+      page.locator('[data-toast-viewport][aria-live="polite"]').getByText(notice, { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByRole("tab", { name: /Proposals/ })).toHaveText(/Proposals\s*4/);
+    await expect(page.getByRole("tab", { name: /Conflicts/ })).toHaveAttribute("aria-selected", "true");
+    await expect(retry).toHaveCount(0);
+    expect(attempts).toEqual([
+      expect.objectContaining({ namespace: NAMESPACE, kinds: ["names_replaced"], count_only: true, fresh: true }),
+    ]);
+  });
+}
+
+for (const scenario of [
+  "cache expired",
+  "cache shared",
+  "retry fails first",
+  "retry fails last",
+  "retry denied first",
+  "retry denied last",
+  "retry remount last",
+  "poll denied first",
+  "poll denied last",
+  "role restriction first",
+  "role restriction last",
+]) {
+  test(`the queue keeps earlier decisions current during an older poll (${scenario})`, async ({ page }) => {
+    const expired = scenario === "cache expired";
+    const restricted = scenario.startsWith("role restriction");
+    const split = restricted || scenario.startsWith("poll denied");
+    const fails = split || scenario.startsWith("retry");
+    const denied = scenario.includes("denied");
+    const remount = scenario.includes("remount");
+    let attempts = 0;
+    let finishRetry = () => {};
+    const manual = new Promise<void>((r) => {
+      finishRetry = r;
+    });
+    await page.clock.install();
+    await installApi(page);
+    await page.route("**/v1/conflicts.list", (r) =>
+      r.fulfill({ json: { rows: [], total: 0, open_conflicts: 0, next_before_version: null } }),
+    );
+    let polls = 0,
+      release = () => {};
+    const resume = new Promise<void>((r) => {
+      release = r;
+    });
+    let primary = 0,
+      releaseSecond = () => {};
+    const later = new Promise<void>((r) => {
+      releaseSecond = r;
+    });
+    await page.route("**/v1/namespace.worklist", async (r) => {
+      const body = posted(r);
+      const kinds = body.kinds as string[] | undefined;
+      if (!body.count_only || !kinds) return r.fallback();
+      const target = kinds.includes("names_replaced");
+      const single = kinds.length === 1;
+      const poll = target && !single ? ++polls : 0;
+      // Hold both parts of the poll and deliver the refusal on either side of a transient failure.
+      if (split && (poll === 2 || (!single && kinds.includes("conflict") && ++primary === 2))) {
+        await resume;
+        if (target === scenario.endsWith("first")) await later;
+        if (restricted && !target)
+          return r.fulfill({
+            json: {
+              kinds: [{ kind: "conflict", total: 1, settle_role: "admin" }],
+              not_listed: [{ kind: "duplicate", cause: "role" }],
+            },
+          });
+        return r.fulfill({ status: target ? 502 : 403, json: { detail: { message: "Count failed" } } });
+      }
+      if (poll === 2) await resume;
+      if (target && single && fails) {
+        attempts++;
+        if (split || scenario.endsWith("last")) await manual;
+        if (denied && !split)
+          return r.fulfill({ status: 403, json: { detail: { code: "AUTH_INSUFFICIENT", message: "No access." } } });
+        return r.fulfill({ status: 502, json: { detail: { message: "Count failed" } } });
+      }
+      if (poll > 2)
+        return r.fulfill({ status: 403, json: { detail: { code: "AUTH_INSUFFICIENT", message: "Restricted." } } });
+      return r.fulfill({
+        json: {
+          kinds: kinds.map((kind) => {
+            const groups = single ? 2 : poll === 2 ? 7 : 0;
+            return kind === "names_replaced"
+              ? { kind, total: groups * 3, groups_total: groups, capped: poll === 1, settle_role: "writer" }
+              : {
+                  kind,
+                  total: kind === "conflict" ? 1 : restricted && kind === "duplicate" ? 8 : 0,
+                  settle_role: "admin",
+                };
+          }),
+        },
+      });
+    });
+    // The queue can fill the badge before the sidebar starts its five-minute poll.
+    const sidebar = page.waitForResponse(
+      (r) => r.url().endsWith("/v1/agents.connected") && r.request().postDataJSON()?.count_only,
+    );
+    await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=conflicts`);
+    const controls = page.getByRole("navigation", { name: "Sections" });
+    await sidebar;
+    const queue = controls.getByRole("link", { name: /Review queue/ });
+    const badge = queue.getByRole("img", { name: /items? you can decide/ });
+    const retry = page.getByRole("button", { name: "Recheck count", exact: true });
+    const tab = page.getByRole("tab", { name: /Upstream changes/ });
+    await expect(retry).toBeVisible();
+    await expect(badge).toHaveText(restricted ? "9" : "1");
+    if (restricted) await expect(page.getByRole("tab", { name: /Duplicates/ })).toHaveText(/Duplicates\s*8/);
+    for (let i = 0; i < 5; i++) await page.clock.fastForward(60010);
+    await expect.poll(() => polls).toBe(2);
+    if (split) {
+      const response = (status: number) =>
+        page.waitForResponse(
+          (r) =>
+            r.url().endsWith("/v1/namespace.worklist") &&
+            r.request().postDataJSON().kinds?.length > 1 &&
+            r.status() === status,
+        );
+      const refusal = response(restricted ? 200 : 403),
+        failed = response(502);
+      try {
+        await retry.click();
+        await expect.poll(() => attempts).toBe(1);
+        release();
+        await (scenario.endsWith("first") ? refusal : failed);
+        releaseSecond();
+        await Promise.all([refusal, failed]);
+      } finally {
+        release();
+        releaseSecond();
+        finishRetry();
+      }
+      if (restricted) {
+        await expect(page.getByText(/count for earlier decisions is still incomplete/)).toBeVisible();
+        await expect(badge).toHaveText("1");
+        await expect(page.getByRole("tab", { name: /Duplicates/ })).toHaveCount(0);
+        await expect(retry).toBeEnabled();
+        return;
+      }
+      await expect(page.getByText(/Queue counts are unavailable/)).toBeVisible();
+      await expect(retry).toHaveCount(0);
+      await expect(badge).toHaveCount(0);
+      await expect(page.getByRole("tab", { name: /Conflicts/ })).toHaveText("Conflicts");
+      return;
+    }
+    const older = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/v1/namespace.worklist") &&
+        res.request().postDataJSON().kinds?.length > 1 &&
+        res.request().postDataJSON().kinds.includes("names_replaced") &&
+        res.status() === 200,
+    );
+    if (fails) {
+      const requested = page.waitForRequest(
+        (r) =>
+          r.url().endsWith("/v1/namespace.worklist") &&
+          r.postDataJSON().kinds?.length === 1 &&
+          r.postDataJSON().kinds[0] === "names_replaced",
+      );
+      try {
+        await retry.click();
+        await requested;
+        if (scenario.endsWith("first"))
+          await expect(
+            page.getByText(denied ? /Queue counts are unavailable/ : /count for earlier decisions is still incomplete/),
+          ).toBeVisible();
+        release();
+        await older;
+        if (remount) {
+          await controls.getByRole("link", { name: "Memories", exact: true }).click();
+          await expect(page.getByRole("heading", { level: 1, name: "Memories" })).toBeVisible();
+          await queue.click();
+          await expect(page.getByRole("heading", { level: 1, name: "Review queue" })).toBeVisible();
+        }
+        if (scenario.endsWith("last")) await expect(retry).toHaveAttribute("aria-busy", "true");
+        if (remount) await retry.press("Enter");
+      } finally {
+        release();
+        finishRetry();
+      }
+      if (denied) {
+        await expect(page.getByText(/Queue counts are unavailable/)).toBeVisible();
+        await page.waitForLoadState("networkidle");
+        await expect(badge).toHaveCount(0);
+        await expect(tab).toHaveText("Upstream changes");
+      } else {
+        await expect(tab).toHaveText(/Upstream changes\s*7/);
+        await expect(badge).toHaveText("8");
+      }
+      await expect(retry).toHaveCount(0);
+      expect(attempts).toBe(1);
+      await expect(page.getByRole("heading", { level: 1, name: "Review queue" })).toBeFocused();
+      return;
+    }
+    try {
+      await retry.click();
+      await expect(tab).toHaveText(/Upstream changes\s*2/);
+      await expect(badge).toHaveText("3");
+      await controls.getByRole("link", { name: "Memories", exact: true }).click();
+      await expect(page.getByRole("heading", { level: 1, name: "Memories" })).toBeVisible();
+      if (expired) await page.clock.fastForward(26000);
+      await queue.click();
+      await expect(page.getByRole("heading", { level: 1, name: "Review queue" })).toBeVisible();
+      if (expired) await expect(page.getByText(/Queue counts are unavailable/)).toBeVisible();
+    } finally {
+      release();
+    }
+    await older;
+    await page.waitForLoadState("networkidle");
+    expect(polls).toBe(expired ? 3 : 2);
+    if (expired) {
+      await expect(badge).toHaveCount(0);
+      await expect(tab).toHaveText("Upstream changes");
+    } else {
+      await expect(badge).toHaveText("3");
+      await expect(tab).toHaveText(/Upstream changes\s*2/);
+    }
+  });
+}
+
+for (const width of [320, 390]) {
+  test(`duplicate keys that differ at the end stay readable at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await installApi(page);
+    const prefix = "shipping/howto/dispatch-and-retry-on-a-delayed-delivery/";
+    const copies = ["first", "second"].map((name) => ({
+      memory_id: name,
+      memory_key: prefix + name,
+      agent: "dispatch-notification-handler-" + name,
+    }));
+    await page.route("**/v1/memory.dedup_list", (r) =>
+      r.fulfill({
+        json: {
+          clusters: [
+            {
+              canonical_id: "original",
+              canonical_key: prefix + "original",
+              canonical_agent: "dispatcher",
+              dup_count: copies.length,
+              duplicates: copies,
+            },
+          ],
+        },
+      }),
+    );
+    await page.route("**/v1/knowledge.dedup_list", (r) => r.fulfill({ json: { doc_clusters: [] } }));
+    await page.route("**/v1/memory.get_by_id", (r) => {
+      const id = String(posted(r).memory_id);
+      return r.fulfill({
+        json: memoryDetail(prefix + id, { namespace: NAMESPACE, memory_id: id, value: "Text for " + id }),
+      });
+    });
+    await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=duplicates`);
+    for (const copy of copies) {
+      const key = page.getByRole("button", { name: copy.memory_key, exact: true });
+      await expect(key).toBeVisible();
+      for (const label of [
+        key.getByText(copy.memory_key, { exact: true }),
+        page.getByText(copy.agent, { exact: false }),
+      ]) {
+        await expect(label).toBeVisible();
+        expect(await label.evaluate((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth)).toBe(true);
+      }
+      // A reviewer can open the comparison from the last visible line.
+      await key.evaluate((el) => el.scrollIntoView({ block: "end" }));
+      await key.press("Enter");
+      await expect(key).toHaveAttribute("aria-expanded", "true");
+      await expect(page.getByText("Text for " + copy.memory_id, { exact: true })).toBeVisible();
+      for (const name of [`Keep both: ${copy.memory_key}`, `Actions for ${copy.memory_key}`]) {
+        const action = page.getByRole("button", { name, exact: true });
+        await expect(action).toBeInViewport({ ratio: 1 });
+      }
+      const menu = page.getByRole("button", { name: "Actions for " + copy.memory_key, exact: true });
+      const removeOriginal = copy.memory_id === "first";
+      await menu.click();
+      const item = page.getByRole("menuitem", {
+        name: removeOriginal ? "Delete original…" : "Delete this copy…",
+        exact: true,
+      });
+      await expect(item).toBeVisible();
+      expect(await item.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await item.click();
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toContainText(removeOriginal ? "Delete the original?" : "Delete this copy?");
+      for (const text of [
+        prefix + "original",
+        copy.memory_key,
+        copy.agent,
+        "dispatcher",
+        "ID original",
+        "ID " + copy.memory_id,
+      ])
+        await expect(dialog).toContainText(text);
+      await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+      expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await expect(dialog).toBeHidden();
+    }
+    expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  });
+}
+
 for (const width of [1400, 375]) {
   test(`browse tabs explain empty lists and lead to live findings at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });

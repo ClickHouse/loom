@@ -23,7 +23,7 @@ const NOT_SERVED = "This server does not consolidate registrations yet. Try agai
 // none of that namespace's sources.
 const OPENS_UNVERIFIED_NOTE = "identity: source_opens_unverified";
 const OPENS_UNVERIFIED =
-  "Loom couldn't check which namespaces you can read, so a grant may open more sources than listed. Reopen this dialog to retry.";
+  "Loom couldn't check whether you can read every namespace, so a grant may open more sources than listed. Reopen this dialog to retry.";
 // The people the dialog names before it counts the rest.
 const NAMED = 20;
 

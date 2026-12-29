@@ -276,6 +276,21 @@ def test_a_writer_that_must_embed_again_reads_nothing(
     assert counted["reuse"].added == [] and counted["saved"].added == []
 
 
+def test_an_input_that_may_not_reuse_is_embedded_with_every_input_of_its_text(
+    monkeypatch: pytest.MonkeyPatch, counted: dict[str, _Counter]
+) -> None:
+    """Fails when an input said to take no stored vector is given one, through its own
+    digest or through another input of the same text, or when the others are not reused."""
+    texts = _texts(3)
+    lookups = _Lookups(_stored_of(texts))
+    sent = [*texts, texts[1]]
+    embedder, got = _reusing(monkeypatch, lookups, sent, reuse=[True, False, True, True])
+    assert [c["shas"] for c in lookups.calls] == [sorted(embed_input_digest(t) for t in texts[::2])]
+    assert embedder.calls == [[texts[1]]]
+    assert (got.reused, got.embedded) == (2, 1)
+    assert got.vectors[0] == unit_vector(texts[0], 8) and got.vectors[1] == got.vectors[3]
+
+
 def test_the_lookup_is_keyed_by_the_embedders_own_model_and_width(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

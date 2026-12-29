@@ -7,9 +7,10 @@ The fit is JSON under `loom.code_index_state` key `jit_risk_fit` for the CODE na
 namespace that is NOT restricted: the fit carries author logins and per-author counts
 derived from the QA record and is cached under the code namespace, so the gate is the
 pack's and the brief's. A namespace bound to a tracker on Loom's store gets no fit either:
-that binding reads only for a signed-in caller, and the brief reads none for such a
-namespace. The read side is `stored_fit`, one point read; a namespace without a fit gets
-an `EMPTY` risk section with cause `no_fit` (or `not_bound`).
+that binding reads only for a signed-in caller, the brief reads none for such a namespace
+and `code.index_status` answers its state rows without the fit's (`state_rows_served`).
+The read side is `stored_fit`, one point read; a namespace without a fit gets an `EMPTY`
+risk section with cause `no_fit` (or `not_bound`).
 """
 
 from __future__ import annotations
@@ -51,6 +52,20 @@ async def stored_fit(repo: Any, org: str, ns: str) -> dict[str, Any] | None:
     """The namespace's stored fit, or None (no row, or unparsable). A failed state read
     raises: the brief's risk section reports it failed."""
     return parse_fit(str(await repo.get_state(org, ns, STATE_KEY) or ""))
+
+
+async def state_rows_served(
+    org: str, ns: str, state: dict[str, dict[str, str]]
+) -> dict[str, dict[str, str]]:
+    """The state rows of code namespace `ns` as `code.index_status` answers them: `state`
+    itself, or a new map without the fit's row where a reader of `ns` reads no row stored
+    of its tracker (`packs.stored_tracker_rows_unread`). The check is asked only for a map
+    that holds the row."""
+    from server.code.app.index.packs import stored_tracker_rows_unread
+
+    if STATE_KEY in state and await stored_tracker_rows_unread(org, ns):
+        return {key: row for key, row in state.items() if key != STATE_KEY}
+    return state
 
 
 def refit_due(fit: dict[str, Any] | None, *, now: datetime | None = None) -> bool:
@@ -139,5 +154,6 @@ __all__ = [
     "parse_fit",
     "refit_due",
     "refit_namespace",
+    "state_rows_served",
     "stored_fit",
 ]
