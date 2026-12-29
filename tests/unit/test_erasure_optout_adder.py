@@ -3,8 +3,9 @@ attribution opt-out list (`namespaces.forget_optout_adder`): under each such nam
 directory claim, under each of the user's spellings, the whole row carried
 and every entry kept, a person's opt-out outliving the admin who recorded it. A list
 that does not read fails the step once the rest is blanked, with a reason that counts
-such lists and names no namespace, which the ledger keeps whole, on the failed row of a
-saga too; the server log names the namespaces in one line."""
+such lists and names no namespace, which the ledger keeps whole and a saga hands whole
+to its failed checkpoint, its audit row and its answer; the server log names the
+namespaces in one line."""
 
 from __future__ import annotations
 
@@ -225,13 +226,15 @@ async def test_the_server_log_names_one_unread_list_in_one_line(
 
 
 @pytest.mark.usefixtures("no_mirrors")
-async def test_a_saga_stores_the_failed_step_s_reason_whole_on_its_ledger_row(
+async def test_a_saga_hands_the_failed_step_s_reason_whole_to_its_checkpoint_audit_and_answer(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when a saga whose step failed on an unread list stores another reason than
-    the step's name, the error's code and its text: the failed checkpoint's
-    `failure_reason`, the `erasure.failed` audit row and the saga's answer hold it whole.
-    Fails too when the step's one line does not name the saga that ran it."""
+    """Fails when a saga whose step failed on an unread list hands on another reason
+    than the step's name, the error's code and its text: the `failure_reason` it passes
+    to the failed checkpoint, the `erasure.failed` audit row it emits and its answer
+    hold it whole. The checkpoint and the audit writer are the harness's stand-ins, so
+    the case writes no ledger row. Fails too when the step's one line does not name the
+    saga that ran it."""
     world["lists"] = {"aaa": NEWER, **world["lists"]}
 
     async def steps(org: str, namespace: Any, *, completed: Any, row: Any, verify: Any) -> Any:

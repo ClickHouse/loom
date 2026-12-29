@@ -1,10 +1,12 @@
 """The statements of a content shard's embedding drain
 (docs/architecture/content-shards.md#the-embedding-drain): its reads of the queued chunks,
 its read of a batch's segments with their versions' heads, the delete of the queue rows it
-settled, its `metering` rows and its read of an org's spend. Each statement runs on the
-shard's writer client (`ch.ContentShardClient`), which sends it as a decision under
-sequential consistency, and starts with its marker. ClickHouse-only and Lite have no content
-shard.
+settled and its count of those queued beside a row under another model, its `metering` rows
+and its read of an org's spend; and the read of an org's backlog that pauses the sync of its
+sources in content namespaces (docs/architecture/content-shards.md#backpressure). Each
+statement runs on the shard's writer client (`ch.ContentShardClient`), which sends it as a
+decision under sequential consistency, and starts with its marker. ClickHouse-only and Lite
+have no content shard.
 
 `embed_queue`'s key is `(org_id, ins_time, ns_id, doc_key, content_version, chunk, model)`,
 so each read is a range of the key: the next org with queued chunks is the first row past
@@ -18,9 +20,10 @@ import base64
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
 from server.core import ch, ch_params
+from server.knowledge.domain.content_backpressure import BacklogModels
 
 # A queued chunk's key, and a version's: (org_id, ns_id, doc_key, content_version, chunk).
 ChunkKey = tuple[int, int, bytes, int, int]
@@ -136,6 +139,59 @@ WHERE org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)}
   AND hour >= {since:DateTime('UTC')} AND startsWith(metric, {prefix:String})
 """
 _TOKENS_PREFIX = "embedding_tokens:"
+# The queue rows a batch settled per namespace that were its org's backlog
+# (`content_backpressure.backlog_models`): landed, dropped or ended, metered by the minute:
+# at most a row a namespace for each minute the drain settled any such row in. An org's rows
+# settled since its backlog began are its share of the drain over that time. A switch's
+# backfill, queued under the new model alone, is not metered, as it is no backlog of the
+# org's (`backlog`). Kept a day (`016_settled_metering_ttl.sql`): a backlog read sums the
+# last hour.
+SETTLED_METRIC = "embed_queue_settled"
+
+# How many of a namespace's queue rows, by their key after the namespace less the model,
+# have a row under `beside` at their queued time (`count_beside`).
+_COUNT_BESIDE = (
+    "/* content:embed_queue_beside */ SELECT uniqExact(ins_time, doc_key, content_version, "
+    "chunk) AS n FROM embed_queue WHERE org_id = {{org_id:UInt64}} "
+    "AND ins_time >= fromUnixTimestamp64Milli({{lo:Int64}}) "
+    "AND ins_time <= fromUnixTimestamp64Milli({{hi:Int64}}) AND ns_id = {{ns_id:UInt64}} "
+    "AND model = {{beside:String}} AND ({where})"
+)
+_SPOT = "(toUnixTimestamp64Milli(ins_time), doc_key, content_version, chunk)"
+_SPOT_TYPE = "Tuple(Int64, FixedString(16), UInt64, UInt32)"
+
+# An org's backlog rows on the shard, parked rows left out, with when its oldest was queued,
+# and the rows the drain settled for their namespaces there in the minutes that began since
+# then, from `since` at the earliest (`backlog`). The rows are a namespace's rows under one
+# model (`_UNDER_MODEL`) and a namespace's chunks queued under both of two models at one
+# time (`_UNDER_BOTH`). Both tables are read by their key's first columns; a row of
+# `_UNDER_MODEL` inserted twice and not merged yet counts twice, which errs towards a pause.
+_BACKLOG = """
+/* content:embed_backlog */
+WITH (
+    SELECT (count(), min(t)) FROM ({rows})
+) AS q
+SELECT q.1 AS queued, q.2 AS oldest, sumIf(value, hour >= q.2) AS settled
+FROM metering
+WHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns_ids:Array(UInt64)}}
+  AND hour >= {{since:DateTime('UTC')}} AND metric = {{metric:String}}
+"""
+_UNDER_MODEL = """
+    SELECT ins_time AS t FROM embed_queue
+    WHERE org_id = {org_id:UInt64} AND ins_time > toDateTime64(0, 3)
+      AND (ns_id, model) IN {served:Array(Tuple(UInt64, String))}
+"""
+# Grouped in the key's order (`_IN_ORDER`), so the read holds one group at a time. A chunk
+# queued under both at one time is the writer's: a switch away from a serving model this
+# process cannot embed queues its chunks at its own time (`content_vectors.requeue`).
+_UNDER_BOTH = """
+    SELECT ins_time AS t FROM embed_queue
+    WHERE org_id = {org_id:UInt64} AND ins_time > toDateTime64(0, 3)
+      AND (ns_id, model) IN {pairs:Array(Tuple(UInt64, String))}
+    GROUP BY org_id, ins_time, ns_id, doc_key, content_version, chunk
+    HAVING uniqExact(model) = 2
+"""
+_IN_ORDER: Final = {"optimize_aggregation_in_order": 1}
 
 
 def tokens_metric(model: str) -> str:
@@ -308,6 +364,31 @@ async def meter(client: ch.ContentShardClient, rows: Sequence[dict[str, Any]]) -
         await client.insert("metering", list(rows))
 
 
+async def count_beside(
+    client: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    rows: Sequence[tuple[int, bytes, int, int, str]],
+    model: str,
+) -> int:
+    """How many of the namespace's queue rows `rows`, each (queued at, doc_key,
+    content_version, chunk, model), have a row under `model` at their queued time
+    (`_COUNT_BESIDE`)."""
+    spots = sorted({r[:4] for r in rows})
+    if not spots:
+        return 0
+    where, params = ch_params.one_of(_SPOT, spots, "k", of=_SPOT_TYPE)
+    bounds = {
+        "org_id": org_id,
+        "ns_id": ns_id,
+        "lo": spots[0][0],
+        "hi": spots[-1][0],
+        "beside": model,
+    }
+    found = await client.query_all(_COUNT_BESIDE.format(where=where), {**bounds, **params})
+    return int(found[0]["n"]) if found else 0
+
+
 async def spent(
     client: ch.ContentShardClient, org_id: int, ns_ids: Collection[int], since: datetime
 ) -> int:
@@ -321,3 +402,53 @@ async def spent(
     }
     rows = await client.query_all(_SPENT, params)
     return int(rows[0]["n"] or 0) if rows else 0
+
+
+@dataclass(frozen=True)
+class Backlog:
+    """An org's backlog rows on a shard and when the oldest of them was queued (naive UTC,
+    None with none queued), and the rows the drain settled for it there in the minutes that
+    began since then, from a given minute at the earliest."""
+
+    queued: int
+    settled: int
+    oldest: datetime | None = None
+
+
+async def backlog(
+    client: ch.ContentShardClient,
+    org_id: int,
+    counted: Mapping[int, BacklogModels],
+    since: datetime,
+) -> Backlog:
+    """The org's `Backlog` on the shard, of the rows of each namespace of `counted` under
+    its `BacklogModels`, and its settled rows from the minute `since` at the earliest
+    (`_BACKLOG`); none, with no statement, for no namespace."""
+    if not counted:
+        return Backlog(0, 0)
+    served = sorted((ns_id, m.model) for ns_id, m in counted.items() if m.beside is None)
+    pairs = sorted(
+        (ns_id, model)
+        for ns_id, m in counted.items()
+        if m.beside is not None
+        for model in (m.model, m.beside)
+    )
+    params: dict[str, Any] = {
+        "org_id": org_id,
+        "served": served,
+        "pairs": pairs,
+        "ns_ids": sorted(counted),
+        "since": since.replace(tzinfo=None),
+        "metric": SETTLED_METRIC,
+    }
+    parts = [sql for sql, wanted in ((_UNDER_MODEL, served), (_UNDER_BOTH, pairs)) if wanted]
+    sql = _BACKLOG.format(rows="UNION ALL".join(parts))
+    rows = await client.query_all(sql, params, settings=_IN_ORDER)
+    row = rows[0] if rows else {}
+    queued = int(row.get("queued") or 0)
+    oldest = row.get("oldest") if queued else None
+    return Backlog(
+        queued,
+        int(row.get("settled") or 0),
+        oldest.replace(tzinfo=None) if isinstance(oldest, datetime) else None,
+    )

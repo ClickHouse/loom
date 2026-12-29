@@ -145,6 +145,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.source_set_rules": (_OPENS, "a chat rule's token check: live_scope"),
     "server.knowledge.app.source_sync": (_OPENS, "_sync_turn: sync_scope"),
     "server.knowledge.app.source_sync_connected": (_UNDER, "source_sync._sync_turn"),
+    "server.knowledge.app.source_sync_content": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_crawl": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_github": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_linear": (_UNDER, "source_sync._sync_turn"),

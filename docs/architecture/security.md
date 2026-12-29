@@ -4729,8 +4729,9 @@ its answers to the group, and the person accountable for it.
   (`accountable_erased`). Naming another person is an added binding, which the confirm
   checks. A row whose stored admission does not read (a newer build's, or a corrupt
   one) may name the user too: the step rewrites every row it reads and then fails, so a
-  run on a build that reads it reaches the rest. The ledger's `failure_reason` and the
-  `erasure.failed` audit row name the step and count the sources whose admission did
+  run on a build that reads it reaches the rest. The ledger's `failure_reason`, the
+  `erasure.failed` audit row and, once the saga is abandoned, the `last_error` of its
+  `erasure.abandoned` audit row name the step and count the sources whose admission did
   not read, and name none of them: an admin of the org reads a user erasure through
   `erasure.status`, and an org-wide read hides some namespaces from that admin
   ([what an org admin reaches](#what-an-org-admin-reaches)). The server log names them,

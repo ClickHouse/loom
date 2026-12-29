@@ -1041,6 +1041,7 @@ CREATE TABLE metering
 )
 ENGINE = SummingMergeTree(value)
 ORDER BY (org_id, ns_id, hour, metric)
+TTL hour + toIntervalDay(1) DELETE WHERE metric = 'embed_queue_settled'
 SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE pass_marks
