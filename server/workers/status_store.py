@@ -40,8 +40,9 @@ TABLE = "loom.worker_status"
 KEPT = timedelta(days=30)
 STATUSES = ("ok", "failed", "timeout", "partial", "cancelled", "idle")
 # `manual`: an operator ran the pass outside the supervisor (`loom code
-# backfill`, the scip-delta subcommand). `overdue`: the last pass is older than
-# the interval, so the first pass starts within the overdue spread of boot.
+# backfill`, the scip-delta subcommand). `overdue`: the last pass was older than
+# the interval at boot, so the first pass starts within the overdue spread.
+# `interval` also marks a first pass held until the last pass's interval ended.
 TRIGGERS = ("interval", "first_pass", "overdue", "retry_backoff", "boot", "manual")
 
 FLUSH_INTERVAL_S = 15.0

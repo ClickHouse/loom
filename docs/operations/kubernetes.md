@@ -289,8 +289,8 @@ corrects it: size `minReplicas` for the load a rollback must carry.
 
 The workers lease moves when its holder stops: within seconds on a graceful stop, and
 within the 30 s lease TTL when a pod or node dies. Every pod is labelled
-`deploy:k8s:<pod>`, so a new leader runs the workers whose last pass is overdue rather
-than waiting out their interval again.
+`deploy:k8s:<pod>`, so a new leader runs each worker when its last pass's interval ends,
+whichever pod ran it, rather than starting that wait again.
 
 A pod that dies without stopping leaves its provider participant row. A missing
 or replaced pod object, a Failed/Succeeded API phase and a completed rollout do

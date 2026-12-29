@@ -1,11 +1,12 @@
-"""A restart does not restart a long interval.
+"""A restart neither pushes a pass back nor adds one.
 
-A worker whose last pass in this deployment family is older than its interval
-starts within OVERDUE_SPREAD_SECONDS of boot instead of after its crc32
-stagger; an unknown last pass keeps the stagger (fail-quiet)."""
+A worker whose last pass in this deployment family is known runs its first pass when that
+pass's interval ends, plus a phase its name picks within OVERDUE_SPREAD_SECONDS; an unknown
+last pass keeps the crc32 stagger (fail-quiet)."""
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
@@ -14,10 +15,43 @@ import pytest
 from server.observability import metrics_gauges
 from server.workers import status_store, supervisor
 from server.workers.registry import WorkerSpec
+from tests.unit.clock_fake import ManualClock
+
+DAY = 86400.0
+WEEK = 7 * DAY
+# Any instant: the supervisor reads it from the test's clock.
+NOW = 1_800_000_000.0
 
 
-def _spec(name: str = "code_backport_gaps", interval: float = 86400.0) -> WorkerSpec:
+def _spec(name: str = "code_backport_gaps", interval: float = DAY) -> WorkerSpec:
     return WorkerSpec(name, interval, AsyncMock())
+
+
+def _ago(hours: float) -> datetime:
+    return datetime.fromtimestamp(NOW - hours * 3600, UTC)
+
+
+def _phase(spec: WorkerSpec) -> float:
+    spread = min(supervisor.first_pass_delay(spec), supervisor.OVERDUE_SPREAD_SECONDS)
+    return supervisor._name_phase(spec, spread)
+
+
+async def _begin(
+    monkeypatch: pytest.MonkeyPatch,
+    spec: WorkerSpec,
+    finished: datetime | None,
+    *,
+    due: bool = False,
+) -> tuple[float, str]:
+    """`_begin_loop` at NOW, the worker's last pass finished at `finished`."""
+    monkeypatch.setattr(supervisor.time, "time", ManualClock(t=NOW).time)
+    read = AsyncMock(return_value=status_store.LastPasses(finished, None))
+    monkeypatch.setattr(status_store, "last_passes", read)
+    monkeypatch.setattr(status_store, "resume_cursor", AsyncMock(return_value=""))
+    monkeypatch.setattr(supervisor, "first_pass_is_due", AsyncMock(return_value=due))
+    monkeypatch.setattr(metrics_gauges, "_worker_success", {})
+    delay, state = await supervisor._begin_loop(spec)
+    return delay, state.trigger
 
 
 def test_label_family_spans_the_colours_and_nothing_else() -> None:
@@ -27,21 +61,69 @@ def test_label_family_spans_the_colours_and_nothing_else() -> None:
     assert status_store.label_family("") == ""
 
 
-def test_an_overdue_worker_starts_within_the_spread() -> None:
-    stagger = supervisor.first_pass_delay(_spec())
-    assert stagger > supervisor.OVERDUE_SPREAD_SECONDS  # a 15 h stagger
-    last = datetime.now(UTC) - timedelta(hours=50)
-    delay = supervisor._overdue_delay(_spec(), stagger, last)
-    assert delay is not None and 0 <= delay < supervisor.OVERDUE_SPREAD_SECONDS
+@pytest.mark.parametrize(
+    ("spec", "hours_ago", "left", "trigger"),
+    [
+        # A daily pass 22.6 h old at boot runs 1.4 h later, not after its 15 h stagger.
+        (_spec(), 22.6, 1.4 * 3600, "interval"),
+        # A weekly pass a day old waits its six days, not its 4-day stagger.
+        (_spec("code_summary", WEEK), 24.0, 6 * DAY, "interval"),
+        (_spec(), 50.0, 0.0, "overdue"),
+        # A last pass a skewed clock wrote an hour ahead waits one interval, no more.
+        (_spec(), -1.0, DAY, "interval"),
+    ],
+    ids=["due-before-the-stagger", "due-after-the-stagger", "overdue", "clock-ahead"],
+)
+@pytest.mark.asyncio
+async def test_a_known_last_pass_sets_the_first_pass_at_its_due_time(
+    monkeypatch: pytest.MonkeyPatch, spec: WorkerSpec, hours_ago: float, left: float, trigger: str
+) -> None:
+    """Fails when a worker whose last pass is known waits its crc32 stagger instead of the
+    time left in its interval, starts every due worker in one tick, or names a trigger the
+    worker_status row does not keep."""
+    stagger = supervisor.first_pass_delay(spec)
+    assert stagger > supervisor.OVERDUE_SPREAD_SECONDS and _phase(spec) > 0
+    delay, got = await _begin(monkeypatch, spec, _ago(hours_ago))
+    assert got == trigger and delay == pytest.approx(left + _phase(spec))
+    at = datetime.now(UTC)
+    row = status_store.build_row(spec.name, status="ok", started=at, finished=at, trigger=got)
+    assert row["trigger"] == trigger
 
 
-def test_a_recent_pass_keeps_the_stagger() -> None:
-    last = datetime.now(UTC) - timedelta(hours=2)
-    assert supervisor._overdue_delay(_spec(), 50_000.0, last) is None
+@pytest.mark.asyncio
+async def test_the_due_time_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger=supervisor.__name__)
+    await _begin(monkeypatch, _spec(), _ago(22.6))
+    due = datetime.fromtimestamp(NOW + 1.4 * 3600, UTC).isoformat(timespec="seconds")
+    lines = [r.getMessage() for r in caplog.records if "next due at" in r.getMessage()]
+    assert lines and f"next due at {due} (24.0 h interval)" in lines[0]
 
 
-def test_an_unknown_last_pass_keeps_the_stagger() -> None:
-    assert supervisor._overdue_delay(_spec(), 50_000.0, None) is None
+@pytest.mark.asyncio
+async def test_an_unknown_last_pass_keeps_the_stagger(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = _spec()
+    assert await _begin(monkeypatch, spec, None) == (supervisor.first_pass_delay(spec), "boot")
+
+
+@pytest.mark.asyncio
+async def test_missing_output_still_runs_in_the_boot_tick(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert await _begin(monkeypatch, _spec(), _ago(1.0), due=True) == (0.0, "first_pass")
+
+
+@pytest.mark.asyncio
+async def test_a_worker_held_for_an_llm_keeps_its_held_phase(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a held worker reads its last pass or waits for its due time instead of
+    looking within one held wait."""
+    monkeypatch.setattr(supervisor, "held_for_llm", lambda needs_llm: needs_llm)
+    spec = WorkerSpec("code_summary", WEEK, AsyncMock(), needs_llm=True)
+    held = supervisor._name_phase(spec, supervisor._llm_recheck_seconds(spec))
+    assert await _begin(monkeypatch, spec, _ago(24.0)) == (held, "boot")
+    read = status_store.last_passes
+    assert isinstance(read, AsyncMock) and read.await_count == 0
 
 
 @pytest.mark.asyncio

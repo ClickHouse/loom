@@ -645,14 +645,15 @@ class LoopState:
 
 
 async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
-    """The boot stagger and the loop's initial state.
+    """The first pass's delay and the loop's initial state.
 
-    Stagger the first pass by a stable hash of the name so the workers do not all query
-    ClickHouse in the boot tick. A worker whose output is missing runs now — the stagger
-    spreads a boot burst, it must not hold a table empty. A worker held for an LLM at boot
-    (`held_for_llm`) looks first within one held wait instead. The resume cursor is read
-    here, once, fail-quiet ('' = start from the beginning), and so are the worker's last
-    pass and last success, which the overdue start and the success age share; a held
+    A worker whose last pass is known runs its first pass when that pass's interval ends
+    (`_delay_until_due`). One with none waits `crc32(name) % interval`, so the workers do
+    not all query ClickHouse in the boot tick. A worker whose output is missing runs now —
+    the boot wait spreads a burst, it must not hold a table empty. A worker held for an LLM
+    at boot (`held_for_llm`) looks first within one held wait instead. The resume cursor is
+    read here, once, fail-quiet ('' = start from the beginning), and so are the worker's
+    last pass and last success, which the due time and the success age share; a held
     worker uses neither and skips that read."""
     stagger = first_pass_delay(spec)
     state = LoopState()
@@ -673,10 +674,8 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
         )
         stagger = 0.0
         state.trigger = "first_pass"
-    elif stagger > 0 and last is not None:
-        overdue = _overdue_delay(spec, stagger, last.finished)
-        if overdue is not None:
-            stagger, state.trigger = overdue, "overdue"
+    elif stagger > 0 and last is not None and last.finished is not None:
+        stagger, state.trigger = _delay_until_due(spec, stagger, last.finished)
     # A workers pod's sharded worker continues where this pod's last pass stopped: each pod
     # runs its own entries.
     state.cursor = await status_store.resume_cursor(spec.name, this_host=_runs_sharded(spec))
@@ -696,34 +695,35 @@ async def _last_passes(spec: WorkerSpec) -> status_store.LastPasses:
         return await status_store.last_passes(spec.name, family)
 
 
-# A worker whose last pass (in this deployment family) is older than its interval is
-# overdue; it starts within this spread of boot instead of after its crc32 stagger, so
-# frequent restarts cannot keep resetting a long stagger (a daily worker could otherwise go
-# days without a pass). The spread keeps a boot's overdue workers from starting in one tick.
+# A worker whose last pass (in this deployment family) is known runs its first pass when
+# that pass's interval ends: a restart neither pushes a pass back nor adds one. A phase its
+# name picks within this spread is added on top, so the workers a boot finds due do not all
+# start in one tick.
 OVERDUE_SPREAD_SECONDS = 300.0
 
 
-def _overdue_delay(spec: WorkerSpec, stagger: float, last: datetime | None) -> float | None:
-    """The shortened first delay for an overdue worker, whose `last` pass in this
-    deployment family finished longer than its interval ago; None when it is not overdue
-    or its last pass is unknown (fail-quiet: the crc32 stagger holds)."""
-    if last is None:
-        return None
-    age = (datetime.now(UTC) - last).total_seconds()
-    if age < float(spec.interval_seconds):
-        return None
-    spread = min(stagger, OVERDUE_SPREAD_SECONDS)
-    delay = _name_phase(spec, spread)
+def _delay_until_due(spec: WorkerSpec, stagger: float, last: datetime) -> tuple[float, str]:
+    """The first delay of a worker whose last pass in this deployment family finished at
+    `last`, and its trigger. The delay is the time left until `last` plus the interval
+    (none once that has passed, at most one interval whatever a skewed clock wrote), plus
+    the phase its name picks within the shorter of OVERDUE_SPREAD_SECONDS and its crc32
+    `stagger`. The trigger is `overdue` when the pass was already due, else `interval`."""
+    interval = float(spec.interval_seconds)
+    age = time.time() - last.timestamp()
+    left = min(interval, max(0.0, interval - age))
+    delay = left + _name_phase(spec, min(stagger, OVERDUE_SPREAD_SECONDS))
+    due = datetime.fromtimestamp(last.timestamp() + interval, UTC)
     log.info(
-        "%s: last pass %.1f h ago exceeds its %.1f h interval — "
+        "%s: last pass %.1f h ago, next due at %s (%.1f h interval) — "
         "first pass in %.0fs instead of the %.0fs boot stagger",
         spec.name,
         age / 3600,
-        spec.interval_seconds / 3600,
+        due.isoformat(timespec="seconds"),
+        interval / 3600,
         delay,
         stagger,
     )
-    return delay
+    return delay, "overdue" if left == 0 else "interval"
 
 
 def first_pass_delay(spec: WorkerSpec) -> float:
