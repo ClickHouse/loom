@@ -435,7 +435,13 @@ class CorrectionOutcome(BaseModel):
     version: int = Field(default=0, description="applied: the published version.")
     # The same number as a decimal string (a memory version is above 2^53). Set from `version`.
     version_text: str = ""
-    content_sha256: str = Field(default="", description="applied: the published content's hash.")
+    content_sha256: str = Field(
+        default="",
+        description="applied, a revise or an add: the content_sha256 a read of the published"
+        " row serves, whether this accept wrote the row or found the one an earlier accept"
+        " wrote; the hash the write answered where the read that follows the write does not"
+        " find the plan's row at the key. Empty for a procedure item.",
+    )
     code: str = Field(default="", description="refused: the error code of the write.")
     reason: str = Field(
         default="",

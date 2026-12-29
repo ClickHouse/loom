@@ -10926,7 +10926,7 @@ export interface CorrectionOutcome {
   /** applied: the published version. */
   version?: number;
   version_text?: string;
-  /** applied: the published content's hash. */
+  /** applied, a revise or an add: the content_sha256 a read of the published row serves, whether this accept wrote the row or found the one an earlier accept wrote… */
   content_sha256?: string;
   /** refused: the error code of the write. */
   code?: string;
