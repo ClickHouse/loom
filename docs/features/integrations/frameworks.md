@@ -1807,6 +1807,10 @@ the ranked-search cap and an optional `SessionCapture`.
   field. A put from a graph node writes semantic memory without an explicit TTL. A direct
   `store.batch()` put keeps both: `index: false` writes an episodic memory, and `ttl`, in
   minutes, becomes `ttl_seconds`.
+- **Merges.** As in the [Python store](#langgraph), a put waits for the verdict on its
+  write: a value that says what another memory already says stores no row for the new key,
+  so a `get` of that key returns `null`. A put with `index: false` is compared with no
+  memory.
 - **`listNamespaces`.** The wrapper inherits the upstream method, which throws, so a graph
   node cannot list namespaces. Called on `LoomStore` itself it works, and it accepts
   prefixes that contain `.` or `:`.
