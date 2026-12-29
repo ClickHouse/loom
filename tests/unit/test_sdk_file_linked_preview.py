@@ -453,6 +453,7 @@ _COMPARE = "A parcel carries a handling charge. Where does the tariff round the 
     ("first", "other", "keep"),
     [
         ({"vector_rank": 1}, 4, True),
+        ({"vector_rank": 1, "body": "1\tdef tariff(\ud800):\n"}, 4, False),
         ({"vector_rank": 2}, 1, False),
         ({"vector_rank": 1}, 1, False),
         ({"vector_rank": 1, "via": "vector"}, 4, False),

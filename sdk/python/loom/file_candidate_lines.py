@@ -161,7 +161,7 @@ def _vector_head(openings: dict[str, dict[str, Any]]) -> tuple[str, int]:
     for row_text in row["body"].removesuffix("\n").split("\n"):
         n, _, raw = row_text.partition("\t")
         line = raw.strip()
-        if 3 <= len(line.encode()) <= 124 and line.replace("\t", " ").isprintable():
+        if line.replace("\t", " ").isprintable() and 3 <= len(line.encode()) <= 124:
             return path, int(n)
     return "", 0
 
