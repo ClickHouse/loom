@@ -388,6 +388,40 @@ async def test_the_premise_check_reads_no_source_passage_and_is_cached(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pinned_rows", "checked"), [([], 0), (["m2"], 1)], ids=["alone", "beside_a_pinned_fact"]
+)
+async def test_the_premise_check_reads_no_turn_hit_and_is_cached(
+    prec_env: Any,
+    cache: _Cache,
+    monkeypatch: pytest.MonkeyPatch,
+    pinned_rows: list[str],
+    checked: int,
+) -> None:
+    """A turn of a waiting batch joins the window as a hit, and a memory row stored under
+    the hit's key is pinned. The key names no stored turn, so the trust read asks for the
+    memory rows of the window alone and no premise prompt prints the turn; a pinned fact
+    beside it is checked by its own text, in a call that is cached. Fails when the check
+    reads the turn hit's key, which prints the turn under its trusted heading."""
+    monkeypatch.setattr(settings, "memory_ask_premise_check", True)
+    turn = PendingTurn("q1", "s1", 0, "user", TURN, 2.0)
+    turn_key = pending_hits([turn], namespace="ns")[0].memory_key
+    trust_reads = _pinned(cache, monkeypatch, turn_key, *pinned_rows)
+    _replies(prec_env, *[NO_CONFLICT] * checked, ANSWER)
+    out = await _ask(precedents=False, **_a_waiting_batch(monkeypatch))
+    await settle()
+    *premises, synthesis = (user for _system, user in prec_env.llm.calls)
+    assert [sorted(keys) for keys in trust_reads] == [["m1", "m2"]] and TURN in synthesis
+    assert len(premises) == checked
+    for premise in premises:
+        assert "Trusted memories:" in premise and "[m2] (pinned)" in premise
+        assert TURN not in premise and turn_key not in premise
+    assert cache.reads == checked
+    assert [row["text"] for row in cache.rows.values()] == [NO_CONFLICT] * checked
+    assert (out.llm_cache_hits, out.llm_cache_misses) == (0, checked)
+
+
+@pytest.mark.asyncio
 async def test_a_turn_one_ask_read_leaves_the_next_ask_cached(
     prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch
 ) -> None:

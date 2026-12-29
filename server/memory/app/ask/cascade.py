@@ -542,10 +542,9 @@ async def _audit_answer(
     response, so it carries the answer's namespaces, `carried`, itself
     (`endpoint_posture.carrying`). The judge's prompt holds the answer and the
     rows it cites, so after a synthesis of the ask sent a prompt that held text
-    no memory key names (`state._UNKEYED_PROMPT`: a session turn that joined the
-    pool as a hit or is read beside the window, a source passage, the request's
-    recent turns or a run's notes) its call skips the response cache as that
-    synthesis did (`synthesis._uncached_when`)."""
+    no memory key names (`state._UNKEYED_PROMPT`; `synthesis._holds_unkeyed_text`
+    lists the kinds) its call skips the response cache as that synthesis did
+    (`synthesis._uncached_when`)."""
     from server.core import request_work as _rw
     from server.memory.domain import synth_policy as _policy
 
@@ -558,7 +557,7 @@ async def _audit_answer(
 
     _rw.mark_stage("synthesis")
     verdict = _ac.Verdict()
-    unkeyed = bool(_UNKEYED_PROMPT.get())  # read here: the deferred judge runs later
+    unkeyed = _UNKEYED_PROMPT.get()  # read here: the deferred judge runs later
     _deferred_judge: Any = None
     _cons_mode = str(consistency_mode or _settings.memory_ask_consistency_mode)
     if (

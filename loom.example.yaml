@@ -7171,7 +7171,8 @@ settings:
   # the question presupposes something it contradicts; if so the synthesizer holds the
   # trusted fact and corrects the premise (premise_conflict / premise_note on the wire).
   # One read per ask; an LLM call only with trusted rows in the window. A trusted row
-  # the window shows as its source passage (`bodies: "source"`) is not checked. [live]
+  # the window shows as its source passage (`bodies: "source"`) is not checked, and
+  # neither is a raw session turn that joined the window as a hit. [live]
   # memory_ask_premise_check: false
 
   # Synthesis window for a set question ("what books has she read"), like a count's,

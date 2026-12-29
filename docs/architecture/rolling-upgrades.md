@@ -26565,20 +26565,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       provider on N, which reads no row for it, one N-1 stored included. The answer's
       `llm_cache_hits` and `llm_cache_misses` count the calls that went through the cache,
       so they count such a call on N-1 and not on N; `llm_cache` answers the same on both.
-      N's premise check leaves out a trusted row the window shows as its source passage,
-      where N-1 prints the passage and caches the call, so an ask that shows passages can
-      name a premise conflict on an N-1 replica that N does not check for. N neither
-      serves nor stores an answer for an ask that sends recent turns
-      (`loom.memory_ask_precedents`, where stored answers are on); N-1 stores one under a
-      key that hashes the turns and serves it to an ask that sends the same ones, so the
-      same ask can be answered from the store on an N-1 replica and by a model call on N,
-      and N serves none of the rows N-1 stored for such asks. Every other model call of an
-      ask is cached by both builds under one key. Once every replica runs N, a call N
-      keeps out of the cache reads none of the rows N-1 stored for these calls: each row
-      expires by the table's TTL, at a merge once 7 days have passed since it was written,
-      and an erasure of the asking request's namespace deletes it before that on either
-      build. No operator step is needed. After a rollback N-1 caches these calls and
-      serves the rows it stored that have not expired; a rollback needs no step.
+      N's premise check leaves out a trusted row the window shows as its source passage
+      and a raw turn that joined the window as a hit, where N-1 reads either by the key of
+      the hit, prints its text and caches the call, so an ask that shows passages can name
+      a premise conflict on an N-1 replica that N does not check for. N neither serves nor
+      stores an answer for an ask that sends recent turns (`loom.memory_ask_precedents`,
+      where stored answers are on); N-1 stores one under a key that hashes the turns and
+      serves it to an ask that sends the same ones, so the same ask can be answered from
+      the store on an N-1 replica and by a model call on N, and N serves none of the rows
+      N-1 stored for such asks: each stays until the table's TTL, 30 days after it was
+      written, or until a delete of one of the memory keys it lists. Every other model
+      call of an ask is cached by both builds under one key. Once every replica runs N, a
+      call N keeps out of the cache reads none of the rows N-1 stored for these calls:
+      each row expires by the table's TTL, at a merge once 7 days have passed since it was
+      written, and an erasure of the asking request's namespace deletes it before that on
+      either build. No operator step is needed. After a rollback N-1 caches these calls
+      and serves the rows it stored that have not expired; a rollback needs no step.
       `tests/unit/test_ask_raw_turn_cache.py` and
       `tests/unit/test_memory_ask_precedents.py` check N's side, and the mixed-version
       gate does not check this rule.

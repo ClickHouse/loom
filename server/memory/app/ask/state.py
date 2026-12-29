@@ -31,9 +31,8 @@ _SYNTH_CALLS: contextvars.ContextVar[int] = contextvars.ContextVar(
 )
 
 # Whether a synthesis call of the current ask sent a prompt that held text no memory key
-# names (`synthesis._holds_unkeyed_text`): a session turn that joined the pool as a hit
-# or is read beside the window, a source passage, the request's recent turns or a run's
-# notes. ask() clears it, `_synthesize` sets it, the judge of the ask's answer reads it.
+# names (`synthesis._holds_unkeyed_text` lists the kinds). ask() clears it, `_synthesize`
+# sets it, the judge of the ask's answer reads it.
 _UNKEYED_PROMPT: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "memory_ask_unkeyed_prompt", default=False
 )

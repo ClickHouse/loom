@@ -789,6 +789,12 @@ def _shown_as_passage(m: Any) -> bool:
     return bool((getattr(m, "score_components", None) or {}).get("source_body"))
 
 
+def _unkeyed_hit(m: Any) -> bool:
+    """Whether a pool hit prints text its key does not name: a raw session turn
+    (`_TURN_HIT_SOURCES`) or a fact shown as its source passage (`_shown_as_passage`)."""
+    return str(getattr(m, "source", "") or "") in _TURN_HIT_SOURCES or _shown_as_passage(m)
+
+
 def _holds_unkeyed_text(memories: list[Any], *blocks: str) -> bool:
     """Whether a prompt that prints `memories` and `blocks` holds text no memory key
     names: a raw session turn that joined the pool as a hit, a fact hit served its source
@@ -797,21 +803,16 @@ def _holds_unkeyed_text(memories: list[Any], *blocks: str) -> bool:
     ordering question's window turns, the dated turns of the not-recorded second
     reading, the source turns of the deep pass), the request's recent turns
     (`recent_messages`) and the run's notes."""
-    return any(blocks) or any(
-        str(getattr(m, "source", "") or "") in _TURN_HIT_SOURCES or _shown_as_passage(m)
-        for m in memories
-    )
+    return any(blocks) or any(_unkeyed_hit(m) for m in memories)
 
 
 def _uncached_when(unkeyed: bool) -> AbstractContextManager[None]:
     """The scope of one model call of an ask: outside the response cache, read and write,
-    when its prompt holds text no memory key names (`_holds_unkeyed_text`) or the answer
-    a synthesis wrote from such a prompt. A user erasure and `memory.redact` delete a
-    cached response by the memory keys its row lists (`window_keys`), and none of them
-    names that text: a turn hit's key names no stored row, a source passage is listed
-    under the key of the fact it is shown for, and a block beside the window under none.
-    So a delete by key finds a response written from that text only through the memory
-    rows of its window."""
+    when its prompt holds text no memory key names (`_holds_unkeyed_text`, which lists
+    the kinds) or the answer a synthesis wrote from such a prompt. A user erasure and
+    `memory.redact` delete a cached response by the memory keys its row lists
+    (`window_keys`), and none of them names that text, so a delete by key finds a
+    response written from it only through the memory rows of its window."""
     from server.llm.cache import bypass
 
     return bypass() if unkeyed else nullcontext()

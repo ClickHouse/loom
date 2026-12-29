@@ -1043,9 +1043,10 @@ as its source passage, that reads turns beside the window, or whose prompt holds
 request's recent turns or the run's notes; the choice of the facts whose source turns to
 open, when a turn or a passage is among its candidates; and the consistency check
 (`LOOM_MEMORY_ASK_CONSISTENCY_CHECK`) of the answer once a synthesis of the ask read one.
-The premise check (`LOOM_MEMORY_ASK_PREMISE_CHECK`) reads no passage: it leaves out a
-pinned or verified fact the window shows as its source passage, since the pin or the
-attestation is on the fact's own text. The other model calls of the ask, the premise
+The premise check (`LOOM_MEMORY_ASK_PREMISE_CHECK`) reads no passage and no raw turn: it
+leaves out a pinned or verified fact the window shows as its source passage, since the
+pin or the attestation is on the fact's own text, and a turn that joined the window as a
+hit, since its key names no stored row. The other model calls of the ask, the premise
 check among them, are cached under the request's `llm_cache` and the rules of the
 [response cache](../../architecture/llm-architecture.md#response-cache).
 

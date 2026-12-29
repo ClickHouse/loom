@@ -12,7 +12,7 @@ from server.memory.app.ask.identity import memory_identity_where
 from server.memory.app.ask.pool import _AskRun
 from server.memory.app.ask.question_shapes import is_count_intent
 from server.memory.app.ask.result import _by_keys, _keys_of
-from server.memory.app.ask.synthesis import _shown_as_passage
+from server.memory.app.ask.synthesis import _unkeyed_hit
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -118,12 +118,14 @@ async def _check_premise(run: _AskRun, *, llm: Any, llm_cheap: Any) -> tuple[Any
     rows in the window. Returns (the premise verdict, its system note). A row the window
     shows as its source passage (`bodies: "source"`) is left out: the pin or the
     attestation is on the fact's own text, which such a hit does not hold, and none binds
-    the passage. So the check's prompts hold memory rows alone."""
+    the passage. A raw session turn that joined the window as a hit is left out too: its
+    key names no stored row, so a pin on a memory row stored under that key is no pin on
+    the turn (`synthesis._unkeyed_hit`). So the check's prompts hold memory rows alone."""
     search_input, _settings = run.search_input, run.settings
     premise = _ac_premise_default()
     premise_rows: list[Any] = []
     if bool(_settings.memory_ask_premise_check):
-        own_text = [m for m in run.memories if not _shown_as_passage(m)]
+        own_text = [m for m in run.memories if not _unkeyed_hit(m)]
         premise_rows = await _trusted_in_pool(search_input, own_text)
         if premise_rows:
             from server.memory.app import answer_consistency as _acp
