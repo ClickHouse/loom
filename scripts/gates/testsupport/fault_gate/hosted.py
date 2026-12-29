@@ -824,6 +824,7 @@ class HostedRunner(Runner):
         holder = await self.blocking(self.d.holder)
         if not holder:
             raise GateError(f"{self.phase}: no pod holds the workers lease")
+        self.term = await self.blocking(self.d.lease_term)
         await self.blocking(self.d.delete_pod, holder)
         self.fact("deleted_holder", holder)
 

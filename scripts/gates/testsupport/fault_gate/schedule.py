@@ -29,20 +29,20 @@ CASES = (
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
 JOB_TIMEOUT_MIN = {"postgres": 250, "clickhouse": 215, "lite": 80, "content": 155}
-# The preload's minutes. Under ClickHouse alone its 100,000 memories and 20,000 chunks took 20
-# on a runner. Under the Postgres authority four CPUs stored 56 memories a second, 30 minutes
-# for all, in the calls of PRELOAD_PG.
+# The preload's minutes for 100,000 memories and 20,000 chunks on a runner's four CPUs, under
+# ClickHouse alone and under the Postgres authority, which stores about 60 memories a second.
 PRELOAD_MIN = 25
 PRELOAD_PG_MIN = 45
 # The preload's memory.bulk_set calls in flight, each worth a CPU of work or more, and the
 # memories of one. Under the Postgres authority a call's rows must be published within its
 # lease (LOOM_PG_PUBLISH_LEASE_SECONDS, 5 s), or they are sent again beside the next calls'
-# and the publication falls behind for good: on a runner four calls of 500 took 13 s, and
-# the preload was refused until it gave up.
+# and the publication falls behind for good, so there the calls are few and small. A hosted
+# rung's org has 50 memories a namespace, one call's.
 PRELOAD = (4, 500)
 PRELOAD_PG = (2, 100)
-# An oracle of the replicated profiles: on a runner it took 10.6 minutes, 5 of them to read
-# back the preload's 5,000 documents, one a call.
+PRELOAD_HOSTED = (8, 50)
+# An oracle of the replicated profiles: on a runner it reads back the preload's 5,000
+# documents, one a call, in half of its 11 minutes.
 ORACLE_MIN = 14
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
@@ -427,15 +427,17 @@ def _f2() -> Phase:
 
 def _f5(victim: int, *, after: str) -> Phase:
     """A web worker of server A killed during a bulk_set burst, then the lease holder's
-    process group (under the Postgres authority, during a delivery pass). The phase ends
-    once a server took the lease over, which its next fault stops the holder of."""
+    process group (under the Postgres authority, during a delivery pass, which a burst gives
+    rows to deliver). The phase ends once another server holds the lease, since F6 stops its
+    holder. Its budget holds the wait for the pass, a server's boot and the lease's term."""
     return Phase(
         "F5",
-        3,
+        4,
         (
             Step("bulk_burst", 0),
             Step("kill_web_worker", 5, opens="F5.web", args={"worker": victim}),
             Step("restart_server_a", closes="F5.web"),
+            *((_burst(60),) if after else ()),
             Step("kill_holder", 60, opens="F5.holder", after=after),
             Step("restart_killed", closes="F5.holder"),
             Step("wait_holder"),
@@ -552,7 +554,9 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
                 Step("wait_pods_ready", closes="F5.web"),
                 Step("delete_holder_pod", 120, opens="F5.holder", after="delivery_pass"),
                 Step("wait_pods_ready", closes="F5.holder"),
-                Step("wait_holder"),
+                # The replacement pod has the deleted one's name, so the holder's name does
+                # not tell them apart; the lease's term does.
+                Step("wait_new_term"),
             ),
         ),
         Phase(

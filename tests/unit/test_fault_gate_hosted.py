@@ -6,7 +6,7 @@ a stand-in for the Kubernetes API and the sidecars' polls: a window opens at the
 acknowledgement, the HPA floors and the workloads' counts are put back, the reconcile Job is
 the workers pod template, F4 sends its erasures alone to named pods, F3's sender is a
 running pod and F3 heals once its held requests went upstream, F1 waits for another
-primary, each fault reports its backlog at the heal, and the stub embedder's processes
+primary, F5 ends at a new lease term, each fault reports its backlog at the heal, and the stub embedder's processes
 serve one port and one mode. Every step of the hosted timeline is a method of the hosted
 runner that takes its args, and a bounded ledger keeps every read the oracle's read checks
 fault."""
@@ -35,6 +35,7 @@ from scripts.gates.testsupport.fault_gate.embedder import DIM, StubEmbedder
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Hit, Read, Write
 from scripts.gates.testsupport.fault_gate.workload import Answer, Workload
 from server.core import paths
+from tests.unit.clock_fake import ManualClock, idle_time
 
 WORKFLOW = paths.REPO_ROOT / ".github/workflows/fault-gate-hosted.yml"
 MANIFEST = paths.REPO_ROOT / "deploy/fault-proxy/gate-job.yaml"
@@ -500,6 +501,27 @@ def test_f3s_hosted_budget_outlasts_each_of_its_waits_run_to_its_bound() -> None
         + hosted.UPSTREAM_S
     )
     assert f3.budget_min * 60 >= worst
+
+
+async def test_f5_ends_at_a_new_lease_term_not_at_the_deleted_pods_name(
+    cell: hosted.HostedDeployment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The workers are a StatefulSet: the replacement pod runs under the deleted one's name
+    while the dead process's lease is still live."""
+    (f5,) = [p for p in schedule.hosted(7, 30.0, 30) if p.name == "F5"]
+    assert f5.steps[-1].name == "wait_new_term"
+    terms = ["7", "7", "7", "8"]
+    monkeypatch.setattr(cell, "holder", lambda: "loom-workers-0")
+    monkeypatch.setattr(cell, "lease_term", lambda: terms.pop(0))
+    monkeypatch.setattr(cell, "delete_pod", lambda name: None)
+    runner = _runner(cell, tmp_path)
+    try:
+        with idle_time(asyncio.get_running_loop(), ManualClock()):
+            await runner.delete_holder_pod()
+            await runner.wait_new_term()
+    finally:
+        await runner.wl.client.close()
+    assert terms == []
 
 
 async def test_each_fault_reports_its_backlog_at_the_heal_also_when_the_writers_stop_first(

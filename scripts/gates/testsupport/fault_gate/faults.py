@@ -140,12 +140,15 @@ class Runner:
             await asyncio.sleep(0.05)
 
     async def until_delivery_pass(self) -> None:
+        """A delivery is held, for a minute at most; the report says whether one was."""
         pg = self._pg()
         sql = "SELECT count(*) FROM loom.memory_deliveries WHERE held"
-        for _ in range(300):  # a minute at most
-            if await self.blocking(pg.psql, pg.primary, sql) != "0":
+        end = time.monotonic() + 60
+        while not (held := await self.blocking(pg.psql, pg.primary, sql) != "0"):
+            if time.monotonic() > end:
                 break
             await asyncio.sleep(0.2)
+        self.fact("delivery_held_at_kill", held)
 
     async def until_replica_answers(self) -> None:
         await self.blocking(lambda: wait_for(lambda: answers(CH_PORTS[1]), 300, "ch-2 back"))
@@ -440,7 +443,7 @@ class Runner:
         end = time.monotonic() + 4 * self.lease_ttl_s
         while await self.blocking(self.d.lease_term) in (self.term, ""):
             if time.monotonic() > end:
-                raise GateError("F6: no new workers-lease term")
+                raise GateError(f"{self.phase}: no new workers-lease term")
             await asyncio.sleep(1)
         self.fact("new_holder", await self.blocking(self.d.holder))
 
