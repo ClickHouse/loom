@@ -208,7 +208,9 @@ async def reads_named_namespace(
     one audit row: the transport's gate wrote the row of the scope it admitted, and this
     writes the row of any other. With `notes` false it leaves none, for a check that only
     decides which rows an answer serves: the answer's own check of the rows it serves
-    leaves the row."""
+    leaves the row. Either way the check keeps a platform grant's admission for its
+    `namespace.platform_access` row (`authz.check_authorized`), which such a caller keeps
+    off around it (`request_work.platform_access_unnoted`)."""
     from server.auth import authz
 
     if not await authz.row_in_scope(org, namespace, authz.Role.VIEWER):

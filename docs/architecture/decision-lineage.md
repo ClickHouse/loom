@@ -1810,9 +1810,10 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   `erasure.export`, a namespace snapshot's audit tail and the audit chain of
   `memory.lineage` serve the row only to a caller that item's current list admits, on
   its own read under no audience, as the decision is read, so a viewer of the collection
-  the list leaves out is served neither the row nor the decision's key or id. A page of
-  `audit.list` is still paged by the rows it read, such a row among them, as the paging
-  rule of [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says.
+  the list leaves out is served neither the row nor the decision's key or id. Such a row
+  takes no place on a page of `audit.list`: the page reads on past it, as the paging rule
+  of [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says, and the
+  answer is marked as one that read a mirror only when a row it serves names an item.
 - **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at
   most) of the mirror's decisions that match the same filters, from the position its
   `mirror_cursor` carries, admits them in one batch and merges them newest first, the

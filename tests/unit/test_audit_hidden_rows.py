@@ -757,3 +757,154 @@ async def test_the_retirements_list_no_record_the_label_scope_leaves_out(
         asked.model_copy(update={"cursor": first.next_cursor})
     )
     assert [r.memory_id for r in rest.rows] == ["m1"] and rest.next_cursor is None
+
+
+def _export_of(*users: str) -> Any:
+    """A person's `erasure.export` over the user ids `users`, one audit row a page."""
+    from server.erasure.api.erasure import ErasureExportInput
+    from server.erasure.app import handlers as h
+    from server.erasure.store import exports as store_exports
+
+    request = ErasureExportInput(
+        org=ORG, scope_type="user_id", scope_value=users[-1], requester="ops", section_limit=1
+    )
+    subjects = tuple(("user_id", u) for u in users)
+    return h._Export(request, store_exports.Shown(), T0.replace(tzinfo=None), subjects)
+
+
+def _export_log(monkeypatch: pytest.MonkeyPatch, *subjects: dict[str, Any]) -> None:
+    """The audit log the export reads, one `memory.copy_to` row of `NS` for each of
+    `subjects`, every row past the label filter."""
+    from server.erasure.app import handlers as h
+    from server.erasure.store import exports as store_exports
+    from server.erasure.store.exports import AUDIT_KEY
+
+    log = [
+        {
+            "namespace": NS,
+            "event_type": "memory.copy_to",
+            "ts": T0.replace(tzinfo=None),
+            "request_id": f"r{n:02d}",
+            "subject": json.dumps(subject, sort_keys=True),
+        }
+        for n, subject in enumerate(subjects)
+    ]
+
+    async def read(org: str, scoped: Any, *, limit: int, after: Any, **_: Any) -> Any:
+        return [r for r in log if after is None or AUDIT_KEY.of(r) > tuple(after)][:limit]
+
+    async def label_served(org: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return rows
+
+    monkeypatch.setattr(store_exports, "export_audit_by_subject_substring", read)
+    monkeypatch.setattr(h, "_label_served", label_served)
+
+
+@pytest.mark.parametrize("check", ["unverified", "fails"])
+async def test_a_persons_export_page_that_withholds_a_name_it_could_not_check_marks_the_answer(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, check: str
+) -> None:
+    """The only row holds the user id in the name of the source it was copied from, whose
+    viewer check could not be verified or failed, so the page leaves the row out. Fails
+    when the answer is not marked the server's, which the decision's private work hid, or
+    when a failed check logs nothing, since private work drops the warning."""
+    from server.auth import authz, fail_closed
+    from server.core.errors import BackendUnavailableError
+    from server.erasure.app import handlers as h
+
+    async def reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
+        if check == "fails":
+            raise BackendUnavailableError("grants unread")
+        return None
+
+    monkeypatch.setattr(authz, "row_reach", reach)
+    _export_log(monkeypatch, {"from_namespace": "ana-notes"})
+    request_work.begin()
+    try:
+        with caplog.at_level("WARNING"):
+            page, after = await h._audit_page(_export_of("ana"), 0, None)
+        assert (page, after) == ([], None)
+        assert fail_closed.answered_unverified()
+    finally:
+        request_work._current.set(None)
+    logged = [r.getMessage() for r in caplog.records]
+    assert any("the name is withheld" in m for m in logged) == (check == "fails")
+
+
+async def test_an_export_page_leaves_platform_access_only_for_the_rows_it_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A platform grant admits the caller on every namespace. The page for `ana` reads past
+    a row that names `bo`, the export's earlier user id, which `bo`'s pages serve, and
+    which names its own source. Fails when the checks that decide which rows the page
+    serves keep the platform grant's admission: the hidden row's source would leave a
+    `namespace.platform_access` row that the page with no such row does not."""
+    from server.auth import authz
+    from server.erasure.app import handlers as h
+    from server.identity.app import restricted_access
+
+    async def admits(*a: Any, **k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(authz, "_check_authorized_claims", admits)
+    monkeypatch.setattr(restricted_access, "note_restricted_access", AsyncMock())
+    served = {"from_namespace": "legal", "user_id": "ana"}
+    hidden = {"from_namespace": "finance", "user_ids": ["bo", "ana"]}
+    answers = []
+    for subjects in ([served], [hidden, served]):
+        _export_log(monkeypatch, *subjects)
+        request_work.begin()
+        try:
+            page, _ = await h._audit_page(_export_of("bo", "ana"), 1, None)
+            answers.append(
+                ([json.loads(str(r["subject"])) for r in page], request_work.take_platform_access())
+            )
+        finally:
+            request_work._current.set(None)
+    assert answers[0] == answers[1] == ([served], [(ORG, "legal")])
+
+
+async def test_the_snapshot_per_item_entry_is_the_same_with_or_without_a_tail_row_left_out(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller's per-item scope counts and is clamped by the bulk limit, and the label
+    scope of `legal` names that limit and leaves a document out. A tail row the caller is
+    not served carries a label of `legal`'s shadow; the rows it is served carry none.
+    Fails when the label scope the hidden row loads notes on the request: the reply's
+    per-item entry would name the limit and count the document only when the tail read
+    past that row."""
+    from server.auth import namespace_labels
+    from server.core import per_item_scope
+    from server.core.per_item_scope import BULK_LIMIT, Items, PerItemScope, Rows
+
+    async def load(org: str, targets: Any) -> LabelScope:
+        if targets == ("legal",):
+            scope = LabelScope(
+                targets=targets,
+                left_out=frozenset({per_item_scope.left_out_key("acl-legal", "doc")}),
+                clamped=frozenset({BULK_LIMIT}),
+            )
+        else:
+            scope = LabelScope(targets=targets)
+        namespace_labels._note_taken(scope)
+        return scope
+
+    def legal_row(n: int) -> AuditRow:
+        row = _row(n, hidden=False, event="memory.set")
+        label = {**LABEL, "namespace": "legal~derived"}
+        subject = {**json.loads(row.subject), "row_labels": [label]}
+        return row.model_copy(update={"subject": json.dumps(subject, sort_keys=True)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    scope = PerItemScope(Items.ADMITTED, Rows.ADMITTED, clamp=frozenset({BULK_LIMIT}), counts=True)
+    entries = []
+    for hidden in ([], [legal_row(4)]):
+        _store(monkeypatch, *hidden, *_TAIL)
+        with per_item_scope.bound(scope):
+            per_item_scope.note_left_out()
+            out = await _snapshot(monkeypatch, 2)
+            entry = per_item_scope.applied_entry()
+        assert entry is not None
+        entries.append((_tail(out), entry.setting, entry.left_out))
+    assert entries[0] == entries[1]
+    assert entries[0] == ((2, [{"memory_key": "k3"}, {"memory_key": "k2"}]), None, 0)

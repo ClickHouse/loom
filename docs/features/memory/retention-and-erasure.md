@@ -1692,10 +1692,11 @@ for `section_limit + 2` rows, the page, the served row after it and the row that
 whether more follow, so a page that leaves no row out reads once, and each later read
 asks for four times as many. Which rows a read serves is decided as the caller would be
 answered them, and the page is answered once, after its last read, so the checks of the
-names it answers, and the restricted-access rows they leave, are those of the rows it
-serves. It stops at the same bounds: at most 50,000 rows past `section_limit` for one
-scope value, and, once it has read 10,000 rows past it, no further read after 2 seconds
-([reading the trail](../observability/audit.md#reading-the-trail)). A page that stops at a
+names it answers, and the restricted-access and platform-access rows they leave, are
+those of the rows it serves; a check that could not be verified while it decided still
+marks the answer the server's. It stops at the same bounds: at most 50,000 rows past
+`section_limit` for one scope value, and, once it has read 10,000 rows past it, no further
+read after 2 seconds ([reading the trail](../observability/audit.md#reading-the-trail)). A page that stops at a
 bound holds the rows it found, fewer than `section_limit` or none, and still names its
 `next`: a walk ends at a null `next`, never at a short page.
 

@@ -9,7 +9,7 @@ from functools import partial
 from typing import Any
 
 from server.auth import authz
-from server.auth.fail_closed import note_answered_unverified, noting_unverified
+from server.auth.fail_closed import note_answered_unverified
 from server.code.app.audit_names import listed_namespaces
 from server.core import audit_label
 from server.core.ch import get_client, op_named, sequential_reads
@@ -40,14 +40,17 @@ async def audit_rows_for_request(
     first `limit` the caller's label scope admits (`audit_label.served`), as `audit.list`
     lists them. The read takes every row of the request up to `WRITE_ROWS` before the
     labels leave any out, so how many it answers tells nothing of those, and the read and
-    the label filter run as private work, as a page's do (`audit_pages.filled`). The caller
-    names the namespace it already reads: the id alone names no tenant."""
-    with private_work(), op_named():
+    the label filter run as a page's do (`audit_pages.decided`). The caller names the
+    namespace it already reads: the id alone names no tenant."""
+
+    async def decide() -> list[audit_repo.AuditRow]:
         rows = await audit_repo.list_by_request_id(
             org, namespace, request_id, limit=audit_pages.WRITE_ROWS
         )
-        rows = (await audit_pages.served(org, rows))[:limit]
-    audit_label.mark_answered(r.subject for r in rows)
+        return (await audit_pages.served(org, rows))[:limit]
+
+    rows = await audit_pages.decided(decide())
+    await audit_label.answered(org, (r.subject for r in rows))
     return rows
 
 
@@ -102,7 +105,7 @@ async def served_events(
     async def kept(rows: list[audit_repo.AuditRow]) -> list[audit_repo.AuditRow]:
         return await keep(await audit_pages.served(org, rows))
 
-    page, nxt = await audit_pages.filled(read, kept, cut, after, size=size)
+    page, nxt = await audit_pages.filled(org, read, kept, cut, after, size=size)
     return [AuditListRow(**r.model_dump()) for r in page], nxt
 
 
@@ -122,7 +125,9 @@ async def namespace_tail(org: str, namespace: str, n: int, *, ch: Any) -> list[a
     def first(rows: list[audit_repo.AuditRow]) -> tuple[list[audit_repo.AuditRow], bool]:
         return rows[:n], len(rows) > n
 
-    page, _ = await audit_pages.filled(read, partial(audit_pages.served, org), first, None, size=n)
+    page, _ = await audit_pages.filled(
+        org, read, partial(audit_pages.served, org), first, None, size=n
+    )
     return page
 
 
@@ -227,17 +232,18 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     branches, only to one `code.repos` lists them to.
 
     A page of `org_wide_pages` holds the rows of `limit` rows read, so which served rows
-    share one depends on the rows left out: the label filter and the answer run as private
-    work, as a page's reads do (`audit_pages.filled`), and the answer's checks leave no
+    share one depends on the rows left out: the label filter and the answer run as a
+    page's label filter does (`audit_pages.decided`), and the answer's checks leave no
     restricted-access row (`notes=False`), which `org_wide_pages` leaves once for each
     namespace its pages name (`_note_named`). A check that could not be made still marks
     the request."""
-    with private_work(), op_named():
-        page = await audit_pages.served(org, page)
-        rows, unverified = await noting_unverified(_answered(org, page, notes=False))
-    if unverified:
-        note_answered_unverified()
-    audit_label.mark_answered(r.subject for r in page)
+
+    async def decide() -> tuple[list[audit_repo.AuditRow], list[AuditListRow]]:
+        served = await audit_pages.served(org, page)
+        return served, await _answered(org, served, notes=False)
+
+    served, rows = await audit_pages.decided(decide())
+    await audit_label.answered(org, (r.subject for r in served))
     return rows
 
 
@@ -487,6 +493,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     # Filled past the rows the caller is not served, so neither the page nor its cursor
     # tells of them.
     page, after = await audit_pages.filled(
+        input.org,
         read,
         partial(audit_pages.served, input.org),
         audit_pages.first_writes(input.limit),

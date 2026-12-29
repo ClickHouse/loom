@@ -31,7 +31,6 @@ from server.core import audit_label, ch, mode_steps, pg, request_work
 from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor, not_issued
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.diagnostics import private_work
 from server.core.errors import (
     BACKEND_NOT_NOW,
     AuthInsufficientError,
@@ -784,8 +783,8 @@ async def _export_audit_log(
 
 async def _label_served(org: str, rows: list[dict[str, object]]) -> list[dict[str, object]]:
     """The audit rows of `rows` whose labels the caller's label scope admits
-    (`audit_label.served`), which marks nothing: the caller marks the rows it answers
-    (`audit_label.mark_answered`)."""
+    (`audit_label.served`). Run inside `audit_pages.decided`, whose caller notes the rows
+    it answers (`audit_label.answered`)."""
     shown = await audit_label.served(org, [str(r.get("subject")) for r in rows])
     return [r for r, kept in zip(rows, shown, strict=True) if kept]
 
@@ -864,11 +863,14 @@ async def _audit_page(export: _Export, subject: int, after: Sequence[Any] | None
     holds `section_limit` rows and one more or the rows end, within the scan's bounds, so
     neither its count nor its `truncated` tells of a row left out; at a bound it serves the
     rows it has, with the position it read to, which the sealed cursor carries
-    (`export_pages.encode`). Its reads and what decides which rows it serves (the label
-    filter and, for a user id, `_naming`) run as private work and leave nothing on the
-    request. The page is answered once it is filled, so the checks that note on the
-    request, and the restricted-access rows they leave, are those of the rows it serves,
-    whatever it read past."""
+    (`export_pages.encode`). Its reads run as private work, and what decides which rows
+    it serves (the label filter and, for a user id, `_naming`) as a listing's label filter
+    runs (`audit_pages.decided`): neither leaves on the request what depends on the rows
+    it reads past, but a check that could not be verified marks the answer, and a failure
+    is logged. The page is answered once it is filled (`audit_label.answered`,
+    `_as_answered`), so the label scopes it notes, its handler checks and the
+    restricted-access and platform-access rows its checks leave are those of the rows it
+    serves, whatever it read past."""
     limit, key = export.limit, erasure_exports.AUDIT_KEY
     scope_type, value = export.subjects[subject]
     earlier = [v for _type, v in export.subjects[:subject]]
@@ -885,19 +887,21 @@ async def _audit_page(export: _Export, subject: int, after: Sequence[Any] | None
         )
         return rows, last is not None
 
-    async def keep(rows: list[dict[str, object]]) -> list[dict[str, object]]:
-        with private_work(), ch.op_named():
-            rows = await _label_served(export.org, rows)
-            if scope_type == "user_id":
-                rows = await _naming(export.org, value, earlier, rows)
+    async def decide(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+        rows = await _label_served(export.org, rows)
+        if scope_type == "user_id":
+            rows = await _naming(export.org, value, earlier, rows)
         return rows
+
+    async def keep(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+        return await audit_pages.decided(decide(rows))
 
     def cut(rows: list[dict[str, object]]) -> tuple[list[dict[str, object]], bool]:
         page, last = erasure_exports.page_cut(rows, limit, key)
         return page, last is not None
 
     page, last = await audit_pages.fill(batch, keep, cut, key.of, after, size=limit)
-    audit_label.mark_answered(str(r.get("subject")) for r in page)
+    await audit_label.answered(export.org, (str(r.get("subject")) for r in page))
     _, answered = await _as_answered(export.org, [], page)
     return answered, None if last is None else tuple(last)
 
@@ -908,8 +912,11 @@ async def _naming(
     """The rows of `rows` whose subject, as the caller is answered it (`_as_answered`),
     names the user id `value` and none of the `earlier` ids in the part its stored row
     holds at the same place (`kept_as_stored`). The answers decide and are not served, so
-    their checks leave no restricted-access row (`notes=False`)."""
-    _, answered = await _as_answered(org, [], rows, notes=False)
+    their checks leave no restricted-access row (`notes=False`), no platform-access row
+    and no check a repeat of the call must pass: the page's answer checks the rows it
+    serves again."""
+    with request_work.platform_access_unnoted(), request_work.handler_checks_unnoted():
+        _, answered = await _as_answered(org, [], rows, notes=False)
     served: list[dict[str, object]] = []
     for row, shown in zip(rows, answered, strict=True):
         kept = kept_as_stored(str(row.get("subject")), str(shown.get("subject")))

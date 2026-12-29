@@ -632,13 +632,21 @@ filters it is bound to. A page reads at most 50,000 rows past its `limit`, more 
 finish the write it ends inside. Once it has read 10,000 rows past its `limit`, it starts
 no further read after 2 seconds have passed; before that it reads on whatever the time.
 At either bound it answers the rows it holds, possibly none, with a `next_cursor` to read
-on, so a short page with a cursor says only that at least 10,000 rows were left out after
-the previous page.
+on. The size of each read follows from `limit` alone (the first asks for `limit` + 2 rows,
+each later one about four times the last, up to 10,000), so a short page with a cursor
+tells how many rows it left out: the rows between the two cursors number `limit` + 49,999
+at the row bound, or at the time bound one of the few totals its reads reach from
+`limit` + 9,999 on, more only where a read finished a write, and the rows left out are
+that number less the rows the page answers. It tells nothing of which rows they were.
 A page's reads and the label filter run as private work: no `Server-Timing` part counts
 them, so the ClickHouse statements, rows and bytes it shows are the same whether rows were
 left out or not, and `system.query_log` attributes them to the op alone (`audit.list`),
-with no request id in their `log_comment` or `query_id`. What remains is the page's time:
-`app` and `handler` grow with the rows a page reads past.
+with no request id in their `log_comment` or `query_id`. Their spans are not recorded, so
+`system.query_log` is where those reads are found. A failure the label filter meets is
+logged once the filter has run, and a check it could not verify marks the answer the
+server's. The label scopes it takes are noted for the run's record, and for the per-item
+entry of a snapshot's reply, only for the rows the page answers. What remains is the
+page's time: `app` and `handler` grow with the rows a page reads past.
 
 A `namespace.restore` row that names where its snapshot was taken (`source_org`,
 `source_namespace`) and a `procedure.fork` row, which names the namespace of the original

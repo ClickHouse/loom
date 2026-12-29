@@ -777,10 +777,10 @@ async def test_a_page_marks_a_mirror_read_only_for_the_rows_it_answers(
 
     keep = partial(audit_pages.served, ORG)
     cut = audit_pages.first_writes(1)
-    page, after = await audit_pages.filled(read, keep, cut, None, size=1)
+    page, after = await audit_pages.filled(ORG, read, keep, cut, None, size=1)
     assert [r.subject for r in page] == [ORDINARY_READ] and after is not None
     assert not request_work.mirror_marked()
-    page, after = await audit_pages.filled(read, keep, cut, after, size=1)
+    page, after = await audit_pages.filled(ORG, read, keep, cut, after, size=1)
     assert [r.subject for r in page] == [PER_ITEM_READ] and after is None
     assert request_work.mirror_marked()
 

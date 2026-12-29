@@ -755,13 +755,31 @@ def row_namespace() -> tuple[str, str] | None:
     return bag.row_namespace if bag is not None else None
 
 
+# Set inside `platform_access_unnoted`, for the task and those it starts.
+_platform_unnoted: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "platform_access_unnoted", default=False
+)
+
+
+@contextmanager
+def platform_access_unnoted() -> Iterator[None]:
+    """Keep no platform grant's admission made inside (`note_platform_access`), in this task
+    and the tasks it starts: for checks that only decide which of the rows a page reads it
+    serves, whose answer checks the rows it serves again."""
+    token = _platform_unnoted.set(True)
+    try:
+        yield
+    finally:
+        _platform_unnoted.reset(token)
+
+
 def note_platform_access(org: str, namespace: str) -> None:
     """Keep that a platform grant admitted the caller on (org, namespace)
     (`authz._platform_grant_admits`): the call leaves one `namespace.platform_access` audit
     row per pair, however many checks admitted it. Kept also while diagnostics hide the
-    bag; nothing outside a request."""
+    bag; nothing outside a request or inside `platform_access_unnoted`."""
     bag = _current.get()
-    if bag is not None:
+    if bag is not None and not _platform_unnoted.get():
         bag.platform_access.add((org, namespace))
 
 

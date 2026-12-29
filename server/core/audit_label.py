@@ -38,8 +38,8 @@ for a request that serves the per-item rows its check admits and that is its cal
 read under no audience, the one read a per-item decision is served to
 (`install_copies_check`); a check that cannot answer, or no check, serves the row to
 nobody. The answer that serves such a row is marked as one that read a mirror
-(`mark_answered`), once its rows are known: a row the check admits that the answer reads
-past and leaves out marks nothing. The item rides a label entry so that a build that does
+(`answered`), once its rows are known: a row the check admits that the answer reads past
+and leaves out marks nothing. The item rides a label entry so that a build that does
 not read `ITEMS` judges it by its columns, which no label scope admits, serves the row to
 nobody, and serves no reader the entry (`without_labels`).
 """
@@ -299,9 +299,11 @@ async def served(org: str, subjects: Sequence[str]) -> list[bool]:
     is served, and one whose labels cannot be read is not. A request with no caller reads
     the plain filter and is served no subject with a label.
 
-    It decides and marks nothing, so a reader may run it over rows it then leaves out (a
-    page's look-ahead, rows past its end): the caller marks the request with the subjects
-    it answers (`mark_answered`)."""
+    It notes nothing on the request but what the label scopes it takes note, so a reader
+    that runs it over rows it then leaves out (a page's look-ahead, rows past its end)
+    keeps those notes off the request (`per_item_scope.deciding`,
+    `request_work.uncollected`) and notes the subjects it answers once it has them
+    (`answered`)."""
     parsed = [_entries(s) for s in subjects]
     targets = sorted(
         {naming.target_of(str(label["namespace"])) for e in parsed if e for label in e.labels}
@@ -348,9 +350,9 @@ async def _items_admitted(
     and runs as private work, as a per-item decision's check does
     (`decision_mirror.admit`), so a refusal adds nothing to the answer's `Server-Timing`;
     an answer that serves a row an item admits is marked as one that read a mirror
-    (`mark_answered`), so none is admitted outside a request, where no answer can be
-    marked, and no check is asked there. None with no check installed, and none when the
-    check could not verify its answer or failed."""
+    (`answered`), so none is admitted outside a request, where no answer can be marked,
+    and no check is asked there. None with no check installed, and none when the check
+    could not verify its answer or failed."""
     check, copies = label_scope.item_check(), _copies_check
     scope = per_item_scope.current()
     if (
@@ -376,13 +378,21 @@ async def _items_admitted(
     return found.admitted if found is not None else frozenset()
 
 
-def mark_answered(subjects: Iterable[str]) -> None:
-    """Mark the current request as one that read a mirror when an audit subject of
-    `subjects` (as stored), the rows its answer serves, names an item (`ITEMS`): such a row
-    is served only once the item's current list admits the request (`served`), and a
-    marked answer carries no store part in its `Server-Timing`. Called once an answer's
-    rows are known, so a row the check admits that the answer leaves out marks nothing."""
-    if any(e is not None and e.items for e in map(_entries, subjects)):
+async def answered(org: str, subjects: Iterable[str]) -> None:
+    """Note on the current request what the audit rows of `org` its answer serves need, by
+    their subjects as stored, once those rows are known: the label scope of each target
+    their labels name, taken again (the request's memo answers it), so what those scopes
+    let in and leave out is noted for the answer (`namespace_labels._note_taken`), and not
+    what the scopes of rows the answer read past and left out would note; and, when one
+    names an item (`ITEMS`), the mark of an answer that read a mirror: such a row is served
+    only once the item's current list admits the request (`served`), and a marked answer
+    carries no store part in its `Server-Timing`."""
+    parsed = [e for e in map(_entries, subjects) if e is not None]
+    for target in sorted(
+        {naming.target_of(str(label["namespace"])) for e in parsed for label in e.labels}
+    ):
+        await label_scope.scope(org, [target])
+    if any(e.items for e in parsed):
         request_work.mark_mirrored()
 
 

@@ -171,7 +171,9 @@ def op_named() -> Iterator[None]:
     still group under the op there. The request id stays off, in `log_comment` and in
     `query_id`, which private work sends without it (`ch_request_cost.request_query_id`),
     since it would join the statements to the request's ledger row and count their compute
-    in it (`insights.store.usage_measures`), which the caller's org reads."""
+    in it (`insights.store.usage_measures`), which the caller's org reads. The block's
+    spans are not recorded, as no span of private work is, so `system.query_log` is where
+    its reads are found."""
     token = _op_named_var.set(True)
     try:
         yield

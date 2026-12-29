@@ -10,8 +10,9 @@ a bound of the scan, and a run of rows left out at the end gives no page of its 
 cursor of the next page is sealed (`seal`), since at a bound it stands at the last row read,
 which may be one left out. The page's reads, and the label filter, run as private work, so
 the statements and bytes its `Server-Timing` counts do not depend on the rows left out; its
-time does, as it reads past them. The answer is marked as one that read a mirror only for
-the rows it serves (`audit_label.mark_answered`).
+time does, as it reads past them. What the filter leaves on the request is what the rows it
+serves need (`decided`): the label scopes they name, a mark of a read of a mirror
+(`audit_label.answered`), and a check that could not be verified.
 
 A page of `loom.audit_log` read newest first (`filled`) reads whole writes (the rows of one
 millisecond and request id) and its cursor names the last one, so the next page starts after
@@ -27,7 +28,8 @@ from datetime import datetime
 from functools import partial
 from typing import Any
 
-from server.core import audit_label
+from server.auth.fail_closed import note_answered_unverified, noting_unverified
+from server.core import audit_label, per_item_scope, request_work
 from server.core.ch import op_named
 from server.core.cursors import open_bound, seal_bound
 from server.core.datetimes import elapsed_s
@@ -55,11 +57,15 @@ WRITE_ROWS = 10_000  # not a setting: a read cap far above one request's rows
 # would end inside: each read takes at most what is left of that bound. Once it has read
 # SCAN_ROWS_MIN rows past its size it starts no further read after SCAN_S seconds, and
 # before that it reads on whatever the time. At either bound it answers the rows it serves
-# with a cursor at the last row it read, so a page cut short tells only that at least
-# SCAN_ROWS_MIN rows were left out.
+# with a cursor at the last row it read. The batch sizes follow from the page's size
+# alone, so a page cut short tells how many rows it left out: the rows between the two
+# cursors are its size and SCAN_ROWS_MAX rows less one at the row bound, or at the time
+# bound one of the few totals its batches reach from SCAN_ROWS_MIN rows past its size on,
+# more only where a batch finished a write, and those it left out are that less the rows
+# it answers. It tells nothing of which rows they were.
 READ_ROWS_MAX = 10_000  # not a setting: a scale bound on one read, as WRITE_ROWS
 SCAN_ROWS_MAX = 50_000  # not a setting: a page's scan, as `memory.app.filled_pages` bounds one
-SCAN_ROWS_MIN = 10_000  # not a setting: what a page cut short by time tells, one full read
+SCAN_ROWS_MIN = 10_000  # not a setting: rows past its size a page reads whatever the time
 SCAN_S = 2.0  # not a setting: a page's reads, the budget of the slowest audit read
 # The purpose a page cursor is sealed for (`cursors.seal_bound`); its scope names the op.
 _PURPOSE = "audit-page-cursor"
@@ -79,10 +85,34 @@ def same_write(a: AuditRow, b: AuditRow) -> bool:
 
 async def served(org: str, rows: list[AuditRow]) -> list[AuditRow]:
     """The rows of `rows` the current request is served: those whose labels its label scope
-    admits (`audit_label.served`). It marks nothing: the caller marks the rows it answers
-    (`audit_label.mark_answered`)."""
+    admits (`audit_label.served`). Run inside `decided`, whose caller notes the rows it
+    answers (`audit_label.answered`)."""
     shown = await audit_label.served(org, [r.subject for r in rows])
     return [r for r, kept in zip(rows, shown, strict=True) if kept]
+
+
+async def decided[T](work: Awaitable[T]) -> T:
+    """`work`'s answer: a step that decides which of the rows a page reads it serves (the
+    label filter, a person's export's naming), run so that what it leaves on the request
+    does not depend on the rows the page reads past. It runs as private work with the op
+    alone in its `log_comment` (`ch.op_named`), so its statements count in no
+    `Server-Timing` and its spans are not recorded; the label scopes it takes note nothing
+    on the request's per-item entry or served sets (`per_item_scope.deciding`,
+    `request_work.uncollected`), which the caller notes for the rows it answers
+    (`audit_label.answered`). What still reaches the request once it ends: a check it could
+    not verify marks the answer the server's (`note_answered_unverified`), since the row
+    left out for it may be one the caller is served, a count that failed marks the per-item
+    entry, and the records it logged are logged (`private_work`'s `logs_after`)."""
+    with (
+        per_item_scope.deciding(),
+        request_work.uncollected(),
+        private_work(logs_after=True),
+        op_named(),
+    ):
+        answer, unverified = await noting_unverified(work)
+    if unverified:
+        note_answered_unverified()
+    return answer
 
 
 async def whole_writes(
@@ -141,13 +171,14 @@ async def fill[R, P](
     seconds once it has read `SCAN_ROWS_MIN` past it, the page is the rows served so far
     and the next page starts after the last row read, which can be one left out: the
     cursor that carries it is sealed. Below `SCAN_ROWS_MIN` the page reads on whatever the
-    time, so a page that the time bound cuts short tells only that at least that many
-    rows were left out.
+    time. The batch sizes follow from `size` alone, so a page cut short tells how many
+    rows it left out, to within the few totals its batches reach (the comment at
+    `SCAN_ROWS_MAX`), and nothing of which rows they were.
 
     Every batch runs as private work (`diagnostics.private_work`), counted in no
     `Server-Timing`, with the op alone in its `log_comment` (`ch.op_named`). `keep` and
-    `cut` run as given, over rows the page may read past: a `keep` runs as private work
-    itself (`filled`), and leaves nothing on the request, which its caller marks with the
+    `cut` run as given, over rows the page may read past: a `keep` runs inside `decided`
+    itself (`filled`), and leaves nothing on the request, which its caller notes with the
     page's rows once it has them."""
     found: list[R] = []
     # `past`: the rows read past the page's own size, the row the last read looked ahead to
@@ -171,20 +202,19 @@ async def fill[R, P](
 
 
 async def filled(
-    read: Read, keep: Keep, cut: Cut, before: Position | None, *, size: int
+    org: str, read: Read, keep: Keep, cut: Cut, before: Position | None, *, size: int
 ) -> tuple[list[AuditRow], Position | None]:
-    """A page of `loom.audit_log` rows newest first (`fill`), read in batches of whole
-    writes (`whole_writes`), with `keep`, the label filter included, run as private work:
-    which rows it leaves out decides which label scopes it loads. The answer is marked
-    as one that read a mirror for the page's rows alone (`audit_label.mark_answered`)."""
+    """A page of `org`'s `loom.audit_log` rows newest first (`fill`), read in batches of
+    whole writes (`whole_writes`), with `keep`, the label filter included, run inside
+    `decided`: which rows it leaves out decides which label scopes it loads. The page's
+    rows alone are noted on the request (`audit_label.answered`)."""
 
     async def kept(rows: list[AuditRow]) -> list[AuditRow]:
-        with private_work(), op_named():
-            return await keep(rows)
+        return await decided(keep(rows))
 
     batch = partial(whole_writes, read, probe=False)
     page, after = await fill(batch, kept, cut, position, before, size=size)
-    audit_label.mark_answered(r.subject for r in page)
+    await audit_label.answered(org, (r.subject for r in page))
     return page, after
 
 
