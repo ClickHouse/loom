@@ -765,6 +765,14 @@ async def test_half_of_the_key_reads_ask_for_a_latest_acknowledged_write(
         w = load._write("memory.set", "fg-a", "ns-1", f"w-{n}", user_id="u-1", session_id="s-1")
         w.version, w.sent = 1, time.time()
         load._record(w, Answer(200, {}))
+    # Neither a key deleted since nor one of an erased scope owes a version.
+    removed = load._write("memory.delete", "fg-a", "ns-1", "w-99", user_id="u-1", session_id="s-1")
+    removed.version, removed.sent = 2, time.time()
+    load._record(removed, Answer(200, {}))
+    erased = load._write("memory.set", "fg-a", "ns-1", "w-e", user_id="u-9", session_id="s-1")
+    erased.version, erased.sent = 1, time.time()
+    load._record(erased, Answer(200, {}))
+    load.ledger.erasures.append(Erasure(1, "user_id", "fg-a", "u-9", time.time() + 1))
     asked: list[str] = []
 
     async def call(_url: str, _op: str, body: dict[str, Any], **_: Any) -> Answer:
@@ -776,10 +784,13 @@ async def test_half_of_the_key_reads_ask_for_a_latest_acknowledged_write(
         await load._read_drawn(schedule.Op(name, "fg-a", "ns-2", "u-2", "s-2", "s-2:k-1"))
     search = schedule.Op("memory.search", "fg-a", "ns-2", "u-2", "s-2", "s-2:k-1")
     assert load._aimed(search) is search
-    await load.client.close()
     written = [k for k in asked if k.startswith("w-")]
-    assert 70 <= len(written) <= 130 and set(written) == {f"w-{n}" for n in range(80, 100)}
+    assert 70 <= len(written) <= 130 and set(written) == {f"w-{n}" for n in range(82, 99)}
     assert sum(load.judged.values()) == len(written)
+    for key, user in (("w-99", "u-1"), ("w-e", "u-9")):
+        await load.read(schedule.Op("memory.get", "fg-a", "ns-1", user, "s-1", key))
+    assert sum(load.judged.values()) == len(written)
+    await load.client.close()
 
 
 async def test_documents_stored_but_not_yet_published_count_their_chunks(

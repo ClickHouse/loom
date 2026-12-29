@@ -840,10 +840,9 @@ def stop_times(
 ) -> dict[str, Any]:
     """Per fault: the stop time (the first write refused while it held to the first one
     acknowledged after its heal, before the next fault opened), the 5xx answers by code
-    while it held, the writes open at some moment of it by outcome, the reads of a key that had
-    an acknowledged version to answer (`judged`, by second), and the scopes of the erasures
-    first sent for it (since the heal before it) that a server took only after its heal, or
-    never."""
+    while it held, the writes open at some moment of it by outcome, the reads of a key that owed
+    an acknowledged version (`judged`, by second), and the scopes of the erasures first sent
+    for it (since the heal before it) that a server took only after its heal, or never."""
     out: dict[str, Any] = {}
     opened = {f: t for f, kind, t in marks if kind == "open"}
     for fault, kind, healed in marks:

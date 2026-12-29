@@ -316,11 +316,13 @@ class Workload:
         self._acked: dict[str, list[Write]] = defaultdict(list)
         # Erasure id -> the writes it covers that a search can return, found once.
         self._covered: dict[int, list[Write]] = {}
-        # Each memory key's highest version an acknowledged write stored.
+        # With `bounded`: each memory key's highest version an acknowledged write stored.
         self._newest: dict[Ident, int] = {}
+        # Each memory key's writes.
+        self._of_key: dict[Ident, list[Write]] = defaultdict(list)
         # Each org's latest acknowledged memory writes, whose keys the readers read back.
         self._latest: dict[str, deque[Write]] = defaultdict(lambda: deque(maxlen=20))
-        # Second -> the reads of a key sent in it that had an acknowledged version to answer.
+        # Second -> the reads of a key sent in it that owed a version (oracle.owed_version).
         self.judged: Counter[int] = Counter()
         # The ledger's writes `_check_preload` has passed.
         self._checked = 0
@@ -360,12 +362,14 @@ class Workload:
         w.status, w.code, w.committed, w.unknown_outcome = a.status, a.code, a.committed, a.unknown
         w.retryable = a.retryable
         self.ledger.writes.append(w)
+        if w.op in oracle.MEMORY_WRITES:
+            self._of_key[w.ident()].append(w)
         if w.acknowledged():
             self._acked[w.org].append(w)
             if w.op in oracle.MEMORY_WRITES and w.stored_at_key():
-                self._newest[w.ident()] = max(w.version, self._newest.get(w.ident(), 0))
-                if w.version and w.op != "memory.delete":
-                    self._latest[w.org].append(w)
+                if self.bounded:
+                    self._newest[w.ident()] = max(w.version, self._newest.get(w.ident(), 0))
+                self._latest[w.org].append(w)
 
     async def write(self, op: schedule.Op, server: str | None = None) -> Answer | None:
         """The answer to `op`; None when an erasure's scope holds it (`blocked`)."""
@@ -542,13 +546,12 @@ class Workload:
         else:
             body |= {"query": query, "top_k": 10}
         r = Read(rid, op.op, op.org, time.time(), 0.0, asked=asked)
-        due = asked is not None and self._newest.get(asked, 0) > 0
         a = await self.client.call(self.url(server), op.op, body, org=op.org)
         r.answered, r.status, r.code = time.time(), a.status, a.code
         self._count_unanswered(op.op, a)
         if 200 <= a.status < 300:
             r.hits, r.found, r.short = self._hits(op, a.body)
-            self.judged[int(r.sent)] += due
+            self.judged[int(r.sent)] += asked is not None and self._owes(r)
         if not self.bounded or self._judgeable(r):
             self.ledger.reads.append(r)
         else:
@@ -557,15 +560,23 @@ class Workload:
     async def _read_drawn(self, op: schedule.Op) -> None:
         await self.read(self._aimed(op))
 
+    def _owes(self, r: Read) -> bool:
+        ws = self._of_key.get(r.asked, []) if r.asked is not None else []
+        return oracle.owed_version(ws, r, self.ledger.erasures) is not None
+
     def _aimed(self, op: schedule.Op) -> schedule.Op:
         """Half of the reads of a key ask for one of its org's latest acknowledged writes, so a
         lost or a stale version shows: a key drawn apart from the writers' has seldom been
         written. The other half may find another org's row under a name the orgs share."""
-        latest = self._latest.get(op.org)
-        if op.op not in oracle.KEY_READS or not latest or self.rng.random() < 0.5:
+        if op.op not in oracle.KEY_READS or self.rng.random() < 0.5:
             return op
-        w = self.rng.choice(latest)
-        return schedule.Op(op.op, op.org, w.namespace, w.user_id, w.session_id, w.key)
+        now = time.time()
+        # Not one deleted or erased since: a read of its key owes no version.
+        latest = self._latest[op.org]
+        for w in self.rng.sample(latest, len(latest)):
+            if self._owes(Read(0, op.op, op.org, now, now, asked=w.ident())):
+                return schedule.Op(op.op, op.org, w.namespace, w.user_id, w.session_id, w.key)
+        return op
 
     def _count_unanswered(self, op: str, a: Answer) -> None:
         if a.status == 0:

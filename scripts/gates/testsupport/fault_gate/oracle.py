@@ -691,6 +691,20 @@ def _covered_after_done(
                     report.add("I2", ref, f"served {s} after erasure {e.id} completed")
 
 
+def _gone(w: Write, erasures: Sequence[Erasure]) -> bool:
+    return w.op == "memory.delete" or any(e.covers(w) or e.overlaps(w) for e in erasures)
+
+
+def owed_version(ws: Sequence[Write], r: Read, erasures: Sequence[Erasure]) -> Write | None:
+    """The write of `ws`, the writes of the key `r` asked for, whose version `r` must answer or
+    pass. None when no version was acknowledged before it, or a delete or an erasure may have
+    removed the row."""
+    w = _floor(ws, r)
+    if w is None or _gone(w, erasures) or (not r.found and _deleted_since(ws, w, r)):
+        return None
+    return w
+
+
 def _monotonic(
     r: Read,
     ref: str,
@@ -698,15 +712,9 @@ def _monotonic(
     erasures: Sequence[Erasure],
     report: Report,
 ) -> None:
-    def gone(w: Write) -> bool:
-        return any(e.covers(w) or e.overlaps(w) for e in erasures) or w.op == "memory.delete"
-
     if r.op in KEY_READS and r.asked is not None:
-        ws = by_ident.get(r.asked, [])
-        w = _floor(ws, r)
-        if w is None or gone(w):
-            return
-        if not r.found and _deleted_since(ws, w, r):
+        w = owed_version(by_ident.get(r.asked, []), r, erasures)
+        if w is None:
             return
         newest = max((h.version for h in r.hits), default=0)
         if not r.found or newest < w.version:
@@ -716,7 +724,9 @@ def _monotonic(
         return
     for hit in r.hits:
         w = _floor(by_ident.get(hit.ident(), []), r)
-        if w is not None and not gone(w) and hit.version and hit.version < w.version:
+        if w is None or _gone(w, erasures):
+            continue
+        if hit.version and hit.version < w.version:
             report.add("I1", ref, f"hit {hit.key} at {hit.version} after version {w.version}")
 
 

@@ -1770,7 +1770,7 @@ ones to judge. Before each kill of a store the gate sends twelve bulk writes ove
 seconds, so the kill cuts some, or on ClickHouse-only, where no server writes to replica 2,
 leaves parts it has yet to copy. Half of the reads of a key ask for one of its org's latest
 acknowledged writes, since a key drawn at random has seldom been written; the report counts,
-for each fault, the reads that had an acknowledged version to answer (`key_reads_judged`).
+for each fault, the reads whose version the first check below judged (`key_reads_judged`).
 
 Each profile runs one fixed timeline with one seed, both recorded in its artifact with the
 build. The timelines and each phase's budget are in
