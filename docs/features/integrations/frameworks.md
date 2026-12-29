@@ -16,7 +16,7 @@ or needs another database, vector store or cache.
 | LlamaIndex                     | `LoomRetriever`, `LoomMemoryBlock`              | Python, `loom.integrations.llamaindex`                    | `BaseRetriever`, `BaseMemoryBlock`                                       |
 | OpenAI Agents SDK              | `loom_tools`, `LoomSession`                     | Python, `loom.integrations.openai_agents`                 | `FunctionTool`, the `Session` protocol                                   |
 | OpenAI Agents SDK (TypeScript) | `loomTools`, `LoomSession`                      | TypeScript, `@clickhouse/loom/integrations/openai-agents` | `tool()` from `@openai/agents`, `Session`                                |
-| CrewAI                         | `LoomCrewMemory`                                | Python, `loom.integrations.crewai`                        | `crewai.memory.Memory`                                                   |
+| CrewAI                         | `LoomCrewMemory`, `loom_tools`                  | Python, `loom.integrations.crewai`                        | `crewai.memory.Memory`, `crewai.tools.BaseTool`                          |
 | AutoGen                        | `LoomMemory`                                    | Python, `loom.integrations.autogen`                       | `autogen_core.memory.Memory`                                             |
 | AG2                            | `LoomRecallPolicy`, `loom_tools`                | Python, `loom.integrations.ag2`                           | `ag2.assembly.AssemblyPolicy`, `tool()` from `ag2.tools`                 |
 | Claude API memory tool         | `LoomMemoryTool`, `AsyncLoomMemoryTool`         | Python, `loom.integrations.claude_memory`                 | `BetaAbstractMemoryTool`, `BetaAsyncAbstractMemoryTool` from `anthropic` |
@@ -249,7 +249,7 @@ documents and the search of its `LoomRetriever`.
 | LlamaIndex                        | `LoomRetriever` (`knowledge.search`), `LoomMemoryBlock` (`memory.search`)                                                                         |
 | Haystack                          | `LoomRetriever` (`knowledge.search`)                                                                                                              |
 | DSPy                              | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`)                                                            |
-| CrewAI                            | `LoomCrewMemory.recall` (`memory.search`)                                                                                                         |
+| CrewAI                            | `LoomCrewMemory.recall` (`memory.search`), `LoomSearchDocumentsTool` (`knowledge.search`)                                                         |
 | AutoGen                           | `LoomMemory.update_context` (`memory.search`); a direct `query` is a deliberate read unless its caller owns automatic work (`family.automatic()`) |
 | AG2                               | `LoomRecallPolicy` (`memory.search`)                                                                                                              |
 | Microsoft Agent Framework         | `LoomContextProvider` before each run (`memory.search`)                                                                                           |
@@ -257,9 +257,10 @@ documents and the search of its `LoomRetriever`.
 | Pipecat                           | the recall processor (`memory.search`)                                                                                                            |
 
 A retriever handed to the model as a tool, such as through LangChain's
-`create_retriever_tool` or DSPy's `as_tool()`, keeps the mark: it still reads as the
-client's setting says. A model's own tool calls (`loom_recall` and the other
-[toolset tools](#a-server-toolset-as-the-models-tools)) are deliberate reads and send no
+`create_retriever_tool`, DSPy's `as_tool()`, or CrewAI's `loom_search_documents`, keeps
+the mark: it still reads as the client's setting says. A model's own tool calls
+(`loom_recall` and the other [toolset tools](#a-server-toolset-as-the-models-tools), and
+CrewAI's `loom_search_code` and `loom_save_memory`) are deliberate reads and send no
 mark.
 
 When a knowledge reader's answer left out per-item documents the caller may read
@@ -930,7 +931,8 @@ const result = await run(assistant, "What type of seat do I usually prefer?", { 
 `LoomCrewMemory` is a `crewai.memory.Memory`, so a crew takes it as `memory=` and its
 agents share the namespace's memory. Set it on the `Crew`, not on an `Agent`: when CrewAI
 copies a crew (`kickoff_for_each`, `train`, `test`) it rebuilds each agent's memory as its
-own `Memory`, with a local store, and keeps only the crew's. Install with
+own `Memory`, with a local store, and keeps only the crew's. Agents search documents
+and the code index, and save one fact, with [`loom_tools`](crewai.md). Install with
 `pip install 'clickhouse-loom[crewai]==1.4.1'` (`crewai` 1.15, Python 3.11 to 3.13).
 
 Create fresh agents and tasks for each run. Assign tasks only to agents from that run:
@@ -972,16 +974,21 @@ is observed before matches return to the crew. Native memory tools called outsid
 automatic scope remain explicit. `user_id` and the native `private` flag do not select
 session protection.
 
-| A crew run asks memory to                               | Loom                                                                                                                 |
-| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| recall what bears on a task (`recall`)                  | `memory.search` of the namespace the crew writes to; nothing when Loom abstains, `score` is the similarity           |
-| extract facts from a task's output (`extract_memories`) | the output, unchanged: Loom extracts on write                                                                        |
-| save them (`remember_many`)                             | `memory.set_from_messages`, deferred by default; Loom resolves duplicates and conflicts                              |
-| save one fact, from the memory tools (`remember`)       | one `memory.set` under `crewai/<first 20 hex of sha256(text)>`; a save of several items goes through `remember_many` |
+| A crew run asks memory to                               | Loom                                                                                                                                                                                                  |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| recall what bears on a task (`recall`)                  | `memory.search` of the namespace the crew writes to; nothing when Loom abstains, `score` is the similarity                                                                                            |
+| extract facts from a task's output (`extract_memories`) | the output, unchanged: Loom extracts on write                                                                                                                                                         |
+| save them (`remember_many`)                             | `memory.set_from_messages`, deferred by default; Loom resolves duplicates and conflicts                                                                                                               |
+| save one fact, from the memory tools (`remember`)       | one `memory.set` under `crewai/<first 20 hex of sha256(text)>`; a save of several items goes through `remember_many`                                                                                  |
+| search documents (`loom_search_documents`)              | `knowledge.search` of the agent's namespace, as a read the client makes on its own                                                                                                                    |
+| search one code namespace (`loom_search_code`)          | `code.search` with `bodies` `preview` (up to three files, up to three verified numbered lines each), `rerank` `none` and `llm_legs` `none`; the model chooses the call, so it sends no automatic mark |
+| save one fact from the model (`loom_save_memory`)       | the same `memory.set` key as `remember`; the text says `saved` only when the answer stored a row; the model chooses the call                                                                          |
 
 CrewAI's own `Memory` analyses every save with an LLM, embeds it with its embedder and
-keeps it in a local store; `LoomCrewMemory` needs none of them, since Loom embeds and
-extracts on the server. `tags` and the `categories` of a save become Loom tags; a recall
+keeps it in a local store; `LoomCrewMemory` needs none of them, since ClickHouse Loom
+embeds and extracts on the server. CrewAI's `StorageBackend` searches by an embedding
+vector the framework computes. `LoomCrewMemory` does not implement it: the crew takes a
+`Memory`, and Loom embeds the query. `tags` and the `categories` of a save become Loom tags; a recall
 keeps memories carrying any of `tags` and any of its `categories`; when both are given,
 the categories narrow the best `5 × limit` matches (at least 50, at most 500), and only
 fact hits carrying one of them are kept. The scope tree, slices, record listing, `update`
@@ -1946,6 +1953,9 @@ async with Agent(org="acme", namespace="support", session_protection=protection)
 
 Install with `pip install 'clickhouse-loom[pipecat]==1.4.1'`. In `clickhouse-loom` 1.3.0
 through 1.4.2 the extra installs `pipecat-ai` 1.16.x; later releases allow 1.16.x or 1.19.x.
+The package [`pipecat-clickhouse-loom`](../../../integrations/pipecat-clickhouse-loom/README.md)
+publishes this same adapter for a Pipecat community listing. It imports
+`loom.integrations.pipecat` and adds no second implementation.
 
 The [text-only example](https://github.com/ClickHouse/loom/blob/main/sdk/python/examples/pipecat_text_memory.py)
 uses a canned reply and requires the application's existing trusted session pointer.
@@ -2094,7 +2104,8 @@ client can speak for several agents.
 - **CrewAI carries on without memory when a memory call fails.** A crew runs the task
   anyway: a failed save prints only for a `verbose` agent, and a failed recall shows only as
   a `MemoryRetrievalFailedEvent` on CrewAI's event bus, so an unreachable Loom is otherwise
-  silent.
+  silent. A call of `loom_search_documents`, `loom_search_code` or `loom_save_memory` that
+  Loom refuses returns the error as the tool result, and the crew goes on.
 - **An AG2 turn fails when Loom is unreachable.** `LoomRecallPolicy` runs before each
   model call of the turn, and `AssemblerMiddleware` does not catch a policy's error.
 - **An Agent Framework run fails when Loom is unreachable.** The `Agent` does not catch a

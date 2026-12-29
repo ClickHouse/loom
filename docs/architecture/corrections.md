@@ -633,9 +633,11 @@ revision.
 
 `outcomes` holds one entry per item an accept reached:
 `{item, state, memory_id, version, version_text, content_sha256, code, reason}`, and for
-an applied definition item `promoted` and `promotion_event`. An applied procedure item
-holds `memory_key`, `version`, `revision`, `digest` and `under_test`, with no
-`memory_id` and no `content_sha256`.
+an applied definition item `promoted` and `promotion_event`. For an applied item that is
+no procedure, `content_sha256` is the hash a read of the published row serves; where the
+read that follows the write does not find the plan's row at the key, it is the hash the
+write answered. An applied procedure item holds `memory_key`, `version`, `revision`,
+`digest` and `under_test`, with no `memory_id` and no `content_sha256`.
 
 | `state`   | Means                                                                                              |
 | --------- | -------------------------------------------------------------------------------------------------- |

@@ -27,6 +27,9 @@ from server.knowledge.domain.anchor_grammar import AnchorWarning, Declared, pars
 
 Section = Literal["entry_points", "public", "called_by", "calls_into", "tests"]
 PurposeFrom = Literal["docstring", "readme", "model", "none"]
+# A Purpose quoted from the repository, its authors' words: a module's docstring or a
+# README paragraph. A model's purpose is Loom's own inference from the facts.
+QUOTED_PURPOSES: frozenset[PurposeFrom] = frozenset({"docstring", "readme"})
 PublicHeading = Literal["Public symbols", "Top-level symbols"]
 # What a call does with one document: write a draft, or answer why it writes none.
 Step = Literal["unchanged", "skipped", "edited_since_draft", "write"]
@@ -195,6 +198,9 @@ class Fact:
     end: int  # == start for a one-line citation
     symbol: str = ""  # a listed public symbol's qualified name (its inline anchor)
     rank: tuple[Any, ...] = ()  # the order inside the section; never part of the digest
+    # Whether `text` holds a sentence of a doc comment, its authors' words, beside the
+    # names the index read; never part of the digest.
+    quotes_doc: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,6 +399,7 @@ def public_facts(symbols: Sequence[Mapping[str, Any]], fan_in: Mapping[str, int]
                 _end(s),
                 symbol=str(s["qualified_name"]),
                 rank=(-fan_in.get(str(s["symbol_id"]), 0), name, str(s["path"]), _start(s)),
+                quotes_doc=bool(doc),
             )
         )
     return out
@@ -667,7 +674,7 @@ def purpose_plan(source: PurposeFrom, *, text_sha: str = "", model: str = "") ->
     A model's purpose enters the digest as this plan, never as its output."""
     if source == "model":
         return f"model:{PROMPT_VERSION}:{model}"
-    if source in ("docstring", "readme"):
+    if source in QUOTED_PURPOSES:
         return f"{source}:{text_sha}"
     return "none"
 

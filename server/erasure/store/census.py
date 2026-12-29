@@ -1478,19 +1478,16 @@ _CENSUS: tuple[Substrate, ...] = (
 # The tables of a content shard's database (schemas/content_migrations/), named
 # `content.<table>`. Filled only under the Postgres authority, keyed by the directory's
 # numeric ids, and counted on the namespace's shards by the content erasure steps, never by
-# this module's cell census (docs/architecture/content-shards.md). A namespace's rows
-# leave with its shards' drop of the namespace (`content.drop`); a user's versions are
-# deleted by key by the masking pass (`content.mask`). A user's rows of a table keyed by
-# version are those of the user's heads, read within the org's range of them, since tenants
-# share a shard: postings, vectors and vector codes carry no identity, and a read of
-# segments names the versions it reads, as its key leads with them. Term counts, centres
-# and access bitmaps hold no document, so no user count finds one in them. A posting names
-# its document by the first 8 bytes of the key (`content_postings.doc_key8`), so postings
-# are read by the user's heads' keys cut to them.
+# this module's cell census (docs/architecture/content-shards.md). A namespace's rows leave
+# with its shards' drop of the namespace (`content.drop`), which the masking pass finishes;
+# a user's versions are deleted by key by the masking pass (`content.mask`,
+# `CONTENT_MASKS`). A user's rows of a table keyed by version are those of the user's heads,
+# read within the org's range of them, since tenants share a shard: postings, vectors and
+# vector codes carry no identity, and a read of segments names the versions it reads, as its
+# key leads with them. Term counts, centres and access bitmaps hold no document, so no user
+# count finds one in them. A posting names its document by the first 8 bytes of the key
+# (`content_postings.doc_key8`), so postings are read by the user's heads' keys cut to them.
 CONTENT_NS = "ns_id = {ns_id:UInt64}"
-# The census names these content erasure steps, but no saga step runs them yet and no code
-# moves a `placement` row off `active`: until they land, an erased namespace's rows stay on
-# its shards.
 CONTENT_DROP = "content.drop"
 CONTENT_MASK = "content.mask"
 _OF_USER_HEADS = (
@@ -1596,7 +1593,30 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
     "content.hold_waits": (
         "the documents a step skipped under a legal hold, by hold, erasure and key; ids only"
     ),
-    "content.pass_sets": "the keys a pass run's deletes name, by run; ids only",
+    "content.pass_sets": (
+        "the keys a pass run's deletes name, by run, and the deleted versions restores make "
+        "live again; ids only"
+    ),
+}
+
+# What the hourly masking pass deletes from each content table, by the newest head state of
+# the versions its run staged (docs/architecture/content-shards.md#the-masking-pass): `head`
+# names the head rows below an erased, scrubbed or withdrawn version's newest. A superseded
+# version keeps its heads and segments for history reads, and a deleted one its vectors and
+# per-document rows for `knowledge.restore`. A table with no entry loses a namespace's rows
+# only with the namespace's drop; `sync_entries` is one until a head names its entry.
+_GONE = ("erased", "withdrawn")
+_ENDED = ("superseded", "deleted", *_GONE)
+CONTENT_MASKS: dict[str, tuple[str, ...]] = {
+    "content.heads": ("head",),
+    "content.segments": _GONE,
+    "content.vectors": ("superseded", *_GONE),
+    **dict.fromkeys(
+        ("content.vector_codes", "content.chunk_terms", "content.postings", "content.embed_queue"),
+        _ENDED,
+    ),
+    "content.held_keys": _GONE,
+    **{f"content.{t}": _GONE for t in CONTENT_MOVED},
 }
 
 # Steps that mutate a table the census does not count, with the reason. The
@@ -1647,11 +1667,10 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
 #                                       census row.
 STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # The content writers' batch logs, and the term statistics that copy the shards' counts:
-    # both on the cell's service and keyed by the directory's ids. The content drop step
-    # must delete a namespace's rows of both by (org_id, ns_id) once its `placement` row
-    # left `active` (no refresh writes a slice that is not, and one that wrote it meanwhile
-    # takes its rows back); no saga step runs it yet (see `CONTENT_DROP`), so a dropped
-    # namespace's batch logs leave with their 8-day TTL
+    # both on the cell's service and keyed by the directory's ids. The masking pass deletes
+    # a dropped namespace's rows of both by (org_id, ns_id) once its shard rows are gone (no
+    # refresh writes a slice that is not `active`, and one that wrote it meanwhile takes its
+    # rows back); every other scope's batch log rows leave with the table's 8-day TTL
     # (docs/architecture/content-writers.md#the-batch-log). An org's deletion takes the batch
     # logs by `org_id` (`org_scope.BATCH_LOGS`) and the term statistics by `org`
     # (docs/architecture/content-shards.md#term-statistics).

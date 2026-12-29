@@ -20,7 +20,15 @@ from clickhouse_connect.driver.external import ExternalData
 from pydantic import BaseModel, ConfigDict
 
 from server.core import ch_params, label_scope, rmt_carry
-from server.core.ch import late_send, mutate_org, start_guard, write_limit_s
+from server.core.ch import (
+    class_timeout_s,
+    decision_settings,
+    late_send,
+    mutate_org,
+    start_guard,
+    statement_timeout,
+    write_limit_s,
+)
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import sha256_document_text
 from server.core.repo_base import _CHClient, _default_client
@@ -1132,6 +1140,37 @@ async def retire_versions(
         ],
         settings={"async_insert": 0, "wait_for_async_insert": 1},
     )
+
+
+async def carry_retirements(embedding_model: str, *, ch: _CHClient | None = None) -> None:
+    """Write every retirement another label holds again under `embedding_model`, one row
+    a retired version, at the earliest time any label retired it: an embedding rebuild
+    publishes the chunk rows of every label under its target's label, and a reader
+    matches a retirement by the label of the chunk rows it reads. It names no org: the
+    rebuild is the deployment's, and publishes every org's chunk rows at once. It reads
+    the retirement table alone, which replaces on its key, so a second send leaves one
+    row a version and label; it is sent with no deduplication token, since a retry
+    groups the rows again and may cut its blocks elsewhere. A decision statement: a
+    retirement it missed would be a version served."""
+    ch = ch or _default_client()
+    # The statement groups every row of the table: it takes the DDL class's deadline, where
+    # the write deadline would stop the publication at the same statement on every retry
+    # once the table is large. With `ch_timeout_ddl_s` 0 the scope sets nothing and the
+    # write deadline stands.
+    with statement_timeout(class_timeout_s("ddl")):
+        await ch.execute(
+            f"""
+            INSERT INTO {SUPERSESSIONS_TABLE}
+                (org, namespace, embedding_model, source_uri, doc_version, superseded_at)
+            SELECT org, namespace, {{label:String}}, source_uri, doc_version, min(superseded_at)
+            FROM {SUPERSESSIONS_TABLE}
+            GROUP BY org, namespace, source_uri, doc_version
+            HAVING countIf(embedding_model != {{label:String}}) > 0
+            """,
+            params={"label": embedding_model},
+            settings=decision_settings(),
+            dedup=False,
+        )
 
 
 async def mark_docs_superseded(

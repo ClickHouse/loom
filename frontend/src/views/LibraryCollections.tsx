@@ -405,6 +405,9 @@ export function LibraryCollections({
   // gate caps it, so a scoped or delegated token reads the role it acts as (`needsRole`).
   const items: RowMenuItem[] = [];
   if (collection) {
+    if (phone && makes) {
+      items.push({ label: "New collection", icon: "plus", onSelect: () => setCreating(true) });
+    }
     if (onTakeUp && collection.in_sessions === false && !takenUp?.has(collection.namespace)) {
       items.push({ label: docsText("ui.sessions.take_up"), icon: "check", onSelect: () => onTakeUp(collection) });
     }
@@ -474,7 +477,7 @@ export function LibraryCollections({
   }
 
   return (
-    <div className="mb-2 space-y-2">
+    <div className="mb-1 sm:mb-2 space-y-2">
       {/* One row at the widths the list budget measures, so the documents start where the list
           rules want them: the path leads it (on a phone, one back button). Narrower, it wraps. */}
       <div className="flex flex-wrap items-center gap-2">
@@ -554,8 +557,8 @@ export function LibraryCollections({
             onPick={onPick}
           />
         )}
-        {/* Its words only where there is room; a phone shows the plus. */}
-        {!besideTree && makes && (
+        {/* On a phone the collection menu takes this action when there is one. */}
+        {!besideTree && makes && !(phone && collection) && (
           <Button
             type="secondary"
             htmlType="button"

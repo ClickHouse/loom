@@ -18,6 +18,8 @@ import pytest
 import server.cli as cli
 import server.cli.demo as demo
 from server.cli import _client
+from server.memory.domain import corpus_synthesis
+from server.operations.registry import OPERATIONS_BY_NAME
 
 HITS = [
     {
@@ -72,6 +74,8 @@ class FakeServer:
         # How the ingest job ends, after one poll that sees it running.
         self.job = job or {"state": "ready", "revision": 3, "chunks": 12, "format": "markdown"}
         self.posts: list[tuple[str, dict[str, Any], str]] = []
+        # The timeout each op's last call went out with.
+        self.timeouts: dict[str, float] = {}
         self.gets: list[tuple[str, str]] = []
         self.uploads: list[tuple[dict[str, list[str]], bytes, str]] = []
         self.polls = 0
@@ -103,6 +107,7 @@ class FakeServer:
         self, base_url: str, op: str, body: dict[str, Any], token: str, timeout: float = 90.0
     ) -> tuple[int, dict[str, Any]]:
         self.posts.append((op, body, token))
+        self.timeouts[op] = timeout
         if op in self.fail:
             return self.fail[op]
         if op == "knowledge.ingest":
@@ -274,6 +279,15 @@ def test_demo_real_llm_abstain_is_shown(repo: Path, serve, capsys) -> None:
     )
     assert demo._cmd_demo(_args()) == 0
     assert "A: (abstained: budget_capped)" in capsys.readouterr().out
+
+
+def test_the_demo_waits_for_a_synthesis_as_long_as_the_op_declares(repo: Path, serve) -> None:
+    """The demo waits for `knowledge.synthesize` the time the op declares for a client.
+    Fails when the demo waits a number of its own."""
+    fake = serve(fake_llm=False)
+    assert demo._cmd_demo(_args()) == 0
+    declared = OPERATIONS_BY_NAME["knowledge.synthesize"].client_timeout_s
+    assert fake.timeouts["knowledge.synthesize"] == corpus_synthesis.CLIENT_TIMEOUT_S == declared
 
 
 def test_demo_search_only_skips_synthesis_without_the_fake_hint(repo: Path, serve, capsys) -> None:

@@ -10,9 +10,12 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 import pytest
-from pydantic import AfterValidator, BaseModel
+from pydantic import AfterValidator, BaseModel, TypeAdapter
 
 from server.core import request_work as rw
+from server.identity.app import policy_gate
+from server.identity.domain import policy_rules
+from server.memory.domain.rerank_names import BUILTIN_OPENAI, BUILTIN_PICK
 from server.observability import event_args
 from server.observability.consumer import explicit_consumer
 from server.observability.event_args import (
@@ -27,6 +30,8 @@ from server.observability.event_args import (
 )
 from server.operations.arguments import CARRIED_KEYS
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.settings import BUILTIN_COHERE, BUILTIN_LOCAL, Settings
+from server.settings.catalog import LOCAL_RERANK_MODELS, RERANK_NAME_RE
 
 
 def _sha16(payload: str) -> str:
@@ -234,6 +239,44 @@ def test_the_knowledge_leg_s_reranker_reaches_the_ledger():
     assert applied["out_rerank_state"] == "applied" and "out_rerank_reason" not in applied
     for result, op in ((answer(None), "search.query"), (answer(skipped), "memory.search")):
         assert not [k for k in project_result(result, op_name=op) if k.startswith("out_rerank")]
+
+
+# Reranker names a search's field takes. A row holds the first five: at most 200
+# characters, each a letter of either case, a digit or one of `._:/-`. The others have a
+# space, a comma, 201 characters, a line break at the end or a letter outside ASCII.
+_ROW_RERANKERS = (
+    "none",
+    "builtin:openai",
+    "builtin:openai:Model-One",
+    "builtin:cohere:model_two/v2.1:beta",
+    "builtin:openai:" + "m" * 185,
+)
+_OTHER_RERANKERS = (
+    "builtin:openai:doc://made-up/one doc://made-up/two",
+    "builtin:cohere:plans,two",
+    "builtin:openai:" + "m" * 186,
+    "builtin:openai:model-one\n",
+    "builtin:openai:mod\u00e8le-un",
+)
+
+
+def test_a_row_names_the_knowledge_leg_s_reranker_only_in_that_form():
+    """Fails when the row of a search holds another `out_rerank_endpoint` than the name
+    its knowledge leg states, whole, for a name of the form a row holds; holds one for a
+    name of another form; or loses `out_rerank_state` or `out_rerank_reason` with it."""
+
+    def answer(endpoint: str) -> dict[str, Any]:
+        rerank = {"endpoint": endpoint, "state": "skipped", "reason": "timeout"}
+        return {"coverage": {"complete": True, "legs": [{"leg": "knowledge", "rerank": rerank}]}}
+
+    for op in ("search.query", "knowledge.search"):
+        for name in ("", *_ROW_RERANKERS):
+            out = project_result(answer(name), op_name=op)
+            assert out["out_rerank_endpoint"] == name, (op, name)
+        for name in _OTHER_RERANKERS:
+            out = project_result(answer(name), op_name=op)
+            assert "out_rerank_endpoint" not in out, (op, name)
+            assert (out["out_rerank_state"], out["out_rerank_reason"]) == ("skipped", "timeout")
 
 
 def test_bounded_entry_count():
@@ -1232,6 +1275,92 @@ def test_a_value_its_field_refuses_or_an_argument_its_op_does_not_declare_is_not
         plain, out = project_args(sent, model), project_args({**sent, **more}, model)
         assert _entries(out) == _entries(plain), more
         assert out["_sha256"] != plain["_sha256"], more
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        "memory.search",
+        "memory.search_trace",
+        "knowledge.search",
+        "search.query",
+        "code.search",
+        "code.ask",
+    ],
+)
+def test_a_row_copies_a_reranker_s_name_only_in_the_form_a_row_keeps(op: str) -> None:
+    """Fails when the row of a search holds another entry under `rerank` than the name
+    the call sent, whole, for a name of at most 200 characters of letters, digits and
+    `._:/-`; when it holds an entry for a name its field takes that has a space, a comma,
+    201 characters, a letter outside ASCII or white space before or after it; or when the
+    digest of the call's arguments leaves such a name out."""
+    model = _input(op)
+    sent = {"question" if op == "code.ask" else "query": "q"}
+    plain = project_args(sent, model)
+    for name in _ROW_RERANKERS:
+        assert project_args({**sent, "rerank": name}, model)["rerank"] == name
+    reader = TypeAdapter(model.model_fields["rerank"].rebuild_annotation())
+    for name in (*_OTHER_RERANKERS, " none"):
+        reader.validate_python(name)  # the op's field takes the name
+        out = project_args({**sent, "rerank": name}, model)
+        assert _entries(out) == _entries(plain), name
+        assert out["_sha256"] != plain["_sha256"], name
+
+
+def test_a_history_rule_reads_the_reranker_of_the_call_it_judges_only_in_that_form() -> None:
+    """Fails when a history rule's leaf that compares `rerank` with the call's own
+    (`$args.rerank`) is resolved for a call that names a reranker in a form the ledger
+    does not hold, or is unresolved or bound to another name for a name in the form."""
+    op = OPERATIONS_BY_NAME["knowledge.search"]
+    leaf = policy_rules.Formerly(
+        op="formerly",
+        within="1h",
+        operation="knowledge.search",
+        args_equal={"rerank": "$args.rerank"},
+    )
+
+    def judged(name: str) -> policy_rules.CompiledLeaf:
+        identity = {"org": "org-a", "namespace": "team", "agent": "agent:a"}
+        ctx = policy_gate.context_for(op, identity, {"query": "q", "rerank": name})
+        return policy_rules.compile_leaf(leaf, ctx)
+
+    for name in _ROW_RERANKERS:
+        compiled = judged(name)
+        assert not compiled.unresolved and compiled.params["p_av0"] == name, name
+    for name in (*_OTHER_RERANKERS, " none"):
+        compiled = judged(name)
+        assert compiled.unresolved and "p_av0" not in compiled.params, name
+
+
+@pytest.mark.parametrize("op", ["tracker.duplicate_check", "code.bisect_candidates"])
+def test_a_row_copies_the_flag_an_op_declares_under_rerank(op: str) -> None:
+    """Fails when the row of an op that declares `rerank` as a flag holds another entry
+    under it than `true` or `false`, as the call sent it."""
+    model = _input(op)
+    assert project_args({"rerank": True}, model)["rerank"] == "true"
+    assert project_args({"rerank": False}, model)["rerank"] == "false"
+
+
+def test_every_reranker_name_the_code_defines_is_one_a_row_keeps() -> None:
+    """Fails when a row would hold no entry for a reranker's name the code or a setting
+    defines: the empty name, `none`, a builtin alone, `builtin:local` with a pinned alias,
+    the default of a search's reranker setting, or a configured endpoint's name of 64
+    characters with an upper-case letter, a digit, a `_` and a `-`."""
+    endpoint = "E" + "e" * 30 + "_-" + "e" * 30 + "9"
+    assert len(endpoint) == 64 and RERANK_NAME_RE.fullmatch(endpoint)
+    names = [
+        "",
+        "none",
+        BUILTIN_OPENAI,
+        BUILTIN_PICK,
+        BUILTIN_COHERE,
+        BUILTIN_LOCAL,
+        *(f"{BUILTIN_LOCAL}:{alias}" for alias in LOCAL_RERANK_MODELS),
+        Settings.model_fields["code_search_rerank_default"].default,
+        Settings.model_fields["knowledge_search_rerank_default"].default,
+        endpoint,
+    ]
+    assert [name for name in names if not event_args._RERANKER_NAME.fullmatch(name)] == []
 
 
 def test_a_field_whose_validator_raises_is_not_copied_and_cuts_no_later_entry() -> None:

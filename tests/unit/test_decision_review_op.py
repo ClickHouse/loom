@@ -22,6 +22,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.principals import HUMAN_PREFIX
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_decision import DecisionReviewInput, DecisionReviewOutput
 from server.memory.app import decision_review as dr
@@ -133,7 +134,7 @@ class _Op:
             return {op.facts.source_uri: op.facts} if op.facts is not None else {}
 
         async def caller_ids(org: str, actor: str) -> CallerIds:
-            subject = trust.subject_of(actor) if actor.startswith(trust.HUMAN_PREFIX) else ""
+            subject = trust.subject_of(actor) if actor.startswith(HUMAN_PREFIX) else ""
             spellings = (subject, subject.split("@")[0]) if subject else ()
             return CallerIds(spellings, frozenset(op.person_keys.get(subject, ())))
 
