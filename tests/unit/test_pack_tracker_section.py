@@ -1054,7 +1054,7 @@ def _stored(header: str, blank: bool) -> str:
     return "\n".join([*PACK_HEAD, *PACK_TESTS, *PACK_TRACKER, *inside, *PACK_FILES])
 
 
-# every line boundary of `str.splitlines`, then whitespace that is none of them
+# Every line boundary of `str.splitlines`, whitespace that is none of them, then a run of both.
 SEPS = {
     "lf": "\n",
     "cr": "\r",
@@ -1070,6 +1070,7 @@ SEPS = {
     "tab": "\t",
     "two_spaces": "  ",
     "no_break_space": "\xa0",
+    "mixed_run": " \n\n\t",
 }
 
 
@@ -1095,7 +1096,7 @@ async def test_a_pack_writes_each_row_of_its_tracker_section_as_one_line(
                 {"number": 9, "title": "", "severity_level": "minor"},
                 {
                     "number": 10,
-                    "title": "a change title",
+                    "title": "a change title" + sep,
                     "severity_level": "major" + sep + "impact",
                     "bisect_outcome": "CONVERGED" + sep + "early",
                 },
