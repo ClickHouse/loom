@@ -2471,8 +2471,9 @@ def _namespaces_search(
     rank ahead of the last row served, those of a search of several passes against the
     page its passes serve together (`coverage_tally.passes`), and cut namespaces it does
     not read mark the tally (`AudienceCut.uncounted`); its vector leg counts the shadow
-    chunks the audience withheld for their label too (`HybridSearchQuery.counts_labels`),
-    and those of an assistant answer's cut apart, into the answer alone
+    chunks the audience withheld for their label too (`HybridSearchQuery.counts_labels`).
+    Its vector leg and its legs ranked by words or by date count apart, into the answer
+    alone, the chunks of an assistant answer's cut and the shadow chunks labelled with it
     (`HybridSearchQuery.answer_cut`).
     `docset`: the request's document-set filter, its facet conditions among them
     (`SearchRequest.docset`); None takes its literal filter alone (`docset_of`)."""

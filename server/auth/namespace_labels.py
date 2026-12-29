@@ -761,6 +761,10 @@ scope_memo: ContextVar[tuple[object, dict[_ScopeKey, LabelScope]] | None] = Cont
 # The gate's checks of the label namespaces the current request's scopes asked about, which
 # its scopes share (`_admission`). Bound and started again with `scope_memo`.
 reach_memo: ContextVar[GateChecks | None] = ContextVar("loom_label_reach", default=None)
+# The namespaces an assistant answer's audience cut that its asker reads, which a count of
+# the answer judges label sets by as its asker's own (`judged_for_asker`); None outside
+# such a count.
+_asker_cut: ContextVar[frozenset[str] | None] = ContextVar("loom_label_asker_cut", default=None)
 
 
 # The login handle each address a request reads as stands for, by (org, address): the
@@ -1444,7 +1448,10 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     and the audience does not (a namespace the caller reads and the audience does not,
     `_admission`, or a person entry the audience hides, `_caller_admit`) is one the audience
     withheld (`withhold`), whose rows a search counts; such a set that carries items, or a
-    capped shadow, costs rows no read counts (`uncounted`, `_audience_withheld`). Label
+    capped shadow, costs rows no read counts (`uncounted`, `_audience_withheld`). Inside a
+    count of an assistant answer (`judged_for_asker`), `withhold` holds instead the sets its
+    asker holds and the request's caller does not: the asker holds the request's entries and
+    those of the answer's cut (`_asker_entries`). Label
     state that cannot be read serves no shadow row, and a namespace a set names whose grant
     the gate could not verify holds no set naming it; either way the scope says so
     (`shadows_unread`), and the removal part of `scope` is kept. Where the scope checks
@@ -1490,6 +1497,7 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
             if named or needs_persons
             else (AdmitContext(), False, frozenset())
         )
+        asker = await _asker_entries(org, named, admit, cut)
     except Exception as e:  # noqa: BLE001 — unreadable label state serves no shadow row
         log.warning("label sets of org %s unread: %s", log_value(org), error_summary(e))
         if (checks or counts) and not reach.withheld_namespaces().issuperset(targets):
@@ -1534,7 +1542,14 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
             kept_person_entries[shadow] = frozenset(held_kept)
     # Only a render under `admitted` reads a requested row (`label_scope.reads_requested`).
     requested = await _requested(org, sets) if checks and mode is Rows.ADMITTED else {}
-    withhold, uncounted = _audience_withheld(sets, admit, _caller_admit(admit, cut))
+    caller = _caller_admit(admit, cut)
+    withhold: dict[str, tuple[int, ...]] = {}
+    uncounted = False
+    if asker is None:
+        withhold, uncounted = _audience_withheld(sets, admit, caller)
+    elif asker:
+        # A count of the answer: what its asker holds beyond the request's caller.
+        withhold, uncounted = _audience_withheld(sets, caller, _caller_admit(admit, cut | asker))
     return replace(
         scope,
         shadows=shadows,
@@ -2003,6 +2018,24 @@ def scopes_apart() -> Iterator[None]:
         scope_memo.reset(scopes)
 
 
+@contextmanager
+def judged_for_asker(cut: Iterable[str]) -> Iterator[None]:
+    """Inside the block, the request's label scopes, built in memos of their own
+    (`scopes_apart`), judge each label set also by an assistant answer's asker: `cut`, the
+    namespaces the answer's audience cut that the whole gate admitted for its asker when
+    the answer opened, count as entries the asker holds beside the request's, where the
+    request's gate refused them. A set the asker holds that way and the request does not
+    is one the audience withheld (`LabelScope.withhold`), in place of those the request's
+    own caller holds, which its own reads count. For a count of the answer that serves no
+    row: no scope built inside reaches the request's reads."""
+    token = _asker_cut.set(frozenset(cut))
+    try:
+        with scopes_apart():
+            yield
+    finally:
+        _asker_cut.reset(token)
+
+
 async def scope_apart(org: str, sets: Mapping[str, Collection[int]]) -> tuple[LabelScope, bool]:
     """The request's scope over the targets of the shadows `sets` names, read apart from the
     request, for a count that serves no row: it checks the items of those label sets alone,
@@ -2343,6 +2376,24 @@ def _caller_admit(admit: AdmitContext, cut: frozenset[str]) -> AdmitContext:
     if cut or not exact <= held.exact or prefix not in ("", held.prefix):
         return caller
     return admit
+
+
+async def _asker_entries(
+    org: str, named: Collection[str], admit: AdmitContext, cut: frozenset[str]
+) -> frozenset[str] | None:
+    """Inside a count of an assistant answer (`judged_for_asker`): the entries, each at its
+    namespace's current incarnation, of the namespaces of `named` the answer's asker reads
+    and the request holds neither in `admit` nor in `cut`, its audience's cut: those of the
+    answer's cut, which the request's gate refused. None outside such a count."""
+    judged = _asker_cut.get()
+    if judged is None:
+        return None
+    held = {label_scope.entry_namespace(e) for e in admit.allowed | cut}
+    names = sorted(n for n in named if n in judged and n not in held)
+    if not names:
+        return frozenset()
+    found = await facts(org, names)
+    return frozenset(f"{n}#{f.incarnation}" for n, f in found.items())
 
 
 def _audience_withheld(

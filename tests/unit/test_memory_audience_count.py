@@ -14,7 +14,9 @@ the namespaces the audience reads alone, and a cut namespace ranked by its scan 
 of its graph is counted as any other. Under an assistant answer's token the answer's cut
 is read the same way and counted into the answer alone, never into the search's tally; a
 count of it that is not sent, fails or runs past the wait counts and marks nothing, and
-a search under `entity_type` reads none of it. That count runs apart from the request: a
+a search under `entity_type` reads none of it. Beside it, a memory of the search's
+shadows whose label set names a namespace of that cut, judged for the asker, is counted
+into the answer alone under `label`. That count runs apart from the request: a
 cut whose label set carries items leaves the op's reply, its coverage block and per-item
 entry, and what the request noted as they were without it, and one whose check could not
 verify counts nothing and leaves the answer verified.
@@ -1231,3 +1233,45 @@ async def test_a_count_of_the_answers_cut_that_could_not_verify_counts_no_memory
     cut = coverage_tally.AnswerCut("acme", "ans-1", ("s",))
     assert await _replied(monkeypatch, cut) == plain
     assert cut.found == set() and plain[2] is False
+
+
+@pytest.mark.parametrize("cut", [("s", "j"), ("j",)], ids=["the asker reads it", "not"])
+async def test_a_memory_labelled_with_the_answers_cut_is_counted_into_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+    answer_cut: coverage_tally.AnswerCut,
+    cut: tuple[str, ...],
+) -> None:
+    """A memory of `k`'s shadow whose label set names `s`, a namespace of the answer's cut,
+    is left out by the token's label check: the count judges `k`'s label sets for the
+    asker (`namespace_labels.judged_for_asker`), reads that set's rows alone beside the
+    home legs, and counts the one ranked at or above the pool's `top_k`-th hit into the
+    answer alone under `label`, never into the search's tally or pool. A cut that does not
+    hold `s` counts none of it. Fails when such a memory is pooled, counted where the
+    search's reply would show it, counted below the page, or counted for an asker whose
+    cut does not name its label."""
+    judged: list[frozenset[str] | None] = []
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        names = tuple(targets)
+        asker = namespace_labels._asker_cut.get()
+        judged.append(asker)
+        withhold = {"k~derived": (7,)} if names == ("k",) and "s" in (asker or ()) else {}
+        return LabelScope(targets=names, shadows={"k~derived": (5,)}, withhold=withhold)
+
+    async def vector_search(q: SearchQuery) -> list[SearchHit]:
+        if q.label is not None and q.label.shadows_only:
+            return [_hit("w1", 0.8), _hit("w2", 0.1)]
+        return list(HITS[q.namespace])
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(retrieval, "vector_search", vector_search)
+    degradations.begin()
+    held = replace(answer_cut, names=cut)
+    ctx = _ctx(top_k=2)
+    tally = await _carried(ctx, held)
+    assert [h.memory_key for h in ctx.all_hits] == ["k1", "k2", "k3"]
+    assert frozenset(cut) in judged, "the sets judged for the asker"
+    # The pool's second hit scores 0.7: w1 ranks above it, w2 below.
+    assert held.labelled == ({("k~derived", "w1")} if "s" in cut else set())
+    assert tally.withheld == {} and not tally.audience_uncounted
+    assert degradations.current() == []

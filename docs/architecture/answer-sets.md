@@ -127,14 +127,26 @@ name, and the answer's token serves nothing of it.
 
 Each tool call of the answer holds the cut
 (`server.knowledge.app.coverage_tally.AnswerCut`), and a document or memory search made
-with the answer's token ranks the cut's candidates beside its page in a read of its own:
-the vector ranking for documents, the fact leg for memories. That read runs apart from
-the call (`coverage_tally.apart`): its label scopes, gate checks and item loads use
-memos of their own, with the whole item budget, it serves, pools and notes nothing, and
-a check in it that could not verify counts nothing and leaves the call's answer
-verified. The candidates that rank onto the page are counted into the answer alone,
-never into a result the model reads. The answer's coverage counts them under
-`withheld.audience`.
+with the answer's token ranks the cut's candidates beside its page in a read of its own,
+by the ranking that built the page: for documents the vector ranking, the word ranking of
+a `search_mode: lexical` search and the date order of an `order: recent` search, a
+literal (`contains`) search's included; for memories the fact leg.
+
+A row of the set whose label set names a namespace of the cut is left out by the token's
+label check, which refuses that namespace, though the asker reads it. Beside the cut's
+read, each such search ranks those rows in a second read of its own: the call's label
+sets are judged again with the cut's names counted as entries the asker holds
+(`server.auth.namespace_labels.judged_for_asker`), and the rows of each set the asker
+then holds and the token does not are ranked the same way over those rows alone. A set
+that names no namespace of the cut, or one the asker does not read, is not among them.
+
+Those reads run apart from the call (`coverage_tally.apart`): their label scopes, gate
+checks and item loads use memos of their own, with the whole item budget, they serve,
+pool and note nothing, and a check in one that could not verify counts nothing and
+leaves the call's answer verified. The candidates that rank onto the page are counted
+into the answer alone, never into a result the model reads. The answer's coverage counts
+the cut's candidates under `withheld.audience` and the labelled rows under
+`withheld.label`.
 
 When the cut holds a ready live source with an approved spec, the coverage's leg named
 `live` reads skipped for the audience, or partly searched where a search's live section
@@ -151,18 +163,20 @@ an empty result is no evidence of absence.
 
 A name whose check was refused, failed or could not run is never cut. A count that the
 pool has no free slot for, that fails or that runs past `coverage_tally.COUNT_WAIT_S`
-counts nothing and marks nothing, and a document search with no vector leg
-(`search_mode: lexical`, `order: recent`) or a memory search under `entity_type` counts
-nothing of the cut. A read of the cut's live registrations that fails adds no live note.
-An answer whose cut ranked nothing onto a page, and holds no live source that marks the
-`live` leg, answers as one with no cut.
+counts nothing and marks nothing, and a memory search under `entity_type` counts nothing
+of the cut. A document list, line search or count (`knowledge.list`, `knowledge.grep`,
+`knowledge.query`) reads only the answer's home namespace, as it would for the asker
+alone, so no namespace of the cut is in its scope, and it counts none of the rows its
+label check leaves out. A read of the cut's live registrations that fails adds no live
+note. An answer whose cut ranked nothing onto a page, holds no labelled row ranked onto
+one and holds no live source that marks the `live` leg answers as one with no cut.
 
 The count of the cut is the one read an answer's tool calls make outside its set. It is
 bounded three ways: it returns counts only, and serves no row, title or name; it runs
 only for a request made with this answer's token, in the process running the answer,
 inside the tool call the answer holds the cut around (`coverage_tally.carried`); and it
-reads only the names the whole gate admitted for the asker when the answer opened. Its
-cost: the asker's access to a cut name is not checked again, so access lost during the
+reads only the names the whole gate admitted for the asker when the answer opened, which
+are also the only names a label set is judged by for the asker. Its cost: the asker's access to a cut name is not checked again, so access lost during the
 answer (a grant revoked, a default label added) is still counted until it ends. The
 alternatives cost more. A token that carried the cut would let every tool call read it
 and serve its rows to the model. A check before each count would add a gate read to

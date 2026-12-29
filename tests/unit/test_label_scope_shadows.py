@@ -1089,3 +1089,36 @@ async def test_a_keyed_read_and_a_bulk_read_pick_one_row_of_a_key_in_both_names(
     assert (f"ORDER BY {reads.WILDCARD_KEY_ORDER}" in sent[0]) is ordered
     one_per_key = f"ORDER BY memory_key ASC, {reads.WILDCARD_KEY_ORDER} LIMIT 1 BY memory_key"
     assert (one_per_key in located) is ordered
+
+
+async def test_a_count_of_an_answer_withholds_the_sets_naming_its_cut_the_token_cannot_read(
+    world: Any, gate_checks: namespace_labels.GateChecks
+) -> None:
+    """An answer's token reads `r1` alone; `r2` is a namespace of the answer's cut, which
+    its asker reads and its audience does not, so the gate refuses it to the token. Judged
+    for the asker (`judged_for_asker`), a set naming `r1` and `r2` is withheld: the asker
+    holds it and the token does not. A set naming a namespace outside the cut is not, the
+    asker reading it or not, nor is the set the token reads; outside such a count nothing
+    is withheld, and the count's scopes and gate checks are its own. Fails when a row
+    labelled with the cut goes uncounted, a row the asker may not read is counted, or a
+    scope judged for the asker reaches the request's reads."""
+    world.reads = {"r1"}
+    r13 = 13  # {r1, r3}: r3 is in no cut
+    held = (
+        ShadowSet(R1, ("r1#0",)),
+        ShadowSet(R12, ("r1#0", "r2#0")),
+        ShadowSet(r13, ("r1#0", "r3#0")),
+    )
+    world.sets.held["c~derived"] = ShadowSets(held)
+    scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+    assert scope.shadows == {"c~derived": (R1,)} and scope.withhold == {}
+    with namespace_labels.judged_for_asker(("r2",)):
+        assert namespace_labels.reach_memo.get() is not gate_checks, "checks of its own"
+        scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+        assert scope.shadows == {"c~derived": (R1,)}
+        assert scope.withhold == {"c~derived": (R12,)} and not scope.uncounted
+        assert world.facts_asked[-1] == ["r2"], "the cut's entry at its incarnation"
+    assert namespace_labels.reach_memo.get() is gate_checks
+    with namespace_labels.judged_for_asker(("r4",)):
+        scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+        assert scope.shadows == {"c~derived": (R1,)} and scope.withhold == {}
