@@ -1186,7 +1186,7 @@ slot.
   `tenant_reserve` when the pool had room; a pool that waits (ClickHouse, Postgres, the
   document bucket, the code index status slots) hands a freed unit to the waiting org that
   holds the fewest, the oldest waiter among equals, and answers 503 `OVERLOADED` past its
-  wait, which the bucket's listings and deletes do not have.
+  wait; the bucket's listings and deletes wait until a slot is free.
 - **Before the org is known.** A request takes its slot on arrival, and `POST /mcp` reads
   its body, before a token is verified: those units count in the pool's total alone, and the
   request claims them for its org once the token is verified or its tenant slot is held,

@@ -337,8 +337,8 @@ async def test_a_workers_pod_beats_with_every_other_connection_held(
     entered = [asyncio.Event() for _ in range(places + 1)]
 
     async def hold(ready: asyncio.Event, key: str) -> None:
-        # One org per connection: a reserved place, were one kept, would admit the request
-        # below, whose org holds none.
+        # Each holder counts under an org of its own; the request below is of an org that
+        # holds no connection.
         tenant_pool.set_key(key)
         async with pg.transaction() as conn:
             await conn.execute("SELECT 1")

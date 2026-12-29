@@ -985,14 +985,17 @@ async def test_a_status_counts_under_the_org_of_its_key_whatever_key_the_caller_
     assert index_status._status_slots.held == {}
 
 
-@pytest.mark.parametrize(("share", "serves"), [(0.0, True), (0.25, False)])
+@pytest.mark.parametrize(
+    ("share", "server", "traffic"), [(0.0, True, True), (0.25, False, True), (0.25, True, False)]
+)
 async def test_without_a_reserve_eight_statuses_and_two_calls_run_at_once(
-    monkeypatch: pytest.MonkeyPatch, share: float, serves: bool
+    monkeypatch: pytest.MonkeyPatch, share: float, server: bool, traffic: bool
 ) -> None:
-    """At a reserve of 0, and in a process that serves no request, one org takes every
-    status slot and both `curator.status` turns. Fails when a pool keeps a slot or a turn
-    back there."""
-    monkeypatch.setattr(tenant_pool, "serving", lambda: serves)
+    """At a reserve of 0, in a process that is no server process and in one that serves no
+    traffic, one org takes every status slot and both `curator.status` turns. Fails when a
+    pool keeps a slot or a turn back there."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: server)
+    monkeypatch.setattr(settings, "serves_traffic", traffic)
     monkeypatch.setattr(settings, "tenant_pool_reserve", share)
     async with AsyncExitStack() as held:
         await _statuses(held, "org-a", 8)
