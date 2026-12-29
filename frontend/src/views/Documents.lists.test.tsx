@@ -123,6 +123,17 @@ describe("Library list", () => {
     write.mockRestore();
   });
 
+  it.each(["catalog://support/handbook", "ENTITY:person/one", "entity:person/one"])(
+    "keeps only Copy URI when a fetch would resolve %s as another object",
+    async (source_uri) => {
+      api.listKnowledge.mockResolvedValue({ rows: [{ ...ROWS[0], source_uri }], next_cursor: null });
+      render(<Documents />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for Refund escalation" }));
+      expect(screen.getByRole("menuitem", { name: "Copy URI" })).toBeVisible();
+      expect(screen.queryByRole("menuitem", { name: "Copy for agent" })).toBeNull();
+    },
+  );
+
   it("does not represent a past document as the current one", async () => {
     history.replaceState(null, "", "/documents?known_as_of=2025-01-01T00:00:00Z");
     render(<Documents />);

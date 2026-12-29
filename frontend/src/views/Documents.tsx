@@ -4012,7 +4012,9 @@ const DocRow = memo(function DocRow({
         ...(placeHold ? [{ label: "Place legal hold…", icon: "lock", onSelect: placeHold } satisfies RowMenuItem] : []),
       ];
   const namespace = actions.namespaceOf(r);
-  const canCopyForAgent = actions.currentDocuments && !r.superseded && !r.source_uri.startsWith("entity:") && namespace;
+  // A fetch can resolve a legacy document address to a catalogue card or entity instead.
+  const reservedAddress = r.source_uri.startsWith("catalog://") || /^entity:/i.test(r.source_uri);
+  const canCopyForAgent = actions.currentDocuments && !r.superseded && !reservedAddress && namespace;
   const menu: RowMenuItem[] = [
     { label: "Preview", icon: "eye", onSelect: () => actions.open(r) },
     { label: downloadLabel(r), icon: "download", onSelect: () => actions.download(r) },

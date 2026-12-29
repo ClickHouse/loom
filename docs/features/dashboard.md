@@ -2352,7 +2352,8 @@ To give an agent a current document, open the row's actions and choose **Copy fo
 Paste the reference into the agent's conversation. It names `loom_fetch` and supplies the
 document's namespace and source URI. It omits the document text and your Loom credentials.
 The agent needs read access. The reference follows the current document at that address.
-**Copy URI** copies just the address.
+**Copy URI** copies just the address. Use it for a past version or an address reserved
+for catalogue cards or entities, where **Copy for agent** is unavailable.
 
 On the Documents page a person can:
 
