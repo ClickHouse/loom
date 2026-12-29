@@ -13,6 +13,7 @@ import {
 import { VIEW_LOADERS } from "../views/registry";
 import { sameIdentity } from "./boot";
 import type { KindCount, ReviewWork } from "../api/reviewWork";
+import { ApiError } from "./errors";
 import { invalidateReviewWork, sharedReviewWork } from "./sharedReads";
 import { NAMESPACE_NAME, canReadNamespace, isCollectionName, sameAnswer, withReached } from "./namespace";
 import { hasOwnReach, readsOrg } from "./role";
@@ -1114,26 +1115,33 @@ export function reviewDecided(): void {
   useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
 }
 
+export type EarlierCheck = { order: number; decisions: number } & (
+  | { phase: "checking"; fallback?: KindCount }
+  | { phase: "answered" | "incomplete" }
+);
+
 interface ReviewSnapshot extends ReviewWork {
-  /** Start order of the separate check for earlier decisions. */
-  earlierCheck?: number;
-  /** A poll answered while the reader was still waiting for the recheck. */
-  earlierFallback?: KindCount;
+  earlierCheck?: EarlierCheck;
 }
 
 let reviewRead = 0;
+export function nextReviewRead() {
+  return ++reviewRead;
+}
+
 // A sidebar read can join a poll already in flight. Only the request has a start order.
 const pollOrder = new WeakMap<Promise<ReviewWork>, number>();
 
-/** Reserve the count at click time. An older poll can still update the other
- * counts, but must not remove a pending recheck or replace its answer. */
-export function startEarlierCheck(scope: string): number | null {
-  const { reviewWork } = useStore.getState();
-  const work = reviewWork[scope];
-  if (!work || work === "failed" || !work.counts.names_replaced || work.hidden.includes("names_replaced")) return null;
-  const earlierCheck = ++reviewRead;
-  useStore.setState({ reviewWork: { ...reviewWork, [scope]: { ...work, earlierCheck, earlierFallback: undefined } } });
-  return earlierCheck;
+export function accessRefused(error: unknown) {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
+
+/** Remember the last full read or endpoint refusal so an older poll cannot restore its counts. */
+export function saveWorklist(scope: string, order: number, work: ReviewSnapshot | "failed") {
+  useStore.setState((s) => ({
+    reviewWork: { ...s.reviewWork, [scope]: work },
+    reviewPolls: { ...s.reviewPolls, [scope]: order },
+  }));
 }
 
 /** A capped zero says the search ran out of time. A positive floor is still useful. */
@@ -1143,56 +1151,53 @@ export function usableEarlierCount(count: KindCount | undefined): count is KindC
 
 /** A role restriction supersedes a count. An incomplete poll may omit it. */
 export function withEarlierCount(
-  work: ReviewSnapshot,
-  earlierCheck: number | undefined,
-  count: ReviewWork["counts"][string] | undefined,
+  work: ReviewWork,
+  earlierCheck: EarlierCheck,
+  count: KindCount | undefined,
 ): ReviewSnapshot {
   const counts = { ...work.counts };
-  const hidden = work.hidden;
   if (count) counts.names_replaced = count;
   else delete counts.names_replaced;
   return {
     ...work,
     earlierCheck,
-    earlierFallback: undefined,
     counts,
     unknown: work.unknown.filter((k) => k !== "names_replaced"),
-    hidden: !count && !hidden.includes("names_replaced") ? [...hidden, "names_replaced"] : hidden,
+    hidden: !count && !work.hidden.includes("names_replaced") ? [...work.hidden, "names_replaced"] : work.hidden,
   };
 }
 
-/** The sidebar and the queue share each namespace's worklist. A full read can
- * overlap a later check of earlier decisions. Keep the later count alongside
- * the poll's other counts. A decision invalidates all pending reads. */
+/** A poll can finish before or after a later retry. While it is pending, save a useful
+ * count. If the retry already failed, show that count as soon as the poll supplies it. */
+function mergeEarlierPoll(work: ReviewWork, prior: ReviewSnapshot, check: EarlierCheck): ReviewSnapshot {
+  const fromPoll = work.counts.names_replaced;
+  const held = prior.counts.names_replaced;
+  if (check.phase === "checking" && usableEarlierCount(fromPoll)) {
+    return withEarlierCount(work, { ...check, fallback: fromPoll }, held);
+  }
+  return withEarlierCount(work, check, check.phase === "incomplete" && usableEarlierCount(fromPoll) ? fromPoll : held);
+}
+
+/** The sidebar and queue share each namespace's worklist. An older full read may
+ * refresh other counts while a reviewer rechecks earlier decisions. */
 export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
   const asked = useStore.getState().reviewDecisions;
   const scope = `${id.org}/${id.namespace}`;
   const request = sharedReviewWork(id);
-  const poll = pollOrder.get(request) ?? ++reviewRead;
+  const poll = pollOrder.get(request) ?? nextReviewRead();
   pollOrder.set(request, poll);
-  const keep = (work: ReviewWork | "failed") => {
+  const keep = (work: ReviewWork | "failed", refused = false) => {
     const state = useStore.getState();
-    if (state.reviewDecisions !== asked) return;
-    const held = state.reviewWork[scope];
-    const prior = held === "failed" ? null : held;
-    if ((state.reviewPolls[scope] ?? 0) >= poll) return;
-    let next: ReviewSnapshot | "failed" = work;
-    if (prior?.earlierCheck && prior.earlierCheck > poll) {
-      if (next === "failed") return;
-      if (!next.hidden.includes("names_replaced")) {
-        const heldCount = prior.counts.names_replaced;
-        const fromPoll = next.counts.names_replaced;
-        next = withEarlierCount(next, prior.earlierCheck, heldCount);
-        // Only the incomplete zero can still have a retry in progress.
-        if (heldCount?.capped && !heldCount.n) {
-          next.earlierFallback = usableEarlierCount(fromPoll) ? fromPoll : prior.earlierFallback;
-        }
+    if (state.reviewDecisions !== asked || (state.reviewPolls[scope] ?? 0) >= poll) return;
+    const prior = state.reviewWork[scope];
+    if (!refused && prior && prior !== "failed" && prior.earlierCheck && prior.earlierCheck.order > poll) {
+      if (work === "failed") return;
+      if (!work.hidden.includes("names_replaced")) {
+        saveWorklist(scope, poll, mergeEarlierPoll(work, prior, prior.earlierCheck));
+        return;
       }
     }
-    useStore.setState({
-      reviewWork: { ...state.reviewWork, [scope]: next },
-      reviewPolls: { ...state.reviewPolls, [scope]: poll },
-    });
+    saveWorklist(scope, poll, work);
   };
   return request.then(
     (work) => {
@@ -1200,7 +1205,7 @@ export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promi
       return work;
     },
     (e: unknown) => {
-      keep("failed");
+      keep("failed", accessRefused(e));
       throw e;
     },
   );

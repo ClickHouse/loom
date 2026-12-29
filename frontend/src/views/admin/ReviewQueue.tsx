@@ -47,6 +47,7 @@ import {
   type RevisionAdvice,
   type RevisionMemory,
   type MemoryById,
+  type Identity,
   listAuditLog,
   parseAuditSubject,
   type AuditEntry,
@@ -80,7 +81,10 @@ import { ProposalsPanel } from "./Proposals";
 import { restateNoteOf, restateOf, useRestates } from "./restates";
 import {
   readReviewCounts,
-  startEarlierCheck,
+  type EarlierCheck,
+  accessRefused,
+  nextReviewRead,
+  saveWorklist,
   usableEarlierCount,
   withEarlierCount,
   reviewDecided,
@@ -632,9 +636,50 @@ function countNotice(
   return `Counts unavailable for ${unknown.join(", ")}. Open ${unknown.length === 1 ? "the list" : "each list"} to check for work.`;
 }
 
+/** A decision or a later full read owns the new answer, even if this click finishes last. */
+async function recheckEarlierCount(id: Pick<Identity, "org" | "namespace">): Promise<KindCount | null> {
+  const scope = `${id.org}/${id.namespace}`;
+  const { reviewWork, reviewDecisions } = useStore.getState();
+  const initial = reviewWork[scope];
+  if (!initial || initial === "failed" || !initial.counts.names_replaced || initial.hidden.includes("names_replaced"))
+    return null;
+  // The same request can still be in flight when the reviewer returns from another page.
+  if (initial.earlierCheck?.phase === "checking" && initial.earlierCheck.decisions === reviewDecisions) return null;
+  const order = nextReviewRead();
+  useStore.setState({
+    reviewWork: {
+      ...reviewWork,
+      [scope]: { ...initial, earlierCheck: { order, decisions: reviewDecisions, phase: "checking" } },
+    },
+  });
+  const result = await readReviewWork(id, { fresh: true }, ["names_replaced"]).catch((error: unknown) =>
+    accessRefused(error) ? ("denied" as const) : null,
+  );
+  const state = useStore.getState();
+  if (state.reviewDecisions !== reviewDecisions || (state.reviewPolls[scope] ?? 0) >= order) return null;
+  const work = state.reviewWork[scope];
+  if (!work || work === "failed" || (work.earlierCheck && work.earlierCheck.order > order)) return null;
+  if (result === "denied") {
+    saveWorklist(scope, order, "failed");
+    return null;
+  }
+  const check = work.earlierCheck;
+  if (check?.order !== order || check.phase !== "checking") return null;
+  const hidden = result?.hidden.includes("names_replaced");
+  const count = hidden ? undefined : result?.counts.names_replaced;
+  const answered = hidden || usableEarlierCount(count);
+  const next = withEarlierCount(
+    work,
+    { order, decisions: reviewDecisions, phase: answered ? "answered" : "incomplete" },
+    answered ? count : (check.fallback ?? work.counts.names_replaced),
+  );
+  useStore.setState({ reviewWork: { ...state.reviewWork, [scope]: next } });
+  return answered ? (count ?? null) : null;
+}
+
 /** The search for memories about earlier decisions can run out of time before its first
  * match. Recount just that kind on request, leaving the other counts and every list alone. */
-function RecheckEarlierDecisions({ visible }: { visible: boolean }) {
+function RecheckEarlierDecisions({ phase }: { phase?: EarlierCheck["phase"] }) {
   const mounted = useMounted();
   const { org, namespace } = useIdentity();
   const button = useRef<HTMLButtonElement | null>(null);
@@ -643,41 +688,14 @@ function RecheckEarlierDecisions({ visible }: { visible: boolean }) {
     if (!node && button.current === document.activeElement) focusViewHeading();
     button.current = node;
   }, []);
-  const [phase, setPhase] = useState<"idle" | "checking" | "incomplete">("idle");
   const retry = async () => {
-    const scope = `${org}/${namespace}`;
-    const decisions = useStore.getState().reviewDecisions;
-    const earlierCheck = startEarlierCheck(scope);
-    if (earlierCheck === null) return;
-    setPhase("checking");
-    const result = await readReviewWork({ org, namespace }, { fresh: true }, ["names_replaced"]).catch(() => null);
-    const state = useStore.getState();
-    // A later poll or a decision owns the new answer, even if this click finishes last.
-    const work = state.reviewWork[scope];
-    if (!work || work === "failed" || state.reviewDecisions !== decisions || work.earlierCheck !== earlierCheck) {
-      if (mounted.current) setPhase("idle");
-      return;
-    }
-    const hidden = result?.hidden.includes("names_replaced");
-    const count = hidden ? undefined : result?.counts.names_replaced;
-    // An inconclusive retry releases the count to the overlapping poll in either response order.
-    const answered = hidden || (mounted.current && usableEarlierCount(count));
-    const next = answered
-      ? withEarlierCount(work, earlierCheck, count)
-      : withEarlierCount(work, undefined, work.earlierFallback ?? work.counts.names_replaced);
-    useStore.setState({ reviewWork: { ...state.reviewWork, [scope]: next } });
-    if (!mounted.current) return;
-    if (!answered) {
-      setPhase("incomplete");
-      return;
-    }
-    if (!count || !button.current) return;
+    const count = await recheckEarlierCount({ org, namespace });
+    if (!count || !mounted.current || !button.current) return;
     toast(
       count.n ? "Updated the count for earlier decisions." : "No memories need review for earlier decisions.",
       "ok",
     );
   };
-  if (!visible) return null;
   return (
     <div className="mb-3 flex flex-wrap items-center gap-2">
       <span role="status" className="text-sm text-text-muted">
@@ -767,17 +785,18 @@ export function ReviewQueue() {
   const entityReason = callReason("entity.suggestions", queueRole, whoami, identity.namespace);
   const entityAdmin = entityReason === null;
   const fullRead = useStore((s) => s.reviewPolls[scopeKey]);
+  const canCount = held !== "failed";
   const [suggested, setSuggested] = useState<(SuggestionCounts & { scope: string; entityAdmin: boolean }) | null>(null);
   useAbortableEffect(
     (_signal, live) => {
-      if (!wholeNamespace || !memory) return;
+      if (!wholeNamespace || !memory || !canCount) return;
       const scope = `${identity.org}/${identity.namespace}`;
       sharedSuggestionCount(identity, entityAdmin).then(
         (counts) => live() && setSuggested({ scope, entityAdmin, ...counts }),
         () => live() && setSuggested({ scope, entityAdmin, links: null, entities: null }),
       );
     },
-    [identity.org, identity.namespace, decisions, wholeNamespace, fullRead, entityAdmin, memory],
+    [identity.org, identity.namespace, decisions, wholeNamespace, fullRead, entityAdmin, memory, canCount],
   );
   const here = suggested?.scope === scopeKey && suggested.entityAdmin === entityAdmin ? suggested : null;
   const suggestedHere = here?.links;
@@ -1191,14 +1210,19 @@ export function ReviewQueue() {
           {notice}
         </p>
       )}
-      {/* Keep an in-flight count when the reader switches to Browse. */}
-      {memory &&
+      {notice &&
+        memory &&
         wholeNamespace &&
         held &&
         held !== "failed" &&
         held.counts.names_replaced?.capped &&
         !held.counts.names_replaced.n &&
-        !held.hidden.includes("names_replaced") && <RecheckEarlierDecisions key={scopeKey} visible={!!notice} />}
+        !held.hidden.includes("names_replaced") && (
+          <RecheckEarlierDecisions
+            key={scopeKey}
+            phase={held.earlierCheck?.decisions === decisions ? held.earlierCheck.phase : undefined}
+          />
+        )}
       {tab === null ? (
         choose || work === null || first !== null ? (
           <TableSkeleton label="Loading the review queue" />

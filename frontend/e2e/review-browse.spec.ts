@@ -195,10 +195,21 @@ test("an admin can recheck the count for earlier decisions without reloading the
   ]);
 });
 
-for (const scenario of ["cache expired", "cache shared", "retry fails first", "retry fails last"]) {
+for (const scenario of [
+  "cache expired",
+  "cache shared",
+  "retry fails first",
+  "retry fails last",
+  "retry denied first",
+  "retry denied last",
+  "retry remount last",
+]) {
   test(`the queue keeps earlier decisions current during an older poll (${scenario})`, async ({ page }) => {
     const expired = scenario === "cache expired";
     const fails = scenario.startsWith("retry");
+    const denied = scenario.includes("denied");
+    const remount = scenario.includes("remount");
+    let attempts = 0;
     let finishRetry = () => {};
     const manual = new Promise<void>((r) => {
       finishRetry = r;
@@ -222,7 +233,10 @@ for (const scenario of ["cache expired", "cache shared", "retry fails first", "r
       const poll = target && !single ? ++polls : 0;
       if (poll === 2) await resume;
       if (target && single && fails) {
-        if (scenario === "retry fails last") await manual;
+        attempts++;
+        if (scenario.endsWith("last")) await manual;
+        if (denied)
+          return r.fulfill({ status: 403, json: { detail: { code: "AUTH_INSUFFICIENT", message: "No access." } } });
         return r.fulfill({ status: 502, json: { detail: { message: "Count failed" } } });
       }
       if (poll > 2)
@@ -238,8 +252,13 @@ for (const scenario of ["cache expired", "cache shared", "retry fails first", "r
         },
       });
     });
+    // The queue can fill the badge before the sidebar starts its five-minute poll.
+    const sidebar = page.waitForResponse(
+      (r) => r.url().endsWith("/v1/agents.connected") && r.request().postDataJSON()?.count_only,
+    );
     await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=conflicts`);
     const controls = page.getByRole("navigation", { name: "Sections" });
+    await sidebar;
     const queue = controls.getByRole("link", { name: /Review queue/ });
     const badge = queue.getByRole("img", { name: /items? you can decide/ });
     const retry = page.getByRole("button", { name: "Recheck count", exact: true });
@@ -265,18 +284,35 @@ for (const scenario of ["cache expired", "cache shared", "retry fails first", "r
       try {
         await retry.click();
         await requested;
-        if (scenario === "retry fails first")
-          await expect(page.getByText(/count for earlier decisions is still incomplete/)).toBeVisible();
+        if (scenario.endsWith("first"))
+          await expect(
+            page.getByText(denied ? /Queue counts are unavailable/ : /count for earlier decisions is still incomplete/),
+          ).toBeVisible();
         release();
         await older;
-        if (scenario === "retry fails last") await expect(retry).toHaveAttribute("aria-busy", "true");
+        if (remount) {
+          await controls.getByRole("link", { name: "Memories", exact: true }).click();
+          await expect(page.getByRole("heading", { level: 1, name: "Memories" })).toBeVisible();
+          await queue.click();
+          await expect(page.getByRole("heading", { level: 1, name: "Review queue" })).toBeVisible();
+        }
+        if (scenario.endsWith("last")) await expect(retry).toHaveAttribute("aria-busy", "true");
+        if (remount) await retry.press("Enter");
       } finally {
         release();
         finishRetry();
       }
-      await expect(tab).toHaveText(/Upstream changes\s*7/);
-      await expect(badge).toHaveText("8");
+      if (denied) {
+        await expect(page.getByText(/Queue counts are unavailable/)).toBeVisible();
+        await page.waitForLoadState("networkidle");
+        await expect(badge).toHaveCount(0);
+        await expect(tab).toHaveText("Upstream changes");
+      } else {
+        await expect(tab).toHaveText(/Upstream changes\s*7/);
+        await expect(badge).toHaveText("8");
+      }
       await expect(retry).toHaveCount(0);
+      expect(attempts).toBe(1);
       await expect(page.getByRole("heading", { level: 1, name: "Review queue" })).toBeFocused();
       return;
     }

@@ -3433,6 +3433,8 @@ describe("ReviewQueue", () => {
   });
 
   it.each([
+    ["remount", "offline", 7],
+    ["remount", "missing", 0],
     ["first", "offline", 7],
     ["last", "offline", 7],
     ["first", "capped", 7],
@@ -3440,7 +3442,7 @@ describe("ReviewQueue", () => {
     ["first", "missing", 0],
     ["last", "missing", 0],
   ] as const)(
-    "uses the poll that finished %s when the recheck of earlier decisions returned %s (poll counted %i)",
+    "keeps the poll count for earlier decisions (order %s, retry %s, poll counted %i)",
     async (order, failure, n) => {
       const work = counted({ conflict: 1 });
       work.counts.names_replaced.capped = true;
@@ -3472,11 +3474,21 @@ describe("ReviewQueue", () => {
         finishPoll();
         await poll;
       };
-      if (order === "first") await act(release);
+      if (order !== "last") await act(release);
+      if (order === "remount") {
+        const calls = vi.mocked(readReviewWork).mock.calls.length;
+        cleanup();
+        render(<ReviewQueue />);
+        const back = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
+        expect(back).toHaveAttribute("aria-busy", "true");
+        back.focus();
+        await userEvent.keyboard("{Enter}");
+        expect(readReviewWork).toHaveBeenCalledTimes(calls);
+      }
       await act(async () => finishClick());
       if (order === "last") await act(release);
       expect(tabNames()).toEqual(n ? ["Conflicts4", "Upstream changes7"] : ["Conflicts4"]);
-      expect(again).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Recheck count" })).toBeNull();
       expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
       expect(useStore.getState().reviewWork[`${ORG}/ns-a`]).toMatchObject({
         counts: { names_replaced: { n, capped: false } },
@@ -3531,6 +3543,83 @@ describe("ReviewQueue", () => {
       await act(async () => finishClick());
       expect(tabNames()).toEqual(change === "role restriction" ? ["Conflicts4"] : ["Conflicts5", "Upstream changes3"]);
       expect(again).not.toBeInTheDocument();
+    },
+  );
+
+  it.each([
+    ["first", "denied"],
+    ["last", "denied"],
+    ["first", "expired"],
+    ["last", "expired"],
+    ["first", "omitted"],
+    ["last", "omitted"],
+    ["first", "offline"],
+    ["last", "offline"],
+    ["first", "role"],
+    ["last", "role"],
+    ["first", "poll denied"],
+    ["last", "poll denied"],
+  ] as const)(
+    "handles a refusal or missing count for earlier decisions when the poll finishes %s (%s)",
+    async (order, cause) => {
+      const work = counted({ conflict: 1 });
+      work.counts.names_replaced.capped = true;
+      vi.mocked(readReviewWork).mockResolvedValue(work);
+      vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      const again = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
+      let finishPoll = () => {};
+      let finishClick = () => {};
+      const older = counted({ conflict: 4, names_replaced: 7 });
+      if (cause === "omitted" || cause === "role") {
+        delete older.counts.names_replaced;
+        if (cause === "omitted") older.unknown.push("names_replaced");
+        else older.hidden.push("names_replaced");
+      }
+      const denied = new ApiError({ status: cause === "expired" ? 401 : 403, code: "AUTH_INSUFFICIENT" });
+      const refused = cause === "expired" || cause === "denied";
+      invalidateShared("review_work:");
+      vi.mocked(readReviewWork)
+        .mockReturnValueOnce(
+          new Promise((resolve, reject) => {
+            finishPoll = () =>
+              cause === "offline"
+                ? reject(new ApiError({ status: 502 }))
+                : cause === "poll denied"
+                  ? reject(denied)
+                  : resolve(older);
+          }),
+        )
+        .mockReturnValueOnce(
+          new Promise((resolve, reject) => {
+            finishClick = () => (refused ? reject(denied) : resolve(work));
+          }),
+        );
+      const poll = readReviewCounts({ org: ORG, namespace: "ns-a" }).catch(() => null);
+      await userEvent.click(again);
+      const release = async () => {
+        finishPoll();
+        await poll;
+      };
+      if (order === "first") await act(release);
+      await act(async () => finishClick());
+      if (order === "last") await act(release);
+      const result = useStore.getState().reviewWork[`${ORG}/ns-a`];
+      if (refused || cause === "poll denied") {
+        expect(result).toBe("failed");
+        expect(screen.getByText(/Queue counts are unavailable/)).toBeVisible();
+        expect(again).not.toBeInTheDocument();
+      } else if (cause === "role") {
+        expect(result).toMatchObject({ hidden: ["names_replaced"] });
+        expect(tabNames()).toEqual(["Conflicts4"]);
+        expect(again).not.toBeInTheDocument();
+      } else {
+        expect(tabNames()).toEqual([cause === "offline" ? "Conflicts1" : "Conflicts4", "Upstream changes"]);
+        expect(again).toBeVisible();
+        expect(again).toBeEnabled();
+        expect(screen.getByText(/count for earlier decisions is still incomplete/)).toBeVisible();
+      }
     },
   );
 
