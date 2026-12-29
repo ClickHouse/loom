@@ -1108,8 +1108,8 @@ async def test_a_search_under_entity_type_reads_none_of_the_answers_cut(
 ) -> None:
     """`entity_type` leaves the namespaces of an answer's cut unread, as it leaves those
     of the search's own cut (`own`): their types are not resolved, so an unfiltered count
-    would overstate. The search's own cut marks the tally and the answer's `degraded`; the
-    answer's cut, which no reply names, counts and marks nothing. Fails when either is
+    would overstate. The search's own cut marks the tally and the search's `degraded`;
+    the answer's cut, which no reply names, counts and marks nothing. Fails when either is
     read under `entity_type`, when the answer's cut marks the search's tally or notes, or
     when the search's own cut goes uncounted without a mark."""
     degradations.begin()

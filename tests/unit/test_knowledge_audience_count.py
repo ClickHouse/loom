@@ -1485,8 +1485,8 @@ async def test_a_count_of_the_answers_cut_leaves_the_knowledge_search_reply_as_i
 
 
 async def test_a_count_apart_keeps_its_degradation_notes_to_itself() -> None:
-    """A note the count takes, its label scope unread for one, stays inside it: the
-    request's `degraded` names nothing of a read its reply does not carry. Fails when the
+    """A note the count takes, an unread mirror for one, stays inside it: the request's
+    `degraded` names nothing of a read its reply does not carry. Fails when the
     count notes into the request's degradations."""
     degradations.begin()
 

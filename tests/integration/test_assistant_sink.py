@@ -38,7 +38,7 @@ QUESTION = "What changed in the quarterly renewal plan this week?"
 # One grant cache TTL (`grant_cache_ttl_seconds`) and the reads after it: every replica
 # reads a new label setting by then.
 _ADOPTED_S = float(os.environ.get("LOOM_GRANT_CACHE_TTL_SECONDS", "10")) + 50.0
-# How many times the question is asked for an answer's count of what the audience cut. A
+# The most times the question is asked for an answer that counts what the audience cut. A
 # count of the answer's cut is sent only into a ClickHouse pool with room, and read only
 # when it ends within `coverage_tally.COUNT_WAIT_S` of its page; one that does not, or
 # that fails, counts nothing and says nothing, so a loaded store can leave an answer short
