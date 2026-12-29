@@ -201,7 +201,7 @@ async def test_an_org_admin_who_is_a_platform_admin_plans_an_org_admins_pack(
     with acting_as(both):
         out = await pack.handle_compliance_export(_input())
     assert (out.role, out.scope_statement) == ("org_admin", SCOPE_STATEMENT)
-    assert [s.section for s in out.sections] == ["audit", "reads_summary", "erasures"]
+    assert [s.section for s in out.sections] == [s for s in SECTIONS if s != "reads"]
 
 
 async def test_an_export_running_refuses_the_plan(ready, monkeypatch) -> None:

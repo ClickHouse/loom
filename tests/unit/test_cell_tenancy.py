@@ -1535,6 +1535,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/cell.blacklist_global_list POST": "the cell's exact global policy rows",
     "/v1/admin/claim_release POST": "named",
     "/v1/admin/consumers POST": "named",
+    "/v1/admin/content_embedding.set POST": "named",
     "/v1/admin/credentials.list POST": "every org: each org's entries its view holds",
     "/v1/admin/events.tail POST": "named",
     "/v1/admin/fleet.cost POST": "every org",

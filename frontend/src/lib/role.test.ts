@@ -554,7 +554,9 @@ describe("administersAccess (the grant ops the gate admits an org admin's own to
     expect(administersAccess(orgAdmin, "acme")).toBe(false);
     // `authz.org_reach`: a platform admin's claim is no org_admin.
     expect(administersAccess(platform, "dev")).toBe(false);
-    expect(administersAccess({ ...platform, roles: ["PLATFORM_ADMIN", "ORG_ADMIN"], reads_org: true }, "dev")).toBe(true);
+    expect(administersAccess({ ...platform, roles: ["PLATFORM_ADMIN", "ORG_ADMIN"], reads_org: true }, "dev")).toBe(
+      true,
+    );
     // No reach of its own: a token whoami says reads no further than its claim and grants.
     expect(administersAccess({ ...orgAdmin, reads_org: false }, "dev")).toBe(false);
     expect(administersAccess(adminJwt, "dev")).toBe(false);

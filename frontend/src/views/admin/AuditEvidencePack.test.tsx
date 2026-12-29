@@ -164,7 +164,15 @@ describe("Evidence pack: Check", () => {
     await check();
     const last = vi.mocked(compliancePlan).mock.calls.at(-1)?.[0];
     expect(last?.read_rows).toBe(true);
-    expect(last?.sections).toEqual(["audit", "reads_summary", "grants", "bots", "credentials", "governance", "residency"]);
+    expect(last?.sections).toEqual([
+      "audit",
+      "reads_summary",
+      "grants",
+      "bots",
+      "credentials",
+      "governance",
+      "residency",
+    ]);
   });
 
   it("shows the upgrade line while the servers roll out", async () => {

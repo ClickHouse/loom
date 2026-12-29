@@ -318,8 +318,9 @@ async def test_a_sign_in_reads_on_its_grant_without_naming_the_namespace(
 
 
 # The page offers a restricted namespace only on the person's own grant, whatever their
-# office, at the lowest of the bot's role, the grant and `writer`.
-@pytest.mark.parametrize("office", ["writer", "org_admin", "platform_admin"])
+# office, at the lowest of the bot's role, the grant and `writer`. A platform admin signs in
+# with the member role beside theirs (`login.platform_roles`), which alone counts here.
+@pytest.mark.parametrize("office", [("writer",), ("org_admin",), ("writer", "platform_admin")])
 @pytest.mark.parametrize(
     ("bot", "grant", "offered"),
     [
@@ -334,7 +335,7 @@ async def test_a_sign_in_reads_on_its_grant_without_naming_the_namespace(
 async def test_the_authorization_page_offers_what_the_persons_grant_reaches(
     restricted,
     monkeypatch: pytest.MonkeyPatch,
-    office: str,
+    office: tuple[str, ...],
     bot: str,
     grant: Role | None,
     offered: list,
@@ -347,7 +348,7 @@ async def test_the_authorization_page_offers_what_the_persons_grant_reaches(
 
     monkeypatch.setattr(machines, "live_roles", _live)
     monkeypatch.setattr(tenancy, "acted_for_and_held", _held)
-    person = _person(("alice@x", ORG, ["home-alice"], [office]), datetime.now(UTC))
+    person = _person(("alice@x", ORG, ["home-alice"], list(office)), datetime.now(UTC))
     if grant is not None:
         restricted["grants"][(ORG, NS, "alice@x")] = grant
     assert await consent.offered({"org": ORG, "read_only": False}, person) == offered

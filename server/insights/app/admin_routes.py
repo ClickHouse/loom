@@ -1181,7 +1181,7 @@ async def admin_content_embedding_set(
     from server.core import runtime_overrides as ro
 
     set_query_tag("admin.content_embedding_set")
-    await admit_org(info, input.org, "set embedding controls for")
+    await admit_org(info, input.org, "set embedding controls for", platform=True)
     # The stored row, not this process's view: another process may have changed it.
     stored = (await ro.load()).get(ro.CONTENT_EMBEDDING, {}).get((input.org,))
     previous = stored if isinstance(stored, dict) else {}

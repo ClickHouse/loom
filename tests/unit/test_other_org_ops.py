@@ -65,6 +65,9 @@ class _Directory:
     async def trunk_of(self, org: str, namespace: str) -> str:
         return ""
 
+    def code_entry(self, org: str, namespace: str) -> None:
+        return None
+
     def inheriting_branches(self, org: str, namespaces: Iterable[str]) -> dict[str, list[str]]:
         return {}
 
