@@ -2336,6 +2336,12 @@ async def test_an_observed_copy_reaches_no_reader_its_presenter_set_leaves_out(
                 assert r.status_code in (200, 404), (who, r.status_code, r.text[:300])
             for r in told:
                 assert r.status_code < 500, (who, r.status_code, r.text[:300])
+            # `knowledge.get` repeats the address it was asked for, so its answer is held to
+            # the one for an address nothing holds.
+            other = {**at, "source_uri": f"{copy.public_uri}-absent"}
+            absent = await _post_in_process(client, token, "knowledge.get", other)
+            read = searched.pop().json()
+            assert read == {**absent.json(), "source_uri": copy.public_uri}, (who, read)
             for r in (*searched, *told):
                 leaked = [s for s in hidden if s in r.text]
                 assert not leaked, (who, leaked)
