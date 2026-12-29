@@ -98,6 +98,17 @@ async def test_two_seeds_one_hop(monkeypatch: pytest.MonkeyPatch) -> None:
         assert params._links.linked is None
     assert legs.call.call_count == 2
 
+    # Exclude runs in the neighbor search, before a candidate can take a slot.
+    params.machine_authored = "exclude"
+    monkeypatch.setattr(
+        knowledge_search,
+        "_search_private_first",
+        AsyncMock(return_value=[("team", [_chunk(Q, author_kind="agent")])]),
+    )
+    result = await knowledge_search.handle_knowledge_search(params)
+    assert [h.source_uri for h in result.results] == [P, second, weak]
+    assert legs.call.call_count == 3
+
 
 async def test_explicit_contradiction(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
@@ -388,16 +399,19 @@ async def test_unrechecked_linked_passage_is_named_in_coverage(
     assert notes.recheck_unavailable == [other.ref]
 
 
-@pytest.mark.parametrize("same_link", [False, True])
+@pytest.mark.parametrize("shared", ["neither", "link", "text"])
 async def test_replacement_folds_before_displacing_another_hit(
-    monkeypatch: pytest.MonkeyPatch, same_link: bool
+    monkeypatch: pytest.MonkeyPatch, shared: str
 ) -> None:
     from types import SimpleNamespace
 
     old, new, other = _hit(P), _hit(Q), _hit(R)
     old.ref, new.ref, other.ref = "old", "new", "other"
     old.lexical_score = 1
-    if same_link:
+    old.ranked_by = "fusion"
+    if shared == "text":
+        new.content = old.content
+    if shared == "link":
         old.source_link = new.source_link = "https://example.org/plan"
     out = KnowledgeSearchOutput(results=[old, other], embedding_model="test")
     checked = SimpleNamespace(
@@ -416,4 +430,6 @@ async def test_replacement_folds_before_displacing_another_hit(
     answer = await link_graph._expand(_input(top_k=2, dedupe=True), out)
     assert [hit.ref for hit in answer.results] == ["new", "other"]
     assert [a.ref for a in answer.results[0].alternates] == ["old"]
+    assert answer.results[0].ranked_by == "link_graph"
+    assert answer.results[0].link_score == 1.5
     assert not old.alternates

@@ -287,6 +287,11 @@ async def _fold_page(
         lifecycles=None,
         ranked=True,
     )
+    # Identical text inherits the original scores. The link still brought
+    # the replacement onto this page.
+    for hit in page:
+        if hit.link_score is not None:
+            hit.ranked_by = "link_graph"
     # A fold may have freed a slot. Drop only as many of the proposed
     # displacements as still necessary, starting with the lowest-ranked.
     protected = {h.ref for h in kept + added}
