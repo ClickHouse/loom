@@ -8,6 +8,8 @@ seo:
 # Guides
 
 Choose a task to connect an agent, put shared context to work, or evaluate a workflow.
+For what a context plane is, start with
+[Context plane for enterprise AI agents](context-plane-for-enterprise-ai-agents.md).
 
 ## Connect and grant access
 
@@ -133,6 +135,9 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
 
 ## Evaluate a workflow
 
+- [Context plane for enterprise AI agents](context-plane-for-enterprise-ai-agents.md).
+  Memory, documents and code on one self-hosted server, for coding agents and for
+  non-coding agents, and how a data catalog is a different job.
 - [Evaluate team memory with one command](evaluate-team-memory.md).
   Check on your own server that agents share, change, protect and export one decision.
 - [Memory tools for coding agents compared](compare-coding-agent-memory.md).
