@@ -785,7 +785,8 @@ flowchart TD
   that step fails: `erasure.status` names it in `failure_reason` and counts the versions
   that still name the user in `residue`, `erasure_recovery` retries it, and the erasure
   ends abandoned after 5 attempts ([abandoned sagas](#abandoned-sagas)); the server log
-  names how many documents still name the user and their namespaces.
+  names how many documents still name the user and as many of their namespaces as one
+  line holds, with a count of the rest.
 - **The spellings a user erasure selects by.** A user erasure selects a row by the user
   id and by each spelling the directory ties to the id that the user's account alone
   holds. The directory ties to an id, through active accounts alone, the emails of the
@@ -993,20 +994,21 @@ flowchart TD
   names of the other counts, flags, modes, measurements and fixed words and under
   `source_id` stay as written. Of a call's arguments the ledger writes an entry under
   one of those names only where its op declares the argument and the field takes the
-  value sent, under `consumer` and `traffic_class` the client's tag and the class word
-  the server reads of the call, and under `source_id` only the source a request proved
-  or a worker pass ran for. `knowledge.reads` counts a `knowledge.get` call on a
-  rewritten row under no document, a history rule's `args_equal` on a rewritten entry
-  does not match the row, the mentor counts no large set and no tracker-tagged set for a
-  rewritten row, and the skill fetch counts leave it out. For a user erasure the user's
-  rows are those whose `user_id` is the user's id, those whose `subject` is `user:<id>`
-  or, in any letter case, a spelling that names the user and nobody else (the list
-  below), which is a call made with a token whose subject is such a spelling, with a
-  delegation of theirs or by a trusted caller acting for them, with or without a
-  `user_id`, those whose `audience` names them, which is a call answered to them and
-  keeps its caller's `user_id` and `subject`, and those whose `impersonated_by` is such
-  a spelling, which is a call their token carried for another subject: that row loses
-  the column and what it pointed at and keeps the subject it was carried for. A
+  value sent, under `rerank` a reranker's name only where it is at most 200 characters
+  of letters, digits and `._:/-`, under `consumer` and `traffic_class` the client's tag
+  and the class word the server reads of the call, and under `source_id` only the source
+  a request proved or a worker pass ran for. `knowledge.reads` counts a `knowledge.get`
+  call on a rewritten row under no document, a history rule's `args_equal` on a
+  rewritten entry does not match the row, the mentor counts no large set and no
+  tracker-tagged set for a rewritten row, and the skill fetch counts leave it out. For a
+  user erasure the user's rows are those whose `user_id` is the user's id, those whose
+  `subject` is `user:<id>` or, in any letter case, a spelling that names the user and
+  nobody else (the list below), which is a call made with a token whose subject is such
+  a spelling, with a delegation of theirs or by a trusted caller acting for them, with
+  or without a `user_id`, those whose `audience` names them, which is a call answered to
+  them and keeps its caller's `user_id` and `subject`, and those whose `impersonated_by`
+  is such a spelling, which is a call their token carried for another subject: that row
+  loses the column and what it pointed at and keeps the subject it was carried for. A
   `subject` that starts with `user:` is an end user's and is matched by the id alone. A
   row selected by its `subject` keeps a `user_id` that is not the user's id, and a row
   whose `subject` is another end user's keeps the issuer of its token in
@@ -1333,10 +1335,11 @@ erasure therefore carries two fields that are no part of the receipt:
 
 - `sources_without_reader`: the `namespace`, `name` and `kind` of each active source in a
   collection of the org on which, with its parents, no person, group, agent or everyone
-  holds an active grant. A service account's grant does not count as a reader, a personal
-  collection is never listed, and a restricted collection the caller is not shown
-  elsewhere is left out. `[]` means none, and `null` means the list could not be read:
-  read the status again.
+  holds an active grant. A service account's grant does not count as a reader, nor does
+  an operator's [platform grant](../../guides/tokens-and-grants.md#platform-grants); a
+  personal collection is never listed, and a restricted collection the caller is not
+  shown elsewhere is left out. `[]` means none, and `null` means the list could not be
+  read: read the status again.
 - `sources_without_reader_truncated`: true when the list is not whole. Loom examines at
   most 1000 sources, in `(namespace, name)` order, and lists at most 100. An empty list
   with this flag says only that none of the sources examined is in such a collection.

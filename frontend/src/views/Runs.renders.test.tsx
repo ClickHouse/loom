@@ -84,7 +84,7 @@ describe("Runs row renders", () => {
       screen.getByText(/A run is one session of an agent's work: what it read and what it wrote/),
     ).toBeInTheDocument();
     expect(screen.queryByText(/run\.begin|run_id|memory\.set|run\.complete/)).toBeNull();
-    expect(screen.queryByRole("heading", { name: "No runs with memory activity" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "No runs with reported memory use or writes" })).toBeNull();
     expect(screen.getByRole("button", { name: "Connect an agent" })).toBeInTheDocument();
     // One read of a single run, with no memory-activity filter, told the two apart.
     expect(unfoldedReads()).toHaveLength(1);
@@ -96,15 +96,21 @@ describe("Runs row renders", () => {
       o?.memoryActivity === "with" ? { runs: [], total: 0, paged: true } : { runs: [run(1)], total: 1, paged: true },
     );
     render(<Runs />);
-    expect(await screen.findByRole("heading", { name: "No runs with memory activity" })).toBeInTheDocument();
-    expect(screen.getByText(/No run with memory activity yet\. Runs without any are hidden\./)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: "No runs with reported memory use or writes" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "A hidden run saved no memories and reported none as used. It may still have read a memory. Runs marked Off the record stay visible.",
+      ),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "No runs yet" })).toBeNull();
     expect(screen.getByRole("button", { name: "Connect an agent" })).toBeInTheDocument();
     expect(unfoldedReads()).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Show runs with no memory activity" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show hidden runs" }));
     expect(await screen.findByText("Triage lane 1")).toBeInTheDocument();
     // The unfold left with its state: focus is on the toolbar's toggle, now checked.
-    const toggle = screen.getByRole("checkbox", { name: "Show runs with no memory activity" });
+    const toggle = screen.getByRole("checkbox", { name: "Show runs with no reported memory use or writes" });
     expect(toggle).toHaveFocus();
     expect(toggle).toBeChecked();
   });
@@ -124,8 +130,10 @@ describe("Runs row renders", () => {
       o?.memoryActivity === "with" ? { runs: [], total: 0, paged: true } : { runs: [run(1)], total: 1, paged: true },
     );
     render(<Runs />);
-    expect(await screen.findByRole("heading", { name: "No runs with memory activity" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Show runs with no memory activity" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: "No runs with reported memory use or writes" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show hidden runs" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Connect an agent" })).toBeNull();
   });
 

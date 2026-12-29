@@ -89,7 +89,7 @@ def _registry(monkeypatch: pytest.MonkeyPatch, creator: SACreator | None | Excep
     ],
 )
 def test_person_behind_follows_the_reader_rule(auth: AuthInfo | None, person: str) -> None:
-    assert own.person_behind(auth) == person
+    assert own.person_behind(auth, ORG) == person
 
 
 @pytest.mark.asyncio

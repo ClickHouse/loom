@@ -33,9 +33,9 @@ from server.core.datetimes import (
     to_naive_utc,
     utc_now,
 )
-from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 from server.core.naming import is_mirror_name, present
-from server.core.principals import COLLECTION_PREFIX
+from server.core.principals import COLLECTION_PREFIX, subject_in
 from server.core.read_envelope import NextCall
 from server.identity.app.policy_gate import gate_row
 from server.insights.api.models_reads import AuditReadsInput, AuditReadsOutput, ReceiptRow
@@ -114,10 +114,10 @@ def _write_claim(auth: AuthInfo, org: str) -> list[str] | None:
     """The namespaces of `org` the token's `ns_write` claim keeps its admin check to, as it
     keeps every check at writer and above, a platform or org admin's reach and a `*` claim
     included (`AuthorizationClaims.can_write`): None where nothing keeps it, with no such
-    claim or one of `*` in the token's org; none in another org."""
+    claim or one of `*` in the token's org; none in another org (`claims_org`)."""
     if not auth.write_namespaces:
         return None
-    if auth.org not in ("*", org):
+    if not auth.claims_org(org):
         return []
     if "*" in auth.write_namespaces:
         return None
@@ -231,13 +231,19 @@ async def reads_scope(org: str, namespace: str | None) -> receipts.ReadsScope | 
 
 async def receipt_filters(input: AuditReadsInput) -> tuple[str, dict[str, Any]]:
     """The call's filters as bound terms. A person matches under every spelling the
-    directory ties to it; a directory that cannot be read raises, so the read never
-    guesses."""
-    person = (
-        sorted({s.lower() for s in await aliases.spellings(input.org, input.person)})
-        if input.person
-        else None
-    )
+    directory ties to it; a directory that cannot be read raises, and a person more pairs
+    name than `aliases.spellings` reads is refused with 409, so the read never guesses."""
+    person = None
+    if input.person:
+        try:
+            person = sorted({s.lower() for s in await aliases.spellings(input.org, input.person)})
+        except aliases.TooManySpellings as e:
+            raise PreconditionFailedError(
+                f"more than {aliases.WHOLE_TIE_ROWS:,} pairs of handle and address name this "
+                "person, more than the read matches: filter by the exact readers in `actor`; "
+                "no filter matches the other places a read names such a person",
+                reason="too_many_spellings",
+            ) from e
     return receipts.filter_where(
         actor=input.actor,
         bot=input.bot,
@@ -270,7 +276,8 @@ def _cursor_scope(
     """What a continuation is bound to: the caller, the org and namespace, the filters and
     the window as resolved."""
     digest = filters_digest({**filters, "since": since, "until": until})
-    return [OP, auth.subject if auth else "", input.org, input.namespace or "", digest]
+    caller = subject_in(auth, input.org) if auth else ""
+    return [OP, caller, input.org, input.namespace or "", digest]
 
 
 def _next_call(

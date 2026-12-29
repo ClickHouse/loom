@@ -1667,7 +1667,7 @@ on, effective only with `LOOM_CODE_PR_HISTORY_ENABLED`); the op reads that table
 `wanted_only: false` includes unlabelled fixes. Every branch namespace is authorized
 before it is read, failing closed. The worker skips a trunk bound to a
 [tracker on Loom's store](../tracker/loom-store.md), which reads only for a signed-in
-caller, so such a trunk has no rows.
+caller, and the op reads no row of such a trunk: it answers none, with `stale: true`.
 
 ## Branch diff
 

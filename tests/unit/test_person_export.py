@@ -863,6 +863,7 @@ async def test_a_person_export_answers_the_person_sections_and_records_no_identi
 
     read: list[str] = []
     audited: list[dict[str, Any]] = []
+    receipts = h.export_pages.RECEIPTS
 
     async def _section(x, section, after):
         read.append(section)
@@ -891,7 +892,8 @@ async def test_a_person_export_answers_the_person_sections_and_records_no_identi
     try:
         set_current_auth(_auth(Role.ORG_ADMIN))
         out = await h.handle_erasure_export(export)
-        assert read == list(h.export_pages.EXPORT_SECTIONS)
+        # The receipts are read first: their directory read can refuse the export.
+        assert read == [receipts, *h.export_pages.PERSON_SECTIONS, *h.export_pages.USER_SECTIONS]
         assert out.scope is not None and out.scope.user_ids == ["ana"]
         assert out.scope_sentence and out.user_erasure_sentence == USER_ERASURE_SENTENCE
         [row] = audited
@@ -900,14 +902,14 @@ async def test_a_person_export_answers_the_person_sections_and_records_no_identi
         read.clear()
         set_current_auth(_auth(Role.ADMIN, namespaces=("sales", "support")))
         out = await h.handle_erasure_export(export)
-        assert read == [*h.export_pages.PERSON_SECTIONS, h.export_pages.RECEIPTS]
+        assert read == [receipts, *h.export_pages.PERSON_SECTIONS]
         assert out.memory is None and out.scope is not None and out.scope.user_ids == []
         # An org admin's export of a person who is no Loom user holds no per-user section.
         read.clear()
         monkeypatch.setattr(pe.aliases, "held_by_loom_principal", _no_user)
         set_current_auth(_auth(Role.ORG_ADMIN))
         out = await h.handle_erasure_export(export)
-        assert read == [*h.export_pages.PERSON_SECTIONS, h.export_pages.RECEIPTS]
+        assert read == [receipts, *h.export_pages.PERSON_SECTIONS]
         assert out.memory is None and out.scope is not None and out.scope.user_ids == []
     finally:
         set_current_auth(None)

@@ -63,6 +63,7 @@ from server.core.errors import (
 )
 from server.core.hashing import served_content_sha256
 from server.core.pg_lease import PublicationPending
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import ERASED, may_cover
 from server.identity.app.policy_gate import gate_row
@@ -402,18 +403,23 @@ async def _spellings(org: str, subject: str) -> list[str]:
 
 async def _erasure_reaching(
     org: str, namespace: str, actor: str, *, users_since: int, namespaces_since: int
-) -> Literal["user", "namespace", "unreadable"] | None:
+) -> Literal["user", "namespace", "unreadable", "unnamed"] | None:
     """Which erasure an upgrade record by `actor` in `namespace` meets: a namespace erasure
     running since `namespaces_since`, else a user erasure of the actor in the ledger since
-    `users_since`; "unreadable" when the ledger or the directory cannot be read."""
+    `users_since`; "unreadable" when the ledger or the directory cannot be read, and
+    "unnamed" when more pairs of handle and address name the actor than the spellings
+    read takes (`aliases.TooManySpellings`), so no read says whether an erasure names
+    them."""
     margin = ledger_reads.LEDGER_CLOCK_MARGIN_S
-    subject = trust.subject_of(actor) if actor.startswith(trust.HUMAN_PREFIX) else ""
+    subject = trust.subject_of(actor) if actor.startswith(HUMAN_PREFIX) else ""
     try:
         users, others, spellings = await asyncio.gather(
             ledger_reads.unfinished_reaching(org, namespace, None, users_since, margin),
             ledger_reads.unfinished_reaching(org, namespace, None, namespaces_since, margin),
             _spellings(org, subject),
         )
+    except aliases.TooManySpellings:
+        return "unnamed"
     except Exception as e:  # noqa: BLE001 — an unread ledger refuses the store
         log.warning("decision reviews: erasure ledger unread: %s", type(e).__name__)
         return "unreadable"
@@ -431,12 +437,23 @@ async def _erasure_reaching(
     return None
 
 
-def _refused(on_unread: Literal["skip", "refuse"]) -> None:
-    if on_unread == "refuse":
-        raise OverloadedError(
-            "a namespace erasure is running, or the erasure ledger could not be read; retry",
-            retry_after_s=2,
+def _refused(on_unread: Literal["skip", "refuse"], hit: str | None) -> None:
+    """Refuse the store on a request path (`refuse`): 409 for an actor past the spellings
+    read (`unnamed`), which no retry clears, else a retryable 503."""
+    if on_unread != "refuse":
+        return
+    if hit == "unnamed":
+        raise PreconditionFailedError(
+            f"more than {aliases.WHOLE_TIE_ROWS:,} pairs of handle and address name the "
+            "person whose confirmation this decision holds, more than the check for their "
+            "erasure reads: nothing is stored; release the accounts that store the address "
+            "without holding it (`loom claim-release`), then review again",
+            reason="too_many_spellings",
         )
+    raise OverloadedError(
+        "a namespace erasure is running, or the erasure ledger could not be read; retry",
+        retry_after_s=2,
+    )
 
 
 async def persist_adopted(
@@ -452,14 +469,16 @@ async def persist_adopted(
     user erasure of its actor is in the ledger (one completed by a build whose erasure did
     not rewrite `verified_by` left the name there until the re-verify repair rewrites
     it); nothing while a namespace erasure runs or the ledger cannot be read (`refuse`:
-    503, `skip`: None). The ledger is read again after the insert, so an erasure that
-    began meanwhile deletes or scrubs what was stored."""
+    503, `skip`: None), or for an actor that more pairs of handle and address name than
+    the spellings read takes (`refuse`: 409 `too_many_spellings`, `skip`: None). The
+    ledger is read again after the insert, so an erasure that began meanwhile deletes or
+    scrubs what was stored."""
     started = int(time.time())
     hit = await _erasure_reaching(
         org, namespace, record.actor, users_since=0, namespaces_since=started
     )
-    if hit in ("namespace", "unreadable"):
-        _refused(on_unread)
+    if hit in ("namespace", "unreadable", "unnamed"):
+        _refused(on_unread, hit)
         return None
     stored = replace(record, actor=ERASED) if hit == "user" else record
     await store.insert_records([_stored_row(row, stored)])
@@ -471,7 +490,7 @@ async def persist_adopted(
     with governance_journal.not_journalled("erasure.fence"):
         await store.delete_by_review_ids(org, namespace, record.memory_id, [record.review_id])
     if again != "user":
-        _refused(on_unread)
+        _refused(on_unread, again)
         return None
     stored = replace(record, actor=ERASED)
     await store.insert_records([_stored_row(row, stored)])
@@ -496,7 +515,8 @@ async def _store_adopted(
 ) -> list[ReviewRecord]:
     """`records`, the row's stored records, with the upgrade record of an attestation no
     record explains stored and added: a review never writes over a confirmation it does
-    not hold as a record. An erasure that forbids storing it refuses the review (503)."""
+    not hold as a record. An erasure that forbids storing it refuses the review (503),
+    and so does a confirmer past the spellings read (409, `persist_adopted`)."""
     extra = _unstored(records, adopted(records, facts))
     if extra is None:
         return records
@@ -547,7 +567,7 @@ async def on_verify(row: MemoryRow, *, actor: str, revoke: bool, sha: str) -> Ve
     after = [*records, new] if new is not None else records
     proj = projection(after, current_sha256=sha, head_actor=facts.head_actor)
     # A process's check is never a person's own call, on a server without sign-in either.
-    by_agent = bool(mark) or actor.startswith(trust.PROCESS_PREFIX)
+    by_agent = bool(mark) or actor.startswith(PROCESS_PREFIX)
     kept = not revoke and by_agent and proj.persons_own
     if repeat is not None and not kept and proj.actor and repeat.action in kind_of(proj.actor):
         proj = proj._replace(at=next_second(_now(), max(r.at for r in after)))
@@ -559,7 +579,7 @@ def _confirming(actor: str, mark: str) -> tuple[str, tuple[str, ...]]:
     """The action and `fields` of the record `actor`'s confirmation makes: a service
     account's check, or a person's confirm, marked when an agent makes it for them (`mark`,
     `provenance.hold_mark`)."""
-    if actor.startswith(trust.PROCESS_PREFIX):
+    if actor.startswith(PROCESS_PREFIX):
         return "process_checked", ()
     return "confirm", (AS_AGENT,) if mark else ()
 
@@ -926,7 +946,7 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     if record is not None:
         if action == "reject":
             after = await _reject_again(head, record, sha, may_write=reads.may_write, origin=origin)
-        elif action == "confirm" and actor.startswith(trust.HUMAN_PREFIX):
+        elif action == "confirm" and actor.startswith(HUMAN_PREFIX):
             # A restamp is a confirm's own effect: only where a new confirm would be offered,
             # judged over the records without the caller's.
             fresh = offer_over([r for r in records if r.actor != actor])
@@ -1113,7 +1133,7 @@ async def _dispatch(
         return record, after, None
     active: ActiveRecord | None = None
     leads: tuple[str, ...] = ()
-    if input.action == "confirm" and actor.startswith(trust.HUMAN_PREFIX):
+    if input.action == "confirm" and actor.startswith(HUMAN_PREFIX):
         active, leads = await _people_leads(head)
     record = _review_record(
         input, head, records, actor, sha, participant=participant, mark=mark, confirmed=leads
