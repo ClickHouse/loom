@@ -12,9 +12,10 @@ from typing import Any, cast
 
 import pytest
 
-from server.auth import reach
+from server.auth import reach, sharing
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import ShadowSet, ShadowSets
+from server.core import grant_cache
 from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 from server.core.field_classes import Declaration
 from server.erasure.app import person_export as pe
@@ -31,7 +32,7 @@ from server.erasure.store import derived_rows, speaker_items
 from server.knowledge.app import field_masking
 from server.knowledge.domain.discussion import Turn
 from server.operations.base import Role
-from tests.unit._field_class_world import parties_world, requests_with_another_party
+from tests.unit._field_class_world import classed_world, parties_world, requests_with_another_party
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.principals import acting_as, principal
 
@@ -173,16 +174,45 @@ async def test_a_persons_export_through_another_party_is_refused_where_a_class_i
     """Fails when a person's export reads its preview record, and so a document, for a
     request a field class of a namespace it names is hidden from: an admin under an
     audience, an agent of a bot, a person whose call runs through a bot, or a person or a
-    bot on a call a trusted caller carries; when it refuses the admin alone; when the
-    refusal names a value or a party of the request; or when a caller the admin check
-    refuses is told of the class."""
+    bot on a call a trusted caller carries; when it refuses the admin alone, or the same
+    requests once each grant that lacked the class lists it, which are served the
+    document's passage whole; when the refusal names a value or a party of the request;
+    when a caller the admin check refuses is told of the class; or when, where a role the
+    class rests on cannot be read, a request answers other than 503
+    `field_classes_unavailable` or a document is read. The request under an audience is
+    built past the gate, which answers a narrowed audience for this op (403
+    `audience_unsupported`) before the handler runs."""
     from server.erasure.api.erasure import ErasureExportInput
     from server.erasure.app import handlers as h
 
     record.marked = {"a", "b"}
-    parties_world(
-        monkeypatch, [Declaration("b", "customer", "customer_id", "facet:plans/customer")]
-    )
+    declared = [Declaration("b", "customer", "customer_id", "facet:plans/customer")]
+    parties_world(monkeypatch, declared)
+    # A document of `b` the record lists with the person's one passage, and the reads a
+    # served page makes past the record.
+    address, passage = "doc://made-up/two", "renew the plan of ACME-7"
+    text = f"Ana: {passage}\n"
+    listed = {"turns": [{"hash": turn_sha256("Ana", passage)}]}
+    record.put(speaker_items.PREVIEW_DOC, "b", address, listed)
+    loads: list[tuple[str, list[str]]] = []
+
+    async def load_current(org: str, ns: str, uris: Any) -> dict[str, Any]:
+        loads.append((ns, list(uris)))
+        return {u: _doc(u, text, [_turn(1, "Ana", 0, len(text) - 1)]) for u in uris}
+
+    async def no_receipts(export: Any, after: Any) -> tuple[list[Any], None]:
+        return [], None
+
+    async def no_ids(person: pe.Person) -> list[Any]:
+        return []
+
+    async def emit(**_: Any) -> str:
+        return "h"
+
+    monkeypatch.setattr(pe.docs, "load_current", load_current)
+    monkeypatch.setattr(h, "_receipts_page", no_receipts)
+    monkeypatch.setattr(pe, "matched_ids", no_ids)
+    monkeypatch.setattr(h.audit, "emit", emit)
     scope = _scope(namespaces=["a", "b"])
     alone = principal("admin", org=ORG, namespaces=("a", "b"), subject="ci", service_account=False)
     with acting_as(alone):
@@ -207,13 +237,14 @@ async def test_a_persons_export_through_another_party_is_refused_where_a_class_i
         assert speaker_added._SENT_ALONE in message and field_masking._GRANT_STEP in message
         named = ("ACME-7", "helper", "group:g", "u1", "gateway")
         assert not any(word in message for word in named)
-    assert (record.marker_reads, record.reads) == (1, 0)
+    assert (record.marker_reads, record.reads) == (1, 0) and loads == []
 
     # The class check runs after the admin check, which the fixture stands in for: a
     # caller it refuses gets that refusal, which names no class.
     async def no_admin(org: str, namespaces: Any, caller: Any) -> None:
         raise AuthInsufficientError("Previewing an erasure needs admin on 'b'.")
 
+    admitted = pe.speaker_preview.authorized_namespaces
     monkeypatch.setattr(pe.speaker_preview, "authorized_namespaces", no_admin)
     auth, bound = requests[0]
     with acting_as(auth), reach.bound(bound, metered=False):
@@ -221,7 +252,39 @@ async def test_a_persons_export_through_another_party_is_refused_where_a_class_i
             await h.handle_erasure_export(export)
     assert refused.value.extra.get("reason") != "field_class_not_granted"
     assert "customer_id" not in refused.value.message
-    assert (record.marker_reads, record.reads) == (1, 0)
+    assert (record.marker_reads, record.reads) == (1, 0) and loads == []
+    monkeypatch.setattr(pe.speaker_preview, "authorized_namespaces", admitted)
+
+    async def listing_the_class(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={"b": 1}, classes={"b": frozenset({"customer_id"})})
+
+    async def classes_listed(org: str, subjects: Any, namespace: str) -> frozenset[str]:
+        return frozenset({"customer_id"})
+
+    # Once each grant that lacked the class lists it, the same requests are served.
+    monkeypatch.setattr(grant_cache, "grant_map", listing_the_class)
+    monkeypatch.setattr(sharing, "granted_classes", classes_listed)
+    for auth, bound in requests:
+        loads.clear()
+        with acting_as(auth), reach.bound(bound, metered=False):
+            out = await h.handle_erasure_export(export)
+        assert out.items is not None
+        [item] = out.items.rows
+        assert (item["namespace"], item["source_uri"]) == ("b", address)
+        assert [said["text"] for said in cast(Any, item["passages"])] == [passage]
+        assert loads == [("b", [address])]
+
+    # A role the class rests on that cannot be read: 503, before the record is read.
+    classed_world(monkeypatch, declared).unverified.add("b")
+    loads.clear()
+    read = (record.marker_reads, record.reads)
+    for auth, bound in requests:
+        with acting_as(auth), reach.bound(bound, metered=False):
+            with pytest.raises(field_masking.FieldClassesUnavailable) as unread:
+                await h.handle_erasure_export(export)
+        assert unread.value.status_code == 503
+        assert unread.value.extra["reason"] == "field_classes_unavailable"
+    assert (record.marker_reads, record.reads) == read and loads == []
 
 
 def _refused_for_the_class(refused: AuthInsufficientError) -> None:

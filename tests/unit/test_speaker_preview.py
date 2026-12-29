@@ -641,63 +641,77 @@ async def test_a_preview_through_another_party_is_refused_where_a_class_is_hidde
 ) -> None:
     """Fails when a preview, on its first call or a later one, reads a document, writes
     its record or names a title for a request a field class of a namespace it searches is
-    hidden from: an admin under an audience, an agent of a bot, a person whose call runs
-    through a bot, or a person or a bot on a call a trusted caller carries; when it
-    refuses the admin alone, or the same requests once each grant that lacked the class
-    lists it; when the refusal names a value or a party of the request; or when a caller
-    who is no admin of the namespace is told of the class. The world stands in for the
-    gate's answer on who administers a namespace."""
-    world.admin_of, world.discussion = {"a"}, ["a"]
-    world.docs = [_ana(ns="a", uri="doc://made-up/one", title="Call with ACME-7")]
+    hidden from, here the second of two, which the refusal names: an admin under an
+    audience, an agent of a bot, a person whose call runs through a bot, or a person or a
+    bot on a call a trusted caller carries; when it refuses the admin alone, or the same
+    requests once each grant that lacked the class lists it; when the refusal names a
+    value or a party of the request; or when a caller who administers neither namespace
+    is told of the class. The world stands in for the gate's answer on who administers a
+    namespace, and the case for the org-wide view a preview of two needs. The request
+    under an audience is built past the gate, which answers a narrowed audience for this
+    op (403 `audience_unsupported`) before the handler runs."""
+    world.admin_of, world.discussion = {"a", "b"}, ["a", "b"]
+    world.docs = [
+        _ana(ns="a", uri="doc://made-up/one"),
+        _ana(ns="b", uri="doc://made-up/two", title="Call with ACME-7"),
+    ]
     parties_world(
-        monkeypatch, [Declaration("a", "customer", "customer_id", "facet:plans/customer")]
+        monkeypatch, [Declaration("b", "customer", "customer_id", "facet:plans/customer")]
     )
 
     async def no_record(org: str, preview_id: str, **_: Any) -> None:
         return None
 
+    def titles(answer: Any) -> list[tuple[str, list[str]]]:
+        return [(b.namespace, [d.title for d in b.documents]) for b in answer.namespaces]
+
     monkeypatch.setattr(sp.speaker_added, "person_record", no_record)
-    alone = principal("admin", org=ORG, namespaces=("a",), subject="ci", service_account=False)
+    # A preview of two namespaces needs the org-wide view: whoever administers both holds it.
+    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: world.admin_of == {"a", "b"})
+    both = ["a", "b"]
+    listed = [("a", ["Weekly planning"]), ("b", ["Call with ACME-7"])]
+    alone = principal("admin", org=ORG, namespaces=("a", "b"), subject="ci", service_account=False)
     with acting_as(alone):
-        served = await _preview(world, caller=alone, namespaces=["a"])
+        served = await _preview(world, caller=alone, namespaces=both)
         with pytest.raises(PreconditionFailedError):
-            await _preview(world, caller=alone, namespaces=["a"], preview_id=served.preview_id)
-    assert [d.title for d in served.namespaces[0].documents] == ["Call with ACME-7"]
+            await _preview(world, caller=alone, namespaces=both, preview_id=served.preview_id)
+    assert titles(served) == listed
     assert world.reads and world.record
 
     world.reads.clear()
     world.record.clear()
     requests = await requests_with_another_party(
-        monkeypatch, "erasure.speaker_preview", org=ORG, namespace="a"
+        monkeypatch, "erasure.speaker_preview", org=ORG, namespace="b"
     )
     assert len(requests) == 5
     for auth, bound in requests:
         for later in ({}, {"preview_id": served.preview_id}):
             with acting_as(auth), reach.bound(bound, metered=False):
                 with pytest.raises(AuthInsufficientError) as refused:
-                    await _preview(world, caller=auth, namespaces=["a"], **later)
+                    await _preview(world, caller=auth, namespaces=both, **later)
             assert refused.value.status_code == 403
             assert refused.value.extra == {"reason": "field_class_not_granted"}
             message = refused.value.message
             assert "erasure.speaker_preview" in message and "'customer_id'" in message
+            assert "namespace 'b'" in message and "namespace 'a'" not in message
             assert sp.speaker_added._SENT_ALONE in message and field_masking._GRANT_STEP in message
             named = ("ACME-7", "helper", "group:g", "u1", "gateway")
             assert not any(word in message for word in named)
     assert world.reads == [] and world.record == {}
 
-    # The class check runs after the admin check: a caller who is no admin of the
+    # The class check runs after the admin check: a caller who administers neither
     # namespace gets that refusal, which names no class.
     world.admin_of = set()
     auth, bound = requests[0]
     with acting_as(auth), reach.bound(bound, metered=False):
         with pytest.raises(AuthInsufficientError) as no_admin:
-            await _preview(world, caller=auth, namespaces=["a"])
+            await _preview(world, caller=auth, namespaces=both)
     assert no_admin.value.extra.get("reason") != "field_class_not_granted"
     assert "customer_id" not in no_admin.value.message
-    world.admin_of = {"a"}
+    world.admin_of = {"a", "b"}
 
     async def listing_the_class(org: str, subject: str) -> grant_cache.GrantMap:
-        return grant_cache.GrantMap(ranks={"a": 1}, classes={"a": frozenset({"customer_id"})})
+        return grant_cache.GrantMap(ranks={"b": 1}, classes={"b": frozenset({"customer_id"})})
 
     async def classes_listed(org: str, subjects: Any, namespace: str) -> frozenset[str]:
         return frozenset({"customer_id"})
@@ -706,8 +720,8 @@ async def test_a_preview_through_another_party_is_refused_where_a_class_is_hidde
     monkeypatch.setattr(sharing, "granted_classes", classes_listed)
     for auth, bound in requests:
         with acting_as(auth), reach.bound(bound, metered=False):
-            again = await _preview(world, caller=auth, namespaces=["a"])
-        assert [d.title for d in again.namespaces[0].documents] == ["Call with ACME-7"]
+            again = await _preview(world, caller=auth, namespaces=both)
+        assert titles(again) == listed
         assert again.preview_sha256 == served.preview_sha256
 
 

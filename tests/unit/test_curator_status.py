@@ -4599,7 +4599,9 @@ async def test_a_drafts_evidence_passage_masks_the_values_of_a_class_the_request
     a person's call runs through, a trusted caller that carries the call), or its quote
     spans do not follow the masked text; when the admin alone reads it masked; or when
     field classes that cannot be read serve a passage or fail the op, where the section
-    is said unread."""
+    is said unread. The request under an audience is built past the gate, which answers
+    a narrowed audience for this op (403 `audience_unsupported`) before the handler
+    runs."""
     _store(monkeypatch)
     quote = "the plan is the annual one"
     # The passage begins inside the value, so its mask is one character longer.
