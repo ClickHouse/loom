@@ -120,7 +120,8 @@ hundred long addresses never exceed a field.
   changed since the run read it (an erasure stamp, or another writer's rewrite) lists its
   key in `edges_moved`: the edge stays as stored, since nothing rewrites a stamped edge and
   the lineage worker never rewrites a row's own edge, so only another run on the document
-  updates it. Neither is a refusal, so the sync does not mine the document again for it.
+  updates it. Neither is a refusal, so the decision mining worker does not mine the
+  document again for it.
 - **The lineage worker** (`decision_cascade`, below) writes the edge of each standing
   extractor row that has none of its own.
 

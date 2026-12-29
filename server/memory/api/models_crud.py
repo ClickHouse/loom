@@ -414,9 +414,11 @@ class MemoryGetOutput(
     # the content entered memory (asserted | extracted | observed | derived |
     # imported | external).
     actor: str = ""
-    # How the content entered memory: asserted | extracted | observed | derived |
-    # imported | external; `imported` for a row that stores none or an unknown one; for a
-    # `chunk:` key its copied class, '' for Loom's own text; '' when not found.
+    # The class the row is read by: asserted | extracted | observed | derived | imported |
+    # external, on a decision served with a copied record's people the copied class of
+    # the row and that record; '' for a `chunk:` of Loom's own text or no row. A row that
+    # stores none or an unknown one is read as `imported`, and a `chunk:` key by its
+    # copied class.
     source_class: str = ""
     # How the writer knows the fact: firsthand | reported | inferred; left out when the
     # writer stated none.
@@ -1712,7 +1714,8 @@ class _MemoryListEntry(
     # be held (`source_class`, `server.core.ifc`) there, and on an entry of today's list
     # when the row was copied from outside Loom (`imported`, `external`), by which the
     # prompt fence tells its text. A row that stores no class, or one this build does not
-    # know, names `imported` (`provenance.fenced_class`).
+    # know, names `imported` (`provenance.fenced_class`), and a decision served with the
+    # people of a record a copy wrote the copied class that record is read by.
     actor: str = ""
     source_class: str = ""
     valid_to: datetime | None = None
@@ -1952,9 +1955,10 @@ class MemoryGetByIdOutput(
     sensitivity: str = ""
     # Who wrote the live version and how it entered memory.
     actor: str = ""
-    # How the content entered memory: asserted | extracted | observed | derived |
-    # imported | external; `imported` for a row that stores no class or an unknown one
-    # (`provenance.fenced_class`); '' when not found.
+    # The class the row is read by: asserted | extracted | observed | derived | imported |
+    # external; `imported` if it stores none; on a decision served with a copied record's
+    # people the copied class of the row and that record; '' when not found. A class
+    # Loom does not know is read as `imported` too (`provenance.fenced_class`).
     source_class: str = ""
     # The row's label, to a reader of the row: the namespaces it is hidden from readers
     # without, and the removals that lapsed. Absent for an unlabelled row.

@@ -1064,7 +1064,8 @@ async def _handle_memory_get(
 
     # The caller holds this version already; say so and stop.
     # No body, no sensitive-read audit (nothing was read out), no breakdown. The class is
-    # named as the full answer names it, so the fence reads a copied row's type as copied.
+    # the row's own, as a read that reads no people names it, so the fence reads a copied
+    # row's type as copied.
     if input.if_version is not None and int(row.version or 0) == int(input.if_version):
         return MemoryGetOutput(
             found=True,

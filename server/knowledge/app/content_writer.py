@@ -288,16 +288,20 @@ def _start_renewer() -> None:
 
 async def renew_once() -> None:
     """One tick: renew every writer lease this process holds in one statement, drop the
-    ones it lost, and release the ones idle past `content_writer_idle_release_seconds`."""
+    ones it lost, and release the ones idle past `content_writer_idle_release_seconds`. A
+    lease taken while the statement runs is not in it, and the next tick judges it."""
     w = _writers
-    held_leases = [b.lease for b in w.buckets.values()] + list(w.operations.values())
+    buckets = list(w.buckets.values())
+    operations = list(w.operations.values())
+    held_leases = [b.lease for b in buckets] + operations
     renewed = await leases.renew_writer_rows([h for h in held_leases if not h.lost])
-    for b in list(w.buckets.values()):
-        if b.name not in renewed:
+    for b in buckets:
+        # A bucket released while the statement ran is no longer this process's.
+        if b.name not in renewed and w.buckets.get(b.key) is b:
             b.lease.lost = True
             _forget(b)
             log.warning("content writer lease %s was taken over", b.name)
-    for lease in w.operations.values():
+    for lease in operations:
         if lease.name not in renewed:
             lease.lost = True
     idle = time.monotonic() - settings.content_writer_idle_release_seconds
@@ -399,17 +403,18 @@ async def _take_row(lease: leases.RowLease, found: leases.WriterRow | None) -> b
 
 
 async def _let_go(lease: leases.RowLease, found: leases.WriterRow | None) -> None:
-    """Let go of the row a take of `lease` may hold over `found`. Nothing ran under a row
-    that was missing or released: it is released by the lease's nonce, so its next take
-    needs no wait. A row taken from a holder that stopped unheard expires instead, keeping
-    that wait."""
+    """Let go of the row a take of `lease` may hold over `found`, or holds while an
+    operation's take is cancelled inside its wait. Nothing ran under a row that was missing
+    or released: it is released by the lease's nonce, so its next take needs no wait. A row
+    taken from a holder that stopped unheard, or handed over, expires instead, keeping that
+    wait."""
     if found is not None and not found.released:
         return
     try:
         await leases.release_writer_row(lease)
     except Exception as e:  # noqa: BLE001 — an unreleased row expires on its own
         log.warning(
-            "content writer %s: release after a failed take failed: %s: %s",
+            "content writer %s: release of an unfinished take failed: %s: %s",
             lease.name,
             type(e).__name__,
             e,
@@ -522,8 +527,10 @@ async def take_for_operation(org: str, namespace: str, bucket: int) -> leases.Ro
     stopped (a move, a restore, a bucket-count change, a namespace erasure): handed over by
     each live holder the row names, asked once each, or taken once the row expired or was
     released. Either way the operation then waits what is left of the wait the row's take
-    owes (`hand_over`, `take_wait_s`). WriterStarting when it got neither within twice the
-    TTL plus the send bound. The operation hands it back with `hand_back`."""
+    owes (`hand_over`, `take_wait_s`). Cancelled inside that wait, it stops renewing the
+    lease and lets the row go as a failed take does (`_let_go`). WriterStarting when it got
+    neither within twice the TTL plus the send bound. The operation hands it back with
+    `hand_back`."""
     w = _writers
     entry = await content_directory.read_for_write(org, namespace)
     name = lease_name(entry.org_id, entry.ns_id, bucket)
@@ -546,9 +553,18 @@ async def take_for_operation(org: str, namespace: str, bucket: int) -> leases.Ro
                 lease.token, wait_s = handed
                 lease.renewal_landed(time.monotonic())
         if wait_s is not None:
-            w.operations[(org, namespace, bucket)] = lease
+            key = (org, namespace, bucket)
+            w.operations[key] = lease
             _start_renewer()
-            await asyncio.sleep(wait_s)
+            try:
+                await asyncio.sleep(wait_s)
+            except BaseException:
+                # Cancelled inside the wait, before the operation ran anything: the lease is
+                # no longer renewed, and its row is let go as a failed take's is.
+                if w.operations.get(key) is lease:
+                    del w.operations[key]
+                await _let_go(lease, found)
+                raise
             return lease
         await asyncio.sleep(1)
     raise WriterStarting(_ttl())

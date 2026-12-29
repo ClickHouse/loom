@@ -2309,7 +2309,7 @@ const SETTING_GUARD =
   "The value it was drafted against: the change is refused when the value in force is no longer that one.";
 // Sent whenever the namespace has a live document or a chunk sample (tune.py DECISIONS_SKIPPED).
 const DECISIONS_SKIPPED =
-  "decision_extraction: no instruction is drafted: decision extraction and a source sync's decision mining build their prompt from fixed text, and no request, namespace or org setting carries instructions for them";
+  "decision_extraction: no instruction is drafted: decision extraction and the decision mining worker build their prompt from fixed text, and no request, namespace or org setting carries instructions for them";
 const SAMPLED = Array.from({ length: 30 }, (_, i) => `https://example.com/handbook/${String(i).padStart(2, "0")}.md`);
 
 // The sections-cut rule: 30 sampled prose documents, 18 of 40 sections cut at a window of
