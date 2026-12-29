@@ -27085,6 +27085,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_live_query_budget.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1073. **A collection's reads fold in its per-item decisions, and an admin purges the
+      orphaned ones** (no migration; `decision_mirror`, `decision.purge_orphaned`). N
+      folds the per-item decisions of a collection's mirror into `memory.get` by key,
+      `memory.get_by_id`, `memory.history`, `memory.timeline`, the `decided_in` links of
+      `knowledge.get` (each end at the collection's address, which no build stores) and,
+      with `include_per_item: true` and a `mirror_cursor`,
+      `memory.list`, each only once every live process runs migration 519 (rule 1059), as
+      its other per-item reads do. N-1 serves none of them: it answers a per-item key or
+      id as missing, sends no `access`, and names `mirror_cursor` in `ignored_args` with no
+      `next_mirror_cursor`, so a pager that reads one page on each build sees a page without
+      them, never a decision its caller's list does not admit. N-1 answers
+      `decision.purge_orphaned` as an unknown op and does not know the `decision_orphaned`
+      kind, which it names in `unknown_kinds`: the dashboard reads the kind's count as
+      unknown and lists its entry only from N's answer, and its count read names at most
+      20 kinds a call. N's purge marks the set's edges `retired` with cause `orphaned`. An
+      N-1 cascade has no arm for the mark: it neither selects a key by it nor drops it,
+      since the mark sits on `retired` edges and the edge drop deletes `live` ones only.
+      One that selects a marked key with a standing head by another arm and rewrites its
+      edges removes the mark; the head still stands, so the key is counted orphaned again
+      and the next purge marks it again. A marked key with no head that an N-1 cascade
+      selects decides R2, whose drop finds no `live` edge. Nothing is kept or lost unseen,
+      and an N replica's next pass deletes every key that keeps its mark. A rollback to
+      N-1 leaves the marked edges, whose keys N-1's cascade neither purges nor serves; once
+      N serves again its next pass purges them. `tests/unit/test_decision_orphans.py`
+      checks the purge and the mark, and `tests/unit/test_decision_decide.py` that a marked
+      key decides `delete` ahead of every other rule; the mixed-version gate does not check
+      this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

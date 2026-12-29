@@ -8,6 +8,7 @@ import {
   type DecisionEntries,
   listDecisionEntries,
   listReviewQueue,
+  ORPHANED_KIND,
   type QueueQuote,
   type QueueRow,
   type ReviewQueueFilters,
@@ -41,11 +42,13 @@ import { usePageTab } from "../../lib/usePageTab";
 import { useUrlParam } from "../../lib/useUrlParam";
 import type { LabelItem } from "../../api/decisionStrata";
 import { DecisionSampleMode } from "./DecisionSample";
+import { OrphanedEntry } from "./OrphanedDecisions";
 
 // The Review queue's Decisions tab: the decisions that wait for a person
 // (decision.review_queue), mined from meetings, chats, email threads, issues and documents
 // or recorded with an owner no person confirmed, newest said first, each shown by what it
-// waits for; above them, the people who left with open decisions they own; and in the
+// waits for; above them, for an admin, the collection's decisions no one can read, with
+// their Delete…, and the people who left with open decisions they own; and in the
 // Marked wrong view the decisions whose mark stands. Every filter is the server's: the list
 // is never filtered here, so a page, its count and its cursor agree. Its Sample mode is a
 // decision sample's precision half (DecisionSample.tsx), whose decisions open as this tab's
@@ -279,7 +282,7 @@ export function DiscussionReviewPanel({
   const [reviews, setReviews] = useState(0);
   // The worklist read that lists the entries counts every kind: it is made only while the
   // Review queue's counts, read again after each review, say an entry waits.
-  const ownersLeft = useStore((s) => entriesWait(s.reviewWork[`${identity.org}/${identity.namespace}`]));
+  const entriesWaiting = useStore((s) => entriesWait(s.reviewWork[`${identity.org}/${identity.namespace}`]));
   // Bumped by each list read: a later page read for an earlier list is dropped.
   const generation = useRef(0);
   const marked = view === "marked";
@@ -321,7 +324,7 @@ export function DiscussionReviewPanel({
   // One read of the worklist's decision entries, made only while the list they head shows:
   // not on Marked wrong, under a kind filter or pinned to one item or decision. A failed read
   // lists none.
-  const entriesShow = ownersLeft && !marked && !kind && !pinned;
+  const entriesShow = entriesWaiting && !marked && !kind && !pinned;
   useAbortableEffect(
     (signal, live) => {
       if (!entriesShow) {
@@ -394,6 +397,9 @@ export function DiscussionReviewPanel({
     setReviews((n) => n + 1);
     onReviewed?.();
   };
+  // The collection's one orphaned entry, apart from the people who left.
+  const orphaned = entries.entries.find((e) => e.kind === ORPHANED_KIND);
+  const ownersLeftListed = { ...entries, entries: entries.entries.filter((e) => e.kind !== ORPHANED_KIND) };
   // A row opened by its key offers every decision of the item it came from, at every date.
   const showAll = memoryKey && !sourceUri && !marked ? (uri: string) => pin(uri, null) : null;
 
@@ -441,8 +447,18 @@ export function DiscussionReviewPanel({
           )}
         </div>
       )}
-      {entriesShow && entries.entries.length > 0 && (
-        <OwnerLeftEntries listed={entries} onShow={() => filterKind("owner_inactive")} />
+      {entriesShow && orphaned && (
+        <OrphanedEntry
+          entry={orphaned}
+          scope={identity}
+          onDone={() => {
+            setReviews((n) => n + 1);
+            onReviewed?.();
+          }}
+        />
+      )}
+      {entriesShow && ownersLeftListed.entries.length > 0 && (
+        <OwnerLeftEntries listed={ownersLeftListed} onShow={() => filterKind("owner_inactive")} />
       )}
       {marked ? (
         <p className="m-0 text-sm text-text-muted">{MARKED_CAPTION}</p>

@@ -8,12 +8,15 @@ reads whole namespaces, since a mined decision is keyed with no user, and only w
 row is served (not deleted, tombstoned or marked wrong) and it holds an active record its
 label scope admits. A version address also needs that version held, active or
 superseded. A decision whose row is `high` is shown with no title, as the review queue
-shows its outcome: its words are read only by id, audited. A decision whose rows live in
-a mirror resolves nothing, since its namespace is never the address's: a link that names
-it is left out with no count. Each read is a decision statement: what it answers decides
-which links are served. When the decisions cannot be read, none resolves: a links read
-drops their links, still answers and names `knowledge: decisions_unread` in
-`degraded`."""
+shows its outcome: its words are read only by id, audited. A per-item decision, whose rows
+live in the mirror of a collection the reader reads, resolves only once the list of the
+item it governs from admits the reader now (`decision_mirror.admitted_keys`), and is shown
+under the collection, at its address there, with `access: per_item`; its links are still
+read at its stored address. Any other decision of a mirror resolves
+nothing: a link that names it is left out with no count. Each read is a decision
+statement: what it answers decides which links are served. When the decisions cannot be
+read, none resolves: a links read drops their links, still answers and names
+`knowledge: decisions_unread` in `degraded`."""
 
 from __future__ import annotations
 
@@ -21,12 +24,16 @@ import asyncio
 import logging
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 from server.core.ch import decision_reads
 from server.identity.app.request_scope import request_narrowed
-from server.knowledge.domain.addresses import DecisionRef, parse_decision_address
+from server.knowledge.domain.addresses import (
+    DecisionRef,
+    decision_address,
+    parse_decision_address,
+)
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.lineage import EXTRACTOR_WRITER, is_served
 from server.memory.domain.provenance import fenced_class
@@ -50,6 +57,12 @@ class DecisionEnd:
     namespace: str
     title: str
     source_class: str
+    # Where a node shows a per-item decision, whose `namespace` is the mirror: its
+    # collection, and its address there; '' for where it is stored.
+    shown: str = ""
+    shown_address: str = ""
+    # `per_item` for a per-item decision; '' otherwise.
+    access: str = ""
 
 
 def _title(record_json: str) -> str:
@@ -90,25 +103,65 @@ async def _of_namespace(
     return out
 
 
+async def _of_mirror(
+    org: str, mirror: str, collection: str, refs: Mapping[str, DecisionRef]
+) -> dict[str, DecisionEnd]:
+    """The per-item decisions and versions `refs` name in `mirror`, the live mirror of
+    `collection`, that the list of the item each governs from admits the reader to now,
+    each shown under the collection at its address there, never the mirror's."""
+    from server.memory.app import decision_mirror
+
+    if await decision_mirror.item_mirror(org, collection) != mirror:
+        return {}
+    keys = sorted({r.memory_key for r in refs.values()})
+    admitted = await decision_mirror.admitted_keys(org, collection, mirror, keys)
+    if not admitted:  # a refused decision's end reads nothing past its check
+        return {}
+    held = await _of_namespace(
+        org, mirror, {a: r for a, r in refs.items() if r.memory_key in admitted}
+    )
+    out: dict[str, DecisionEnd] = {}
+    for a, end in held.items():
+        ref = refs[a]
+        try:
+            shown = decision_address(collection, ref.memory_key, ref.version)
+        except ValueError:  # too long under the collection's name: shown nowhere
+            continue
+        out[a] = replace(
+            end, shown=collection, shown_address=shown, access=decision_mirror.PER_ITEM
+        )
+    return out
+
+
 async def resolve(
-    org: str, namespaces: Collection[str], addresses: Iterable[str]
+    org: str,
+    namespaces: Collection[str],
+    addresses: Iterable[str],
+    *,
+    mirrors: Mapping[str, str] | None = None,
 ) -> dict[str, DecisionEnd | None]:
     """Each decision address of `addresses`, by address: what it names, or None when the
     reader sees nothing there or the decisions cannot be read. `namespaces` are those the
-    reader reads whole; a read per namespace named, gathered, and none without a decision
-    address."""
+    reader reads whole, `mirrors` each mirror whose copies the reader is admitted to, to
+    the collection it is the mirror of; a read per namespace or mirror named, gathered,
+    and none without a decision address."""
     refs = {a: r for a in addresses if (r := parse_decision_address(a)) is not None}
     out: dict[str, DecisionEnd | None] = dict.fromkeys(refs)
     readable: dict[str, dict[str, DecisionRef]] = defaultdict(dict)
+    per_item: dict[str, dict[str, DecisionRef]] = defaultdict(dict)
+    homes = mirrors or {}
     for a, r in refs.items():
         if r.namespace in namespaces:
             readable[r.namespace][a] = r
-    if not readable or request_narrowed():
+        elif homes.get(r.namespace) in namespaces:
+            per_item[r.namespace][a] = r
+    if not (readable or per_item) or request_narrowed():
         return out
     try:
         with decision_reads():
             found = await asyncio.gather(
-                *(_of_namespace(org, ns, of_ns) for ns, of_ns in sorted(readable.items()))
+                *(_of_namespace(org, ns, of_ns) for ns, of_ns in sorted(readable.items())),
+                *(_of_mirror(org, m, homes[m], of_m) for m, of_m in sorted(per_item.items())),
             )
     except Exception as e:  # noqa: BLE001 — a links read answers without the decisions it cannot read
         log.warning("decisions unread, their links dropped: %s", type(e).__name__)

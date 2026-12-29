@@ -7091,6 +7091,19 @@ export interface DecisionPrecedentsOutput {
   embedding_model?: string;
 }
 
+export interface DecisionPurgeOrphanedInput {
+  org: string;
+  namespace: string;
+  preview_sha256?: string;
+}
+
+export interface DecisionPurgeOrphanedOutput {
+  count: number;
+  capped?: boolean;
+  preview_sha256: string;
+  queued?: number;
+}
+
 export interface EvidenceRef {
   namespace?: string;
   source_uri: string;
@@ -12074,6 +12087,7 @@ export interface GraphNode {
   truncated?: boolean | null;
   cut?: NodeCut | null;
   live?: EntityLive | null;
+  access?: string | null;
 }
 
 export interface NodeCut {
@@ -21044,6 +21058,7 @@ export interface MemoryGetOutput {
   next?: string;
   searched?: string;
   namespace?: string;
+  access?: string;
   coverage?: Coverage | null;
   applied?: Applied[];
   unchanged?: boolean;
@@ -22637,6 +22652,7 @@ export interface MemoryGetByIdOutput {
   status?: string | null;
   memory_id?: string;
   namespace?: string;
+  access?: string;
   agent?: string;
   user_id?: string;
   session_id?: string;
@@ -22899,6 +22915,7 @@ export interface MemoryHistoryOutput {
   next_cursor?: string | null;
   coverage?: Coverage | null;
   decision_versions?: DecisionVersionOut[];
+  access?: string;
 }
 
 export interface MemoryImportEntry {
@@ -23419,6 +23436,7 @@ export interface MemoryListInput {
   source_trace?: string | null;
   limit?: number;
   offset?: number;
+  mirror_cursor?: string | null;
   count_only?: boolean;
   preview_chars?: number;
   sort_by?: "recency" | "score";
@@ -23474,6 +23492,7 @@ export interface MemoryListEntry {
   redaction_reason?: string | null;
   withheld?: "refused" | null;
   memory_key: string;
+  access?: string;
   memory_id?: string;
   memory_type: string;
   confidence: number;
@@ -23523,6 +23542,7 @@ export interface MemoryListOutput {
   entries: MemoryListEntry[];
   truncated: boolean;
   rows_read?: number;
+  next_mirror_cursor?: string | null;
   total?: number;
   today?: number;
   namespace_version?: string;
@@ -25244,6 +25264,7 @@ export interface MemoryTimelineEntry {
   created_at: string; // date-time
   namespace?: string;
   source_class?: string;
+  access?: string;
 }
 
 export interface MemoryTimelineOutput {
@@ -33314,6 +33335,7 @@ export type OpName =
   | "decision.outcome"
   | "decision.pr_block"
   | "decision.precedents"
+  | "decision.purge_orphaned"
   | "decision.record"
   | "decision.review"
   | "decision.review_queue"
@@ -33961,6 +33983,7 @@ export interface OpMap {
   "decision.outcome": { input: DecisionOutcomeInput; output: DecisionOutcomeOutput };
   "decision.pr_block": { input: DecisionPrBlockInput; output: DecisionPrBlockOutput };
   "decision.precedents": { input: DecisionPrecedentsInput; output: DecisionPrecedentsOutput };
+  "decision.purge_orphaned": { input: DecisionPurgeOrphanedInput; output: DecisionPurgeOrphanedOutput };
   "decision.record": { input: DecisionRecordInput; output: DecisionRecordOutput };
   "decision.review": { input: DecisionReviewInput; output: DecisionReviewOutput };
   "decision.review_queue": { input: DecisionReviewQueueInput; output: DecisionReviewQueueOutput };
@@ -34608,6 +34631,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "decision.pr_block", group: "decision", method: "prBlock", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, everyAgent: true, appliedFields: {"decision_maker": "", "origin": "", "owner": "", "since": "", "until": "", "namespaces": "", "page": "", "audience": "audience"} },
+  { name: "decision.purge_orphaned", group: "decision", method: "purgeOrphaned", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": "", "due": "people", "evidence": "", "owner": "people", "supersedes": "", "audience": "audience"} },
   { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
