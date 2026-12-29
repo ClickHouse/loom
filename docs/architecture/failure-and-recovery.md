@@ -1762,15 +1762,16 @@ share namespace names, user ids, session ids and memory keys, so a leak has some
 find, and every written text carries a sentinel naming its org and its write.
 
 The preload writes each org's memories, documents and turns, and a write of each kind in
-every scope erased while a fault holds; one the server refuses for its content, or for load
-for two minutes, fails the run. Then the writers and the readers send a request a second
-each over the four orgs, which the four CPUs of the runner answer while the workers run:
-past what they answer, the servers refuse most writes and the checks below have fewer
-acknowledged ones to judge. Before each kill of a store the gate sends twelve bulk writes over six
-seconds, so the kill cuts some, or on ClickHouse-only, where no server writes to replica 2,
-leaves parts it has yet to copy. Half of the reads of a key ask for one of its org's latest
-acknowledged writes, since a key drawn at random has seldom been written; the report counts,
-for each fault, the reads whose version the first check below judged (`key_reads_judged`).
+every scope erased while a fault holds; one the server refuses for its content, or for
+load for two minutes, fails the run. Then the writers and the readers send a request a
+second each over the four orgs, which the four CPUs of the runner answer while the workers
+run: past what they answer, the servers refuse most writes and the checks below have fewer
+acknowledged ones to judge. Before each kill of a store the gate sends twelve bulk writes
+over six seconds, so the kill cuts some, or on ClickHouse-only, where no server writes to
+replica 2, leaves parts it has yet to copy. Half of the reads of a key ask for one of its
+org's latest acknowledged writes, since a key drawn at random has seldom been written; the
+report counts, for each fault, the reads whose version the first check below judged
+(`key_reads_judged`).
 
 Each profile runs one fixed timeline with one seed, both recorded in its artifact with the
 build. The timelines and each phase's budget are in
@@ -1858,9 +1859,9 @@ and the copies of an erased write found outside the erasure's scope.
 
 A run that tested too little fails too (`unproven` in the report): a fault during which no
 write was acknowledged or left with an unknown outcome, or a run in which no read of a key
-owed an acknowledged version. F2's dropped answer is judged by whether an insert
-met it instead. A fault can
-refuse every read, so the reads judged during each fault are reported, not gated.
+owed an acknowledged version. F2's dropped answer is judged by whether an insert met it
+instead. A fault can refuse every read, so the reads judged during each fault are
+reported, not gated.
 
 `census.py` holds one row per mechanism: what it protects, its code anchors, the tests that
 already cover it and the gate's cases in each profile that covers it.
