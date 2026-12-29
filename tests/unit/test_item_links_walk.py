@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import audience_label
 from server.code.domain import units
 from server.core import cursor_envelope, cursors
 from server.core.errors import (
@@ -24,7 +25,6 @@ from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGe
 from server.knowledge.api.ops_knowledge import knowledge_get
 from server.knowledge.app import (
     document_reads,
-    item_labels,
     item_links_read,
     links_read,
     source_access,
@@ -935,9 +935,9 @@ async def test_a_graph_alone_reads_no_document(
 async def test_a_graph_alone_of_a_mirrored_copy_is_labelled_from_its_mirror(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the answer is labelled as the collection it names, or from no address:
-    a check of an answer for a group then reads the copy as the group's own, or cannot
-    tell that the read admitted it."""
+    """Fails when the answer is labelled as the collection it names, or is not noted as
+    served from the copy: a check of an answer for a group then reads it as the group's
+    own, or cannot tell that the read admitted it."""
     sid = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
     world.mirror_sources[("acl-1", sid)] = "pub"
     stored = f"drive/plan#{sid}"
@@ -945,18 +945,19 @@ async def test_a_graph_alone_of_a_mirrored_copy_is_labelled_from_its_mirror(
     world.admitted.add(("acl-1", stored))
     world.doc("seed.md")
     world.link(stored, "drive/plan", "seed.md", ns="acl-1")
-    labelled: list[tuple[str, ...]] = []
 
-    async def label(org: str, output: KnowledgeGetOutput, *row: str) -> None:
-        labelled.append(row)
+    async def label(_org: str, namespace: str) -> str:
+        return "item_access" if namespace == "acl-1" else "internal"
 
-    monkeypatch.setattr(item_labels, "label_answer", label)
+    monkeypatch.setattr(audience_label, "audience_label", label)
     monkeypatch.setattr(item_links_read, "Proofs", lambda _plan, _items: None)
 
-    out = await document_reads.handle_knowledge_get(graph_alone("drive/plan"))
+    with audience_label.watch_admitted_items() as served:
+        audience_label.note_admitted_copy(("acl-1", stored))
+        out = await document_reads.handle_knowledge_get(graph_alone("drive/plan"))
 
-    assert out.found and out.namespace == "pub"
-    assert labelled == [("acl-1", stored)]
+    assert (out.found, out.namespace, out.audience_label) == (True, "pub", "item_access")
+    assert served == {("pub", "drive/plan")}
 
 
 @pytest.mark.parametrize(

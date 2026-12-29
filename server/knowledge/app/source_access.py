@@ -665,7 +665,7 @@ class ReadPlan:
         copy a set stands for carries its one list from its one source, so admission to
         the set, and its class, is each copy's. A failed read fails the whole plan and
         admits nothing, as one of `check` does. It names no copy, so it notes none
-        (`_note_admitted`): a read that serves copies on its word alone notes them itself."""
+        (`_note_admitted`): a read that served copies on it alone would have to."""
         async with self._checking:
             if self.failed or self.unread or not self.sources or not sets:
                 return frozenset()
