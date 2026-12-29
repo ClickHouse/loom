@@ -7,7 +7,8 @@ only the Postgres authority has, and ClickHouse-only and Loom Lite never import 
   batches: forwarded to the process that holds the bucket's lease, or taken where none
   does (`content_writer.submit`). Its commit is the acknowledgement: from then the head
   check refuses every row of the version in every read. The head keeps no key, group or
-  person (`cb.ERASED_COLUMNS`). The step scrubs the user's name from the person columns of
+  person (`cb.ERASED_COLUMNS`); one of a `withdrawn` version stays `withdrawn`, so it
+  never heads the document. The step scrubs the user's name from the person columns of
   other writers' versions with a head row of the same version that names `<erased>`
   there, as the `document_people.scrub` step does for documents in Postgres.
 - A namespace step (`drop_namespaces`) takes every writer lease of a namespace, marks its
@@ -179,9 +180,11 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
        the namespace's source keys, last; then the fresh id's `placement` rows go in.
 
     A namespace with an active hold, being moved or restored, refuses before step 3, and
-    one whose hold the second read finds refuses before any key goes. A hold read that
-    refuses clears the key step in the same transaction, so a placement is taken again
-    while the step waits for the hold."""
+    one whose hold the second read finds refuses before any key goes. A step that fails
+    after it marked the key step, under a hold or not, clears it in a transaction of its
+    own under the claim, and a first read that finds a hold clears one an attempt that
+    stopped left: a placement is taken again while the step waits, or once the saga gives
+    it up."""
     org, namespace = entry.org, entry.namespace
     if entry.state != "active":
         raise BackendUnavailableError(
@@ -193,16 +196,21 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
     async with content_writer.operation_leases(org, namespace, entry.writer_buckets):
         async with account_change(org, owner), content_directory.writing() as w:
             held = await _held(w, entry, owner)
-            if not held:
+            if held:
+                await content_directory.end_key_step(w, entry)
+            else:
                 await content_directory.begin_key_step(w, entry)
         if held:
             raise _under_hold(entry)
-        await _mark_dropping(entry)
-        async with account_change(org, owner), content_directory.writing() as w:
-            held = await _held(w, entry, owner)
-            fresh = None if held else await _renumber(w, entry, mark, saga)
-        if fresh is None:
-            raise _under_hold(entry)
+        try:
+            await _mark_dropping(entry)
+            async with account_change(org, owner), content_directory.writing() as w:
+                if await _held(w, entry, owner):
+                    raise _under_hold(entry)
+                fresh = await _renumber(w, entry, mark, saga)
+        except BaseException:
+            await _end_key_step(entry, owner)
+            raise
         try:
             await content_placement.insert_placement([fresh])
         except Exception as e:  # noqa: BLE001 — the fresh id's first writer inserts its row
@@ -210,13 +218,19 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
 
 
 async def _held(w: content_directory.Writing, entry: Entry, owner: str) -> bool:
-    """Whether `owner` has an active hold, read in `w`'s transaction. When it has, a key
-    step on `entry`'s namespace, marked by this attempt's first read or an earlier
-    attempt's, is cleared in it."""
-    if not await pg_legal_holds.active_on(w.conn, entry.org, [owner]):
-        return False
-    await content_directory.end_key_step(w, entry)
-    return True
+    """Whether `owner` has an active hold, read in `w`'s transaction."""
+    return bool(await pg_legal_holds.active_on(w.conn, entry.org, [owner]))
+
+
+async def _end_key_step(entry: Entry, owner: str) -> None:
+    """Clear the key step of a step that failed after marking it, in a transaction of its
+    own under `owner`'s claim. A failure to clear is logged: the saga reads the step's own
+    failure, and the next attempt's first hold read marks or clears the step again."""
+    try:
+        async with account_change(entry.org, owner), content_directory.writing() as w:
+            await content_directory.end_key_step(w, entry)
+    except Exception as e:  # noqa: BLE001 — the step's own failure is the one the saga reads
+        log.warning("content erasure: key step not cleared: %s", log_value(e))
 
 
 async def _renumber(

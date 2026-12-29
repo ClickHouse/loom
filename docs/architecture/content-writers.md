@@ -157,7 +157,7 @@ close runs before the log of the batch it precedes, so a close that fails, or wh
 outcome is unknown, answers that batch as a failure before its log ([the
 batch](#the-batch)). A `withdrawn` head never names an acknowledged state: the choice of a
 document's head and the hold check skip it, so the head stays the acknowledged one, and only
-an erasure step acts on a withdrawn version.
+an erasure step acts on a withdrawn version, which stays `withdrawn`.
 
 A take-back writes a state of its own, `taken_back`, a change its writer made, unlike
 `withdrawn`: its document then has no head, and the version the taken-back one superseded
@@ -193,8 +193,8 @@ bug leaves.
    refused `HeadMoved` unless the head it read is of that version: a row of another version
    would sort above the head and replace it. A document's head is the newest row of its
    newest version, as readers take it, so an erasure step's row of an older version leaves
-   it in place; a write built on an `erased` head read the document after its erasure, and
-   is refused only for its own revision or hash.
+   it in place, and a document whose head would be `erased` or `taken_back` has none, as no
+   read serves either.
 2. **Keys and holds.** One Postgres statement reads the key that seals each write's new
    version, the keys of the stored versions the batch opens and the namespace's active
    holds (`source_keys.batch_keys`; a mirror's are its namespace's, projected to their

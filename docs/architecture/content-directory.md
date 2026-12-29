@@ -146,11 +146,11 @@ A writer reads its row from Postgres, not the cache, at a lease take and at a mo
 A namespace erasure sets `key_step` in the Postgres transaction that reads the holds that
 keep the namespace, under the directory row claim of the namespace they are placed on (a
 shadow's target, a mirror's namespace, or itself). `renumber` clears it in the transaction
-that deletes its source keys, and `end_key_step` in a later hold read that refuses the
-erasure. Meanwhile a hold placement on that namespace, which writes under the same claim,
-answers 409 `ERASURE_RUNNING` (`in_key_step`): a hold placed between the two would keep
-documents whose keys the erasure deletes. `begin_key_step` refuses a row whose `ns_id` or
-bucket count changed since the erasure read it.
+that deletes its source keys, and `end_key_step` once the erasure fails after setting it,
+or a later attempt's hold read refuses it. Meanwhile a hold placement on that namespace,
+which writes under the same claim, answers 409 `ERASURE_RUNNING` (`in_key_step`): a hold
+placed between the two would keep documents whose keys the erasure deletes.
+`begin_key_step` refuses a row whose `ns_id` or bucket count changed since it was read.
 
 A failed directory read refuses the request: under the Postgres authority nothing falls back
 to the cell's own document tables.

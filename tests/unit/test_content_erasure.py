@@ -198,10 +198,11 @@ async def test_a_hold_placed_between_the_two_reads_fails_the_step_before_any_key
         await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes))
     assert "placement:11:dropping:4" in fakes.calls
     assert not [c for c in fakes.calls if c.startswith(("renumber", "mark", "keys"))]
-    # The key step is cleared where the second read refuses: a placement is taken again.
-    assert fakes.calls[-5:] == [
+    # The refusal clears the key step under the claim: a placement is taken again.
+    assert fakes.calls[-6:] == [
         "claim:team",
         "holds:team",
+        "claim:team",
         "key_step cleared",
         "hand_back:0",
         "hand_back:1",
@@ -245,6 +246,10 @@ async def test_the_step_is_marked_with_the_last_namespaces_keys_alone(
     assert "keys:lab:" in fakes.calls and "mark:conn" not in fakes.calls
 
 
+# The calls of a step that failed after it marked the key step: cleared under the claim.
+_CLEARED = ["claim:team", "key_step cleared", "hand_back:0", "hand_back:1"]
+
+
 async def test_a_namespace_renumbered_since_the_first_read_deletes_nothing(
     fakes: _Fakes,
 ) -> None:
@@ -253,6 +258,7 @@ async def test_a_namespace_renumbered_since_the_first_read_deletes_nothing(
     with pytest.raises(ShardRefused):
         await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes))
     assert not [c for c in fakes.calls if c.startswith(("mark", "keys"))]
+    assert fakes.calls[-4:] == _CLEARED
 
 
 async def test_a_shard_that_does_not_read_back_the_dropping_row_fails_the_step(
@@ -265,6 +271,22 @@ async def test_a_shard_that_does_not_read_back_the_dropping_row_fails_the_step(
     with pytest.raises(BackendUnavailableError):
         await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes))
     assert "renumber" not in fakes.calls
+    # The saga may give the step up: no hold placement waits for it.
+    assert fakes.calls[-4:] == _CLEARED
+
+
+async def test_a_key_step_left_marked_leaves_the_steps_own_failure_raised(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unanswered(_w: Any, _entry: Directory) -> None:
+        raise ConnectionError("postgres is gone")
+
+    monkeypatch.setattr(content_directory, "end_key_step", unanswered)
+    fakes.holds = [0, 1]
+    # The hold refusal is the one raised, so the saga still gives the attempt back.
+    with pytest.raises(HoldsUnreadableError):
+        await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes))
+    assert fakes.calls[-3:] == ["claim:team", "hand_back:0", "hand_back:1"]
 
 
 async def test_a_failed_take_hands_back_every_lease_taken_and_changes_nothing(

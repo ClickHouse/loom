@@ -12,26 +12,16 @@ from typing import Final
 
 from server.core import ch
 from server.knowledge.domain.content_batch import PERSON_COLUMNS
-from server.memory.domain.trust import PRINCIPAL_KINDS
+from server.memory.domain.trust import names_user
 
 NAMING: Final = "/* content:erasure_naming */"
-
-
-def _names(column: str) -> str:
-    """A person column (`kind:subject`) naming the user under one of their spellings
-    (`spellings`, lower-cased), as the erasure's `predicates.names_user` compares it."""
-    return (
-        "has({spellings:Array(String)},"
-        f" lowerUTF8(replaceRegexpOne({column}, '{PRINCIPAL_KINDS}', '')))"
-    )
-
 
 # A flag for each person column of a version's newest head row that names the user
 # (`named_<column>`), and whether a head row names them in any.
 _NEWEST_NAMED = ", ".join(
-    f"{_names(f'argMax({c}, head_version)')} AS named_{c}" for c in PERSON_COLUMNS
+    f"{names_user(f'argMax({c}, head_version)')} AS named_{c}" for c in PERSON_COLUMNS
 )
-_ANY_NAMED = " OR ".join(map(_names, PERSON_COLUMNS))
+_ANY_NAMED = " OR ".join(map(names_user, PERSON_COLUMNS))
 _NAMED = " OR ".join(f"named_{c}" for c in PERSON_COLUMNS)
 # The versions of `$ns` whose newest head row is the user's, or names them in a person
 # column, but erased ones: the versions any head row of which names them, read by their

@@ -1495,7 +1495,8 @@ namespace's writer then runs, ahead of its queued batches:
   `DocumentErased`, and nothing else of the row: no wrapped key, sealed metadata, title,
   tag, link, identity or person, and group 0 for its access group
   (`content_batch.ERASED_COLUMNS`). An erasure of a version older than the document's head
-  leaves the head in place.
+  leaves the head in place, and one of a `withdrawn` version, which was never acknowledged,
+  keeps it `withdrawn` with the same columns stripped, so it never heads the document.
 - for each other writer's version that names the user, a `withdrawn` one included, a head
   row of the same version, in the same state, with each such column `<erased>` (a scrub),
   as `document_people.scrub` rewrites a document's people in the cell.
@@ -1533,9 +1534,10 @@ only for an erasure whose mark the restore lost.
 
 Until the hold reads on content shards exist, a step that would change a namespace with an
 active hold fails with `HOLDS_UNREADABLE` before it rewrites a head or deletes a key, and
-the saga runs it again without counting the attempt. A hold read that refuses clears the
-namespace's `key_step` in its transaction, so another hold can be placed while the step
-waits.
+the saga runs it again without counting the attempt. A namespace step that fails after it
+set `key_step`, under a hold or not, clears it in a transaction of its own under the same
+claim, and a first hold read that refuses clears one a stopped attempt left, so a hold can
+be placed while the step waits or once the saga gives it up.
 
 ## Registries
 

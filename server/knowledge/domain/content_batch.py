@@ -431,14 +431,15 @@ def current(heads: Sequence[StoredHead]) -> StoredHead | None:
     batch wrote, but for an erasure step's row of an older version, which leaves the head
     in place. A `withdrawn` row is skipped: it closes a batch that did not land, under a
     later head version than the acknowledged head it leaves in place. None when there is
-    no row, or when the newest is `taken_back`: a take-back leaves its document with no
-    head, and the version it superseded stays superseded."""
+    no row, or when the newest is `erased` or `taken_back`, as no read serves either: a
+    take-back leaves its document with no head, and the version it superseded stays
+    superseded."""
     head = max(
         (h for h in heads if h.state != WITHDRAWN),
         key=lambda h: (h.content_version, h.head_version),
         default=None,
     )
-    return None if head is None or head.state == TAKEN_BACK else head
+    return None if head is None or head.state in ("erased", TAKEN_BACK) else head
 
 
 def live_revision(heads: Sequence[StoredHead]) -> int:
@@ -461,12 +462,7 @@ def _erased(entry: Entry, docs: Mapping[bytes, Sequence[StoredHead]]) -> bool:
     pairs = list(entry.built_from)
     if entry.op is not Op.WRITE:
         pairs.append((entry.doc_key, entry.content_version))
-    # A write over the `erased` head itself read the document after its erasure, as one
-    # that finds no head: only its own revision and hash are checked.
-    read_after = entry.op is Op.WRITE and any(
-        Read(h.content_version, h.head_version) == entry.over for h in gone
-    )
-    if entry.over is not None and not read_after:
+    if entry.over is not None:
         pairs.append((entry.doc_key, entry.over.content_version))
     erased = {
         (h.doc_key, h.content_version) for hs in docs.values() for h in hs if h.state == "erased"

@@ -246,24 +246,27 @@ def test_an_erasure_of_an_older_version_leaves_the_head_where_readers_take_it() 
     assert cb.check([_write(over=over, revision=3, content_sha256="h3")], [live, erased]) == [None]
 
 
-def test_a_write_over_an_erased_head_is_refused_only_for_the_erased_revision_or_hash() -> None:
-    # The erased head is the document's head: a write read it after the erasure.
+def test_an_erased_document_has_no_head_and_takes_any_write_but_the_erased_one() -> None:
+    # No read serves the erased head: a write after the erasure reads no head.
     erased = _head(100, cb.head_version(2, 1), "erased", revision=4, content_sha256="gone")
-    over = Read(100, cb.head_version(2, 1))
+    assert cb.current([erased]) is None
     found = cb.check(
         [
-            _write(over=over, revision=5, content_sha256="new"),
+            _write(revision=5, content_sha256="new"),
             _write("doc://b", revision=4, content_sha256="other"),
         ],
         [erased],
     )
     assert found == [None, None]
     for same in ({"revision": 4, "content_sha256": "new"}, {"content_sha256": "gone"}):
-        assert cb.check([_write(over=over, **same)], [erased]) == [Refusal.ERASED]
+        assert cb.check([_write(**same)], [erased]) == [Refusal.ERASED]
+    # A write built on the erased version, read before the erasure or after, is refused.
+    for at in (cb.head_version(1, 1), cb.head_version(2, 1)):
+        assert cb.check([_write(over=Read(100, at), revision=5)], [erased]) == [Refusal.ERASED]
 
 
 def test_a_head_change_of_an_erased_version_is_refused_as_erased() -> None:
-    # Over the erased head itself: only a write reads the document after its erasure.
+    # Even over the erased head itself, which no read gives.
     erased = _head(100, cb.head_version(2, 1), "erased", revision=0, content_sha256="")
     over = Read(100, cb.head_version(2, 1))
     changes = [
@@ -323,17 +326,12 @@ def test_a_take_back_leaves_its_document_with_no_head() -> None:
     # A write after it heads the document again.
     written = _head(300, cb.head_version(1, 4))
     assert cb.current([*heads, written]) == written
-    # The erasure step's `erased` row is then the newest row of the newest version, and so
-    # the document's head: a write that read no head is refused as moved, and one built on
-    # the erased row read the document after its erasure, refused only for the erased
-    # revision or hash.
+    # Erased, the version taken back still leaves the document with no head: a write that
+    # read none lands, but for the erased revision or hash.
     erased = _head(200, cb.head_version(1, 4), "erased", revision=2, content_sha256="gone")
-    assert cb.current([superseded, erased]) == erased
-    assert cb.check([_write()], [superseded, erased]) == [Refusal.MOVED]
-    over_erased = Read(200, cb.head_version(1, 4))
-    assert cb.check([_write(over=over_erased)], [superseded, erased]) == [None]
-    again = _write(over=over_erased, revision=2)
-    assert cb.check([again], [superseded, erased]) == [Refusal.ERASED]
+    assert cb.current([superseded, erased]) is None
+    assert cb.check([_write()], [superseded, erased]) == [None]
+    assert cb.check([_write(revision=2)], [superseded, erased]) == [Refusal.ERASED]
 
 
 def _holds(*targets: tuple[str, str], namespace: str = "team") -> HeldSet:
@@ -752,6 +750,23 @@ async def test_a_scrub_of_a_withdrawn_version_keeps_it_withdrawn(fakes: _Fakes) 
     assert (head["content_version"], head["state"]) == (200, "withdrawn")
     assert head["published_by"] == ERASED
     assert cb.current([live, cb.stored_head(head)]) == live
+
+
+async def test_an_erasure_of_a_withdrawn_version_strips_it_and_keeps_it_withdrawn(
+    fakes: _Fakes,
+) -> None:
+    live = _head(100, cb.head_version(1, 1), user_id="bob")
+    # The user's own batch that did not land, a content version above bob's live one.
+    withdrawn = _head(200, cb.head_version(2, 0), "withdrawn", user_id="ann", title="t")
+    fakes.heads = [live, withdrawn]
+    erase = Entry(URI, Op.ERASE, content_version=200, erasure=True)
+    assert await cw.run(_bucket(), [erase]) == [None]
+    [head] = _inserted(fakes)["heads"]
+    assert (head["content_version"], head["state"]) == (200, "withdrawn")
+    assert {c: head[c] for c in cb.ERASED_COLUMNS} == dict(cb.ERASED_COLUMNS)
+    # Bob's version stays the document's head, and nothing ended.
+    assert cb.current([live, withdrawn, cb.stored_head(head)]) == live
+    assert "pass_marks" not in _tables(fakes)
 
 
 async def test_a_restore_writes_a_live_head_and_indexes_its_version_again(fakes: _Fakes) -> None:
