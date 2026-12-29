@@ -3520,12 +3520,12 @@ agent claim, its agent (`LOOM_WORKLOAD_EXCHANGES_PER_AGENT`, 300), per 10 minute
 of `loom.auth_attempts`, so the limits hold across replicas. A trust without agents is one
 workload (every job of a repository shares one `sub`) and counts only against the trust.
 Past a limit the exchange is refused with 429 `temporarily_unavailable` and
-`Retry-After: 60`; a process with no free check slot answers 503, retryable. A token that
-fails verification counts nowhere, so a caller without the issuer's key cannot spend a
-trust's budget, and an agent's loop cannot spend the trust's beyond its own limit: an
-exchange refused at the first count is not recorded, and one recorded then refused at its
-recount (renewals of one agent racing, on any replica) is released under every gate it was
-counted under with an `.ok` row, as a sign-in is.
+`Retry-After: 60`; an exchange that gets no check slot within a second answers 503,
+retryable. A token that fails verification counts nowhere, so a caller without the
+issuer's key cannot spend a trust's budget, and an agent's loop cannot spend the trust's
+beyond its own limit: an exchange refused at the first count is not recorded, and one
+recorded then refused at its recount (renewals of one agent racing, on any replica) is
+released under every gate it was counted under with an `.ok` row, as a sign-in is.
 Disabling a bot refuses later proofs and revokes its tokens; no refresh token exists to
 outlive it. No revocation waits for a token's expiry: a subject's revocation, a cutoff and
 a parent's revocation refuse a token by its subject and issue time, and are kept for good
@@ -3614,7 +3614,10 @@ write. What a refused attempt costs is bounded per process: a key seen over its 
 refused for 10 s without a query, at most `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8) checks
 run at once (past it a caller waits a second, then gets 429 with `Retry-After: 1`), and
 attempts are waiting async inserts, so a burst shares parts and cannot take the
-ClickHouse pool every route uses.
+ClickHouse pool every route uses. The check slots keep the [tenant
+reserve](failure-and-recovery.md#tenant-reserve): a check before a token is verified counts
+against `-`, the mail limits of an op against the org of its request and a token exchange
+against the org of its trust, and a check waits its second for a slot its key may take.
 
 Under the Postgres authority the attempts are counts in Postgres instead, one row per kind,
 hashed key and 10 seconds, read and raised on the Postgres clock and deleted once past the
