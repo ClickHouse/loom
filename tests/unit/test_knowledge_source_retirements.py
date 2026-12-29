@@ -1063,7 +1063,7 @@ def test_the_copy_age_scan_runs_an_owed_split_until_it_leaves_no_decision(
 def test_a_split_that_left_only_decisions_for_a_person_runs_again_only_past_its_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the copy age scan runs again, within SPLIT_WAIT_SECONDS, an owed split
+    """Fails when the copy age scan runs again, within SPLIT_HELD_SECONDS, an owed split
     whose last run left only decisions held for a person, each run reading every such
     decision's review state and history again until a person acts; when a scan meanwhile
     stops counting them, or counts again the documents that run left unasked; or when the
@@ -1079,7 +1079,7 @@ def test_a_split_that_left_only_decisions_for_a_person_runs_again_only_past_its_
     assert runs == ["T"]
     assert (first.narrowed_for_a_person, first.narrowed_unasked) == (2, 1)
     assert (again.narrowed_for_a_person, again.narrowed_unasked) == (2, 0)
-    waited = timedelta(seconds=cleanup.SPLIT_WAIT_SECONDS + 1)
+    waited = timedelta(seconds=cleanup.SPLIT_HELD_SECONDS + 1)
     ran_at = (datetime.fromisoformat(note["ran_at"]) - waited).isoformat()
     states[row.source_id][cleanup.SPLIT_HELD] = {**note, "ran_at": ran_at}
     out.left = {}  # a person freed both

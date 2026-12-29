@@ -1398,7 +1398,7 @@ async def _narrow_decisions(row: KnowledgeSource, queued_at: str) -> None:
     The note names each decision left that waits for a person rather than a rerun
     (`_for_a_person`), which stays readable to the whole namespace once the copies retire.
     The other sources' documents the run took off a decision and left unasked to be mined
-    again (`Narrowed.unasked`) are counted as `decisions_unasked`: their edges left with
+    again (`Narrowed.unasked`) are counted as `documents_unasked`: their edges left with
     the decision, so no later run finds them. A split another run holds is left to it
     (`running`). The notes are the run's one report: the split marks the request as one
     that reads a mirror, whose log lines are dropped."""
@@ -1420,7 +1420,7 @@ async def _narrow_decisions(row: KnowledgeSource, queued_at: str) -> None:
         n = out.unasked
         degradations.partial(
             "knowledge.source.worker_assign",
-            "decisions_unasked",
+            "documents_unasked",
             f"{n} {'document' if n == 1 else 'documents'}",
         )
 

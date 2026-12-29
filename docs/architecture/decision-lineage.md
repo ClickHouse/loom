@@ -2090,7 +2090,7 @@ reader still reads, so it is split by version rather than moved whole.
   its source's budget. An ask not sent leaves the decision to come back at that
   document's next change, and the run counts that document (`Narrowed.unasked`): no
   later run finds it, since its edges left with the decision, so the switch's own run
-  names the count `decisions_unasked` in the answer's `degraded`, and a retirement pass
+  names the count `documents_unasked` in the answer's `degraded`, and a retirement pass
   adds it to its `narrowed_unasked`. Each decision the frozen rule keeps and that a live
   or kept own edge from the source's documents supports is split, whatever its other
   sources. A run finds all of them in one read of the source's lineage
@@ -2239,14 +2239,14 @@ reader still reads, so it is split by version rather than moved whole.
   again, within the scan's time, and clears the mark once a run leaves no decision, or
   once the source is read by the whole collection again; while the entry waits, its own
   pass runs the split instead. A decision left for a person keeps the mark, so each scan
-  counts it again while it stays readable to the whole collection, and splits it once
-  what held it changes. A run that leaves only such decisions is noted beside the mark
-  (`source_retirements.SPLIT_HELD`: the switch, when it ran and how many it left), and
-  for a day after it (`SPLIT_WAIT_SECONDS`) each scan counts them from the note instead
-  of running the split, which would read each one's review state and history again
-  while nothing changes until a person acts; the first run after splits one a person
-  freed. A retirement run that leaves any decision, or raises, writes the mark when the
-  switch did not (an entry a build N-1 switch queued), reading the state before it takes
+  counts it again while it stays readable to the whole collection. A run that leaves
+  only such decisions is noted beside the mark (`source_retirements.SPLIT_HELD`: the
+  switch, when it ran and how many it left), and for an hour after it
+  (`SPLIT_HELD_SECONDS`) each scan counts them from the note instead of running the
+  split, which would read each one's review state and history again while nothing
+  changes until a person acts; the first scan past that hour runs the split, which
+  splits one a person freed meanwhile. A retirement run that leaves any decision, or
+  raises, writes the mark when the switch did not (an entry a build N-1 switch queued), reading the state before it takes
   the sources lease. The split's lease keeps the scan's run and the retirement's apart.
   A decision so left keeps its edges from the source's documents, `kept` once the copies
   retire, which the split counts as it counts a live edge. The switch's

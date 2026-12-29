@@ -18575,7 +18575,7 @@ export interface DecisionSwitchPreview {
 
 export interface AffectedDecision {
   memory_key: string;
-  /** '' for a sensitive decision. */
+  /** '' for a sensitive decision, and for one whose row the caller does not read. */
   scenario?: string;
   /** Versions only the source's documents support: they move to decisions only each document's readers see. */
   moving?: string[];

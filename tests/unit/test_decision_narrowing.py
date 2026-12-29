@@ -1161,6 +1161,57 @@ async def test_a_run_that_finds_another_holding_the_source_does_nothing(
     assert out == dn.Narrowed(running=True) and narrowing["made"] == []
 
 
+async def test_a_preview_lists_no_scenario_the_callers_label_condition_leaves_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a narrowing's preview serves the scenario of a decision whose head the
+    caller's label condition leaves out, read whatever the caller may read, or of a
+    sensitive one; or drops such a decision from the list, its count or its record ids."""
+    moving = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), keeper="a")
+    versions = [
+        SimpleNamespace(
+            version_id="r1", proposal=False, status="active", texts={"scenario": "retry storage"}
+        )
+    ]
+    removals = {"decision:open": [], "decision:removed": ["restricted"], "decision:high": []}
+    reads = {
+        k: dataclasses.replace(
+            _read(moving, versions),
+            memory_key=k,
+            head=SimpleNamespace(
+                memory_id=f"m-{k}",
+                namespace=COLLECTION,
+                reach_removed=removed,
+                sensitivity="high" if k == "decision:high" else "",
+            ),
+        )
+        for k, removed in removals.items()
+    }
+
+    async def narrowing_preview(*_a: Any) -> tuple[Any, dict[str, Found]]:
+        found = {k: Found(r.head, r.edges, "pinned") for k, r in reads.items()}
+        return dn.MoveCounts(1, 2), found
+
+    async def read(*_a: Any) -> dict[str, Any]:
+        return reads
+
+    async def scope(_org: str, targets: Any) -> Any:
+        return dn.label_scope.LabelScope(
+            targets=tuple(targets), unheld={COLLECTION: ("restricted",)}
+        )
+
+    monkeypatch.setattr(dn.decision_moves, "narrowing_preview", narrowing_preview)
+    monkeypatch.setattr(dn, "_read", read)
+    monkeypatch.setattr(dn.label_scope, "scope", scope)
+    counts, affected = await dn.preview("acme", COLLECTION, "drive")
+    assert counts == dn.MoveCounts(1, 2)
+    assert {a.memory_key: (a.scenario, a.moving) for a in affected} == {
+        "decision:high": ("", ("r1",)),
+        "decision:open": ("retry storage", ("r1",)),
+        "decision:removed": ("", ("r1",)),
+    }
+
+
 async def test_a_settle_judges_the_changes_cap_under_its_lock(
     leased: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

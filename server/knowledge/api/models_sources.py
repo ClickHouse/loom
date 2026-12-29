@@ -6280,7 +6280,10 @@ class AffectedDecision(BaseModel):
     """A kept decision with a version a narrowing moves or states again, with its versions."""
 
     memory_key: str
-    scenario: Annotated[str, CONTENT] = Field("", description="'' for a sensitive decision.")
+    scenario: Annotated[str, CONTENT] = Field(
+        "",
+        description="'' for a sensitive decision, and for one whose row the caller does not read.",
+    )
     moving: list[str] = Field(
         default_factory=list,
         description="Versions only the source's documents support: they move to decisions "

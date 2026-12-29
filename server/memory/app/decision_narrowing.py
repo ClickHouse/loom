@@ -19,7 +19,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Final, Literal
 
-from server.core import leases
+from server.core import label_scope, leases
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
@@ -101,9 +101,10 @@ _Seen = tuple[int, int]
 @dataclass(frozen=True, slots=True)
 class Affected:
     """A kept decision a narrowing splits that has a version that moves or is stated
-    again: its key, its scenario ('' for a sensitive one, whose text a list never shows),
-    and the record ids of its versions that move, that stay and that are stated again from
-    the collection's other sources."""
+    again: its key, its scenario ('' for a sensitive one, whose text a list never shows,
+    and for one the caller's label condition leaves out), and the record ids of its
+    versions that move, that stay and that are stated again from the collection's other
+    sources."""
 
     memory_key: str
     scenario: str
@@ -228,15 +229,20 @@ async def preview(org: str, collection: str, source_name: str) -> tuple[MoveCoun
     how many retire, the unreviewed ones another source supports that it retires
     (`_retires`) among them, and the kept decisions it splits that have a version that
     moves or is stated again, by key: one whose every version stays as it is reads the
-    same to every reader of the collection after the split, so it is not listed. A
-    preview of this moment: mining changes it."""
+    same to every reader of the collection after the split, so it is not listed. The
+    heads are read whatever the caller may read (`decision_moves._heads`), so a decision
+    whose head the caller's label condition leaves out is listed and counted with no
+    scenario. A preview of this moment: mining changes it."""
     counts, found = await decision_moves.narrowing_preview(org, collection, source_name)
     reads = await _read(org, collection, source_name, found) if found else {}
     retiring = sum(1 for k, r in reads.items() if _retires(found[k], r))
+    held = await label_scope.scope(org, [collection])
     affected = [
         Affected(
             k,
-            "" if r.head.sensitivity == "high" else _scenario(r.versions),
+            _scenario(r.versions)
+            if r.head.sensitivity != "high" and label_scope.admits(r.head, held)
+            else "",
             r.plan.moving,
             r.plan.staying,
             r.plan.rederived,

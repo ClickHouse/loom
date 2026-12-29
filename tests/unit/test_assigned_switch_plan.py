@@ -720,7 +720,7 @@ def test_a_narrowing_that_leaves_nothing_counts_the_documents_an_ask_missed(
     with degradations.scoped() as noted:
         asyncio.run(assigned._narrow_decisions(registry.rows["notes"], "2026-03-01T09:00:00+00:00"))
     assert [str(n) for n in noted] == [
-        f"knowledge.source.worker_assign: decisions_unasked ({counted})"
+        f"knowledge.source.worker_assign: documents_unasked ({counted})"
     ]
 
 
