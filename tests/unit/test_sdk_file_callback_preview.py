@@ -441,3 +441,62 @@ func (g *Gate) Book(t *Ticket) bool {
         ]
         == _PAIR
     )
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "if p := g.Pass; p == nil",
+        "p := g.Pass; if p == nil",
+        "var p = (g.Pass); if nil == p",
+        "p := g.Pass; if p != nil",
+    ],
+)
+async def test_competing_method_cannot_hide_the_field_behind_an_alias(guard: str) -> None:
+    extra = (
+        _CALLER[_CALLER.index("func ") :].replace("Admit", "Verify").replace("inspect", "validate")
+    )
+    alternate = _TARGET[_TARGET.index("func inspect") :].replace("inspect", "validate")
+    files = {
+        "entry.go": _CALLER + extra.replace("if g.Pass == nil", guard),
+        "rules.go": _TARGET + alternate,
+    }
+    choice = await _selection(_QUERY)
+    assert not choice.inspect_preview(
+        _QUERY, sources=_catalog(files, rival=2), texts=files, expected_commit=_HEAD
+    )[0]
+
+
+@pytest.mark.parametrize(
+    ("kind", "condition"),
+    [
+        ("uint", "days < 0"),
+        ("[]string", "len(days) < 0"),
+        ("[4]int", "len(days) > 4"),
+        ("[]byte", "len(days) < 00"),
+    ],
+)
+async def test_impossible_input_bound_is_not_diagnostic_evidence(kind: str, condition: str) -> None:
+    files = {
+        p: s.replace("days int", "days " + kind).replace("days < 0", condition)
+        for p, s in _FILES.items()
+    }
+    choice = await _selection(_QUERY)
+    assert not choice.inspect_preview(
+        _QUERY, sources=_catalog(files), texts=files, expected_commit=_HEAD
+    )[0]
+
+
+@pytest.mark.parametrize("expr", ["len(days) > 0", "len(days) == 0"])
+async def test_possible_slice_lengths_can_explain_a_failure(expr: str) -> None:
+    files = {
+        p: s.replace("days int", "days []string").replace("days < 0", expr)
+        for p, s in _FILES.items()
+    }
+    choice = await _selection(_QUERY)
+    assert (
+        choice.inspect_preview(_QUERY, sources=_catalog(files), texts=files, expected_commit=_HEAD)[
+            0
+        ]
+        == _PAIR
+    )

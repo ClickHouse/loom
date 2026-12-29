@@ -125,10 +125,28 @@ def _unwrapped(node: Node | None) -> Node | None:
     return node
 
 
-def _nil_guard(node: Node | None, field: str, *, either: bool = False) -> str:
+def _reads_callback(method: Node, field: str) -> bool:
+    # A local alias can hide the field from the condition. Check the read
+    # itself, excluding same-named method calls and indexed collections.
+    for node in _nodes(method, "selector_expression"):
+        if _child(node, "field") != field:
+            continue
+        parent = node.parent
+        if parent and (
+            (parent.type == "call_expression" and parent.child_by_field_name("function") == node)
+            or (
+                parent.type in {"index_expression", "slice_expression"}
+                and parent.child_by_field_name("operand") == node
+            )
+        ):
+            continue
+        return True
+    return False
+
+
+def _nil_guard(node: Node | None, field: str) -> str:
     expr = _unwrapped(node)
-    options = ("==", "!=") if either else ("==",)
-    if not expr or expr.type != "binary_expression" or _child(expr, "operator") not in options:
+    if not expr or expr.type != "binary_expression" or _child(expr, "operator") != "==":
         return ""
     left, right = (_unwrapped(expr.child_by_field_name(side)) for side in ("left", "right"))
     if left and left.type == "nil":
@@ -233,11 +251,17 @@ def _diagnostic(fn: Node, signature: Node, owner: str, words: set[str], observed
     obj, value = (_child(a, "name") for a in args)
     if not obj or not value or len({obj, value, "_"}) != 3:
         return False
-    # The report must also describe a distinction made by a guard.
+    # Both sides of a supported threshold must be possible for this type.
+    kind = _child(args[1], "type")
+    bound = ""
+    if kind in {"int", "int32", "int64"}:
+        bound = rf"(?: && {value} (?:[<>]=?|[!=]=) (?:0|[1-9][0-9]{{0,8}}))?"
+    elif kind == "string" or kind.startswith("[]"):
+        bound = rf"(?: && len\({value}\) (?:[!=]= 0|> 0|>= 1|< 1|<= 0))?"
     tests: set[str] = set()
     for step in steps[:-1]:
         match = re.fullmatch(
-            rf"!?{obj}\.(\w+)(?:\(\))?(?: && (?:len\({value}\)|{value}) (?:[<>]=?|[!=]=) \d+)?",
+            rf"!?{obj}\.(\w+)(?:\(\))?{bound}",
             _child(step, "condition"),
         )
         if not match or match[1] in tests:
@@ -307,9 +331,7 @@ def _matching_call(
     found = []
     checked_names: set[str] = set()
     for method in methods:
-        # Count the guard before verifying the method. A same-named field
-        # on another object can be used here without guarding a fallback.
-        if not any(_nil_guard(n, field, either=True) for n in _nodes(method, "binary_expression")):
+        if not _reads_callback(method, field):
             continue
         # An unrecognized guard cannot exclude a competing implementation.
         name = _fallback(method, owner.name, field)
