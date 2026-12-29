@@ -221,7 +221,8 @@ async def test_a_name_is_in_use_while_its_namespace_holds_a_source_key(
     """The in-use check reads the keys a content namespace's documents are sealed under, in
     place of the cell's document tables: a name with a key is held, and its org, and the
     name is free again once the namespace's erasure deleted its keys, though its directory
-    row and the address's keyless row stay."""
+    row and the address's keyless row stay. That keyless row still holds the org: the org
+    check counts any row."""
     monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
     org = unique_org("keys-in-use")
     await _namespace(org, "team")
@@ -235,6 +236,7 @@ async def test_a_name_is_in_use_while_its_namespace_holds_a_source_key(
         assert await source_keys.delete_namespace_keys(conn, org, ["team"]) == 1
     assert [r[0] for r in await _rows(org)] == ["team"]
     assert not await steps_pg.pg_holds_namespace(org, "team")
+    assert await steps_pg.pg_holds_org(org)
 
 
 async def test_a_key_row_whose_wrap_is_gone_is_an_error_not_an_erased_key(cell: str) -> None:

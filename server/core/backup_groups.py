@@ -283,7 +283,8 @@ def _in_a_group(table: str) -> bool:
     group either: the migration runner's tables, a provider change's copies and a
     restore's structure copies. Nor is a table content shards replace under the Postgres
     authority (`shard_replaced_tables.guarded`): its shards' own backups hold its rows."""
-    # Imported here: the settings import this module, and that one imports the settings.
+    # Imported here: the settings import this module, and shard_replaced_tables imports ch,
+    # which imports the settings.
     from server.core import shard_replaced_tables
 
     return (

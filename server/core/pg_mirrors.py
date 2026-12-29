@@ -118,7 +118,7 @@ def mirrored(table: str) -> bool:
 # -- which statements name a mirror -----------------------------------------------------
 
 
-def _names(sql: str, table: str, database: str) -> bool:
+def _names_table(sql: str, table: str, database: str) -> bool:
     alias, name = table.split(".", 1)
     if name not in sql:
         return False
@@ -128,7 +128,7 @@ def _names(sql: str, table: str, database: str) -> bool:
 def named(sql: str) -> list[str]:
     """The registered mirror tables `sql` names as a whole identifier."""
     database = ch_names.database()
-    return [t for t in _mirrors if _names(sql, t, database)]
+    return [t for t in _mirrors if _names_table(sql, t, database)]
 
 
 # A statement's leading whitespace and comments. ClickHouse takes `#` as a comment only

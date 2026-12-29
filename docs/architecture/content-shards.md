@@ -1629,8 +1629,9 @@ listing keeps every table.
 In place of these tables, the in-use checks of a name and of an org
 (`steps_pg.pg_holds_namespace`, `steps_pg.pg_holds_org`) read the keys a namespace's
 documents are sealed under, `loom.content_source_keys`: a name whose documents live only on
-its shard stays held until its erasure deletes them. They do not read the directory row,
-which outlives the name's content.
+its shard stays held until its erasure deletes them. The org check counts any row, so the
+keyless row an erasure keeps as its count holds the org until the org is deleted. Neither
+check reads the directory row, which outlives the name's content.
 
 ## The recall check
 
