@@ -3603,10 +3603,10 @@ an old lock state over a new one.
 principal's grant map holds nothing and no repository is served to `public`, so no read,
 label rule or audience reads through a stored public grant. A new one sent through an op
 is refused 403 `public_grants_off`, and a `public` a repository's operator entry names is
-stored and opens nothing. Each process keeps the switch as a grant-cache value, dropped where it
-changes and within `LOOM_ACL_WATERMARK_POLL_SECONDS` elsewhere; a switch that cannot be
-read counts as off and is never kept. Turning it on takes the authority a public grant
-takes (`authz.org_wide_admin`); any org admin turns it off.
+stored and opens nothing. Each process keeps the switch as a grant-cache value, dropped
+where it changes and within `LOOM_ACL_WATERMARK_POLL_SECONDS` elsewhere; a switch that
+cannot be read counts as off and is never kept. Turning it on takes the authority a public
+grant takes (`authz.org_wide_admin`); any org admin turns it off.
 
 **Unauthenticated routes.** Sign-up and password sign-in are rate-limited
 (`server/auth/attempts.py`) per client address (the connection's peer, which uvicorn

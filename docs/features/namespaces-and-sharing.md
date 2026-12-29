@@ -560,20 +560,21 @@ it, and a read for the audience `public` serves it
 ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)). The
 grant opens that collection alone, never a collection under it, and only to read.
 
-Public grants serve only while the org's public grants are on, and they are off for an
-org until an org admin turns them on (`org.set_public_grants`, or **Guardrails** on the
-dashboard). While they are off, a grant to `public` sent through an op (`grants.create`,
-`code.repo.set_access`) is refused with 403 `AUTH_INSUFFICIENT`,
-`reason: "public_grants_off"`, a `public` a repository's operator entry names is stored,
-and every public grant the org holds, on a collection or in a repository's audience
-grants, stays stored and opens nothing: no caller reads through it and a read for the audience `public` serves none of
-it. Turning them on serves those grants again, and turning them off withholds them again
-on every replica within `LOOM_ACL_WATERMARK_POLL_SECONDS`. A switch that cannot be read
-counts as off for the grants a caller reads through, and a grant asked while it cannot be
-read is refused with 503. In an org where the public holds a live grant, a read whose label
-scope holds removal entries, a write whose label is derived from its evidence, a declassify
-by lapsed entries, a label listing and a dry run of a grant or a label setting answer 503
-too: no removal entry is decided on a guess.
+Public grants serve only while the org's public grants are on, and they are off for an org
+until an org admin turns them on (`org.set_public_grants`, or **Guardrails** on the
+dashboard). While they are off, a new grant to `public` sent through an op
+(`grants.create`, or `code.repo.set_access` adding it) is refused with 403
+`AUTH_INSUFFICIENT`, `reason: "public_grants_off"`; a `public` that a repository's
+operator entry names is stored; and every public grant the org holds, on a collection or
+in a repository's audience grants, stays stored and opens nothing: no caller reads through
+it and a read for the audience `public` serves none of it. Turning them on serves those
+grants again, and turning them off withholds them again on every replica within
+`LOOM_ACL_WATERMARK_POLL_SECONDS`. A switch that cannot be read counts as off for the
+grants a caller reads through, and a grant asked while it cannot be read is refused
+with 503. In an org where the public holds a live grant, a read whose label scope holds
+removal entries, a write whose label is derived from its evidence, a declassify by lapsed
+entries, a label listing and a dry run of a grant or a label setting answer 503 too: no
+removal entry is decided on a guess.
 `org.public_grants` answers the switch (`enabled`, with `reason`, `updated_by` and
 `updated_at`) and how many collections and repositories hold a grant to `public`
 (`collections`, `repositories`, null when not counted), whether the switch serves them or

@@ -19,7 +19,7 @@ import pytest
 
 from server.code.app import repo_audience
 from server.code.app.index import audience_config as ac
-from server.code.domain.audience import entry_digest
+from server.code.domain.audience import Stored, entry_digest
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.code.store.index import code_repo_audience as store
@@ -208,16 +208,14 @@ def test_an_entry_naming_public_is_stored_while_the_org_s_public_grants_are_off(
         return False
 
     monkeypatch.setattr(public_grants, "_enabled", off)
-    _configure(monkeypatch, 1, _entry("app", ("group:eng", "public")))
+    configured = ("group:eng", "public")
+    _configure(monkeypatch, 1, _entry("app", configured))
     asyncio.run(ac.apply_once())
-    stored = store.stored(world.rows["app"])
-    assert (stored.grants, stored.source, stored.generation) == (
-        ("group:eng", "public"),
-        "config",
-        1,
+    assert store.stored(world.rows["app"]) == Stored(
+        configured, "config", 1, entry_digest("acme", "app", configured)
     )
-    assert [r["subject"]["to"] for r in world.audits] == [["group:eng", "public"]]
-    # the same org's switch refuses a grant to `public` sent through an op
+    assert [r["subject"]["to"] for r in world.audits] == [list(configured)]
+    # the switch reads off: `require_on`, which both ops that grant `public` call, refuses
     with pytest.raises(AuthInsufficientError) as refused:
         asyncio.run(public_grants.require_on("acme"))
     assert (refused.value.status_code, refused.value.to_detail()["reason"]) == (

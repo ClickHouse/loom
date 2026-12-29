@@ -27023,15 +27023,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       public grants open nothing on N until an org admin turns them on
       (`org.set_public_grants`). Meanwhile N refuses a new one sent through an op with
       403 `public_grants_off`, and stores a `public` a repository's operator entry
-      names, which opens nothing. N-1 neither reads nor writes the table and serves every public grant,
-      so while both builds run a public grant stays served on N-1 whatever the switch
-      says; the switch takes effect fleet-wide once no N-1 process is live, and N asks
-      for no fleet mark, since N-1 serving a grant it always served widens nothing. A
-      grant N-1 makes while the switch is off is stored and opens nothing on N. A
-      rollback leaves the table in place; N-1 ignores it and N reads it again on the
-      next upgrade. The switch is one row per org, written whole by its builder
-      (`tests/unit/test_org_public_grants.py`); the mixed-version gate turns the switch
-      on before it checks rule 867, and does not check this rule.
+      names, which opens nothing. N-1 neither reads nor writes the table and serves
+      every public grant, so while both builds run a public grant stays served on N-1
+      whatever the switch says; the switch takes effect fleet-wide once no N-1 process
+      is live, and N asks for no fleet mark, since N-1 serving a grant it always
+      served widens nothing. A grant N-1 makes while the switch is off is stored and
+      opens nothing on N. A rollback leaves the table in place; N-1 ignores it and N
+      reads it again on the next upgrade. The switch is one row per org, written whole
+      by its builder (`tests/unit/test_org_public_grants.py`); the mixed-version gate
+      turns the switch on before it checks rule 867, and does not check this rule.
 
 ## What checks them
 
