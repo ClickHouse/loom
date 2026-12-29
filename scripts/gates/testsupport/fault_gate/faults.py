@@ -168,7 +168,7 @@ class Runner:
         while True:
             erasures = self.wl.ledger.erasures[self.erasures_from :]
             sent = [e for e in erasures if e.state != "refused"]
-            states = [await self.wl.registered(e) or "" for e in sent]
+            states = [await self.wl.saga_status(e) or "" for e in sent]
             if erasures and all(states):
                 return {e.scope_type: s for e, s in zip(sent, states, strict=True)}
             if time.monotonic() > end:
@@ -414,7 +414,7 @@ class Runner:
         states: dict[str, str] = {}
         for e in [e for e in self.wl.ledger.erasures if e.contended]:
             for _ in range(20):  # the list goes to any server, the killed one too
-                if (state := await self.wl.registered(e)) is not None:
+                if (state := await self.wl.saga_status(e)) is not None:
                     break
                 await asyncio.sleep(0.2)
             states[e.scope_type] = "unknown" if state is None else state
@@ -871,18 +871,18 @@ def stop_times(
         stop = max(0.0, min(resumed) - min(refused)) if refused and resumed else 0.0
         met = [w for w in writes if w.sent <= healed and w.answered >= start]
         before = max((t for _, k, t in marks if k == "heal" and t < healed), default=0.0)
-        sent = [e for e in erasures if e.asked and before < e.asked <= healed]
+        asked = [e for e in erasures if e.asked and before < e.asked <= healed]
         out[fault] = {
             "stop_s": round(stop, 1),
             "5xx": codes,
             "acknowledged": sum(w.acknowledged() for w in met),
             "unknown_outcome": sum(w.unknown() for w in met),
             "refused": sum(not (w.acknowledged() or w.unknown()) for w in met),
-            "key_reads_judged": sum(start <= sent <= healed for sent in judged),
+            "key_reads_judged": sum(start <= at <= healed for at in judged),
             "erasures_taken_after_heal": [
-                e.scope_type for e in sent if e.accepted and e.accepted > healed
+                e.scope_type for e in asked if e.accepted and e.accepted > healed
             ],
-            "erasures_never_taken": [e.scope_type for e in sent if not e.accepted],
+            "erasures_never_taken": [e.scope_type for e in asked if not e.accepted],
         }
     return out
 

@@ -321,7 +321,7 @@ class Workload:
         self._newest: dict[Ident, int] = {}
         # Each memory key's writes.
         self._of_key: dict[Ident, list[Write]] = defaultdict(list)
-        # Each org's latest acknowledged memory writes, whose keys the readers read back.
+        # Each org's latest writes that stored a version, whose keys the readers read back.
         self._latest: dict[str, deque[Write]] = defaultdict(lambda: deque(maxlen=20))
         # When each read of a key that owed a version (oracle.owed_version) was sent.
         self.judged = array("d")
@@ -370,7 +370,8 @@ class Workload:
             if w.op in oracle.MEMORY_WRITES and w.stored_at_key():
                 if self.bounded:
                     self._newest[w.ident()] = max(w.version, self._newest.get(w.ident(), 0))
-                self._latest[w.org].append(w)
+                if w.version and w.op != "memory.delete":
+                    self._latest[w.org].append(w)
 
     async def write(self, op: schedule.Op, server: str | None = None) -> Answer | None:
         """The answer to `op`; None when an erasure's scope holds it (`blocked`)."""
@@ -794,7 +795,7 @@ class Workload:
                 await asyncio.sleep(2.0)
                 row = await self.listed(e, server)
                 if row:
-                    self._registered(e, row)
+                    self._note_saga(e, row)
                     self._cut(e, sent)
                     return
             if final or time.monotonic() > end:
@@ -822,7 +823,7 @@ class Workload:
         )
         return {"org": org, **body}
 
-    def _registered(self, e: Erasure, row: Mapping[str, Any]) -> None:
+    def _note_saga(self, e: Erasure, row: Mapping[str, Any]) -> None:
         """What names `e`'s saga and says when a server registered it: most scopes' requests
         answer once the saga ended, and a kill cuts that answer."""
         e.ref = str(row.get("erasure_id") or e.ref)
@@ -835,7 +836,7 @@ class Workload:
     def _seen(self, e: Erasure, body: Any) -> None:
         if not isinstance(body, dict):
             return
-        self._registered(e, body)
+        self._note_saga(e, body)
         state = str(body.get("status") or e.state)
         if state != "in_progress" and e.t_stop is None:
             e.t_stop = time.time()
@@ -855,14 +856,14 @@ class Workload:
             return None
         return next((r for r in _results(a.body) if r.get("reference") == f"fg-{e.id}"), {})
 
-    async def registered(self, e: Erasure) -> str | None:
+    async def saga_status(self, e: Erasure) -> str | None:
         """The status of `e`'s saga in erasure.list, noting when a server registered it, which
         the request's own answer says only once the saga ended; empty when the list does not
         name it, None when it was refused."""
         row = await self.listed(e)
         if not row:
             return None if row is None else ""
-        self._registered(e, row)
+        self._note_saga(e, row)
         return str(row.get("status") or "")
 
     async def follow(self, e: Erasure, server: str | None = None, until: float = 3600.0) -> None:

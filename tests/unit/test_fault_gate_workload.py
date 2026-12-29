@@ -812,7 +812,7 @@ async def test_half_of_the_key_reads_ask_for_a_latest_acknowledged_write(
     search = schedule.Op("memory.search", "fg-a", "ns-2", "u-2", "s-2", "s-2:k-1")
     assert load._aimed(search) is search
     written = [k for k in asked if k.startswith("w-")]
-    assert 70 <= len(written) <= 130 and set(written) == {f"w-{n}" for n in range(82, 99)}
+    assert 70 <= len(written) <= 130 and set(written) == {f"w-{n}" for n in range(81, 99)}
     assert len(load.judged) == len(written)
     for key, user in (("w-99", "u-1"), ("w-e", "u-9")):
         await load.read(schedule.Op("memory.get", "fg-a", "ns-1", user, "s-1", key))
