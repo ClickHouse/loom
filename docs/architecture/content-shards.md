@@ -683,20 +683,21 @@ count as nothing. A check starts only while the pass has as much time left as th
 check: one it has no time for is not run, its namespace stops, and a later pass reads that
 step again. Before a namespace's plan, the pass runs the checks that are due. So no step or
 plan is sent with less time than it has outside a supervised pass, a pass that runs out of
-time stops reading with time left for its checks and clears, only a check that runs longer
-than every check before it ends past the pass, and a namespace the pass stops at before its
-first step keeps its turn: the next pass starts at it. A pass with no time for a single
-step, under twice `ch_timeout_read_s` after the settle wait, reads nothing and notes a
-failure. A statement that fails stops that namespace's sweep for the pass, and the pass goes
-on with the next namespace. A pass that runs out of time in a first walk is followed by the
-next no later than `knowledge_content_recount_behind_interval_seconds` after it, even when a
-statement in it failed, as long as it moved a walk past a step. A walk through held steps
-does not bring the next pass sooner, and a pass reads such walks only after every first
-walk, since under steady writes a sooner read would hold their steps again. Any other pass
-that notes a failure, such as one whose every read or insert failed, is retried after
-`worker_partial_retry_s`, doubled for each further failing pass in a row, up to the
-interval. Each pass reports the corrections it held back (`held`), the steps it held
-(`held_steps`) and the oldest standing mark's age (`oldest_mark_s`).
+time after it has run a check stops reading with time left for its checks and clears, only a
+check that runs longer than every check before it ends past the pass, and a namespace the
+pass stops at before its first step keeps its turn: the next pass starts at it. A pass with
+no time for its first namespace's first step, under twice `ch_timeout_read_s` after the
+settle wait, reads nothing and notes a failure. A statement that fails stops that
+namespace's sweep for the pass, and the pass goes on with the next namespace. A pass that
+runs out of time in a first walk, before one of its steps or one of their checks, is
+followed by the next no later than `knowledge_content_recount_behind_interval_seconds` after
+it, even when a statement in it failed, as long as it moved a walk past a step. A walk
+through held steps does not bring the next pass sooner, and a pass reads such walks only
+after every first walk, since under steady writes a sooner read would hold their steps
+again. Any other pass that notes a failure, such as one whose every read or insert failed,
+is retried after `worker_partial_retry_s`, doubled for each further failing pass in a row,
+up to the interval. Each pass reports the corrections it held back (`held`), the steps it
+held (`held_steps`) and the oldest standing mark's age (`oldest_mark_s`).
 
 The corrections' deduplication token names the namespace, its mark's `ins_time`, the step's
 first read and the corrections, so a retried insert adds them once and no later read's

@@ -587,6 +587,23 @@ def _sent(fake: Recount, what: str) -> list[tuple[Any, ...]]:
     return [s[1:] for s in fake.sent if s[0] == what]
 
 
+def _timed_checks(monkeypatch: pytest.MonkeyPatch, fake: Recount, *took: float) -> list[float]:
+    """Each check takes the next of `took` seconds, the last one repeated; the list returned
+    gets the time each check ends."""
+    ended: list[float] = []
+    left = list(took)
+    written_since = fake.written_since
+
+    async def slow(*args: Any) -> bool:
+        found = await written_since(*args)
+        fake.now += left.pop(0) if len(left) > 1 else left[0]
+        ended.append(fake.now)
+        return found
+
+    monkeypatch.setattr(store, "written_since", slow)
+    return ended
+
+
 async def test_the_recount_writes_what_no_write_touched_then_clears_the_mark(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -800,16 +817,7 @@ async def test_a_step_starts_only_while_the_pass_has_time_for_the_checks_still_t
     fake = Recount(monkeypatch, _mark())
     fake.postings[2] = 2000
     w = -(-(1 << 64) // 20)
-    ended: list[float] = []
-    written_since = fake.written_since
-
-    async def slow(*args: Any) -> bool:
-        found = await written_since(*args)
-        fake.now += 2.0
-        ended.append(fake.now)
-        return found
-
-    monkeypatch.setattr(store, "written_since", slow)
+    ended = _timed_checks(monkeypatch, fake, 2.0)
     _, ctx = await _pass(time_left=30.0)
     # Six reads end at 1 to 6, and their checks run from 6 to 18. At 18, 7 s is left after
     # the settle wait, less 2 s for the next step's check: a seventh step, whose reads get
@@ -862,20 +870,11 @@ async def test_a_check_the_pass_has_no_time_for_stops_its_namespace(
 ) -> None:
     """Ten one-step namespaces and checks of 2.5 s, in an 18 s pass with a 6 s settle wait:
     the steps read before any check counts them, and a check starts only while the pass has
-    more time left than the longest check so far, so every check ends within the pass and
+    as much time left as the longest check so far, so every check ends within the pass and
     the namespaces whose checks do not fit keep their marks."""
     fake = Recount(monkeypatch, *(_mark(n) for n in range(2, 12)))
     monkeypatch.setattr(content_recount.settings, "knowledge_content_recount_settle_s", 6.0)
-    ended: list[float] = []
-    written_since = fake.written_since
-
-    async def slow(*args: Any) -> bool:
-        found = await written_since(*args)
-        fake.now += 2.5
-        ended.append(fake.now)
-        return found
-
-    monkeypatch.setattr(store, "written_since", slow)
+    ended = _timed_checks(monkeypatch, fake, 2.5)
     result, ctx = await _pass(time_left=18.0)
     # Seven reads end at 1 to 7. From 7 the checks run, 2.5 s each: at 17, 1 s is left, so
     # those of namespaces 6 to 8 are not run, and namespace 9 is not read.
@@ -883,6 +882,63 @@ async def test_a_check_the_pass_has_no_time_for_stops_its_namespace(
     assert ended == [9.5, 12.0, 14.5, 17.0]
     assert _sent(fake, "clear") == [(n,) for n in range(2, 6)] and result.recounted == 4
     assert json.loads(ctx.cursor) == {"after": [1, 1, 8], "sweeps": []}
+    assert ctx.behind and ctx.count == 0
+
+
+async def test_a_check_skipped_after_every_read_makes_the_pass_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three one-step namespaces and checks of 5 s, in an 18 s pass with a 6 s settle wait:
+    every step is read, and the last check has no time left to run, so the pass counts as
+    cut in that first walk and is behind."""
+    fake = Recount(monkeypatch, *(_mark(n) for n in range(2, 5)))
+    monkeypatch.setattr(content_recount.settings, "knowledge_content_recount_settle_s", 6.0)
+    ended = _timed_checks(monkeypatch, fake, 5.0)
+    _, ctx = await _pass(time_left=18.0)
+    # Three reads end at 1 to 3, and the checks of namespaces 2 and 3 end at 12 and 17: at
+    # 17, 1 s is left, so that of namespace 4 is not run.
+    assert _sent(fake, "read") == [(n, 0) for n in range(2, 5)]
+    assert ended == [12.0, 17.0] and _sent(fake, "clear") == [(2,), (3,)]
+    assert json.loads(ctx.cursor) == {"after": [1, 1, 4], "sweeps": []}
+    assert ctx.behind and ctx.count == 0
+
+
+async def test_a_first_walk_cut_at_a_check_keeps_the_pass_behind_when_a_held_walk_is_cut_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first walk of six ranges, then a walk through held steps, in a 30 s pass with checks
+    of 2 s but the second, of 13 s: before the second walk's plan, the third check has no
+    time left to run, and the second walk is cut too. The first walk's cut makes the pass
+    behind."""
+    fake = Recount(monkeypatch, _mark(2), _mark(3))
+    fake.postings[2] = 600
+    w = -(-(1 << 64) // 6)
+    ended = _timed_checks(monkeypatch, fake, 2.0, 13.0, 2.0)
+    _, ctx = await _pass(json.dumps({"sweeps": [[1, 1, 3, _AT_MS]]}), time_left=30.0)
+    # Six reads end at 1 to 6. At 6 the checks due run: the second ends at 21, and the 9 s
+    # left then is under 13 s.
+    assert _sent(fake, "read") == [(2, i * w) for i in range(6)]
+    assert ended == [8.0, 21.0]
+    sweep = [1, 1, 2, _AT_MS, [[2 * w, postings.LAST_TERM]], [], 0]
+    assert json.loads(ctx.cursor) == {"after": [1, 1, 2], "sweeps": [sweep, [1, 1, 3, _AT_MS]]}
+    assert ctx.behind and ctx.count == 0
+
+
+async def test_a_first_walk_cut_at_a_check_keeps_the_pass_behind_after_a_held_walk_was_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two one-step first walks, then a walk through held steps, in a 9 s pass with checks of
+    2.5 s: the reads stop before the walk through held steps, and the second check then has
+    no time left to run. The first walk's cut makes the pass behind."""
+    fake = Recount(monkeypatch, _mark(2), _mark(3), _mark(4))
+    ended = _timed_checks(monkeypatch, fake, 2.5)
+    _, ctx = await _pass(json.dumps({"sweeps": [[1, 1, 4, _AT_MS]]}), time_left=9.0)
+    # Two reads end at 1 and 2. At 2, the 2 s left after the settle wait does not cover two
+    # steps, so namespace 4 is cut. Namespace 2's check ends at 8.5, which leaves 0.5 s for
+    # that of namespace 3.
+    assert _sent(fake, "read") == [(2, 0), (3, 0)]
+    assert ended == [8.5] and _sent(fake, "clear") == [(2,)]
+    assert json.loads(ctx.cursor) == {"after": [1, 1, 3], "sweeps": [[1, 1, 4, _AT_MS]]}
     assert ctx.behind and ctx.count == 0
 
 
@@ -926,14 +982,7 @@ async def test_a_plan_and_a_step_get_half_of_what_the_checks_waiting_leave(
     and their own."""
     fake = Recount(monkeypatch, _mark(2), _mark(3))
     fake.postings[2] = 700
-    written_since = fake.written_since
-
-    async def slow(*args: Any) -> bool:
-        found = await written_since(*args)
-        fake.now += 2.0
-        return found
-
-    monkeypatch.setattr(store, "written_since", slow)
+    _timed_checks(monkeypatch, fake, 2.0)
     await _pass(time_left=40.0)
     # Namespace 2's seventh step is read from 18 to 19 after six checks. At 19, 16 s is
     # left after the settle wait, less that step's check and the next one: 12 s.
@@ -1078,7 +1127,8 @@ async def test_a_pass_cut_after_every_walk_failed_waits_the_partial_retry(
 ) -> None:
     """Every namespace's read fails, or every insert of its corrections is refused: the
     pass runs out of time in a first walk having moved none, so it is behind but waits the
-    supervisor's retry for a pass with a failed leg, not the behind interval."""
+    supervisor's retry for a pass with a failed leg, not the behind interval. It notes the
+    failed steps alone, since it had time for them."""
     from server.settings import settings
     from server.workers import registry, supervisor
 
@@ -1098,7 +1148,8 @@ async def test_a_pass_cut_after_every_walk_failed_waits_the_partial_retry(
 
         monkeypatch.setattr(store, "insert_term_counts", refused)
     result, ctx = await _pass(time_left=13.5)
-    assert len(_sent(fake, "read")) < len(marks) and ctx.count > 1
+    assert 1 < len(_sent(fake, "read")) < len(marks)
+    assert ctx.count == len(_sent(fake, "read"))
     assert result.corrections == result.recounted == 0
     assert ctx.behind and not ctx.behind_despite_failures
     assert supervisor.next_interval_seconds(spec, ctx, partial=True) == 3600

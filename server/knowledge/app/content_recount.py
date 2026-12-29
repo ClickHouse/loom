@@ -348,7 +348,8 @@ async def _check(item: _Step, result: Result) -> None:
 @dataclass
 class _Reads:
     """The pass's reads: the steps waiting for their checks, the longest step read and the
-    longest check run so far, and the namespace whose walk the time ran out in."""
+    longest check run so far, and the namespace whose walk the time ran out in, a first walk
+    if it ran out in any."""
 
     pending: deque[_Step]
     longest: float = 0.0
@@ -365,7 +366,7 @@ class _Reads:
             return
         if pass_context.time_left() < self.longest_check:
             ns.stopped = True
-            self.cut = self.cut or ns
+            self.cut_at(ns)
             return
         began = time.monotonic()
         try:
@@ -374,6 +375,12 @@ class _Reads:
             ns.stopped = True
             pass_context.note_failure(e, f"content namespace {ns.mark.ns_id}")
         self.longest_check = max(self.longest_check, time.monotonic() - began)
+
+    def cut_at(self, ns: _Marked) -> None:
+        """Note that the time ran out in the namespace's walk. The pass is behind when that
+        happens in any first walk, so a first walk's cut is kept."""
+        if self.cut is None or self.cut.retry:
+            self.cut = ns
 
     async def finish_due(self, result: Result) -> None:
         while self.pending and self.pending[0].due <= time.monotonic():
@@ -400,7 +407,7 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
     # The checks due run first: they may leave no time for the plan.
     await reads.finish_due(result)
     if not reads.has_room():
-        reads.cut = ns
+        reads.cut_at(ns)
         return False
     # The plan reads the namespace's whole `term_df` and corpus postings: it gets what a
     # step's reads get, never less than the read class's.
@@ -417,7 +424,7 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
         if ns.stopped:
             break
         if not reads.has_room():
-            reads.cut = ns
+            reads.cut_at(ns)
             break
         pass_context.check_stop()
         began = time.monotonic()
@@ -466,9 +473,9 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
             last = ns
             pass_context.note_failure(e, f"content namespace {ns.mark.ns_id}")
         _leave_cursor(order, last)
-    if reads.cut is not None and not reads.longest:
-        # A pass with no time for a single step reads nothing, and so will the next ones
-        # unless a setting changes: noted, so that it shows.
+    if reads.cut is order[0] and not reads.longest:
+        # A pass with no time for its first namespace's first step reads nothing, and so
+        # will the next ones unless a setting changes: noted, so that it shows.
         pass_context.note_failure(
             TimeoutError("a step needs twice ch_timeout_read_s left after the settle wait"),
             "content recount pass",
