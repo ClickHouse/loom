@@ -14,8 +14,10 @@ and one of an id a namespace erasure retired is deleted unsent; the settled rows
 the org's backlog, the writer's rows under the serving model or, while this process cannot
 embed that model, under the model a switch moves to; a model this process cannot embed with,
 a writer's batch still landing, an org whose model calls are held and an org past its daily
-budget or whose spend cannot be read hold no other chunk back; an embedder that fails leaves
-every unsent row queued; a pass leaves out a shard a restore replaced.
+budget or whose spend cannot be read hold no other chunk back; an org's spend is read again
+once `content_embed_budget_read_seconds` passed; an embedder that fails leaves every unsent
+row queued; a pass leaves out a shard a restore replaced and holds each other shard's lease
+with `content_embed_drain_lease_ttl_seconds` to live.
 tests/integration/test_embed_drain_pg.py runs the statements on a shard and Postgres."""
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from typing import Any
 
 import pytest
 
-from server.core import content_directory, embed_controls, leases, org_registry, pg
+from server.core import content_directory, embed_controls, leases, org_registry, pg, ttl_cache
 from server.core.content_directory import Entry, Resolution
 from server.core.errors import ProviderUnavailableError
 from server.embedding import EmbedderInputTooLarge
@@ -49,6 +51,7 @@ from server.knowledge.store.embed_queue import Cursor, QueueRow, VersionKey
 from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
+from tests.unit.clock_fake import ManualClock
 
 SERVING = "prefix:4:m"
 NEW = "prefix:2:m"
@@ -1149,6 +1152,30 @@ async def test_an_org_whose_spend_cannot_be_read_waits_alone(
     assert failures and set(failures) == {"content embedding budget"}
 
 
+@pytest.mark.parametrize("seconds", [5.0, 300.0])
+async def test_an_orgs_spend_is_read_again_once_the_budget_read_seconds_passed(
+    seconds: float, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read of an org's spend answers its budget check for
+    `content_embed_budget_read_seconds`, here below and above the default: the tokens another
+    process sent since count from the read after them."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(ttl_cache, "time", clock)
+    monkeypatch.setattr(embed_drain, "datetime", _At)
+    monkeypatch.setattr(settings, "content_embed_budget_read_seconds", seconds)
+    world.place(ACME, "team", 11, SERVING)
+    embed_controls.set_controls("acme", embed_controls.Controls(daily_tokens=10))
+    assert not await embed_drain.budget_spent("acme")
+    # Another process's call: its tokens are on the shard and not in this process's count.
+    world.metering.append(
+        {"org_id": 7, "ns_id": 11, "metric": store.tokens_metric("m"), "value": 10}
+    )
+    clock.advance(seconds - 1)
+    assert not await embed_drain.budget_spent("acme") and world.places == ["acme"]
+    clock.advance(1)
+    assert await embed_drain.budget_spent("acme") and world.places == ["acme", "acme"]
+
+
 async def test_a_shard_another_process_drains_is_passed_over(
     world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1162,3 +1189,23 @@ async def test_a_shard_another_process_drains_is_passed_over(
 
     monkeypatch.setattr(leases, "cluster_lease", busy)
     assert (await embed_drain.drain([1])).batches == 0 and len(world.queue) == 1
+
+
+async def test_each_shards_drain_lease_lives_the_configured_seconds(
+    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass holds each shard's lease with `content_embed_drain_lease_ttl_seconds` as its
+    time to live, and drains under it."""
+    world.place(ACME, "team", 11, SERVING)
+    world.write("acme", "team", "doc://a", ["words"])
+    taken: list[tuple[str, float]] = []
+
+    @contextlib.asynccontextmanager
+    async def lease(name: str, *, ttl_s: float) -> AsyncIterator[object]:
+        taken.append((name, ttl_s))
+        yield object()
+
+    monkeypatch.setattr(leases, "cluster_lease", lease)
+    monkeypatch.setattr(settings, "content_embed_drain_lease_ttl_seconds", 45)
+    assert (await embed_drain.drain([1, 2])).landed == 1 and world.queue == {}
+    assert sorted(taken) == [(f"{embed_drain.LEASE}:1", 45), (f"{embed_drain.LEASE}:2", 45)]

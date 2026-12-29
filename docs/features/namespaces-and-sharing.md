@@ -560,6 +560,41 @@ it, and a read for the audience `public` serves it
 ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)). The
 grant opens that collection alone, never a collection under it, and only to read.
 
+Public grants serve only while the org's public grants are on, and they are off for an org
+until an org admin turns them on (`org.set_public_grants`, or **Guardrails** on the
+dashboard). While they are off, a new grant to `public` sent through an op
+(`grants.create`, or `code.repo.set_access` adding it) is refused with 403
+`AUTH_INSUFFICIENT`, `reason: "public_grants_off"`; a `public` that a repository's
+operator entry names is stored; and every public grant the org holds, on a collection or
+in a repository's audience grants, stays stored and opens nothing: no caller reads through
+it and a read for the audience `public` serves none of it. Turning them on serves those
+grants again, and turning them off withholds them again on every replica within
+`LOOM_ACL_WATERMARK_POLL_SECONDS`. Either way the removal entries that depend on what the
+public reads are decided again: turning them off lapses the `public` entries of the places
+those grants reach, and turning them on lapses the `everyone` and `org_readable` entries of
+a place the public then reaches, so some rows written from other places are hidden from
+readers who do not hold those places until the switch is turned back
+([lapsed removals](../architecture/labels.md#lapsed-removals)). A switch that cannot be
+read counts as off for the grants a caller reads through, and a grant asked or a count of
+who reads a place while it cannot be read is refused with 503. In an org where the public
+holds a live grant on a collection, or a repository's stored audience grants name
+`public`, a read whose label scope holds removal entries, a write whose label is derived
+from its evidence, a declassify by lapsed entries, a label listing and a dry run of a
+grant or a label setting answer 503 too: no removal entry is decided on a guess.
+
+`org.public_grants` answers the switch (`enabled`, with `reason`, `updated_by` and
+`updated_at`) and counts the grants to `public` as stored, whether the switch serves them
+or not: `collections`, the collections that hold a live grant to `public`, and
+`repositories`, the repositories whose stored audience grants name it, a restricted
+repository's too though it serves none; either is null when it could not be counted. An
+org admin reads and turns off the switch; turning it on takes an org admin on a token
+their principal uses themselves, or a platform admin, as a public grant does.
+
+```bash
+loom call org.public_grants org=acme
+loom call org.set_public_grants org=acme enabled=true reason="partner handbook"
+```
+
 An admin of the collection who is also an org admin grants it, on a shared collection that
 is not restricted, as `viewer`. An admin of the collection who is not an org admin is
 refused with 403 `reason: "public_grant_admin"`, and anyone who is not an admin of the
@@ -567,9 +602,10 @@ collection is answered as for a collection that does not exist, an org admin wit
 grant there too: it grants itself admin there first. A restricted collection is
 refused with 422 `reason: "public_grant_restricted"`, any role but `viewer` with 422
 `reason: "public_grant_role"`, and a grant that lists `field_classes` with 422
-`reason: "public_grant_field_classes"`: the public reads no field class unmasked. Until
-every live replica reads public grants, the call answers 503 `OVERLOADED` with
-`reason: "rollout_incomplete"`.
+`reason: "public_grant_field_classes"`: the public reads no field class unmasked. An admin
+the checks above admit is refused with `public_grants_off` while the org's public grants
+are off, so the refusal tells no one else the switch. Until every live replica reads
+public grants, the call answers 503 `OVERLOADED` with `reason: "rollout_incomplete"`.
 
 The grant takes two calls. The first, with `dry_run: true` or without `preview_sha256`,
 grants nothing: it answers `granted: false` and a `preview` of what the grant opens and
@@ -612,24 +648,31 @@ covers the removal entries of places the caller reads, and a reader could test a
 place against it. A rotation of the root secret refuses the confirm of a dry run made
 before it with `preview_required`.
 
-On the dashboard, a collection's **Share** in [Documents](dashboard.md#documents) offers
-**Grant readable outside the org…** to an admin of the collection who is also an org admin,
-and to a platform admin; anyone else sees it disabled, with the reason. While the dialog
-has read only part of a long grants list, it is disabled for everyone, saying so, since a
-grant to the public among the unread ones would be granted again. It runs the dry run and
-shows its counts: the items with no removal entry and the rows that become readable outside
-the org, the other items you read, whose removal entries can withhold them, the sources
-that write into it, and the places whose rows stay withheld, each place's rows split by
-whether they were written from places shared with everyone in the org or from code
-everyone in the org reads. **Confirm** sends the dry run's hash. A confirm refused with
-`preview_changed` reads "Access changed since the dry run. Run it again.", one refused with
-`preview_required` "The dry run expired. Run it again.", and **Dry run** takes it again.
-The dialog reads the members again after each dry run and confirm, answered or refused: a
+On the dashboard, a collection's **Share** in [Documents](dashboard.md#documents) shows
+**Grant readable outside the org…** while the org's public grants are on, to whoever reads
+that switch, an org admin or a platform admin. It is offered to an admin of the collection
+who is also an org admin, and to a platform admin; an org admin who is not the collection's
+admin sees it disabled, with the reason. While the switch is off the control is not shown,
+and `public` typed in the add field says that public grants are off for the org and that
+an org admin turns them on in Guardrails. While the switch is read, or when its read
+failed, the control is not shown either, and `public` typed after a failed read says the
+switch could not be read. While the dialog has read only part of a long grants list, it
+is disabled for everyone, saying so, since a grant to the public among the unread ones
+would be granted again. It runs the dry run and shows its counts: the items with no
+removal entry and the rows that become readable outside the org, the other items you
+read, whose removal entries can withhold them, the sources that write into it, and the
+places whose rows stay withheld, each place's rows split by whether they were written
+from places shared with everyone in the org or from code everyone in the org reads.
+**Confirm** sends the dry run's hash. A confirm refused with `preview_changed` reads
+"Access changed since the dry run. Run it again.", one refused with `preview_required`
+"The dry run expired. Run it again.", and **Dry run** takes it again. The dialog reads
+the members again after each dry run and confirm, answered or refused: a
 dry run answers its counts even when another admin granted the collection to the public
 before it, and that grant then shows in the list in place of the control. A server a
 release behind refuses the dry run and grants nothing, and the dialog says the grant was not
-applied. The members list shows the grant as **Public: readable outside the org**, with no
-role or field classes to change.
+applied. The members list shows the grant as **Public: readable outside the org** once it
+read the switch on, and otherwise as "Public: readable outside the org while the org's
+public grants are on", with no role or field classes to change.
 
 An agent does not grant `public`: over MCP a `grants.create` naming it is refused with
 `OP_NOT_ON_MCP`, and the refusal names the dashboard's control and the command line. A
@@ -1829,13 +1872,15 @@ The `discussion_decision` kind lists the decisions of the last 30 days that wait
 reviewer, as
 [`decision.review_queue`](tasks-and-decisions.md#decisions-that-wait-for-review) lists
 them by default, newest first: a decision with a pending proposed revision, a decision
-mined from a meeting, a chat conversation, an email thread, an issue or a document that
-no person confirmed yet, and a decision whose owner or decision maker no person confirmed,
-recorded ones included. Readers are served a mined decision no person confirmed as
-unconfirmed. Each one is an entry: `target_kind` is `memory`, `target_key` and `label`
-the decision's key, `ref` its memory id, which `decision.review` takes, `agent` its
-writer (`loom-decisions` for a mined one), `state` the first kind it waits for
-(`proposed_revision`, `unconfirmed` or `people_lead`) and `revision` null.
+whose kept version a narrowing stated again from the collection's other sources (at
+every date), a decision mined from a meeting, a chat conversation, an email thread, an
+issue or a document that no person confirmed yet, and a decision whose owner or decision
+maker no person confirmed, recorded ones included. Readers are served a mined decision no
+person confirmed as unconfirmed. Each one is an entry: `target_kind` is `memory`,
+`target_key` and `label` the decision's key, `ref` its memory id, which `decision.review`
+takes, `agent` its writer (`loom-decisions` for a mined one), `state` the first kind it
+waits for (`proposed_revision`, `returned`, `unconfirmed` or `people_lead`) and
+`revision` null.
 `waiting_since` is when it was said: the item's time, the revision's statement or the
 version's. An entry carries no quote and no outcome.
 

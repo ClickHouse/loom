@@ -67,6 +67,17 @@ async def _listed(suite: Suite, token: str) -> dict[str, dict[str, Any]]:
     return {row["namespace"]: row for row in r.json()["repos"]}
 
 
+async def _public_grants(suite: Suite, token: str, enabled: bool) -> None:
+    """Turn the org's public grants on or off, as its org admin `token`: this process
+    applies the change at once."""
+    r = await suite.client.post(
+        "/v1/org.set_public_grants",
+        json={"org": suite.org, "enabled": enabled, "reason": "test"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert r.status_code == 200, r.text[:400]
+
+
 async def _maintained(suite: Suite, classification: str) -> tuple[Repository, str]:
     repo = await suite.repository(classification, ("approval", "approval", "approval"))
     await suite.grant(repo.trunk, "dana", "admin")
@@ -243,9 +254,9 @@ async def test_a_maintainer_s_change_keeps_the_configuration_generation_it_repla
 
 
 async def test_public_needs_an_org_admin_and_a_confirmed_dry_run(suite: Suite) -> None:
-    """Fails when `public` is stored without the hash of a dry run taken again, or when a
-    restriction, or an opening of a repository another restriction left it on, leaves it
-    stored."""
+    """Fails when `public` is taken while the org's public grants are off, is stored
+    without the hash of a dry run taken again, or when a restriction, or an opening of a
+    repository another restriction left it on, leaves it stored."""
     from server.code.store.index import code_repo_audience
 
     repo, dana = await _maintained(suite, "standard")
@@ -254,6 +265,10 @@ async def test_public_needs_an_org_admin_and_a_confirmed_dry_run(suite: Suite) -
 
     await suite.grant(repo.trunk, "alice", "admin")
     alice = suite.token("alice", [repo.trunk], ["admin", "org_admin"])
+    off = await suite.call(alice, repo.trunk, audience_grants=["public"])
+    assert off.status_code == 403, off.text[:300]
+    assert off.json()["detail"]["reason"] == "public_grants_off"
+    await _public_grants(suite, alice, True)
     shown = await suite.ok(alice, repo.trunk, audience_grants=["public"])
     preview = shown["audience_preview"]
     assert preview["namespaces"] == [repo.trunk, repo.b3]
@@ -410,7 +425,8 @@ async def test_a_search_over_several_repositories_serves_what_each_audience_read
     and B (standard, served to no audience) searches all three. Fails when an audience is
     served a repository it does not read, refuses the whole search for one it does not
     read (named first, or the deployment's default namespace), or counts the withheld
-    repositories' matches wrong."""
+    repositories' matches wrong; and when B, served to `public`, is served to it while
+    the org's public grants are off."""
     from server.auth import sharing
     from server.code.app.index import repo_registry
     from server.settings import settings
@@ -445,8 +461,14 @@ async def test_a_search_over_several_repositories_serves_what_each_audience_read
     # a withheld repository named first, as `namespace` too, is counted, not refused
     assert _served(await _search(suite, tia, [s, a, b], audience="group:g")) == ([a], 5)
 
+    await _public_grants(suite, alice, True)
     preview = (await suite.ok(alice, b, audience_grants=["public"]))["audience_preview"]
     await suite.ok(alice, b, audience_grants=["public"], preview_sha256=preview["preview_sha256"])
+    assert await under("public") == ([b], 2)
+    # while the org's public grants are off the stored grant serves no one
+    await _public_grants(suite, alice, False)
+    assert await under("public") == ([], 5)
+    await _public_grants(suite, alice, True)
     assert await under("public") == ([b], 2)
     # the deployment's default namespace, which `public` does not read, refuses nothing
     monkeypatch.setattr(settings, "code_namespace", a)

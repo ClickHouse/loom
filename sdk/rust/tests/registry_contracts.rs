@@ -16681,6 +16681,88 @@ fn org_model_calls() {
     );
 }
 #[test]
+fn org_set_public_grants() {
+    let value: clickhouse_loom::OrgSetPublicGrantsInput =
+        serde_json::from_str("{\"org\":\"sample\",\"enabled\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgPublicGrantsOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"enabled\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_public_grants:audience"
+    );
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.set_public_grants:reason"
+    );
+    assert_eq!(
+        encoded["updated_by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.set_public_grants:updated_by"
+    );
+    assert_eq!(
+        encoded["updated_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_public_grants:updated_at"
+    );
+    assert_eq!(
+        encoded["collections"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_public_grants:collections"
+    );
+    assert_eq!(
+        encoded["repositories"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_public_grants:repositories"
+    );
+}
+#[test]
+fn org_public_grants() {
+    let value: clickhouse_loom::OrgPublicGrantsInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgPublicGrantsOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"enabled\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.public_grants:audience"
+    );
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.public_grants:reason"
+    );
+    assert_eq!(
+        encoded["updated_by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.public_grants:updated_by"
+    );
+    assert_eq!(
+        encoded["updated_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.public_grants:updated_at"
+    );
+    assert_eq!(
+        encoded["collections"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.public_grants:collections"
+    );
+    assert_eq!(
+        encoded["repositories"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.public_grants:repositories"
+    );
+}
+#[test]
 fn org_register_ontology() {
     let value: clickhouse_loom::OrgRegisterOntologyInput =
         serde_json::from_str("{\"org\":\"sample\",\"kind\":\"entity_type\",\"name\":\"sample\"}")

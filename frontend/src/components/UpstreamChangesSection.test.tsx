@@ -87,6 +87,9 @@ const decided: KindState = { kind: "decision", status: "decided", status_by: "",
 const hypothesisRow = (value: unknown): MemoryById => ({
   found: true,
   memory_id: "u-h",
+  agent: "a",
+  user_id: "-",
+  session_id: "-",
   namespace: "team",
   memory_key: "hyp:x",
   value,
@@ -387,6 +390,19 @@ describe("the drawer's Upstream changes section", () => {
     await userEvent.click(screen.getByRole("button", { name: ASIDE }));
     expect(toast).toHaveBeenCalledWith(errorLine(refusal), "error");
     expect(onStateChanged).not.toHaveBeenCalled();
+  });
+
+  it("reads an excerpt again in a restored namespace with the same ID", async () => {
+    vi.mocked(getMemoryById)
+      .mockResolvedValueOnce(hypothesisRow("First note"))
+      .mockResolvedValueOnce({ ...hypothesisRow("Restored note"), namespace: "restored" });
+    const before = section({ changes: [refuted] });
+    expect(await screen.findByText(/Rests on "First note"/)).toBeVisible();
+    before.unmount();
+    section({ changes: [refuted], scope: { org: "acme", namespace: "restored" } });
+    expect(await screen.findByText(/Rests on "Restored note"/)).toBeVisible();
+    expect(screen.queryByText(/First note/)).toBeNull();
+    expect(getMemoryById).toHaveBeenCalledTimes(2);
   });
 
   it("prints the line's note once the upstream's text is read, busy until then", async () => {

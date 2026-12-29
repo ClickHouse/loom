@@ -47,8 +47,10 @@ _IN_PROGRESS = "IDEMPOTENT_IN_PROGRESS"
 # The words a claim's `features` sends: a qualification turn of a mirrored source puts the
 # access probe its `qualify` names, one may qualify a revision of a spec the worker holds
 # beside the assigned one, and a turn of a mirrored mail source reports each mailbox's
-# members and sends each thread with them once the server lists `mail_terms`, so the
-# server holds the thread's list to that report.
+# members in its last commit and sends each thread with its mailbox's list once the server
+# lists `mail_terms`. While every live process runs the member check, the server writes a
+# mirrored mail source's thread of a turn whose claim listed `mail_members` only when its
+# list hashes to its mailbox's latest report, when that listing was complete.
 QUALIFY_CANARY = "qualify_canary"
 QUALIFY_REVISION = "qualify_revision"
 MAIL_MEMBERS = "mail_members"

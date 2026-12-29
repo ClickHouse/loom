@@ -54,12 +54,19 @@ VIAS = ("decision.review", "memory.verify", "stewardship.review", "upgrade")
 # The origins of the decisions the extractor mines from a source's documents.
 MINED_ORIGINS = ("meeting", "chat", "email", "issue", "document")
 # What a reviewer settles on a decision, in the order a row names its first: a pending
-# proposed revision, an unconfirmed mined decision, an owner or decision maker no person
-# confirmed, an open decision whose owner left.
-REVIEW_KINDS = ("proposed_revision", "unconfirmed", "people_lead", "owner_inactive")
+# proposed revision, a version a narrowing stated again from the collection's sources
+# while its kept text moved to a decision of the mirror, an unconfirmed mined decision,
+# an owner or decision maker no person confirmed, an open decision whose owner left.
+REVIEW_KINDS = (
+    "proposed_revision",
+    "returned",
+    "unconfirmed",
+    "people_lead",
+    "owner_inactive",
+)
 # The kinds the queue lists with no `kind` filter; a decision whose owner left is counted
 # and listed by its owner's own entry.
-DEFAULT_KINDS = REVIEW_KINDS[:3]
+DEFAULT_KINDS = REVIEW_KINDS[:4]
 # The people fields whose basis makes a lead: a due date alone is no person to check.
 LEAD_FIELDS = ("decision_maker", "owner")
 # The `detail.reason` values decision.review answers; their sentences are
@@ -548,14 +555,21 @@ def people_lead(people: People | None) -> bool:
 
 
 def row_kinds(
-    *, unconfirmed: bool, lead: bool, proposed: bool, owner_inactive: bool
+    *,
+    unconfirmed: bool,
+    lead: bool,
+    proposed: bool,
+    owner_inactive: bool,
+    returned: bool = False,
 ) -> tuple[str, ...]:
     """The review kinds a decision holds, in REVIEW_KINDS order, the first the one a row
-    names: a pending proposed revision, the unconfirmed state of a mined decision
+    names: a pending proposed revision, an active version a narrowing stated again that
+    no person confirmed since (`returned`), the unconfirmed state of a mined decision
     (`unconfirmed_kind`), a people lead (`people_lead`), an open decision whose owner
     left."""
     held = {
         "proposed_revision": proposed,
+        "returned": returned,
         "unconfirmed": unconfirmed,
         "people_lead": lead,
         "owner_inactive": owner_inactive,
@@ -825,6 +839,7 @@ __all__ = [
     "NOT_PARTICIPANT",
     "NO_PARTICIPANT_EMAILS",
     "PEOPLE_FIELDS",
+    "PERSON_ACTIONS",
     "PERSON_REQUIRED",
     "PROPOSAL_ACTIONS",
     "PROPOSED_REVISION_STALE",

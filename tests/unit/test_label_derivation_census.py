@@ -326,11 +326,13 @@ NOT_STORING: dict[str, str] = {
     "org.model_calls": _READS,
     "org.owner.set": _ORG,
     "org.plan_ontology": _READS,
+    "org.public_grants": _READS,
     "org.register_ontology": "stores an org layer's term in loom.namespace_ontology",
     "org.set_inherited_ontology": (
         "stores the org layer's choices over seed terms in loom.namespace_ontology"
     ),
     "org.set_model_calls": _ORG,
+    "org.set_public_grants": _ORG,
     "org.sso.set": _ORG,
     "org.update": _ORG,
     "person.alias_add": "stores a person's alias in loom.person_aliases, no content",
