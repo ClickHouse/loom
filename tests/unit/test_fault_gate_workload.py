@@ -854,7 +854,7 @@ async def test_half_of_the_key_reads_ask_for_a_latest_acknowledged_write(
 
     async def call(_url: str, _op: str, body: dict[str, Any], **_: Any) -> Answer:
         asked.append(body["memory_key"])
-        return Answer(200, {"found": True, "version": 1})
+        return Answer(200, {"found": True, "version": 1, "rows": [{"version": 1}]})
 
     monkeypatch.setattr(load.client, "call", call)
     for name in oracle.KEY_READS * 100:
@@ -867,6 +867,28 @@ async def test_half_of_the_key_reads_ask_for_a_latest_acknowledged_write(
     for key, user in (("w-99", "u-1"), ("w-e", "u-9")):
         await load.read(schedule.Op("memory.get", "fg-a", "ns-1", user, "s-1", key))
     assert len(load.judged) == len(written)
+    # The oracle skips a read whose key's scope is erased after it, so it counts no more.
+    load.ledger.erasures.append(Erasure(2, "user_id", "fg-a", "u-1", time.time() + 1))
+    assert load.judged == []
+    await load.client.close()
+
+
+async def test_a_read_of_a_scope_the_kill_phase_erases_does_not_end_the_wait_for_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+
+    async def call(*_: Any, **__: Any) -> Answer:
+        return Answer(200, {"found": True, "version": 1})
+
+    monkeypatch.setattr(load.client, "call", call)
+    org, user = schedule.during_scopes("F5")["user_id"]
+    for who, beside in ((user, False), ("u-1", True)):
+        w = load._write("memory.set", org, "ns-1", "k", user_id=who, session_id="s-1")
+        w.version, w.sent = 1, time.time()
+        load._record(w, Answer(200, {}))
+        await load.read(schedule.Op("memory.get", org, "ns-1", who, "s-1", "k"))
+        assert load.judged and load.judged_beside("F5") == beside
     await load.client.close()
 
 

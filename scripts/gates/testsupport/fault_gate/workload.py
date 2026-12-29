@@ -346,8 +346,9 @@ class Workload:
         self._of_key: dict[Ident, list[Write]] = defaultdict(list)
         # Each org's latest writes that stored a version, whose keys the readers read back.
         self._latest: dict[str, deque[Write]] = defaultdict(lambda: deque(maxlen=20))
-        # When each read of a key that owed a version (oracle.owed_version) was sent.
-        self.judged = array("d")
+        # A write's id -> it, and when each read that found its key and owed its version
+        # (oracle.owed_version) was sent.
+        self._owed: dict[int, tuple[Write, array[float]]] = {}
         # The ledger's writes `_check_preload` has passed.
         self._checked = 0
 
@@ -576,8 +577,9 @@ class Workload:
         self._count_unanswered(op.op, a)
         if 200 <= a.status < 300:
             r.hits, r.found, r.short = self._hits(op, a.body)
-            if self._owes(r):
-                self.judged.append(r.sent)
+            # One that found no key fails the run or is excused, so it proves nothing here.
+            if r.found and (w := self._owes(r)) is not None:
+                self._owed.setdefault(w.id, (w, array("d")))[1].append(r.sent)
         if not self.bounded or self._judgeable(r):
             self.ledger.reads.append(r)
         else:
@@ -586,9 +588,28 @@ class Workload:
     async def _read_drawn(self, op: schedule.Op) -> None:
         await self.read(self._aimed(op))
 
-    def _owes(self, r: Read) -> bool:
+    def _owes(self, r: Read) -> Write | None:
         ws = self._of_key.get(r.asked, []) if r.asked is not None else []
-        return oracle.owed_version(ws, r, self.ledger.erasures) is not None
+        return oracle.owed_version(ws, r, self.ledger.erasures)
+
+    @property
+    def judged(self) -> list[float]:
+        """When each read of a key that the oracle judges for its version was sent. One of a
+        write that an erasure asked for since may have removed is not judged."""
+        erasures = self.ledger.erasures
+        return [
+            at for w, sent in self._owed.values() if not oracle.gone(w, erasures) for at in sent
+        ]
+
+    def judged_beside(self, fault: str) -> bool:
+        """Whether a read is judged whose write lies in no scope that `fault` erases."""
+        scopes = schedule.during_scopes(fault)
+        soon = [
+            Erasure(0, kind, self.org(org), value, math.inf)
+            for kind, (org, value) in scopes.items()
+        ]
+        erasures = [*self.ledger.erasures, *soon]
+        return any(not oracle.gone(w, erasures) for w, _ in self._owed.values())
 
     def _aimed(self, op: schedule.Op) -> schedule.Op:
         """Half of the reads of a key ask for one of its org's latest acknowledged writes, so a
@@ -600,7 +621,7 @@ class Workload:
         # Not one deleted or erased since: a read of its key owes no version.
         latest = self._latest[op.org]
         for w in self.rng.sample(latest, len(latest)):
-            if self._owes(Read(0, op.op, op.org, now, now, asked=w.ident())):
+            if self._owes(Read(0, op.op, op.org, now, now, asked=w.ident())) is not None:
                 return schedule.Op(op.op, op.org, w.namespace, w.user_id, w.session_id, w.key)
         return op
 

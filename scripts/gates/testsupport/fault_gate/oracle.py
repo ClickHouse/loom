@@ -722,7 +722,8 @@ def _covered_after_done(
                     report.add("I2", ref, f"served {s} after erasure {e.id} completed")
 
 
-def _gone(w: Write, erasures: Sequence[Erasure]) -> bool:
+def gone(w: Write, erasures: Sequence[Erasure]) -> bool:
+    """Whether `w` is a delete or one of `erasures` may have removed what it stored."""
     return w.op == "memory.delete" or any(e.covers(w) or e.overlaps(w) for e in erasures)
 
 
@@ -731,7 +732,7 @@ def owed_version(ws: Sequence[Write], r: Read, erasures: Sequence[Erasure]) -> W
     pass. None when no version was acknowledged before it, or a delete or an erasure may have
     removed the row."""
     w = _floor(ws, r)
-    if w is None or _gone(w, erasures) or (not r.found and _deleted_since(ws, w, r)):
+    if w is None or gone(w, erasures) or (not r.found and _deleted_since(ws, w, r)):
         return None
     return w
 
@@ -755,7 +756,7 @@ def _monotonic(
         return
     for hit in r.hits:
         w = _floor(by_ident.get(hit.ident(), []), r)
-        if w is None or _gone(w, erasures):
+        if w is None or gone(w, erasures):
             continue
         if hit.version and hit.version < w.version:
             report.add("I1", ref, f"hit {hit.key} at {hit.version} after version {w.version}")

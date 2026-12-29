@@ -329,12 +329,13 @@ class Runner:
             self.report["unproven"].append("F2.drop: no guarded insert met it in a minute")
         await self.ch_pass()
 
-    async def wait_judged(self) -> None:
-        """Until a read owed an acknowledged version was answered, a minute at most: Lite's
-        one process dies soon after the readers start, and none answers after it, so the few
-        reads before the kill are the run's. A run without one is reported (`unproven`)."""
+    async def wait_judged(self, fault: str) -> None:
+        """Until a read owed an acknowledged version that `fault` does not erase, a minute at
+        most: Lite's one process dies soon after the readers start, and none answers after
+        it, so the few reads before the kill are the run's. A run without one is reported
+        (`unproven`)."""
         for _ in range(600):
-            if self.wl.judged:
+            if self.wl.judged_beside(fault):
                 return
             await asyncio.sleep(0.1)
 

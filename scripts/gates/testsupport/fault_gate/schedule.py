@@ -400,7 +400,7 @@ def _lite(_: int) -> tuple[Phase, ...]:
             "F5",
             6,
             (
-                Step("wait_judged", 0),
+                Step("wait_judged", 0, args={"fault": "F5"}),
                 Step("bulk_burst", 0),
                 _erase(2, "F5"),
                 # Writes in flight for the kill: the first burst can end while the sagas
