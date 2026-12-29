@@ -23,7 +23,8 @@ from server.code.domain.audience import entry_digest
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.code.store.index import code_repo_audience as store
-from server.core import governance_journal, grant_cache, leases
+from server.core import governance_journal, grant_cache, leases, public_grants
+from server.core.errors import AuthInsufficientError
 from server.core.governance_fields import UNREAD
 from server.core.logging_config import request_id_var
 from server.observability import audit
@@ -194,6 +195,35 @@ def test_two_replicas_at_once_write_audit_and_journal_the_change_once(
     (recorded,) = world.journal[0]["widening"]
     assert (recorded.actor, recorded.config_generation) == ("config:code_repos", "2")
     assert ac._done and world.outcomes.count("applied") == 1
+
+
+def test_an_entry_naming_public_is_stored_while_the_org_s_public_grants_are_off(
+    monkeypatch: pytest.MonkeyPatch, world: _World
+) -> None:
+    """Fails when the step refuses or drops an operator entry's `public` while the org's
+    public grants are off: the entry is stored as configured, and only the read side
+    withholds it until the switch is on (`repo_audience.granted_namespaces`)."""
+
+    async def off(org: str) -> bool:
+        return False
+
+    monkeypatch.setattr(public_grants, "_enabled", off)
+    _configure(monkeypatch, 1, _entry("app", ("group:eng", "public")))
+    asyncio.run(ac.apply_once())
+    stored = store.stored(world.rows["app"])
+    assert (stored.grants, stored.source, stored.generation) == (
+        ("group:eng", "public"),
+        "config",
+        1,
+    )
+    assert [r["subject"]["to"] for r in world.audits] == [["group:eng", "public"]]
+    # the same org's switch refuses a grant to `public` sent through an op
+    with pytest.raises(AuthInsufficientError) as refused:
+        asyncio.run(public_grants.require_on("acme"))
+    assert (refused.value.status_code, refused.value.to_detail()["reason"]) == (
+        403,
+        "public_grants_off",
+    )
 
 
 def test_a_crash_between_the_audit_and_the_write_audits_once(

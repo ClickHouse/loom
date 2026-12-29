@@ -562,10 +562,11 @@ grant opens that collection alone, never a collection under it, and only to read
 
 Public grants serve only while the org's public grants are on, and they are off for an
 org until an org admin turns them on (`org.set_public_grants`, or **Guardrails** on the
-dashboard). While they are off, a grant to `public` is refused with 403
-`AUTH_INSUFFICIENT`, `reason: "public_grants_off"`, and every public grant the org already
-holds, on a collection or in a repository's audience grants, stays stored and opens
-nothing: no caller reads through it and a read for the audience `public` serves none of
+dashboard). While they are off, a grant to `public` sent through an op (`grants.create`,
+`code.repo.set_access`) is refused with 403 `AUTH_INSUFFICIENT`,
+`reason: "public_grants_off"`, a `public` a repository's operator entry names is stored,
+and every public grant the org holds, on a collection or in a repository's audience
+grants, stays stored and opens nothing: no caller reads through it and a read for the audience `public` serves none of
 it. Turning them on serves those grants again, and turning them off withholds them again
 on every replica within `LOOM_ACL_WATERMARK_POLL_SECONDS`. A switch that cannot be read
 counts as off for the grants a caller reads through, and a grant asked while it cannot be

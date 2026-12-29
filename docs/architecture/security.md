@@ -3601,8 +3601,9 @@ an old lock state over a new one.
 `public` serves only while the org's switch (`org.set_public_grants`,
 `loom.org_public_grants`) is on, and an org with no row is off. While it is off the public
 principal's grant map holds nothing and no repository is served to `public`, so no read,
-label rule or audience reads through a stored public grant, and a new one is refused 403
-`public_grants_off`. Each process keeps the switch as a grant-cache value, dropped where it
+label rule or audience reads through a stored public grant. A new one sent through an op
+is refused 403 `public_grants_off`, and a `public` a repository's operator entry names is
+stored and opens nothing. Each process keeps the switch as a grant-cache value, dropped where it
 changes and within `LOOM_ACL_WATERMARK_POLL_SECONDS` elsewhere; a switch that cannot be
 read counts as off and is never kept. Turning it on takes the authority a public grant
 takes (`authz.org_wide_admin`); any org admin turns it off.

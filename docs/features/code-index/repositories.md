@@ -1508,7 +1508,7 @@ is not a grant, and `public` is never served from a restricted repository. `publ
 only while the org's public grants are on
 ([public grants](../namespaces-and-sharing.md#public-grants)): while they are off, a
 stored `public` stays in the list and serves no one, `code.repo.set_access` refuses to add
-it, and an operator entry that names it is stored and serves no one either.
+it, and a `public` an operator entry names is stored and serves no one either.
 
 The grants are set on the trunk, and a branch that takes its trunk's readers reads its
 trunk's. A branch that keeps its own readers has grants of its own, and is listed in

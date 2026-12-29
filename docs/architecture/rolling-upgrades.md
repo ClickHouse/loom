@@ -27021,8 +27021,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `loom.org_public_grants`). N serves a grant to `public` only while the org's
       switch is on, and an org with no row is off, so after the upgrade every org's
       public grants open nothing on N until an org admin turns them on
-      (`org.set_public_grants`), and N refuses a new one with 403 `public_grants_off`
-      meanwhile. N-1 neither reads nor writes the table and serves every public grant,
+      (`org.set_public_grants`). Meanwhile N refuses a new one sent through an op with
+      403 `public_grants_off`, and stores a `public` a repository's operator entry
+      names, which opens nothing. N-1 neither reads nor writes the table and serves every public grant,
       so while both builds run a public grant stays served on N-1 whatever the switch
       says; the switch takes effect fleet-wide once no N-1 process is live, and N asks
       for no fleet mark, since N-1 serving a grant it always served widens nothing. A
