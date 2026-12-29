@@ -279,6 +279,14 @@ or pass a converted value to a form encoder. The check uses the checkout
 you supplied and adds no links to the catalog. An explicit empty list,
 partial link data or a directory filter disables this check.
 
+Ask about the result directly, for example “Where does the thumbnail
+calculate the scale, and where does it use that scale to resize the image?”
+The Python client follows a helper call passed directly to a method or
+through a single local variable. The helper and the method must act on the
+same input. For a live suggestion with local sources, the first two hits
+must also identify the checked declarations by path, name and line range.
+The search preview stays available when the argument differs.
+
 These are static locations. The client does not run the package. It
 checks direct imports and visible base classes, including simple aliases.
 A class decorator or an explicit metaclass on the class or a visible base
@@ -286,6 +294,15 @@ rules out a match. So can a direct write such as `setattr(self, key, value)`
 or an assignment that gives another name to `self.__dict__`. This check
 cannot follow arbitrary aliases, generated classes or changes at runtime.
 Use live search when the client cannot establish the call.
+
+If a complete listing omits call links, an unrelated module can still
+contain code that updates an object through a parameter. For a direct
+call between top-level functions such as `rates.convert(amount)`, the
+client checks imports from both files and the package initializer. It
+can set aside a dynamic write through a parameter only when that module
+lies outside these imports. This check covers a single package at the
+root or under `src/` and follows at most 64 modules from each end. An
+uncertain local import or a reachable write leaves the call unconfirmed.
 
 In a JavaScript or TypeScript listing, the same option can also locate a
 nested function by its enclosing name. For example, if `factory` declares
@@ -323,6 +340,29 @@ for question in questions:
     print(paths)
 ```
 
+When a report describes an observation and asks a single question about it,
+the local catalog can suggest a file even if the report names no declaration.
+For example, “A refund credits only the original order amount. Where does
+the application cap a refund before updating the available balance?” The
+client compares overlapping passages and checks how well the terms match
+each file as a whole. It gives comments less weight. A suggestion points
+to a place to read. Check the source before drawing conclusions about
+runtime behavior. If the evidence is weak or tied, use the live lookup.
+
+For a report with two questions, the catalog can compare each action
+separately against the same checkout. For example, “An expired coupon
+still earns a credit. Where does checkout validate the coupon expiration,
+and where does the wallet apply the credit to the balance?” A nearby call
+or a write and read of the same field can support a second location.
+This is a reading suggestion. Use a graph lookup to verify a call.
+The comparison requires at least two implementation files and supports
+Python, Java, Go, Rust, JavaScript and TypeScript. It skips incomplete
+indexes, including a scan that exceeds 524,288 terms, 131,072 distinct
+features, 32,768 sites, 8,192 links overall or 96 links for one pair.
+The comparison stores digests and positions for words, along with the
+paths, links and scores it needs. The client can still use other checks
+when this one declines.
+
 For a Python function that caches a collection before filtering it,
 name the collection and filter. For example, “Our playlist groups tags
 of music entries during playback. Where is the complete list saved
@@ -339,6 +379,17 @@ function keeps callable entries in an object. For example, “Where does
 `collectHandlers` exclude non-function entries from the handlers?”
 needs an indexed function that checks and copies the same property to
 a new object.
+
+For TypeScript wrappers, name the collection, the wrapped method and
+the expected nesting order. For example, “We added several interceptors.
+Where do they wrap the send method, and where is the wrapping order set
+so the first interceptor is outermost?” With `include_links=True` and the
+Python SDK's `scip` extra, the client checks the default import between
+sibling modules. It follows the mapped functions to the returned method
+and checks how `reduce` or `reduceRight` nests the calls. This check
+requires a single matching pair, up to 32 `.ts` files, at most 128 KiB
+of source and at most 128 links. Verify runtime changes to the array
+or its methods separately.
 
 For pairs inferred from search, the client
 waits for the live preview before it reads the checkout.
@@ -480,6 +531,13 @@ into a context manager or a cached buffer into a loop that sets the
 slice width for a zero size. These checks need the call link and both
 Python sources. If two calls fit, use live search.
 
+A formatting question can name the class that holds the value.
+For example, “A service normalizes the number string 1.0.0 to 1. Where
+does the formatter decide whether to remove trailing zeros, and how
+does Number keep one series component?” The client checks that the
+example matches the operation, follows the imported class and verifies
+that the loop preserves the first component of the requested field.
+
 A literal in a report can identify a default and its use. For example,
 “I set `ORDER_TRACE=1`. Where is the environment setting read, and how
 does the caller use the result when the audit flag is omitted?” With
@@ -543,6 +601,14 @@ optional root and a fallback directory. The caller must join the root
 with the queue label when the root is present and use the fallback
 when it is `None`. The check skips helpers with more than 128 statements,
 direct aliases or repeated tests on the same expression.
+
+For an incremental decoder, ask “Where is the decoder's final output
+added to the label, and where is its error policy chosen?” In a Python
+catalog with `include_links=True`, the client checks that the property
+combines the decoded value and final output from the same instance.
+It follows the import to the class that sets the error policy. If you
+report a replacement character, the encoding and policy must support
+that example. Competing matches leave the choice to live search.
 
 In a Python-only catalog with `include_links=True`, describe the trailing
 delimiter and whether the query or fragment is missing or empty.
@@ -665,6 +731,14 @@ With `include_links=True` and the Python SDK's `scip` extra, the catalog checks
 that the receiver's exit or shutdown method calls a loop in another file.
 Each iteration must pass its callback to a helper that defers recovery,
 invokes that callback and prints or logs the recovered value.
+
+If you configured a function on the receiver, you can ask about both
+calls. For example, “We configured a flush function for our worker.
+Where is it invoked after the hooks, and where is a panic from a hook
+caught so the remaining hooks run?” The catalog can suggest the method's
+file and the loop's file together. It checks that the method calls the
+configured field after the loop and forwards its argument unchanged.
+A default may set the field only when it is nil.
 
 When the SDK has its `scip` extra, a Java source catalog can answer
 “Where does the encoder escape Unicode em dash and copyright sign?”

@@ -3276,6 +3276,10 @@ class AnalystCHClient(CHClient):
 _SHARD_UNREACHABLE = "a content shard's ClickHouse service did not answer; retry shortly"
 # What every statement on a content shard sends: what it reads decides what a read serves.
 _SHARD_SETTINGS: Final = {**decision_settings(), "select_sequential_consistency": 1}
+# What a delete on a content table of compact parts (`heads`, `vectors`, `chunk_terms`)
+# sends: it writes a patch part, never a rewrite of the parts it deletes from, and fails
+# rather than fall back to one (docs/architecture/content-shards.md#partitions-and-parts).
+SHARD_PATCH_DELETE: Final = {"lightweight_delete_mode": "lightweight_update_force"}
 # What a read by key of a content table on object storage adds: 64 KiB cache segments and
 # reads, one read task a key, and the I/O pool's streams, so a miss reads only its keys'
 # blocks (docs/architecture/content-shards.md#statements). A scan keeps the defaults.
@@ -3290,6 +3294,21 @@ SHARD_KEYED_READ: Final = {
     "filesystem_prefetch_step_marks": 1,
     "allow_asynchronous_read_from_io_pool_for_merge_tree": 1,
     "max_streams_for_merge_tree_reading": 256,
+}
+# The server's defaults of the same settings, which a scan inside a statement that reads by
+# key sets again in its own subquery's `SETTINGS`, so its reads take long ranges in few
+# requests while the statement's keyed reads keep `SHARD_KEYED_READ`.
+SHARD_SCAN_READ: Final = {
+    "filesystem_cache_boundary_alignment": 0,
+    "filesystem_cache_prefer_bigger_buffer_size": 1,
+    "max_read_buffer_size_remote_fs": 0,
+    "remote_read_min_bytes_for_seek": 4194304,
+    "merge_tree_min_bytes_per_task_for_remote_reading": 2097152,
+    "merge_tree_min_read_task_size": 8,
+    "filesystem_prefetch_min_bytes_for_single_read_task": 2097152,
+    "filesystem_prefetch_step_marks": 0,
+    "allow_asynchronous_read_from_io_pool_for_merge_tree": 0,
+    "max_streams_for_merge_tree_reading": 0,
 }
 
 

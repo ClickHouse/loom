@@ -21,7 +21,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fastapi import HTTPException
 
@@ -56,6 +56,9 @@ from server.memory.domain.provenance import fenced_class
 from server.memory.domain.sensitivity import HIGH, detector_text, reads_high
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.observability.budget_shape import note_budget_shape
+
+if TYPE_CHECKING:
+    from server.memory.app.handlers import ReadableRow
 
 # The shape of a `close` that submits a plan and of every answer that serves one
 # (`OP_SHAPE_BUDGETS_P99_MS`): each adds one quote check of at most 50 citations.
@@ -162,9 +165,9 @@ async def _refuse_sensitive(item: Mapping[str, Any], row: Any) -> None:
         )
 
 
-def _key(row: Mapping[str, Any], target: Mapping[str, Any], **asked: Any) -> MemoryGetInput:
+def _key(row: Mapping[str, Any], target: Mapping[str, Any], **more: Any) -> MemoryGetInput:
     """The target's key in the correction's namespace under the target's identity, for a
-    read that also asks `asked`."""
+    read that also asks `more`."""
     return MemoryGetInput(
         org=row["org"],
         namespace=row["namespace"],
@@ -172,7 +175,7 @@ def _key(row: Mapping[str, Any], target: Mapping[str, Any], **asked: Any) -> Mem
         user_id=target["user_id"],
         session_id=target["session_id"],
         memory_key=target["memory_key"],
-        **asked,
+        **more,
     )
 
 
@@ -214,7 +217,8 @@ def own_write(correction_id: str, item: Mapping[str, Any], head: Any) -> bool:
     plan published. A proposed graph this build refuses, in a plan an older build
     stored, is none a row serves. The plan read and the accept's resume read (`own_row`)
     both ask it, so the row an interrupted accept wrote reads as no change to the
-    reviewer and is recorded as published when the accept goes on."""
+    reviewer and is recorded as published when the accept goes on; the accept's read of
+    a row it wrote asks it too (`own_head`)."""
     if item["value"] is None:
         return False
     if item["action"] == rules.PROCEDURE:
@@ -228,14 +232,27 @@ def own_write(correction_id: str, item: Mapping[str, Any], head: Any) -> bool:
     return bool(head.source_trace == trace and served_content_sha256(item["value"]) in held)
 
 
+async def own_head(row: Mapping[str, Any], item: Mapping[str, Any]) -> ReadableRow | None:
+    """The row at the key of `item`, a memory item, under exactly the item's identity,
+    where it is this plan's own write (`own_write`); None for a key that holds no row
+    there and for another writer's row. It is the row's own read (`readable_version`),
+    which finds a head stored a moment ago (`ch.own_write_reads`): it carries the row's
+    version, the hash a read serves of it and the hash its write took of its value
+    (`written_sha256`), and serves nothing, so it leaves no read exposure, receipt or
+    audit row."""
+    from server.memory.app.handlers import readable_version
+
+    stored = await readable_version(_key(row, item["target"]), exact=True)
+    if stored is None or not own_write(row["correction_id"], item, stored):
+        return None
+    return stored
+
+
 async def own_row(row: Mapping[str, Any], item: Mapping[str, Any], head: MemoryGetOutput) -> bool:
     """`own_write` of `head`, the served row the accept's resume read found (`exact_row`).
     A memory row that carries the item's trace and serves another hash than the value's
-    is asked a second time, of its own read (`readable_version`), which carries the hash
-    its write took of its value (`written_sha256`) and serves nothing. A row gone by
-    that read is no write of the plan."""
-    from server.memory.app.handlers import readable_version
-
+    is asked a second time, of its own read (`own_head`), which carries the hash its
+    write took of its value. A row gone by that read is no write of the plan."""
     correction = row["correction_id"]
     if own_write(correction, item, head):
         return True
@@ -243,8 +260,7 @@ async def own_row(row: Mapping[str, Any], item: Mapping[str, Any], head: MemoryG
         return False
     if head.source_trace != correction_trace(correction, item["item"]):
         return False
-    stored = await readable_version(_key(row, item["target"]), exact=True)
-    return stored is not None and own_write(correction, item, stored)
+    return await own_head(row, item) is not None
 
 
 def in_loom_shape(head: MemoryGetOutput) -> bool:

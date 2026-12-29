@@ -127,7 +127,7 @@ async def test_a_move_opens_counts_aborts_and_releases(dsn: str) -> None:
         assert (await moves.waited(move.move_id, second.owner, [first.owner])) == waited
 
         # A run's owner cannot abort; an abort's owner takes over and aborts.
-        with pytest.raises(moves.MoveRefused):
+        with pytest.raises(moves.MoveRefused, match="only an abort's or a recover's owner aborts"):
             await moves.abort(move.move_id, second.owner)
         stopper = _owner("abort")
         await moves.take_over(move.move_id, second.owner, stopper)
@@ -310,7 +310,9 @@ async def test_a_flipping_move_aborts_and_keeps_its_placement(dsn: str) -> None:
         recoverer = _owner("recover")
         await moves.take_over(move.move_id, restorer.owner, recoverer)
         # The move keeps its cells until the record is settled, so `check` still finds it.
-        with pytest.raises(moves.MoveRefused, match=f"recover --org x --to {b}"):
+        with pytest.raises(
+            moves.MoveRefused, match=f"recover --org x --to {b} --source-env <file>"
+        ):
             await moves.release(move.move_id, recoverer.owner)
         assert (await moves.check("x", a, b))["move"]["move_id"] == move.move_id
         with pytest.raises(moves.MoveRefused, match="aborted with nothing copied again"):

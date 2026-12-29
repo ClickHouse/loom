@@ -575,6 +575,7 @@ OpName = Literal[
     "org.list_ontology",
     "org.model_calls",
     "org.plan_ontology",
+    "org.platform_grants",
     "org.register_ontology",
     "org.retention",
     "org.scim.issue",
@@ -1219,6 +1220,7 @@ OP_NAMES: tuple[str, ...] = (
     "org.list_ontology",
     "org.model_calls",
     "org.plan_ontology",
+    "org.platform_grants",
     "org.register_ontology",
     "org.retention",
     "org.scim.issue",
@@ -7613,6 +7615,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "org.platform_grants": OpSpec(
+        "org.platform_grants",
+        "OrgPlatformGrantsInput",
+        "OrgPlatformGrantsBody",
+        "OrgPlatformGrantsOutput",
+        True,
+        "org_admin",
+        "experimental",
+        50,
+        False,
+        False,
+    ),
     "org.register_ontology": OpSpec(
         "org.register_ontology",
         "OrgRegisterOntologyInput",
@@ -13060,6 +13074,7 @@ class DecisionRow(TypedDict, total=False):
     record_id: NotRequired[str]
     lineage_folded: NotRequired[int]
     rederiving: NotRequired[bool]
+    access: NotRequired[Literal["", "per_item"]]
 
 
 class Confirmation(TypedDict, total=False):
@@ -17447,7 +17462,7 @@ class ProtectedPrefixOut(TypedDict, total=False):
 
 
 class CollectionListInput(TypedDict, total=False):
-    "List the collections the caller can read, by name."
+    "Find document collections and their namespaces for knowledge.list."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -17462,7 +17477,7 @@ class CollectionListInput(TypedDict, total=False):
 
 
 class CollectionListBody(TypedDict, total=False):
-    "List the collections the caller can read, by name."
+    "Find document collections and their namespaces for knowledge.list."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -28089,7 +28104,7 @@ class KnowledgeLinksConfirmOutput(TypedDict, total=False):
 
 
 class KnowledgeListInput(TypedDict, total=False):
-    "Paginated listing of the documents of one namespace or several, for curation tools."
+    "Browse stored documents by namespace or collection."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -28126,7 +28141,7 @@ class KnowledgeListInput(TypedDict, total=False):
 
 
 class KnowledgeListBody(TypedDict, total=False):
-    "Paginated listing of the documents of one namespace or several, for curation tools."
+    "Browse stored documents by namespace or collection."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -31580,7 +31595,7 @@ class UnfurlStoredView(TypedDict, total=False):
 
 
 class KnowledgeSourceListInput(TypedDict, total=False):
-    "A namespace's document sources, each with its sync state and who reads its copies."
+    "List document connections and sync status in a namespace or collection."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -31595,7 +31610,7 @@ class KnowledgeSourceListInput(TypedDict, total=False):
 
 
 class KnowledgeSourceListBody(TypedDict, total=False):
-    "A namespace's document sources, each with its sync state and who reads its copies."
+    "List document connections and sync status in a namespace or collection."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -33832,6 +33847,7 @@ class DecisionSwitchPreview(TypedDict, total=False):
     "The decisions mined from a source's copies that a switch of its access concerns."
 
     move: NotRequired[int]
+    retire: NotRequired[int]
 
 
 class WorkerSpecSummary(TypedDict, total=False):
@@ -36944,6 +36960,7 @@ class MemorySearchHit(TypedDict, total=False):
     source_resource_id: NotRequired[str]
     source_class: NotRequired[str]
     audience_label: NotRequired[str]
+    access: NotRequired[Literal["", "per_item"]]
     verified: NotRequired[bool]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     event: NotRequired[Optional["EventFlag"]]
@@ -47876,6 +47893,32 @@ class OrgPlanOntologyOutput(TypedDict, total=False):
     reach: NotRequired[Optional["Reach"]]
 
 
+class OrgPlatformGrantsInput(TypedDict, total=False):
+    org: Required[str]
+    limit: NotRequired[int]
+
+
+class OrgPlatformGrantsBody(TypedDict, total=False):
+    org: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class OrgPlatformGrantsOutput(TypedDict, total=False):
+    org: Required[str]
+    grants: NotRequired[list["PlatformGrantEntry"]]
+    truncated: NotRequired[bool]
+
+
+class PlatformGrantEntry(TypedDict, total=False):
+    namespace: Required[str]
+    subject: Required[str]
+    role: Required[Literal["viewer", "writer", "admin"]]
+    granted_by: Required[str]
+    granted_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
+
+
 class OrgRegisterOntologyInput(TypedDict, total=False):
     "Register an org term every namespace of the org inherits, or change one (status"
 
@@ -48951,7 +48994,7 @@ class ProfileRenderInput(TypedDict, total=False):
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
-    format: NotRequired[str]
+    format: NotRequired[Literal["xml", "markdown"]]
     labels: NotRequired[Optional[list[str]]]
     scope: NotRequired[str]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
@@ -48972,7 +49015,7 @@ class ProfileRenderBody(TypedDict, total=False):
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
-    format: NotRequired[str]
+    format: NotRequired[Literal["xml", "markdown"]]
     labels: NotRequired[Optional[list[str]]]
     scope: NotRequired[str]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]

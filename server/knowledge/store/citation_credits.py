@@ -9,9 +9,9 @@ from typing import Any
 
 from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.principals import PROCESS_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.citation_credits import Basis, CreditItem
-from server.memory.domain.trust import PROCESS_PREFIX
 
 TABLE = "loom.citation_credits"
 # The migration that creates TABLE (tests/unit/test_citation_credits.py ties it to the

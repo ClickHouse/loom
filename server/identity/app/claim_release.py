@@ -34,6 +34,7 @@ from server.core.ch import CHClient, get_client
 from server.core.errors import BackendUnavailableError, NamespaceNotFoundError
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
+from server.core.principals import subject_in
 from server.identity.app import account_admin, namespace_kinds
 from server.identity.app.namespace_classification import may_administer
 from server.identity.app.registration import namespace_row
@@ -71,7 +72,7 @@ async def claim_release(
 
     info = await require_org_admin(request)
     await admit_org(info, input.org, "release a claim in")
-    actor_subject = info.subject if info is not None else "local"
+    actor_subject = subject_in(info, input.org) if info is not None else "local"
     not_found = NamespaceNotFoundError(
         f"{quoted_name(input.namespace)} is not claimed in org {quoted_name(input.org)}"
     )

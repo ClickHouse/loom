@@ -2517,6 +2517,12 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   plan, including those from a server without `local_read` support.
   It never includes the source in this pointer. `Trace the call path from checkout to persist`
   asks for a static path and points at its first call site if the server returns one.
+  To see definitions in call order, ask “Which functions are on the call path
+  from open_cart to save_item?” The hook asks for a path without source text.
+  It gives names, definition lines and call sites only if both endpoints and every
+  call site agree with the returned path and all locations fit the same budget.
+  A static path is a candidate to verify in the checkout. Runtime dispatch
+  can differ.
   A code question without a clear target can still run a search with an embedding.
   The search asks for one candidate without a model pick or a cause sentence.
   The hook omits the test command and drops an answer over 480 UTF-8 bytes or two

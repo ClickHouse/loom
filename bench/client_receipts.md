@@ -85,11 +85,13 @@ File and blob numbers are aliases valid only within one receipt.
   out-of-range result can still deliver other ranges.
 - `rereads` counts a local read once if it overlaps earlier delivered
   source. Supported local results are numbered `Read` output, a literal
-  single-file `cat` or `sed -n` line range. A pointer alone is no source
-  delivery. Compaction and edits clear earlier deliveries. Changed files,
-  ambiguous parallel reads, failed or unsupported shell commands and spills make
-  coverage incomplete. Inspect `unknown_spans` and leave `rereads` null
-  in that case. Zero is meaningful for a complete no-call stream.
+  single-file `cat` or `sed -n` line range. A native `Read` can number the
+  empty field after a final newline. The collector excludes that extra row
+  only when the preceding lines match the end of the Git blob exactly.
+  A pointer alone is no source delivery. Compaction and edits clear earlier
+  deliveries. Changed files, ambiguous parallel reads, failed or unsupported
+  shell commands and spills make coverage incomplete. Inspect `unknown_spans`
+  and leave `rereads` null in that case. Zero is meaningful for a complete no-call stream.
 - A cut stream keeps any observed price and reports `stream_complete: false`.
   Mixing sessions or appending a second terminal result is an error.
 
@@ -110,7 +112,14 @@ counts deliver no source. Check numbered definitions, related bodies and flow
 windows against the exact Git lines. Signatures and omitted lines alone earn
 no credit. A repeated line can be necessary for editing.
 
-An ordinary symbol or edit reply can omit the index head. In this localization
+For direct caller, callee and impact reads and for call, reachability and
+unused checks, a location alone delivers no source. A dynamic dispatch
+snippet counts only when it matches the entire Git line, including indentation.
+A flow can show this line outside its numbered windows. Its owner must match
+a definition or frontier entry at the pinned revision. A clipped snippet,
+an unrecognized graph reply or an ambiguous source scope leaves overlap unknown.
+
+An ordinary symbol, edit or graph reply can omit the index head. In this localization
 mode, `checkout_only` marks a comparison based on exact source text and
 coordinates in the pinned checkout. This checks overlap without certifying
 the index revision. A conflicting stamp still invalidates coverage. The

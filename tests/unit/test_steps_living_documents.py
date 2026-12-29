@@ -462,7 +462,8 @@ def test_the_census_counts_a_document_naming_the_user_in_any_person_column() -> 
     reads each of those columns, as `document_people.scrub` rewrites them."""
     from server.erasure.domain.scopes import PERSON_COLUMNS
     from server.erasure.store import census
-    from server.erasure.store.predicates import DOCUMENT_PERSON, names_user
+    from server.erasure.store.predicates import DOCUMENT_PERSON
+    from server.memory.domain.trust import names_user
 
     assert set(PERSON_COLUMNS) == {"published_by", "protected_by", "hidden_visible_by"}
     assert all(names_user(column) in DOCUMENT_PERSON for column in PERSON_COLUMNS)

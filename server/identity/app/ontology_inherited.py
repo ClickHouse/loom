@@ -337,7 +337,7 @@ async def _follow_refs(
     key = (org, ns, input.kind, input.name)
     live_after = refs_live(str(row["status"]))
     if not await onto.write_ref_rows(
-        key, live_after, written.stored, written.refs, written.live, _actor()
+        key, live_after, written.stored, written.refs, written.live, auth_context.caller_in(org)
     ):
         return out
     with sequential_reads():
@@ -345,11 +345,6 @@ async def _follow_refs(
     layer: Layer = "org" if ns == ORG_LAYER else "namespace"
     entry = _entry(row, written.refs.view, live, term_of(row, written.org, layer=layer))
     return out.model_copy(update={"entry": entry})
-
-
-def _actor() -> str:
-    auth = auth_context.current_auth()
-    return auth.subject if auth is not None and auth.subject else ""
 
 
 def _row(
@@ -377,7 +372,7 @@ def _row(
         "status": moved.status,
         "description": str(held.get("description") or ""),
         "cardinality": str(held.get("cardinality") or ""),
-        "created_by": _actor(),
+        "created_by": auth_context.caller_in(input.org),
         "created_at": held.get("created_at") or now,
         # As a register's: the later of two writes holds the higher version.
         "updated_at": now
@@ -424,7 +419,7 @@ def _org_term_row(
         "kind": input.kind,
         "name": input.name,
         "status": moved.status,
-        "created_by": _actor(),
+        "created_by": auth_context.caller_in(input.org),
         "created_at": held.get("created_at") or now,
         "updated_at": now if not held else max(now, to_naive_utc(held["updated_at"]) + _SECOND),
         "ever_accepted": 1,

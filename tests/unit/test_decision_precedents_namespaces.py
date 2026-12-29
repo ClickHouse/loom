@@ -4,7 +4,9 @@ each row names its namespace and the record version it reads."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import Iterator
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -13,11 +15,14 @@ import pydantic
 import pytest
 
 from server.auth import authz
+from server.core import request_work
 from server.core.errors import AuthInsufficientError
+from server.core.label_scope import ItemRef
 from server.memory.api.models_decision import DecisionPrecedentsInput
 from server.memory.app import decision as h
 from server.memory.app import kind_records
-from server.observability import budget_shape
+from server.memory.store import DecisionRecord
+from server.observability import budget_shape, degradations
 from tests.unit.ch_fake import RecordingCH
 
 # Each namespace's decisions as its search ranks them: (key, similarity).
@@ -40,7 +45,9 @@ def searched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         asked.append(inp.namespace)
         assert inp.namespace_scope == "this" and inp.memory_type == "decision"
         hits = [SimpleNamespace(memory_key=k, similarity=s) for k, s in HITS[inp.namespace]]
-        return SimpleNamespace(results=hits, embedding_model=f"fake-{inp.namespace}")
+        return SimpleNamespace(
+            results=hits, embedding_model=f"fake-{inp.namespace}", _settled_input=inp
+        )
 
     def records(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [
@@ -170,3 +177,278 @@ def test_at_most_ten_named_namespaces() -> None:
     DecisionPrecedentsInput(**body, namespaces=[f"ns{i}" for i in range(10)])
     with pytest.raises(pydantic.ValidationError, match="at most 10"):
         DecisionPrecedentsInput(**body, namespaces=[f"ns{i}" for i in range(11)])
+
+
+# The call's namespace's mirror, and two per-item decisions there: P governed by an item of
+# list origin C1 that the caller's list refuses, Q by one of list origin C2 it admits.
+MIRROR = "acl-0123456789abcdef01234567"
+P, Q = "decision:p~1111111111111111", "decision:q~1111111111111111"
+ITEMS = {P: "slack://T1/C1/1.1#s1", Q: "slack://T1/C2/2.2#s1"}
+# A later item of Q's list origin, which the caller's list was not checked for.
+SIBLING = "slack://T1/C2/3.3#s1"
+
+
+@pytest.fixture
+def per_item(searched: list[str], monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """The call's namespace `n` holds a live mirror whose decisions (key -> governing item)
+    the caller's lists admit as `admitted_copies` answers; each record read there is in
+    `judged`, and a read named in `fail` raises."""
+    from server.memory.app import decision_mirror
+
+    HITS[MIRROR] = [(P, 0.95), (Q, 0.93)]
+    world: dict[str, Any] = {"judged": [], "fail": ""}
+
+    def failing(read: str) -> None:
+        if world["fail"] == read:
+            raise RuntimeError(f"{read} failed")
+
+    async def item_mirrors(org: str, collections: list[str]) -> dict[str, str]:
+        assert collections == ["n"]
+        failing("registry")
+        return {"n": MIRROR}
+
+    async def records(org: str, namespace: str, keys: list[str], **_: Any) -> list[Any]:
+        assert namespace == MIRROR
+        failing("records")
+        world["judged"].append(sorted(keys))
+        return [
+            DecisionRecord(
+                memory_key=k,
+                record_json=json.dumps(
+                    {"category": "deploy", "scenario": k, "outcome": "o", "scope": "C"}
+                    | {"origin_item": ITEMS[k]}
+                ),
+                created_at=datetime(2026, 1, 1),
+                proposed=False,
+                record_id=f"rid-admitted-{k}",
+                identity=("a", "-", "-"),
+            )
+            for k in keys
+        ]
+
+    async def holds(org: str, namespace: str, **_: Any) -> bool:
+        assert namespace == MIRROR
+        failing("probe")
+        return True
+
+    async def prepare(org: str, namespaces: list[str], **_: Any) -> Any:
+        assert namespaces == ["n"]
+        return SimpleNamespace(marked=True, failed=False, unread=False)
+
+    async def admitted_copies(plan: Any, namespace: str, copies: list[Any]) -> list[Any]:
+        return [
+            SimpleNamespace(document={"namespace": m, "source_uri": uri})
+            for m, uri in copies
+            if uri == ITEMS[Q]
+        ]
+
+    monkeypatch.setattr(h.source_access, "serves_copies", lambda names: names == ["n"])
+    monkeypatch.setattr(decision_mirror, "item_mirrors", item_mirrors)
+    monkeypatch.setattr(decision_mirror, "active_decision_records", records)
+    monkeypatch.setattr(decision_mirror, "any_decision_record", holds)
+    monkeypatch.setattr(decision_mirror.source_access, "prepare", prepare)
+    monkeypatch.setattr(decision_mirror.source_documents, "admitted_copies", admitted_copies)
+    yield world
+    del HITS[MIRROR]
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_s_per_item_decisions_join_only_as_their_items_admit(
+    searched: list[str], per_item: dict[str, Any]
+) -> None:
+    """Fails when a per-item decision of the call's namespace is served though its item's
+    list does not admit the caller, names the mirror it lives in, counts against `top_k`
+    before its admission, carries no `access`, or has its record read again after its
+    admission read it."""
+    out = await _precedents(top_k=2)
+    assert sorted(searched) == sorted(["n", MIRROR])
+    assert per_item["judged"] == [[P, Q]]
+    rows = [(row.memory_key, row.namespace, row.access) for row in out.precedents]
+    assert rows == [(Q, "n", "per_item"), ("decision:a", "n", "")]
+    assert out.precedents[0].record_id == f"rid-admitted-{Q}"
+    # The ids are opaque on a server; this fake builds them from the namespace.
+    leaked = [
+        (row.memory_key, field)
+        for row in out.precedents
+        for field, value in row.model_dump().items()
+        if field not in ("memory_id", "record_id") and MIRROR in json.dumps(value, default=str)
+    ]
+    assert leaked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("said_in", "kept"), [(ITEMS[Q], True), (SIBLING, False)])
+async def test_a_per_item_quote_is_served_only_when_said_in_the_governing_item(
+    per_item: dict[str, Any], monkeypatch: pytest.MonkeyPatch, said_in: str, kept: bool
+) -> None:
+    """Fails when a per-item decision serves the quote, speaker or link of a statement
+    made in another item of its list origin, whose list the caller was not checked for, or
+    the check flags that carry that statement's words and its recording's times."""
+    from server.memory.api.models_trust import CheckFlagOut, QuoteOut
+    from server.memory.app import decision_trust
+
+    flag = CheckFlagOut(
+        category="number",
+        text="four",
+        field="quote",
+        quote_index=0,
+        char_start=0,
+        char_end=4,
+        said_at=datetime(2026, 1, 1, 9, 30),
+        offset_text="0:05 into the recording",
+    )
+
+    async def trust_fields(org: str, rows: Any, **_: Any) -> dict[str, Any]:
+        return {
+            str(r.memory_id): decision_trust.TrustFields(
+                origin="meeting",
+                check_flags=[flag],
+                quote=QuoteOut(text="ship it", speaker="dana", link=f"https://example.com/{n}"),
+                quote_source=(r.namespace, said_in if r.namespace == MIRROR else "doc"),
+            )
+            for n, r in enumerate(rows)
+        }
+
+    monkeypatch.setattr(decision_trust, "trust_fields", trust_fields)
+    out = await _precedents(top_k=2)
+    quoted = {row.memory_key: (row.quote is not None, row.check_flags) for row in out.precedents}
+    assert quoted == {Q: (kept, [flag] if kept else []), "decision:a": (True, [flag])}
+
+
+@pytest.mark.asyncio
+async def test_no_exposure_row_names_a_per_item_decision_the_caller_is_refused(
+    searched: list[str], per_item: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the mirror's search runs as a read of its own, which records a trace and
+    an exposure row under the mirror naming every decision it ranked, the refused P
+    included, or when the per-item precedents served are not recorded as exposed under the
+    call's namespace."""
+    import server.memory.app.search as msearch
+    from server.memory.app import exposure_ledger
+
+    exposed: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(
+        exposure_ledger,
+        "record_exposure",
+        lambda **row: exposed.append((row["namespace"], row["keys"])),
+    )
+    merged: dict[str, bool] = {}
+    search = msearch.handle_memory_search
+
+    async def recorded(inp: Any) -> Any:
+        merged[inp.namespace] = inp._merged_into_parent
+        return await search(inp)
+
+    monkeypatch.setattr(msearch, "handle_memory_search", recorded)
+    await _precedents(top_k=2)
+    assert merged == {"n": False, MIRROR: True}
+    assert exposed == [("n", [Q])]
+
+
+@pytest.mark.asyncio
+async def test_a_per_item_decision_the_answer_cuts_is_not_recorded_as_exposed(
+    searched: list[str], per_item: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an admitted per-item decision that the namespace's own precedents push
+    out of the answer's `top_k` is recorded as exposed, though no reader was served it."""
+    from server.memory.app import exposure_ledger
+
+    exposed: list[list[str]] = []
+    monkeypatch.setattr(
+        exposure_ledger, "record_exposure", lambda **row: exposed.append(row["keys"])
+    )
+    HITS[MIRROR] = [(P, 0.95), (Q, 0.5)]
+    out = await _precedents(top_k=2)
+    assert [row.memory_key for row in out.precedents] == ["decision:a", "decision:b"]
+    assert per_item["judged"] == [[P, Q]] and exposed == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("q_similarity", "read"), [(0.93, {ItemRef(MIRROR, ITEMS[Q])}), (0.5, set())]
+)
+async def test_a_served_per_item_precedent_is_noted_as_a_read_of_its_item(
+    searched: list[str], per_item: dict[str, Any], q_similarity: float, read: set[ItemRef]
+) -> None:
+    """Fails when a per-item precedent the answer serves leaves the run's record without
+    its governing item, so what the reader writes from it reaches the namespace's readers
+    that item's list does not admit; when a refused one (P), or an admitted one the
+    answer's `top_k` cuts, is noted; or when the mirror is noted as a namespace, which
+    would stand in place of the namespaces the answer names."""
+    HITS[MIRROR] = [(P, 0.95), (Q, q_similarity)]
+    with request_work.collect_served() as served:
+        out = await _precedents(top_k=2)
+    assert (Q in [row.memory_key for row in out.precedents]) is bool(read)
+    assert served.items == read
+    assert MIRROR not in served.namespaces
+
+
+@pytest.mark.asyncio
+async def test_a_failed_namespace_search_stops_the_per_item_read_before_any_exposure(
+    searched: list[str], per_item: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a failed search of the call's namespace propagates while the per-item
+    read runs on, or any exposure is recorded for an answer never served."""
+    import server.memory.app.search as msearch
+    from server.memory.app import exposure_ledger
+
+    exposed: list[list[str]] = []
+    monkeypatch.setattr(
+        exposure_ledger, "record_exposure", lambda **row: exposed.append(row["keys"])
+    )
+    ranking, stopped = asyncio.Event(), asyncio.Event()
+    search = msearch.handle_memory_search
+
+    async def searches(inp: Any) -> Any:
+        if inp.namespace != MIRROR:
+            await ranking.wait()
+            raise RuntimeError("namespace search failed")
+        ranking.set()
+        try:
+            await asyncio.sleep(10)
+        finally:
+            stopped.set()
+        return await search(inp)
+
+    monkeypatch.setattr(msearch, "handle_memory_search", searches)
+    with pytest.raises(RuntimeError, match="namespace search failed"):
+        await _precedents(top_k=2)
+    assert stopped.is_set() and exposed == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["registry", "records"])
+async def test_a_failed_per_item_read_serves_the_namespace_s_own_precedents(
+    searched: list[str],
+    per_item: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    read: str,
+) -> None:
+    """Fails when a failed read of which mirror holds the namespace's per-item decisions,
+    or of their records, fails the call instead of serving its own precedents."""
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda op, effect, *_: noted.append((op, effect)))
+    per_item["fail"] = read
+    out = await _precedents(top_k=2)
+    assert [row.memory_key for row in out.precedents] == ["decision:a", "decision:b"]
+    assert noted == [("decision.precedents", "item_decisions_dropped")]
+
+
+@pytest.mark.asyncio
+async def test_no_mirror_is_read_for_a_request_served_no_mirrored_copy(
+    searched: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a request served no mirrored copy, as under an audience or with no
+    per-item scope, pays a mirror read and search."""
+    from server.memory.app import decision_mirror
+
+    asked: list[list[str]] = []
+
+    async def item_mirrors(org: str, collections: list[str]) -> dict[str, str]:
+        asked.append(list(collections))
+        return {}
+
+    monkeypatch.setattr(h.source_access, "serves_copies", lambda names: False)
+    monkeypatch.setattr(decision_mirror, "item_mirrors", item_mirrors)
+    await _precedents(namespaces=["team"])
+    assert asked == [[]] and searched == ["n", "team"]

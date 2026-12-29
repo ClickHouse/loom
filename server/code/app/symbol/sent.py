@@ -43,6 +43,7 @@ from server.code.domain.index.overlay_merge import (
     norm,
     one_target,
 )
+from server.code.domain.python_names import root_qualified_name
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbol_rank import _prefer_scip, rank_named
 from server.code.store.index.symbols import AFTER_DEFINITIONS, FUNCTION_KINDS, NAME_ROWS
@@ -215,6 +216,8 @@ def _is_named(row: Row, name: str) -> bool:
     """Whether `CodeRepo.symbols_by_name` finds the index row `row` by `name`."""
     scoped = _scoped(name)
     if row["qualified_name"] == scoped:
+        return True
+    if (root := root_qualified_name(scoped)) and row["qualified_name"] == root:
         return True
     if not po.scoped_key_matches(row["name"], row.get("kind", ""), scoped):
         return False

@@ -14,6 +14,7 @@ from loom import (
     file_encoded_fields,
     file_flow_roles,
     file_keyed_records,
+    file_local_calls,
     file_stream_sizes,
     file_version_aliases,
 )
@@ -38,12 +39,14 @@ class Use(NamedTuple):
     result: _Words
     context: frozenset[bytes]
     codecs: frozenset[str] = frozenset()
+    actors: frozenset[bytes] = frozenset()
 
 
 class Request(NamedTuple):
     report: frozenset[bytes]
     operation: _Words
     use: Use
+    owner: str = ""
 
     def names(self, name: str, terms: _Terms) -> bool:
         return bool(re.fullmatch("[a-z]+_[a-z]+", name)) and tuple(terms(name)) == self.operation
@@ -54,12 +57,12 @@ class Request(NamedTuple):
             and self.use.receiver == consumed.receiver
             and self.use.action == consumed.action
             and self.use.result == consumed.result
-            and self.use.context <= consumed.context
-            and len(self.report & consumed.context) >= 2
+            and self.use.context <= consumed.actors
+            and (not self.report or len(self.report & consumed.context) >= 2)
         )
 
 
-_FIRST = re.compile(r"[Ww]here does (?:the )?([a-z]+) ([a-z]+) (?:the |an? )?([a-z]+)")
+_FIRST = re.compile(r"[Ww]here does (?:the )?([A-Za-z]+) ([a-z]+) (?:the |an? )?([a-z]+)")
 _NEXT = re.compile(
     r"[Ww]here does it use (?:this|that|the) ([a-z]+) to ([a-z]+) (?:the |an? )?([a-z]+)"
 )
@@ -154,7 +157,7 @@ def request(query: str, terms: _Terms) -> _Flow | None:
     if _ORDER.fullmatch(pair.first) and (decode := _DECODE.fullmatch(pair.second)):
         return _encoding(pair.report, decode[1], terms)
     if (
-        not simple_report(pair.report)
+        (pair.report and not simple_report(pair.report))
         or _EXCLUSION.search(query)
         or _SCOPE.search(query)
         or not (first := _FIRST.fullmatch(pair.first))
@@ -163,10 +166,10 @@ def request(query: str, terms: _Terms) -> _Flow | None:
         return None
     role, operation, name = first.groups()
     result, action, receiver = second.groups()
-    if result != name or role == "it":
+    if result != name or role.lower() == "it":
         return None
     subject = frozenset(terms(role))
-    if role in {"service", "system", "app", "client"}:
+    if pair.report and role in {"service", "system", "app", "client"}:
         subject = frozenset()
     elif not subject:
         return None
@@ -174,7 +177,24 @@ def request(query: str, terms: _Terms) -> _Flow | None:
     producer = tuple(terms(operation + " " + name))
     if len(producer) != 2 or not (use.receiver and use.action and use.result):
         return None
-    return Request(frozenset(terms(pair.report)), producer, use)
+    report = frozenset(terms(pair.report))
+    if pair.report and len(report) < 2:
+        return None
+    return Request(report, producer, use, role if role[0].isupper() else "")
+
+
+def asks_about_result(query: str, terms: _Terms) -> bool:
+    """An unsupported spelling or extra operand still needs an argument check."""
+    if len(query) > 256 or not re.search(
+        r"\bwhere\s+does\s+[^?.]+?\buse\b.+\bto\b", query, re.I | re.S
+    ):
+        return False
+    if len(re.findall(r"\bwhere\b", query, re.I)) < 2:
+        return False
+    # More specific requests, such as detecting the byte order, have
+    # their own checks for the returned value.
+    flow = request(query, terms)
+    return flow is None or isinstance(flow, Request)
 
 
 def candidate(link: Link, req: _Flow, terms: _Terms) -> bool:
@@ -232,34 +252,53 @@ def _returning(fn: ast.FunctionDef) -> bool:
 
 
 def _use(fn: ast.FunctionDef, name: str, terms: _Terms, owner: str) -> Use | None:
-    match _body(fn):
-        case [
-            ast.Assign(
-                targets=[ast.Name(id=result)],
-                value=ast.Call(func=ast.Name(id=helper), args=[ast.Name(id=receiver)], keywords=[]),
-            ),
-            ast.Return(
-                value=ast.Call(
-                    func=ast.Attribute(value=ast.Name(id=source), attr=action),
-                    args=[ast.Name(id=arg)],
-                    keywords=[],
-                )
-            ),
-        ]:
-            if (
-                name != helper
-                or not all(re.fullmatch("[a-z]+", word) for word in (result, action, source))
-                or source != receiver
-                or result != arg
-                or not any(a.arg == receiver for a in fn.args.args)
+    if fn.decorator_list or not re.fullmatch("[a-z]+_[a-z]+", name):
+        return None
+    body = _body(fn)
+    if not body or not isinstance(body[-1], ast.Return):
+        return None
+    match body[-1].value:
+        case ast.Call(ast.Attribute(ast.Name(source), action), [argument], []):
+            pass
+        case _:
+            return None
+
+    # The producer supplies the result directly, or through a single local
+    # that is passed unmodified to the same receiver.
+    writes = _bindings(fn)
+    if len(body) == 1:
+        result = name.rpartition("_")[2]
+        producer = argument
+    else:
+        match body[:-1]:
+            case [ast.Assign([ast.Name(result)], producer)] if (
+                _name(argument) == result and writes[result] == 1
             ):
+                pass
+            case _:
                 return None
-            writes = _bindings(fn)
-            if writes[helper] or writes[receiver] != 1 or writes[result] != 1:
-                return None
-            context = frozenset(terms(" ".join((owner, fn.name, receiver, name))))
-            return Use(tuple(terms(receiver)), tuple(terms(action)), tuple(terms(result)), context)
-    return None
+    match producer:
+        case ast.Call(ast.Name(helper), [ast.Name(receiver)], []) if name == helper:
+            pass
+        case _:
+            return None
+    if (
+        not all(re.fullmatch("[a-z]+", word) for word in (result, action, source))
+        or source != receiver
+        or not any(a.arg == receiver for a in fn.args.args)
+        or writes[helper]
+        or writes[receiver] != 1
+    ):
+        return None
+    actors = (
+        frozenset(terms(owner or fn.name))
+        if not re.search("[0-9]", owner or fn.name)
+        else frozenset()
+    )
+    context = frozenset(terms(" ".join((owner, fn.name, receiver, name))))
+    return Use(
+        tuple(terms(receiver)), tuple(terms(action)), tuple(terms(result)), context, actors=actors
+    )
 
 
 def _indices(value: ast.expr, name: str) -> tuple[int, ...]:
@@ -577,7 +616,13 @@ def _generator(fn: ast.FunctionDef) -> bool:
 class ResultIndex:
     """Reduce candidate call sites once while building the handoff index."""
 
-    def __init__(self, catalog: FileCatalog, sources: Mapping[str, str], terms: _Terms) -> None:
+    def __init__(
+        self,
+        catalog: FileCatalog,
+        sources: Mapping[str, str],
+        terms: _Terms,
+        trees: dict[str, ast.Module],
+    ) -> None:
         self._catalog = catalog
         self._sources = sources
         self._terms = terms
@@ -594,6 +639,7 @@ class ResultIndex:
         self._references = cache(file_version_aliases.referenced_members)
         self._versions: dict[ast.FunctionDef, file_version_aliases.Table | None] = {}
         self._replacements = cache(file_keyed_records.replacements)
+        self._methods = cache(lambda: file_local_calls.method_scope(sources, trees))
         # Capturing the index here would keep the checkout alive in a cycle.
         replacements = self._replacements
         self._changed_fields = cache(
@@ -811,7 +857,19 @@ class ResultIndex:
                 return None
         else:
             use = _use(fn, link.target.name, self._terms, owner)
-            if use and not self._returns(target[0]):
+            if use and (
+                not self._returns(target[0])
+                or (cls and (cls.decorator_list or cls.keywords))
+                or fn.name in self._scope(tree).redirected
+                or (
+                    self._catalog._links
+                    and (
+                        (scope := self._methods()) is None
+                        or scope.hidden(link.caller)
+                        or scope.replaced(link)
+                    )
+                )
+            ):
                 return None
             if not use:
                 use = _codec(

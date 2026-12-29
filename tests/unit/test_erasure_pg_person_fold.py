@@ -23,7 +23,8 @@ from server.core import pg
 from server.core.ascii_case import ascii_lower
 from server.erasure.domain.scopes import MEMORY_ACTS, PERSON_COLUMNS
 from server.erasure.store import memory_names, pg_spellings, predicates, steps_pg
-from server.erasure.store.predicates import names_user, resolver_pattern
+from server.erasure.store.predicates import resolver_pattern
+from server.memory.domain.trust import names_user
 from tests.unit._pg_counts import counting
 from tests.unit.clickhouse_local import CLICKHOUSE, run
 

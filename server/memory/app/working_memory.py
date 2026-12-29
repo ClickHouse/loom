@@ -93,8 +93,9 @@ _PERSON_BLOCK_TEXT: Final = (
     "by its exact identity: write it with user_id {user!r}"
 )
 
-# What the refusal of an append that overflows its block adds: the option that archives
-# the block's oldest text in place of refusing.
+# What the refusal of an append that overflows its block adds where the same append sent
+# with the option archives (`_compact_remedy`): the option that archives the block's
+# oldest text in place of refusing.
 _COMPACT_REMEDY: Final = (
     '; send on_overflow="compact" to archive the block\'s oldest text and append'
 )
@@ -921,6 +922,22 @@ def _refuse_labelled_compaction(stored: LabelSet) -> None:
         )
 
 
+def _compact_remedy(planned: Callable[[], object]) -> str:
+    """`_COMPACT_REMEDY` for an overflowing append whose plan `on_overflow="compact"`
+    accepts, else '': a token that reads below the namespace is refused the archive
+    (`_offload_slice`), and `planned`, the plan that append makes, raises the refusal of
+    a labelled block or of an addition with no room beside the pointer. A refusal of the
+    offload's own (a slice over `context_offload_max_bytes`, a summary Postgres cannot
+    store) is not read here."""
+    if request_narrowed():
+        return ""
+    try:
+        planned()
+    except HTTPException:
+        return ""
+    return _COMPACT_REMEDY
+
+
 def _metadata_pointer(archived_slice: str, blob_key: str) -> str:
     """Server-generated offload bookmark carrying only key and byte/line counts (no user
     text or summary), safe to return on non-content write responses."""
@@ -1153,13 +1170,17 @@ async def handle_working_memory_append(
         content = input.separator.join(t for t in (existing, kept) if t)
         if len(content) <= char_limit:
             return content, char_limit
+
+        def planned() -> tuple[str, str, str]:
+            _refuse_labelled_compaction(stored)
+            return _plan_overflow_compaction(
+                existing, kept, input.separator, char_limit, kept_summary, input.user_id
+            )
+
         if input.on_overflow != "compact":
-            _trim_to_limit(content, char_limit, remedy=_COMPACT_REMEDY)
+            _trim_to_limit(content, char_limit, remedy=_compact_remedy(planned))
             return content, char_limit
-        _refuse_labelled_compaction(stored)
-        archived_slice, tail, eff_summary = _plan_overflow_compaction(
-            existing, kept, input.separator, char_limit, kept_summary, input.user_id
-        )
+        archived_slice, tail, eff_summary = planned()
 
         def rebuild(ptr: str) -> str:
             prefix_block = _join_pointer_and_tail(ptr, tail)
@@ -1501,11 +1522,15 @@ async def render_run_blocks(
     blocks or the read fails; a refused read scope raises, as the rest of the call would.
     Each block the text carries, in part or whole, is noted for the run's record.
 
-    A block's key and content are its writer's text. The content is fenced under a
-    heading that prints the key by the fence's label rule (`prompt_fence.fence_label`),
-    as a memory's text is in the window. `max_chars` bounds the blocks' content, which
-    is cut before it is fenced, so the bound cuts no marker; the nonce is drawn from the
-    blocks carried, so the same blocks render the same text."""
+    A block's key and content are its writer's text. The content is fenced, as a memory's
+    text is in the window, under a heading that prints the block's label: `run:` and then
+    the key, by the fence's label rule (`prompt_fence.fence_label`). The marker carries
+    the same label. The label shares the key space of memory keys: a memory's key is any
+    string, so a memory whose key is `run:` and then a block's key opens under the same
+    label as that block. The heading the synthesis prompt prints over the blocks
+    (`ask.rendering._SCRATCHPAD_HEAD`) says what they are. `max_chars` bounds the
+    blocks' content, which is cut before it is fenced, so the bound cuts no marker; the
+    nonce is drawn from the blocks carried, so the same blocks render the same text."""
     if not run_id or run_id == "-":
         return ""
     request_scope()  # a refusal is the caller's error, not a failed read
@@ -1531,5 +1556,6 @@ async def render_run_blocks(
         return ""
     nonce = new_nonce(*(f"{key}\x00{content}" for key, content in blocks))
     return "\n\n".join(
-        f"## {fence_label(key)}\n{fence(key, content, nonce)}" for key, content in blocks
+        f"## {fence_label(f'run:{key}')}\n{fence(f'run:{key}', content, nonce)}"
+        for key, content in blocks
     )

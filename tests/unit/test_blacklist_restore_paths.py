@@ -256,7 +256,7 @@ async def test_a_blocked_payload_does_not_create_namespace_or_grants(monkeypatch
     grant = AsyncMock()
     monkeypatch.setattr(namespaces, "account_change", lock)
     monkeypatch.setattr(namespaces, "get_client", lambda: ch)
-    monkeypatch.setattr(namespaces._registry, "resolve_subject", lambda: "owner")
+    monkeypatch.setattr(namespaces._registry, "resolve_subject", lambda _org: "owner")
     monkeypatch.setattr(namespaces._registry, "insert_admin_grant", grant)
     monkeypatch.setattr(
         namespaces._registry.registration, "refused_as_in_use", AsyncMock(return_value=False)

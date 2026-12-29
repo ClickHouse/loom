@@ -7,7 +7,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server.auth import aliases, bot_flags, field_access, namespace_labels
@@ -25,7 +25,15 @@ from server.core.errors import (
 )
 from server.core.field_classes import check_defined, defined
 from server.core.listed_names import quoted_name
-from server.core.principals import EVERYONE, PUBLIC, is_public
+from server.core.principals import (
+    EVERYONE,
+    PLATFORM,
+    PUBLIC,
+    is_platform,
+    is_public,
+    subject_in,
+    subject_refusal,
+)
 from server.identity.api.models_grants import (
     GrantsApproveInput,
     GrantsApproveOutput,
@@ -228,11 +236,70 @@ def enforce_principal_target(namespace: str, subject: str, *, public_grant: bool
         return
     if sharing.is_personal(namespace):
         raise ValidationError("a personal collection is shared by copying an item out of it")
+    if is_platform(subject):
+        _check_platform_subject(namespace, subject)
+        return
     if is_reserved_subject(subject) and not is_principal(subject):
         raise ValidationError(f"{subject!r} is not a well-formed principal (prefix:id, lowercase)")
     collection_only = subject.startswith((GROUP, AGENT)) or subject == EVERYONE
     if collection_only and not sharing.is_collection(namespace):
         raise ValidationError("groups, agents and everyone hold grants on collections only")
+
+
+def _check_platform_subject(namespace: str, subject: str) -> None:
+    """A platform grant names `platform:<the operator's token subject>` on a namespace that
+    is not a collection: the shape `grants.create` checks the rest of (`_check_platform`)."""
+    from server.auth import sharing
+
+    if not subject.startswith(PLATFORM) or subject_refusal(subject[len(PLATFORM) :]):
+        raise ValidationError(
+            f"{quoted_name(subject)} is no platform grant's subject: platform:<the "
+            "operator's token subject>, the prefix in lowercase"
+        )
+    if sharing.is_collection(namespace):
+        raise ValidationError(
+            "a platform grant opens a namespace or a repository, never a collection"
+        )
+
+
+async def _check_platform(input: GrantsCreateInput, expiry: datetime | None) -> None:
+    """A grant to an operator (`platform:<subject>`, a platform grant) is the org's consent to
+    support access, so only an org admin of the org gives it, on its own token with
+    org_admin itself among its roles (`authz.holds_org_admin`: never a platform admin's
+    token of the org); at viewer or writer; never on a restricted namespace, which the org
+    keeps from support too; with a reason and an expiry at most `PLATFORM_GRANT_DAYS` out.
+    The subject's form and the namespace's kind are the grant target's rule
+    (`enforce_principal_target`). `expiry`: the sent `expires_at` as the row stores it."""
+    from server.auth import authz
+    from server.auth.directory import ClassificationUnavailable, directory
+    from server.core.errors import AuthInsufficientError
+    from server.core.grant_sql import PLATFORM_GRANT_DAYS, PLATFORM_GRANT_ROLES
+
+    auth = current_auth()
+    if auth is None or not authz.holds_org_admin(auth, input.org):
+        raise AuthInsufficientError(
+            f"only an org admin of {quoted_name(input.org)} gives a platform grant, on its own "
+            "token"
+        )
+    if input.role not in PLATFORM_GRANT_ROLES:
+        raise ValidationError("a platform grant gives viewer or writer")
+    if expiry is None or expiry > _now() + timedelta(days=PLATFORM_GRANT_DAYS):
+        raise ValidationError(
+            f"a platform grant needs expires_at at most {PLATFORM_GRANT_DAYS} days out"
+        )
+    if not input.reason.strip():
+        raise ValidationError("a platform grant needs a reason")
+    try:
+        restricted = await directory().is_restricted(input.org, input.namespace)
+    except ClassificationUnavailable as e:
+        raise BackendUnavailableError(
+            "the namespace's classification could not be read", operation="grants.create"
+        ) from e
+    if restricted:
+        raise ValidationError("a platform grant never opens a restricted namespace")
+    # A repeat of the call's key is served its answer only while the caller is still an
+    # org admin there.
+    authz.note_admitted(auth, input.org, input.namespace, Role.ORG_ADMIN)
 
 
 async def listed_subject(org: str, person: str) -> str | None:
@@ -268,13 +335,16 @@ async def handle_grants_create(input: GrantsCreateInput) -> GrantsCreateOutput:
     grants a person at most its maximum role, and never writes over a wider grant
     (`bot_flags.check_grant_change`). Field classes are checked before anything is
     written (`_classes`); [] clears them at any time. An expiry must be in the future.
-    A grant to `public` takes its own path: a dry run, then a confirm with its hash
-    (`public_grant`). Any other grant that adds readers to a source read by every reader
-    of its collection renews its acknowledgement first (`collection_wide_ack.
+    A grant to `platform:<subject>` is a platform grant, which only an org admin gives
+    (`_check_platform`). A grant to `public` takes its own path: a dry run, then a confirm
+    with its hash (`public_grant`). Any other grant that adds readers to a source read by
+    every reader of its collection renews its acknowledgement first (`collection_wide_ack.
     renew_for_grant`), after the checks that hold no claim (`check_grant`): its dry run
     grants nothing and lists the sources, and the confirm sends the dry run's hash; a dry
     run where none needs it lists none."""
-    refuse_past(input.expires_at)
+    expiry = refuse_past(input.expires_at)
+    if is_platform(input.subject):
+        await _check_platform(input, expiry)
     check = bot_flags.check_grant_change(current_auth(), subject=input.subject, role=input.role)
     if is_public(input.subject):
         from server.identity.app.public_grant import handle_public_grant  # it imports this
@@ -518,7 +588,9 @@ async def _write_grant(
     # caller to stamp.
     auth = current_auth()
     granted_by = issuer or (
-        auth.subject if auth is not None and auth.subject else input.granted_by or "admin"
+        subject_in(auth, input.org)
+        if auth is not None and auth.subject
+        else input.granted_by or "admin"
     )
     await grants_repo.insert_row(
         {
@@ -711,8 +783,10 @@ async def handle_grants_pending_for_me(
     )
     if within == []:
         return GrantsPendingForMeOutput(rows=[])
-    tied = await subject_aliases(input.org, auth.subject)
-    subjects = grant_spellings(auth.subject, tied)
+    # In another org a platform admin is `platform:<subject>`, so it never decides the
+    # requests a member who shares its name could.
+    caller = subject_in(auth, input.org)
+    subjects = grant_spellings(caller, await subject_aliases(input.org, caller))
     flat_admin = auth.has_role(Role.ADMIN) and not auth.has_ns_roles()
     claim = _claim_names(auth, input.org) if flat_admin else []
     rows = await _decidable(
@@ -736,15 +810,15 @@ def _pending_entry(r: PendingGrant) -> _PendingForMeEntry:
 def _claim_names(auth: AuthInfo, org: str) -> list[str] | None:
     """The namespaces of `org` with no admin a flat token's claim reaches at admin, as the
     gate's `can_write` reads it (`write_namespaces`, else `namespaces`): None (every one)
-    for a claim of `*`, and for a token whose platform or org admin authority reaches past
-    its claim (`authz.own_reach`) unless it names `write_namespaces`, which hold even that
-    authority; [] for a claim of no namespace, or a token of another org that no such
-    authority carries, which admit nothing. The statement then reads no namespace the
-    gate would refuse for the claim alone."""
+    for a claim of `*` in the token's own org, and for a token whose platform or org admin
+    authority reaches past its claim (`authz.own_reach`) unless it names
+    `write_namespaces`, which hold even that authority; [] for a claim of no namespace, or
+    a token of another org that no such authority carries, which admit nothing. The
+    statement then reads no namespace the gate would refuse for the claim alone."""
     from server.auth import authz
 
     platform = not auth.write_namespaces and authz.own_reach(auth, org)
-    if auth.org not in ("*", org) and not platform:
+    if not auth.claims_org(org) and not platform:
         return []
     names = list(auth.write_namespaces or auth.namespaces)
     return None if "*" in names or platform else names
@@ -986,7 +1060,7 @@ async def audit_stored_row(
         op,
         org=org,
         namespace=namespace,
-        actor=auth.subject if auth is not None and auth.subject else "anonymous",
+        actor=subject_in(auth, org) if auth is not None and auth.subject else "anonymous",
         subject=taken,
         request_id=request_id_var.get() or "",
     )
@@ -1171,13 +1245,23 @@ async def _write_revoke(
     return now
 
 
+# Why a grant op other than grants.create refuses an operator's subject.
+PLATFORM_BY_CREATE = (
+    "a grant to platform:<subject> is a platform grant, given only with grants.create, "
+    "with an expiry and a reason"
+)
+
+
 async def handle_grants_approve(input: GrantsApproveInput) -> GrantsApproveOutput:
-    """Approve or reject a pending grant. No-op if it doesn't exist. An approval that adds
-    a reader to a source read by every reader of its collection renews its
-    acknowledgement first, read before the grant's claim (`collection_wide_ack.
-    renew_for_grant`); a reject adds none. A dry run decides nothing."""
+    """Approve or reject a pending grant. No-op if it doesn't exist. A platform grant is
+    never a request (`PLATFORM_BY_CREATE`). An approval that adds a reader to a source
+    read by every reader of its collection renews its acknowledgement first, read before
+    the grant's claim (`collection_wide_ack.renew_for_grant`); a reject adds none. A dry
+    run decides nothing."""
     from server.knowledge.app import collection_wide_ack  # it reads the source registry
 
+    if is_platform(input.subject):
+        raise ValidationError(PLATFORM_BY_CREATE)
     if input.decision == "approve" or not is_public(input.subject):
         # A reject writes no grant, so it clears a pending request under `public` too.
         enforce_principal_target(input.namespace, input.subject)
@@ -1275,7 +1359,11 @@ async def _decide_request(input: GrantsApproveInput) -> GrantsApproveOutput:
     # granted_by on the new row is the approver, not the requester — the
     # audit trail and the "approved by …" notification need the right person.
     auth = current_auth()
-    approver = auth.subject if auth is not None and auth.subject else row.granted_by or "admin"
+    approver = (
+        subject_in(auth, input.org)
+        if auth is not None and auth.subject
+        else row.granted_by or "admin"
+    )
     if input.decision == "approve":
         await grants_repo.insert_row(
             {
@@ -1451,11 +1539,13 @@ def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-def refuse_past(at: datetime | None) -> None:
-    """Refuse (422) a sent expiry that is not in the future, as the row stores it."""
+def refuse_past(at: datetime | None) -> datetime | None:
+    """A sent expiry as the row stores it (`_expiry`), refused (422) when not in the
+    future."""
     expiry = _expiry(at)
     if expiry is not None and expiry <= _now():
         raise ValidationError("expires_at must be in the future")
+    return expiry
 
 
 def _expiry(at: datetime | None) -> datetime | None:

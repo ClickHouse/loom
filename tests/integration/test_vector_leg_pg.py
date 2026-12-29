@@ -27,7 +27,7 @@ from server.knowledge.domain.content_vectors import dot
 from server.knowledge.store import shard_writes
 from server.knowledge.store import vector_codes as store
 from server.settings import settings
-from tests.integration._content_shards import Shards, writer_shards
+from tests.integration._content_shards import Shards, vector_leg_search, writer_shards
 from tests.integration.test_content_writers_pg import _bucket, _heads, _namespace, _narrow, _write
 from tests.integration.test_vector_training_pg import _train, _uri, _width
 
@@ -119,8 +119,8 @@ async def _search(
     stats = await store.slice_stats(client, entry.org_id, {entry.ns_id: entry.models[0]}, scope)
     planned = vector_leg.plan(stats, slice_count=1)
     queries = {entry.models[0]: store.leg_query(query)}
-    found = await vector_leg.candidates(shard, entry.org_id, planned, queries, scope, shards=1)
-    return found.candidates, await vector_leg.rescore(entry.org_id, [found], queries)
+    found, rescored = await vector_leg_search(shard, entry.org_id, planned, queries, scope)
+    return found.candidates, rescored
 
 
 def _exact(
