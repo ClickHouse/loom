@@ -13,8 +13,8 @@ A table partitioned by org keeps ClickHouse's default: its empty part would hold
 org's name in the partition's value, with no other part to merge with. `loom.namespaces` is
 one where the ClickHouse authority's migrations made it, and no such insert reaches it under
 that authority. Under the Postgres authority over such a table one does, and the deletion of an
-org whose rows it wrote leaves the table unreadable until an operator repairs it
-(docs/operations/troubleshooting.md).
+org whose rows it wrote fails every sequentially consistent read of the table until an
+operator repairs it (docs/operations/troubleshooting.md).
 
 `apply` runs after the files on every run of `loom migrate`, over `TABLES`. It asks nothing
 of a table that is not ReplicatedMergeTree: SharedMergeTree and a single server keep no such

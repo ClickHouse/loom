@@ -1331,7 +1331,7 @@ class _Reshaped(NamedTuple):
     (`layouts`), which a table that held rows keeps its layout without
     (`server/core/schema/block_columns.py`), those whose TTL the retention settings set
     (`ttls`), and those `loom migrate` keeps the empty parts of (`quorum`), a step no
-    migration number records. The repository registry, one of the last, also loses its fetch
+    migration number records. The repository registry, one of `quorum`, also loses its fetch
     token at the first boot under the Postgres authority."""
 
     tables: list[str]

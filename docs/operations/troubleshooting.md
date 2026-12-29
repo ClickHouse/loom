@@ -110,12 +110,16 @@ each field means is in [monitoring](./monitoring.md#health-checks).
 - **Fix:** the next quorum insert into the partition repairs it. To repair it now, stop every
   Loom server and worker first: a row written between the count and the drop would be dropped
   with the partition, and a row deleted while it is inserted again would come back. Then run a
-  sequential read and the count again on each replica, and go on only when every read still
-  answers 289. Drop the partition when every count is 0:
+  sequential read and the count again on each replica:
 
   ```sql
   SELECT count() FROM loom.<table> SETTINGS select_sequential_consistency = 1;
   SELECT count() FROM loom.<table> WHERE _partition_id = '<id>';
+  ```
+
+  Go on only when every read still answers 289. Drop the partition when every count is 0:
+
+  ```sql
   ALTER TABLE loom.<table> DROP PARTITION ID '<id>';
   ```
 

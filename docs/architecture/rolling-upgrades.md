@@ -26777,6 +26777,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step: N-1 reads no claim, and one left held expires within 30
       seconds. `tests/unit/test_change_requests.py` checks N's side, and the
       mixed-version gate does not check this rule.
+
 1064. **An operator reaches another org's namespace through a platform grant, and a token's
       claim reaches its own org only** (no migration; wire change: the op
       `org.platform_grants`, the `platform:<subject>` subject of `grants.create` and the
@@ -26800,6 +26801,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_platform_grants.py`, `tests/unit/test_star_org_claims.py` and
       `tests/integration/test_platform_grants.py` check N's side; the mixed-version gate
       does not check this rule.
+
 1065. **The replicated tables that take sequential quorum inserts keep their empty parts**
       (no migration, no stored form): N's `loom migrate`, and a boot of N that applies
       migration files, sets `remove_empty_parts = 0` on them after the files
