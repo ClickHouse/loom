@@ -789,8 +789,18 @@ document's original file.
   (`LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`, seven days by default), so a chunk
   or a restore's record of then may be gone.
   `below_precision`: a retirement is stamped in the second asked, the precision a
-  retirement is recorded to; a delete a restore undid since counts by the restore's
-  record. `knowledge.get` lists it only when a retirement decides the answer: a
+  retirement is recorded to. It counts only when the caller is served the ingestion it
+  retired, judged by that ingestion's own chunks under the label condition the document
+  reads take: the retirement of a document stored with a label counts for a caller whose
+  label scope admits the label, and of one that carries a removal the caller does not
+  hold for none. One whose chunks are gone or stamped by an erasure counts for none
+  either. A delete a restore undid since counts by the restore's record, and only when
+  `audit.list` would serve the caller that record: the record of a document stored with
+  a label counts for a caller whose label scope admits the label
+  ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)),
+  and one whose labels cannot be read counts for none. Such a record still keeps the
+  document it says was deleted at the time asked out of every answer.
+  `knowledge.get` lists it only when a retirement decides the answer: a
   document whose row, live or deleted, was stamped at or before the time asked is
   answered from that stamp, which is exact. `not_recorded`: a document in the answer
   was restored after the time asked with no recorded delete time (`restored_since` on

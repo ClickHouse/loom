@@ -66,12 +66,12 @@ from typing import Any, Final, Protocol
 
 from server.auth import namespace_labels, reach
 from server.core import per_item_scope, request_work
-from server.core.ch import get_client
+from server.core.ch import current_query_tag, get_client, query_tag
 from server.core.diagnostics import codes_only, private_work
 from server.core.errors import BackendUnavailableError
 from server.core.naming import is_mirror_name
 from server.knowledge.app import mirrors, source_access, source_documents
-from server.knowledge.app.source_access import ReadPlan
+from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.memory.api.models_search import SEARCH_TOP_K_MAX
 from server.memory.app import decision_gates
 from server.memory.app.decisions import parse_record_json
@@ -133,6 +133,18 @@ async def item_mirror(org: str, collection: str) -> str:
     if mirror and not codes_only():
         request_work.withhold_store_parts()
     return mirror
+
+
+async def item_admission(org: str, collection: str) -> Admission | None:
+    """The admission of the per-item decisions a caller's own read of `collection` folds
+    in, held in its one live mirror (`item_mirror`), for a read that may be served a
+    mirrored copy (`source_access.serves_copies`); None, with no read, for any other read,
+    and for a collection with no live mirror or several. Its plan is prepared at its first
+    check (`Admission.opens`)."""
+    if not source_access.serves_copies([collection]):
+        return None
+    mirror = await item_mirror(org, collection)
+    return Admission(org, collection, mirror) if mirror else None
 
 
 async def collection_of(org: str, mirror: str) -> str:
@@ -226,6 +238,15 @@ class Admission:
         name."""
         return _opens(await self._prepared())
 
+    async def undecided(self) -> bool:
+        """Whether the read cannot decide who its lists admit: the plan serves the request
+        mirrored copies (`marked`), but one of its reads failed or went unread, so it
+        admits none (`opens`) where the caller's lists may admit some. A read that must
+        not answer short for that, a stratum's draw, refuses then; a request of no
+        per-item scope is not undecided, it is admitted none."""
+        plan = await self._prepared()
+        return plan.marked and (plan.failed or plan.unread)
+
     async def holds_decisions(self) -> bool:
         """Whether the mirror holds a decision record at all, in one read: `admit` admits
         no key without an active record, so a mirror no decision was mined into is never
@@ -278,13 +299,22 @@ async def _open_keys(
 ) -> set[str]:
     """The keys of `items` (key -> its governing item in `mirror`) whose item's copy `plan`
     admits, from metadata alone. A read that fails during the check leaves `plan` unread
-    (`_unread`), and its caller then admits none."""
+    (`_unread`), and its caller then admits none. The tags the check sets for its own
+    statements end with it (`_check`)."""
     copies = sorted({(mirror, item) for item in items.values()})
-    found = await source_documents.admitted_copies(plan, collection, copies)
+    found = await _check(plan, collection, copies)
     opened = {
         str(a.document["source_uri"]) for a in found if str(a.document["namespace"]) == mirror
     }
     return {key for key, item in items.items() if item in opened}
+
+
+async def _check(plan: ReadPlan, collection: str, copies: list[tuple[str, str]]) -> list[Admitted]:
+    """`source_documents.admitted_copies` under the caller's query tag, which the tags the
+    check sets for its own statements do not outlast: the statements after a check carry
+    the same tag whether or not the mirror held anything to check."""
+    with query_tag(current_query_tag()):
+        return await source_documents.admitted_copies(plan, collection, copies)
 
 
 def _opens(plan: ReadPlan) -> bool:
@@ -494,7 +524,7 @@ async def counted_copies(
     unchecked copy as a refused one."""
     if plan is None or not copies:
         return set()
-    found = await source_documents.admitted_copies(plan, collection, sorted(set(copies)))
+    found = await _check(plan, collection, sorted(set(copies)))
     if _unread(plan):
         raise _unchecked()
     return {(str(a.document["namespace"]), str(a.document["source_uri"])) for a in found}
@@ -556,10 +586,15 @@ class Leg[R]:
     )
 
 
-def _unchecked() -> BackendUnavailableError:
+class ListsUnread(BackendUnavailableError):
+    """503: a check of a collection's per-item content could not read the access lists it
+    asks, so it decided nothing; resend the call."""
+
+
+def _unchecked() -> ListsUnread:
     """The error of a check whose plan's read failed: a listing would serve, or count, a
     leg it did not check, and a count would read what it did not check as refused."""
-    return BackendUnavailableError(
+    return ListsUnread(
         "the access check of the collection's per-item content failed; resend the call"
     )
 
@@ -828,6 +863,7 @@ __all__ = [
     "Admission",
     "Folded",
     "Leg",
+    "ListsUnread",
     "admit",
     "admitted_item",
     "admitted_item_hmacs",
@@ -841,6 +877,7 @@ __all__ = [
     "first_admitted",
     "fold",
     "governing_item",
+    "item_admission",
     "item_hmac",
     "item_mirror",
     "item_mirrors",

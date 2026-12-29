@@ -147,11 +147,13 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await admin_repo.list_loom_tables(ch=ch)
     await admin_repo.budget_violations(3600, 50, orgs=[org] if org else None, ch=ch)
     # The worker_status reads the admin handler and the
-    # supervisor make (latest row per key, the resume cursor).
+    # supervisor make (latest row per key, the resume cursor, the last passes).
     from server.workers import status_store
 
     await status_store.latest_rows(ch=ch)
     await status_store.resume_cursor("embedding_worker", ch=ch)
+    await status_store.resume_cursor("embedding_worker", this_host=True, ch=ch)
+    await status_store.last_passes("embedding_worker", "deploy:workers:", this_host=True, ch=ch)
     # What one worker's passes of 28 days counted: its own range of the sort key.
     await status_store.counts_reading(status_store.COUNTS_READING_WORKER, ch=ch)
     # ops.incidents: the deployment's failing workers, the org's request failures and its
