@@ -943,9 +943,9 @@ answer whose evidence holds a definition is not served before retrieval.
 Behaviour, each a setting in the
 [MemoryAsk section](../../reference/configuration.md#memoryask):
 
-| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, the chunks, session digests, observations and shared-scope lifted facts that repeat one, and a fact served a source passage (`bodies: "source"`) whose row is one or stores no class Loom knows under an `external` fact or behind a record that cites an unattested `external` memory, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists them; an answer as of a past time keeps them in `results`. Raw conversation turns stored or queued as `external` stay out of synthesis too, and so does a chunk with no live memory row that copies one. |
+| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, the chunks, session digests, observations and shared-scope lifted facts that repeat one, and a fact served a source passage (`bodies: "source"`) whose row is one or stores no class Loom knows under an `external` fact or behind a record that cites an unattested `external` memory, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists them; an answer as of a past time keeps them in `results`. Raw conversation turns stored or queued as `external` stay out of synthesis too, and so does a chunk of a conversation whose row stores `external`, or stores no class and copies such a turn. |
 
 The setting holds such rows and chunks out of the pool whichever leg added them, as they
 join it: the question's own search, the searches of a compound question's parts and of a
@@ -956,27 +956,34 @@ completion. No later leg reads a held row for what to fetch next, and the answer
 `identifier_chase_added` and `facet_memories_added` count only the rows that stay.
 `memory.ask` drops a held row from both the answer's `results` and its receipt; a read
 outside `memory.ask` still lists it, and an answer as of a past time keeps it in
-`results`. A chunk a leg added whose parent rows could not be read is held. A chunk that
-no live row of its memory stands behind is read by the session turns it copies: it is
-held when the evidence row of one of them stores `external`, and it stays out of the pool
-when those turns could not be read. The chunk's links name those turns, so a chunk is
-kept while its links are not yet readable, right after its write, and when they name no
-turn, as when its request's turns were not stored or the chunk was imported. A link names
-its chunk by session and index, and each request numbers its chunks from 0, so an
-`external` turn also holds the chunks with no live row that the session's other requests
-wrote at the same index, whichever writer wrote them; that only adds holds. An answer as
-of a past time holds out of synthesis an `external` hit whose version no attestation of
-that version covers; a shared copy at another time names `imported`, so it is never held
-there. The rows the legs add by identifier, complete by facet or key prefix and follow by
-key name the class their row stores and whether an attestation binds their text, as a
-search's fact hits do. A held row still takes one of the slots its leg's read is limited
-to. A stored answer whose window holds a key one of whose rows probation holds is not
-served again, nor one served before retrieval whose window holds a typed record that
-probation holds or that can no longer be classed. A chunk of the window is not classed
-again before retrieval: an answer stored from one is served there until a write to a
-namespace it read, or `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`, ends it. An ask
-that shows source passages (`bodies: "source"`) neither serves a stored answer nor stores
-one, whatever the setting, and neither does an ask for an audience that narrows the read
+`results`. A chunk a leg added whose parent rows could not be read is held. A chunk of a
+conversation is read first by the class its own row stores, the class of the request that
+wrote it: one that stores `external` is held, whatever rows its memory has and before its
+links are readable, and one that stores another class is judged by its memory's rows
+alone. A chunk of a long `memory.set` value is judged by its memory's rows, and by the
+class its own row stores only when no live row of its memory is found. A chunk of a
+conversation that stores no class, written before chunks stored one, is read by the turns
+it copies, whatever rows its memory has: it is held when the evidence row of one of them
+stores `external`, and it stays out of the pool when those turns could not be read. Its
+links name those turns, so such a chunk is kept while its links are not yet readable,
+right after its write, and when they name no turn, as when its request's turns were not
+stored. A link names its chunk by session and index, and each request numbers its chunks
+from 0, so an `external` turn also holds the chunks without a class that the session's
+other requests wrote at the same index, whichever writer wrote them; that only adds
+holds. One ask reads the turns of such a chunk once, however many of its legs meet it. An
+answer as of a past time holds out of synthesis an `external` hit whose version no
+attestation of that version covers; a shared copy at another time names `imported`, so it
+is never held there. The rows the legs add by identifier, complete by facet or key prefix
+and follow by key name the class their row stores and whether an attestation binds their
+text, as a search's fact hits do. A held row still takes one of the slots its leg's read
+is limited to. A stored answer whose window holds a key one of whose rows probation holds
+is not served again, nor one served before retrieval whose window holds a typed record
+that probation holds or that can no longer be classed. A chunk of the window is not
+classed again before retrieval: an answer stored from one is served there until a write
+to a namespace it read, or `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`, ends it. An
+ask that shows source passages (`bodies: "source"`) neither serves a stored answer nor
+stores one, whatever the setting, and neither does an ask for an audience that narrows
+the read
 ([reading for an audience](../../architecture/sharing.md#reading-for-an-audience)), with
 `precedents: true` in the request too: a stored answer names no audience. A stored answer
 is served only to an ask made under the setting it was stored under. An `external` turn

@@ -144,7 +144,8 @@ READS = {
     "accountable_person_needed": (
         "call knowledge.source.inspect name=SOURCE --namespace team",
         "SOURCE: a row's target key, listed with `--kind accountable_person_needed`; its"
-        " audience_admission lists each bot's bindings, and a namespace admin names a new"
+        " audience_admission lists each bot's bindings (null while sign-in is off), and a"
+        " namespace admin names a new"
         " accountable person with `knowledge.source.update` audience_admission after its"
         " dry run",
     ),

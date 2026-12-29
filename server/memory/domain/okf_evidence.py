@@ -122,9 +122,9 @@ def evidence_class(item: ChunkLike | DigestLike, own_keys: Collection[str], trac
     text (`ifc.copied_class`): '' for Loom's own when it is linked to a key, every key it
     is linked to is one every version of which holds Loom's own class (`own_keys`,
     `evidence_marks`), and a chunk's source trace (`trace`, its `source_url`) implies no
-    copied class; else `COPIED_EVIDENCE`. The chunk and digest tables keep no class, and
-    the text of either is cut from the rows it is linked to, so it is as copied as any of
-    them."""
+    copied class; else `COPIED_EVIDENCE`. A digest row stores no class and a chunk row the
+    class of its own write alone (none on a row written without one), and the text of
+    either is cut from the rows it is linked to, so it is as copied as any of them."""
     keys = {k for k in evidence_keys(item) if k}
     if keys and keys <= set(own_keys) and not ifc.copied_class(class_from_trace(trace)):
         return ""
@@ -133,10 +133,11 @@ def evidence_class(item: ChunkLike | DigestLike, own_keys: Collection[str], trac
 
 def imported_trace(source_url: str) -> str:
     """The source an import stores on a chunk: `source_url` when it starts with
-    `OKF_TRACE_PREFIX`, as `okf:<file>` does, else `source_url` behind it. The chunk table
-    keeps no class, so its source is what names an imported chunk copied, whatever class
-    the request names: `provenance.class_from_trace` reads the prefix as imported, and an
-    own export (`loom export --own`) leaves a chunk that carries it home."""
+    `OKF_TRACE_PREFIX`, as `okf:<file>` does, else `source_url` behind it. An export
+    reads a chunk's class from its source and the rows it is linked to (`evidence_class`),
+    so the source is what names an imported chunk copied, whatever class the request
+    names: `provenance.class_from_trace` reads the prefix as imported, and an own export
+    (`loom export --own`) leaves a chunk that carries it home."""
     if source_url.startswith(OKF_TRACE_PREFIX):
         return source_url
     return f"{OKF_TRACE_PREFIX}{source_url}"

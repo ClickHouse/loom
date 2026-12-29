@@ -410,7 +410,8 @@ _DISCLOSURE = (
     "Whether a row drawn from the source's items may be published to readers an item's "
     "list leaves out: declassify_role (by a person who holds the declassify role on the "
     "collection and is on every item's list) or off. A mirrored source also answers off "
-    "when its controls could not be read (`degraded` names disclosure_unread)."
+    "when its controls could not be read or store a value this build does not write "
+    "(`degraded` names disclosure_unread)."
 )
 # A source read's counts of an assigned source's access lists, answered only to a namespace
 # admin and dropped when None, and what each says.
@@ -5390,9 +5391,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     )
     audience_admission: list[KnowledgeSourceAudienceEnrolmentStored] | None = Field(
         default=None,
-        description="To a namespace admin: the bots enrolled on the source and the group "
-        "audiences each reads its per-item copies under, [] for none; null to anyone else, "
-        "and on a source that takes no enrolment and holds none.",
+        description="To a namespace admin, with sign-in on: the bots enrolled on the source "
+        "and the group audiences each reads its per-item copies under, [] for none. Else null, "
+        "as on a source that takes and holds none.",
     )
     # Whether the worker of a source assigned to a worker subject also reads its users and
     # groups in identity turns (`identity_stream`, set by `worker_assign`); false for every

@@ -1,0 +1,15 @@
+{
+  "op": "memory.update_by_id",
+  "answer": {
+    "updated": false,
+    "dry_run": true,
+    "disclosure_preview": {
+      "items": ["drive://platform-team/launch-plan"],
+      "item_count": 1,
+      "target_readers": 8,
+      "newly_reading": 3,
+      "readers_over": 0,
+      "preview_sha256": "3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a"
+    }
+  }
+}
