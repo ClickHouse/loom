@@ -92,10 +92,15 @@ to that deployment's type.
   your own. An apply that stopped part way resumes from the same bundle when run again
   ([running it again](#running-it-again)).
 
-To merge several installations, run the command once for each. What a merge brings and
-what stays behind is the import's ([what moves](#what-moves)): to keep every row of one
-installation, memory history, conversations and tasks included, move it onto stores of
-its own instead ([deployment moves](deployment-moves.md)).
+To merge several installations, run the command once for each. Review
+[what moves](#what-moves) before applying the plan. Even when it lists no omitted
+rows, a merge leaves memory history on the source.
+
+To keep history, conversations and tasks on the central deployment, use
+[`loom instance absorb`](#absorb-a-whole-installation) for each org whose name is
+free there. If only some names collide, select the others with `--org`. For a name
+that collides, keep the source or a [restorable backup](backup-and-recovery.md)
+if you need its history. Renaming an org with `merge` still imports only current data.
 
 ## Absorb a whole installation
 
