@@ -143,11 +143,28 @@ def _lines(
     return tuple(sorted(chosen))
 
 
+def _vector_head(openings: dict[str, dict[str, Any]]) -> str:
+    # Use the first search result, before filtering out tests and documents.
+    path = next(iter(openings), "")
+    row = openings.get(path, {})
+    if (
+        row.get("via") != "both"
+        or type(row.get("lexical_rank")) is not int
+        or row["lexical_rank"] < 1
+        or type(row.get("vector_rank")) is not int
+        or row["vector_rank"] != 1
+        or any(r.get("vector_rank") == 1 for p, r in openings.items() if p != path)
+    ):
+        return ""
+    return path
+
+
 def _compare(
     request: file_linked_preview.Assessment,
     matches: list[passages.Match],
     *,
     compound: bool,
+    vector_head: str = "",
 ) -> tuple[list[passages.Match], str]:
     query, sources, preview = request.query, request.sources, request.preview
     if all(_TEST_PATH.search(p) for p in preview):
@@ -167,6 +184,16 @@ def _compare(
         or not lead.literals
         or lead.score == matches[1].score
     ):
+        # Local words can miss the operation that led both search and the vector leg.
+        # Keep it for inspection without breaking a tie at the new cutoff.
+        if (
+            not compound
+            and len(selected) == 3
+            and vector_head in preview
+            and all(m.path != vector_head for m in selected)
+            and (retained := _candidates(matches, preview, limit=2))
+        ):
+            return [*retained, next(m for m in matches if m.path == vector_head)], ""
         return selected, ""
 
     # A quoted diagnostic can outrank the operation that raised it.
@@ -259,7 +286,9 @@ def suggest(
     matches = request.matches
     if not matches:
         return ()
-    selected, code_path = _compare(request, matches, compound=compound)
+    selected, code_path = _compare(
+        request, matches, compound=compound, vector_head=_vector_head(openings)
+    )
     if questions and not selected and len(preview) == 1:
         from loom import file_field_comparison
 
