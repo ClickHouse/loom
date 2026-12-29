@@ -32,9 +32,9 @@ def test_stop_times_count_each_fault_within_its_own_window() -> None:
     heal before the next fault opened."""
     marks = [("F1", "open", 10.0), ("F1", "heal", 20.0), ("F2", "open", 30.0), ("F2", "heal", 40.0)]
     writes = [_write(1, 21.0, 200), _write(2, 32.0, 0), _write(3, 41.0, 200)]
-    out = stop_times(marks, writes, [], {})
+    out = stop_times(marks, writes, [], [])
     assert out["F1"]["stop_s"] == 0.0 and out["F2"]["stop_s"] == 9.0
-    out = stop_times(marks, [_write(1, 12.0, 503), _write(2, 41.0, 200)], [], {})
+    out = stop_times(marks, [_write(1, 12.0, 503), _write(2, 41.0, 200)], [], [])
     assert out["F1"]["stop_s"] == 0.0 and out["F1"]["5xx"] == {"503": 1}
 
 
@@ -52,7 +52,7 @@ def test_stop_times_count_what_a_fault_met() -> None:
         Erasure(7, "namespace", "fg-a", "n", 19.0, asked=12.0),
         Erasure(8, "user_id", "fg-a", "v", 30.0, asked=30.0, accepted=30.5),
     ]
-    out = stop_times(marks, writes, erasures, {9: 1, 12: 2, 19: 1, 21: 4})
+    out = stop_times(marks, writes, erasures, [9.9, 12.0, 12.1, 19.9, 20.4, 21.0])
     met = out["F2.late"]
     assert (met["acknowledged"], met["unknown_outcome"], met["refused"]) == (1, 1, 2)
     assert met["key_reads_judged"] == 3

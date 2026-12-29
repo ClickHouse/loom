@@ -16,6 +16,7 @@ import json
 import math
 import random
 import time
+from array import array
 from collections import Counter, defaultdict, deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -322,8 +323,8 @@ class Workload:
         self._of_key: dict[Ident, list[Write]] = defaultdict(list)
         # Each org's latest acknowledged memory writes, whose keys the readers read back.
         self._latest: dict[str, deque[Write]] = defaultdict(lambda: deque(maxlen=20))
-        # Second -> the reads of a key sent in it that owed a version (oracle.owed_version).
-        self.judged: Counter[int] = Counter()
+        # When each read of a key that owed a version (oracle.owed_version) was sent.
+        self.judged = array("d")
         # The ledger's writes `_check_preload` has passed.
         self._checked = 0
 
@@ -551,7 +552,8 @@ class Workload:
         self._count_unanswered(op.op, a)
         if 200 <= a.status < 300:
             r.hits, r.found, r.short = self._hits(op, a.body)
-            self.judged[int(r.sent)] += asked is not None and self._owes(r)
+            if self._owes(r):
+                self.judged.append(r.sent)
         if not self.bounded or self._judgeable(r):
             self.ledger.reads.append(r)
         else:
