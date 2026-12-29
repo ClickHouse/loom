@@ -448,7 +448,7 @@ def test_an_unread_mirror_admission_refuses_an_answer_for_an_audience_marked(
     async def unread(*_: Any) -> bool:
         raise ConnectionError("the source registry is down")
 
-    monkeypatch.setattr(source_access, "has_active_mirrored_sources", unread)
+    monkeypatch.setattr(source_access, "has_active_per_item_sources", unread)
 
     async def run() -> request_work.RequestWork:
         bag = request_work.begin()

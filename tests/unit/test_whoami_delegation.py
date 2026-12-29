@@ -42,6 +42,7 @@ def row(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     monkeypatch.setattr(settings, "public_base_url", "https://loom.example.com")
     monkeypatch.setattr(rev, "_loaded", True)
     monkeypatch.setattr(bot_flags, "state", AsyncMock(return_value="enforced"))
+    monkeypatch.setattr(bot_flags, "is_public_client", AsyncMock(return_value=False))
     monkeypatch.setattr(namespace_labels, "capability", AsyncMock(return_value="enforced"))
     monkeypatch.setattr(namespace_labels, "declassifies", AsyncMock(return_value=False))
     available = {"available": True, "why": "", "fix": ""}
