@@ -303,8 +303,8 @@ async def _derive_edges(
     stats: FileIngestStats,
 ) -> tuple[list[Any], list[Any]]:
     """This parse's edges and declined sites against the current name table, the class's
-    header consulted first (a header read that fails binds what the file alone binds). A
-    failing extraction is an index error on the file, never a lost chunk or symbol."""
+    header consulted first (one a full ingest fails to read leaves what the file alone
+    binds). A failing extraction is an index error on the file, never a lost chunk or symbol."""
     if path.endswith(HEADER_EXTS):
         # this header's chunks were just rewritten above (or are about to be
         # read again): the text a source file cached from them is stale

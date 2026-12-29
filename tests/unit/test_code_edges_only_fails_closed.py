@@ -223,23 +223,33 @@ async def test_a_failed_module_read_keeps_the_renamed_calls_of_every_importer(
         assert await derive("pkg/b.py", edges_only=True) == ("", ["idF"])
 
 
-@pytest.mark.parametrize("ran", [True, False], ids=["past-its-limit", "could-not-run"])
-@pytest.mark.parametrize("edges_only", [False, True], ids=["ingest", "edges-only"])
-def test_a_header_parse_that_could_not_run_fails_only_an_edges_only_file(
-    ran: bool, edges_only: bool
+async def test_a_header_parse_that_could_not_run_is_not_kept_for_an_edges_only_file(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.code.app.index.ingest_headers import _add_header
+    """A full ingest goes on without the header. The next edges-only file parses it again
+    and fails, where a kept "no header" would retire the calls bound through it."""
+    from server.code.app.index import ingest_headers
     from server.code.domain.extract.bounded_parse import ParseTimeout
 
-    class Decls:
-        def add_source(self, *_a: object) -> None:
-            raise ParseTimeout("killed twice", ran=ran)
+    class Repo:
+        async def live_paths_present(self, _o: str, _n: str, paths: Any) -> set[str]:
+            return {p for p in paths if p == "src/a.h"}
 
-    def add() -> bool:
-        return _add_header(Decls(), "a.h", "", strict=edges_only)[1]  # type: ignore[arg-type]
+        async def chunks_of_path(self, *_a: object, **_k: object) -> list[dict[str, Any]]:
+            return [{"start_line": 1, "end_line": 1, "content": "int f();", "chunk_index": 0}]
 
-    if edges_only and not ran:
-        with pytest.raises(ParseTimeout):
-            add()
-    else:
-        assert add()
+    def killed(*_a: object) -> None:
+        raise ParseTimeout("killed twice", ran=False)
+
+    monkeypatch.setattr(ingest_headers, "_needs_header", lambda *_a: True)
+    monkeypatch.setattr(ingest_edges.HeaderDecls, "add_source", killed)
+    ingest_headers.forget_headers()
+    pf = parse_file("src/a.cpp", b"int g() { return f(); }\n")
+
+    async def context(edges_only: bool) -> object:
+        stats = FileIngestStats(path="src/a.cpp", edges_only=edges_only)
+        return await ingest_headers.header_context(Repo(), "o", "n", pf, "src/a.cpp", stats)  # type: ignore[arg-type]
+
+    assert await context(False) is None
+    with pytest.raises(ParseTimeout):
+        await context(True)
