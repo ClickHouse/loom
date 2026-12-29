@@ -238,6 +238,11 @@ When several candidates call the same leading helper, a single call must
 connect the strongest code passages for both actions. An indexed call
 whose name matches an action can also distinguish the caller. At least
 one file must be in the preview. The other may come from the catalog.
+When only the target appears in the preview, the two questions need
+separate support in code near the caller and target. Repeating the
+called name alone cannot identify a caller. An exact Python helper can
+also identify one calling file when the caller names a shared operand,
+its body calls the helper and its code supports both questions.
 
 When a report names one Python class, a call in the index can connect
 the two questions. The source catalog must verify the declarations and

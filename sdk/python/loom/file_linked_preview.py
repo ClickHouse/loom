@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections.abc import Mapping
 from math import sqrt
 from typing import NamedTuple
@@ -140,6 +141,49 @@ def _ambiguous(survey: _Survey, edge: Link, links: Links, words: set[bytes]) -> 
     )
 
 
+def _in_code(doc: terms.Document, spans: tuple[tuple[int, int], ...], words: set[bytes]) -> bool:
+    ends = doc.layout.ends
+    for start, stop in spans:
+        if start >= len(ends):
+            continue
+        # A passage covers its starting section and the next one.
+        lo = ends[start - 1] if start else 0
+        hi = ends[min(stop, len(ends) - 1)]
+        for word in words:
+            positions = doc.positions.get(word, ())
+            for i in range(bisect_left(positions, lo), bisect_left(positions, hi)):
+                if doc.layout.code[positions[i]] == 1:
+                    return True
+    return False
+
+
+def _previewed_call(sources: SourceCatalog, edge: Link, symbol: str, actions: set[bytes]) -> bool:
+    # A preview can identify the exact operation. Its only caller file must
+    # contain a verified call from a declaration naming the same operand.
+    operands = edge.terms - actions
+    if edge.kind != "typed" or not operands or not edge.terms & actions:
+        return False
+    name = symbol.rpartition(".")[2]
+    rows = sources.catalog._owners.get(name, ())
+    if (
+        len(rows) != 1
+        or rows[0].qualified.replace("::", ".") != symbol
+        or _digest(name) != edge.symbol
+        or not file_declaration_evidence._supported(sources, rows[0])
+        or file_passage_pairs.competing_caller(
+            edge, (d.path for d in sources._passage_docs), sources._passage_links
+        )
+    ):
+        return False
+    callers = [e.caller for e in sources.catalog._links if e.target is rows[0]]
+    return {c.path for c in callers} == {edge.a if edge.from_left else edge.b} and any(
+        file_declaration_evidence._supported(sources, c)
+        and edge.symbol in sources._declaration_sites[c.qualified].calls
+        and operands <= terms.terms(c.name, _digest)
+        for c in callers
+    )
+
+
 def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> LinkedPair | None:
     parts = _questions(query)
     if not parts or not sources._passage_links or _file_match(query, preview):
@@ -187,8 +231,8 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
     if not ranked:
         return None
     top, pair, edge = ranked[0]
-    action_words = terms.terms(parts[0], _digest) | terms.terms(parts[1], _digest)
-    if _ambiguous(survey, edge, sources._passage_links, action_words):
+    first, second = (terms.terms(part, _digest) for part in parts)
+    if _ambiguous(survey, edge, sources._passage_links, first | second):
         return None
     if len(ranked) > 1 and ranked[1][0] >= top:
         return None
@@ -198,4 +242,21 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
         return None
     if not _locations(query, (pair.caller, pair.target)):
         return None
+    if pair.caller not in preview:
+        # Every caller repeats the helper's name. Look for independent evidence
+        # on opposite sides, or both actions in code at the exact helper's caller.
+        docs = {d.path: d for d in sources._passage_docs}
+        call, definition = (edge.left, edge.right) if edge.from_left else (edge.right, edge.left)
+        a, b = first - second, second - first
+        nearby = any(
+            _in_code(docs[pair.caller], call, left - edge.terms)
+            and _in_code(docs[pair.target], definition, right)
+            for left, right in ((a, b), (b, a))
+        )
+        if not nearby and (
+            not survey.first.files[pair.caller].local
+            or not survey.second.files[pair.caller].local
+            or not _previewed_call(sources, edge, preview[pair.target], first ^ second)
+        ):
+            return None
     return pair
