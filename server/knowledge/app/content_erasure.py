@@ -14,9 +14,9 @@ only the Postgres authority has, and ClickHouse-only and Loom Lite never import 
 - A namespace step (`drop_namespaces`) takes every writer lease of a namespace, marks its
   key step while it reads the holds, marks its `placement` rows `dropping` one generation
   up, then in one Postgres transaction reads the holds again, gives the name a fresh
-  `ns_id` and deletes the namespace's source keys. The namespace is writable and empty at
-  once; the old id's rows stay under a `dropping` placement, which no read serves, until
-  the passes remove them.
+  `ns_id` and deletes the namespace's permission feed rows and source keys. The namespace
+  is writable and empty at once; the old id's rows stay under a `dropping` placement,
+  which no read serves, until the passes remove them.
 
 Under a legal hold a namespace's documents are kept whole: every step that would change
 one refuses, as unread holds do, until the hold reads on content shards exist
@@ -39,7 +39,7 @@ from server.core.logging_config import log_value
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import content_writer
 from server.knowledge.domain import content_batch as cb
-from server.knowledge.store import pg_legal_holds, shard_erasure, source_keys
+from server.knowledge.store import permission_feeds, pg_legal_holds, shard_erasure, source_keys
 from server.knowledge.store.legal_holds import hold_owners
 from server.settings import settings
 
@@ -191,8 +191,9 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
        generation included, and no read serves it.
     4. Under the claim again, one Postgres transaction reads the holds again, gives the
        name a fresh `ns_id`, `active`, with its leases released and its key step cleared
-       (`content_directory.renumber`), records the step (`mark`, when given) and deletes
-       the namespace's source keys, last; then the fresh id's `placement` rows go in.
+       (`content_directory.renumber`), records the step (`mark`, when given), deletes the
+       namespace's permission feed rows and its source keys, last; then the fresh id's
+       `placement` rows go in.
 
     A namespace with an active hold, being moved or restored, refuses before step 3, and
     one whose hold the second read finds refuses before any key goes. A step that fails
@@ -252,13 +253,15 @@ async def _end_key_step(entry: Entry, owner: str) -> None:
 async def _renumber(
     w: content_directory.Writing, entry: Entry, mark: Mark | None, saga: str
 ) -> Entry:
-    """Step 4's writes in `w`'s transaction: the fresh `ns_id`, the step's mark and the
-    namespace's source keys deleted, last. The fresh row."""
+    """Step 4's writes in `w`'s transaction: the fresh `ns_id`, the step's mark, the
+    namespace's permission feed rows deleted, and its source keys deleted, last. The fresh
+    row."""
     old, fresh = await content_directory.renumber(w, entry.org, entry.namespace)
     if old.ns_id != entry.ns_id:
         raise ShardRefused("the namespace changed while its writers were stopped")
     if mark is not None:
         await mark(w.conn)
+    await permission_feeds.delete_namespaces(w.conn, entry.org, [entry.namespace])
     await source_keys.delete_namespace_keys(w.conn, entry.org, [entry.namespace], saga)
     return fresh
 

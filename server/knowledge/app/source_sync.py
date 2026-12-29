@@ -236,6 +236,7 @@ from server.knowledge.domain.kinds.issues import EVENT_FIELDS_KEY
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
 from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef
+from server.knowledge.domain.permission_feeds import DriveReads
 from server.knowledge.domain.removals import Decided, Mechanism
 from server.knowledge.domain.source_containers import (
     CONTAINER_ID_MAX,
@@ -953,17 +954,40 @@ class LegTime:
     left: float = 0.0
 
 
+class ListingFeed(Protocol):
+    """The permission feed a mirror turn's listing goes with, for a source whose evidence is
+    a feed (`permission_feeds.TurnFeed`): before the listing's first page the feed is
+    drained and a cursor taken, the turn's state keeps the cursor of the running cycle of
+    list reads, and a landed listing row dates the feed; `notes` holds what the turn
+    notes."""
+
+    notes: list[str]
+
+    async def before_listing(
+        self, token: Credential, detail: Mapping[str, Any], out_of_time: Callable[[], bool]
+    ) -> None: ...
+
+    def keep(self, kind_state: dict[str, Any]) -> None: ...
+
+    async def listed(self, started_at: datetime) -> None: ...
+
+
 class ContentGate(Protocol):
     """What a pass does for its sources in content namespaces (`content_sync`, which the
     sync and request workers pass): which of them are in one, the orgs whose backlogs pause
-    their turns, and one of an org's turn slots, held for a turn (False when every one is
-    held)."""
+    their turns, one of an org's turn slots, held for a turn (False when every one is held),
+    and the permission feed a mirror turn's listing goes with, which reads through the turn's
+    own `reads` (None for a mirror that is not a content namespace)."""
 
     async def placed(self, sources: Iterable[KnowledgeSource]) -> set[tuple[str, str]]: ...
 
     async def pauses(self, orgs: Collection[str]) -> dict[str, backpressure.Pause]: ...
 
     def turn_slot(self, org: str) -> AbstractAsyncContextManager[bool]: ...
+
+    async def turn_feed(
+        self, src: KnowledgeSource, mirror: str, reads: DriveReads, started: datetime
+    ) -> ListingFeed | None: ...
 
 
 @dataclass

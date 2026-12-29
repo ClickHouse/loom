@@ -293,6 +293,7 @@ async def test_the_recount_follows_the_rebuilt_bitmaps(monkeypatch: pytest.Monke
     monkeypatch.setattr(restore, "_next_epochs", step("epochs"))
     monkeypatch.setattr(restore.content_masking, "start_over", step("start_over"))
     monkeypatch.setattr(restore.mirrors, "stale_listings", step("listings"))
+    monkeypatch.setattr(restore.permission_feeds, "mark_restored", step("feeds"))
     monkeypatch.setattr(restore, "_vectors", step("vectors"))
     monkeypatch.setattr(restore.content_recount, "recount_now", step("recount"))
     monkeypatch.setattr(restore, "_settle_queue", step("queue"))
@@ -322,6 +323,8 @@ async def test_the_recount_follows_the_rebuilt_bitmaps(monkeypatch: pytest.Monke
     # The queue rows the drain has nothing to send for go before the counts are read.
     assert order.index("epochs") < order.index("queue") < order.index("unembedded")
     assert order.index("epochs") < order.index("documents") < order.index("serves")
+    # The feeds take their gap with the listings, before the namespace serves again.
+    assert order.index("listings") < order.index("feeds") < order.index("serves")
 
 
 async def test_queue_rows_the_drain_has_nothing_to_send_for_are_deleted_a_page_at_a_time(
