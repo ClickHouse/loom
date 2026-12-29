@@ -4,8 +4,10 @@
 the keys of its names; a namespace's erasure deletes in pages cut by rows and by stored
 size, each under the org's corrections lock with a bounded wait; a user's erasure reads
 only the corrections that name the user, through the GIN index, and leaves them as the
-ClickHouse step leaves its own rows on the same seed (LOOM_CH_HOST); and the census, the
-in-use check and the failover guard find what the step would change."""
+ClickHouse step leaves its own rows on the same seed (LOOM_CH_HOST); a page that reads a
+correction whose keys alone name the user commits what it does to its other corrections
+and then fails the step; and the census, the in-use check and the failover guard find
+what the step would change."""
 
 from __future__ import annotations
 
@@ -22,9 +24,11 @@ import asyncpg
 import pytest
 
 from server.core import mode_steps, pg, pg_code_repos
+from server.core.errors import BackendUnavailableError
 from server.erasure.domain.person_keys import person_keys
 from server.erasure.store import steps_ledgers, steps_pg
 from server.knowledge.domain import correction_plan as plan_rules
+from server.knowledge.domain import corrections as rules
 from server.knowledge.store import corrections, pg_corrections
 from server.settings import settings
 from tests.integration._in_process import stores
@@ -109,6 +113,14 @@ async def _keys(admin: Any, org: str, correction_id: str) -> list[str]:
             correction_id,
         )
     )
+
+
+async def _stored(admin: Any, org: str) -> list[dict[str, Any]]:
+    """Every correction of an org as the table holds it, each with its keys."""
+    rows = await admin.fetch(
+        "SELECT * FROM loom.corrections WHERE org = $1 ORDER BY namespace, correction_id", org
+    )
+    return [dict(row) for row in rows]
 
 
 async def test_a_row_reads_back_as_written_through_an_insert_an_update_and_a_copy(
@@ -342,6 +354,70 @@ async def test_a_user_erasure_leaves_what_the_clickhouse_step_leaves(admin: Any)
         if org_ == org:
             assert f"{org}/ünn" not in await _keys(admin, org, correction_id)
             assert f"{org}/u-1" not in await _keys(admin, org, correction_id)
+
+
+# A correction's ($1, $2) keys ($3), written apart from its names: every write of the codec
+# computes them from the row.
+_SET_KEYS = (
+    "UPDATE loom.corrections SET person_keys = $3::text[] WHERE org = $1 AND correction_id = $2"
+)
+
+
+async def test_a_page_commits_its_other_corrections_before_keys_that_alone_name_the_user_fail_it(
+    admin: Any,
+) -> None:
+    """A correction whose keys name the user while none of its names does stays as it is.
+    The page that reads it deletes the correction that rests on the user and clears the
+    user's decision from the one the user decided, in a transaction that commits, and then
+    the step fails with a reason that counts the correction and names none. A run again
+    reads that correction alone, fails the same way and changes no row of the org. Once
+    its keys are the keys of its names, the step ends."""
+    org = unique_org("pg-corrections")
+    decided = _row(
+        org,
+        "a",
+        "decided",
+        state="closed",
+        result="awaiting_review",
+        reason="the plan",
+        plan_state="rejected",
+        people=["kim"],
+        decided_by="U-1",
+        decision_reason="not this way",
+        actor="human:u-1",
+    )
+    stale = _row(org, "b", "stale", people=["zed"], opened_by="human:zed", actor="human:zed")
+    other = _row(org, "b", "other", people=["zed"])
+    await _insert([_row(org, "a", "opened", people=["u-1"]), decided, stale, other])
+    names, user = rules.row_person_keys(stale), person_keys(org, ["u-1"])
+    await admin.execute(_SET_KEYS, org, "stale", [*names, *user])
+    reason = (
+        "1 correction of a page holds person_keys that name the user while none of its names "
+        "does; the server log names it"
+    )
+    with pytest.raises(BackendUnavailableError) as failed:
+        await steps_pg.delete_pg_corrections_by_user(org, ["u-1"])
+    assert failed.value.message == reason
+    # `admin` is a session of its own: it reads what the page committed.
+    committed = await _stored(admin, org)
+    assert [(row["correction_id"], row["person_keys"]) for row in committed] == [
+        ("decided", [f"{org}/kim"]),
+        ("other", [f"{org}/zed"]),
+        ("stale", [f"{org}/zed", f"{org}/u-1"]),
+    ]
+    cleared = {**decided, "decided_by": "", "decision_reason": "", "actor": ""}
+    assert await pg_corrections.latest(org, "a", "decided") == cleared
+    assert await pg_corrections.latest(org, "b", "stale") == stale
+    assert await pg_corrections.latest(org, "b", "other") == other
+
+    with pytest.raises(BackendUnavailableError) as again:
+        await steps_pg.delete_pg_corrections_by_user(org, ["u-1"])
+    assert again.value.message == reason
+    assert await _stored(admin, org) == committed
+
+    await admin.execute(_SET_KEYS, org, "stale", names)
+    assert await steps_pg.delete_pg_corrections_by_user(org, ["u-1"]) == 0
+    assert await pg_corrections.latest(org, "b", "stale") == stale
 
 
 # 100,000 corrections of an org ($1), each opened by its own person or, every $3th, by
