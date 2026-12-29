@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth import pg_sso_links
 from server.cli.instance_bundle import (
+    HISTORY_VERSION,
     SECTIONS,
     Bundle,
     BundleError,
@@ -290,9 +291,10 @@ def build_plan(
     for m in bundle.records("memories"):  # an end user's rows follow their decision
         if not is_anonymous_user(str(m.get("user_id") or "")):
             add(m, "user", f"{USER}{m['user_id']}")
-        for col in ("verified_by", "locked_by"):  # they land under the mapped subject (`_row`)
-            if who := subject_of(str(m.get(col) or "")):
-                add(m, "actor", who)
+        for version in [m, *m.get("revisions", ())]:
+            for col in ("verified_by", "locked_by"):
+                if who := subject_of(str(version.get(col) or "")):
+                    add(m, "actor", who)
     for table, c in _CARRIED.items():  # so do the settings' writers (`_carry`)
         for r in bundle.records(table):
             for col in c.writers:
@@ -460,7 +462,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                     entries or bool(row.input_namespaces),
                     removals or bool(row.reach_removed),
                 )
-            if row is not None and (why := await _landing_problem(into, row, run.now)):
+            if row is not None and (why := await _memory_problem(run, into, row, m)):
                 p.problems.append(
                     f"{into.source_org}/{into.source} memory {m['memory_key']!r}: {why}"
                 )
@@ -475,6 +477,31 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
     await _document_problems(bundle, todo, p, landing)
     await _quota_problems(p, landing)
     await _retention_problems(ch, bundle, p, todo, targets)
+
+
+async def _memory_problem(
+    run: _Run, d: NsDecision, row: Any, record: Mapping[str, Any]
+) -> str | None:
+    from server.memory.app import blacklist_guard
+    from server.memory.store import refusals
+
+    if earlier := record.get("revisions"):
+        if d.action != "create":
+            return "memory history requires a fresh namespace. Use a rename in the map"
+        rows = _history_rows(run, d, row, earlier)
+        key = (d.source_org, d.source)
+        if key not in run.refusals:
+            run.refusals[key] = merge_patterns(run.bundle.records("blacklist"), d)
+        for version in rows:
+            if blacklist_guard.match_value(
+                run.refusals[key], version["value"]
+            ) or await blacklist_guard.find_match(
+                org=d.target_org, namespace=d.target, value=version["value"]
+            ):
+                return "a refusal covers a revision. Export without --with-memory-history"
+        if await refusals.refused_rows(run.ch, rows):
+            return "a target deletion covers a revision. Export without --with-memory-history"
+    return await _landing_problem(d, row, run.now)
 
 
 async def _document_problems(
@@ -1443,6 +1470,9 @@ async def _memories(run: _Run) -> None:
         k, t = (d.source_org, d.source), (d.target_org, d.target)
         if d.action == "create":
             run.held[t][key_in_namespace(row)] = is_namespace_definition(row)
+            if m.get("revisions"):
+                await _write_history(run, d, row, m["revisions"])
+                continue
             await _batched(run, batch, d, row)
             continue
         merged[k] += 1
@@ -1497,7 +1527,7 @@ def _row(run: _Run, d: NsDecision, m: dict[str, Any]) -> Any:
     m["input_namespaces"] = list(remap_entries(persons, holders))
     m["reach_removed"] = list(remap_entries(m.get("reach_removed") or (), holders))
     return _SnapshotMemoryRow.model_validate(
-        {k: v for k, v in m.items() if k not in ("org", "namespace")}
+        {k: v for k, v in m.items() if k not in ("org", "namespace", "revisions")}
     )
 
 
@@ -1555,6 +1585,8 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
     # A key held under the target or its derived shadow, a labelled row's place: one current
     # version across both names.
     if _holds(run.held[t], run.reach.get(t, set()) if d.action == "merge" else set(), row):
+        if m.get("revisions"):
+            await _verify_history(run.ch, _history_rows(run, d, row, m["revisions"]), retry=True)
         run.count(d, "memories_the_target_holds")
         return None
     # The text its writer checks: `memory.bulk_set` its entry's JSON, a restore its stored
@@ -1615,6 +1647,115 @@ async def _batched(
     if len(rows) >= _BATCH:
         await _write_memories(run, d, rows)
         rows.clear()
+
+
+def _history_rows(
+    run: _Run, d: NsDecision, head: Any, revisions: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """One key's current life. Send the head first so even a partial insert
+    cannot make an older version current."""
+    from server.core import label_scope
+    from server.memory.app import snapshot_rows as snap
+    from server.settings import settings
+
+    if pg.enabled() or settings.storage != "clickhouse" or d.action != "create":
+        raise TransferRefused("memory history requires a fresh namespace on ClickHouse alone")
+    if len(revisions) + 1 > settings.ch_restore_batch_rows:
+        raise TransferRefused("a memory's history exceeds the target's restore batch size")
+    memories = [head, *(_row(run, d, dict(r)) for r in revisions)]
+    upper = time.time_ns()
+    for m in memories:
+        if (
+            m is None
+            or m.memory_id != head.memory_id
+            or key_in_namespace(m) != key_in_namespace(head)
+            or m.created_at is None
+            or as_aware_utc(m.created_at) != as_aware_utc(head.created_at)
+            or m.redacted_at is not None
+            or label_scope.is_labelled(m)
+            or not 0 < m.version < upper
+        ):
+            raise BundleError(
+                "memory history must hold one unlabelled key in descending version order"
+            )
+        upper = m.version
+    rows = snap.restore_rows(
+        [snap.RestoredRow.as_sent(m) for m in memories],
+        org=d.target_org,
+        target_namespace=d.target,
+        rebind_agent=None,
+        version_base=0,
+        actor=run.actor,
+    )
+    for row, memory in zip(rows, memories, strict=True):
+        row["version"] = memory.version
+    return snap.checked_rows(rows)
+
+
+async def _verify_history(ch: Any, rows: list[dict[str, Any]], *, retry: bool) -> None:
+    """An insert may split into blocks, and its view may fail after a block lands.
+    A retry leaves a different owner's key alone, but cannot sign off a partial copy."""
+    from server.core.ch import decision_settings, sequential_reads
+
+    head = rows[0]
+    expected = {r["version"] for r in rows}
+    where = (
+        "WHERE org = {org:String} AND namespace = {namespace:String} AND agent = {agent:String} "
+        "AND user_id = {user_id:String} AND session_id = {session_id:String} "
+        "AND memory_key = {memory_key:String} AND memory_id = {id:UUID} "
+        "AND version IN {versions:Array(UInt64)}"
+    )
+    params = {
+        k: head[k] for k in ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    }
+    with sequential_reads():
+        held = await ch.query_all(
+            f"SELECT version, 1 AS archived FROM loom.memory_versions FINAL {where} "
+            f"UNION ALL SELECT version, 0 AS archived FROM loom.memory FINAL {where}",
+            {**params, "versions": sorted(expected), "id": str(head["memory_id"])},
+            settings=decision_settings(),
+        )
+    if retry and not held:
+        return
+    if {r["version"] for r in held if r["archived"]} != expected:
+        raise TransferRefused(
+            f"{head['org']}/{head['namespace']}: incomplete memory history. "
+            "Keep the source and check the target's history view before retrying"
+        )
+
+
+async def _write_history(
+    run: _Run, d: NsDecision, head: Any, revisions: list[dict[str, Any]]
+) -> None:
+    """Admit the whole group under both key fences. Only the head schedules
+    embedding and lifecycle work. The materialized view keeps each revision."""
+    from server.memory.app import blacklist_guard
+    from server.memory.app.embed_queue import queue_written
+    from server.memory.app.entity_resolution import resolve_entities_for_write
+    from server.memory.domain import protection, review_policy
+    from server.memory.domain.proposal_review import other_name
+    from server.memory.store.inserts import insert_memory_versions
+    from server.memory.store.lifecycle import hear_new_rows
+    from server.memory.store.rows import identity_key
+
+    rows = _history_rows(run, d, head, revisions)
+    with _for(d), review_policy.restoring(), protection.exempt("restore"):
+        # Leaving out just one version can expose its predecessor at that instant.
+        if len(await _not_forgotten(run, d, rows, rows)) != len(rows):
+            raise TransferRefused("a target deletion refuses a revision. Export without history")
+        policy = await blacklist_guard.enforce_named(rows)
+        key = identity_key(rows[0])
+        await insert_memory_versions(
+            rows, ch=run.ch, expected_heads={key: None, other_name(key): None}, policy=policy
+        )
+        await _verify_history(run.ch, rows, retry=False)
+        await queue_written(rows[:1], ch=run.ch)
+        await hear_new_rows(rows[:1])
+        await resolve_entities_for_write(
+            d.target_org, d.target, rows[0].get("entities") or [], ch=run.ch
+        )
+        run.count(d, "memories", 1)
+        run.count(d, "memory_revisions", len(revisions))
 
 
 async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
@@ -2055,6 +2196,17 @@ def plan_lines(bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> lis
         "`--org <source> --as-org <new-name>` can land one under a free name."
     ]
     content = carried(bundle)
+    if bundle.manifest.get("version") == HISTORY_VERSION:
+        n = sum(
+            counts.get("memory_revisions", 0)
+            for names in bundle.manifest["counts"].values()
+            for counts in names.values()
+        )
+        lines = [
+            f"This bundle carries {n} earlier memory revision(s) for fresh namespaces. "
+            "Only eligible revisions of imported keys land. Conversations and tasks stay "
+            "on the source."
+        ]
     owners = {
         (r["org"], r["namespace"]): str(r.get("owner_email") or "")
         for r in bundle.records("namespaces")
@@ -2292,6 +2444,11 @@ async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
     """The plan of importing `bundle` by `rules`, checked against the target: the CLI's
     and the transfer worker's, which write it with `apply`."""
     check_source_version(bundle.manifest["source"])
+    if (
+        bundle.manifest.get("version") == HISTORY_VERSION
+        and bundle.manifest["source"]["shape"] != "clickhouse"
+    ):
+        raise TransferRefused("memory history requires ClickHouse alone")
     # The orgs the plan reads: the manifest's namespaces name them.
     orgs = sorted({rules.orgs.get(o, o) for o in bundle.manifest["namespaces"]})
     targets, signs_in = await load_target(ch, orgs)

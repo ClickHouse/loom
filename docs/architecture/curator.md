@@ -505,11 +505,11 @@ A failed statement fails the call, which gives its turn back while the statement
 
 A namespace's registry row holds `curator_mode`: whether a scheduled curator pass may read the namespace. It is the namespace's choice, made by one of its admins, and it is `off` on every namespace until an admin sets it.
 
-| Mode       | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `off`      | No pass reads the namespace. A row that never set a mode stores an empty string, which reads as `off`.                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `findings` | A pass may compute what `curator.status` reports for the namespace. It calls no model and changes no fact.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `assist`   | A pass does the same, then asks a model whether each pending proposal fits the namespace's guide ([the model step](#the-model-step)), and drafts an answer to a question people keep asking, or to an open missing-knowledge report, from a shared document that answers it, as a candidate an administrator reviews ([the draft step](#the-draft-step)), and prepares a correction plan for a reported fact that a shared document contradicts, for a person to accept or reject ([prepared corrections](#prepared-corrections)). It changes no fact. |
+| Mode       | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `off`      | No pass reads the namespace. A row that never set a mode stores an empty string, which reads as `off`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `findings` | A pass may compute what `curator.status` reports for the namespace. It calls no model. Publication needs a separate rule.                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `assist`   | A pass does the same, then asks a model whether each pending proposal fits the namespace's guide ([the model step](#the-model-step)), and drafts an answer to a question people keep asking, or to an open missing-knowledge report, from a shared document that answers it, as a candidate an administrator reviews ([the draft step](#the-draft-step)), and prepares a correction plan for a reported fact that a shared document contradicts, for a person to accept or reject ([prepared corrections](#prepared-corrections)). Only a separate publication rule can make a matching copy live. |
 
 In `assist` mode the curator sends content of this namespace to the deployment's model provider:
 
@@ -555,9 +555,56 @@ The refusal judges the row the call writes, with no further read. A first row th
 
 `namespace.register` writes the whole row, so of two admins who save at the same moment one change is kept. During a rolling upgrade a register served by the previous build returns the mode to `off` ([rolling upgrades](rolling-upgrades.md#the-rules), rule 80).
 
+## Publication of team copies
+
+An administrator can opt the team into [publishing by rule](../guides/without-the-dashboard.md#publish-by-rule).
+The stored `proposal_policy.promotion` is optional. A signed-in administrator
+acting in person on an existing team can set it. The check also covers resuming
+Curator with an existing rule. An unknown or malformed promotion leaves publication
+off and preserves valid rejection thresholds. A replica without the field cannot publish. An older writer replacing
+the policy may clear the field, so read the policy back after saving it.
+
+`run.grade` evaluates the keys used. A scheduled pass filters shared proposals
+by key prefix, topic and sharing tags before applying its scan cap. It checks
+eligible keys again so a contribution arriving after a grade can complete a group.
+The pass reserves room for every copy in each group before selecting its first
+key. A group larger than the scan cap needs review. The pass records the number
+published in `copies_published` and, when groups remain, the number already
+scanned in `publication_offset`. The next pass resumes at that offset. The scan
+wraps at the end, so a group that moved while the queue changed can be revisited.
+Turning off the worker stops scheduled checks. Disabling publication or setting
+the namespace mode to `off` also stops grade-triggered publication.
+
+1. `server/memory/app/team_promotion.py` reads the team and its enabled copy
+   rules. It never opens a source. A copy needs the rule's owner, source and
+   exact revision, and both sharing tags in the rule and the copy.
+2. `promotion_groups` groups up to 100 shared proposals by identical content
+   hash. Another live status holds the group. Each key must be unambiguous.
+   Each counted contributor needs a distinct source. A contributor with several
+   sources counts once. The first key in sorted order needs at least two passing
+   runs started in or after the second of the current copy version. The runs
+   must meet both pass thresholds and include no failures.
+3. `team_contribution.safe_lesson` screens the source and the copy. A conflict,
+   harm report, sensitive value, failed required check, missing current revision
+   or unreadable evidence leaves the decision for a person.
+4. `proposals.decide` rechecks group membership, grades, the policy and every
+   member's consent under the claim that serializes rule changes. A changed
+   group or grade defers the batch. It checks all supporting heads at commit.
+   It flushes this replica's usage labels before reading harm counts. Reports
+   buffered on another replica become visible after that replica flushes them.
+   An automatic write uses the ordinary proposal version, deletion fence, suite
+   checks, audit and embedding mirror. Independent review, required writer
+   proposals, protection or a restricted team hold publication. The commit
+   checks the review rules without the grader's privileges.
+5. The copy keeps its writer and gets no verification. The audit actor is
+   `process:curator` with `policy_accepted`. This separates a decision based
+   on configured evidence from a reviewer's attestation. It needs no stored
+   administrator credentials. The ordinary proposal decision operation grants
+   callers no additional authority.
+
 ## The scheduled pass
 
-The worker `curator` runs a pass over each namespace whose mode is not `off`, once every `LOOM_CURATOR_CADENCE_SECONDS` (a day by default, an hour at the least; a runtime override reaches the next tick). A pass counts what `curator.status` reports for the namespace and writes one row of the [run ledger](../features/runs.md#curator-passes) that says when it ran, how it ended and what it counted. It changes no fact and stores no finding: the report is still computed when someone asks for it. It also runs the namespace's usage report, its integrity report, its worklist and its document check and stores how many each rule counted, one row a namespace and day ([the finding counts](#the-finding-counts)): counts of findings, and still no finding. In `findings` mode it calls no model. In `assist` mode it then runs [the model step](#the-model-step), and its row also holds the model's opinions. It then decides which of the questions people keep asking, and of the namespace's open missing-knowledge reports, a shared document could answer ([the question walk](#the-question-walk)), and its row holds a count for each code. It then drafts an answer to the questions the walk left `draftable` ([the draft step](#the-draft-step)): each is a review candidate that only the namespace's administrators read, and no fact.
+The worker `curator` runs a pass over each namespace whose mode is not `off`, once every `LOOM_CURATOR_CADENCE_SECONDS` (a day by default, an hour at the least; a runtime override reaches the next tick). A pass counts what `curator.status` reports for the namespace and writes one row of the [run ledger](../features/runs.md#curator-passes) that says when it ran, how it ended and what it counted. It stores no finding: the report is still computed when someone asks for it. It also runs the namespace's usage report, its integrity report, its worklist and its document check and stores how many each rule counted, one row a namespace and day ([the finding counts](#the-finding-counts)): counts of findings, and still no finding. In `findings` mode it calls no model. In `assist` mode it then runs [the model step](#the-model-step), and its row also holds the model's opinions. It then decides which of the questions people keep asking, and of the namespace's open missing-knowledge reports, a shared document could answer ([the question walk](#the-question-walk)), and its row holds a count for each code. It then drafts an answer to the questions the walk left `draftable` ([the draft step](#the-draft-step)): each is a review candidate that only the namespace's administrators read, and no fact.
 
 The worker is off until the operator sets `LOOM_CURATOR_ENABLED`. A stored mode this build does not know, which a later build wrote, runs the same pass as `findings`.
 
@@ -1356,7 +1403,7 @@ A build without the `rewrite` decision answers it 422 `VALIDATION_FAILED` and wr
 - A write named in `apply` that changes or re-writes a fact's content carries the content hash a read of the fact served when the report ran, and a fact with no such hash names no such write.
 - The findings name Reinforce (`memory.pin`) and its reversal (`memory.unpin`) for a person to run. The operation performs neither.
 - A pin candidate is a served fact: a proposal that was not accepted is never one.
-- A scheduled pass performs no belief-revision verb: it writes its own run row, an audit row for a restricted namespace, one row of finding counts, the cost events of its model calls and of its searches, and in `assist` mode one `pending` review candidate for each answer it drafts and the correction records of the plans it prepares. It writes nothing else, and it calls `memory.set` only as a dry run.
+- A scheduled pass may publish only the exact team copies allowed by an explicit rule. It writes its own run row, an audit row for a restricted namespace, one row of finding counts, the cost events of its model calls and of its searches, and in `assist` mode one `pending` review candidate for each answer it drafts and the correction records of the plans it prepares. It calls `memory.set` only as a dry run.
 - A chat model is sent only the guide, pending proposals of the shared scope that are not `high`, the questions people keep asking, the first 600 characters of open missing-knowledge reports that do not read as `high`, the passages of shared documents that answer them, and for a [prepared correction](#prepared-corrections) a reported fact of the shared scope, the words of its report and the passages of a shared document on the subject. Each is sent inside a fence, and only while the org's model switch is on, the namespace's mode is `assist` and the curator's share of the cap is unspent. Each of the three is read before every call, and one that cannot be read sends nothing.
 - A pass sends the embedder only the text of each repeated question its walk searches with, which the gap build sent it before, the first 600 characters of each open missing-knowledge report it searches with, none of a report that reads as `high`, the text of each answer it drafted, the first 600 characters of the words of a report and of the fact it names that a [prepared correction](#prepared-corrections) searches with, and the text of each correction it prepared. The walk reads the org's model switch and the curator's share of the cap once, before its first question, and the mode before each question: one that cannot be read sends nothing.
 - An opinion is a verdict and a reason from closed sets. It changes no advice, no count and no decision, and no code reads it but `curator.status`.

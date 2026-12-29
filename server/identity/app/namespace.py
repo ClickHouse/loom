@@ -574,6 +574,31 @@ def _parse_proposal_policy(raw: Any) -> Any:
     return parse_policy(raw)
 
 
+async def _admit_promotion(row: dict[str, Any], existing: dict[str, Any] | None) -> None:
+    """A service token must never be able to opt a team into publication."""
+    from server.core.errors import AuthInsufficientError
+    from server.settings import settings
+
+    policy = _parse_proposal_policy(row["proposal_policy"])
+    if not policy.promotion:
+        return
+    prior = _parse_proposal_policy((existing or {}).get("proposal_policy"))
+    resumes = (
+        curator.stored_mode((existing or {}).get("curator_mode")) == curator.MODE_OFF
+        and curator.stored_mode(row["curator_mode"]) != curator.MODE_OFF
+    )
+    if (prior != policy or resumes) and (
+        not existing
+        or not settings.auth_actually_required()
+        or not await reviewers.own_admin_call(row["org"], row["namespace"])
+    ):
+        raise AuthInsufficientError(
+            "Sign in as a team administrator to enable automatic publication."
+        )
+    if prior != policy and curator.stored_mode(row["curator_mode"]) == curator.MODE_OFF:
+        raise ValidationError("Choose a Curator mode before enabling automatic publication.")
+
+
 def refuse_curator_mode(row: dict[str, Any]) -> None:
     """Refuse the registry row `row` when it holds a curator mode other than `off` where
     no pass may read: a namespace of another kind holds no memory, and a person's own
@@ -1320,6 +1345,7 @@ async def handle_namespace_register(
         if opt_out is not None:
             row.update(opt_out.column())
         refuse_curator_mode(row)
+        await _admit_promotion(row, existing)
         await namespace_lifecycle.admit(input.namespace, namespace_lifecycle.patch_of(input), ch)
         await answer_defaults.admit(row[answer_defaults.FIELD], existing, ch)
         await decision_categories.admit(decision_categories.patch_of(input), ch)

@@ -659,6 +659,7 @@ def test_the_journal_files() -> None:
         "524_evidence_import_keys.sql",
         "525_mail_terms_gate.sql",
         "526_mail_upload_gate.sql",
+        "527_org_public_grants.sql",
     ]
 
 

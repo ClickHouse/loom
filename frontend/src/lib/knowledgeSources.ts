@@ -7737,6 +7737,14 @@ export const ASSIGN_WORDS = {
       .filter(Boolean)
       .join("; ")}.`,
   reviewChanged: "What the change does has changed since its review. Check this review, then confirm again.",
+  affected: (total: number) =>
+    total === 1
+      ? "1 kept decision has a version that moves or is stated again. Versions only this source's documents support move to a decision only each document's readers see; those another source supports stay, stated again from its words where a document gave them."
+      : `${total.toLocaleString("en-US")} kept decisions have a version that moves or is stated again. Versions only this source's documents support move to decisions only each document's readers see; those another source supports stay, stated again from its words where a document gave them.`,
+  affectedVersions: (moving: number, staying: number, rederived: number) =>
+    `${moving === 1 ? "1 version moves" : `${moving.toLocaleString("en-US")} versions move`}, ${staying === 1 ? "1 stays" : `${staying.toLocaleString("en-US")} stay`}${rederived ? ` (${rederived.toLocaleString("en-US")} stated again)` : ""}.`,
+  affectedMore: (more: number) =>
+    `…and ${more.toLocaleString("en-US")} more kept ${more === 1 ? "decision" : "decisions"} whose versions move or are stated again.`,
 } as const;
 
 /** One value a source's documents hold aside (`knowledge.source.held`). */

@@ -1249,6 +1249,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _REDACTION,
     ),
+    "server.memory.store.decision_moves:key_history": (
+        "a narrowing's read of every memory version of an extractor's decision key, whatever "
+        "its labels, which tells a writer's own edit from the extractor's text: it serves no row"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.pg_memory:label_heads_by_identity_keys",
