@@ -630,6 +630,63 @@ async def test_an_overflow_refusal_leaves_the_option_out_for_a_summary_postgres_
     assert named.value.detail["message"] == refusal + wm_handlers._COMPACT_REMEDY
 
 
+# What else refuses an overflowing append sent with `on_overflow="compact"`, as the status
+# and code of its refusal ('' for an answer with no code): each state of `_NOT_ARCHIVED`,
+# and a slice over the offload limit.
+_ALSO_REFUSED: dict[str, tuple[int, str]] = {
+    "narrow_token": (403, "AUTH_INSUFFICIENT"),
+    "labelled": (422, "LABELLED_COMPACTION_UNSUPPORTED"),
+    "reach_removed": (422, "LABELLED_COMPACTION_UNSUPPORTED"),
+    "no_room": (422, "WORKING_MEMORY_LIMIT_EXCEEDED"),
+    "offload_limit": (413, ""),
+}
+
+
+def _answer(refusal: Any) -> tuple[int, str]:
+    """A refusal's status and code, '' for an answer that carries no code."""
+    detail = getattr(refusal, "detail", None)
+    code = detail["code"] if isinstance(detail, dict) else getattr(refusal, "code", "")
+    return refusal.status_code, code
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", sorted(_ALSO_REFUSED))
+async def test_text_postgres_cannot_store_is_refused_before_any_other_overflow_refusal(
+    monkeypatch, state: str
+) -> None:
+    """Fails when, under the Postgres authority, an overflowing append sent with
+    `on_overflow="compact"` whose addition holds a NUL character and that meets one more
+    refusal answers that one in place of the store's 422 for content it cannot store. The
+    same append with the NUL left out answers the other refusal, so both hold at once."""
+    from server.core.errors import AuthInsufficientError, ValidationError
+
+    # The whole 190-character block is the slice, one byte over the limit set below.
+    over_limit = (_head_row("x" * 190, char_limit=200), "y" * 20, "")
+    head, addition, _code = _NOT_ARCHIVED.get(state, over_limit)
+    ch = StubCH()
+    _patch_ch(monkeypatch, ch)
+    monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: True)
+    _admit_labelled_head(monkeypatch)
+    _postgres_stores(monkeypatch, ch.blobs, lambda key: dict(head))
+    monkeypatch.setattr(wm_handlers, "request_narrowed", lambda: state == "narrow_token")
+    if state == "offload_limit":
+        monkeypatch.setattr(context_offload.settings, "context_offload_max_bytes", 189)
+    append = WorkingMemoryAppendInput(**_ident(), addition=addition, on_overflow="compact")
+
+    with pytest.raises((HTTPException, AuthInsufficientError)) as alone:
+        await wm_handlers.handle_working_memory_append(append, label=UNLABELLED)
+    assert _answer(alone.value) == _ALSO_REFUSED[state]
+    with pytest.raises(ValidationError) as refused:
+        await wm_handlers.handle_working_memory_append(
+            append.model_copy(update={"addition": "\x00" + addition[1:]}), label=UNLABELLED
+        )
+    with pytest.raises(ValidationError) as stores:
+        pg_working_memory.refuse_unstorable_content("\x00")
+    assert _answer(refused.value) == (422, "VALIDATION_FAILED")
+    assert refused.value.message == stores.value.message
+    assert not ch.blobs and not ch.insert_calls
+
+
 @pytest.mark.asyncio
 async def test_an_overflowing_append_keeps_a_nul_under_the_clickhouse_authority(
     monkeypatch,
