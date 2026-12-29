@@ -807,7 +807,8 @@ async def _step_scrub_events_by_user(org: str, user_id: str) -> int:
 async def _step_delete_last_seen_by_user(org: str, user_id: str) -> int:
     """The newest-call rows of the subjects that name the user: `user:<user_id>` and
     each spelling of the entry list (`naming_spellings`), the list the ledger step
-    rewrites a `subject` by. A failed directory read raises before any statement."""
+    rewrites a `subject` by. A failed directory read raises before any statement to
+    the table."""
     spellings = await folded_spellings(org, user_id)
     return await memory_steps.delete_last_seen_by_user(
         org, user_id, await naming_spellings(org, user_id, spellings)

@@ -507,9 +507,10 @@ async def delete_last_seen_by_user(
 ) -> int:
     """The newest-call rows of the subjects that name the user: `user:<user_id>`, and
     each of `naming` (the spellings that name the user and nobody else, lower-cased) in
-    any letter case. The refresh reads only ledger rows newer than its mark, whose
-    `subject` the scrub has already rewritten by the same terms, so no row is written
-    back."""
+    any letter case. A refresh that starts after the scrub reads only ledger rows newer
+    than its mark, whose `subject` the scrub has rewritten by the same terms, and writes
+    no row back; one that read the ledger before the scrub can, as the step's entry in
+    `saga_steps.USER_STEPS` says."""
     return await count_then_mutate(
         "loom.subject_last_seen",
         count_where=_LAST_SEEN_USER,
