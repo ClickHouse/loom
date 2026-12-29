@@ -21268,6 +21268,7 @@ async def test_a_live_sources_cards_reach_no_reader_of_another_namespace(
     takes one: each is refused before it reads, or leaves the namespace out unnamed, so no
     operation hit, schema card or `catalog://` address of the source reaches it. Its own
     namespace's viewer finds each of them (the positive control)."""
+    from tests.integration._catalog import counted
     from tests.integration.test_live_cards import CARD, NAME, NS, _approved, _card, _catalog, _get
 
     org, _ = await _approved(served, mint_test_token, live_targets)
@@ -21289,6 +21290,9 @@ async def test_a_live_sources_cards_reach_no_reader_of_another_namespace(
         refused = await _live_targets.post(served, other, op, {"org": org, **body})
         assert refused.status_code in (403, 404), (op, refused.text[:800])
         assert "live-card:" not in refused.text and address not in refused.text, op
+    # The reader's own document sets counted first, so both answers read the same.
+    own = {"org": org, "namespace": "other"}
+    await counted(lambda: _live_targets.post(served, other, "knowledge.catalog", own))
     # The catalogue leaves out a namespace its reader cannot read, as one that does not
     # exist: the source's card is not among the cards it lists.
     theirs, absent = [
