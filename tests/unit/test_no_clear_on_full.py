@@ -222,6 +222,8 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/anchor_reconcile.py::_DECISIONS_QUEUED": _PER_ORG,
     "server/knowledge/app/catalog_section.py::_AGAIN": "in-flight: a namespace leaves when its running refresh after a change takes it again",
     "server/knowledge/app/catalog_section.py::_NOTED": _IN_FLIGHT,
+    "server/knowledge/app/content_search.py::_stage_times": "code-keyed: one per scope class and stage of the search",
+    "server/knowledge/app/content_search.py::_times": "code-keyed: one per content shard of the deployment and statement kind",
     "server/knowledge/app/conversations.py::_joinable": _IN_FLIGHT,
     "server/knowledge/app/conversations.py::_live": _IN_FLIGHT,
     "server/knowledge/app/decision_link_pass.py::_FAILED_NOW": "in-flight: the targets counted failing this pass, emptied at each pass's start",

@@ -1503,6 +1503,67 @@ test("compact overlap only changes close, independent hybrid candidates on the v
   assert.deepEqual(pick(), [first]);
 });
 
+test("compact dispatch questions ask once for the named dispatcher's direct callers", () => {
+  const plan = { compact: true };
+  const question =
+    "Which files define the immediate caller of choose_job, choose_job itself, and the handler it actually selects?";
+  for (const prompt of [
+    question + " List them in that order and leave out handlers that never run on this route.",
+    "<question>\n" + question + "\n</question>",
+    "What files contain the direct caller of `choose_job`, `choose_job`, and its selected handler? Show them in call order.",
+    "List the files for the immediate caller of choose_job, the dispatcher itself and the handler it chooses in that order.",
+  ]) {
+    const lookup = codeLookup(prompt, "", plan);
+    assert.deepEqual(lookup, { op: "code.callers", compact: true, name: "choose_job", dispatch: true }, prompt);
+    const body = lookupBody({ org: "o", namespace: "code-x" }, lookup, { token: "" });
+    assert.deepEqual(body, {
+      org: "o",
+      namespace: "code-x",
+      name: "choose_job",
+      consumer: "claude-code-prompt-pack",
+      include_lessons: false,
+      depth: 1,
+      max_nodes: 1,
+      include_ambiguous: false,
+    });
+    assert.equal(codeLookup(prompt, "")?.op, "code.search");
+  }
+  for (const prompt of [
+    question.replace("choose_job itself", "choose_other itself"),
+    question.replace("choose_job, choose_job", "it, the dispatcher"),
+    question.replaceAll("choose_job", "this"),
+    question.replace("choose_job itself", "Choose_Job itself"),
+    question.replace("caller of choose_job", "caller of `choose_job"),
+    question.replaceAll("choose_job", "worker.py:8"),
+    question.replaceAll("choose_job", "secret_name"),
+    question.replaceAll("choose_job", "a".repeat(257)),
+    question.replace("the handler it actually selects", "all possible handlers"),
+    question + " List only tests.",
+    question + " List them in reverse order.",
+    question + " List them in that order. Exclude the target.",
+    "Use the staging branch. <question>" + question + "</question>",
+    "<question>" + question + "</question> Reply only with the second file.",
+    "<question>" + question + "</request>",
+  ])
+    assert.equal(codeLookup(prompt, "secret_name", plan), null, prompt);
+  for (const [text, op, name] of [
+    ["Check worker.py:12, the direct caller of the file handler.", "code.symbol", "worker.py:12"],
+    ["Inspect handlers/file.py:20, the direct caller of choose_job.", "code.symbol", "handlers/file.py:20"],
+    ["Who calls read_file, the direct caller of the file handler?", "code.callers", "read_file"],
+    ["What would changing run_queue affect? It is the direct caller of our file handler.", "code.impact", "run_queue"],
+  ]) {
+    const lookup = codeLookup(text, "", plan);
+    assert.equal(lookup?.op, op, text);
+    assert.equal(lookup?.name, name, text);
+  }
+  assert.equal(codeLookup("Which callers of handler pass the file?", "", plan)?.op, "code.callers");
+  assert.deepEqual(codeLookup("Who directly calls choose_job?", "", plan), {
+    op: "code.callers",
+    name: "choose_job",
+    compact: true,
+  });
+});
+
 test("compact flow questions need both endpoints and one code request", () => {
   const plan = { compact: true };
   for (const prompt of [
@@ -1564,9 +1625,23 @@ test("compact definition paths check Python module spellings against the returne
     ["shop/__init__.py", "shop.__init__::open_cart", "shop.open_cart"],
   ]) {
     const result = file(path, name, target);
-    assert.ok(result.includes(path + ":3") && result.includes("shop/store.py:3"), target);
-    assert.match(result, /open_cart.*save_item/);
+    assert.deepEqual(
+      JSON.parse(result.split("\n")[1]),
+      {
+        static_call_path: [
+          { name: "open_cart", path, line: 3, calls_at: 5 },
+          { name: "save_item", path: "shop/store.py", line: 3 },
+        ],
+        epistemic: "lower_bound",
+      },
+      target,
+    );
   }
+  // Long names may fit with all locations but without field names.
+  const long = "shop/" + "c".repeat(295) + ".py";
+  const line = file(long, "shop.cart::open_cart", "shop.cart.open_cart");
+  assert.ok(Buffer.byteLength(line) <= 480);
+  assert.ok(line.includes(long + ":3 (calls at 5)") && line.endsWith("shop/store.py:3"));
   assert.equal(file("tools.py", "/cart.py::open_cart", "cart.open_cart"), "");
   assert.equal(file("shop/cart.py", "shop.cart::open_cart", "shop.basket.open_cart"), "");
   assert.equal(file("shop/store.py", "shop.__init__::open_cart", "shop.open_cart"), "");

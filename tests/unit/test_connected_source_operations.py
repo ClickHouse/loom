@@ -757,6 +757,11 @@ _CHECKED = {
     "reader_count": None,
     "acknowledgement": None,
     "public_grant": False,
+    "acknowledgement_due_at": None,
+    # Only a source assigned to a worker declares its upstream's rights.
+    "upstream_rights": None,
+    "upstream_rights_at": None,
+    "upstream_rights_by": None,
 }
 
 

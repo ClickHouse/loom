@@ -32,7 +32,7 @@ SITES: dict[tuple[str, str], str] = {
         "under Postgres, a shared copy's search document and its retired rows, sent by its "
         "`shared.publish` job and by a vector repair"
     ),
-    ("server/memory/app/consolidate.py", "_vector"): (
+    ("server/memory/app/consolidate.py", "_write_summary_vector"): (
         "a consolidation summary's search document, written inside the summary's commit"
     ),
 }

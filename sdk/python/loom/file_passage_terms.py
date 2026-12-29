@@ -30,6 +30,20 @@ _CONTROL = re.compile(
     r"\b(?:return|throw|raise|except|switch|case|if|else|for|while|match|yield|catch|try|"
     r"defer|await|panic|assert)\b|=>"
 )
+# Only reserved control words can activate a window. The file-level
+# weight also uses soft keywords that can be ordinary parameter names.
+_COMMON = frozenset({"if", "else", "for", "return"})
+_PYTHON = _COMMON | {"while", "yield", "try", "except", "raise", "assert", "await"}
+_GO = _COMMON | {"switch", "case", "defer"}
+_RUST = _COMMON | {"match", "while", "await"}
+_BRACES = _COMMON | {"while", "switch", "case", "throw", "try", "catch"}
+_JAVA = _BRACES | {"assert"}
+_ACTIVE = {".py": _PYTHON, ".go": _GO, ".rs": _RUST, ".java": _JAVA}
+
+
+_TRANSFER = 2
+# A bare return or a constant status does not establish data flow.
+_RESULT = re.compile(r"[ \t]+(?!(?:None|True|False|null|nil|true|false|undefined)\b)[A-Za-z_]\w*")
 _MAX_TOKENS = 524_288
 _MAX_FEATURES = 131_072
 _MAX_LINE = 2048
@@ -91,6 +105,7 @@ class Document:
     path: str
     layout: passages.Layout
     positions: Mapping[bytes, tuple[int, ...]]
+    active: bytes  # per section, 0 for none, 1 for control, 2 for return or yield
 
 
 def build(
@@ -104,6 +119,30 @@ def build(
         return (), MappingProxyType({})
     docs = _build(verified, masks, digest)
     return docs, links if docs else MappingProxyType({})
+
+
+def _control(line: str, match: re.Match[str], reserved: frozenset[str]) -> bool:
+    word = match[0]
+    if word not in reserved:
+        return False
+    if reserved is _PYTHON or reserved is _GO:
+        return True
+    if reserved is _JAVA:
+        # A dollar sign is part of a Java identifier.
+        return not (line[: match.start()].endswith("$") or line.startswith("$", match.end()))
+    before = line[: match.start()].rstrip()
+    after = line[match.end() : _MAX_LINE].lstrip()
+    if reserved is _RUST:
+        # A raw identifier or the operand of a macro can spell a keyword.
+        return not before.endswith(("#", "(", "[", "!{")) and bool(after) and after[0] not in ")]}"
+    # In scripts a bare keyword can be a property name. Look for the
+    # operand of a jump on this line. A missing operand or an intervening
+    # comment leaves the role of the token open.
+    if before and not before.endswith(("{", "}", ";")):
+        return False
+    if word in {"return", "throw"}:
+        return bool(after and after[0].isidentifier())
+    return word in {"try", "else"} and after.startswith("{")
 
 
 def _build(
@@ -121,13 +160,26 @@ def _build(
         ends = []
         code = bytearray()
         control = 0
+        reserved = _ACTIVE.get(path[path.rfind(".") :], _BRACES)
+        active = bytearray()
         mask = masks[path]
         start = 0
         for n, line in enumerate(text.split("\n"), 1):
-            if control < 3 and any(
-                mask[start + m.start()] == 1 for m in _CONTROL.finditer(line, 0, _MAX_LINE)
-            ):
-                control += 1
+            if (n - 1) % passages.SECTION_LINES == 0:
+                active.append(0)
+            if active[-1] < _TRANSFER or control < 3:
+                first = True
+                for match in _CONTROL.finditer(line, 0, _MAX_LINE):
+                    if mask[start + match.start()] != 1:
+                        continue
+                    if first:
+                        control = min(3, control + 1)
+                        first = False
+                    if _control(line, match, reserved):
+                        active[-1] = max(active[-1], 1)
+                        if match[0] in {"yield", "return"} and _RESULT.match(line, match.end()):
+                            active[-1] = _TRANSFER
+                            break
             for term, i in _tokens(line, memo):
                 if remaining <= 0:
                     return ()
@@ -148,16 +200,140 @@ def _build(
             tuple(ends), bytes(code), frozenset(terms(title, digest)), 90, 0.35 + 0.65 * control / 3
         )
         postings = MappingProxyType({k: tuple(v) for k, v in positions.items()})
-        docs.append(Document(path, layout, postings))
+        docs.append(Document(path, layout, postings, bytes(active)))
     return tuple(docs)
 
 
 def ranked(
-    docs: tuple[Document, ...], clauses: tuple[str, ...], digest: _Digest
+    docs: tuple[Document, ...],
+    clauses: tuple[str, ...],
+    digest: _Digest,
+    *,
+    code_only: bool = False,
 ) -> list[passages.Match]:
     weights = {
         digest(term): _MODIFIER.get(term[0], 1.0)
         for part in clauses
         for term, _ in _tokens(part, {})
     }
-    return passages.rank(docs, weights)
+    return passages.rank(docs, weights, code_only=code_only)
+
+
+def _nearby(
+    full: passages.Match,
+    action: passages.Match,
+    observation: passages.Match,
+    scales: tuple[float, float, float],
+    active: bytes = b"",
+) -> tuple[float, int]:
+    """Require the observation and the action in the same pair of sections."""
+
+    def relative(hit: passages.Match, k: int, scale: float) -> float:
+        return min(1.0, hit.windows.get(k, 0.0) / scale)
+
+    x, y, z = scales
+    return max(
+        (
+            (relative(full, k, x) * relative(action, k, y) * relative(observation, k, z), k)
+            for k in full.windows
+            if not active or any(active[k : k + 2])
+        ),
+        default=(0.0, -1),
+    )
+
+
+def action_in_code(
+    docs: tuple[Document, ...], path: str, context: str, question: str, digest: _Digest
+) -> bool:
+    """A report can repeat the symptom or subject in an unrelated log message."""
+    if not (actor := passages.actor_prefix(question)):
+        return True
+    doc = next((d for d in docs if d.path == path), None)
+    if not doc:
+        return True
+    words = terms(question, digest) - terms(actor, digest)
+    # A repeated verb can still identify the operation. For a filtered
+    # verb such as "return", require two words of the repeated expression.
+    verb = question.partition(actor)[2].strip().partition(" ")[0]
+    decisive = (words - terms(context, digest)) | (terms(verb, digest) & words)
+    evidence = {w for w in words if any(doc.layout.code[i] == 1 for i in doc.positions.get(w, ()))}
+    return bool(evidence & decisive) if decisive else len(evidence) >= 2
+
+
+def colocated(docs: tuple[Document, ...], context: str, question: str, digest: _Digest) -> str:
+    """A single location needs independent agreement within a passage and across files."""
+    if len(docs) < 2:
+        return ""
+    whole = ranked(docs, (context, question), digest)
+    # A log can quote the entire operation performed by another file.
+    asked = ranked(docs, (question,), digest, code_only=True)
+    seen = ranked(docs, (context,), digest)
+    if not whole or not asked or not seen or min(asked[0].score, seen[0].score) <= 0:
+        return ""
+    best = whole[0]
+    if best.score < 2.5 or best.local < 2:
+        return ""
+    actions = {m.path: m for m in asked}
+    observations = {m.path: m for m in seen}
+    target = actions[best.path]
+    symptom = observations[best.path]
+    if (
+        not target.local
+        or not symptom.local
+        or target.score * 2 < asked[0].score
+        or symptom.score < 0.95 * seen[0].score
+    ):
+        return ""
+    scales = (best.score, asked[0].score, seen[0].score)
+    doc = next(d for d in docs if d.path == best.path)
+    # The winning window needs a control statement of its own.
+    # All windows of other files still compete, including declarations.
+    score, section = _nearby(best, target, symptom, scales, doc.active)
+    if score < 0.25:
+        return ""
+    for rival in whole[1:]:
+        other = actions[rival.path]
+        close = rival.score * 1.2 >= best.score and other.score * 2 >= target.score
+        # A close alternative needs twice the separation within a
+        # passage. A tied overall score never has a unique winner.
+        rival_score, _ = _nearby(rival, other, observations[rival.path], scales)
+        if rival.score >= best.score or rival_score * (2.0 if close else 1.5) >= score:
+            return ""
+    # Text common to both clauses can get two votes for a single fact.
+    ends = doc.layout.ends
+    lo = ends[section - 1] if section else 0
+    hi = ends[min(section + 1, len(ends) - 1)]
+
+    def local(words: set[bytes]) -> set[bytes]:
+        return {
+            w
+            for w in words
+            if any(lo <= i < hi and doc.layout.code[i] == 1 for i in doc.positions.get(w, ()))
+        }
+
+    left, right = terms(context, digest), terms(question, digest)
+    observation_words = local(left)
+    action_words = local(right - left)
+    # The actor and one input attribute can identify a logger. A
+    # single other term needs to be the action, or an operand used
+    # repeatedly in code that produces a value.
+    subjects = {word for name in passages.actors(question) for word in terms(name, digest)}
+    evidence = action_words - subjects
+    if (
+        not observation_words
+        or not evidence
+        or (observation_words <= right and len(action_words) < 2)
+    ):
+        return ""
+    if subjects and len(evidence) == 1:
+        actor = passages.actor_prefix(question)
+        verb = question.partition(actor)[2].strip().partition(" ")[0] if actor else ""
+        if not evidence & terms(verb, digest):
+            positions = doc.positions[next(iter(evidence))]
+            if (
+                " and " in question.lower()
+                or _TRANSFER not in doc.active[section : section + 2]
+                or sum(lo <= i < hi and doc.layout.code[i] == 1 for i in positions) < 2
+            ):
+                return ""
+    return best.path

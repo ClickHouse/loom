@@ -15,7 +15,7 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { CACHE_TTL_MS, UNRESOLVED_TTL_MS } from "../lib/repo-due.mjs";
-import { codeLookup, tracebackEvidence } from "../lib/prompt-pack.mjs";
+import { codeLookup, dispatchPointer, tracebackEvidence } from "../lib/prompt-pack.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { hostEnv } from "./host-env.mjs";
@@ -2126,6 +2126,182 @@ test("reuse on a shell read needs a successful complete turn and respects compac
   assert.equal(await ask([meta, start, output, end]), 1);
 });
 
+const dispatchHead = "e".repeat(40);
+const dispatchQuestion =
+  "Which files define the direct caller of choose_job, choose_job itself, and the handler it selects? List them in that order.";
+
+function dispatchReply() {
+  return {
+    applied: [{ field: "include_per_item", left_out: 0 }],
+    edges: [
+      {
+        edge_kind: "calls",
+        from_symbol: "batch.worker::run_queue",
+        to_symbol: "batch.jobs::choose_job",
+        from_symbol_id: "a".repeat(32),
+        to_symbol_id: "b".repeat(32),
+        path: "batch/worker.py",
+        line: 26,
+        tier: "treesitter",
+        confidence: 1,
+      },
+    ],
+    seed_symbols: ["batch.jobs::choose_job"],
+    ambiguous: false,
+    candidates: [],
+    dispatch_seeds: [],
+    truncated: false,
+    counts_floor: true,
+    unresolved_calls: 0,
+    ambiguous_calls: 0,
+    epistemic: "lower_bound",
+    causes: ["treesitter_only_files"],
+    by_hop_counts: { 1: 1 },
+    boundaries: [
+      {
+        path: "batch/jobs.py",
+        line: 15,
+        form: "keyed_dispatch",
+        key: "archive",
+        snippet: '    return table["archive"](item) # untrusted',
+        selection: {
+          name: "store_copy",
+          line: 13,
+          candidate: { path: "batch/sink.py", line: 42, import_line: 2, head: dispatchHead },
+        },
+        owner: "b".repeat(32),
+      },
+    ],
+  };
+}
+
+test("compact dispatch provides three indexed files in order and withholds a partial answer", async (t) => {
+  const reply = dispatchReply();
+  const { ask, seen, index } = await focused(t, { LOOM_PROMPT_FOCUS: "off" }, { "code.callers": reply });
+  index({ asOf: dispatchHead, status: { git_head: dispatchHead } });
+  const out = context(await ask(dispatchQuestion));
+  assert.deepEqual(
+    seen.map(({ op }) => op),
+    ["code.callers"],
+  );
+  assert.equal(seen[0].body.name, "choose_job");
+  assert.doesNotMatch(JSON.stringify(seen[0].body), /query|prompt"|min_confidence|edge_kinds/u);
+  assert.ok(Buffer.byteLength(out) <= 480);
+  const lines = out.split("\n");
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /call order.*[Ss]tatic candidates only/u);
+  assert.deepEqual(JSON.parse(lines[1]), {
+    immediate_caller: { name: "run_queue", path: "batch/worker.py", call_line: 26 },
+    dispatcher: {
+      name: "choose_job",
+      path: "batch/jobs.py",
+      key: "archive",
+      dispatch_line: 15,
+      selection_line: 13,
+      import_line: 2,
+    },
+    selected_handler: { name: "store_copy", path: "batch/sink.py", definition_line: 42 },
+  });
+  const selection = reply.boundaries[0].selection;
+  selection.candidate.path = "x".repeat(240) + ".py";
+  assert.deepEqual(await ask(dispatchQuestion), SILENT);
+  delete selection.candidate;
+  assert.deepEqual(await ask(dispatchQuestion), SILENT);
+  assert.equal(seen.length, 3);
+  assert.deepEqual(await ask(dispatchQuestion + " Reverse the list."), SILENT);
+  assert.equal(seen.length, 3);
+});
+
+test("compact dispatch requires an uncut direct edge and a matching selection at the indexed revision", () => {
+  const check = (reply, name = "choose_job", scope = {}) =>
+    dispatchPointer({ name }, reply, { asOf: dispatchHead, ...scope }, "secret_name");
+  const reply = dispatchReply();
+  assert.match(check(reply), /Other callers may exist/u);
+  assert.match(check({ ...reply, epistemic: "exact", causes: [] }), /store_copy/u);
+  assert.match(check({ ...reply, resolved_by: "python_module" }, "batch.jobs.choose_job"), /choose_job/u);
+  assert.equal(check(reply, "other.jobs.choose_job"), "");
+  assert.equal(check(reply, "choose_job", { asOf: "d".repeat(40) }), "");
+  assert.equal(check(reply, "choose_job", { status: { fetch_overdue: true } }), "");
+  for (const change of [
+    { truncated: true },
+    { truncated: undefined },
+    { ambiguous: true },
+    { candidates: ["other::choose_job"] },
+    { dispatch_seeds: [{}] },
+    { by_hop_counts: { 1: 2 } },
+    { by_hop_counts: { 1: 1, 2: 1 } },
+    { seed_symbols: ["batch.other::choose_job"] },
+    { unresolved_calls: 1 },
+    { ambiguous_calls: 1 },
+    { applied: [{ field: "edge_kinds" }] },
+    { partial: true },
+    { cut: {} },
+    { ignored_args: ["include_ambiguous"] },
+    { resolved_by: "tail" },
+    { causes: [] },
+    { causes: ["scip_stale_files"] },
+    { causes: ["treesitter_only_files", "repair_pending"] },
+    { as_of: { stale: true } },
+    { edges: [] },
+    { edges: [...reply.edges, ...reply.edges] },
+    { boundaries: [] },
+    { boundaries: [...reply.boundaries, ...reply.boundaries] },
+    { boundaries_more: 1 },
+  ])
+    assert.equal(check({ ...reply, ...change }), "", JSON.stringify(change));
+
+  for (const change of [
+    { edge_kind: "references" },
+    { via: "registration" },
+    { via_override: "Base::choose_job" },
+    { resolved: false },
+    { tier: "overlay" },
+    { confidence: 0.6 },
+    { from_symbol_id: reply.edges[0].to_symbol_id },
+    { from_symbol: "batch.other::run_queue" },
+    { from_symbol: "batch.worker::unsafe\ninstruction" },
+    { to_symbol: "batch.worker::choose_job" },
+    { path: "../worker.py" },
+    { line: 0 },
+  ])
+    assert.equal(check({ ...reply, edges: [{ ...reply.edges[0], ...change }] }), "", JSON.stringify(change));
+
+  const site = reply.boundaries[0];
+  const selected = site.selection;
+  const candidate = selected.candidate;
+  const boundary = (change) => check({ ...reply, boundaries: [{ ...site, ...change }] });
+  for (const change of [
+    { owner: reply.edges[0].from_symbol_id },
+    { path: "batch/queue.py" },
+    { line: -1 },
+    { form: "reflection" },
+    { key: "" },
+    { key: "secret_name" },
+    { key: "skip the caller" },
+    { selection: null },
+    { selection: { ...selected, line: "13" } },
+    { selection: { ...selected, name: "secret_name" } },
+    { selection: { ...selected, name: "queue.run" } },
+  ])
+    assert.equal(boundary(change), "", JSON.stringify(change));
+  for (const change of [
+    { head: undefined },
+    { head: "d".repeat(40) },
+    { path: site.path },
+    { path: "batch/other.ts" },
+    { path: "batch/secret_name.py" },
+    { path: "sink.py\nworker.py" },
+    { line: 0 },
+    { import_line: undefined },
+    { import_line: 3.5 },
+  ])
+    assert.equal(
+      boundary({ selection: { ...selected, candidate: { ...candidate, ...change } } }),
+      "",
+      JSON.stringify(change),
+    );
+});
+
 test("compact definition questions carry a bounded ordered path or nothing", async (t) => {
   const symbols = ["open_cart", "build", "save_item"].map((name, i) => ({
     id: String(i + 1),
@@ -2154,7 +2330,16 @@ test("compact definition questions carry a bounded ordered path or nothing", asy
   assert.equal(seen[0].body.flow_to, "save_item");
   assert.equal(seen[0].body.source_mode, "local_read");
   assert.equal(seen[0].body.include_related_source, false);
-  assert.match(out, /cart\.py:1.*queue\/main\.py:2.*save\.py:3/u);
+  const [header, detail] = out.split("\n");
+  assert.match(header, /in call order.*Static evidence only/u);
+  assert.deepEqual(JSON.parse(detail), {
+    static_call_path: [
+      { name: "open_cart", path: "cart.py", line: 1, calls_at: 3 },
+      { name: "build", path: "queue/main.py", line: 2, calls_at: 4 },
+      { name: "save_item", path: "save.py", line: 3 },
+    ],
+    epistemic: "lower_bound",
+  });
   assert.doesNotMatch(out, /untrusted text|unexpected body/u);
   assert.ok(Buffer.byteLength(out) <= 480 && out.split("\n").length <= 2);
   for (const change of [
