@@ -64,9 +64,15 @@ _CHOSEN = "canary-session"
 _RESULT = '{"ran": true}'
 
 
-def _token(subject: str, org: str = "o", token_id: str = "t1", **claims: str) -> AuthInfo:
+def _token(
+    subject: str,
+    org: str = "o",
+    token_id: str = "t1",
+    role: Role = Role.WRITER,
+    **claims: str,
+) -> AuthInfo:
     return principal(
-        Role.WRITER,
+        role,
         org=org,
         namespaces=("n", "team", "alice"),
         subject=subject,
@@ -80,7 +86,7 @@ _TOKENS = {
     "alice": _token("alice"),
     "alice-second-token": _token("alice", token_id="t2"),
     "bob": _token("bob"),
-    "alice-of-every-org": _token("alice", org="*"),
+    "alice-of-every-org": _token("alice", org="*", role=Role.PLATFORM_ADMIN),
     "alice-of-p": _token("alice", org="p"),
     "alice-pinned-to-u1": _token("alice", read_user_id="u1"),
     "alice-pinned-to-u2": _token("alice", read_user_id="u2"),
