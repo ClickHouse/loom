@@ -1446,12 +1446,19 @@ the audience is fixed where the source is assigned, the assignment checks it the
 | A removed assignment of that name whose retirement entry is pending            | 409 `SOURCE_RETIRING`: retry once it is cleared, or use another name           |
 | A removed assignment of that name whose retirement entry is cleared            | as for no source of that name: one row with a new `source_id`; `created: true` |
 | An assignment another subject made                                             | 403 `SOURCE_MANAGED_BY_REGISTRANT`                                             |
-| The same assignment again                                                      | no row; `changed: false`                                                       |
+| The same assignment again, clearing nothing                                    | no row; `changed: false`                                                       |
+| The same assignment again, clearing an unneeded acknowledgement or due stamp   | one version row without it; `changed: true` (below the table)                  |
 | Another `generation`, `profile_digest`, `selection`, items, bound or pause     | one version row, same `source_id`; `changed: true`; the copies stay            |
 | Another `worker_subject`, `reader` or `ref`                                    | 409 `SOURCE_REPLACED`: remove the source, then assign the new one              |
 
 An assigned source counts against the namespace's source quota
 (`LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE`), not a person's.
+
+The same assignment sent again clears what a source no longer needs once it needs neither
+an acknowledgement nor a declaration: the acknowledgement it holds on any call, and its
+due stamp only on a person's call over HTTP, so the same assignment from a bot, a service
+account or an agent over MCP leaves a withheld source withheld
+([a collection-wide copy of per-item content](#a-collection-wide-copy-of-per-item-content)).
 
 `knowledge.source.worker_assign_preview` (experimental;
 `loom knowledge source assign --dry-run`) takes the assignment's input, makes every
@@ -1461,7 +1468,10 @@ Otherwise it answers what the assignment would do and who would read the result:
 stored source would then show, `stores_copy`, `includes_later_matches` (true only for a
 `listed` source) and `item_count`, and for a mirrored source the deployment's limits on
 its bound: `permission_lag_bound_min_s`, `permission_lag_bound_max_s` and
-`permission_lag_bound_default_s` (0 for a namespace source). It writes no row, no sync
+`permission_lag_bound_default_s` (0 for a namespace source). Its `changed` counts what
+the same caller's assignment clears, so a person's preview over HTTP of an assignment
+sent again answers `changed: true` where that assignment clears a due stamp, and the
+dashboard's **Edit assignment** saves it. The preview writes no row, no sync
 state, no audit entry and no idempotency record. It takes no lease either, so it
 describes the moment it read: the assignment makes every check again under the lease,
 and a source another call changed in between is answered by the assignment, not by the

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -16,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_active
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.knowledge.api.models_knowledge import (
     KnowledgeDatasetApproveInput,
@@ -33,6 +35,7 @@ from server.knowledge.domain.extract.artifact import (
     Table,
 )
 from server.knowledge.store import datasets as repo
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.schema_ddl import column_names
 
 # The store's own, which the `stores` fixture fakes.
@@ -1024,3 +1027,103 @@ def test_a_withheld_copy_answers_as_a_missing_document(
     refuse_reads(monkeypatch, documents_repo, "get_one")
     assert (_get(source_uri=uri), _run_approve(wanted)) == absent
     assert len(stores.served(100)) == 1 and stores.forgotten == []
+
+
+# ---- deleting snapshots ---------------------------------------------------------
+
+_SOURCE = "doc://made-up/one"
+# Each delete of a source's snapshots, by the versions it names.
+_SNAPSHOT_DELETES: dict[str, Callable[[RecordingCH], Awaitable[None]]] = {
+    "of one version": lambda ch: repo.forget("org-a", "a", [_SOURCE], only=7, ch=ch),  # type: ignore[arg-type]
+    "below a version": lambda ch: repo.forget("org-a", "a", [_SOURCE], before=7, ch=ch),  # type: ignore[arg-type]
+    "up to a version": lambda ch: repo.forget_published("org-a", "a", {_SOURCE: 7}, ch=ch),  # type: ignore[arg-type]
+}
+
+
+def _catalog(ids: list[str], id_reads: list[bool], after_read: list[bool]) -> RecordingCH:
+    """A catalog whose read of the source's dataset ids answers `ids` and notes in
+    `id_reads` whether it ran at sequential consistency; no later row keeps a snapshot.
+    `after_read` notes the same of each statement sent after that read: the read of the
+    snapshots a later row keeps and each delete."""
+
+    def dataset_ids(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        id_reads.append(sequential_reads_active())
+        return [{"dataset_id": i} for i in ids]
+
+    def kept_snapshots(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        after_read.append(sequential_reads_active())
+        return []
+
+    ch = (
+        RecordingCH()
+        .on("SELECT DISTINCT dataset_id", dataset_ids)
+        .on("SELECT DISTINCT snapshot_id", kept_snapshots)
+    )
+    original = ch.execute
+
+    async def execute(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> int:
+        after_read.append(sequential_reads_active())
+        return await original(sql, params, **kw)
+
+    ch.execute = execute  # type: ignore[method-assign]
+    return ch
+
+
+def _authority(monkeypatch: pytest.MonkeyPatch, authority: str) -> None:
+    """The storage authority; under Postgres its catalog names no dataset."""
+    from server.core import pg
+    from server.knowledge.store import pg_datasets
+
+    async def forget(*_: Any, **__: Any) -> set[str]:
+        return set()
+
+    async def forget_published(*_: Any, **__: Any) -> tuple[set[str], set[int]]:
+        return set(), set()
+
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg_datasets, "forget", forget)
+    monkeypatch.setattr(pg_datasets, "forget_published", forget_published)
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize("which", sorted(_SNAPSHOT_DELETES))
+async def test_a_delete_of_snapshots_reads_the_dataset_ids_with_sequential_consistency(
+    which: str, authority: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each delete of a source's snapshots reads the datasets' ids from the catalog at
+    sequential consistency, under either authority, then deletes the rows of the ids it
+    read before their catalog rows; the scope ends with the read: every statement after
+    it runs outside the scope."""
+    _authority(monkeypatch, authority)
+    id_reads: list[bool] = []
+    after_read: list[bool] = []
+    ch = _catalog(["ds_1"], id_reads, after_read)
+    await _SNAPSHOT_DELETES[which](ch)
+    assert id_reads == [True]
+    deletes = ch.statements(kind="execute")
+    assert [s.sql.split(" WHERE ")[0] for s in deletes] == [
+        f"DELETE FROM {repo.ROWS}",
+        f"DELETE FROM {repo.DATASETS}",
+    ]
+    assert deletes[0].params["ids"] == ["ds_1"]
+    # after the id read: the read of the snapshots a later row keeps, which only the
+    # delete up to a version sends, then the two deletes
+    assert after_read == [False] * (3 if which == "up to a version" else 2)
+    # the id read is the first statement recorded, and each one after it is noted
+    assert "SELECT DISTINCT dataset_id" in ch.calls[0].sql
+    assert len(ch.calls) == 1 + len(after_read)
+    assert not sequential_reads_active()
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize("which", sorted(_SNAPSHOT_DELETES))
+async def test_a_delete_of_snapshots_of_a_source_with_no_dataset_sends_no_delete(
+    which: str, authority: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no dataset id answered, and none named by Postgres under that authority, no
+    delete is sent to ClickHouse."""
+    _authority(monkeypatch, authority)
+    id_reads: list[bool] = []
+    ch = _catalog([], id_reads, [])
+    await _SNAPSHOT_DELETES[which](ch)
+    assert len(id_reads) == 1 and len(ch.calls) == 1 and ch.statements(kind="execute") == []

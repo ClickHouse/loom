@@ -2224,7 +2224,9 @@ under no audience, the one read a per-item decision is served to
 reaches past the item's list: an admin of the collection the list leaves out is served
 neither the decision nor the row. The check runs as private work, so a refusal adds
 nothing to the answer's `Server-Timing`, and the answer is marked as one that read a
-mirror once a decision is admitted. A check that fails admits none. A build that does not
+mirror once a decision is admitted. When the filters on `audit.list` allow
+`memory.sensitive_read`, Loom omits database details from the header before reading any
+rows. A check that fails admits none. A build that does not
 read `items` judges the entry by its columns, which no label scope admits, and so serves
 the row to nobody. An entry that cannot be read serves the row to nobody, and a scope that
 cannot be loaded fails the call. A request with no caller reads the plain filter, so it is
