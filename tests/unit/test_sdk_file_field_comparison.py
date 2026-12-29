@@ -166,6 +166,15 @@ def test_inspect_the_writer_before_the_short_consumer(
         ("region :=", "backup := delivery.Postbox\n    region :="),
         ("restrictions[region]", "restrictions[other] // restrictions[region]"),
         ("if blocked", "if unrelated"),
+        (
+            "region := delivery.Postcode\n    blocked := restrictions[region]",
+            "r := delivery.Postcode; blocked := region[r]",
+        ),
+        ("if blocked {", "if blocked = false; blocked {"),
+        (
+            "region :=",
+            'if delivery.Postcode = other; delivery.Postcode == "" { return }\n    region :=',
+        ),
         ("reject(delivery)", "ignore(delivery) // reject(delivery)"),
         ("reject(delivery)", "return\n        reject(delivery)"),
         ("reject(delivery)", "if debug { return }\n        reject(delivery)"),
@@ -185,6 +194,8 @@ def test_require_the_same_field_and_an_operation_inside_the_guard(before: str, a
     [
         ("dispatch(job)", "dispatch(original)"),
         ("submit(parcel)", "submit(parcel, dispatch)"),
+        ("submit(parcel)", "submit(parcel, {dispatch})"),
+        ("const job = {}", "const job = {}\n    const {dispatch} = parcel"),
         ("job.postcode =", "const job = makeJob(parcel.zone)\n        job.postcode ="),
         ("const region =", "delete delivery.postcode\n    const region ="),
         ("const region =", 'delivery["postcode"] = other\n    const region ='),
@@ -338,3 +349,47 @@ def test_length_guard_before_an_indexed_field_read() -> None:
         )
     }
     assert not _empty(_case(texts), texts)
+
+
+def test_repeated_references_scan_one_statement_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from loom import file_field_comparison as fields
+    from loom.file_options import _rebound
+
+    values = ", ".join(["delivery"] * 8)
+    texts = _GO | {
+        "screen.go": _GO["screen.go"].replace("region :=", f"log({values})\n    region :=")
+    }
+    request = _case(texts)
+    spy = Mock(wraps=_rebound)
+    monkeypatch.setattr(fields, "_rebound", spy)
+    assert not _empty(request, texts)
+    assert spy.call_count == 1
+
+
+@pytest.mark.parametrize("texts", [_GO, _SCRIPT])
+def test_an_early_return_does_not_identify_a_partial_field(texts: dict[str, str]) -> None:
+    files = {
+        p: s.replace("Postcode", "Postage")
+        .replace("postcode", "postage")
+        .replace("region :=", 'if delivery.Postage == "" { return }\n    region :=')
+        .replace("const region =", "if (!delivery.postage) { return }\n    const region =")
+        for p, s in texts.items()
+    }
+    assert _empty(_case(files), files)
+
+
+def test_a_collection_named_for_the_field_can_corroborate_a_partial_spelling() -> None:
+    texts = {
+        p: s.replace("Postcode", "Postbox").replace("restrictions[region]", "postboxes[region]")
+        for p, s in _GO.items()
+    }
+    # Only a simple plural qualifies. A different continuation does not.
+    request = _case(texts, query=_REPORT.replace("post code", "post location"))
+    assert _empty(request, texts)
+    named = {
+        p: s.replace("Postbox", "Postmark").replace("postboxes", "postmarks")
+        for p, s in texts.items()
+    }
+    assert not _empty(_case(named, query=request.query), named)

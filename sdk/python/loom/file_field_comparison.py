@@ -196,6 +196,7 @@ def _early(node: Node, ref: str) -> bool:
         guard in {f'{ref} == ""', f"(!{ref})"}
         and len(branch) == 1
         and _line(branch[0]) == "return"
+        and not node.child_by_field_name("initializer")
         and not node.child_by_field_name("alternative")
     )
 
@@ -204,7 +205,8 @@ def _unchanged(steps: list[Node], receiver: str, field: str) -> bool:
     for step in steps:
         if _early(step, f"{receiver}.{field}"):
             continue
-        for node in _nodes(step, "identifier"):
+        bare = False
+        for node in _nodes(step, "identifier", "shorthand_property_identifier_pattern"):
             if _text(node) != receiver:
                 continue
             parent = node.parent
@@ -217,8 +219,10 @@ def _unchanged(steps: list[Node], receiver: str, field: str) -> bool:
                     return False
             elif not parent or parent.type not in ("argument_list", "expression_list"):
                 return False
-            elif _rebound(step, receiver):
-                return False
+            else:
+                bare = True
+        if bare and _rebound(step, receiver):
+            return False
     return True
 
 
@@ -244,22 +248,25 @@ def _consumer(fn: Node, case: Comparison) -> tuple[str, _Lines] | None:
     i, local, field = reads[0]
     if i + 2 >= len(steps) or not _unchanged(steps[:i], receiver, field):
         return None
-    # A shared prefix alone does not identify the option. Require the full
-    # compound spelling or an independent exit on the same field.
-    if field.lower() not in case.compounds and not any(
-        _early(s, f"{receiver}.{field}") for s in steps[:i]
-    ):
-        return None
     lookup, guard = steps[i + 1 : i + 3]
     m = re.fullmatch(
-        rf"{_BIND}(?:\w+,\s*)?(\w+)\s*:?=\s*[\w.]+(?:\[{local}\]|\({local}\))", _line(lookup)
+        rf"{_BIND}(?:\w+,\s*)?(\w+)\s*:?=\s*([\w.]+)(?:\[{local}\]|\({local}\))", _line(lookup)
     )
     if (
         not m
         or not case.report.intersection(terms._parts(_line(lookup)))
         or guard.type != "if_statement"
+        or guard.child_by_field_name("initializer")
         or _child(guard, "condition") not in (m[1], f"({m[1]})")
     ):
+        return None
+    # A field prefix alone can match a different compound. Without the
+    # full spelling, require the collection itself to name the field.
+    collection = m[2].rsplit(".", 1)[-1].lower()
+    if field.lower() not in case.compounds and collection not in {
+        field.lower(),
+        field.lower() + "s",
+    }:
         return None
     branch = _steps(guard, "consequence")
     if not branch or any(
@@ -274,15 +281,20 @@ def _consumer(fn: Node, case: Comparison) -> tuple[str, _Lines] | None:
         or branch[-1].start_point.row + 1 not in case.reader
     ):
         return None
-    return field, (
-        steps[i].start_point.row + 1,
-        lookup.start_point.row + 1,
-        branch[-1].start_point.row + 1,
-    )
+    lines = steps[i].start_point.row + 1, lookup.start_point.row + 1, branch[-1].start_point.row + 1
+    return (field, lines) if lines[0] < lines[1] < lines[2] else None
 
 
 def _unique(fn: Node, name: str) -> bool:
-    return sum(_text(n) == name for n in _nodes(fn, "identifier", "field_identifier")) == 1
+    return (
+        sum(
+            _text(n) == name
+            for n in _nodes(
+                fn, "identifier", "field_identifier", "shorthand_property_identifier_pattern"
+            )
+        )
+        == 1
+    )
 
 
 def _write(body: list[Node], name: str, field: str, case: Comparison) -> tuple[int, int] | None:
@@ -306,7 +318,7 @@ def _write(body: list[Node], name: str, field: str, case: Comparison) -> tuple[i
             None,
         ):
             return None
-        for node in _nodes(step, "identifier"):
+        for node in _nodes(step, "identifier", "shorthand_property_identifier_pattern"):
             if _text(node) != name:
                 continue
             obj = node.parent
