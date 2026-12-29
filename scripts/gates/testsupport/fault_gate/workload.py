@@ -98,9 +98,10 @@ class Answer:
     retryable: bool = False
 
     @property
-    def refused_for_now(self) -> bool:
-        """Whether to send the call again. A 500 is a failure, not a refusal."""
-        return self.status in (0, 429, 502, 503, 504) or self.retryable
+    def send_again(self) -> bool:
+        """Whether the same call can succeed later: no answer came, the server refused it for
+        now, or it failed."""
+        return self.status in (0, 429) or self.status >= 500 or self.retryable
 
     @property
     def given_up(self) -> bool:
@@ -1152,8 +1153,7 @@ class Workload:
         while True:
             a = await send()
             assert a is not None, "the preload runs before any erasure"
-            # A 500 too: `_check_preload` passes one, and its rows would be missing.
-            if a.committed or not (a.refused_for_now or a.status >= 500):
+            if a.committed or not a.send_again:
                 return a
             if time.monotonic() > end:
                 raise RuntimeError(f"no server took a preload call for {RESEND_S:.0f} s: {a}")
@@ -1351,10 +1351,10 @@ class Workload:
         or that no server answered by then, says nothing of what it asked for, so it raises."""
         end = time.monotonic() + RESEND_S
         a = await call()
-        while (a.refused_for_now or a.status >= 500) and time.monotonic() <= end:
+        while a.send_again and time.monotonic() <= end:
             await asyncio.sleep(2.0)
             a = await call()
-        if a.refused_for_now or a.status in (401, 403) or a.status >= 500:
+        if a.send_again or a.status in (401, 403):
             raise RuntimeError(f"a read was not answered: {a}")
         return a
 
