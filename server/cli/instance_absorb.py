@@ -1972,8 +1972,9 @@ class _PgSide:
 
 async def announce(orgs: list[str]) -> None:
     """Tell this deployment's processes the orgs' accounts, grants, namespaces, label state,
-    code audiences, field class declarations and open publication requests changed, as a
-    write of them would: their caches read again at once rather than at their TTL."""
+    code audiences, public-grant switches, field class declarations and open publication
+    requests changed, as a write of them would: their caches read again at once rather than
+    at their TTL."""
     from server.auth import namespace_labels
     from server.core import grant_cache, pg, pg_generations
 
@@ -1983,6 +1984,7 @@ async def announce(orgs: list[str]) -> None:
             grant_cache.GROUPS,
             grant_cache.COLLECTIONS,
             grant_cache.CODE_AUDIENCE,
+            grant_cache.PUBLIC_GRANTS,
             grant_cache.FIELD_CLASSES,
             grant_cache.PUBLICATION_REQUESTS,
             namespace_labels.KIND,

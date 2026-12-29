@@ -1,6 +1,7 @@
-"""The daily recount of the term counts of content namespaces marked after a retried or lost
-count write (`server.knowledge.app.content_recount`). Postgres authority only: only content
-shards hold marks. It holds no lease of its own."""
+"""The daily recount of the term counts, documents and chunks without a vector of content
+namespaces marked after a retried or lost count write or an ended version
+(`server.knowledge.app.content_recount`). Postgres authority only: only content shards hold
+marks. It holds no lease of its own."""
 
 from __future__ import annotations
 

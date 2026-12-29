@@ -25,8 +25,9 @@ The governance pass removes every copy, retired copy and older version that reac
 expire age without being derived again (`server/knowledge/app/rolling_sweep.py`); every
 store outside its reach that could hold text derived from a copy is named in
 `DERIVED_STORES`, with why it needs no step: its class says what this build writes and
-its reason why. Where an earlier build wrote text of such a copy there, the reason also
-says what those rows keep and what removes them.
+its reason why. Such text can still be there, written by an earlier build or derived from
+a worker-fed copy before its source's terms bound it: a store with a TTL keeps it to that
+TTL, and the reasons of the two with none say what removes it.
 """
 
 from __future__ import annotations
@@ -133,7 +134,11 @@ STAMP_WANTED_KEY: Final = "rolling_stamp_wanted_at"
 NEVER_WRITTEN: Final = "never written from a copy that may be rolling"
 NO_COPY_TEXT: Final = "holds no text of a copy"
 # Every such store, with its class and the reason (tests/unit/test_rolling_derived_stores.py
-# pins the list against the schema and the code that writes each).
+# pins the list against the schema and the code that writes each). A class judges a copy
+# when its text is written: a worker-fed copy whose source's terms bind none is then no
+# rolling copy, and text derived from it stays once they bind, since the rolling leg
+# removes only the copies, their versions and the decisions mined from them. A store with
+# a TTL keeps such text to it; the two with none say what removes it.
 DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
     "loom.llm_response_cache": (
         NEVER_WRITTEN,
@@ -144,10 +149,14 @@ DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
     ),
     "loom.learnings_queue": (
         NEVER_WRITTEN,
-        "curator draft answers; a question over a rolling copy ends rolling_source. An "
-        "earlier build judges a copy by its stamp and kind alone, so a draft it wrote "
-        "during a roll may hold text of an unstamped worker-fed copy under its source's "
-        "window, with no TTL; a review keeps the text, and only an erasure removes it",
+        "curator draft answers; a question over a rolling copy ends rolling_source. A "
+        "draft written from a worker-fed copy while its source's terms bound none keeps the "
+        "copy's text once they bind, and an earlier build, which judges a copy by its stamp "
+        "and kind alone, may have drafted during a roll from an unstamped worker-fed copy "
+        "under its source's window. Under the Postgres memory authority a draft is kept in "
+        "Postgres loom.learning_candidates instead. Neither store has a TTL: a review keeps "
+        "the text, and only an erasure removes it, or for an accepted draft a redaction of "
+        "the fact it became",
     ),
     "loom.session_summaries": (NO_COPY_TEXT, "a session's digest of its own handoff rows"),
     "loom.entity_summaries": (NO_COPY_TEXT, "no code path derives a new summary; re-embed only"),
@@ -167,9 +176,11 @@ DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
     "loom.query_nodes": (
         NEVER_WRITTEN,
         "past queries; a query Loom composed writes no node unless its composer read its "
-        "records as no copy that may be rolling. A node an earlier build wrote keeps such a "
-        "query with no TTL, and a provider rebuild embeds it again; no step but a namespace's "
-        "erasure removes it",
+        "records as no copy that may be rolling. A node of a query composed from a "
+        "worker-fed copy while its source's terms bound none (a mined decision's "
+        "restatement search) keeps the query once they bind, and a node an earlier build "
+        "wrote keeps any composed query. Neither has a TTL, a provider rebuild embeds it "
+        "again, and no step but a namespace's erasure removes it",
     ),
     "loom.code_search_trace": (NO_COPY_TEXT, "ids, paths and scores"),
     "loom.knowledge_gaps": (NO_COPY_TEXT, "the questions asked, as samples"),

@@ -475,6 +475,25 @@ async def test_a_step_that_fails_is_noted_and_the_other_namespaces_step(
     assert {r[0] for r in shard.queued[NEW]} == {2}
 
 
+async def test_the_steps_lease_lives_the_drain_leases_configured_seconds(
+    configured: pytest.MonkeyPatch,
+) -> None:
+    """The steps' lease takes `content_embed_drain_lease_ttl_seconds` as its time to live."""
+    taken: list[tuple[str, float]] = []
+
+    @contextlib.asynccontextmanager
+    async def lease(name: str, *, ttl_s: float) -> AsyncIterator[object]:
+        taken.append((name, ttl_s))
+        yield object()
+
+    configured.setattr(settings, "content_embed_drain_lease_ttl_seconds", 45)
+    configured.setattr(leases, "cluster_lease", lease)
+    configured.setattr(content_directory, "switching", lambda: _async([]))
+    configured.setattr(org_registry, "work_refused", lambda: _async([]))
+    assert await model_switch.step_all() == 0
+    assert taken == [(model_switch.STEP_LEASE, 45)]
+
+
 async def test_a_drain_pass_drains_when_the_steps_fail(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fails() -> int:
         raise OSError("Postgres did not answer")

@@ -431,9 +431,16 @@ async def test_under_postgres_the_journals_versions_bound_a_record(
                 "rid": _OLD,
                 "schema": "decision",
                 "first_version": 11,
+                "last_version": 11,
                 "fields": json.dumps(_fields("old")),
             },
-            {"rid": _NEW, "schema": "decision", "first_version": 16, "fields": "{}"},
+            {
+                "rid": _NEW,
+                "schema": "decision",
+                "first_version": 16,
+                "last_version": 16,
+                "fields": "{}",
+            },
         ],
     )
     ch.on("FROM loom.memory_versions", [{"version": 10, "sha": _sha("old")}])
@@ -500,6 +507,7 @@ async def test_under_postgres_a_record_whose_send_is_pending_is_purged_first(
         "rid": _NEW,
         "schema": "decision",
         "first_version": 21,
+        "last_version": 21,
         "fields": json.dumps(_fields("new")),
     }
     ch.on("argMin(record_json, version)", [new])
@@ -538,8 +546,9 @@ async def test_the_record_stamps_keep_each_record_once_at_its_first_version(
     ch = RecordingCH()
     ch.on(
         "argMin(record_json, version)",
-        [{"rid": _NEW, "schema": "decision", "first_version": 21, "fields": "{}"}],
-    )
+        [{"rid": _NEW, "schema": "decision", "first_version": 21, "last_version": 21,
+          "fields": "{}"}],
+    )  # fmt: skip
     ch.install(monkeypatch)
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     _postgres_records(
@@ -555,6 +564,59 @@ async def test_the_record_stamps_keep_each_record_once_at_its_first_version(
     )  # fmt: skip
     stamps = await redaction.kind_records(_IDENTITY, ["decision"])
     assert [(s.record_id, s.first_version) for s in stamps] == [(_OLD, 11), (_NEW, 21)]
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_the_current_record_stamps_hold_the_fields_of_each_records_latest_copy(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """A record restamped since it was first written states its current text, as the row
+    built from it does. Fails when the current read takes a record's first fields, or under
+    Postgres keeps a ClickHouse copy older than the head or a pending row, or loses the
+    first version an older copy holds."""
+    ch = RecordingCH()
+    ch.on(
+        "argMax(record_json, version)",
+        [
+            {"rid": _OLD, "schema": "decision", "first_version": 11, "last_version": 14,
+             "fields": "restamped"},
+            {"rid": _NEW, "schema": "decision", "first_version": 21, "last_version": 22,
+             "fields": "delivered"},
+        ],
+    )  # fmt: skip
+    ch.install(monkeypatch)
+    monkeypatch.setattr(settings, "storage_authority", authority)
+    _postgres_records(
+        monkeypatch,
+        ch,
+        heads=[pg_records.Head("decision", _KEY, _NEW, None, 30, "head")],
+        pending=[
+            {"record_id": _OLD, "version": 12, "record_json": "pending", "schema_name": "decision",
+             "memory_id": None},
+        ],
+    )  # fmt: skip
+    stamps = await redaction.kind_records(_IDENTITY, ["decision"], current=True)
+    (read,) = ch.statements("argMax(record_json, version)")
+    assert "LIMIT {lim:UInt32}" in read.sql
+    held = [(s.record_id, s.first_version, s.record_json) for s in stamps]
+    if authority == "postgres":
+        assert held == [(_OLD, 11, "restamped"), (_NEW, 21, "head")]
+    else:
+        assert held == [(_OLD, 11, "restamped"), (_NEW, 21, "delivered")]
+
+
+async def test_a_key_past_the_record_bound_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a key holding more records than the read's bound is read cut short,
+    which would leave a record out of every match of versions to records."""
+    monkeypatch.setattr(redaction, "_KEY_RECORDS_MAX", 1)
+    row = {"schema": "decision", "first_version": 11, "last_version": 11, "fields": "{}"}
+    ch = RecordingCH()
+    ch.on("argMax(record_json, version)", [{"rid": _OLD, **row}, {"rid": _NEW, **row}])
+    ch.install(monkeypatch)
+    with pytest.raises(RuntimeError, match="more than 1 records"):
+        await redaction.kind_records(_IDENTITY, ["decision"], current=True)
+    (read,) = ch.statements("argMax(record_json, version)")
+    assert read.params["lim"] == 2
 
 
 async def test_clickhouse_alone_reads_and_purges_no_postgres_record(

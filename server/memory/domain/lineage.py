@@ -123,6 +123,11 @@ _CITATION_PREFIX: Final = "knowledge:"
 _SOURCE_TAG: Final = "source:"
 
 
+def extractor_key(namespace: str, memory_key: str) -> MemoryKey:
+    """The extractor's decision `memory_key` of `namespace`, as a key."""
+    return (namespace, *EXTRACTOR_WRITER, memory_key)
+
+
 def is_served(tombstoned_at: datetime | None, status: str | None) -> bool:
     """Whether a decision row is served: not tombstoned, and in a status the cascade
     judges (DECIDABLE_STATUSES), so neither deleted nor marked wrong."""

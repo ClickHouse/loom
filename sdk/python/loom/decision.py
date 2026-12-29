@@ -299,7 +299,14 @@ class DecisionClient:
         self,
         *,
         origin: Literal["meeting", "chat", "email", "issue", "document"] | None = None,
-        kind: Literal["proposed_revision", "unconfirmed", "people_lead", "owner_inactive"]
+        kind: Literal[
+            "proposed_revision",
+            "returned",
+            "unconfirmed",
+            "people_lead",
+            "owner_inactive",
+            "owner_unadmitted",
+        ]
         | None = None,
         source: str = "",
         has_check_flags: bool | None = None,
@@ -314,26 +321,37 @@ class DecisionClient:
         cursor: str = "",
     ) -> dict[str, Any]:
         """The decisions of the agent's namespace that wait for a person, newest said
-        first: a revision a later statement proposed, a decision mined from a meeting, a
-        chat conversation, an email thread, an issue or a document that no person
-        confirmed, and an owner or decision maker no person confirmed. `kind` keeps one
-        of those (`proposed_revision`, `unconfirmed`, `people_lead`) or lists the open
-        decisions whose owner left (`owner_inactive`, at every date). `origin` keeps one
-        kind of source; `source` one source's items; `source_uri` one item; `memory_key`
-        one decision. `has_check_flags` and `needs_evidence` keep the rows with (True) or
-        without (False) words to check or a request for evidence; `participant_mine`
-        keeps the items you took part in, the decisions whose owner or decision maker is
-        linked to you and the decisions you confirmed. `window_days`
-        (0: every date) bounds when each decision was said. `marked_wrong` lists the
-        decisions whose mark stands instead, newest mark first, filtered by `origin` or
-        `memory_key` only. `include_quotes` serves each row's other supporting quotes.
-        Pass the answer's `next_cursor` back with the same filters for the next page.
+        first: a revision a later statement proposed, a kept version re-derived from the
+        collection's other sources when its source stopped being read by the whole
+        collection (at every date), a decision mined from a meeting, a chat conversation,
+        an email thread, an issue or a document that no person confirmed, and an owner or
+        decision maker no person confirmed. `kind` keeps one of those
+        (`proposed_revision`, `returned`, `unconfirmed`, `people_lead`) or lists the open
+        decisions whose owner left (`owner_inactive`, at every date) or the private
+        decisions you review whose owner can no longer read them (`owner_unadmitted`, at
+        every date). `origin` keeps one kind of source; `source` one source's items;
+        `source_uri` one item; `memory_key` one decision. `has_check_flags` and
+        `needs_evidence` keep the rows with (True) or without (False) words to check or a
+        request for evidence; `participant_mine` keeps the items you took part in, the
+        decisions whose owner or decision maker is linked to you and the decisions you
+        confirmed. `window_days` (0: every date) bounds when each decision was said.
+        `marked_wrong` lists the decisions whose mark stands instead, newest mark first,
+        filtered by `origin` or `memory_key` only. `include_quotes` serves each row's
+        other supporting quotes. Pass the answer's `next_cursor` back with the same
+        filters for the next page.
 
-        Returns {rows, total, participant_items, older_total, next_cursor, degraded};
-        each row has the decision's memory_id, content_sha256 (what `review` names),
-        outcome, kind and kinds, item, quote, confirmation, check_flags, its
-        proposed_revision when one waits, and the review actions it offers you. `total`
-        is an upper bound: a page drops the rows its reviews settle."""
+        Returns {rows, total, participant_items, older_total, no_reviewer_count,
+        no_reviewer_capped, next_cursor, degraded}; each row has the decision's
+        memory_id, content_sha256 (what `review` names), outcome, kind and kinds, item,
+        quote, confirmation, check_flags, its proposed_revision when one waits, and the
+        review actions it offers you. `total` is an upper bound for the namespace's own
+        decisions, since a page drops the rows its reviews settle, and a floor for its
+        private ones: those the mirror rows that page read admit you to. A page can hold
+        none while `next_cursor` names the next, and such a page counts no
+        `older_total`: only an empty first page with no next page does, under a window.
+        `no_reviewer_count`, to an admin of the namespace, counts the private decisions
+        no person their item's list admits may review, with no content, a floor with
+        `no_reviewer_capped`; 0 for anyone else."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,

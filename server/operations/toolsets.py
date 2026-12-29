@@ -268,6 +268,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # extraction work past the deployment's bound. The read, org.model_calls, stays
         # callable.
         "org.set_model_calls",
+        # Its public-grant switch: on serves every collection and repository granted to
+        # public to anyone a reply goes to. The read, org.public_grants, stays callable.
+        "org.set_public_grants",
         # Its outbound screen terms: what every answer for a shared audience may not
         # carry, and a list an agent must not read. content.screen stays callable.
         "content.screen_terms.set",

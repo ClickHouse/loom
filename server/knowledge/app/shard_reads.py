@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
-from server.core import ch_errors, content_directory, pg
+from server.core import ch, ch_errors, content_directory, pg
 from server.core.content_directory import Entry, Resolution
 from server.core.label_scope import LabelScope
 from server.core.naming import is_mirror_name
@@ -201,7 +201,8 @@ async def _mirror_kept(
         return False
     client = await content_directory.search_client(shard)
     group = bytes(row["newest_group"])
-    lists = await access_scope.group_lists(client, entry.org_id, entry.ns_id, [group])
+    with ch.namespaces_tag([entry.ns_id]):
+        lists = await access_scope.group_lists(client, entry.org_id, entry.ns_id, [group])
     copy = {b"": MirroredCopy(group, str(row["newest_checked_at"]))}
     admitted = await access_scope.mirror_admitted(plan, entry.namespace, copy, lists, shown=False)
     return b"" in admitted
@@ -253,7 +254,10 @@ async def get(
         [entry] = held
         sql, params = store.get_sql(entry.org_id, entry.ns_id, doc_key, scope, check, pick)
         return await hedged(
-            shard, GET_KIND, lambda client, qid: store.run(client, sql, params, store.keyed(qid))
+            shard,
+            GET_KIND,
+            lambda client, qid: store.run(client, sql, params, store.keyed(qid)),
+            [e.ns_id for e in held],
         )
 
     read = await store.read_shards(
@@ -377,6 +381,7 @@ async def list_page(
             shard,
             LIST_KIND,
             lambda client, qid: store.run(client, sql, params, store.keyed(qid, in_order=True)),
+            [e.ns_id for e in held],
         )
 
     read = await store.read_shards(org, resolution, statement)
@@ -514,6 +519,7 @@ async def _narrow(
             shard,
             GREP_TERMS_KIND,
             lambda client, qid: store.run(client, sql, params, store.keyed(qid, seconds=seconds)),
+            [e.ns_id for e in held],
         )
 
     read = await store.read_shards(g.org, g.resolution, statement)
@@ -575,6 +581,7 @@ async def _sizes(
             lambda client, qid: store.run(
                 client, sql, params, store.keyed(qid, in_order=True, seconds=seconds)
             ),
+            [e.ns_id for e in held],
         )
 
     def shards(e: Entry) -> set[int]:
@@ -616,6 +623,7 @@ async def _texts(g: _Grep, kept: Sequence[_Key]) -> list[_Doc]:
             shard,
             GREP_KIND,
             lambda client, qid: store.run(client, sql, params, store.keyed(qid, seconds=seconds)),
+            [e.ns_id for e in held],
         )
 
     def shards(e: Entry) -> set[int]:

@@ -1228,9 +1228,15 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   first. A scrubbed live profile is left out of renders, packs and profile search until the
   worker rebuilds it.
 - Both lock modes refuse it, on the memory's own key and on any profile key it reaches.
-- It deletes cached `memory.ask` and `code.ask` answers and precedents that quoted the key
-  or a shared copy's key (`cache_rows_deleted`, `precedent_rows_deleted`). For a profile key
-  it reaches, the deletion is org-wide: every user's profile has the same key, so it clears
+- It deletes cached `memory.ask` and `code.ask` answers and precedents that list the key or
+  a shared copy's key (`cache_rows_deleted`, `precedent_rows_deleted`). As the
+  [response cache](../../architecture/llm-architecture.md#response-cache) gives them, a
+  cached `memory.ask` answer lists the keys of the rows of its ask's window and of the
+  ranked rows the window leaves out: a memory's key is listed also when those rows hold
+  only a chunk of its long value, its current-state observation, a session digest that
+  compressed it, or a session passage whose extraction served that memory first. A
+  precedent lists the key when its window held the memory's row. For a profile key it
+  reaches, the deletion is org-wide: every user's profile has the same key, so it clears
   every cached answer and precedent in the org whose window held that key, in every
   namespace.
 - The namespace is checked after the fetch; a refusal answers `redacted=false`, not 403.

@@ -27,6 +27,7 @@ from server.core.naming import SENTINEL
 from server.core.principals import subject_in
 from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
+from server.memory.domain.decision_schema import names_item_key
 
 if TYPE_CHECKING:
     from collections.abc import Container
@@ -465,6 +466,65 @@ def ledger_keeps_result_names(op_name: str) -> bool:
     entry of its answer. Not a row no check placed in a namespace (`_unplaced`), which
     keeps of them what it keeps of the call's arguments (`ledger_arguments`)."""
     return not _unplaced(op_name)
+
+
+def ledger_withholds_arguments(
+    args: Any,
+    result: Any = None,
+    *,
+    keep_result_names: bool = True,
+    error: BaseException | None = None,
+) -> bool:
+    """Whether the ledger row of a call keeps no argument of it, as the row of a call that
+    touched a labelled row keeps none (`ledger.emit_agent_event`'s `withhold_args`): its
+    arguments `args`, the fields of its answer `result` the row copies or the message of its
+    `error` hold a per-item decision's key (`decision_schema.names_item_key`), whole or
+    within a text, such as a decision's address (`decision:<collection>/decision%3A...`)
+    or a citation (`memory:<collection>/<key>`). Such a key carries a digest of the list
+    origin of the item its decision was mined from, and the row's readers are every reader
+    of the namespace it is filed in, admitted to that item or not. So the row keeps no
+    `memory_key`, argument entry, digest of its arguments, answer field or error message,
+    any of which could hold the key, and says so (`ARGS_WITHHELD`), so a history policy
+    leaf that compares arguments counts it as a call it may ask about.
+
+    The arguments are read at any depth, an object's keys among them: the digest covers
+    them all. The answer is read only in the texts its row's answer entries hold
+    (`event_args.result_identifier_texts`, with `keep_result_names` as the row takes it,
+    `ledger_keeps_result_names`): the strings of its top-level identifier fields such as
+    `memory_key` and `source_uri`, a list's among them, and a numeric map's keys. A key
+    elsewhere, such as among the keys a `memory.ask` answer cites (`memory_keys`), leaves
+    the row a count at most, and withholding the arguments for it would make every history
+    policy leaf that compares them count the call as one it may ask about. A key's form
+    alone decides, so the call of a served decision, of a refused one and of a kept
+    decision a widening moved into its collection with its key are filed alike. An answer
+    or an error the check cannot read withholds the arguments: a check that cannot decide
+    fails closed."""
+    from server.observability.event_args import result_identifier_texts
+
+    try:
+        texts = result_identifier_texts(result, names=keep_result_names)
+        message = "" if error is None else str(error)
+    except Exception as e:  # noqa: BLE001 — what the check cannot read withholds the row
+        # The type alone: the exception's text can hold the key.
+        log.warning("ledger: item key check could not read the call (%s)", type(e).__name__)
+        return True
+    return _holds_item_key([args, texts, message])
+
+
+def _holds_item_key(value: Any) -> bool:
+    """Whether `value` holds a per-item decision's key (`names_item_key`) at any depth of
+    its objects, in a key or a value, and its lists, read without recursion."""
+    pending = [value]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            pending.extend(node)
+            pending.extend(node.values())
+        elif isinstance(node, list | tuple):
+            pending.extend(node)
+        elif isinstance(node, str) and names_item_key(node):
+            return True
+    return False
 
 
 def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dict[str, Any]:

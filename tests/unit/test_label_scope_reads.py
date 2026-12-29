@@ -1249,6 +1249,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _REDACTION,
     ),
+    "server.memory.store.decision_moves:key_history": (
+        "a narrowing's read of every memory version of an extractor's decision key, whatever "
+        "its labels, which tells a writer's own edit from the extractor's text: it serves no row"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.pg_memory:label_heads_by_identity_keys",
@@ -1279,6 +1283,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "whether a mirror holds a decision record, which only says whether its decisions are "
         "ranked: `decision_mirror.Admission.admit` judges each one against its item's list; it returns "
         "no row"
+    ),
+    "server.memory.store.proposals:promotion_groups": (
+        "the groups of identical shared proposals the team publication rule judges, at "
+        "selection and again under the rule claim: the owner's rule decides for the namespace "
+        "whichever grade or curator pass runs it, so a fact, a rejected copy or a copy the "
+        "grader is not served still holds or joins its group; the write accepts only each "
+        "group's first key, carrying that row's label columns, and checks the others "
+        "unchanged, and `run.grade` answers that key alone, one its graded runs used"
     ),
 }
 
