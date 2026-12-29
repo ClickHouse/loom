@@ -391,14 +391,13 @@ def _bounded_turns(
     max_chars_total: int,
 ) -> list[EvidenceTurn]:
     """The turns of `rows` the caps admit, in the rows' order. A memory opens one turn's
-    words once.
-    Both caps count a turn as the block `render_raw_evidence` builds holds it (`_turn`):
-    its date, keys, role and markers with its words. `max_chars_per_memory` bounds the
-    turns of one memory: a turn's words are cut to the room its memory has left, and a
-    turn whose head and markers leave none is not opened and takes none of the total,
-    so the next memory's turns still open. `max_chars_total` bounds the block, where
-    the break before a turn counts too: a turn's words are cut to the room that is left
-    and the first turn whose head and markers leave none ends the block."""
+    words once. Both caps count a turn as the block `render_raw_evidence` builds holds it
+    (`_turn`): its date, keys, role and markers with its words. `max_chars_per_memory`
+    bounds the turns of one memory: a turn's words are cut to the room its memory has
+    left, and a turn whose head and markers leave none is not opened and takes none of
+    the total, so the next memory's turns still open. `max_chars_total` bounds the block,
+    where the break before a turn counts too: a turn's words are cut to the room that is
+    left and the first turn whose head and markers leave none ends the block."""
     out: list[EvidenceTurn] = []
     # By memory, not by key: two of the memories can share one.
     used_per_memory: dict[str, int] = {}
@@ -501,16 +500,12 @@ async def fetch_raw_evidence(
     # Every link joined once: the scoped-first rule reads them all, and the hold and the
     # row cap follow it.
     joined = join_links_to_evidence(links, evidence)
-    # A memory that has any scoped row never opens its window rows: the
-    # window is the fallback and only worth reading when it is all
-    # there is. A scoped row the hold leaves out is one too. The window rows leave here,
-    # so they take none of the row cap.
+    # A memory that has any scoped row never opens its window rows: the window is the
+    # fallback and only worth reading when it is all there is. A scoped row the hold
+    # leaves out is one too. The window rows leave here, so they take none of the row cap.
     has_scoped = {r["memory_id"] for r in joined if _is_scoped(r)}
     rows = [r for r in joined if _is_scoped(r) or r["memory_id"] not in has_scoped]
-    # The row cap, taken a row of each memory in turn: the rows sort by memory key, so a
-    # cut in that order would leave the memories sorted last no row. Each memory keeps
-    # its first rows, as many as the next to within one, and one of few rows leaves the
-    # rest of its share to the others.
+    # The row cap: a cut in key order would leave the memories sorted last no row.
     rows = spread_in_order(
         _unheld_rows(rows, hits, cited) if held_out else rows,
         _RAW_EVIDENCE_ROW_CAP,

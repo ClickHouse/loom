@@ -27700,7 +27700,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       differ between the two builds while both serve. Where the memories an ask opens hold
       400 such rows or fewer between them, both builds keep every row and open the same
       turns. The read writes nothing, so a rollback needs no step, and no operator step is
-      needed. `tests/unit/test_memory_ask_deep_evidence.py` checks N's side, and the
+      needed. `tests/unit/test_memory_ask_deep_evidence.py` and
+      `tests/unit/test_ask_holds_out_external_turns.py` check N's side, and the
       mixed-version gate does not check this rule.
 
 ## What checks them
