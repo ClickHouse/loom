@@ -37,7 +37,6 @@ const plan = (body: ComplianceExportInput): ComplianceExportOutput => ({
     { section: "audit", bytes: 4096 },
     { section: "reads_summary", bytes: 2 * 1024 * 1024 },
     { section: "erasures", bytes: 512 },
-    { section: "canaries", bytes: 0 },
   ],
   estimated_bytes: 4096 + 2 * 1024 * 1024 + 512,
   max_bytes: 2 * 1024 ** 3,
@@ -165,16 +164,7 @@ describe("Evidence pack: Check", () => {
     await check();
     const last = vi.mocked(compliancePlan).mock.calls.at(-1)?.[0];
     expect(last?.read_rows).toBe(true);
-    expect(last?.sections).toEqual([
-      "audit",
-      "reads_summary",
-      "grants",
-      "bots",
-      "credentials",
-      "governance",
-      "residency",
-      "canaries",
-    ]);
+    expect(last?.sections).toEqual(["audit", "reads_summary", "grants", "bots", "credentials", "governance", "residency"]);
   });
 
   it("shows the upgrade line while the servers roll out", async () => {
@@ -361,7 +351,7 @@ describe("Evidence pack: Export", () => {
   });
 
   it("names the org, the sections left out and the read rows in the CLI command", async () => {
-    // A platform admin exporting another org: the command must not fall back to the token's org.
+    // The command names the page's org: it must not fall back to the token's.
     vi.mocked(openFileSink).mockRejectedValueOnce(new DOMException("locked", "NoModificationAllowedError"));
     vi.mocked(compliancePlan).mockImplementationOnce(async (input) => ({
       ...plan({ ...input }),
@@ -382,7 +372,6 @@ describe("Evidence pack: Export", () => {
       "Credentials",
       "Sources, retention and legal holds",
       "Where the data is kept",
-      "Security canary checks",
     ]) {
       await userEvent.click(screen.getByRole("checkbox", { name }));
     }

@@ -287,8 +287,7 @@ async def handle_vector_search_report(
 ) -> VectorSearchReportOutput:
     set_query_tag(OP)
     auth = current_auth()
-    platform = authz.is_platform_admin(auth)
-    if input.org is None and not platform:
+    if input.org is None and not authz.is_platform_admin(auth):
         raise AuthInsufficientError(EVERY_ORG_REFUSED)
     at, read = await last_pass()
     if read and stale(at):
@@ -298,7 +297,7 @@ async def handle_vector_search_report(
         "report_share": settings.vector_method_report_share,
     }
     hidden: set[str] = set()
-    if input.org is not None and not platform:
+    if input.org is not None:
         found, unverified = await restricted_hidden(input.org)
         if found == ["*"] or unverified:
             degradations.partial("knowledge", "restricted_unread")

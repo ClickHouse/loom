@@ -444,7 +444,7 @@ async def test_a_listed_bot_has_the_keys_the_bots_allowlist_reads(monkeypatch) -
     from server.knowledge.app import source_reads_as
 
     async def view_for(info: Any, org: str) -> OrgWideView:
-        return OrgWideView(hidden=frozenset(), readable=None)
+        return OrgWideView(hidden=frozenset(), readable=frozenset())
 
     async def mapped_sources(org: str, labels: Any, **cut: Any) -> Any:
         return source_reads_as.NO_MAPPINGS

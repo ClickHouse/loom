@@ -426,7 +426,7 @@ def test_the_rows_an_operator_writes_or_owns_in_another_org_name_it() -> None:
             pipeline._forget_actor,
             namespace_membership._taker,
             lambda org: link_audits._labeller(org)["user_id"],
-            lambda org: org_admin.caller(org)[0],
+            org_admin.caller,
             lambda org: _admin_actor(OPERATOR, org),
             lambda org: "".join(schema_checks._callers(org)),
         ):

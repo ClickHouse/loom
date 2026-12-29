@@ -1,10 +1,10 @@
 # ruff: noqa: F811 — the fixtures are imported and named in signatures
 """The evidence pack's access sections against a live server: for an org
-admin and a platform admin, the `credentials` and `bots` files hold the allowlisted
-projection of the same listings the same token reads, every file keeps the allowlisted
-fields alone, the `grants` file lists the collection the org admin holds a viewer grant
-on, and the manifest names the caller's reach in its role's fixed sentence; the access
-files of two adjacent one-hour windows are the same bytes; and, on the server in this
+admin, with or without the platform role, the `credentials` and `bots` files hold the
+allowlisted projection of the same listings the same token reads, every file keeps the
+allowlisted fields alone, the `grants` file lists the collection the org admin holds a
+viewer grant on, and the manifest names the caller's reach in the org admin's fixed
+sentence; the access files of two adjacent one-hour windows are the same bytes; and, on the server in this
 process, the governance file holds a source's tier check, its override's reason for the
 namespace's admin alone. Needs a server that enforces auth, as `test_compliance_export.py`
 does."""
@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from server.insights.app.compliance_sections import ALLOWLIST, project
-from server.insights.domain.compliance import MANIFEST_SENTENCES, Window
+from server.insights.domain.compliance import SCOPE_STATEMENT, Window
 from tests.integration.test_compliance_export import (  # noqa: F401 — fixtures named in signatures
     SHAPE_ORG,
     _export,
@@ -51,9 +51,8 @@ def test_each_access_file_holds_the_allowlisted_rows_of_the_callers_own_reads(
     token = org_shape[who]
     body = {"org": SHAPE_ORG, "sections": ACCESS, **_window(1)}
     manifest, files = _export(control_plane_url, token, body, tmp_path)
-    role = "org_admin" if who == "org_admin" else "platform_admin"
-    assert (manifest["scope"], manifest["role"]) == ("caller_reach", role)
-    assert manifest["scope_statement"] == MANIFEST_SENTENCES[role]
+    assert (manifest["scope"], manifest["role"]) == ("caller_reach", "org_admin")
+    assert manifest["scope_statement"] == SCOPE_STATEMENT
     for section in ACCESS:
         for row in _rows(files[f"{section}.jsonl"]):
             assert set(row) <= ALLOWLIST[section], (section, row)
@@ -86,8 +85,8 @@ def test_the_access_files_are_the_same_for_adjacent_windows(
     control_plane_url: str, org_shape: dict[str, str], tmp_path: Path
 ) -> None:
     """The access files hold what the listings answer at the export, whatever the window:
-    a platform admin's packs of two adjacent one-hour windows differ in their manifests'
-    windows alone."""
+    an org admin's packs of two adjacent one-hour windows, one who is also a platform
+    admin, differ in their manifests' windows alone."""
     edge = (datetime.now(UTC) - timedelta(minutes=5)).replace(minute=0, second=0, microsecond=0)
     packs = []
     for i, since in enumerate((edge - timedelta(hours=1), edge)):

@@ -190,7 +190,7 @@ describe("RepoAudienceGrants: the list every reader sees", () => {
   });
 
   it("reads a configured list as read-only, with the note on where it is set", async () => {
-    signIn("platform_admin");
+    signIn("org_admin");
     render(view({ audience_grants_source: "config" })());
     expect(screen.getAllByText("Configuration")).toHaveLength(2);
     expect(screen.getByText(CONFIG_NOTE)).toBeInTheDocument();
@@ -200,6 +200,15 @@ describe("RepoAudienceGrants: the list every reader sees", () => {
   it("offers no control to an org admin whose token does not cover the trunk, as the gate refuses them", () => {
     const { whoami, myNamespaces } = roleState("org_admin");
     useStore.setState({ whoami: { ...whoami, namespaces: ["team-other"] }, myNamespaces });
+    render(view()());
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  // Fails if the platform admin role counts as a role on the trunk: the operations role
+  // reaches no tenant repository at the gate.
+  it("offers no control to a platform admin, whose claim reaches no repository", () => {
+    signIn("platform_admin");
     render(view()());
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
@@ -376,7 +385,7 @@ describe("movedLine", () => {
 });
 
 describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
-  it.each(["org_admin", "platform_admin", "org_admin_maintainer"] as const)(
+  it.each(["org_admin", "org_admin_maintainer"] as const)(
     "%s: the dry run counts what opens, by namespace name, and Confirm sends its hash",
     async (role) => {
       signIn(role);
@@ -483,7 +492,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
   });
 
   it("previews adding public to the list stored now, never restoring a group another change removed", async () => {
-    signIn("platform_admin");
+    signIn("org_admin");
     const user = userEvent.setup();
     set
       .mockResolvedValueOnce(answer({ audience_grants: [], audience_preview: { ...COUNTS, preview_sha256: "x" } }))
@@ -619,7 +628,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
   });
 
   it("reports a dry run an older server refused as not applied", async () => {
-    signIn("platform_admin");
+    signIn("org_admin");
     const user = userEvent.setup();
     set.mockRejectedValue(
       new ApiError({
@@ -636,7 +645,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
   });
 
   it("shows the server's words when it refuses the dry run", async () => {
-    signIn("platform_admin");
+    signIn("org_admin");
     const user = userEvent.setup();
     set.mockRejectedValue(
       new ApiError({

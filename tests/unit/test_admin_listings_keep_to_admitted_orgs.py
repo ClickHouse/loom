@@ -83,7 +83,7 @@ def auth_on(monkeypatch: pytest.MonkeyPatch) -> None:
         return [_bot(name, org) for name, org in _BOTS]
 
     async def view_for(info: Any, org: str) -> OrgWideView:
-        return OrgWideView(hidden=frozenset(), readable=None)
+        return OrgWideView(hidden=frozenset(), readable=frozenset())
 
     async def use_in_view(org: str, bots: Any, **_: Any) -> dict[str, Any]:
         return {}
