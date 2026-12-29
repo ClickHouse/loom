@@ -245,6 +245,63 @@ def test_a_discarded_refresh_leaves_the_next_call_to_read_again(monkeypatch) -> 
     assert len(calls) == 2
 
 
+async def test_a_refresh_answers_whether_the_process_holds_a_read_of_the_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """True while the process holds a read of the links (one inside its interval, one that
+    landed in this call, one kept past a failed refresh) and with no client connected,
+    where nothing is read; false when the call returns with no read held."""
+    from types import SimpleNamespace
+
+    import server.code.app.reads as reads_mod
+    import server.core.ch as ch_mod
+    from server.observability import degradations
+
+    link = {
+        "org": ORG_X,
+        "namespace": CODE,
+        "state_key": binding.OVERRIDE_KEY,
+        "state_value": "tracker-x",
+    }
+    reads: list[str] = []
+    answers = {"read": "fails"}
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            reads.append(answers["read"])
+            if answers["read"] == "fails":
+                raise RuntimeError("the links were not read")
+            if answers["read"] == "is discarded":
+                binding.forget_links(ORG_X, "code-other")  # a registration lands mid-read
+            return [link]
+
+    ch = _CH()
+    monkeypatch.setattr(reads_mod, "code_index", lambda: CodeRepo(ch))  # type: ignore[arg-type]
+    monkeypatch.setattr(ch_mod, "get_client", lambda: SimpleNamespace(_client=None))
+    assert await binding.refresh_overrides() is True and reads == []  # no client connected
+
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    degradations.begin()
+    assert await binding.refresh_overrides() is False and binding._OVERRIDES == {}
+    assert degradations.current() == ["tracker: binding_overrides_unread (RuntimeError)"]
+    assert await binding.refresh_overrides() is False and reads == ["fails", "fails"]
+
+    answers["read"] = "lands"
+    assert await binding.refresh_overrides() is True
+    assert binding.override_for(ORG_X, CODE) == "tracker-x"
+
+    answers["read"] = "fails"  # the kept read is past its interval and its refresh fails
+    monkeypatch.setattr(binding, "_OVERRIDES_AT", binding._OVERRIDES_AT - 3600.0)
+    assert await binding.refresh_overrides() is True and reads[-1] == "fails"
+    assert binding.override_for(ORG_X, CODE) == "tracker-x"
+
+    binding.reset_overrides_for_tests()
+    answers["read"] = "is discarded"
+    assert await binding.refresh_overrides() is False
+    answers["read"] = "lands"
+    assert await binding.refresh_overrides() is True and len(reads) == 6
+
+
 @pytest.mark.parametrize("caller", ["pack", "brief", "risk_fit", "token_mint"])
 def test_every_reader_of_the_links_sees_a_branch_from_an_empty_snapshot(
     monkeypatch, caller
