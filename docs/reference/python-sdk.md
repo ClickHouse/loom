@@ -1026,7 +1026,9 @@ SDK's, which writes such numbers differently. The blocking twin is
   memory service: its recall processor adds the `memory.search` matches of the
   turn's user text to the shared `LLMContext`, and its capture processor sends
   the completed turn to `memory.set_from_messages`; install the `[pipecat]`
-  extra.
+  extra. The package
+  [`pipecat-clickhouse-loom`](../../integrations/pipecat-clickhouse-loom/README.md)
+  publishes those same classes.
 
 The recall callbacks and knowledge readers of the LangChain, LlamaIndex, Haystack, DSPy,
 CrewAI, AutoGen, AG2, Microsoft Agent Framework, Google ADK and Pipecat adapters read

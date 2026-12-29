@@ -35,6 +35,7 @@ OTHERS: dict[str, str] = {
     ),
     "integrations/instructions-ci": "through the Claude Code plugin's `loom-instructions`",
     "integrations/langflow": "through the Python SDK",
+    "integrations/pipecat-clickhouse-loom": "through the Python SDK",
     "integrations/okf-ci": "through the `loom` CLI's offline lint, which sends nothing",
     "integrations/ontology-ci": "through the Python SDK's `loom ontology` commands",
 }

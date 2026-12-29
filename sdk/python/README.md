@@ -59,6 +59,7 @@ Framework adapters live under `loom.integrations`: LangChain retrievers (`pip in
 
 For Pipecat installation, pipeline placement, the single-file text example and its
 checked scope, see the [Pipecat integration README](https://github.com/ClickHouse/loom/blob/main/sdk/python/examples/pipecat/README.md).
+The same adapter is published as [`pipecat-clickhouse-loom`](https://github.com/ClickHouse/loom/blob/main/integrations/pipecat-clickhouse-loom/README.md).
 
 Full guide: [docs/reference/python-sdk.md](https://github.com/ClickHouse/loom/blob/main/docs/reference/python-sdk.md). Deployment paths (how an operator stands up the server): [docs/operations/deployment.md](https://github.com/ClickHouse/loom/blob/main/docs/operations/deployment.md).
 
