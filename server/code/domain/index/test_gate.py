@@ -57,7 +57,11 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import Any
 
-from server.code.domain.index.test_conventions import TS_TEST_VARIANT
+from server.code.domain.index.test_conventions import (
+    TS_TEST_DIR_PATTERN,
+    TS_TEST_VARIANT,
+    in_type_test_dir,
+)
 
 # Evidence kinds, strongest first. The integer is the sort key and the name rides the wire
 # as `why`; keep the order stable — the plugin renders it.
@@ -99,15 +103,15 @@ _TEST_FILE_RE = re.compile(
     r"|gtest_[^/]+\.(cpp|cc)|[^/]+-test\.(cpp|cc))$"  # `-test.cpp`
     rf"|{TS_TEST_VARIANT.pattern}"
 )
-TEST_PATH_PATTERN = f"(?:{_TEST_DIR_RE.pattern}|{_TEST_FILE_RE.pattern})"
+TEST_PATH_PATTERN = f"(?:{_TEST_DIR_RE.pattern}|{_TEST_FILE_RE.pattern}|{TS_TEST_DIR_PATTERN})"
 
 
 def is_test_path(path: str) -> bool:
     """A path the repository's conventions mark as a test: a test directory such as
     tests/, test/ or spec/, or a test-named file. Fixture and data files under tests/
     count too — a changed fixture is still something to re-run against."""
-    p = (path or "").strip().lstrip("./")
-    return bool(p) and (bool(_TEST_DIR_RE.search(p)) or is_test_named(path))
+    p = (path or "").strip()
+    return bool(_TEST_DIR_RE.search(p.lstrip("./")) or in_type_test_dir(p) or is_test_named(p))
 
 
 def is_test_named(path: str) -> bool:
@@ -274,7 +278,7 @@ def _stem_key(path: str) -> str:
     dotfile's whole name (`.env`) or the full name of a type or property test."""
     p = PurePosixPath(path)
     # A sibling runtime suite need not run type checks or property tests.
-    if TS_TEST_VARIANT.search(p.name):
+    if TS_TEST_VARIANT.search(p.name) or in_type_test_dir(path):
         return str(p)
     return f"{p.parent}/{p.name.split('.', 1)[0] or p.name}"
 

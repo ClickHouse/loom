@@ -631,6 +631,82 @@ async def test_the_ledger_step_binds_the_users_spellings_and_the_entry_list(
     ]
 
 
+async def test_the_newest_call_step_binds_the_entry_list(
+    directory: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The newest-call step of a user erasure hands its store function the org, the user
+    id and the entry list (`naming_spellings`): the alias address the directory admits as
+    the user's is in it, and no address another account holds."""
+    deleted: list[tuple[Any, ...]] = []
+
+    async def delete(*args: Any) -> int:
+        deleted.append(args)
+        return 2
+
+    monkeypatch.setattr(saga_steps.memory_steps, "delete_last_seen_by_user", delete)
+    assert await saga_steps._step_delete_last_seen_by_user("acme", "lee") == 2
+    assert deleted == [("acme", "lee", ["lee", "lee@example.com", "lee@old.example.com"])]
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        pytest.param(1, id="the ties"),
+        pytest.param(2, id="the holders"),
+        pytest.param(3, id="the alias rows"),
+        pytest.param(4, id="the admission"),
+    ],
+)
+async def test_the_newest_call_step_raises_when_a_read_of_the_entry_list_fails(
+    monkeypatch: pytest.MonkeyPatch, refused: int
+) -> None:
+    """The newest-call step of a user erasure sends no statement to its table, and no
+    other read, once one of the four reads of the entry list failed: the step fails
+    closed."""
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        # The recorder holds a statement before it asks for its answer: the n-th sees n.
+        if len(ch.calls) == refused:
+            raise RuntimeError("the directory cannot be read")
+        stored = _stored_aliases if "FROM loom.person_aliases" in sql else _stored_accounts
+        return stored(sql, params)
+
+    ch = RecordingCH().on("FROM loom.namespaces", answer).on("FROM loom.person_aliases", answer)
+    deleted: list[tuple[Any, ...]] = []
+
+    async def spellings(org: str, user_id: str) -> list[str]:
+        return _USER_SPELLINGS
+
+    async def delete(*args: Any) -> int:
+        deleted.append(args)
+        return 0
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(saga_steps, "_default_client", lambda: ch)
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(saga_steps.memory_steps, "delete_last_seen_by_user", delete)
+    with pytest.raises(RuntimeError, match="cannot be read"):
+        await saga_steps._step_delete_last_seen_by_user("acme", "lee")
+    assert deleted == []
+    assert len(ch.calls) == refused
+
+
+def test_the_newest_call_step_runs_after_the_ledger_step_and_before_the_alias_steps() -> None:
+    """The newest-call step of a user erasure runs after the ledger step, which rewrites
+    the `subject` its table is filled from, and before each step that takes an address
+    out of the entry list: the rewrite of the org identity source's memberships and the
+    two alias steps."""
+    names = [name for name, _ in saga_steps.USER_STEPS]
+    step = names.index("subject_last_seen.delete")
+    assert names.index("agent_events.scrub") < step
+    for later in (
+        "org_identity_members.rewrite",
+        "pg_person_aliases.delete",
+        "person_aliases.delete",
+    ):
+        assert step < names.index(later)
+
+
 # -- the spellings the user steps select by --------------------------------------------------
 
 _NAMED_ALONE = ["lee", "lee@example.com"]

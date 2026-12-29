@@ -2651,6 +2651,10 @@
               "body",
               "options"
             ],
+            "public_grants": [
+              "body",
+              "options"
+            ],
             "register_ontology": [
               "body",
               "options"
@@ -2676,6 +2680,10 @@
               "options"
             ],
             "set_model_calls": [
+              "body",
+              "options"
+            ],
+            "set_public_grants": [
               "body",
               "options"
             ],
@@ -3968,6 +3976,9 @@
             "consumers": [
               "body"
             ],
+            "content_embedding_set": [
+              "body"
+            ],
             "discard_model_configuration": [
               "body"
             ],
@@ -4359,7 +4370,10 @@
           "source_link",
           "source_modified_at",
           "source_class",
-          "transcription"
+          "transcription",
+          "mailbox",
+          "mail_source",
+          "own_mail"
         ],
         "ingest_cancel": [
           "ingestion_id"

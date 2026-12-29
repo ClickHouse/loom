@@ -614,6 +614,10 @@ caller who reads that row, by `audit.list`, `erasure.export`, the audit tail of
 `namespace.snapshot` and the audit chain of `memory.lineage` alike, and never with its
 label
 ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
+So is the `memory.sensitive_read` row of a read of a per-item decision, filed under its
+collection: it is listed only to a caller the current list of the item the decision
+governs from admits, on its own read under no audience, as the decision is read
+([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)).
 A page whose rows the caller is served none of still carries the next page's cursor.
 
 A `namespace.restore` row that names where its snapshot was taken (`source_org`,
@@ -623,8 +627,8 @@ other. A namespace of another org than the row's is blank for every caller, and 
 field that names that org (`source_org`, `from_org`)
 ([snapshots](../memory/history-and-provenance.md#snapshots-namespacesnapshot-and-namespacerestore),
 [procedures](../memory/procedures-and-learnings.md#limits)). The row of a sign-in, an
-account link, a password link or a token mint (`auth.sso_signin`, `auth.sso_linked`,
-`auth.password_link_made`, `auth.password_set`, `auth.platform_admin_minted`,
+account link, a password link or a token mint (`auth.sso_signin`, `auth.password_signin`,
+`auth.sso_linked`, `auth.password_link_made`, `auth.password_set`, `auth.platform_admin_minted`,
 `token.minted`) lists in `namespaces` the namespaces the account or the token holds. A
 caller is answered the ones its read of the org shows, which are the namespaces whose rows
 an `audit.list` that names no namespace answers it, and the namespace the row is filed

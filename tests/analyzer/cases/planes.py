@@ -2106,9 +2106,11 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
         for s in scrubs:  # the recorder counts no rows, so the purges are sent here
             await ch.execute(s.update_sql(), params=s.params)
     await R.set_chunk_count(ORG, NS, AGENT, "u1", "k1", ch=ch)
-    # A redacted kind version's records: the two reads, then each purge and its count.
+    # A redacted kind version's records: the two reads, then each purge and its count. The
+    # records with their current fields too, as a narrowing reads them.
     await R.key_versions(key, [_UUID], ch=ch)
     await R.kind_records(key, ["decision", "hypothesis"], ch=ch)
+    await R.kind_records(key, ["decision"], current=True, ch=ch)
     record_scrubs = R.kind_record_scrubs(ORG, NS, "k1", [_UUID], ["decision", "hypothesis"])
     await R.run_scrubs(record_scrubs, apply=False, ch=ch)
     for s in record_scrubs:
@@ -3148,7 +3150,7 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await grants_repo.member_count(ORG, ["col-a", "col-b"], held={}, ch=ch)
     # The readers a user erasure's status counts over the lineages of the org's sources.
-    await grants_repo.reader_counts(ORG, ["col-a", "col-b"], ch=ch)
+    await grants_repo.reader_counts(ORG, ["col-a", "col-b"], public=False, ch=ch)
     # The people a grant to everyone admits, which a collection-wide source's
     # acknowledgement counts: their number, and which of those the grants name are among
     # them.
@@ -3711,6 +3713,15 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The scheduled pass's selection and its read of one namespace's mode.
     await store.opted_in(limit=20, refused=["x"], ch=ch)
     await store.pass_mode(ORG, NS, ch=ch)
+    await store.publication_keys(
+        ORG,
+        NS,
+        prefix="tips/",
+        tags=["share-with-team", "auto-publish", "lesson"],
+        limit=20,
+        offset=0,
+        ch=ch,
+    )
     # The model step's reads: the proposals a model may be sent, then their cut text.
     await store.opinion_rows(ORG, NS, limit=20, ch=ch)
     # A request's read of the proposals it names.
@@ -3756,6 +3767,8 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.edges_of_decisions(ORG, [key], ch=ch)
     await store.edges_of_documents(ORG, NS, ["a.md"], namespace=NS, ch=ch)
     await store.edges_of_documents(ORG, NS, ["a.md"], ch=ch)
+    # A source's edges, a mirrored one's by the suffix its copies' addresses end in.
+    await store.edges_of_source(ORG, NS, "drive", limit=500, uri_suffix="#s1", ch=ch)
     await store.set_edge_state([edge], state="retired", cause="deleted", ch=ch)
     await store.set_edge_state(
         [edge], state="kept", kept_by="pinned", judged_version=3, scrub_text=True, ch=ch
@@ -3921,8 +3934,9 @@ async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
     hold edges to, the read of the keys whose copy landed, the reads of what the move
     copies through a writer's own path, every keyed copy and the edges' copy with the
     count each is checked against (each count answers a row, so each insert is rendered),
-    and the read of the record ids the extractor holds at the key
-    (`records.writer_record_ids`)."""
+    a narrowing's read of the key's versions and its copy of the review records onto
+    another decision, with its count, and the read of the record ids the extractor holds at
+    the key (`records.writer_record_ids`)."""
     from server.memory.domain.decision_schema import SCHEMA_NAME
     from server.memory.domain.lineage import EXTRACTOR_WRITER
     from server.memory.store import decision_moves as store
@@ -3930,12 +3944,23 @@ async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await store.source_keys(ORG, NS, "drive", ("live", "kept"), ch=ch)
     await store.memory_versions(ORG, NS, "k1", ch=ch)
+    await store.key_history(ORG, NS, "k1", ch=ch)
     await store.copied_keys(ORG, ["k1"], from_namespace=NS, to_namespace="ns2", ch=ch)
     await store.embedding_rows(ORG, NS, "k1", ch=ch)
     await store.chunk_rows(ORG, NS, "k1", ch=ch)
     await store.proposal_rows(ORG, NS, "k1", ch=ch)
     await store.copy_rows(ORG, "k1", [_UUID], from_namespace=NS, to_namespace="ns2", ch=ch)
     await store.copy_edges(ORG, "k1", from_namespace=NS, to_namespace="ns2", scope="", ch=ch)
+    await store.copy_reviews(
+        ORG,
+        _UUID,
+        from_namespace=NS,
+        to_namespace="ns2",
+        to_memory_id=_UUID,
+        to_key="k1~0123456789abcdef",
+        hashes={"0" * 64},
+        ch=ch,
+    )
     await records.writer_record_ids(ORG, NS, SCHEMA_NAME, "k1", EXTRACTOR_WRITER, ch=ch)
 
 
@@ -4589,6 +4614,7 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
     await store.same_text(ch, ORG, NS, ["ab" * 32], scope)
+    await store.promotion_groups(ch, ORG, NS, ["ab" * 32])
     await store.text_floors(ch, ORG, NS, [(AGENT, "-", "-", "k1", "ab" * 32)])
     await proposals.graded_counts(ch, ORG, NS, ["k1", "k2"], scope, floors={"k1": 1})
     await conversations.live_threads(ORG, NS, ["t1", "t2"], reach=mine_only(NS), ch=ch)

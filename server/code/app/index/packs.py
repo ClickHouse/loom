@@ -296,9 +296,20 @@ async def tracker_on_loom_store(org: str, ns: str) -> bool:
 
 
 def without_tracker_section(pack: str) -> str:
-    """`pack` with its header lines and every section `SECTION_HEADERS` names but `qa`, in
-    pack order: a stored pack as it is served where the tracker answers each caller from
-    its own reach. A section under a header this build does not name is left out too."""
+    """`pack` as it is served where the tracker answers each caller from its own reach. The
+    tracker section is cut by position, whatever its lines hold: every line from the first
+    line that is the `qa` header up to, not including, the last line of the pack that is
+    the `files` header, which the build writes last; with no such line after the `qa`
+    header, every line to the end. Of the rest, the header lines and every section
+    `SECTION_HEADERS` names but `qa` are kept in pack order, and a section under a header
+    this build does not name is left out too."""
+    lines = pack.split("\n")
+    marks = [line.rstrip() for line in lines]  # a header line as `filter_sections` reads one
+    if SECTION_HEADERS["qa"] in marks:
+        start = marks.index(SECTION_HEADERS["qa"])
+        files = SECTION_HEADERS["files"]
+        last = len(marks) - 1 - marks[::-1].index(files) if files in marks else -1
+        pack = "\n".join(lines[:start] + (lines[last:] if last > start else []))
     return filter_sections(pack, [name for name in SECTION_HEADERS if name != "qa"])
 
 
@@ -327,7 +338,10 @@ async def _tracker_lines(
     """The `qa` section, or [] (absence, never a failed pack). The reads and the
     restricted-namespace gate are tracker_section_rows'; a pack is stored, so only
     `served` rows enter it, and a binding on Loom's store, whose rows are `caller` ones,
-    is not read."""
+    is not read. The section holds one line per row, `- <fact line>` or
+    `- open #N [<severity>, bisect <outcome>]: <title>`: every run of whitespace in a row's
+    text, a line break of any kind included, is written as one space, with none at the
+    row's end."""
     try:
         if await tracker_on_loom_store(org, ns):
             return []
@@ -349,7 +363,8 @@ async def _tracker_lines(
             )
     if not out:
         return []
-    return ["", SECTION_HEADERS["qa"], *out]
+    # each row is one line of the pack: every run of whitespace in its text is one space
+    return ["", SECTION_HEADERS["qa"], *(" ".join(line.split()) for line in out)]
 
 
 async def _envelope_line(

@@ -634,6 +634,7 @@ class _Marks:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, edges: list[LineageEdge]) -> None:
         self.edges = edges
         self.pages: list[tuple[str, str]] = []
+        self.suffixes: list[str] = []
         self.by_documents: list[list[str]] = []
         self.sets: list[tuple[list[LineageEdge], dict[str, Any]]] = []
         self.short = 0
@@ -643,11 +644,13 @@ class _Marks:
         monkeypatch.setattr(decision_sources, "set_edge_state", self.set_edge_state)
 
     async def edges_of_source(
-        self, org: str, namespace: str, name: str, *, after: Any, limit: int
+        self, org: str, namespace: str, name: str, *, after: Any, limit: int, uri_suffix: str
     ) -> list[LineageEdge]:
         self.pages.append(after)
+        self.suffixes.append(uri_suffix)
         mine = sorted(
-            (e for e in self.edges if e.source_name == name), key=lambda e: (e.key[4], e.source_uri)
+            (e for e in self.edges if e.source_name == name and e.source_uri.endswith(uri_suffix)),
+            key=lambda e: (e.key[4], e.source_uri),
         )
         return [e for e in mine if (e.key[4], e.source_uri) > after][:limit]
 
@@ -720,6 +723,46 @@ async def test_mark_source_pages_by_key_and_narrows_to_addresses(
     )
     assert marks.by_documents == [["2.md"]]
     assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:2"]]
+
+
+async def test_mark_source_in_a_mirror_takes_the_copies_its_suffix_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a stamp given a mirrored source's suffix takes an edge citing another
+    source's copy of the same name, by the pages or by the addresses: in a mirror a
+    document is its source's by the id its address ends in, never by its name."""
+    marks = _Marks(monkeypatch, [_cited("decision:1", "a.md#s1"), _cited("decision:2", "a.md#s0")])
+    out = await decision_lineage.mark_source(
+        "o",
+        "acl-mirror",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p1",
+        held=lambda u: False,
+        uri_suffix="#s1",
+    )
+    assert (out.marked, out.complete) == (1, True) and marks.suffixes == ["#s1"]
+    assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:1"]]
+    marks.sets.clear()
+    await decision_lineage.mark_source(
+        "o",
+        "acl-mirror",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p2",
+        held=lambda u: False,
+        uris=["a.md#s1", "a.md#s0"],
+        uri_suffix="#s1",
+    )
+    assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:1"]]
+    assert marks.suffixes == ["#s1"]  # the addresses alone are read, by no page
+    # With no suffix, every address of the source's name is its own, as in a namespace.
+    marks.sets.clear()
+    await decision_lineage.mark_source(
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p3", held=lambda u: False
+    )
+    assert marks.suffixes == ["#s1", ""]
+    assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:1", "decision:2"]]
 
 
 async def test_mark_source_stops_between_pages_once_told_to(

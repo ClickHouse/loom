@@ -736,6 +736,11 @@ _INSTEAD: dict[str, str] = {
         "calls off or on",
         "the CLI's `loom call` with this operation",
     ),
+    "org.set_public_grants": person_decision(
+        "on the dashboard's Guardrails page, where an org admin turns the org's public "
+        "grants on or off",
+        "the CLI's `loom call` with this operation",
+    ),
     "content.screen_terms.set": person_decision(
         "on the dashboard's Guardrails page, under Outbound screen terms",
         "`loom guardrails screen-terms set --file` (the SDK CLI)",
