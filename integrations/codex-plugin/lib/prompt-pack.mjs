@@ -161,6 +161,7 @@ const FLOW = new RegExp(
   "i",
 );
 const IDENTIFIER = /^[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*$/;
+const INDIRECT_NAME = /^(?:a|an|the|this|that|these|those|it|my|our|your)$/i;
 const validName = (name, token) =>
   typeof name === "string" && name.length <= 256 && IDENTIFIER.test(name) && redactSecrets(name, token) === name;
 
@@ -242,7 +243,10 @@ const DISPATCH_ORDER =
 
 // A partial match could ask for a different order or exclude a file.
 function dispatchLookup(text, token) {
-  if (!/\bfiles?\b/i.test(text) || !/\b(?:direct|immediate) caller of\b/i.test(text) || !/\bhandlers?\b/i.test(text))
+  if (
+    !/\bfiles (?:for|define|contain|defining|containing) the (?:direct|immediate) caller of \S+,/iu.test(text) ||
+    !/\band (?:the |its |all )?(?:possible |selected )?handlers?\b/iu.test(text)
+  )
     return undefined;
   if (text.length > 768) return null;
   const [question, order, extra] = text.split(/(?<=[.?!]) /u);
@@ -251,7 +255,7 @@ function dispatchLookup(text, token) {
   if (!match) return null;
   const clean = (word) => word.replace(/^`(.+)`$/, "$1");
   const name = clean(match[1]);
-  if (!validName(name, token) || (match[2] && clean(match[2]) !== name)) return null;
+  if (INDIRECT_NAME.test(name) || !validName(name, token) || (match[2] && clean(match[2]) !== name)) return null;
   return { op: "code.callers", compact: true, name, dispatch: true };
 }
 
@@ -334,7 +338,7 @@ export function codeLookup(prompt, token, { compact = false } = {}) {
       if (!match) continue;
       const name = match[1];
       if (name.length > 256 || redactSecrets(name, token) !== name) return null;
-      if (/^(?:a|an|the|this|that|these|those|it|my|our|your)$/i.test(name)) continue;
+      if (INDIRECT_NAME.test(name)) continue;
       if (op === "code.symbol") {
         const includeBody =
           pattern === DEFINITION_RES[1] || /\b(?:what does|how does|explain)\b/i.test(query.slice(match[0].length));
@@ -1462,9 +1466,9 @@ export function dispatchPointer(lookup, reply, repo, token) {
   const caller = dispatchSymbol(edge.from_symbol, edge.path, token);
   const dispatcher = dispatchSymbol(edge.to_symbol, site.path, token, lookup.name);
   if (!caller || !dispatcher) return "";
-  const files = [
-    { name: caller, path: edge.path, call_line: edge.line },
-    {
+  const files = {
+    immediate_caller: { name: caller, path: edge.path, call_line: edge.line },
+    dispatcher: {
       name: dispatcher,
       path: site.path,
       key: site.key,
@@ -1472,8 +1476,8 @@ export function dispatchPointer(lookup, reply, repo, token) {
       selection_line: selection.line,
       import_line: target.import_line,
     },
-    { name: selection.name, path: target.path, definition_line: target.line },
-  ];
+    selected_handler: { name: selection.name, path: target.path, definition_line: target.line },
+  };
   const floor = reply.epistemic === "lower_bound" ? " Other callers may exist." : "";
   return "Loom indexed files in call order. Static candidates only." + floor + "\n" + JSON.stringify(files);
 }

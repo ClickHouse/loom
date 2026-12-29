@@ -1530,6 +1530,8 @@ test("compact dispatch questions ask once for the named dispatcher's direct call
   }
   for (const prompt of [
     question.replace("choose_job itself", "choose_other itself"),
+    question.replace("choose_job, choose_job", "it, the dispatcher"),
+    question.replaceAll("choose_job", "this"),
     question.replace("choose_job itself", "Choose_Job itself"),
     question.replace("caller of choose_job", "caller of `choose_job"),
     question.replaceAll("choose_job", "worker.py:8"),
@@ -1544,6 +1546,16 @@ test("compact dispatch questions ask once for the named dispatcher's direct call
     "<question>" + question + "</request>",
   ])
     assert.equal(codeLookup(prompt, "secret_name", plan), null, prompt);
+  for (const [text, op, name] of [
+    ["Check worker.py:12, the direct caller of the file handler.", "code.symbol", "worker.py:12"],
+    ["Inspect handlers/file.py:20, the direct caller of choose_job.", "code.symbol", "handlers/file.py:20"],
+    ["Who calls read_file, the direct caller of the file handler?", "code.callers", "read_file"],
+    ["What would changing run_queue affect? It is the direct caller of our file handler.", "code.impact", "run_queue"],
+  ]) {
+    const lookup = codeLookup(text, "", plan);
+    assert.equal(lookup?.op, op, text);
+    assert.equal(lookup?.name, name, text);
+  }
   assert.equal(codeLookup("Which callers of handler pass the file?", "", plan)?.op, "code.callers");
   assert.deepEqual(codeLookup("Who directly calls choose_job?", "", plan), {
     op: "code.callers",

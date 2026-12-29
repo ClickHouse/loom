@@ -2190,9 +2190,9 @@ test("compact dispatch provides three indexed files in order and withholds a par
   const lines = out.split("\n");
   assert.equal(lines.length, 2);
   assert.match(lines[0], /call order.*[Ss]tatic candidates only/u);
-  assert.deepEqual(JSON.parse(lines[1]), [
-    { name: "run_queue", path: "batch/worker.py", call_line: 26 },
-    {
+  assert.deepEqual(JSON.parse(lines[1]), {
+    immediate_caller: { name: "run_queue", path: "batch/worker.py", call_line: 26 },
+    dispatcher: {
       name: "choose_job",
       path: "batch/jobs.py",
       key: "archive",
@@ -2200,8 +2200,8 @@ test("compact dispatch provides three indexed files in order and withholds a par
       selection_line: 13,
       import_line: 2,
     },
-    { name: "store_copy", path: "batch/sink.py", definition_line: 42 },
-  ]);
+    selected_handler: { name: "store_copy", path: "batch/sink.py", definition_line: 42 },
+  });
   const selection = reply.boundaries[0].selection;
   selection.candidate.path = "x".repeat(240) + ".py";
   assert.deepEqual(await ask(dispatchQuestion), SILENT);
