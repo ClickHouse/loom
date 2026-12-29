@@ -352,3 +352,18 @@ def test_the_caller_need_not_be_the_first_file_in_a_tie() -> None:
     right[0] = replace(right[0], local=1, windows={3: 10}, supported=frozenset({3}))
     edges = _links(_call(_A, _B, _SHARED), _call(_C, _A, _SHARED))
     assert not select(whole, left, right, whole, _TERMS, edges)
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_a_stronger_state_link_does_not_hide_an_incoming_call(reverse: bool) -> None:
+    whole = _rank(10, 4, 1)
+    left, right = _rank(10, 0, 0), _rank(10, 0, 0)
+    left[0] = replace(left[0], local=1)
+    right[0] = replace(right[0], local=1, windows={3: 10}, supported=frozenset({3}))
+    caller = _call(_B, _A, _SHARED)
+    state = replace(caller, kind="state", weight=1.2)
+    edges = _links(state, caller) if reverse else _links(caller, state)
+    assert not select(whole, left, right, whole, _TERMS, edges)
+    assert select(
+        whole, left, right, whole, _TERMS, _links(state, replace(caller, weight=0.1))
+    ) == (_A,)
