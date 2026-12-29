@@ -39,7 +39,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz, field_access, reach
-from server.auth.context import current_auth, org_quota_key, process_caller
+from server.auth.context import current_auth, org_quota_key
 from server.core import ch_params, label_scope, per_item_scope, request_work
 from server.core.ch import quota_key_var, sequential_reads_active, set_quota_key
 from server.core.errors import (
@@ -52,6 +52,7 @@ from server.core.errors import (
 from server.core.field_classes import MASKED, Declaration
 from server.core.label_scope import LabelScope
 from server.core.naming import is_reserved_name
+from server.core.principals import process_caller
 from server.identity.domain import relations
 from server.knowledge.api.models_link_audits import KnowledgeLinksAuditInput, LinkAuditEnd
 from server.knowledge.api.models_sources import KnowledgeSourceEntry, SourceExtractor

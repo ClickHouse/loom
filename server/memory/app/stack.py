@@ -522,7 +522,7 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
         match_input._serve_line = await current_serve_line(input.org, input.namespace)
         match_input._repo_tags = current_request_repos()
         pm_out = await handle_procedure_match(match_input)
-        for m in own_procedures(list(pm_out.matches)):
+        for m in own_procedures(list(pm_out.matches), input.org):
             steps_text = "\n".join(m.steps) if m.steps else ""
             val = (f"{m.situation}\n{steps_text}").strip()
             if not val:

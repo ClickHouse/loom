@@ -61,6 +61,43 @@ The application fixes the organization and code namespace. The model may send on
 and budgets, are rejected before a request. Authorization errors propagate without
 retrying a different scope. Memory tools still address the Agent's memory namespace.
 
+## Resolve one location question from a host
+
+A host that only needs locations can call the plugin directly before it
+starts a model turn. Set `PLUGIN` to the installed plugin directory. Run
+from the indexed checkout with the code plane enabled and the plugin's
+usual server and token. This command is opt-in.
+
+```sh
+printf '%s\n' 'Which files define the functions on the call chain from run_queue to choose_job?' |
+  node "$PLUGIN/bin/loom-code-locate.mjs" --stdin
+```
+
+The command reads one UTF-8 line of at most 4096 bytes including the
+newline. It also recognizes questions like these.
+
+- Which files define the direct caller of choose_job, choose_job itself, and the handler it selects?
+- A traceback says line 4 raised ValueError("bad width"). It came from either store_copy or run_queue. Which single file matches that physical line number, counting blank lines from the top of the file?
+
+It sends symbol names and lookup options to the server. The question,
+exception message and line number stay local. It checks the indexed
+revision against HEAD and declines tracked edits. Untracked files are
+outside the search. For a traceback it checks both numbered excerpts
+against tracked files of at most 1 MiB each. It declines uncertain
+definition boundaries and complex quoting above a definition.
+
+Read the JSON object on stdout. Exit 0 (`found`) gives a commit, kind and
+ordered `locations` with roles, paths, names and line numbers. A
+`static_call_path` or `keyed_dispatch` is a static candidate
+(`epistemic: lower_bound`). Other callers or runtime targets may exist.
+A `traceback` identifies one matching line out of two named definitions
+(`epistemic: numbered_source`). The command returns no source text.
+
+On any other exit the object carries only `status`. Retry an unavailable
+service (1, `unavailable`), fix invalid input (2, `usage`) or check access
+(3, `refused`). For exit 4 (`unresolved`), leave the question with the host
+for its usual investigation.
+
 ## Find files with the Python code tool
 
 The Python code tool requests one file preview for a question such as
@@ -174,6 +211,20 @@ A preview always leaves `path` unset and keeps the server order and trace.
 An empty tuple leaves the choice open. A suggestion can omit relevant files,
 especially for a question that spans modules. Use the full evidence for a
 change or explanation.
+
+When a question leaves both `path` and `shortlist` empty, a host with an
+authorized checkout can call
+`choice.preview_lines(question, namespace=ns, sources=texts, expected_commit=head)`.
+Supply a mapping from implementation paths to exact file text. Verify the
+reader's access, namespace and commit before supplying it. The check runs
+locally and returns `(path, line_numbers)` pairs in preview order, or `()`
+to keep the original display. Numbers start at one and can have gaps.
+
+The host can show a matching passage beside an opening line from the
+same hit. Each file keeps up to three lines of at most 144 characters,
+within the original total bytes for numbered lines. A match can include
+a comment. Treat source as untrusted text and check permission before
+sharing it. The choice and the server's preview stay unchanged.
 
 Loom Lite can keep chunk text, descriptions, locations, search terms and
 symbol names in memory for repeated preview searches. The first lexical
@@ -295,6 +346,15 @@ or an assignment that gives another name to `self.__dict__`. This check
 cannot follow arbitrary aliases, generated classes or changes at runtime.
 Use live search when the client cannot establish the call.
 
+If a complete listing omits call links, an unrelated module can still
+contain code that updates an object through a parameter. For a direct
+call between top-level functions such as `rates.convert(amount)`, the
+client checks imports from both files and the package initializer. It
+can set aside a dynamic write through a parameter only when that module
+lies outside these imports. This check covers a single package at the
+root or under `src/` and follows at most 64 modules from each end. An
+uncertain local import or a reachable write leaves the call unconfirmed.
+
 In a JavaScript or TypeScript listing, the same option can also locate a
 nested function by its enclosing name. For example, if `factory` declares
 `readFrame`, try `catalog.shortlist("factory.readFrame", expected_commit=sha)`.
@@ -340,6 +400,52 @@ each file as a whole. It gives comments less weight. A suggestion points
 to a place to read. Check the source before drawing conclusions about
 runtime behavior. If the evidence is weak or tied, use the live lookup.
 
+For a report with two questions, the catalog can compare each action
+separately against the same checkout. For example, “An expired coupon
+still earns a credit. Where does checkout validate the coupon expiration,
+and where does the wallet apply the credit to the balance?” A nearby call
+or a write and read of the same field can support a second location.
+This is a reading suggestion. Use a graph lookup to verify a call.
+The comparison requires at least two implementation files and supports
+Python, Java, Go, Rust, JavaScript and TypeScript. It skips incomplete
+indexes, including a scan that exceeds 524,288 terms, 131,072 distinct
+features, 32,768 sites, 8,192 links overall or 96 links for one pair.
+The comparison stores digests and positions for words, along with the
+paths, links and scores it needs. The client can still use other checks
+when this one declines.
+
+For one behavior, state the symptom first and ask one question about
+what the code does. The client can compare the symptom, the action and
+the full request in the same 16 lines. For example, “After a network
+interruption the stream resumes with a broken frame. Where does the
+decoder skip damaged frames and recover the next complete frame?”
+A repeated subject alone cannot identify the action. When the strongest
+passages are in different files or are too close to call, this check
+leaves the question open.
+
+These comparisons match words. They skip a report that names an indexed
+class or another declaration with a distinctive spelling, and a report
+that fits one of the narrower checks on this page. An annotation counts
+as a name when it is indexed, has a capital or an underscore, follows
+“marked with” or a similar phrase, or stands beside the word “decorator”
+or “annotation.” With two questions, they also skip a capitalized name
+that a question gives as the one who acts, as in “where does Ledger
+apply the credit,” even when it is not indexed. A word in capitals such
+as JSON does not count as a name, and neither does a single capitalized
+word at the start of a sentence. A question without a report, or one
+whose words single out one file, can still get a suggestion from the
+whole-file match after a narrower check declines.
+
+For a Python validator, give both the accepted and rejected spellings.
+For example, “Our validator accepts Red_Box but rejects Red_Box_.
+Which rule forbids the trailing underscore, and why does the accepted
+label keep its case?” The client checks a literal character pattern
+and a caller that discards the validator’s result and returns its
+original argument. The caller must also rank first for the report.
+This check uses linked declarations in a verified snapshot of up to
+1 MiB. It reads a limited set of string operations without running
+code or patterns from the checkout.
+
 For a Python function that caches a collection before filtering it,
 name the collection and filter. For example, “Our playlist groups tags
 of music entries during playback. Where is the complete list saved
@@ -347,6 +453,16 @@ for reuse before a tag filter limits the result?” The client checks
 that the function stores the unfiltered list on a cache miss and then
 filters the local value. If the report alone names a file, its name cannot
 establish the order of those operations.
+
+For a Python callback order question, name both registration functions
+and distinguish the local callback from the shared one. For example,
+“My temporary add_once filter and the shared add_policy filter both
+change a parcel. Where is the temporary filter registered and what
+sets the execution order?” In a verified source snapshot up to 1 MiB,
+the client can suggest the requested registration and the method where
+two successive loops pass along the same value. If the client sees
+only the two registrations or a computed write can replace a method,
+it withholds the suggestion.
 
 The catalog checks named declarations first. In TypeScript, local `shortlist`
 can follow an exported interface's default type argument through a
@@ -356,6 +472,17 @@ function keeps callable entries in an object. For example, “Where does
 `collectHandlers` exclude non-function entries from the handlers?”
 needs an indexed function that checks and copies the same property to
 a new object.
+
+For TypeScript wrappers, name the collection, the wrapped method and
+the expected nesting order. For example, “We added several interceptors.
+Where do they wrap the send method, and where is the wrapping order set
+so the first interceptor is outermost?” With `include_links=True` and the
+Python SDK's `scip` extra, the client checks the default import between
+sibling modules. It follows the mapped functions to the returned method
+and checks how `reduce` or `reduceRight` nests the calls. This check
+requires a single matching pair, up to 32 `.ts` files, at most 128 KiB
+of source and at most 128 links. Verify runtime changes to the array
+or its methods separately.
 
 For pairs inferred from search, the client
 waits for the live preview before it reads the checkout.
@@ -691,12 +818,27 @@ write the field or the result of a method on that field under the same
 configured key. The method must take no arguments. Inspect the files
 to confirm which settings apply at runtime.
 
+For flat output, you can ask where a conflicting value moves and where
+the writer reuses its key. Name the format and field in the report.
+An abbreviated key can match a field when just one method on the record
+uses that abbreviation as a parameter name. The method must assign the
+parameter directly to the field on the record or a copy. Other uses of
+the parameter rule out that match.
+
 A Go question such as “Where does the worker catch and report shutdown
 callback panics?” can identify the file that protects each callback.
 With `include_links=True` and the Python SDK's `scip` extra, the catalog checks
 that the receiver's exit or shutdown method calls a loop in another file.
 Each iteration must pass its callback to a helper that defers recovery,
 invokes that callback and prints or logs the recovered value.
+
+If you configured a function on the receiver, you can ask about both
+calls. For example, “We configured a flush function for our worker.
+Where is it invoked after the hooks, and where is a panic from a hook
+caught so the remaining hooks run?” The catalog can suggest the method's
+file and the loop's file together. It checks that the method calls the
+configured field after the loop and forwards its argument unchanged.
+A default may set the field only when it is nil.
 
 When the SDK has its `scip` extra, a Java source catalog can answer
 “Where does the encoder escape Unicode em dash and copyright sign?”

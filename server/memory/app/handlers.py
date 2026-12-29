@@ -53,6 +53,7 @@ from server.core.hashing import served_content_sha256, sha256_value_json
 from server.core.naming import SENTINEL, named
 from server.core.past_time import Instants
 from server.core.per_item_scope import OwnKept
+from server.core.principals import subject_in
 from server.core.read_envelope import Coverage
 from server.embedding import get_embedder
 from server.identity.app.per_item_facts import caller_own_kept
@@ -692,10 +693,7 @@ class ReadableRow(NamedTuple):
     status: str
     requires_review: bool
     source_trace: str
-    # The content hash of the value the row's stored text holds, which its write took,
-    # where `content_sha256` is the hash of the value a read serves. Taken of a row whose
-    # trace names a correction plan's item, which `correction_plan.own_write` alone
-    # compares; '' for any other row and for one read without its text.
+    # '' for a row no plan published and for one read without its text.
     written_sha256: str = ""
 
 
@@ -2069,7 +2067,7 @@ async def _audit_deferred(input: MemoryDeleteVersionInput) -> None:
         "memory.delete_version",
         org=input.org,
         namespace=input.namespace,
-        actor=auth.subject if auth is not None else "anonymous",
+        actor=subject_in(auth, input.org) if auth is not None else "anonymous",
         subject={**audit.input_subject(input), "outcome": "deferred"},
         request_id=request_id_var.get() or "",
     )

@@ -105,8 +105,9 @@ jobs:
       LOOM_LLM_PROVIDER: fake
       # The server whose databases the Postgres stack creates (dev/ci_start_postgres.sh).
       LOOM_PG_DSN: postgres://loom:loomdev@localhost:5432/loom
-      LOOM_PG_STANDBY: "0"
       LOOM_GOVERNANCE_JOURNAL_LOAD_S: "600"
+      # A process outside the compose deployment must say who launched it.
+      LOOM_INSTANCE_LABEL: "ci:cell-nightly"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -446,7 +446,7 @@ operation.
   choice, or `loom knowledge source add --private-teams-attested`
   ([syncing a tracker's teams](#syncing-a-trackers-teams)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
-  in **Documents → Sources**, where a source's **Held (N)** link (or
+  in the dashboard's **Documents → Sources**, where a source's **Held (N)** link (or
   **Held values…** in a mirrored source's row menu) lists each held value masked and
   releases or purges it; `loom sources held` (the SDK CLI). Not served over MCP: only a
   namespace admin lets a credential back in ([held values](#held-values)).
@@ -4722,11 +4722,12 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   how many people do, named or not;
 - `offers`: for each subject granted on a retiring copy's lineage, where you may list it,
   that holds someone in `losing_reach`, a reader grant on the survivor's own namespace,
-  never a child of it, with the other sources and item counts that grant opens, those
-  retiring left out, and the acknowledgement renewal `grants.create` takes with it
-  (`renewal`). Each is confirmed on its own, with **Grant** in the dialog after a prompt
-  that says what it opens, or with `grants.create`, which renews and records it as any
-  grant, and a dry run after it lists no one;
+  never a child of it, with the other sources at and under it that every reader of their
+  namespace reads, in the namespaces you read, and their item counts, those retiring left
+  out, and the acknowledgement renewal `grants.create` takes with it (`renewal`). Each is
+  confirmed on its own, with **Grant** in the dialog after a prompt that says what it
+  opens, or with `grants.create`, which renews and records it as any grant, and a dry run
+  after it lists no one;
 - `retiring`: per registration, the items it holds, those the survivor holds too and
   those only it holds (`only_here`, each named in `only_here_named` only where its list
   admits you and a read serves it), and for a per-item copy the labelled and kept rows
@@ -8867,8 +8868,9 @@ copies and lists the others in `alternates`, in rank order, each with its `ref`,
 answer's [read receipts](../architecture/read-receipts.md) name each alternate's passage
 beside the hit's. When its text is the text of
 the copy in that place, it takes that copy's ranking (`similarity`, `distance`, `score`,
-`lexical_score`, `matched_by`, `rerank_score`, `ranked_by`); a hit of other text, such as
-a replacement, keeps its own, so `matched_by` describes the text served. `search.query`'s
+`lexical_score`, `matched_by`, `rerank_score`, `ranked_by`). A [linked passage](#following-links-from-search-results)
+keeps `ranked_by: "link_graph"` and its `link_score` even when the text is identical.
+A hit with different text keeps its own ranking so `matched_by` describes the text served. `search.query`'s
 similarity floor keeps a hit when one of its copies clears it. The answer's
 `dedupe_collapsed` counts the alternates of the hits it serves by `why`, and is absent
 when none has one. A reply a reply budget cuts in its hits leaves the count out, and the
@@ -8961,9 +8963,9 @@ never rechecked.
   `coverage.complete` does not change.
 - **Copies.** The other copies in a hit's `alternates` are served as last synced: they
   are not rechecked and not named.
-- **Glossary.** The pass that `glossary` runs rechecks nothing; its passages are named
-  as above. It adds no passage of an item a recheck found revoked, and a passage it adds
-  lists no copy of one in its `alternates`.
+- **Glossary and linked passages.** The extra passes for `glossary` and `link_graph` make
+  no further live checks. Their passages are named as above. Neither pass adds an item
+  a recheck found revoked or lists a copy of one in `alternates`.
 - **Coverage.** `coverage.rechecked` is the `n` served, whatever the rechecks found.
 - **Paging.** Under `order: "recent"`, once a recheck left a hit out, `next_cursor`
   continues from the last row of the page it serves, a copy listed in a served hit's
@@ -9746,6 +9748,49 @@ at another time names in `ignored_args` what it does not read), and the `audienc
 answer was served for. An answer whose `fields` leave out `content` covers the whole span
 in one page, and a `cut.next` carries the call's `fields`.
 
+### Following links from search results
+
+With `link_graph: true`, `knowledge.search` can return a passage from a linked document
+even when it uses none of the query's words. For example, a search for a project's code
+name can find the project page and the plan it links to.
+
+```bash
+loom call knowledge.search query="heliotrope" search_mode=lexical link_graph:=true top_k:=8
+```
+
+The option is experimental and off by default. It takes one step from the results of a
+present-time search ordered by relevance. It follows local Markdown links from current
+parses, readable replacements and strong item links. The search applies the same document
+filters and access checks to the linked passages. As with the glossary, `match: "all"`
+applies to the ordinary results only. A linked passage need not repeat the query words,
+but it must still match `contains` if set. The search reuses the query vector to choose
+passages. A further link from one of those passages adds no result.
+
+When the linked addresses exceed `search_top_k_max`, the search reports
+`link_graph_cut` in `degraded`. It gives typed links priority and fills the remaining
+places with Markdown addresses in result order. With only Markdown links, it keeps
+the nearest passages. Above `knowledge_links_traverse_max_nodes`, it skips the extra
+search and reports the same warning.
+
+At most a quarter of `top_k` slots, rounded down with a minimum of one, can go to linked
+passages. The first result, the results that led to a chosen passage, glossary passages
+and matches on words, literal text or exact keys keep their places. If no slot is
+available, the search adds nothing. Each added hit has `ranked_by: "link_graph"` and a
+`link_score` for comparing it with the other additions. A higher result lends more
+weight, several documents pointing to the same passage strengthen it, and links from
+that document to many other documents in the readable result set reduce its score.
+Replacements and explicit contradictions carry more weight than corroboration,
+extensions or ordinary references.
+
+With `dedupe: true`, a replacement and the hit it replaces fold as other copies do.
+Only hits still on the page can raise an alert.
+
+When another returned document replaces a hit or explicitly contradicts it, the hit's
+`link_alerts` names the relation (`supersedes` or `contradicts`) and the other hit's
+`ref`. A short reply budget can omit alerts before dropping hits. The words of a
+Markdown link alone cannot raise an alert. To list linked items under each hit without
+changing which hits rank, use `expand.links`.
+
 ### Matching the namespace's glossary
 
 Experimental and off by default. A team writes its documents with terms spelled out
@@ -9913,11 +9958,16 @@ Search finds a passage; three other reads cover the rest of the work with a long
   live chunk is read in order in windows of `window_chars` that respect section
   boundaries, each window is noted by the LLM, and the notes are folded into one
   answer with `citations`. `max_windows` (default 64) caps the model calls; a corpus
-  needing more sets `truncated`. A citation names chunks the passes read
-  (`[source#idx]`, `[source#a-b]`, or a list of them separated by `,` or `;`); a
-  citation of anything else (a chunk past `max_windows`, an index that does not exist,
-  another document) is removed from `answer` and listed in `unsupported_citations`,
-  since following it would read something the answer did not come from.
+  needing more sets `truncated`. The windows are noted together, and so are the batches
+  of each fold round. A synthesis ends within 240 seconds: the model calls still running
+  then are cancelled and it abstains with `abstain_reason="timed_out"`, and the answer's
+  `degraded` names `timed_out`; name fewer documents or a lower `max_windows` and ask
+  again. The Python and TypeScript SDKs wait 300 seconds for the op while their caller
+  set no timeout. A citation names chunks the passes read (`[source#idx]`,
+  `[source#a-b]`, or a list of them separated by `,` or `;`); a citation of anything
+  else (a chunk past `max_windows`, an index that does not exist, another document) is
+  removed from `answer` and listed in `unsupported_citations`, since following it would
+  read something the answer did not come from.
   Of a list, the items that name chunks read stay, and each other item is removed and
   listed, so a kept list can be narrower than the one the model wrote; a list none of
   whose items names a chunk read is removed and listed whole. A window holds documents
@@ -12249,14 +12299,16 @@ A guarded write whose title, text, description, tags, metadata and original equa
 document's, character for character, answers `outcome: "unchanged"` with the live revision
 and stores and embeds nothing, whatever revision it names: a client whose answer was lost
 sends the write again and gets the revision it stored. An edit of whitespace alone is
-stored. A `knowledge.update_metadata` with nothing to change and no `reindex` answers
-`unchanged` too. Without `expected_revision`, a write that sends the text the document
-holds is stored again as a new revision, so a reindex still runs. It keeps the document's
-author and its `ingested_at`, the time its text was written; a write of new text or of a
-new original takes the writer and the time of the write. A window whose embedding input (its
-context and text) is unchanged keeps its stored vector under the same embedding model, so
-an unchanged re-send costs no embedding call. Copies of one unchanged file that several
-sources keep in a mirror reuse each other's stored vectors.
+stored, and so is a write that declares the text `imported` or `external` over a document
+of a weaker class, which then stores the stricter of the two classes
+([provenance](provenance.md#fields)). A `knowledge.update_metadata` with nothing to change
+and no `reindex` answers `unchanged` too. Without `expected_revision`, a write that sends
+the text the document holds is stored again as a new revision, so a reindex still runs. It
+keeps the document's author and its `ingested_at`, the time its text was written; a write
+of new text or of a new original takes the writer and the time of the write. A window whose
+embedding input (its context and text) is unchanged keeps its stored vector under the same
+embedding model, so an unchanged re-send costs no embedding call. Copies of one unchanged
+file that several sources keep in a mirror reuse each other's stored vectors.
 
 The check runs under the source's claim, on the document read there, so once every replica
 runs this build, of any number of text writes that name one revision at most one is
@@ -12355,7 +12407,10 @@ A replaced version's chunks stay in `loom.chunks`, listed as retired in
 source's copy, a document `loom instance import` brought in, or a write that declared
 `source_class: imported`), the `knowledge_retired_purge` worker deletes them. For a
 document of any other class they stay until an erasure or an opt-in retention TTL
-removes them. The class is the one of the document's latest write.
+removes them. The class is the one of the document's latest write. A write that keeps a
+document's text and stores `imported` on it, and a draft published as `imported`,
+therefore make it a document whose replaced versions the worker deletes
+([provenance](provenance.md#fields)).
 
 | The imported document | Its retired versions are deleted                                       |
 | --------------------- | ---------------------------------------------------------------------- |
@@ -12417,14 +12472,17 @@ For each entry the op does one of two things:
 
 - **Skips it** when the live document at its `source_uri` has the same title,
   description, content, tags and metadata (`source_link` and `source_modified_at`
-  included) and the address serves that document's chunks alone. Nothing is embedded or
-  written for it, and its `source_uri` is listed in `unchanged`. A batch of only such
-  entries writes nothing and answers every address in `unchanged`.
+  included), already stores the class the load would store on it, and the address serves
+  that document's chunks alone. Nothing is embedded or written for it, and its
+  `source_uri` is listed in `unchanged`. A batch of only such entries writes nothing and
+  answers every address in `unchanged`.
 - **Replaces the document** otherwise, as `knowledge.upsert` does: the new version is
   written, then the earlier versions at that address stop being searched, under both
   storage authorities. A change to the title, a tag or the source link alone is a
-  replacement. So is an entry whose address still holds an earlier version's live
-  chunks beside the current one's, which a cut-off replacement or a write of a build one
+  replacement. So is a load that declares `imported` or `external` over a document of a
+  weaker class with the same text, which keeps its writer and stores the stricter of the
+  two classes. So is an entry whose address still holds an earlier version's live chunks
+  beside the current one's, which a cut-off replacement or a write of a build one
   release behind leaves.
 
 Only the addresses a batch names are touched: a document the reload no longer names

@@ -91,6 +91,68 @@ for (const timing of ["immediate", "delayed"]) {
   });
 }
 
+test("the resolver history distinguishes pairs from individual memories", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 850 });
+  await installApi(page);
+  const entry = (key: string, peers: string[]) => ({
+    memory_key: key,
+    memory_id: key,
+    conflict_with: peers,
+    memory_type: "semantic",
+    agent: "support",
+    created_at: "2026-01-01T00:00:00Z",
+    version: 7,
+    value: `Claim about ${key}`,
+    pinned: false,
+  });
+  const rows = [
+    entry("plan", ["draft", "guide"]),
+    entry("draft", ["plan"]),
+    entry("guide", ["plan"]),
+    entry("note", []),
+  ];
+  await page.route("**/v1/conflicts.list", (route) => {
+    const body = posted(route);
+    const json = body.count_only
+      ? { rows: [], total: 4, open_conflicts: 3 }
+      : body.keys_only
+        ? { rows: [], keys: rows.map((r) => r.memory_key) }
+        : { rows, next_before_version: null };
+    return route.fulfill({ json });
+  });
+  const reads: unknown[] = [];
+  await page.route("**/v1/audit.list", (route) => {
+    const body = posted(route);
+    if (body.event_type !== "memory.conflict_resolver") return route.fallback();
+    reads.push(body.cursor);
+    const event = {
+      ts: "2026-01-02T00:00:00Z",
+      event_type: body.event_type,
+      row_hash: "comparison",
+      subject: JSON.stringify({
+        memory_id: "plan",
+        pairs: [{ peer_id: "draft", action: "clear", verdict: "related" }],
+      }),
+    };
+    const json = body.cursor ? { rows: [event], next_cursor: null } : { rows: [], next_cursor: "older" };
+    return route.fulfill({ json });
+  });
+  await page.route("**/v1/conflicts.propose_revision", (route) =>
+    route.fulfill({ json: { found: true, suggestions: [], memories: rows } }),
+  );
+  await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=conflicts`);
+  const show = page.getByRole("button", { name: "Show resolver suggestions" });
+  await show.click();
+  const note = page.getByRole("status").filter({ hasText: "No verified updates" });
+  await expect(note).toContainText("1 of 2 loaded pairs has a saved comparison.");
+  await expect(note).toContainText("1 memory is listed without a pair.");
+  await expect(note).toContainText("There is no update to apply for 1 pair.");
+  expect(reads).toEqual([undefined, "older"]);
+  await expect(show).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Load older suggestions" })).toHaveCount(0);
+  expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+});
+
 for (const width of [1400, 375]) {
   test(`browse tabs explain empty lists and lead to live findings at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });

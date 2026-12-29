@@ -1086,8 +1086,9 @@ class AuthSettings(BaseModel):
     # by a token that wields platform_admin (docs/architecture/security.md, who
     # wields platform_admin). False refuses every restricted read while ingest continues.
     restricted_serve: bool = True
-    # Wait for the `namespace.restricted_access` audit row of each admitted restricted read
-    # before answering; false writes it beside the answer, lost if the process dies first.
+    # Wait for the `namespace.restricted_access` audit row of each admitted restricted read,
+    # and the `namespace.platform_access` row of each namespace a platform grant admitted,
+    # before answering; false writes them beside the answer, lost if the process dies first.
     restricted_audit_inline: bool = True
     # Comma-separated origin list. "*" allows all (acceptable when
     # auth_required=True). Empty disables CORS entirely.
@@ -4073,6 +4074,26 @@ class KnowledgeSettings(BaseModel):
     # to its writers as one batch per writer bucket, with a head row per version. Read at
     # each page; the default is an estimate.
     content_erasure_page_versions: Annotated[int, LIVE] = Field(default=1000, ge=1, le=100_000)
+    # Seconds between masking passes, each of which deletes from every content shard the
+    # rows of the versions whose heads ended them since its last run and every row of a
+    # dropped namespace (docs/architecture/content-shards.md#the-masking-pass).
+    content_masking_interval_seconds: int = Field(default=3600, ge=60, le=86_400)
+    # Seconds one masking pass may run over every shard; a shard it does not reach, or
+    # leaves midway, is masked again by the next pass.
+    content_masking_pass_seconds: int = Field(default=3000, ge=60, le=86_400)
+    # Seconds one compaction pass of content shards may run
+    # (docs/architecture/content-shards.md#the-compaction-pass); a shard it leaves midway is
+    # compacted again by the next pass.
+    content_compaction_pass_seconds: int = Field(default=7200, ge=600, le=86_400)
+    # Parts of a table one compaction statement rewrites without the rows its patch parts
+    # mask, each statement applied before the next, since a rewrite of a whole table runs at
+    # the merge pool's pace. Read at each table; the default is an estimate.
+    content_compaction_part_batch: Annotated[int, LIVE] = Field(default=64, ge=1, le=10_000)
+    # Access groups of a namespace one compaction run records as unreferenced, and deletes
+    # with their members once a run a day later finds them unreferenced still
+    # (docs/architecture/content-shards.md#access-groups). Read at each run; the default is
+    # an estimate.
+    content_compaction_group_page: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=1_000_000)
     # Code rows a namespace's slice of a shard holds under a model before it is trained into
     # IVF lists, read at each batch; a search scans every code row of a slice at or below it
     # and probes the lists of a larger one, read at each search
@@ -9242,7 +9263,7 @@ class RateLimitSettings(BaseModel):
     # ClickHouse and document bucket slots, and the pools listed with them in
     # docs/architecture/failure-and-recovery.md) that only orgs holding at most an eighth
     # of that share may take; a Postgres web process adds 2 such connections beside
-    # pg_pool_max_size. 0 = none.
+    # pg_pool_max_size. A process with serves_traffic false keeps none. 0 = none.
     tenant_pool_reserve: Annotated[float, LIVE] = Field(default=0.0, ge=0.0, le=0.5)
     # The rate of an upstream budget with no declared, header or learned limit, requests
     # a second, shared by every process (docs/architecture/upstream-budgets.md).
@@ -9343,7 +9364,8 @@ class RuntimeSettings(BaseModel):
     # the count while those rows cannot be read.
     replica_count: int = Field(default=1, ge=1)
     # False for a process no load balancer routes to (a workers-only
-    # container): its instance row does not count as a replica.
+    # container): its instance row does not count as a replica, and its pools keep
+    # no tenant reserve (tenant_pool_reserve).
     serves_traffic: bool = True
     # Seconds between this process's loom.instances heartbeats, each of which
     # also compares it with the deployment's published configuration. A row
@@ -11325,8 +11347,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # copies split by whether the survivor holds them, the item check of those only it
     # holds and the label sets carrying them (or, into a collection-wide survivor, the
     # shared ones), and its decision tally; the readers of every namespace named in one
-    # read, the lineage grants, the group members, and per offered grant (at most 50) its
-    # renewal's dry run. Not measured.
+    # read, the lineage grants and the group members; where it offers a grant, the active
+    # sources at and under the survivor's namespace in one read, one reach check per
+    # namespace holding one that every reader of it reads, and one count for each of at
+    # most 20 of those in a namespace the caller reads, eight at a time; and per offered
+    # grant (at most 50) its renewal's dry run. Not measured.
     "knowledge.source.consolidate": 10000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a
@@ -11851,6 +11876,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.register_ontology": 1000,
     "org.set_inherited_ontology": 1000,
     "org.retention": 50,
+    "org.platform_grants": 50,
     "org.set_model_calls": 100,
     # The backfill markers, the live builds, a claim on the org's row, its read and
     # insert, and on a change the hold lists and the restamp estimate's reads.

@@ -1,7 +1,7 @@
 """One cross-org rule on both transports and in the handlers.
 
-`authz.may_act_in_org`: a token of the org, an org-wide (`*`) token, or a
-platform admin may act in an org; anyone else is refused without learning
+`authz.may_act_in_org`: a token of the org, a platform admin, or a `*` token acting
+for a subject may act in an org; anyone else is refused without learning
 anything about it. HTTP's gate (check_authorized), MCP's pre-dispatch screen
 and the handlers' own same-org checks all apply that one rule, so a platform
 admin is admitted across orgs on every path.

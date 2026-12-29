@@ -77,6 +77,7 @@ from server.core.principals import (
     PRINCIPAL_PREFIXES,
     PUBLIC,
     SERVICE_ACCOUNT,
+    in_org,
     is_principal_id,
 )
 from server.core.read_envelope import AUDIENCE_MAX_CHARS, WithheldReason
@@ -292,7 +293,7 @@ def for_token(auth: AuthInfo | None, org: str) -> Reach:
     """Whom the request reads as, from the token alone: its reach for the caller alone,
     which a route that reads for no audience binds so its ledger row names the bot."""
     from server.auth.agents import bot_of
-    from server.auth.reader_identity import reader_subject
+    from server.auth.reader_identity import reader_in
 
     if auth is None:
         return Reach(org=org)
@@ -305,9 +306,11 @@ def for_token(auth: AuthInfo | None, org: str) -> Reach:
         org=org,
         mode=mode,
         bot=bot_of(auth),
-        person=person_of(auth),
+        # An operator in another org reads as `platform:<subject>` there, never as the
+        # member who shares its handle.
+        person=in_org(auth, org, person_of(auth)),
         delegation_id=auth.delegation_id,
-        reader=reader_subject(auth),
+        reader=reader_in(auth, org),
     )
 
 
@@ -509,6 +512,27 @@ def note_served() -> None:
 
 
 @contextmanager
+def noted_apart() -> Iterator[None]:
+    """The block reads under the bound request's reach, but what it notes there (the
+    namespaces its audience cut, an unlisted cut, a reply served) stays in the block, and
+    nothing in it ticks `loom.read.audience`: for a count that serves the request nothing.
+    It shares the request's read of what the audience reads. Nothing changes outside a
+    bound request."""
+    held = _BOUND.get()
+    if held is None:
+        yield
+        return
+    apart = _Bound(held.reach, held.delegation, held.namespaces, login_handles=held.login_handles)
+    token = _BOUND.set(apart)
+    quiet = _METERED.set(False)
+    try:
+        yield
+    finally:
+        _METERED.reset(quiet)
+        _BOUND.reset(token)
+
+
+@contextmanager
 def rebound(reach: Reach) -> Iterator[None]:
     """`reach` again for what its request records after its `bound` block ended, such as
     a streamed answer's ledger row: `current` answers it. Its reads were counted in
@@ -524,6 +548,14 @@ def current() -> Reach | None:
     """The bound request's reach; None outside a bound request."""
     held = _BOUND.get()
     return held.reach if held is not None else None
+
+
+def org_of(auth: AuthInfo | None) -> str:
+    """The org the bound request acts in, else `auth`'s own; '' with neither."""
+    bound = current()
+    if bound is not None:
+        return bound.org
+    return auth.org if auth is not None else ""
 
 
 def coverage_delegation() -> str | None:

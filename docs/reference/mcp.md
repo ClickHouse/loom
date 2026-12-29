@@ -1321,7 +1321,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,763 | 22.8 | 5,690 |
 | `core`, `compact` | 9 | 14,347 | 14.3 | 3,586 |
-| `core`, `full` | 9 | 118,415 | 118.4 | 29,603 |
+| `core`, `full` | 9 | 118,333 | 118.3 | 29,583 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,610 | 36.6 | 9,152 |
 | `coding`, `standard` | 24 | 42,446 | 42.4 | 10,611 |
 | `coding`, `compact` | 24 | 29,713 | 29.7 | 7,428 |
@@ -1333,9 +1333,9 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `atomic`, `standard` | 11 | 25,918 | 25.9 | 6,479 |
 | `tasks`, `standard` | 16 | 19,047 | 19.0 | 4,761 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
-| `readonly`, `standard` | 54 | 74,657 | 74.7 | 18,664 |
-| `assistant`, `standard` | 39 | 73,931 | 73.9 | 18,482 |
-| `all`, `standard` | 89 | 152,263 | 152.3 | 38,065 |
+| `readonly`, `standard` | 54 | 74,606 | 74.6 | 18,651 |
+| `assistant`, `standard` | 39 | 73,880 | 73.9 | 18,470 |
+| `all`, `standard` | 89 | 152,212 | 152.2 | 38,053 |
 | `context`, `standard` | 4 | 12,813 | 12.8 | 3,203 |
 | `core+context`, `standard` | 11 | 30,476 | 30.5 | 7,619 |
 | `coding+context`, `standard` | 26 | 51,593 | 51.6 | 12,898 |
@@ -1347,18 +1347,18 @@ Other combinations of the selectors:
 | `atomic`, `compact` | 11 | 20,571 | 20.6 | 5,142 |
 | `tasks`, `compact` | 16 | 14,421 | 14.4 | 3,605 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
-| `readonly`, `compact` | 54 | 57,613 | 57.6 | 14,403 |
-| `assistant`, `compact` | 39 | 58,788 | 58.8 | 14,697 |
-| `all`, `compact` | 89 | 112,571 | 112.6 | 28,142 |
+| `readonly`, `compact` | 54 | 57,562 | 57.6 | 14,390 |
+| `assistant`, `compact` | 39 | 58,737 | 58.7 | 14,684 |
+| `all`, `compact` | 89 | 112,520 | 112.5 | 28,130 |
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
 | `coding+context`, `compact` | 26 | 39,545 | 39.5 | 9,886 |
-| `all`, `full` | 89 | 737,410 | 737.4 | 184,352 |
+| `all`, `full` | 89 | 737,386 | 737.4 | 184,346 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 175,118 | 175.1 | 43,779 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,512 | 97.5 | 24,378 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 175,067 | 175.1 | 43,766 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,461 | 97.5 | 24,365 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,323 | 44.3 | 11,080 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 176,153 | 176.2 | 44,038 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 176,102 | 176.1 | 44,025 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 
@@ -1414,9 +1414,11 @@ paging and abstain fields. The text of an answer that carries a `coverage` block
 another time) starts with the block's `summary` sentence, on its own line before
 the JSON. The text of a read that found nothing starts with its `searched` sentence, on
 its own line before the rest. Score components, explanations, retrieval plans and
-costs, hashes and empty fields are dropped. **Why:** some clients hand
-`structuredContent` to the model as well as the text block, and the full
-diagnostic shape costs several thousand tokens for a short answer.
+costs, hashes and empty fields are dropped. What a live source returned is not trimmed:
+the `rows` of a `live.query` call and a table's `constants`, and the `rows` of an
+entity's live read under `fresh`, keep a column named as a dropped field and an empty
+cell. **Why:** some clients hand `structuredContent` to the model as well as the text
+block, and the full diagnostic shape costs several thousand tokens for a short answer.
 `explain: true` on the call returns the full shape. Every read result fits its reply
 budget: at most `mcp_reply_max_chars` characters (48,000 by default), less when the call
 or the connection's URL sends `reply_chars`

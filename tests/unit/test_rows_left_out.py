@@ -179,6 +179,9 @@ def counted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Items, Rows, bool]]:
     async def namespace_version(org: str, ns: str, **kw: Any) -> int:
         return 4200
 
+    async def readable_shadow_version(org: str, label: LabelScope, **kw: Any) -> int:
+        return 4200
+
     async def list_by_namespace(identity: Any, **kw: Any) -> list[Any]:
         return []
 
@@ -189,6 +192,7 @@ def counted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Items, Rows, bool]]:
 
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(memory_repo, "namespace_version", namespace_version)
+    monkeypatch.setattr(memory_repo, "readable_shadow_version", readable_shadow_version)
     monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)
     monkeypatch.setattr(memory_repo, "count_by_namespace", count_by_namespace)
     return seen

@@ -1,8 +1,9 @@
 """`reader_counts` and `member_count` agree on which grants make a collection read, on
 clickhouse-local against the real tables: a person, a group, an agent and everyone do; a
-service account, a pending request and a revoked grant do not. A user erasure's status
-names a source by the first, the people list counts by the second, so a collection one
-calls unread and the other calls read would be named wrongly."""
+service account, an operator's platform grant, a pending request and a revoked grant do
+not. A user erasure's status names a source by the first, the people list counts by the
+second, so a collection one calls unread and the other calls read would be named wrongly.
+`org_people_among`, what a grant to everyone admits, counts no operator either."""
 
 from __future__ import annotations
 
@@ -27,6 +28,8 @@ _GRANTS: dict[str, tuple[str, str, bool, bool]] = {
     "col-star": ("*", "active", False, True),
     "col-service": ("sa:sync", "active", False, False),
     "col-service-cased": ("SA:Sync", "active", False, False),
+    # An operator of the deployment is no member of the org (`platform:`, in any case).
+    "col-platform": ("Platform:ops@vendor.example", "active", False, False),
     "col-pending": ("user:erin", "pending", False, False),
     "col-revoked": ("user:frank", "active", True, False),
 }
@@ -76,6 +79,15 @@ async def test_a_lineage_is_read_when_any_of_its_names_is(ch: LocalCH) -> None:
         assert (await grants.member_count(ORG, lineage, held={}, ch=ch) == (0, 0)) is not read, (
             lineage
         )
+
+
+@pytest.mark.asyncio
+async def test_a_grant_to_everyone_admits_no_operator(ch: LocalCH) -> None:
+    asked = ["dana@corp.example", "platform:ops@vendor.example"]
+    assert await grants.org_people_among(ORG, asked, ch=ch) == (
+        2,
+        frozenset({"dana@corp.example"}),
+    )
 
 
 @pytest.mark.asyncio

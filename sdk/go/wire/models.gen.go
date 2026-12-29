@@ -14581,6 +14581,7 @@ type KnowledgeSearchInput struct {
 	Rerank             *string                              `json:"rerank,omitempty"`
 	BruteForce         *bool                                `json:"brute_force,omitempty"`
 	KnownAsOf          Optional[string]                     `json:"known_as_of,omitempty"`
+	LinkGraph          *bool                                `json:"link_graph,omitempty"`
 	Glossary           *bool                                `json:"glossary,omitempty"`
 	GlossaryNamespaces *[]string                            `json:"glossary_namespaces,omitempty"`
 	LiveSources        *[]LiveSourceRef                     `json:"live_sources,omitempty"`
@@ -17774,6 +17775,12 @@ type LineageSupporter struct {
 	UserID    string `json:"user_id"`
 	SessionID string `json:"session_id"`
 	MemoryKey string `json:"memory_key"`
+}
+
+// LinkAlert is a model used by Loom operations.
+type LinkAlert struct {
+	Relation string `json:"relation"`
+	Ref      string `json:"ref"`
 }
 
 // LinkAuditEnd is a model used by Loom operations.
@@ -25741,6 +25748,23 @@ type OrgPlanRow struct {
 	ReachLines  *[]string                            `json:"reach_lines,omitempty"`
 }
 
+// OrgPlatformGrantsInput is the request to org.platform_grants.
+type OrgPlatformGrantsInput struct {
+	Org   string `json:"org"`
+	Limit *int64 `json:"limit,omitempty"`
+}
+
+// OrgPlatformGrantsOutput is the response from org.platform_grants.
+type OrgPlatformGrantsOutput struct {
+	IgnoredArgs *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                 `json:"mirrored,omitempty"`
+	Degraded    *[]string             `json:"degraded,omitempty"`
+	Org         string                `json:"org"`
+	Grants      *[]PlatformGrantEntry `json:"grants,omitempty"`
+	Truncated   *bool                 `json:"truncated,omitempty"`
+}
+
 // OrgRegisterOntologyInput is the request to org.register_ontology.
 type OrgRegisterOntologyInput struct {
 	Audience       Optional[string]                `json:"audience,omitempty"`
@@ -26465,6 +26489,17 @@ type PlanRow struct {
 	LayerMove   Optional[string]                     `json:"layer_move,omitempty"`
 	Inherited   Optional[map[string]json.RawMessage] `json:"inherited,omitempty"`
 	TypeDelta   *int64                               `json:"type_delta,omitempty"`
+}
+
+// PlatformGrantEntry is a model used by Loom operations.
+type PlatformGrantEntry struct {
+	Namespace string           `json:"namespace"`
+	Subject   string           `json:"subject"`
+	Role      string           `json:"role"`
+	GrantedBy string           `json:"granted_by"`
+	GrantedAt string           `json:"granted_at"`
+	ExpiresAt Optional[string] `json:"expires_at,omitempty"`
+	Reason    *string          `json:"reason,omitempty"`
 }
 
 // PointerIn is a model used by Loom operations.
@@ -29915,6 +29950,8 @@ type SearchHit struct {
 	Locator            Optional[map[string]json.RawMessage] `json:"locator,omitempty"`
 	KeysMatched        *[]string                            `json:"keys_matched,omitempty"`
 	GlossaryName       *string                              `json:"glossary_name,omitempty"`
+	LinkScore          Optional[float64]                    `json:"link_score,omitempty"`
+	LinkAlerts         *[]LinkAlert                         `json:"link_alerts,omitempty"`
 	Noise              *bool                                `json:"noise,omitempty"`
 	HiddenSpans        *int64                               `json:"hidden_spans,omitempty"`
 	SyncedFrom         Optional[SyncedFrom]                 `json:"synced_from,omitempty"`
