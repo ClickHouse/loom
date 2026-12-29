@@ -1,9 +1,11 @@
 """Memory.list carries a change watermark.
 
 The Memories view refetches a 100-row page, a total and a today-count under
-FINAL every 8 s. The answer carries the newest version among the rows the request may read;
-a caller that sends it back gets `unchanged` with no rows when none of them moved — one
-small read, and one more for a request that reads rows of the namespace's derived shadow."""
+FINAL every 8 s. The answer carries the later of the namespace's newest version and the
+newest among the rows of its derived shadow the request reads; a caller that sends it back
+gets `unchanged` with no rows while it stands — the read of the namespace's newest version
+and the load of the request's label scope, and one read more for a request that reads rows
+of the shadow."""
 
 from __future__ import annotations
 
@@ -163,6 +165,47 @@ async def test_a_shadow_write_the_request_may_not_read_leaves_the_watermark(
     assert _Calls.counts == 4, "the shadow's newest version moved: counted again"
     assert (await _handle_memory_list(_listed(), None)).namespace_version == "4200"
     assert _Calls.counts == 4, "the same two versions remember the counts"
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_write_below_a_readable_shadow_row_counts_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write draws its version before it is stored, so one can be stored in the namespace
+    under a version below that of a shadow row the request reads: the watermark stays that
+    row's. The counts are remembered under the namespace's newest version beside it, so
+    the next list counts again."""
+    from server.memory.app.query import _handle_memory_list
+
+    store = _Shadow(monkeypatch, own=4100, shadow=4300)
+    for _ in range(2):
+        assert (await _handle_memory_list(_listed(), None)).namespace_version == "4300"
+    assert _Calls.counts == 2, "the same versions remember the counts"
+    store.newest["team"] = 4200
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4300"
+    assert _Calls.counts == 4, "the namespace's newest version moved: counted again"
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4300"
+    assert _Calls.counts == 4, "the same versions remember the counts"
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_write_below_the_watermark_during_the_page_read_serves_no_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check after the rows compares the namespace's newest version beside the
+    watermark: a write stored in the namespace while the page is read, under a version
+    below the watermark, leaves the answer with no version rather than one that covers
+    rows it does not."""
+    from server.memory.app.query import _handle_memory_list
+
+    store = _Shadow(monkeypatch, own=4100, shadow=4300)
+
+    async def list_by_namespace(identity: Any, **kw: Any) -> list[Any]:
+        store.newest["team"] = 4200
+        return []
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == ""
 
 
 @pytest.mark.asyncio
