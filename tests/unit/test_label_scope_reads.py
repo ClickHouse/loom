@@ -1282,6 +1282,20 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
     "server.memory.store.decision_orphans:_orphaned": _ORPHANED,
+    **dict.fromkeys(
+        (
+            "server.memory.store.pg_records:head_labels",
+            "server.memory.store.records:judged_record_labels",
+        ),
+        (
+            "the id of the active decision record each key is judged by and whether it "
+            "carries a label, its id and label columns alone and no content: a decision "
+            "report's stored figures leave out each mined decision whose record carries one, "
+            "judged by one record whoever reports, and keep a decision for the caller only "
+            "while the caller's own read returns that record "
+            "(`decision_sample.mined_on_items`); it serves no row"
+        ),
+    ),
     "server.memory.store.records:any_decision_record": (
         "whether a mirror holds a decision record, which only says whether its decisions are "
         "ranked: `decision_mirror.Admission.admit` judges each one against its item's list; it returns "

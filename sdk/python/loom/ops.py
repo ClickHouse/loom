@@ -9405,6 +9405,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "supersedes": "",
         "audience": "audience",
     },
+    "decision.review": {"dry_run": "dry_run", "audience": "audience"},
     "delegation.consent_link": {
         "audiences": "audiences",
         "client_state": "",
@@ -10055,7 +10056,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "curator.status": {"audience": "audience"},
     "decision.outcome": {"audience": "audience"},
     "decision.pr_block": {"reply_offset": "", "audience": "audience"},
-    "decision.review": {"audience": "audience"},
     "decision.review_queue": {"reply_offset": "", "audience": "audience"},
     "delegation.list": {
         "reply_offset": "",
@@ -20774,6 +20774,7 @@ class DecisionReviewInput(TypedDict, total=False):
     reason: NotRequired[str]
     note: NotRequired[str]
     proposed_revision_id: NotRequired[str]
+    dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -20799,6 +20800,7 @@ class DecisionReviewBody(TypedDict, total=False):
     reason: NotRequired[str]
     note: NotRequired[str]
     proposed_revision_id: NotRequired[str]
+    dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -20821,6 +20823,7 @@ class DecisionReviewOutput(TypedDict, total=False):
     as_admin: NotRequired[bool]
     review_rule: NotRequired[Literal["", "writer", "participant"]]
     stored_people: NotRequired[Optional["DecisionPeopleOut"]]
+    dry_run: NotRequired[bool]
 
 
 class DecisionReviewQueueInput(TypedDict, total=False):
@@ -34619,7 +34622,7 @@ class KnowledgeSuitesDecisionSampleOutput(TypedDict, total=False):
     by_source: NotRequired[dict[str, "SourceFigures"]]
     below_gate: NotRequired[list[str]]
     reported_at: NotRequired[Optional[str]]
-    per_item_counted: NotRequired[int]
+    caller_counted: NotRequired[int]
     public_default_origins: NotRequired[list[str]]
 
 

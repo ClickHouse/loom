@@ -2,8 +2,8 @@ import type { ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import type { Withheld } from "../api/labels";
 import {
+  drawnFromLine,
   KEPT_TITLE,
-  keptItems,
   keptSaveNotice,
   publishTo,
   REQUEST_PUBLICATION,
@@ -31,7 +31,7 @@ export function KeptNotice({
   actions?: ReactNode;
 }) {
   if (!withheld?.kept_in) return null;
-  const items = text === undefined ? keptItems(withheld.items) : null;
+  const items = text === undefined ? drawnFromLine(withheld.items) : null;
   return (
     <div role="status" className="space-y-1.5">
       {/* The title in the text: Click UI renders an Alert's title as a heading, out of a

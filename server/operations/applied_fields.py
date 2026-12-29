@@ -157,6 +157,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "owner": "people",
         "supersedes": "",
     },
+    # A server a release behind refuses a correction's `dry_run` (`arg_check.DRY_RUN_KEYS`)
+    # and stores nothing; a current one echoes it.
+    "decision.review": {"dry_run": "dry_run"},
     # A server a release behind signs a link for the person alone, which binds no token to
     # an audience, and answers no `audiences`.
     "delegation.consent_link": {"audiences": "audiences"},

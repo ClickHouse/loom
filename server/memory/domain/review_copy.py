@@ -16,6 +16,7 @@ from typing import Final, NamedTuple
 
 from server.memory.domain.review_state import (
     ADMIN_REQUIRED,
+    DRY_RUN,
     FIELDS,
     HASH,
     KEY_CHANGE,
@@ -168,6 +169,7 @@ ERROR_COPY: Final[dict[str, str]] = {
     ),
     FIELDS: "fields is taken only with action correct.",
     REASON: "reason is taken only with action reject.",
+    DRY_RUN: "dry_run is taken only with action correct.",
     USE_DECISION_REVIEW: (
         "A decision mined from a source's documents is marked wrong with "
         "decision.review (Mark as wrong… on the decision in the dashboard, or loom review "
