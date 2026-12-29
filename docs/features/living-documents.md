@@ -525,9 +525,11 @@ for your personal one); omitted, the page's own.
 ```
 
 Sending the field replaces the stored list and stores the text as `derived`; omitting it
-keeps the list; `[]` ends every link. A source that is missing, that you cannot read,
-that is named at a revision above its live one, the page itself or one named twice is
-refused with one 422, reason `derived_from_unknown`, whose text names only the entry
+keeps the list; `[]` ends every link. A write that keeps the text of a live document
+stored `imported` or `external`, or with no class, keeps that class whatever list it
+sends ([provenance](provenance.md#fields)). A source that is missing, that you cannot
+read, that is named at a revision above its live one, the page itself or one named twice
+is refused with one 422, reason `derived_from_unknown`, whose text names only the entry
 (`derived_from[1]`, `entries[2].derived_from[0]`), so it never says which. A revision
 older than the live one is accepted, and the page is marked at once.
 

@@ -773,9 +773,9 @@ def _channels(limit: int = 10) -> tuple[int, bool, list[Entry]]:
 def test_each_waiting_channel_is_one_entry_naming_its_source_the_longest_waiting_first(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when an entry names anything but the source, the channel's id and name and
-    when it began to wait, or when the entries are not the longest waiting first across
-    the sources."""
+    """Fails when an entry names anything but the source, the channel's id and name, the
+    class that label is read by and when it began to wait, or when the entries are not
+    the longest waiting first across the sources."""
     store = _Channels(monkeypatch)
     store.add(_slack("eng"), {"C0API": _pending("eng-api", 2), "C0WEB": _pending("eng-web", 0)})
     store.add(_slack("ops"), {"C0OPS": _pending("", 1)})
@@ -791,6 +791,8 @@ def test_each_waiting_channel_is_one_entry_naming_its_source_the_longest_waiting
         state="pending_notice",
         label="#eng-web",
         waiting_since=datetime.fromisoformat(WAITED).replace(tzinfo=None),
+        # The label is the workspace's text, as every copy the sync writes of it is.
+        source_class="imported",
     )
     # A channel whose name was not read yet is labelled by its id.
     assert [(e.target_key, e.ref, e.label) for e in entries] == [
@@ -798,6 +800,7 @@ def test_each_waiting_channel_is_one_entry_naming_its_source_the_longest_waiting
         ("ops", "C0OPS", "#C0OPS"),
         ("eng", "C0API", "#eng-api"),
     ]
+    assert {e.source_class for e in entries} == {"imported"}
     assert [e.waiting_since.hour for e in entries] == [9, 10, 11]
     # Both reads after the caller's own writes: a confirmation just made is seen.
     assert store.asked == [("list", True), ("states", True)]

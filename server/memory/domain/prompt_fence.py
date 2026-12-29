@@ -581,17 +581,43 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # it, and its steps; a row's `value` is of `UNTRUSTED_TEXT_FIELDS`
     "existing": frozenset({"graph", "steps"}),
 }
-# The worklist kinds whose entry (`WorklistEntry`) quotes text of the row it names in its
-# `label`: `worklist.DECISION_OWNER_INACTIVE`, the owner's name as the oldest decision's
-# record gives it. The entry names the class that name is read by, the decision's copied
-# class or `imported` for an owner a source named (`decision_owners.QuotedOwner`), and on
-# an entry that names one the label is fenced, as the names a `names_replaced` entry's
-# mark quotes are. No other kind's entry names a class its label is read by, and the
-# `label` a list entry holds is its row's reader label, so the field is named by the
-# entry's kind and under no key of `UNTRUSTED_FIELDS_UNDER`. The kind is spelled as the
+# The worklist kinds whose entry (`WorklistEntry`) quotes in its `label` a name of the
+# thing it names, and names the class that name is read by:
+# - `decision_owner_inactive`: the owner's name as the oldest decision's record gives it,
+#   read by the decision's copied class, or `imported` for an owner a source named
+#   (`decision_owners.QuotedOwner`);
+# - `definition_dispute`: the names the dispute's definitions hold, read by the strictest
+#   copied class among those definitions;
+# - `channel_pending_notice` and `channel_proposed`: the channel's name, or its id while
+#   no name was read, as its workspace gave them, read as `imported`.
+# On an entry that names a copied class the label is fenced, as the names a
+# `names_replaced` entry's mark quotes are. An entry of any other kind names no class its
+# label is read by, and that label is left as it is:
+# - a memory's key (`user_contradicted`, `misleading_memory`, `upstream_changed`,
+#   `names_replaced`, `discussion_decision`, `learning`, a curator's draft, `review`);
+# - a document's address (`document_draft`, `review`);
+# - a marked section's place in its document, the path of its headings as the document's
+#   text spells them (`stale_section`), whose entry names no class of that document;
+# - a name given in Loom: a vocabulary term (`stale_term`), a skill (`skill_draft`), an
+#   entity kind (`entity_suggestion`), a live source and its operation (a live
+#   operation's draft), a task inbox (`question`), a run (`labelled_output`), an account
+#   (`publication_requested`, `kept_person_inactive`), a namespace
+#   (`publication_declined`);
+# - Loom's own words, with a count, a relation or a key where it has one (`report`,
+#   `answer_report`, `change_request`, `link_suggestion`, `suite_draft`, `correction`,
+#   `observed_waiting`, `extractor_audit_due`, `label_item_gone`).
+# The `label` a list entry holds is its row's reader label, so the field is named by the
+# entry's kind and under no key of `UNTRUSTED_FIELDS_UNDER`. A kind is spelled as the
 # wire sends it, as `names_replaced` is above, so the fence imports nothing of the
 # worklist, whose module imports other planes' domains.
-QUOTED_LABEL_KINDS: Final = frozenset({"decision_owner_inactive"})
+QUOTED_LABEL_KINDS: Final = frozenset(
+    {
+        "decision_owner_inactive",
+        "definition_dispute",
+        "channel_pending_notice",
+        "channel_proposed",
+    }
+)
 _QUOTED_LABEL: Final = frozenset({"label"})
 # A decision's people fields, each by the field beside it that says how it is known
 # (`DecisionPeopleFields`, `DecisionTrustOptional` and the decision schema's record): its

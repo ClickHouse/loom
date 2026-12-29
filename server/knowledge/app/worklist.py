@@ -270,6 +270,12 @@ _PROPOSED = _Waiting(
 )
 
 
+# The class a channel entry's label is read by: the channel's name, or its id while no
+# name was read, as its workspace gave them. The sync stores every copy it writes of the
+# channel, the name in its metadata, as `imported`.
+CHANNEL_LABEL_CLASS = "imported"
+
+
 async def _channels(
     org: str, namespace: str, limit: int, waiting: _Waiting, *, mining: bool = False
 ) -> tuple[int, bool, list[Entry]]:
@@ -283,7 +289,8 @@ async def _channels(
     of the kind): one no sync turn has taken yet, or a confirmed offer's. The count
     is exact: a namespace holds few Slack sources, each with a bounded set of channels. An
     entry names the source, the channel's id and name and when it began to wait; never a
-    message."""
+    message. Its label is the workspace's text, so it names `CHANNEL_LABEL_CLASS`, by which
+    a reader fences the label."""
     # A confirmation another replica just wrote leaves the list on the next read.
     with own_write_reads():
         slack = [
@@ -335,6 +342,7 @@ async def _channels(
             state=state,
             label=f"#{name or cid}"[:LABEL_CHARS],
             waiting_since=to_naive_utc(at),
+            source_class=CHANNEL_LABEL_CLASS,
         )
         for at, source, cid, name, state in rows[:limit]
     ]

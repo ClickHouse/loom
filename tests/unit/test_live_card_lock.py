@@ -232,6 +232,30 @@ def test_a_write_that_leaves_the_card_as_it_is_passes_and_any_change_is_refused(
         writes._plan(_card(superseded_at=head.ingested_at), _as_stored(head), stamp)
 
 
+@pytest.mark.parametrize("declared", ["imported", "external"])
+def test_a_write_that_declares_a_cards_text_copied_is_refused(declared: str) -> None:
+    """Fails when another writer that sends a card's own fields again and declares its
+    text copied from outside Loom passes the lock: the card would stay the cards
+    writer's and store a class that writer never gave it. An internal rewrite, which
+    stores the card's class whatever its stamp declares, still passes."""
+    stamp = {
+        "agent": "-",
+        "user_id": "-",
+        "session_id": "-",
+        "actor": "human:dana@example.com",
+        "source_class": declared,
+    }
+    head = _card()
+    with pytest.raises(ValidationError) as e:
+        writes._plan(head, _as_stored(head), stamp)
+    assert e.value.to_detail()["code"] == "LIVE_CARD_LOCKED"
+    rewritten = writes._plan(head, _as_stored(head), stamp, keep_kind=True)
+    assert (rewritten.author["actor"], rewritten.author["source_class"]) == (
+        LIVE_CARDS_ACTOR,
+        "derived",
+    )
+
+
 def test_a_rechunk_over_a_namespace_holding_a_card_cuts_it_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

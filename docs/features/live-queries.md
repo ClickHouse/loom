@@ -219,11 +219,11 @@ any other writer's `knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add`,
 `knowledge.ingest`, `knowledge.update_metadata`, `knowledge.delete`,
 `knowledge.bulk_delete`, `knowledge.move`, `knowledge.restore` or
 `knowledge.dedup_resolve` at a card's address answers 422 `LIVE_CARD_LOCKED`. A write that
-leaves the card exactly as it is and sends no `derived_from`, `replaces` or `change_note`
-passes, so `loom rechunk` cuts a card again under new window settings or a new embedder,
-and the card stays the cards writer's. No other document replaces a card: a `replaces`
-entry naming one answers 422 `replaces_unknown`, and a frontmatter `replaces` or
-`supersedes` entry naming one is a `link_warning`.
+leaves the card exactly as it is, its `source_class` too, and sends no `derived_from`,
+`replaces` or `change_note` passes, so `loom rechunk` cuts a card again under new window
+settings or a new embedder, and the card stays the cards writer's. No other document
+replaces a card: a `replaces` entry naming one answers 422 `replaces_unknown`, and a
+frontmatter `replaces` or `supersedes` entry naming one is a `link_warning`.
 
 An applied `live.source.remove` retires every document under the source's card prefix,
 `live-card:<name>:`, whoever wrote it, and `cards_retired` counts them. One a legal hold

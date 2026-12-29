@@ -1858,8 +1858,13 @@ name (folded, and what `memory.definitions.disputes` takes as `term`), `state` t
 dispute's state, and `label` its names joined by ", ", cut to 120 characters with "…" as
 the last. `agent` is `-`, `revision` null and `ref` empty: no definition of a dispute is
 preferred, so the entry names no memory. `waiting_since` is when the newest of its
-definitions was written. An entry carries nothing of a definition: no key, id, hash,
-term as written, alias, body or declared scope.
+definitions was written. An entry carries nothing else of a definition: no key, id, hash,
+term as written, alias, body or declared scope. The names in `label` are text the
+dispute's definitions hold, so the entry names in `source_class` the class they are read
+by: the strictest copied class of those definitions (`imported` over `external`) when one
+of them was copied from outside Loom. Over MCP the label of such an entry is fenced
+([provenance](provenance.md#copied-text-reaching-a-model)). An entry whose definitions
+were all written in Loom carries no `source_class`.
 
 `total` is the disputes listed. The kind is `capped`, and its total a floor, when the
 dispute read compared fewer definitions than the namespace holds (more than
@@ -2384,11 +2389,14 @@ name, `ref` the channel's id, `agent` `-`, `revision` null and `state` `pending_
 `waiting_since` is when the channel began to wait for its notice. That time starts again
 when the channel waits again: at the first sync after a confirmation given for a notice
 that has since changed, or on its return from private or shared. An entry carries no
-message and no member. The entries are ordered by `waiting_since`, oldest first, then by
-source and channel id. `total` counts the channels, not their sources, and is exact: the
-read has no scan cap, so `capped` is never set. The count the curator's scheduled pass
-[stores each day](#stored-findings) is that number of channels, and
-`namespace.findings_history` shows it to an admin only.
+message and no member. The name and the id in `label` are the workspace's text, which the
+sync stores as `imported` on every copy it writes of a channel, so each entry names
+`imported` in `source_class`, and over MCP its label is fenced
+([provenance](provenance.md#copied-text-reaching-a-model)). The entries are ordered by
+`waiting_since`, oldest first, then by source and channel id. `total` counts the
+channels, not their sources, and is exact: the read has no scan cap, so `capped` is never
+set. The count the curator's scheduled pass [stores each day](#stored-findings) is that
+number of channels, and `namespace.findings_history` shows it to an admin only.
 
 A channel leaves the kind when an admin confirms it: `knowledge.source.update` with its
 id in `confirm_channels` and `members_notified: true` (`settle_op:

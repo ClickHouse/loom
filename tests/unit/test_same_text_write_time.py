@@ -2,7 +2,9 @@
 `ingested_at`, the time that text was written, on the document row and on every chunk
 row it writes, beside the author it keeps. Every other write stores its own time: new
 text, a new original, a write over a deleted document or at a new address, and a draft's
-publish, whose time is the time of its publisher's name."""
+publish, whose time is the time of its publisher's name. Such a write that declares the
+text copied from outside Loom stores the copied class on those rows; an internal rewrite
+keeps the document's."""
 
 from __future__ import annotations
 
@@ -18,11 +20,13 @@ from server.cli import ops
 from server.knowledge.api.models_knowledge import (
     KnowledgeAddInput,
     KnowledgeBulkAddInput,
+    KnowledgeUpsertInput,
 )
-from server.knowledge.app import speaker_documents
+from server.knowledge.app import copy_rewrite, speaker_documents
 from server.knowledge.app import writes as kh
 from server.knowledge.domain import access_list
 from server.knowledge.domain.chunking import Chunk
+from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.test_knowledge_delete_looks_again import URI, _add, _upsert
@@ -306,3 +310,97 @@ def test_a_publish_that_keeps_the_text_takes_the_time_of_the_publish(
     assert row["published_by"] == "human:carol@example.com" and row["user_id"] == "bob"
     assert row["ingested_at"] == now
     assert [(c["ingested_at"], c["created_at"]) for c in chunks] == [(now, now)]
+
+
+COPIED_WRITES: dict[str, Callable[[str], Awaitable[Any]]] = {
+    "upsert": lambda declared: kh.handle_knowledge_upsert(
+        KnowledgeUpsertInput(
+            org="o", namespace="n", source_uri=URI, content=TEXT, title="T", source_class=declared
+        )
+    ),
+    "add": lambda declared: kh.handle_knowledge_add(
+        KnowledgeAddInput(
+            org="o", namespace="n", source_uri=URI, content=TEXT, title="T", source_class=declared
+        )
+    ),
+    "bulk_add": lambda declared: kh.handle_knowledge_bulk_add(
+        KnowledgeBulkAddInput(
+            org="o",
+            namespace="n",
+            source_class=declared,
+            entries=[{"source_uri": URI, "content": TEXT, "title": "T"}],
+        )
+    ),
+    "guarded_upsert": lambda declared: kh.handle_knowledge_upsert(
+        KnowledgeUpsertInput(
+            org="o",
+            namespace="n",
+            source_uri=URI,
+            content=TEXT,
+            title="T",
+            source_class=declared,
+            expected_revision=1,
+        )
+    ),
+    "replacing_load": lambda declared: kh.handle_knowledge_bulk_add(
+        KnowledgeBulkAddInput(
+            org="o",
+            namespace="n",
+            source_class=declared,
+            replace=True,
+            entries=[{"source_uri": URI, "content": TEXT, "title": "T"}],
+        )
+    ),
+}
+# The writes that store nothing when the document already holds what they send.
+SETTLING = ("guarded_upsert", "replacing_load")
+
+
+@pytest.mark.parametrize("declared", ["imported", "external"])
+@pytest.mark.parametrize("path", list(COPIED_WRITES))
+def test_a_write_that_keeps_the_text_and_declares_it_copied_stores_that_class(
+    monkeypatch: pytest.MonkeyPatch, path: str, declared: str
+) -> None:
+    """Fails when a write that stores a live document's own text again and declares that
+    text copied from outside Loom stores the document's class on the row or on a chunk
+    row, so a read does not fence the text; when the row is not its writer's, or holds
+    another time than its text's; when a guarded write or a replacing load that changes
+    nothing but that class settles as unchanged and stores nothing; or when either,
+    sent again over the class it stored, writes another revision."""
+    store = _aged(monkeypatch)
+    asyncio.run(COPIED_WRITES[path](declared))
+    stored = store.documents[URI]
+    assert _author_of(stored) == {**THEIRS, "source_class": declared}
+    assert stored.revision == 2 and stored.ingested_at == WRITTEN
+    chunks = _chunks_of(store, stored.version)
+    assert chunks, "the write stores its text's chunks again"
+    assert all(
+        {k: c[k] for k in _CHUNK_AUTHOR}
+        == {k: {**THEIRS, "source_class": declared}[k] for k in _CHUNK_AUTHOR}
+        for c in chunks
+    )
+    if path in SETTLING:
+        asyncio.run(COPIED_WRITES[path](declared))
+        assert store.documents[URI].version == stored.version
+
+
+def test_a_rewrite_that_sends_the_sync_s_class_keeps_a_persons_class(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key rewrite writes a stored copy again as the sync declares its copies. Fails
+    when it stores that class on a document whose text a person wrote at the address
+    since: the rewrite copied nothing, and the row would read as copied text."""
+    store = _aged(monkeypatch)
+    row = store.documents[URI]
+    landed = asyncio.run(
+        copy_rewrite.rewrite(
+            row,
+            content=row.content,
+            description=row.description,
+            metadata=json_object(row.metadata),
+        )
+    )
+    stored = store.documents[URI]
+    assert landed and stored.revision == 2
+    assert _author_of(stored) == THEIRS
+    assert {c["source_class"] for c in _chunks_of(store, stored.version)} == {"asserted"}

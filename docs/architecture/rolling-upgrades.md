@@ -25443,19 +25443,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       is read by that class, else `derived`. N-1 stores every such draft `derived`. A
       draft keeps the class it was stored with, and the document published from it takes
       that class, on either build, unless the publish leaves a live document's text as
-      it is: that document keeps the class it holds. Neither build drafts a document
-      again while its inputs digest as before, and the digest holds no class, so a draft
-      N-1 stored over a copied decision stays `derived` until the code or a decision it
-      lists changes. N's `namespace.worklist` names in `source_class`, the field a
-      `names_replaced` entry already sends, the class the owner's name in a
-      `decision_owner_inactive` entry's `label` is read by: the copied class of the
-      decision that quotes it, and `imported` for an owner a source named. N's MCP fence
-      wraps that label; N-1 sends no class on such an entry and serves its label as it
-      is. So while both builds serve, the same call stores a draft as copied text or as
-      `derived`, and serves that label fenced or not, by the replica that answers. Both
-      of N's reads select `source_class` of `loom.memory`, a column N-1's schema holds.
-      No operator step is needed, and a rollback needs none: N-1 reads a draft N stored
-      as a draft of the class it names. `tests/unit/test_code_draft_doc.py`,
+      it is: that document keeps the class it holds, or stores the draft's stricter
+      copied class on a build that holds the later rule on a write that keeps a live
+      document's text. Neither build drafts a document again while its inputs digest as
+      before, and the digest holds no class, so a draft N-1 stored over a copied
+      decision stays `derived` until the code or a decision it lists changes. N's
+      `namespace.worklist` names in `source_class`, the field a `names_replaced` entry
+      already sends, the class the owner's name in a `decision_owner_inactive` entry's
+      `label` is read by: the copied class of the decision that quotes it, and
+      `imported` for an owner a source named. N's MCP fence wraps that label; N-1 sends
+      no class on such an entry and serves its label as it is. So while both builds
+      serve, the same call stores a draft as copied text or as `derived`, and serves
+      that label fenced or not, by the replica that answers. Both of N's reads select
+      `source_class` of `loom.memory`, a column N-1's schema holds. No operator step is
+      needed, and a rollback needs none: N-1 reads a draft N stored as a draft of the
+      class it names. `tests/unit/test_code_draft_doc.py`,
       `tests/unit/test_code_drafts.py`, `tests/unit/test_memory_code_plane_reads.py`,
       `tests/unit/test_decision_owners.py`, `tests/unit/test_namespace_worklist.py` and
       `tests/unit/test_untrusted_fence.py` check N's side; the mixed-version gate does
@@ -25992,6 +25994,48 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the lease and nothing changes. A rollback needs no step: N-1's pass again takes no
       lease under ClickHouse alone. `tests/unit/test_code_tier_round_robin.py` checks N's
       side, and the mixed-version gate does not check this rule.
+
+1043. **A write that keeps a live document's text stores the copied class its writer
+      declares, a draft from code stores the class of the repository prose it prints, and
+      a worklist entry that quotes a definition's names or a channel's name names their
+      class** (no migration, setting or wire field; no stored row changes shape). A
+      write on N that leaves a live document's text as it is (`knowledge.upsert`,
+      `knowledge.add`, `knowledge.bulk_add`, a draft's publish) and declares that text
+      `imported` or `external` stores the stricter of that class and the document's on
+      the row and on each chunk, and keeps the document's writer, author kind and time;
+      on N-1 the document keeps its class. A guarded write, or an entry of a replacing
+      `knowledge.bulk_add`, that changes nothing but that class is stored on N and
+      answers `unchanged` on N-1. A `derived_from` list sent with the kept text of a
+      document that holds `imported`, `external` or no class leaves that class on N,
+      where N-1 stores the class the list decides. The class a document holds after such
+      a write depends on the replica that took it, and a later write of the same text on
+      N that declares a copied class stores it. On both builds an internal rewrite of a
+      stored document keeps the document's class, and an agent's write held as a draft
+      that sends no links and nothing the live document does not already hold answers
+      `unchanged`, whatever class it declares. N refuses with `LIVE_CARD_LOCKED` another
+      writer's write that sends a live source's schema card as it is and declares its
+      text copied; N-1 stores the card again with its class. N's `code.draft_doc` stores
+      as `imported` a draft that prints prose of the repository's authors (a Purpose
+      quoted from a docstring or a README paragraph, or the first sentence of a listed
+      symbol's doc comment), and stores an index page with the strictest class its
+      purposes are read by: the class of the caller's own open draft, and `imported` for
+      a purpose of another caller's draft or of a live document. N-1 stores the first by
+      its listed decisions alone and the second as `derived`. Both builds print the same
+      text and compute the same digest, which holds no class, so a draft or a document
+      either build stored keeps its class until its inputs change. On
+      `namespace.worklist`, N names `source_class` on a `definition_dispute` entry whose
+      definitions include one copied from outside Loom and on every
+      `channel_pending_notice` and `channel_proposed` entry, and its MCP fence wraps the
+      `label` of such an entry; N-1 sends the entry without the field and its label as it
+      is. The field is one worklist entries of other kinds already send, and a client
+      reads it as optional. A rollback needs no step: N-1 reads a row stored `imported`
+      or `external` as a row of that class, so its text stays fenced.
+      `tests/unit/test_provenance_author_kind.py`,
+      `tests/unit/test_same_text_write_time.py`, `tests/unit/test_live_card_lock.py`,
+      `tests/unit/test_code_drafts.py`, `tests/unit/test_code_draft_doc.py`,
+      `tests/unit/test_namespace_worklist.py`, `tests/unit/test_knowledge_worklist.py`
+      and `tests/unit/test_untrusted_fence.py` check N's side, and the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

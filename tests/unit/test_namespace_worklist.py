@@ -1502,7 +1502,7 @@ WRITTEN = int((AT - datetime(1970, 1, 1)).total_seconds()) * 10**9
 CLAIM_TEXT = ("definition/held-", "claim-id-", "sha-of-", "Written Term ", "Alias Of ", "Body of ")
 
 
-def _claim(n: int, version: int = WRITTEN) -> DefinitionClaim:
+def _claim(n: int, version: int = WRITTEN, source_class: str = "asserted") -> DefinitionClaim:
     return DefinitionClaim(
         memory_key=f"definition/held-{n}",
         memory_id=f"claim-id-{n}",
@@ -1512,13 +1512,22 @@ def _claim(n: int, version: int = WRITTEN) -> DefinitionClaim:
         aliases=[f"Alias Of {n}"],
         body=f"Body of {n}",
         applies_to={"team": f"team-{n}"},
+        source_class=source_class,
     )
 
 
-def _dispute(*names: str, state: str = "suspected", versions: tuple[int, ...] = ()) -> Any:
-    """A dispute as the read serves it. Built without validation, so a state a later
-    build adds can be served."""
-    claims = [_claim(n, v) for n, v in enumerate(versions or (WRITTEN, WRITTEN))]
+def _dispute(
+    *names: str,
+    state: str = "suspected",
+    versions: tuple[int, ...] = (),
+    classes: tuple[str, ...] = (),
+) -> Any:
+    """A dispute as the read serves it, its definitions written in Loom unless `classes`
+    names the class of each. Built without validation, so a state a later build adds can
+    be served."""
+    stamps = versions or (WRITTEN,) * (len(classes) or 2)
+    held = classes or ("asserted",) * len(stamps)
+    claims = [_claim(n, v, c) for n, (v, c) in enumerate(zip(stamps, held, strict=True))]
     return DefinitionDispute.model_construct(
         names=list(names), claims=claims, state=state, exceptions=[]
     )
@@ -1595,6 +1604,51 @@ def test_a_dispute_entry_names_the_names_and_state_and_holds_no_claim(
     }
     served = entry.model_dump_json()
     assert not [text for text in (*CLAIM_TEXT, "team-") if text in served]
+
+
+@pytest.mark.parametrize(
+    ("classes", "named"),
+    [
+        (("asserted", "derived"), None),
+        (("asserted", "external"), "external"),
+        (("external", "asserted", "imported"), "imported"),
+        # A class this build does not know is read as copied text.
+        (("asserted", "mirrored"), "imported"),
+    ],
+)
+def test_a_dispute_over_a_copied_definition_names_its_class_and_is_fenced_over_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+    disputed: _DisputeRead,
+    classes: tuple[str, ...],
+    named: str | None,
+) -> None:
+    """The label joins the names the dispute's definitions hold. Fails when the entry of
+    a dispute that holds a definition copied from outside Loom names no class or a weaker
+    one than its strictest, when the fence an MCP answer passes through leaves that label
+    as it is, or when a dispute whose definitions were all written in Loom names a class
+    or is fenced."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    disputed.disputes = [_dispute("arr", "revenue", classes=classes)]
+    _ch([]).install(monkeypatch)
+    out = _run()
+    (entry,) = out.entries
+    assert (entry.kind, entry.label, entry.source_class) == (
+        "definition_dispute",
+        "arr, revenue",
+        named,
+    )
+    served = out.model_dump(mode="json")
+    fenced, count = fence_untrusted(served, "0a1b2c3d")
+    if named is None:
+        assert "source_class" not in served["entries"][0]
+        assert (fenced, count) == (served, 0)
+        return
+    assert count == 1
+    assert fenced["entries"] == [
+        served["entries"][0]
+        | {"label": "<<data label 0a1b2c3d>>\narr, revenue\n<</data 0a1b2c3d>>"}
+    ]
 
 
 def test_a_dispute_label_is_cut_at_120_characters(
@@ -2017,6 +2071,35 @@ def test_a_channel_a_propose_item_offered_is_listed_to_an_admin_alone(
     assert [(e.kind, e.target_key, e.ref, e.state, e.label) for e in out.entries] == [
         ("channel_proposed", "eng-slack", "C0API", "proposed", "#c0api"),
         ("channel_proposed", "eng-slack", "C0WEB", "proposed", "#c0web"),
+    ]
+
+
+def test_a_channel_entry_names_the_class_of_its_label_and_is_fenced_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, slack_sources: _SlackSources
+) -> None:
+    """A channel entry's label is the channel's name, or its id while no name was read,
+    as the workspace gave them: text the sync stores `imported` on every copy it writes.
+    Fails when an entry of either channel kind names no class, or when the fence an MCP
+    answer passes through leaves its label as it is."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    slack_sources.waiting("eng-slack", "C0API", "C0WEB")
+    slack_sources.proposed("ops-slack", "C0OPS")
+    slack_sources.details["eng-slack"]["slack_channels"]["C0WEB"]["name"] = ""
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "admin")
+    out = _run(kinds=["channel_pending_notice", "channel_proposed"])
+    assert sorted((e.kind, e.label, e.source_class) for e in out.entries) == [
+        ("channel_pending_notice", "#C0WEB", "imported"),
+        ("channel_pending_notice", "#c0api", "imported"),
+        ("channel_proposed", "#c0ops", "imported"),
+    ]
+    served = out.model_dump(mode="json")
+    fenced, count = fence_untrusted(served, "0a1b2c3d")
+    assert count == 3
+    assert fenced["entries"] == [
+        e | {"label": f"<<data label 0a1b2c3d>>\n{e['label']}\n<</data 0a1b2c3d>>"}
+        for e in served["entries"]
     ]
 
 
