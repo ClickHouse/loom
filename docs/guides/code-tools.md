@@ -250,6 +250,13 @@ the catalog. The host checks each selected file against its digest and
 any opening lines from the preview. A mismatch or a missing file cancels
 the comparison.
 
+When every hit is a test, the comparison requires a single strongest
+passage with a code match. One test must share its base name with that
+implementation, and the name must be unique in the catalog. The files
+must use the same language family. For example, a JavaScript test can
+support a TypeScript implementation. The comparison shows only
+implementation lines.
+
 The result contains up to three `(path, line_numbers)` pairs. A path can
 come from outside the preview. Show the named lines with outer whitespace
 removed. Each file contributes at most three lines and 124 bytes of trimmed
