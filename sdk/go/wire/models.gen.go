@@ -27639,10 +27639,11 @@ type ProposalCitationCheck struct {
 
 // ProposalPolicy is a model used by Loom operations.
 type ProposalPolicy struct {
-	Mode             *string `json:"mode,omitempty"`
-	MinPasses        *int64  `json:"min_passes,omitempty"`
-	MaxFails         *int64  `json:"max_fails,omitempty"`
-	RejectAfterFails *int64  `json:"reject_after_fails,omitempty"`
+	Mode             *string                 `json:"mode,omitempty"`
+	MinPasses        *int64                  `json:"min_passes,omitempty"`
+	MaxFails         *int64                  `json:"max_fails,omitempty"`
+	RejectAfterFails *int64                  `json:"reject_after_fails,omitempty"`
+	Promotion        Optional[TeamPromotion] `json:"promotion,omitempty"`
 }
 
 // ProposalSource is a model used by Loom operations.
@@ -32772,6 +32773,14 @@ type TaxonomyCommunity struct {
 type TaxonomyEntry struct {
 	Value string `json:"value"`
 	Count int64  `json:"count"`
+}
+
+// TeamPromotion is a model used by Loom operations.
+type TeamPromotion struct {
+	KeyPrefix       string `json:"key_prefix"`
+	Topic           string `json:"topic"`
+	MinPasses       *int64 `json:"min_passes,omitempty"`
+	MinContributors *int64 `json:"min_contributors,omitempty"`
 }
 
 // TemplateGeneration is a model used by Loom operations.

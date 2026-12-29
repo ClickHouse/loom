@@ -2220,6 +2220,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.domain.event_refs:EventFlag.cue": "enum",
     "server.memory.domain.event_refs:EventFlag.writer": "id",
     "server.memory.domain.event_refs:EventRef.cue": "enum",
+    "server.memory.domain.proposal_policy:TeamPromotion.key_prefix": "id",
+    "server.memory.domain.proposal_policy:TeamPromotion.topic": "id",
     "server.memory.domain.use_guidance:GuidanceLifecycle.preferred": "id",
     "server.tasks.api.models_question:QuestionAnswer.answered_via": "enum",
     "server.tasks.api.models_question:QuestionAnswer.choice": "id",

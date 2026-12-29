@@ -27329,6 +27329,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_mail_ingest.py` checks the gate and N's worker taking N-1's job,
       and the mixed-version gate does not check this rule.
 
+1078. **The report phase of an accepted correction resolves a report on the head of the
+      row its item published while that head is the plan's own write** (no migration; no
+      field and no reason code added). A memory row stored again keeps its text and its
+      trace at a later version, and a write that finds a conflicting peer stores its own
+      row a second time, flagged `conflicted`, before it answers, and each peer: the
+      head of a row a `revise` or an `add` item published can stand past the `version`
+      the item's outcome holds, at once or after a later item of the same plan is
+      written. For a report such an item fixes, N's `knowledge.corrections.apply` reads
+      the head at the item's key by the row's own read, which serves nothing. While that
+      head carries the item's trace and the hash of the item's value, N resolves the
+      report on the head's version. Over any other head N names the outcome's version
+      for a report about a target, which the report record refuses with its own code,
+      and for a report with no target stores the line `open` with `not_served_revision`
+      and calls no `knowledge.reports.update`. N-1 names the outcome's version, and for
+      a report with no target reads the head through `memory.get`, which records the
+      reviewer's read, and compares its id and version with the outcome's: over a later
+      copy of the plan's own row it stores the line `open` with `not_served_revision` at
+      every accept, and the plan stays `partly_applied`. While both serve, a repeat of
+      the accept that reaches N resolves a report N-1 left open over such a copy, and an
+      accept that reaches N-1 stores `not_served_revision` where N resolves; both builds
+      keep a line stored `resolved` or `dismissed` as it is, so N-1 opens no report N
+      resolved. Over a head at the outcome's version, and over another writer's row, the
+      two builds store the same line. Both builds store an item's outcome with the
+      version its write answered, and N stores nothing N-1 does not read: after a
+      rollback N-1 serves a report N resolved on a copy's version as any resolved report
+      and keeps its line. `tests/unit/test_knowledge_reports.py` and
+      `tests/integration/test_corrections_apply.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

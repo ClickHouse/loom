@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
+from server.memory.domain import team_contribution
 from server.memory.domain.copy_rules import UNCOPIED_TYPES
 from server.memory.domain.definition_check import liveness_lapse
 from server.memory.domain.proposal_review import pending_review
@@ -25,6 +26,7 @@ Exclusion = Literal[
     "sensitive",
     "redacted",
     "type_not_copied",
+    "private_lesson",
     "is_a_copy",
 ]
 # `applied` and `failed` are a real run's: the proposal it wrote, and a write that
@@ -69,6 +71,10 @@ def source_exclusion(row: Any, *, now: datetime) -> Exclusion | None:
     # edits, deletion and erasure would no longer reach it.
     if row.cross_promoted_from_namespace:
         return "is_a_copy"
+    if team_contribution.SHARE in (
+        getattr(row, "tags", None) or []
+    ) and not team_contribution.safe_lesson(row):
+        return "private_lesson"
     return None
 
 

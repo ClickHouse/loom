@@ -1872,6 +1872,26 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   there (`decision:<collection>/<key>`) with `access: per_item`, never the mirror's; a
   walk reads the decision's own links at its stored address. A chain does not walk past
   such a decision, and serves no outcome of its versions.
+- **The request ledger.** A per-item key carries its list origin's digest, and a call's
+  row in `loom.agent_events` is read by every reader of the collection it is filed in,
+  admitted to the item or not. So the row of a call whose arguments, at any depth, the
+  answer fields the row copies or its error message hold a per-item key, alone or within
+  a text, keeps no argument of the call, as the row of a call that touched a labelled row
+  keeps none (`decision_schema.names_item_key`, `_common.ledger_withholds_arguments`). A
+  text holds the key in a decision's address (`decision:<collection>/decision%3A…`, by
+  which a links graph names a per-item decision and its `cut.next` sends it as
+  `source_uri`), in a citation (`memory:<collection>/<key>`) or in a sentence. The row's
+  `memory_key` is empty, its `args` hold no argument entry, digest, answer field or error
+  message, and they say `args_withheld = "true"`, so a history policy leaf that compares
+  arguments counts the row as a call it may ask about
+  ([the request ledger of labelled rows](labels.md#the-request-ledger-of-labelled-rows)).
+  The answer fields a row copies are the strings of its top-level identifier fields, such
+  as `memory_key` and `source_uri`, a list's among them, and a numeric map's keys
+  (`event_args.result_identifier_texts`), and an answer the check cannot read withholds
+  the arguments. A key elsewhere in the answer, such as among the keys a `memory.ask`
+  answer cites, leaves the row a count at most and withholds nothing.
+  The key's form decides, so a served call, a refused one and a call of a kept decision a
+  widening moved into the collection with its key are filed alike, over HTTP and MCP.
 - **Counts.** No figure counts a per-item decision for a reader of the namespace its
   item's list leaves out, an admin included. No read names one it serves in an exposure
   row (`memory.get`, `memory.list`, `decision.precedents`, `search.query`): the call files

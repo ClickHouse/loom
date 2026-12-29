@@ -47,7 +47,6 @@ request is marked as one that read a mirror only once a decision is admitted.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -63,7 +62,7 @@ from server.knowledge.app.source_access import ReadPlan
 from server.memory.api.models_search import SEARCH_TOP_K_MAX
 from server.memory.app import decision_gates
 from server.memory.app.decisions import parse_record_json
-from server.memory.domain.decision_schema import ITEM_KEY_HEX, is_decision_key
+from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.decision_scope import scope_value
 from server.memory.domain.lineage import citation_prefix
 from server.memory.store import DecisionRecord, active_decision_records, any_decision_record
@@ -82,8 +81,6 @@ MIRROR_FETCH_MAX: Final = 1_000
 # not a setting: the fewest mirror rows a read on reads (`read_on_size`), so a page of a
 # small limit reaches `MIRROR_FETCH_MAX` in three reads on at most
 READ_ON_MIN: Final = 64
-# A per-item decision's key carries its list origin's digest after the namespace key.
-_ITEM_KEY: Final = re.compile(rf"~[0-9a-f]{{{ITEM_KEY_HEX}}}(?:~|$)")
 
 
 class _Keyed(Protocol):
@@ -381,12 +378,6 @@ def read_on_size(read: int) -> int:
     `READ_ON_MIN`, `MIRROR_FETCH_MAX` in all. Each read on at least quadruples the rows
     read, so three reach the cap from any leg."""
     return min(max(3 * read, READ_ON_MIN), MIRROR_FETCH_MAX - read)
-
-
-def is_item_key(memory_key: str) -> bool:
-    """Whether `memory_key` is a per-item decision's key: a decision key with a list
-    origin's digest."""
-    return is_decision_key(memory_key) and _ITEM_KEY.search(memory_key) is not None
 
 
 async def admitted_keys(
@@ -715,7 +706,6 @@ __all__ = [
     "first_admitted",
     "fold",
     "governing_item",
-    "is_item_key",
     "item_mirror",
     "item_mirrors",
     "leg_size",

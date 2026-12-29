@@ -93,6 +93,7 @@ from server.memory.domain.copy_rules import (
     counted_run,
     matches,
     next_due,
+    rules_claim,
     schedule_live,
     scoped_run_subject,
     served_since,
@@ -116,10 +117,6 @@ COPY_RULES_MIGRATION = 134  # tests/unit/test_copy_rule_ops.py ties it to the fi
 # The migration that made loom.memory_copy_rule_runs: a build below it has no erasure
 # step for a run row, so a writer of the table checks `fleet_at` with it first.
 COPY_RULE_RUNS_MIGRATION = 161  # tests/unit/test_copy_rule_ops.py ties it to the file
-
-
-def _claim(org: str, namespace: str) -> str:
-    return "copy-rules:" + json.dumps([org, namespace])
 
 
 _BUSY = "another change to this namespace's copy rules is being saved; retry shortly"
@@ -235,7 +232,9 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
     # A save is three reads and one insert, four reads for a new rule, which also counts
     # the namespace's live rules; a consent adds the reads of the owner's standing. The
     # TTL is margin for a slow insert.
-    async with leases.holding(_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0) as held:
+    async with leases.holding(
+        rules_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0
+    ) as held:
         if not held:
             raise OverloadedError(_BUSY)
         stored = await repo.find(input.org, input.namespace, input.rule_id)
@@ -423,7 +422,9 @@ async def handle_copy_rule_list(input: MemoryCopyRuleListInput) -> MemoryCopyRul
 async def handle_copy_rule_delete(input: MemoryCopyRuleDeleteInput) -> MemoryCopyRuleDeleteOutput:
     """Tombstone the rule: its owner may, and so may an administrator of the namespace,
     a service account included, since stopping a feed needs no person."""
-    async with leases.holding(_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0) as held:
+    async with leases.holding(
+        rules_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0
+    ) as held:
         if not held:
             raise OverloadedError(_BUSY)
         stored = await repo.find(input.org, input.namespace, input.rule_id)
