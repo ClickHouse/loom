@@ -2160,9 +2160,10 @@ then 50% of each, and a person's kept rows of 4,096 items
 ClickHouse authority: its source's rows are loaded straight into ClickHouse, which the
 Postgres authority does not read a mirror's items from, so `--arms per-item` on a
 Postgres-authority deployment exits 2 before anything is loaded. Its checks run before
-the base schedule and write nothing: both per-item limits served by `settings.list`, the
-run's corpus at least `--per-item-rows` rows, the server's own ClickHouse client the
-run's, and free disk for 1.2 times the rows the arm adds by its second phase.
+the base schedule and write nothing, in this order: both per-item limits served by
+`settings.list`, the server's own ClickHouse client the run's, the run's corpus at least
+`--per-item-rows` rows, and free disk for 1.2 times the rows the arm adds by its second
+phase.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \

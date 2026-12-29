@@ -30,6 +30,7 @@ from bench import documents_scale_per_item as dpi
 from bench import documents_scale_remedy as rm
 from server.core import label_scope
 from server.core.naming import shadow_of
+from server.settings import Settings
 
 HOST = "bench"
 BASE = f"http://{HOST}"
@@ -437,6 +438,39 @@ async def test_a_missing_limit_withholds_the_arm_before_anything_is_written(
     assert not world.events
 
 
+async def test_a_server_on_another_clickhouse_is_named_before_a_missing_corpus(
+    world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The load test stages no corpus when its own check of the server's ClickHouse refuses.
+    run = _run(world)
+    run.corpus = None
+    refused = "the server's ClickHouse is not the run's"
+    monkeypatch.setattr(rm, "served_store", lambda base_url, env: refused)
+    assert await dpi.preflight(run, _args(tmp_path)) == refused
+    monkeypatch.setattr(rm, "served_store", lambda base_url, env: "")
+    staged = "the per-item leg needs the run's staged corpus"
+    assert await dpi.preflight(run, _args(tmp_path)) == staged
+
+
+async def test_a_refresh_the_server_does_not_name_is_its_default(
+    world: _World, tmp_path: Path
+) -> None:
+    del world.settings[dpi.REFRESH]
+    run = _run(world)
+    assert await dpi.preflight(run, _args(tmp_path)) is None
+    assert run.held[dpi.NAME].refresh_s == Settings.model_fields[dpi.REFRESH].default
+
+
+async def test_a_run_that_answers_no_id_withholds_the_arm_before_any_read_in_it(
+    world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(world, "on_run_begin", lambda who, body: httpx.Response(200, json={}))
+    row = await _arm(world, _args(tmp_path))
+    assert row["verdict"] == "withheld"
+    assert row["reason"] == "run.begin as writer1 answered no run_id"
+    assert not world.item_readers and not world.ops("memory.bulk_set", "writer1")
+
+
 async def test_the_disk_check_withholds_without_room_for_the_second_phase(
     world: _World, tmp_path: Path
 ) -> None:
@@ -744,7 +778,7 @@ async def test_a_keeper_refused_over_the_limit_is_a_miss_naming_the_harness(
 
 def _calls(world: _World, tmp_path: Path, http: httpx.AsyncClient) -> dpi.PerItem:
     held = dpi.Held(64, {}, 0.0)
-    return dpi.PerItem(_run(world), _args(tmp_path), held, arms.ArmResult(), http)
+    return dpi.PerItem(_run(world), _args(tmp_path), held, http)
 
 
 async def test_a_transport_error_is_sent_again_and_withholds_on_the_last_attempt(
@@ -841,7 +875,7 @@ async def test_each_search_is_paired_in_a_loop_of_its_own(world: _World, tmp_pat
 
 def _judged(world: _World, tmp_path: Path) -> tuple[dpi.PerItem, dpi.Window]:
     run = _run(world)
-    pi = dpi.PerItem(run, _args(tmp_path), dpi.Held(64, {}, 0.0), arms.ArmResult(), None)  # type: ignore[arg-type]
+    pi = dpi.PerItem(run, _args(tmp_path), dpi.Held(64, {}, 0.0), None)  # type: ignore[arg-type]
     pi.seeded_memories, pi.seeded_docs = ["m-1"], ["per-item/writer1/doc0"]
     pi.ids = frozenset({"m-1", "per-item/writer1/doc0"})
     asked = "missing"
@@ -1007,9 +1041,7 @@ async def test_the_kept_limit_is_put_back_with_expected_even_when_the_arm_raises
     run = _run(world)
     entry = world.settings[dpi.KEPT_MAX]
     async with httpx.AsyncClient(base_url=BASE, transport=run.transport) as http:
-        pi = dpi.PerItem(
-            run, _args(tmp_path), dpi.Held(64, dict(entry), 0.0), arms.ArmResult(), http
-        )
+        pi = dpi.PerItem(run, _args(tmp_path), dpi.Held(64, dict(entry), 0.0), http)
         with pytest.raises(RuntimeError, match="the arm failed"):
             async with dpi.kept_limit(pi):
                 raise RuntimeError("the arm failed")
@@ -1021,7 +1053,7 @@ async def test_the_kept_limit_is_put_back_with_expected_even_when_the_arm_raises
     world.sent.clear()
     entry = {"name": dpi.KEPT_MAX, "value": 1024, "source": "default"}
     async with httpx.AsyncClient(base_url=BASE, transport=run.transport) as http:
-        pi = dpi.PerItem(run, _args(tmp_path), dpi.Held(64, entry, 0.0), arms.ArmResult(), http)
+        pi = dpi.PerItem(run, _args(tmp_path), dpi.Held(64, entry, 0.0), http)
         async with dpi.kept_limit(pi):
             pass
     assert world.ops("admin/settings.set")[-1] == {
@@ -1047,7 +1079,7 @@ async def test_the_kept_limit_is_put_back_when_cancelled_while_it_is_served(
     monkeypatch.setattr(asyncio, "sleep", refresh_wait)
     async with httpx.AsyncClient(base_url=BASE, transport=run.transport) as http:
         held = dpi.Held(64, dict(entry), 60.0)
-        pi = dpi.PerItem(run, _args(tmp_path), held, arms.ArmResult(), http)
+        pi = dpi.PerItem(run, _args(tmp_path), held, http)
 
         async def raised() -> None:
             async with dpi.kept_limit(pi):

@@ -265,7 +265,7 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType, TracebackType
-from typing import Any, Final, Literal, NamedTuple, get_args
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, get_args
 
 import httpx
 from clickhouse_connect.driver.exceptions import ClickHouseError
@@ -331,6 +331,9 @@ from server.knowledge.store import vector_copy
 from server.memory.app.retrieval.fact_sql import fact_limit
 from server.memory.domain.vector_index import MEMORY_INDEX, fact_candidates
 from server.memory.store import vector_index as memory_graph
+
+if TYPE_CHECKING:
+    from tests.integration._fake_idp import FakeIdP
 
 CAPACITY_CLASSES: Final[tuple[CapacityClass, ...]] = get_args(CapacityClass)
 
@@ -1199,7 +1202,7 @@ class ClassRun:
     plan_rates: Path | None = None  # the earlier report that seeds the governance leg
     # What the per-item leg reads as an arm's run (`documents_scale_arms.ArmRun`): the
     # served identity provider, what the arm keeps, the network, and the run's flags.
-    idp: Any = None
+    idp: FakeIdP | str | None = None
     held: dict[str, Any] = field(default_factory=dict)
     transport: httpx.AsyncBaseTransport | None = None
     args: argparse.Namespace = field(default_factory=argparse.Namespace)

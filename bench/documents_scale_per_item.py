@@ -70,6 +70,7 @@ from bench.documents_scale_arms import (
     run_read_miss,
 )
 from bench.scale_load import _free_gb, _pct, call_outcome
+from server.core.naming import shadow_of
 
 NAME: Final = "per-item"  # the arm's name, and its key in `ArmRun.held`
 DOCS_NS: Final = "pi-docs"
@@ -92,8 +93,6 @@ CONCURRENCY: Final = 8  # seeding calls in flight at once
 ATTEMPTS: Final = 5  # a call answered 429 or 503 is sent again after its Retry-After
 RETRY_S: Final = 2.0  # the wait before a call is sent again, when no Retry-After names one
 DISK_SLACK: Final = 1.2  # free disk the run needs, over its projected growth
-# The overrides' refresh a server runs when `settings.list` does not name it: its default.
-REFRESH_DEFAULT_S: Final = 10.0
 SEEDED_SAMPLE: Final = 200  # stored per-item ids a by-id read draws from
 PAGE: Final = 50
 DEFAULT_ROWS: Final = 1_000_000
@@ -335,16 +334,16 @@ def count_figures(answer: Any) -> dict[str, int]:
     whole numbers of `coverage`, `applied` and `prefixes`, but no timing."""
     out: dict[str, int] = {}
 
-    def walk(node: Any, path: str, counted: bool) -> None:
+    def walk(node: Any, path: str, in_counted: bool) -> None:
         if isinstance(node, dict):
             for k, v in node.items():
                 if k not in VOLATILE:
-                    walk(v, f"{path}.{k}" if path else str(k), counted or k in COUNTED)
+                    walk(v, f"{path}.{k}" if path else str(k), in_counted or k in COUNTED)
         elif isinstance(node, list):
             for i, v in enumerate(node):
-                walk(v, f"{path}[{i}]", counted)
+                walk(v, f"{path}[{i}]", in_counted)
         elif isinstance(node, int) and not isinstance(node, bool):
-            if counted or path.rpartition(".")[2] in COUNT_KEYS:
+            if in_counted or path.rpartition(".")[2] in COUNT_KEYS:
                 out[path] = node
 
     walk(answer, "", False)
@@ -469,12 +468,12 @@ class Window:
 
 @dataclass
 class PerItem:
-    """One measure of the arm: its run, arguments, the preflight's reads and its row."""
+    """One measure of the arm: its run, arguments and the preflight's reads, which hold its
+    row."""
 
     run: ArmRun
     args: argparse.Namespace
     held: Held
-    result: ArmResult
     http: httpx.AsyncClient
     people: People | None = None
     source: str = ""  # `pi-src`'s source id, which its items' addresses name
@@ -490,6 +489,10 @@ class PerItem:
     baseline: dict[str, Any] | None = None
     never: dict[str, Any] = field(default_factory=dict)
     first_rows: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def result(self) -> ArmResult:
+        return self.held.result
 
     # --- calls ----------------------------------------------------------------------------
 
@@ -559,9 +562,13 @@ class PerItem:
         return (time.perf_counter() - t) * 1000, r
 
     async def begin(self, who: str, goal: str) -> str:
+        """The id of a run `who` opens: a run that answers none withholds the arm, since
+        every read sent in it would go outside a run."""
         body = {"org": self.run.org, "namespace": MEM_NS, "agent": AGENT, "goal": goal}
         r = await self.post_ok(who, "run.begin", body, f"{who}-run")
-        return str(answer_of(r).get("run_id") or "")
+        if run_id := str(answer_of(r).get("run_id") or ""):
+            return run_id
+        raise Withhold(f"run.begin as {who} answered no run_id")
 
     # --- statements -----------------------------------------------------------------------
 
@@ -608,8 +615,6 @@ class PerItem:
 
     async def sample(self, table: str, columns: Iterable[str], prefix: str) -> dict[str, Any]:
         """The latest server-written row of `table` in `pi-docs`'s shadow at `prefix`."""
-        from server.core.naming import shadow_of
-
         names = list(columns)
         rows = await self.query(
             f"SELECT {', '.join(names)} FROM loom.{table} WHERE org = {{org:String}} "
@@ -797,8 +802,6 @@ class PerItem:
         return ", ".join(n for n, _op, _body in self.count_reads() if not counted(counts.get(n)))
 
     async def stored_per_item(self) -> int:
-        from server.core.naming import shadow_of
-
         held = 0
         for ns in (DOCS_NS, shadow_of(DOCS_NS)):
             held += await self.stored_docs(ns, PER_ITEM) + await self.stored_docs(ns, KEPT)
@@ -832,8 +835,6 @@ class PerItem:
         """`writer1`'s first seeded write, in a run of its own: the one item its seed reads,
         then the next memory of its share with `per_item_outcome: labelled`, whose result row
         must carry its outcome."""
-        from server.core.naming import shadow_of
-
         first = await self.stored_memories(shadow_of(MEM_NS), f"{PER_ITEM}writer1/")
         run_id = await self.begin("writer1", "the per-item probe")
         await self.read_items("writer1", run_id, writer_items(self.held.write_max)["writer1"])
@@ -859,8 +860,6 @@ class PerItem:
         writes `KEPT_ROWS` memories and documents with no `per_item_outcome`, each of which
         must come back kept for it as too wide. A kept row carries items, so it is stored as
         the keeper's row in each target's derived shadow."""
-        from server.core.naming import shadow_of
-
         mem_ns, docs_ns = shadow_of(MEM_NS), shadow_of(DOCS_NS)
         mem = await self.stored_memories(mem_ns, KEPT)
         docs = await self.stored_docs(docs_ns, KEPT)
@@ -925,8 +924,6 @@ class PerItem:
         writer reads its items in a run of its own and writes a third. A bulk write answers
         200 while it refuses an entry, so what each writer stored is counted: short of its
         third, the phase is unresolved."""
-        from server.core.naming import shadow_of
-
         mem_ns, docs_ns = shadow_of(MEM_NS), shadow_of(DOCS_NS)
         mems = thirds(share_rows(self.base_memories, share))
         docs = thirds(share_rows(self.base_docs, share))
@@ -954,17 +951,17 @@ class PerItem:
             )
             # Documents: up to `WRITER_DOCS` through the server, the rest copies of those
             # it stored.
-            written = f"{prefix}doc"
-            held = await self.stored_docs(docs_ns, written)
+            own_prefix = f"{prefix}doc"
+            held = await self.stored_docs(docs_ns, own_prefix)
             own = min(WRITER_DOCS, doc_want)
             await self.documents(
                 w, prefix, range(held, own), seeding, run_id=run_id, outcome="labelled"
             )
-            stored = await self.stored_docs(docs_ns, written)
+            stored = await self.stored_docs(docs_ns, own_prefix)
             copies = f"{prefix}copy/"
             held = await self.stored_docs(docs_ns, copies)
             if doc_want - stored > held:
-                await self.copy(w, written, copies, held, doc_want - stored - held)
+                await self.copy(w, own_prefix, copies, held, doc_want - stored - held)
             figures[w] = {
                 "items": len(items[w]),
                 "memories": await self.stored_memories(mem_ns, prefix),
@@ -981,7 +978,6 @@ class PerItem:
         """`docs` copies into `pi-docs`'s shadow of the documents the server wrote for `who`,
         with their label columns and a canary in each chunk."""
         from server.core import label_scope
-        from server.core.naming import shadow_of
 
         head = await self.sample("documents", label_scope.HEAD_COLUMNS, sample_prefix)
         dependent = await self.sample("chunks", label_scope.DEPENDENT_COLUMNS, sample_prefix)
@@ -1002,8 +998,6 @@ class PerItem:
 
     async def seeded(self) -> None:
         """A sample of the stored per-item ids, which by-id reads draw from."""
-        from server.core.naming import shadow_of
-
         self.seeded_memories = await self.stored_ids(
             "memory", "memory_id", shadow_of(MEM_NS), PER_ITEM
         )
@@ -1229,10 +1223,13 @@ async def _entry(run: ArmRun, name: str) -> dict[str, Any] | None:
 
 
 async def preflight(run: ArmRun, args: argparse.Namespace) -> str | None:
-    """Why the arm cannot run, writing nothing: the per-item write limits unread, no staged
-    corpus, the server's own ClickHouse client not the run's, a corpus too small, or less
-    free disk than `DISK_SLACK` times the growth the base rows and the second phase
+    """Why the arm cannot run, writing nothing: the per-item write limits unread, the
+    server's own ClickHouse client not the run's, no staged corpus, a corpus too small, or
+    less free disk than `DISK_SLACK` times the growth the base rows and the second phase
     project. The limits read are kept for the measure (`Held`)."""
+    from bench.documents_scale_remedy import served_store
+    from server.settings import Settings
+
     try:
         write_max, kept = await _entry(run, WRITE_MAX), await _entry(run, KEPT_MAX)
         refresh = await _entry(run, REFRESH)
@@ -1242,14 +1239,12 @@ async def preflight(run: ArmRun, args: argparse.Namespace) -> str | None:
         if entry is None:
             return f"settings.list does not serve {name}"
     assert write_max is not None and kept is not None
-    if run.corpus is None:
-        return "the per-item leg needs the run's staged corpus"
-    from bench.documents_scale_remedy import served_store
-
     # `pi-src` is registered through the server's own client, which must reach this run's
-    # ClickHouse.
+    # ClickHouse. Checked before the corpus: the load test stages none when it refuses.
     if why := await asyncio.to_thread(served_store, run.base_url, run.env):
         return why
+    if run.corpus is None:
+        return "the per-item leg needs the run's staged corpus"
     try:
         await asyncio.to_thread(
             cf.require_rows,
@@ -1269,7 +1264,7 @@ async def preflight(run: ArmRun, args: argparse.Namespace) -> str | None:
     run.held[NAME] = Held(
         int(write_max["value"]),
         dict(kept),
-        float(refresh["value"]) if refresh else REFRESH_DEFAULT_S,
+        float(refresh["value"]) if refresh else Settings.model_fields[REFRESH].default,
     )
     return None
 
@@ -1324,7 +1319,7 @@ async def measure(run: ArmRun, args: argparse.Namespace) -> Row:
         return ArmResult(withheld="the per-item preflight did not run").row()
     result = held.result
     async with client(run) as http:
-        pi = PerItem(run, args, held, result, http)
+        pi = PerItem(run, args, held, http)
         try:
             async with kept_limit(pi):
                 await _measure(pi)
