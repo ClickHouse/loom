@@ -124,11 +124,13 @@ sources locally. If the catalog is incomplete, its commit differs from
 HEAD or the sources cannot be checked, the command stops before search.
 
 By default, the questions stay local. Add `--search-misses` to send a
-prose question to search if the catalog has no suggestion. The search
+multiword question to search if the catalog has no suggestion. The search
 can embed the question. It covers the repository even when `--extension`
 limits the catalog and the files the command can print. Repeated
-identical questions share one lookup. A bare identifier such as
-`parse_record` uses only the catalog in either mode.
+identical questions share one lookup. A single word or identifier such
+as `parse_record` uses only the catalog in either mode. An unchanged
+file can still carry an older indexed revision. A preview that names a
+different revision can leave the question open.
 
 Each result names the evidence behind the suggestion. Inspect the files
 before drawing a conclusion.

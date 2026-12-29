@@ -223,3 +223,23 @@ def test_no_batch_without_a_checkout(
     monkeypatch.setattr("loom._checkout.find", lambda: None)
     code, out, err = _run(capsys, "batch", "query")
     assert code == 2 and not out and "checkout" in err and not mock.calls
+
+
+@pytest.mark.parametrize(
+    "name", ["submit", "missinghandler", "missing_handler", "src.handler", "src/handlers.py"]
+)
+def test_search_misses_keeps_single_terms_local(
+    catalog: _Index, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    status, out, err = _run(capsys, "batch", "--search-misses", "--json", name)
+    assert status in (0, 4) and not err
+    assert not json.loads(out)["results"][0]["searched"]
+    assert [op for op, _ in catalog.calls] == ["code.files"]
+
+
+def test_an_older_per_file_revision_leaves_the_search_open(
+    catalog: _Index, capsys: pytest.CaptureFixture[str]
+) -> None:
+    catalog.preview["results"][1]["next"] = "code.read expected_commit=" + "e" * 40
+    code, out, _ = _run(capsys, "batch", "--search-misses", "--json", _QUERY)
+    assert code == 4 and json.loads(out)["results"][0]["basis"] == "open"

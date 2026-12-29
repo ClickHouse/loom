@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 from loom import _checkout
 from loom.file_catalog import catalog_request
 from loom.file_preview_lines import _display_files
-from loom.file_selection import looks_named, repository_path
+from loom.file_selection import repository_path
 from loom.file_sources import _FILE_BYTES, _TOTAL_BYTES, SourceCatalog
 
 if TYPE_CHECKING:
@@ -98,7 +98,8 @@ async def _inspect(
     paths = index.shortlist(question, expected_commit=commit)
     if paths:
         return _Result("catalog", paths)
-    if not search or looks_named(question):
+    # A single lowercase identifier can also look like a topic to live search.
+    if not search or " " not in question:
         return _Result("open")
     choice = await agent.code.file_selection(question, namespace=ns, sources=index)
     shown = _display_files(ns, choice.preview, commit, org=catalog.org) if choice.preview else {}
