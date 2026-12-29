@@ -231,6 +231,9 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         "task_id": seed.task_id or str(uuid.uuid4()),
         "blob_key": seed.blob_key or "canary-blob",
         "label": "canary",
+        # Two registrations of a source, which knowledge.source.consolidate compares.
+        "survivor": {"namespace": namespace, "name": "canary"},
+        "retiring": [{"namespace": namespace, "name": "canary-2"}],
         "conversation_id": seed.saved_conversation_id or "canary",
         "message_ids": [seed.saved_message_id or "m1"],
         # Source worker setup names a profile by its opaque worker id and digest.

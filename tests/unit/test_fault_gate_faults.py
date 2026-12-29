@@ -1,7 +1,7 @@
 """The fault gate's steps (scripts/gates/testsupport/fault_gate/faults.py): `stop_times`
 counts each fault's refusals and resumption within its own window, the late-send check
 reads each replica off the loop the workload sends on, and a replica that has not copied
-the only entry of a table's log has not caught up, and the restarts around the leakage file
+the only entry of a table's log has not caught up. The restarts around the leakage file
 publish the embedder while no server runs."""
 
 from __future__ import annotations
