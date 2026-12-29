@@ -75,7 +75,7 @@ async def _hosted(out: Path, run_id: str, seed: int, rung: rungs.Rung) -> int:
         rates={"write": rung.write_rates(), "read": rung.read_rates()},
         # A connection for each request a second the row offers.
         connections=int(sum(rung.offered().values())),
-        preload_calls=8,
+        preload=(8, 500),
         bounded=True,
     )
     runner = hosted.HostedRunner(d, wl, seed, rung)
@@ -315,7 +315,8 @@ async def _main(
         start = time.monotonic()
         times = await asyncio.to_thread(d.setup)
         urls = {name: s.url for name, s in d.servers.items()}
-        wl = Workload(seed, urls, out)
+        preload = schedule.PRELOAD_PG if d.two_stores else schedule.PRELOAD
+        wl = Workload(seed, urls, out, preload=preload)
         runner = Runner(d, wl, seed)
         runner.report["setup"] = {
             **{k: round(v, 1) for k, v in times.items()},

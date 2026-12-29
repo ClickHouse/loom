@@ -28,10 +28,19 @@ CASES = (
 )
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 230, "clickhouse": 215, "lite": 80, "content": 135}
-# The preload of the replicated profiles: its 100,000 memories and 20,000 chunks took 15
-# minutes with six CPUs for the whole deployment, and a runner has four.
+JOB_TIMEOUT_MIN = {"postgres": 250, "clickhouse": 215, "lite": 80, "content": 155}
+# The preload's minutes. Under ClickHouse alone its 100,000 memories and 20,000 chunks took 20
+# on a runner. Under the Postgres authority four CPUs stored 56 memories a second, 30 minutes
+# for all, in the calls of PRELOAD_PG.
 PRELOAD_MIN = 25
+PRELOAD_PG_MIN = 45
+# The preload's memory.bulk_set calls in flight, each worth a CPU of work or more, and the
+# memories of one. Under the Postgres authority a call's rows must be published within its
+# lease (LOOM_PG_PUBLISH_LEASE_SECONDS, 5 s), or they are sent again beside the next calls'
+# and the publication falls behind for good: on a runner four calls of 500 took 13 s, and
+# the preload was refused until it gave up.
+PRELOAD = (4, 500)
+PRELOAD_PG = (2, 100)
 # An oracle of the replicated profiles: on a runner it took 10.6 minutes, 5 of them to read
 # back the preload's 5,000 documents, one a call.
 ORACLE_MIN = 14
@@ -190,7 +199,7 @@ def timeline(seed: int, profile: str) -> tuple[Phase, ...]:
 def _postgres(victim: int) -> tuple[Phase, ...]:
     return (
         Phase("setup", 20),
-        Phase("preload", PRELOAD_MIN, (Step("preload"), Step("workload_start"))),
+        Phase("preload", PRELOAD_PG_MIN, (Step("preload"), Step("workload_start"))),
         Phase(
             "F1a",
             4,
@@ -351,7 +360,7 @@ def _content(_: int) -> tuple[Phase, ...]:
 
     return (
         Phase("setup", 22),
-        Phase("preload", PRELOAD_MIN, (Step("preload"), Step("workload_start"))),
+        Phase("preload", PRELOAD_PG_MIN, (Step("preload"), Step("workload_start"))),
         *(case.phase for case in content_cases.CASES.values()),
         Phase("quiesce", 10, (Step("quiesce"),)),
         Phase("oracle 1", ORACLE_MIN, (Step("oracle"),)),
