@@ -25,6 +25,9 @@ builds a live grant row for `grant_rows` to write. `in_postgres` runs a Postgres
 a sync helper.
 `from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
 `SYNCHRONOUS_INSERTS` are the insert settings of a client whose rows a test reads back.
+`add_insert_settings` adds settings to a client's inserts, such as `compatibility =
+LEVEL_WITH_THE_VIEW_SETTING_OFF`, the newest level whose default for a view's deduplication
+is 0.
 """
 
 from __future__ import annotations
@@ -310,6 +313,29 @@ SYNCHRONOUS_INSERTS: typing.Final = {
     "wait_for_async_insert": 1,
     "insert_deduplicate": 0,
 }
+
+
+# The newest `compatibility` level at which the server's default for
+# `deduplicate_blocks_in_dependent_materialized_views` is 0. A setting an insert names
+# itself wins over the level.
+LEVEL_WITH_THE_VIEW_SETTING_OFF: typing.Final = "26.1"
+
+
+def add_insert_settings(
+    client: Any, monkeypatch: pytest.MonkeyPatch, added: dict[str, Any], into: str | None = None
+) -> None:
+    """Make `client`'s inserts into the table `into`, or all of them without one, send
+    `added` over the settings each names."""
+    send = client.insert
+
+    async def insert(
+        table: str, rows: list[dict[str, Any]], settings: Any = None, **kw: Any
+    ) -> None:
+        if into is None or table == into:
+            settings = {**(settings or {}), **added}
+        await send(table, rows, settings, **kw)
+
+    monkeypatch.setattr(client, "insert", insert)
 
 
 def ch_client_from_env(**kwargs: Any) -> Any:

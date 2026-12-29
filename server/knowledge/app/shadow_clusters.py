@@ -161,7 +161,8 @@ class Pass:
     states: Mapping[tuple[str, str], IndexState]
     started: float
     # The pass's reader of the builds in flight of every index, the shadows' under way among
-    # them (`build.AfterPass.flights`), awaited by a build that takes a slot as a unit's does.
+    # them (`build.AfterPass.flights`), awaited by a build that begins holding no slot, to
+    # take one or wait `queued`, as a unit's does.
     flights: build.PassFlights
 
     @property
