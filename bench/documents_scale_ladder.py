@@ -1928,7 +1928,8 @@ def run_on(
     result: dict[str, Any],
     extra: dict[str, Any],
 ) -> None:
-    settings = {**server_settings(stores), **extra}
+    # A rolling upgrade can route this health read to a different build than preflight.
+    settings = {**server_settings(stores, require_vectors_in_copy=not args.local), **extra}
     guard = None if rung.hosted else Guard(args.disk_path)
     lad = Ladder(
         rung, stores, args.seconds, args.out, result, guard, settings, service_size(stores.ch)

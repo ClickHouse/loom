@@ -1230,8 +1230,13 @@ async def test_cached_schema_before_vector_copy_migration_refuses_old_build(
         ),
     ],
 )
+@pytest.mark.parametrize("switch_build", [False, True], ids=["preflight", "before-load"])
 def test_the_server_build_must_carry_the_vectors_in_copy_migration(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, schema: Any, compatible: bool
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    schema: Any,
+    compatible: bool,
+    switch_build: bool,
 ) -> None:
     ch = _CH({"loom_bench._migrations": [(1, 2)]})
     ran: list[str] = []
@@ -1253,12 +1258,15 @@ def test_the_server_build_must_carry_the_vectors_in_copy_migration(
     def get(url: str, **kwargs: Any) -> httpx.Response:
         assert url == "http://server/v1/health"
         asked.append(url)
+        if switch_build and len(asked) == 1:
+            current = {"ledger_only": [], "applied": 2, "superseded": 0}
+            return httpx.Response(200, json={**health, "schema": current})
         return httpx.Response(200, json=health)
 
     monkeypatch.setattr(ladder.httpx, "get", get)
     monkeypatch.setattr(ladder, "service_size", lambda ch: {"cpus": 16.0})
     monkeypatch.setattr(ladder, "check_stop_wait", lambda stores: None)
-    monkeypatch.setattr(ladder, "run_on", lambda stores, *_: ran.append(stores.authority))
+    monkeypatch.setattr(ladder, "run_rung", lambda lad, legs: ran.append(lad.stores.authority))
     monkeypatch.setattr(ladder, "conclude", lambda *a: 0)
     argv = ["--rung", "H1", "--spend-approved", "--authority", "clickhouse", "--env", "ch.env"]
     argv += ["--out", str(tmp_path / "out.json")]
@@ -1270,7 +1278,7 @@ def test_the_server_build_must_carry_the_vectors_in_copy_migration(
         with pytest.raises(SystemExit, match="test-build.*migration 441"):
             ladder.main(argv)
         assert ran == []
-    assert asked == ["http://server/v1/health"]
+    assert len(asked) == (2 if compatible or switch_build else 1)
 
 
 def _workers_status(monkeypatch: pytest.MonkeyPatch, enabled: dict[str, bool]) -> list[Any]:
