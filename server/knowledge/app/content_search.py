@@ -1492,8 +1492,11 @@ async def search(
         if not (
             rescoring.cut or found.late or found.failed or found.cut or lost.failed or lost.cut
         ):
-            planned = {shard: scope.shards[shard].planned for shard in found.answers}
-            slices = {shard: p.slices for shard, p in planned.items() if p.org_lists is None}
+            slices = {
+                shard: s.planned.slices
+                for shard, s in scope.shards.items()
+                if shard in found.answers and s.planned.org_lists is None
+            }
             names = {e.ns_id: e.namespace for e in scope.entries}
             recall_check.offer(
                 org, org_id, slices, names, vectors, scope.access, rescoring.rescored, shown=shown
