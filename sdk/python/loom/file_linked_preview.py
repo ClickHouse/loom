@@ -127,7 +127,7 @@ def _connection(
 
 def _ambiguous(survey: _Survey, edge: Link, links: Links, words: set[bytes]) -> bool:
     target = edge.b if edge.from_left else edge.a
-    if edge.terms & words or survey.support(target).whole < 1:
+    if survey.support(target).whole < 1 or (edge.kind == "typed" and edge.terms & words):
         return False
     # A preview can repeat a pair the local ranking already declined.
     others = (p for p, m in survey.whole.files.items() if m.score > 0)
@@ -183,7 +183,8 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
     if not ranked:
         return None
     top, pair, edge = ranked[0]
-    if _ambiguous(survey, edge, sources._passage_links, words):
+    action_words = terms.terms(parts[0], _digest) | terms.terms(parts[1], _digest)
+    if _ambiguous(survey, edge, sources._passage_links, action_words):
         return None
     if len(ranked) > 1 and ranked[1][0] >= top:
         return None
