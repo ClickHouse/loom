@@ -13,6 +13,7 @@ never counted."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -44,7 +45,7 @@ from server.core.hashing import sha256_value
 from server.core.ifc import copied_class
 from server.core.instances import fleet_at_cached
 from server.core.logging_config import request_id_var
-from server.core.naming import SENTINEL, is_shadow, named, target_of
+from server.core.naming import SENTINEL, is_shadow, key_names, named, target_of
 from server.core.read_envelope import NextCall
 from server.core.ttl_cache import TtlCache
 from server.identity.app import reviewers
@@ -167,8 +168,9 @@ async def _sendable(change: RefusedChange) -> bool:
     """Whether the caller can ask a person for `change`: an agent's call that the refusal
     answers (`protection.unanswered`); by a writer, which a member of a code namespace may not
     be; on a fleet that holds requests; for a memory it may read, stored in the namespace
-    itself, since a request finds none in the derived shadow; and with no text that a request
-    does not store: one written from a namespace that the memory's readers may not read
+    itself, since the call offered names the namespace the memory is stored under and no
+    caller sends a derived shadow's reserved name; and with no text that a request does not
+    store: one written from a namespace that the memory's readers may not read
     (`RefusedChange.apart`), one that is `high`, that the blacklist refuses, that was deleted
     or that UTF-8 cannot encode."""
     if not _agents_call() or protection.unanswered_now():
@@ -278,12 +280,18 @@ def _guarded(head: MemoryRow) -> bool:
 
 
 async def _bases(
-    org: str, namespace: str, wanted: Sequence[tuple[str, str, int]]
+    org: str, wanted: Sequence[tuple[str, str, str, int]]
 ) -> dict[tuple[str, int], MemoryRow]:
-    """The stored versions of each (memory id, key, version), by id and version."""
-    pairs = sorted({(key, version) for _, key, version in wanted})
-    rows = await history.fetch_version_rows(org, namespace, pairs)
-    return {(str(r.memory_id), int(r.version)): r for r in rows}
+    """The stored versions of each (namespace, memory id, key, version), by id and version:
+    each read under the name its memory's head is stored in, the namespace or its derived
+    shadow."""
+    pairs: dict[str, set[tuple[str, int]]] = {}
+    for namespace, _, key, version in wanted:
+        pairs.setdefault(namespace, set()).add((key, version))
+    found = await asyncio.gather(
+        *(history.fetch_version_rows(org, ns, sorted(held)) for ns, held in pairs.items())
+    )
+    return {(str(r.memory_id), int(r.version)): r for rows in found for r in rows}
 
 
 # ---------------------------------------------------------------- the open changes
@@ -314,13 +322,13 @@ async def _settled(
     """The changes of `groups` that their memories settled. `heads` holds the current heads
     read so far, and gains those of `groups`."""
     ids = {g.memory_id for g in groups}
-    heads |= await reads.heads_by_ids_for_write(org, namespace, sorted(ids - heads.keys()))
+    heads |= await _stored_heads(org, namespace, sorted(ids - heads.keys()))
     based = [
-        (g.memory_id, heads[g.memory_id].memory_key, g.base_version)
+        (heads[g.memory_id].namespace, g.memory_id, heads[g.memory_id].memory_key, g.base_version)
         for g in groups
         if g.action in NEEDS_BASE and g.memory_id in heads
     ]
-    bases = await _bases(org, namespace, based) if based else {}
+    bases = await _bases(org, based) if based else {}
     return {
         g
         for g in groups
@@ -331,6 +339,20 @@ async def _settled(
             bases.get((g.memory_id, g.base_version)),
         )
     }
+
+
+async def _stored_heads(org: str, namespace: str, ids: Sequence[str]) -> dict[str, MemoryRow]:
+    """The current head of each of `ids`, whoever may read it, in the namespace or its
+    derived shadow, where a labelled write stores a memory a change may name: the newer
+    where both hold one."""
+    heads: dict[str, MemoryRow] = {}
+    for found in await asyncio.gather(
+        *(reads.heads_by_ids_for_write(org, name, ids) for name in key_names(namespace))
+    ):
+        for mid, head in found.items():
+            if mid not in heads or head.version > heads[mid].version:
+                heads[mid] = head
+    return heads
 
 
 async def _close(org: str, namespace: str, groups: Collection[Group]) -> None:
@@ -433,7 +455,7 @@ async def _base_read(input: SuggestChangeInput, head: MemoryRow) -> MemoryRow | 
     if version in (0, int(head.version)):
         return head
     mid = str(head.memory_id)
-    bases = await _bases(input.org, input.namespace, [(mid, head.memory_key, version)])
+    bases = await _bases(input.org, [(head.namespace, mid, head.memory_key, version)])
     return bases.get((mid, version))
 
 

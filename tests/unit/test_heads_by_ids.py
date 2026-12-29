@@ -11,8 +11,11 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.ch_params import chunks
 from server.core.hashing import sha256_value
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import conflicts
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
@@ -20,7 +23,12 @@ from server.memory.store import lifecycle, pg_memory, reads
 from server.settings import settings
 from tests.unit.memory_store import heads_from, sort_key
 
-_COLUMNS = ("agent", "user_id", "session_id", "memory_key")
+_COLUMNS = ("namespace", "agent", "user_id", "session_id", "memory_key")
+_LOCATE = "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key"
+# The two names terms a locating read takes: a write's namespace alone, and a served read's
+# names under its label scope (`label_scope.key_sql`).
+_WRITE_NAMES = "AND org = {org:String} AND namespace = {ns:String}"
+_READ_NAMES = "AND org = {org:String} AND namespace IN {lk_n:Array(String)}"
 
 
 def _row(mid: str, key: str, version: int, **over: Any) -> dict[str, Any]:
@@ -49,7 +57,7 @@ class _Memory:
     """loom.memory's versions. Answers the locating read and the read of heads by key
     under FINAL (the later insert wins a version tie, and tombstoned heads are dropped
     only when the statement asks); a point read by id finds nothing. Records every
-    statement. A locating read not scoped to the org and namespace fails."""
+    statement. A locating read not scoped to the org and its names fails."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
@@ -60,13 +68,17 @@ class _Memory:
         self.statements.append(sql)
         p = params or {}
         self.params.append(p)
-        if "SELECT DISTINCT agent, user_id, session_id, memory_key" in sql:
-            assert "AND org = {org:String} AND namespace = {ns:String}" in sql, "unscoped"
+        if _LOCATE in sql:
+            if _WRITE_NAMES in sql:
+                names = {p["ns"]}
+            else:
+                assert _READ_NAMES in sql, "unscoped"
+                names = set(p["lk_n"])
             ids = set(p["ids"])
             located = {
                 tuple(r[c] for c in _COLUMNS)
                 for r in self.rows
-                if r["memory_id"] in ids and (r["org"], r["namespace"]) == (p["org"], p["ns"])
+                if r["memory_id"] in ids and r["org"] == p["org"] and r["namespace"] in names
             }
             return [dict(zip(_COLUMNS, t, strict=True)) for t in sorted(located)]
         if "FROM loom.memory FINAL" in sql and "keys" in p:
@@ -177,6 +189,62 @@ async def test_ids_that_locate_no_key_send_only_the_locating_read() -> None:
     ch = _Memory([])
     assert await reads.heads_by_ids("o", "n", _ids(3), ch=ch) == {}
     assert len(ch.statements) == 1
+
+
+SHADOW = shadow_of("n")
+
+
+def _reading_shadow(monkeypatch: pytest.MonkeyPatch, *sets: int) -> None:
+    """The request's label scope reads `sets` of each target's derived shadow."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow_of(t): sets for t in targets or ()})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+async def test_an_id_stored_in_the_shadow_the_scope_reads_answers_its_head_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read by id finds a head in the namespace alone, so a memory a labelled
+    write stored in the derived shadow reads as absent to a request that reads it, or when
+    it serves a head of the shadow whose label set the request does not read. A write's read
+    finds neither."""
+    _reading_shadow(monkeypatch, 7)
+    shown, hidden, kept = _ids(3)
+    ch = _Memory(
+        [
+            _row(shown, "k0", 2, namespace=SHADOW, label_set_id=7),
+            _row(shown, "k0", 1, tombstoned_at=datetime(2026, 1, 2)),  # the version it replaced
+            _row(hidden, "k1", 1, namespace=SHADOW, label_set_id=8),
+            _row(kept, "k2", 1),
+        ]
+    )
+    heads = await reads.heads_by_ids("o", "n", [shown, hidden, kept], ch=ch)
+    assert {mid: (h.namespace, h.version) for mid, h in heads.items()} == {
+        shown: (SHADOW, 2),
+        kept: ("n", 1),
+    }
+    assert ch.params[0]["lk_n"] == ["n", SHADOW]
+    written = await reads.heads_by_ids_for_write("o", "n", [shown, hidden, kept], ch=ch)
+    assert list(written) == [kept]
+
+
+@pytest.mark.parametrize("sets", [(7,), ()], ids=["unread-set", "unread-shadow"])
+async def test_a_hidden_head_of_the_shadow_reads_as_an_absent_id(
+    monkeypatch: pytest.MonkeyPatch, sets: tuple[int, ...]
+) -> None:
+    """A head of the shadow whose set the request does not read answers as an absent id,
+    through the locating statement an absent id sends; of a shadow the request reads no set
+    of, through the very statements an absent id sends."""
+    _reading_shadow(monkeypatch, *sets)
+    (hidden,) = _ids(1)
+    ch, absent = _Memory([_row(hidden, "k", 1, namespace=SHADOW, label_set_id=8)]), _Memory([])
+    assert await reads.heads_by_ids("o", "n", [hidden], ch=ch) == {}
+    assert await reads.heads_by_ids("o", "n", [hidden], ch=absent) == {}
+    assert (ch.statements[0], ch.params[0]) == (absent.statements[0], absent.params[0])
+    if not sets:
+        assert (ch.statements, ch.params) == (absent.statements, absent.params)
 
 
 async def test_writing_versions_of_ten_rows_reads_them_in_two_statements(
@@ -500,6 +568,44 @@ async def test_marking_ten_peers_conflicted_reads_heads_in_six_statements(
     ]
     assert written[0]["conflict_with"] == peers
     assert all(r["conflict_with"] == [new] for r in written[1:])
+
+
+async def test_a_peer_stored_in_the_shadow_is_neither_linked_nor_flagged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the peer heads read by id, which include a derived shadow the request
+    reads, let a shadow row into the mark: no shadow row is ever flagged, so the new row
+    names only the peer stored in the namespace."""
+    _reading_shadow(monkeypatch, 7)
+    new, peer, labelled = _ids(3)
+    ch = _Memory(
+        [
+            _row(new, "k0", 1),
+            _row(peer, "k1", 1),
+            _row(labelled, "k2", 1, namespace=SHADOW, label_set_id=7),
+        ]
+    )
+    written: list[dict[str, Any]] = []
+
+    async def insert(rows: list[dict[str, Any]], read: Any, **_: Any) -> int:
+        written.extend(rows)
+        return len(rows)
+
+    async def mirrored(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(lifecycle, "_default_client", lambda: ch)
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", insert)
+    monkeypatch.setattr(lifecycle, "_mirror_statuses", mirrored)
+    landed = await conflicts.mark_peers_conflicted(
+        org="o", namespace="n", new_memory_id=new, peer_ids=[peer, labelled]
+    )
+    assert landed == "conflict"
+    assert [(r["memory_id"], r["conflict_with"]) for r in written] == [
+        (new, [peer]),
+        (peer, [new]),
+    ]
 
 
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])

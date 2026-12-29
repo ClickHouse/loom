@@ -22,6 +22,7 @@ import pytest
 from server.core import ch_params
 from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS
 from server.core.hashing import served_content_sha256
+from server.core.naming import shadow_of
 from server.knowledge.api.models_decision_strata import (
     DecisionSampleInput,
     OriginFigures,
@@ -1798,6 +1799,31 @@ async def test_a_review_says_whether_its_decisions_head_carries_a_label(
         ids["marked"]: True,
         gone: False,
     }
+
+
+async def test_a_report_reads_no_head_of_the_namespaces_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a sampled decision's review, or the read of the decisions a sample names,
+    takes a head the heads read by id serves from the namespace's derived shadow: a report
+    reads none of the shadow's heads, so no figure turns on the shadow's label state."""
+    mid = "00000000-0000-4000-8000-000000000001"
+    moved = MemoryRow(
+        memory_id=mid, org=ORG, namespace=shadow_of(NS), agent=EXTRACTOR_AGENT, user_id="-",
+        session_id="-", memory_key=f"decision:{mid}", memory_type="decision",
+        value={"decision": "Ship it"}, confidence=1.0, version=1, pinned=False,
+        created_at=T0.replace(tzinfo=None), expires_at=None, actor="agent:x", label_set_id=7,
+    )  # fmt: skip
+
+    async def heads_by_ids(org: str, ns: str, asked: Sequence[str]) -> dict[str, MemoryRow]:
+        return {mid: moved}
+
+    ch = RecordingCH().on("FROM loom.decision_reviews", lambda sql, params: [])
+    monkeypatch.setattr(review_store, "_default_client", lambda: ch)
+    monkeypatch.setattr(decision_sample, "heads_by_ids", heads_by_ids)
+    out = await READ_REVIEWS(ORG, [(NS, mid)])
+    assert (out[(NS, mid)].outcome, out[(NS, mid)].carries_label) == ("pending", False)
+    assert await decision_sample.served_decisions(ORG, NS, [(moved.memory_key, mid)]) == set()
 
 
 async def test_the_record_a_key_is_judged_by_is_read_whatever_the_caller_reads(

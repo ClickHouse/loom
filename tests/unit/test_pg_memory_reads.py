@@ -15,8 +15,9 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.domain.search_types import RowKey
@@ -420,10 +421,67 @@ async def test_heads_by_ids_reads_every_id_in_one_statement(
     assert list(heads) == [a.upper(), a] and heads[a.upper()] is heads[a]
     assert heads[a].memory_id == a
     sql, args = fake.only()
-    assert args == ([uuid.UUID(x) for x in sorted([a, b])], "o", "n")
+    # The names of the request's label scope: with no loader, the namespace alone.
+    assert args == ([uuid.UUID(x) for x in sorted([a, b])], "o", ["n"])
+    assert "DISTINCT ON (memory_id, namespace)" in sql
+    assert "ORDER BY memory_id, namespace, version DESC" in sql
+    assert "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = ANY($3::text[])" in sql
+    assert "tombstoned_at' IS NULL" in sql and "expires_at" not in sql
+    fake.calls.clear()
+    written = await reads.heads_by_ids_for_write("o", "n", [a])
+    assert list(written) == [a]
+    sql, args = fake.only()
+    assert args == ([uuid.UUID(a)], "o", "n")
     assert "DISTINCT ON (memory_id)" in sql and "ORDER BY memory_id, version DESC" in sql
     assert "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = $3" in sql
-    assert "tombstoned_at' IS NULL" in sql and "expires_at" not in sql
+
+
+def _reading_shadow(monkeypatch: pytest.MonkeyPatch, *sets: int) -> str:
+    """Postgres holds live memory, and the request's label scope reads `sets` of each
+    target's derived shadow. The shadow of `n`."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow_of(t): sets for t in targets or ()})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    return shadow_of("n")
+
+
+@pytest.mark.asyncio
+async def test_heads_by_ids_serve_a_head_of_the_shadow_the_scope_reads(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read by id finds a head in the namespace alone, so a memory a labelled
+    write stored in the derived shadow reads as absent to a request that reads it, or when
+    it serves a head of the shadow whose label set the request does not read."""
+    shadow = _reading_shadow(monkeypatch, 7)
+    shown, hidden = sorted(str(uuid.uuid4()) for _ in range(2))
+    fake.rows = [
+        _record({**_whole_head(mid), "namespace": shadow, "label_set_id": label})
+        for mid, label in ((shown, 7), (hidden, 8))
+    ]
+    heads = await reads.heads_by_ids("o", "n", [shown, hidden])
+    assert {mid: head.namespace for mid, head in heads.items()} == {shown: shadow}
+    _, args = fake.only()
+    assert args == ([uuid.UUID(shown), uuid.UUID(hidden)], "o", ["n", shadow])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sets", [(7,), ()], ids=["unread-set", "unread-shadow"])
+async def test_a_hidden_head_of_the_shadow_reads_as_an_absent_id(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch, sets: tuple[int, ...]
+) -> None:
+    """A head of the shadow whose set the request does not read, or of a shadow it reads
+    no set of, sends the statement an absent id sends and answers as it does."""
+    shadow = _reading_shadow(monkeypatch, *sets)
+    hidden = str(uuid.uuid4())
+    fake.rows = [_record({**_whole_head(hidden), "namespace": shadow, "label_set_id": 8})]
+    assert await reads.heads_by_ids("o", "n", [hidden]) == {}
+    held = fake.only()
+    fake.rows, fake.calls = [], []
+    assert await reads.heads_by_ids("o", "n", [hidden]) == {}
+    assert fake.only() == held
 
 
 @pytest.mark.asyncio

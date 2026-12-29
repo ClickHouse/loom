@@ -378,7 +378,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:heads_by_keys",
             "server.memory.store.pg_memory:live_key_heads",
             "server.memory.store.pg_working_memory:heads",
-            "server.memory.store.reads:_clickhouse_heads_by_ids",
+            "server.memory.store.reads:_clickhouse_rows_by_ids",
             "server.memory.store.reads:memory_rows_by_identity_keys",
         ),
         _KEYED,
@@ -947,6 +947,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.identity.app.namespace_validate:meaning": _DETAIL,
     "server.memory.store.entities:held_entity_spellings": _SPELLINGS,
+    "server.memory.store.pg_memory:scoped_heads_by_ids": (
+        "reads the heads of ids by the names alone (`label_scope.pg_key`), with their label "
+        "fields, and `reads.heads_by_ids` judges each with `admits`, so a hidden head reads "
+        "as absent"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.past_time:_change_range",

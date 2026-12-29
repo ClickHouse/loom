@@ -150,15 +150,17 @@ def _rank(column: str) -> str:
 # time. A pending proposal by when it was said; a lead by its record's time; a version a
 # narrowing stated again and a departed owner's decision at every date; a per-item
 # decision whose owner its item's list does not admit, which the handler names by id
-# (`unadmitted`), at every date.
+# (`unadmitted`), at every date. A kind read from a decision row names that row (`mid`),
+# the one `xk` pairs it with, since the namespace and its derived shadow may each hold a
+# live row of one identity; a kind read elsewhere names none ('') and pairs with each.
 _X_ARMS: Final = {
-    "proposed_revision": f"""SELECT agent, user_id, session_id, memory_key,
+    "proposed_revision": f"""SELECT agent, user_id, session_id, memory_key, '' AS mid,
            'proposed_revision' AS kind, max(said_at) AS at
     FROM loom.decision_proposals FINAL
     WHERE org = {{org:String}} AND namespace = {{ns:String}} AND state = 'pending'{_KEY_AT}
       AND {_WINDOW.format(at="said_at")}
     GROUP BY agent, user_id, session_id, memory_key""",
-    "returned": f"""SELECT agent, user_id, session_id, memory_key,
+    "returned": f"""SELECT agent, user_id, session_id, memory_key, toString(memory_id) AS mid,
            'returned' AS kind, {SAID_AT} AS at
     FROM loom.memory FINAL
     WHERE org = {{org:String}} AND /*names*/{_KEY_AT}
@@ -173,7 +175,7 @@ _X_ARMS: Final = {
                 IN ({decision_rederivations.RETURNED_SQL})
       )""",
     "people_lead": f"""SELECT identity_agent AS agent, user_id, session_id, memory_key,
-           'people_lead' AS kind, {SAID_AT} AS at
+           '' AS mid, 'people_lead' AS kind, {SAID_AT} AS at
     FROM loom.memory_records FINAL
     WHERE org = {{org:String}} AND /*names*/ AND schema_name = '{SCHEMA_NAME}'{_KEY_AT}
       AND status = 'active' AND tombstoned_at IS NULL AND {_WINDOW.format(at=SAID_AT)}
@@ -184,12 +186,12 @@ _X_ARMS: Final = {
             AND value_string IN {_strings(UNCONFIRMED_BASES)} AND tombstoned_at IS NULL
       )""",
     "owner_inactive": f"""SELECT agent, user_id, session_id, memory_key,
-           'owner_inactive' AS kind, {SAID_AT} AS at
+           toString(memory_id) AS mid, 'owner_inactive' AS kind, {SAID_AT} AS at
     FROM loom.memory FINAL
     WHERE org = {{org:String}} AND /*names*/{_KEY_AT}
       AND /*owned*/""",
     "owner_unadmitted": f"""SELECT agent, user_id, session_id, memory_key,
-           'owner_unadmitted' AS kind, {SAID_AT} AS at
+           toString(memory_id) AS mid, 'owner_unadmitted' AS kind, {SAID_AT} AS at
     FROM loom.memory FINAL
     WHERE org = {{org:String}} AND /*names*/{_KEY_AT}
       AND memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'active'
@@ -291,10 +293,10 @@ def _other_ctes(f: QueueFilters, narrow: str, kinds: list[str]) -> list[str]:
     arms = "\n    UNION ALL\n    ".join(_X_ARMS[k].replace(_KEY_AT, key) for k in kinds)
     return [
         f"""x AS (
-    SELECT t.1 AS agent, t.2 AS user_id, t.3 AS session_id, t.4 AS memory_key, t.5 AS kind,
-           t.6 AS at
+    SELECT t.1 AS agent, t.2 AS user_id, t.3 AS session_id, t.4 AS memory_key, t.5 AS mid,
+           t.6 AS kind, t.7 AS at
     FROM (SELECT arrayJoin((
-    SELECT groupArray((agent, user_id, session_id, memory_key, kind, at)) FROM (
+    SELECT groupArray((agent, user_id, session_id, memory_key, mid, kind, at)) FROM (
     {arms}
     )
     )) AS t)
@@ -365,7 +367,8 @@ _XK: Final = f"""xk AS (
     INNER JOIN xm ON xm.memory_key = x.memory_key AND xm.agent = x.agent
         AND xm.user_id = x.user_id AND xm.session_id = x.session_id
     LEFT JOIN xe ON xe.memory_key = xm.memory_key
-    WHERE if({_MINED_XM}, xe.origin, 'recorded') IN {{origins:Array(String)}}
+    WHERE (x.mid = '' OR x.mid = xm.mid)
+      AND if({_MINED_XM}, xe.origin, 'recorded') IN {{origins:Array(String)}}
 )"""
 
 

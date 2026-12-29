@@ -138,21 +138,53 @@ SHADOW_SETUP = [
 ]
 
 
-def _shadow_page(kind: str, reads: label_scope.LabelScope) -> list[tuple[str, str, list[str]]]:
+def _shadow_page(
+    kind: str, reads: label_scope.LabelScope, setup: list[str] = SHADOW_SETUP
+) -> list[tuple[str, str, list[str]]]:
     f = store.QueueFilters(origins=("recorded",), since=None, kinds=(kind,))
     params = store.queue_keys_params(ORG, NS, f, aliases=(), caller="", after=None, limit=10)
-    params["unadmitted"] = [_id(9)]
     names = label_scope.namespaces_sql(reads, params)
     sql = store.queue_keys_sql(f, names, after=False, params=params, owner_tags=[OWNER])
-    return [(r["memory_key"], r["mid"], list(r["kinds"])) for r in run(SHADOW_SETUP, sql, params)]
+    return [(r["mid"], r["item_time"], list(r["kinds"])) for r in run(setup, sql, params)]
 
 
-@pytest.mark.parametrize("kind", ["returned", "owner_inactive", "owner_unadmitted"])
+READS = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (READ_SET,)})
+
+
+# `owner_unadmitted` is read on a mirror alone, which has no shadow: its arm's statement is
+# checked in tests/unit/test_review_queue_kinds.py.
+@pytest.mark.parametrize("kind", ["returned", "owner_inactive"])
 def test_a_decision_row_in_the_shadow_the_request_reads_is_listed(kind: str) -> None:
     """Fails when a kind read from decision rows keeps only the namespace's own rows
     beside the label condition, which lets in the shadow's rows the request reads: the
     queue misses a decision the worklist counts."""
-    reads = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (READ_SET,)})
-    assert _shadow_page(kind, reads) == [("decision:9", _id(9), [kind])]
+    (listed,) = _shadow_page(kind, READS)
+    assert (listed[0], listed[2]) == (_id(9), [kind])
     # A request that reads no set of the shadow lists nothing.
     assert _shadow_page(kind, label_scope.LabelScope(targets=(NS,))) == []
+
+
+def _owned(namespace: str, n: int, said: str, label_set: int) -> str:
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, version, memory_id, status, tags, valid_at, label_set_id)"
+        f" VALUES ('{ORG}', '{namespace}', 'writer', '-', '-', 'decision:9', 'decision',"
+        f" 'Decided.', {n}, '{_id(n)}', 'active', ['{OWNER}'], '{said}', {label_set})"
+    )
+
+
+def test_each_row_of_an_identity_live_under_both_names_is_listed_at_its_own_time() -> None:
+    """The namespace and its shadow each hold a live row of one decision's identity, as a
+    labelled write leaves them when retiring the other version fails. Fails when a kind
+    read from a decision row pairs with every row of its identity, so each row is listed
+    at whichever row's time the grouping meets first, and the order and the cursor move
+    between reads."""
+    setup = [
+        *TABLES,
+        _owned(NS, 31, "2026-01-02 00:00:00", 0),
+        _owned(SHADOW, 32, "2026-01-05 00:00:00", READ_SET),
+    ]
+    assert _shadow_page("owner_inactive", READS, setup) == [
+        (_id(32), "2026-01-05 00:00:00.000", ["owner_inactive"]),
+        (_id(31), "2026-01-02 00:00:00.000", ["owner_inactive"]),
+    ]

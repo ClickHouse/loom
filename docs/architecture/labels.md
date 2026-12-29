@@ -725,6 +725,11 @@ A Postgres head read puts `where_pg` beside its other terms, the search reads of
 (`live_versions`, `chunk_heads`, `parent_heads`, `duplicate_status`, `usage_rows`)
 included; a read that loads heads by id or by key and filters them in Python
 (`heads_by_ids`, the conflict check's peer heads) applies `admits` to each head.
+`heads_by_ids` reads each id under the names `key_sql` names, the namespace and each
+shadow the scope reads, as `get_by_id` does, and serves a head under the name it is stored
+in; `heads_by_ids_for_write` reads the namespace alone. A caller that acts on the
+namespace's own rows keeps those alone: the conflict mark, which flags no shadow row, and
+a decision report, which reads none of the shadow's heads.
 `live_heads` judges the heads of the namespaces it is given under their scope: in the
 `WHERE` of the Postgres heads, and with `admits` after ClickHouse resolves each key's head
 in the namespaces `key_sql` names. Read for every namespace, as an id's holders are, it

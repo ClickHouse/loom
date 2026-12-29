@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta
 from typing import Any
@@ -16,10 +16,17 @@ import pytest
 
 from server.auth import reach
 from server.auth.context import set_current_auth
-from server.core import leases
+from server.core import label_scope, leases
 from server.core.ch import sequential_reads_active
-from server.core.errors import ChangeRequestLimitError, MemoryMovedError, OverloadedError
+from server.core.errors import (
+    ChangeRequestLimitError,
+    MemoryMovedError,
+    NotFoundError,
+    OverloadedError,
+)
 from server.core.hashing import sha256_value
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.identity.domain.read_scope import clear_request_read_filters
 from server.memory.api.models_change_requests import (
     ChangeRequestDecideInput,
@@ -848,6 +855,66 @@ _REMOVAL_LABEL = {
 }
 
 
+def _stored_heads(monkeypatch: pytest.MonkeyPatch, heads: Callable[[], list[MemoryRow]]) -> None:
+    """The store's read of heads by id (`reads._clickhouse_rows_by_ids`) over `heads()`, each
+    found under the names its statement names: a served read's label scope names, or a
+    write's namespace alone."""
+
+    async def by_ids(_org: str, ids: Any, _names: str, params: Any, **_: Any) -> list[MemoryRow]:
+        held = params.get("lk_n", [params.get("ns")])
+        return [h for h in heads() if str(h.memory_id) in ids and h.namespace in held]
+
+    monkeypatch.setattr(app.reads, "_clickhouse_rows_by_ids", by_ids)
+
+
+async def test_a_change_is_asked_of_a_pin_stored_in_the_shadow_its_caller_reads(
+    asked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `memory.suggest_change`, or the list that judges a filed change, looks for
+    the memory in the namespace alone: a pin a labelled write stored in the derived shadow
+    answers 404 to an agent that reads it, or its request is closed as one whose memory is
+    gone. The request is filed under the namespace, against the shadow head's version. A
+    caller that reads no set of the shadow is answered as for a missing memory."""
+    shadow, sets = shadow_of("n"), [(7,)]
+    _stored_heads(monkeypatch, lambda: [_head(namespace=shadow, label_set_id=7)])
+    put: list[dict[str, Any]] = []
+    closes: list[str] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow_of(t): sets[0] for t in targets or ()})
+
+    async def passes(*_: Any, **__: Any) -> None:
+        return None
+
+    async def keep(rows: Any) -> None:
+        put.extend(rows)
+
+    async def page(*_: Any, **__: Any) -> list[domain.Group]:
+        return [_group(_MID, r["fingerprint"], _AT, value_sha256=sha256_value(_NEW)) for r in put]
+
+    def close(coro: Any, name: str) -> None:
+        coro.close()
+        closes.append(name)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(app, "require_fleet_cached", passes)
+    monkeypatch.setattr(app.blacklist_guard, "enforce_on_insert", passes)
+    monkeypatch.setattr(store, "put", keep)
+    monkeypatch.setattr(store, "open_page", page)
+    monkeypatch.setattr(app, "create_deferred_task", close)
+    asks = SuggestChangeInput(org="o", namespace="n", memory_id=_MID, action="text", value=_NEW)
+    assert (await app.suggest(asks)).recorded
+    assert [(r["namespace"], r["memory_id"], r["base_version"]) for r in put] == [
+        ("n", _MID, _VERSION)
+    ]
+    waiting, heads = await app._open_changes("o", "n")
+    assert ([g.memory_id for g in waiting], closes) == ([_MID], [])
+    assert heads[_MID].namespace == shadow
+    sets[0] = ()
+    with pytest.raises(NotFoundError):
+        await app.suggest(asks)
+
+
 def _stored(event: str, subject: dict[str, Any]) -> dict[str, Any]:
     """The subject an audit row of the namespace stores, through the funnel."""
     from server.observability.audit import audit_row
@@ -861,13 +928,9 @@ async def test_a_suggestion_names_a_memory_carrying_a_removal_only_to_its_reader
     """`memory.suggest_change` reads the head and writes only a change request: the store's
     head read notes it, so the transport's audit row of the call carries its label."""
     from server.core import request_work
-    from server.memory.store import reads
 
     async def passes(*_: Any, **__: Any) -> None:
         return None
-
-    async def heads(*_: Any, **__: Any) -> dict[str, MemoryRow]:
-        return {_MID: _head(reach_removed=(_REMOVAL,))}
 
     async def open_changes(*_: Any) -> Any:
         return [], {}
@@ -875,9 +938,9 @@ async def test_a_suggestion_names_a_memory_carrying_a_removal_only_to_its_reader
     async def keep(rows: Any) -> None:
         return None
 
+    _stored_heads(monkeypatch, lambda: [_head(reach_removed=(_REMOVAL,))])
     monkeypatch.setattr(app, "require_fleet_cached", passes)
     monkeypatch.setattr(app.blacklist_guard, "enforce_on_insert", passes)
-    monkeypatch.setattr(reads, "heads_by_ids_for_write", heads)
     monkeypatch.setattr(app, "_open_changes", open_changes)
     monkeypatch.setattr(store, "put", keep)
     with request_work.bind(request_work.RequestWork()):
@@ -894,15 +957,12 @@ async def test_a_rejected_change_names_a_memory_carrying_a_removal_only_to_its_r
     `memory.change_request` row and the transport's row of the call carry its label; a
     plain head's carry none."""
     from server.core import request_work
-    from server.memory.store import reads
 
     async def ready(*_: Any) -> None:
         return None
 
     removed = [True]
-
-    async def heads(*_: Any, **__: Any) -> dict[str, MemoryRow]:
-        return {_MID: _head(reach_removed=(_REMOVAL,) if removed[0] else ())}
+    _stored_heads(monkeypatch, lambda: [_head(reach_removed=(_REMOVAL,) if removed[0] else ())])
 
     async def waiting(*_: Any, **__: Any) -> Any:
         return [_group(_MID, "f" * 64, _AT)], {}
@@ -918,7 +978,6 @@ async def test_a_rejected_change_names_a_memory_carrying_a_removal_only_to_its_r
     memory_claims(monkeypatch)
     monkeypatch.setattr(app, "_decides", lambda: True)
     monkeypatch.setattr(app, "require_fleet_cached", ready)
-    monkeypatch.setattr(reads, "heads_by_ids_for_write", heads)
     monkeypatch.setattr(app, "_open_changes", waiting)
     monkeypatch.setattr(store, "put", keep)
     monkeypatch.setattr(app.audit, "emit", emit)

@@ -350,6 +350,25 @@ def test_each_kind_holds_only_the_keys_of_its_window() -> None:
     assert "(agent, user_id, session_id, memory_key)" in xm
 
 
+def test_the_decision_row_kinds_read_under_the_label_condition_alone_by_row() -> None:
+    """Fails when a kind read from decision rows keeps only the namespace's own rows beside
+    the label condition, which lets in the rows of the namespace's derived shadow the
+    request reads; or when it names no row, so `xk` pairs it with every row of its
+    identity, as it pairs a kind read elsewhere."""
+    f = store.QueueFilters(origins=("meeting",), since=None, kinds=REVIEW_KINDS)
+    sql = store.queue_keys_sql(f, _NAMES, after=False, params={}, owner_tags=["t"])
+    x = sql[sql.index("x AS (") : sql.index("xe AS (")]
+    revision, returned, lead, owner, unadmitted = x.split("UNION ALL")
+    for arm in (returned, owner, unadmitted):
+        where = arm.split("FROM loom.memory FINAL\n", 1)[1].splitlines()[0].strip()
+        assert where == f"WHERE org = {{org:String}} AND {_NAMES}"
+        assert "toString(memory_id) AS mid" in arm
+    for arm in (revision, lead):
+        assert "'' AS mid" in arm
+    xk = sql[sql.index("xk AS (") : sql.index("u AS (")]
+    assert "(x.mid = '' OR x.mid = xm.mid)" in xk
+
+
 def test_an_owner_who_left_is_listed_by_the_status_its_count_reads() -> None:
     """Fails when the `owner_inactive` arm, the predicate the worklist count shares, keeps
     a decision status the decision rows of `xm` leave out: a conflicted decision whose

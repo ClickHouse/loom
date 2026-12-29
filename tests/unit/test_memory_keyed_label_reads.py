@@ -137,15 +137,15 @@ async def test_heads_read_by_id_leave_out_what_the_scope_hides(
     """A serving read by id applies `admits` after the heads are resolved; the write
     path's read keeps every head, so a rewrite never skips a row it was asked for."""
     other = "00000000-0000-0000-0000-000000000002"
-    heads = {
-        MID: SimpleNamespace(namespace=NS, reach_removed=[ENTRY], label_set_id=0),
-        other: SimpleNamespace(namespace=NS, reach_removed=[], label_set_id=0),
-    }
+    heads = [
+        SimpleNamespace(memory_id=mid, version=1, namespace=NS, reach_removed=removed)
+        for mid, removed in ((MID, [ENTRY]), (other, []))
+    ]
 
-    async def resolved(*_a: Any, **_k: Any) -> dict[str, Any]:
+    async def resolved(*_a: Any, **_k: Any) -> list[Any]:
         return heads
 
-    monkeypatch.setattr(memory_reads, "_clickhouse_heads_by_ids", resolved)
+    monkeypatch.setattr(memory_reads, "_clickhouse_rows_by_ids", resolved)
     assert list(await memory_reads.heads_by_ids(ORG, NS, [MID, other])) == [other]
     assert list(await memory_reads.heads_by_ids_for_write(ORG, NS, [MID, other])) == [MID, other]
 

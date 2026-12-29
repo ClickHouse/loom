@@ -3923,6 +3923,28 @@ async def heads_by_ids(
     return {str(r["memory_id"]): _counted(r) for r in rows}
 
 
+async def scoped_heads_by_ids(
+    org: str, namespace: str, label: Any, memory_ids: Sequence[str]
+) -> list[dict[str, Any]]:
+    """`heads_by_ids` under each name of `label`'s key (`label_scope.pg_key`), the scope of
+    `namespace`: each live id's head in the namespace and in each derived shadow the scope
+    reads, for the caller to judge by `label_scope.admits`, in one statement."""
+    if not memory_ids or pg.unstorable(org) or pg.unstorable(namespace):
+        return []
+    args: list[Any] = [[UUID(mid) for mid in memory_ids], org]
+    names = label_scope.pg_key(label, label_scope.binder(args))
+    rows = await pg.fetch(
+        _counted_pick(
+            "SELECT DISTINCT ON (memory_id, namespace) * FROM loom.memory_current "
+            f"WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND {names}"
+            + _live_sql(include_tombstoned=False, include_expired=True)
+            + " ORDER BY memory_id, namespace, version DESC"
+        ),
+        *args,
+    )
+    return [_counted(r) for r in rows]
+
+
 async def live_versions_by_ids(
     org: str, namespace: str, memory_ids: Sequence[str], *, scope: Any
 ) -> dict[str, int]:

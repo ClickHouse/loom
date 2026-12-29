@@ -23,6 +23,7 @@ from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
 from server.core.diagnostics import private_work
 from server.core.hashing import served_content_sha256
+from server.core.naming import is_shadow
 from server.memory.app import decision_mirror
 from server.memory.app.decision_trust import row_facts
 from server.memory.app.decisions import parse_record_json
@@ -256,7 +257,7 @@ async def served_decisions(
     """The `(memory_key, memory_id)` pairs of `refs`, each a decision the extractor mined
     (`mined_candidates`), whose row the request reads in `namespace` as `memory.get_by_id`
     serves it: the extractor's live row at the key holds that id, the request's label
-    scope admits that row (`heads_by_ids`), and it is not a `high` row past its retention
+    scope admits that row (`_own_heads`), and it is not a `high` row past its retention
     (`lapsed`). A sampled decision's id, key and lineage are named only while the
     decision is served to the reader, so one purged or deleted is not read, whichever
     writer's record holds its key, nor one whose key the extractor holds under a new id,
@@ -267,7 +268,7 @@ async def served_decisions(
     if not asked:
         return set()
     with decision_reads():
-        heads = await heads_by_ids(org, namespace, sorted({mid for _, mid in asked}))
+        heads = await _own_heads(org, namespace, sorted({mid for _, mid in asked}))
     now = naive_utc_now()
     return {
         (head.memory_key, memory_id)
@@ -283,7 +284,7 @@ async def reviews(org: str, refs: Iterable[_Ref]) -> dict[_Ref, Review]:
     read folds them (`review_state.adopted`): `wrong` while a mark stands, `correct` while
     a person's confirm or correction stands at its current content, with the people fields
     the corrections changed, else `pending`. A decision deleted or no longer the head of
-    its key in the namespace (`heads_by_ids`), or one past the record limit, is
+    its key in the namespace (`_own_heads`), or one past the record limit, is
     `pending`. Each review of a head the request reads says whether that head carries a
     label (`audit_label.label_of`), the row its label condition admitted. The records are
     read a form field's worth of decisions at a time (`decision_reviews.records_of`),
@@ -294,7 +295,7 @@ async def reviews(org: str, refs: Iterable[_Ref]) -> dict[_Ref, Review]:
         by_namespace[namespace].append(memory_id)
     read, heads = await asyncio.gather(
         decision_reviews.records_of(org, pairs),
-        asyncio.gather(*(heads_by_ids(org, ns, ids) for ns, ids in by_namespace.items())),
+        asyncio.gather(*(_own_heads(org, ns, ids) for ns, ids in by_namespace.items())),
     )
     out: dict[_Ref, Review] = {}
     for (namespace, ids), found in zip(by_namespace.items(), heads, strict=True):
@@ -309,6 +310,14 @@ async def reviews(org: str, refs: Iterable[_Ref]) -> dict[_Ref, Review]:
 
 
 _PENDING: Final = Review("pending")
+
+
+async def _own_heads(org: str, namespace: str, ids: Sequence[str]) -> dict[str, MemoryRow]:
+    """`heads_by_ids` of the namespace's own rows: a report reads none of its derived
+    shadow's, so a shadow's label state that could not be read changes nothing it counts
+    (docs/features/memory/decision-strata.md)."""
+    heads = await heads_by_ids(org, namespace, ids)
+    return {mid: head for mid, head in heads.items() if not is_shadow(head.namespace)}
 
 
 def _review(head: MemoryRow, read: decision_reviews.RecordsRead) -> Review:

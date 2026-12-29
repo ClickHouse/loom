@@ -947,13 +947,13 @@ async def _row_by_id(
     return None if row is None else _hydrate(row)
 
 
-# The identity keys any version of each id was written under, read without FINAL for
-# the reason `get_by_id` gives.
+# The identity keys any version of each id was written under, in the namespaces the
+# `/*names*/` term names, read without FINAL for the reason `get_by_id` gives.
 _LOCATE_IDS_SQL = """
-        SELECT DISTINCT agent, user_id, session_id, memory_key
+        SELECT DISTINCT namespace, agent, user_id, session_id, memory_key
         FROM loom.memory
         WHERE memory_id IN {ids:Array(UUID)}
-          AND org = {org:String} AND namespace = {ns:String}
+          AND org = {org:String} AND /*names*/
         """
 
 
@@ -965,12 +965,28 @@ async def heads_by_ids(
     ch: _CHClient | None = None,
     strong: bool = False,
 ) -> dict[str, MemoryRow]:
-    """`heads_by_ids_for_write`, less the heads the namespace's label scope leaves out
-    (`label_scope.admits`). Each head served is noted for the request's audit rows that
-    name it (`audit_label.note`)."""
-    heads = await heads_by_ids_for_write(org, namespace, memory_ids, ch=ch, strong=strong)
+    """`heads_by_ids_for_write` under the request's label scope of the namespace: the heads
+    of the namespace and of each derived shadow the scope reads (`label_scope.key_sql`, the
+    names `get_by_id` reads), less those the scope leaves out (`label_scope.admits`). Each
+    id answers with its newest head the scope admits under either name, as a read by id
+    serves it; a head of the shadow keeps the shadow as its namespace. A shadow the scope
+    reads none of is not named, so an id held only there reads as absent. Each head served
+    is noted for the request's audit rows that name it (`audit_label.note`)."""
+    canonical = _canonical_ids(memory_ids)
+    ids = sorted(set(canonical.values()))
+    if not ids:
+        return {}
     label = await label_scope.scope(org, [namespace])
-    served = {given: head for given, head in heads.items() if label_scope.admits(head, label)}
+    if pg.enabled():
+        rows = [
+            _hydrate(row) for row in await pg_memory.scoped_heads_by_ids(org, namespace, label, ids)
+        ]
+    else:
+        params: dict[str, Any] = {}
+        names = label_scope.key_sql(label, params)
+        rows = await _clickhouse_rows_by_ids(org, ids, names, params, ch=ch, strong=strong)
+    heads = _newest_by_id(row for row in rows if label_scope.admits(row, label))
+    served = {given: heads[mid] for given, mid in canonical.items() if mid in heads}
     for head in served.values():
         audit_label.note(head)
     return served
@@ -989,18 +1005,14 @@ async def heads_by_ids_for_write(
     its key is absent. `strong` reads with sequential consistency, as
     `get_by_id(strong=True)` does.
 
-    No head is left out by the request's label scope: a write path rewrites every head it
-    names, each carrying its label columns into the version written. A read that serves
-    rows calls `heads_by_ids`. A person erasure's added rows read through it too
-    (`id_namespace.heads_with_admission`), which judges each head's admission itself. On
-    ClickHouse, a statement per slice of ids locates their keys and one per slice of keys
-    reads those keys' heads under FINAL, instead of two per id."""
-    canonical: dict[str, str] = {}  # each spelling given -> the id
-    for mid in map(str, memory_ids):
-        try:
-            canonical[mid] = str(UUID(mid))
-        except ValueError:
-            continue
+    No head is left out by the request's label scope, and no derived shadow is read: a
+    write path rewrites every head it names in the namespace, each carrying its label
+    columns into the version written. A read that serves rows calls `heads_by_ids`. A
+    person erasure's added rows read through it too (`id_namespace.heads_with_admission`),
+    which judges each head's admission itself. On ClickHouse, a statement per slice of ids
+    locates their keys and one per slice of keys reads those keys' heads under FINAL,
+    instead of two per id."""
+    canonical = _canonical_ids(memory_ids)
     ids = sorted(set(canonical.values()))
     if not ids:
         return {}
@@ -1010,36 +1022,62 @@ async def heads_by_ids_for_write(
             for mid, row in (await pg_memory.heads_by_ids(org, namespace, ids)).items()
         }
     else:
-        heads = await _clickhouse_heads_by_ids(org, namespace, ids, ch=ch, strong=strong)
+        names, params = "namespace = {ns:String}", {"ns": namespace}
+        rows = await _clickhouse_rows_by_ids(org, ids, names, params, ch=ch, strong=strong)
+        heads = _newest_by_id(rows)
     return {given: heads[mid] for given, mid in canonical.items() if mid in heads}
 
 
-async def _clickhouse_heads_by_ids(
-    org: str, namespace: str, ids: list[str], *, ch: _CHClient | None, strong: bool
-) -> dict[str, MemoryRow]:
-    ch = ch or _default_client()
-    sequential = strong and read_your_writes_enabled()
-    located = await query_all_sliced(
-        ch,
-        _LOCATE_IDS_SQL + (_SEQUENTIAL if sequential else ""),
-        {"ids": ids, "org": org, "ns": namespace},
-        "ids",
-    )
-    keys = sorted(
-        {
-            (org, namespace, r["agent"], r["user_id"], r["session_id"], r["memory_key"])
-            for r in located
-        }
-    )
-    rows = await memory_rows_by_identity_keys(keys, ch=ch, sequential=sequential)
-    # An id found under two keys (a restore) answers with its newer head. A key whose head
-    # is another id's row is that id's head; `heads_by_ids` keeps only the ids asked.
+def _canonical_ids(memory_ids: Sequence[str]) -> dict[str, str]:
+    """Each spelling of `memory_ids` that is a UUID -> the id."""
+    canonical: dict[str, str] = {}
+    for mid in map(str, memory_ids):
+        try:
+            canonical[mid] = str(UUID(mid))
+        except ValueError:
+            continue
+    return canonical
+
+
+def _newest_by_id(rows: Iterable[MemoryRow]) -> dict[str, MemoryRow]:
+    """Each id's newest of `rows`: an id found under two keys (a restore), or under a
+    namespace and its derived shadow (a labelled write whose retirement of the other
+    version failed), answers with its newer head. A key whose head is another id's row is
+    that id's head; the callers keep only the ids asked."""
     heads: dict[str, MemoryRow] = {}
-    for row in rows.values():
+    for row in rows:
         mid = str(row.memory_id)
         if mid not in heads or row.version > heads[mid].version:
             heads[mid] = row
     return heads
+
+
+async def _clickhouse_rows_by_ids(
+    org: str,
+    ids: list[str],
+    names: str,
+    params: dict[str, Any],
+    *,
+    ch: _CHClient | None,
+    strong: bool,
+) -> list[MemoryRow]:
+    """The head of each identity key any version of `ids` was written under in the
+    namespaces `names` holds (a term over `namespace`, its values bound in `params`)."""
+    ch = ch or _default_client()
+    sequential = strong and read_your_writes_enabled()
+    located = await query_all_sliced(
+        ch,
+        _LOCATE_IDS_SQL.replace("/*names*/", names) + (_SEQUENTIAL if sequential else ""),
+        {"ids": ids, "org": org, **params},
+        "ids",
+    )
+    keys = sorted(
+        {
+            (org, r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"])
+            for r in located
+        }
+    )
+    return list((await memory_rows_by_identity_keys(keys, ch=ch, sequential=sequential)).values())
 
 
 async def memory_rows_by_identity_keys(
