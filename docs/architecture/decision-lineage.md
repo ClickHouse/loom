@@ -826,8 +826,11 @@ sha256 of it, the document's `doc_id`, the kind (`privacy` or `restorable`), the
 the state, the source's name, the item's type and time, the numbers of the holds that
 deferred it, the change, rule and pass that wrote it, how the removal was decided
 (below), and on a privacy record written `removed` the version of the head its removal
-read (`removed_version`; 0 when it read none, and on every other record). No title and no
-text. After a restore, `loom reconcile` compares a document head with that version
+read (`removed_version`; 0 when it read none, and on every other record). A record a
+hold's release marks `removed` over a deleted head holds that head's version when the
+head carries the document the record names; with no head, or a head of another document,
+it keeps what it held. No title and no text. After a restore, `loom reconcile` compares a
+document head with that version
 ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). A record
 moves `candidate` to `removed` to `purged`, `candidate` to `cancelled`, and from an open
 state or `removed` to `deferred` while a hold covers its document; `set_state` refuses

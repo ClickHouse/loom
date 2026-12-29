@@ -757,11 +757,12 @@ async def _remove_for_privacy(
     """Remove for privacy the documents of `records`: a live head through `privacy_remove`
     (which reuses the open record, with how it was decided, and keeps a document held
     since), a deleted or absent one by its record alone (the purge purges it, checking
-    holds again), each with the row it was judged by (`sources`, by name and cause). A
-    record written before records named a mechanism takes its cause's. Under the Postgres
-    authority the step is refused (`HeadUnpublished` or `HeadMoved`, 409) before it marks
-    a record removed by the record alone while its address has a head above the row the
-    facts read answered, or a head and no row there."""
+    holds again; the record of a deleted head that carries the document it names holds
+    that head's version), each with the row it was judged by (`sources`, by name and
+    cause). A record written before records named a mechanism takes its cause's. Under
+    the Postgres authority the step is refused (`HeadUnpublished` or `HeadMoved`, 409)
+    before it marks a record removed by the record alone while its address has a head
+    above the row the facts read answered, or a head and no row there."""
     if not records:
         return
     facts = await document_state.head_facts(org, namespace, [r.source_uri for r in records])
@@ -773,7 +774,9 @@ async def _remove_for_privacy(
         else:
             live[(r.source_name, r.cause, r.rule_id, r.change_id)].append(r.source_uri)
     await document_removals.refuse_unpublished(org, namespace, [r.source_uri for r in gone], facts)
-    written = await document_removals.set_state(org, namespace, gone, "removed", pass_id=pass_id)
+    written = await document_removals.set_state(
+        org, namespace, gone, "removed", pass_id=pass_id, heads=facts
+    )
     result.released += len(written)
     for (name, cause, rule_id, change_id), uris in live.items():
         src = sources.get((name, cause))
