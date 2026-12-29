@@ -20,7 +20,7 @@ from server.auth import aliases, authz, consent, fail_closed, machines, org_view
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView
-from server.core import admission, ch
+from server.core import admission, ch, request_work
 from server.core.admission import PayloadTooLargeError
 from server.core.ch_params import FIELD_BYTES
 from server.core.errors import (
@@ -190,7 +190,7 @@ def failing_shares(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     async def tree(org: str) -> Any:
         raise RuntimeError("collection tree unreadable")
 
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(org_view, "org_wide_view", ORG_WIDE_VIEW)
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", nothing_hidden)
     monkeypatch.setattr(auth_context, "repositories_hidden", nothing_hidden)
@@ -437,7 +437,7 @@ async def test_a_view_read_that_raises_keeps_a_failure_noted_before_it(
     async def outage(auth: AuthInfo, org: str, **_: Any) -> OrgWideView | None:
         raise BackendUnavailableError("the grant store is away")
 
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(org_view, "org_wide_view", outage)
     with pytest.raises(BackendUnavailableError):
         await org_view.org_wide_view_read(_person(), "acme")

@@ -77,6 +77,7 @@ NO_PROPOSALS = {
     "rejected_7d": 0,
     "accepted_30d": 0,
     "rejected_30d": 0,
+    "decided_unavailable": "",
     "overridden_30d": 0,
     "overridden_since": None,
     "overridden_unavailable": "",
