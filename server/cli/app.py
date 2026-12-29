@@ -15,6 +15,7 @@ from server.cli.authority_migrate import add_parser as _add_authority_parser
 from server.cli.backup import _add_backup_parser
 from server.cli.cell import _add_cell_parser
 from server.cli.compliance_chain import add_parser as _add_compliance_parser
+from server.cli.content import _add_content_parser
 from server.cli.dispatch import run_parsed
 from server.cli.doctor import (
     _DOCTOR_HELP,
@@ -365,6 +366,7 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_restore_cleanup_parser,
     _add_governance_journal_parser,
     _add_backup_parser,
+    _add_content_parser,
     _add_restore_drill_parser,
     _add_upgrade_parser,
     _add_authority_parser,

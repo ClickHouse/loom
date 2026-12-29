@@ -631,11 +631,15 @@ async def _audit_high_history(
     guard: HistoryGuard,
     decided: decision_history.DecisionHistory,
     namespace: str,
+    governed_by: str = "",
 ) -> None:
     """Every served version of a row with any 'high' version is audited under `namespace`,
     as memory.get audits the head: the version before a sweep labelled the row holds the
     same value unlabelled. So is every decision version of such a row whose statement is
-    served, on the page's rows or not (`decision_history.audit_subjects`)."""
+    served, on the page's rows or not (`decision_history.audit_subjects`). `governed_by`:
+    the item of `input`'s namespace, a mirror, that a per-item decision read there governs
+    from, which each subject names so only a reader that item's list admits is served it
+    (`audit_label.per_item_field`)."""
     import server.memory.store as memory_repo
 
     high_ids = {str(r.memory_id) for r in rows if r.sensitivity == "high"}
@@ -649,12 +653,13 @@ async def _audit_high_history(
         # a redacted or withheld version served no value
         if str(r.memory_id) in high_ids and r.redacted_at is None and not guard.withholds(r)
     ]
+
     audited: list[dict[str, Any]] = [
         {
             "memory_key": input.memory_key,
             "memory_id": str(r.memory_id),
             "version": r.version,
-            **audit_label.subject_field(r),
+            **audit_label.per_item_field(r, namespace, input.namespace, governed_by),
         }
         for r in served
     ]
@@ -662,7 +667,7 @@ async def _audit_high_history(
         named = {r.version for r in served if str(r.memory_id) == decided.memory_id}
         # a version's subject carries the label of the row its versions are served under
         head = next(r for r in rows if str(r.memory_id) == decided.memory_id)
-        labels = audit_label.subject_field(head)
+        labels = audit_label.per_item_field(head, namespace, input.namespace, governed_by)
         audited += [
             {**subject, **labels}
             for subject in decision_history.audit_subjects(input.memory_key, decided, named)
@@ -719,11 +724,12 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     per-item decision's key the namespace holds no revision of (`_holds_revision`), on
     any page and in any period, is then read in the namespace's mirror once the list of
     the item it governs from admits the caller now (`decision_mirror.by_key`), its cursor
-    bound to the call as sent, audited under the namespace, with `access: per_item`, and
-    its sources named by that item alone (`decision_history.versions`); a refused one
-    answers as the namespace's answer. The namespace's revision is read before the mirror
-    is asked, since admitting the mirror's copy marks the answer `mirrored` and notes its
-    item as served: a key the namespace holds does neither.
+    bound to the call as sent, audited under the namespace naming that item, with
+    `access: per_item`, and its sources named by that item alone
+    (`decision_history.versions`); a refused one answers as the namespace's answer. The
+    namespace's revision is read before the mirror is asked, since admitting the mirror's
+    copy marks the answer `mirrored` and notes its item as served: a key the namespace
+    holds does neither.
     """
     out = await _memory_history(input)
     if (
@@ -770,7 +776,8 @@ async def _memory_history(
     """`handle_memory_history` of the namespace's rows. `sent`: the call as sent, when
     `input` reads its rows in a per-item decision's mirror: the page's cursor is bound to
     it and its sensitive reads are audited under its namespace. `governed_by`: the item of
-    that mirror the decision governs from, the one document its sources are named by."""
+    that mirror the decision governs from, the one document its sources are named by and
+    the item its sensitive reads' audit rows name."""
     from contextlib import nullcontext
 
     import server.memory.store as memory_repo
@@ -842,7 +849,7 @@ async def _memory_history(
             decided = await decision_history.versions(
                 input.org, input.namespace, input.memory_key, listed, guard, item=governed_by
             )
-    await _audit_high_history(input, listed, guard, decided, asked.namespace)
+    await _audit_high_history(input, listed, guard, decided, asked.namespace, governed_by)
     # A row a revision names in `conflict_with` that the caller may not read is not named,
     # as conflicts.list leaves it out.
     readable = await conflicts_repo.ids_in_scope(
