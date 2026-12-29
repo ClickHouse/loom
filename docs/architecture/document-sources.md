@@ -5626,12 +5626,18 @@ declaration or stamp decides without it; the `access_rule` a list or an inspect 
 reads them through `catalog_admin.cards_of`, which notes `cards_unread` in `degraded`
 instead, and its `acknowledgement_needed`, whether the source needs the acknowledgement as
 it stands (`collection_wide_ack.needs`, the card counted), so the source card names the
-declaration of `none` that ends a stamp nothing needs now only where it is false. An
-assignment drops the due stamp of a source still read collection-wide that needs neither
-an acknowledgement nor a declaration only on a person's call over HTTP
-(`_unneeded_cleared`, `document_rules.person_over_http`): the same assignment sent again
-by a bot, a service account or an agent over MCP keeps it, so only a person ends a
-withhold. An older build (N-1) ignores the report (an extra key of the commit's model) and
+declaration of `none` that ends a stamp nothing needs now only where it is false. It is
+false only for a source assigned to a worker that needs the acknowledgement for none of
+its declaration, a mapped spec or its card's mail or ignored access columns: one that
+lacks nothing but a declaration, or holds only an acknowledgement or a due stamp nothing
+needs now. An assignment drops the due stamp of a source that needs neither an
+acknowledgement nor a declaration only on a person's call over HTTP (`_unneeded_cleared`,
+`document_rules.person_over_http`): the same assignment sent again by a bot, a service
+account or an agent over MCP keeps it, so only a person ends a withhold. A switch to
+`mirrored` keeps it on those calls too: the stamp withholds nothing there
+(`exposure.takes_ack`), and a bot's later switch back to namespace access, which needs no
+acknowledgement, would otherwise store the source served with no person having acted.
+An older build (N-1) ignores the report (an extra key of the commit's model) and
 never reads the column, which `rmt_carry` keeps through its card writes; its assignment or
 declaration can clear a stamp, and N's next commit stores it again.
 

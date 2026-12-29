@@ -4,6 +4,7 @@ grant that widens an acknowledged source renews it."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -12,8 +13,10 @@ from typing import Any, cast
 
 import pytest
 
+from server.auth.context import caller_in
+from server.auth.jwt import AuthInfo
 from server.clients import _vendor, notion
-from server.core import governance_fields
+from server.core import governance_fields, request_work
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -23,13 +26,26 @@ from server.core.errors import (
     ValidationError,
 )
 from server.identity.app.collection_readers import Readers, Widened
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceInspectInput,
+    KnowledgeSourceListInput,
+    KnowledgeSourceWorkerAssignPreviewInput,
+)
+from server.knowledge.app import assigned_sources
 from server.knowledge.app import collection_wide_ack as cwa
+from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import exposure
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds import ExposureRoot
 from server.knowledge.domain.mail_guard import SHAPE, MailConfig
 from server.knowledge.domain.mcp_worker_source import WorkerSourceHistory
 from server.knowledge.domain.sources import KnowledgeSource
+from server.observability import invocation
+from tests.unit.principals import acting_as, principal
+from tests.unit.test_assigned_source import HOME, HOST, ORG, _assign, _body, _Registry
+from tests.unit.test_assigned_source import registry as registry  # the fixture
+from tests.unit.test_assigned_switch_plan import MIRROR, _World
+from tests.unit.test_assigned_switch_plan import world as world  # the fixture
 
 _PERMS = {"document_permissions": "N"}
 # A mail source's card fields: one mailbox, and the same with a second one added.
@@ -1323,8 +1339,6 @@ async def test_an_assignment_resending_its_declaration_keeps_the_sources_state(
     of the namespace then reads the source with no acknowledgement, drops it."""
     from types import SimpleNamespace
 
-    from server.knowledge.app import assigned_sources
-
     _gate(monkeypatch, person=False, keeping=True)
     acked = _assigned(
         collection_wide_ack={"at": "2026-01-01T00:00:00+00:00", "reader_count": 3},
@@ -1365,75 +1379,218 @@ async def test_an_assignment_resending_its_declaration_keeps_the_sources_state(
     assert after.row.upstream_rights["value"] == "none"
 
 
-async def test_only_a_persons_assignment_ends_a_withhold_its_card_no_longer_needs(
-    monkeypatch: pytest.MonkeyPatch,
+# A source assigned to a worker that declares `none` and was withheld for what its card
+# said, ignored access columns its worker reports reading again: its card now says
+# nothing that needs the acknowledgement.
+_RIGHTS_NONE = {"value": "none", "at": "2026-01-01T00:00:00+00:00"}
+
+
+def _withheld_none(registry: _Registry, registrant: str = HOST) -> KnowledgeSource:
+    """The source `_assign` made, declared `none` and past its deadline, managed by
+    `registrant`, stored as the registry's row."""
+    row = exposure.with_ack(registry.rows["notes"], ack={}, rights=_RIGHTS_NONE, due=_PAST)
+    registry.rows["notes"] = replace(row, registrant_subject=registrant, created_by=registrant)
+    assert cwa.withheld(registry.rows["notes"])
+    return registry.rows["notes"]
+
+
+def _person(**claims: Any) -> AuthInfo:
+    return principal(
+        "admin", subject="ana@example.com", namespaces=(HOME,), service_account=False, **claims
+    )
+
+
+# Callers of an assignment: whose token, and the transport it comes over.
+_CALLERS = {
+    "bot": (_person(act="sa:acme:helper", delegation_id="consent-1"), "http"),
+    "service account": (principal("admin", subject="sa:acme:sync", namespaces=(HOME,)), "http"),
+    "person over MCP": (_person(), "mcp"),
+    "person over HTTP": (_person(), "http"),
+}
+
+
+def _over(transport: str, op: str) -> Any:
+    if transport == "mcp":
+        return invocation.mcp_call({}, {}, op, toolset="core")
+    return invocation.http_call({}, op)
+
+
+def _as_caller(auth: AuthInfo, transport: str, handler: Any, body: Any) -> Any:
+    """`handler` answering `body` for `auth` over `transport`."""
+
+    async def call() -> Any:
+        request_work.begin()
+        with acting_as(auth), _over(transport, "knowledge.source.worker_assign"):
+            return await handler(body)
+
+    return asyncio.run(call())
+
+
+def _subject_of(auth: AuthInfo) -> str:
+    with acting_as(auth):
+        return caller_in(auth.org)
+
+
+def test_only_a_persons_assignment_ends_a_withhold_its_card_no_longer_needs(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an unchanged re-send of the assignment of a source withheld for ignored
     access columns, whose worker reports reading them again, ends the withhold for a
     caller who is no person over HTTP: a bot reading as a person, a service account, or a
     person's token over MCP. The source stays withheld, nothing is written and nothing is
-    refused, as the preview states; the same re-send by a person over HTTP drops the
-    stamp."""
-    from types import SimpleNamespace
+    refused, as the preview states; the same re-send by a person over HTTP stores the
+    source with no stamp. Driven through the assignment and its preview over the
+    registry's stored row."""
 
-    from server.auth.context import current_auth_var
-    from server.auth.jwt import AuthInfo
-    from server.knowledge.app import assigned_sources
-    from server.observability import invocation
-    from server.operations.base import Role
+    async def kept() -> bool:
+        return True
+
+    resumed: list[str] = []
+
+    async def request_turn_after(src: KnowledgeSource) -> None:
+        resumed.append(src.registrant_subject)
+
+    monkeypatch.setattr(cwa, "keeping", kept)
+    monkeypatch.setattr(source_ops, "request_turn_after", request_turn_after)
+    _assign()
+    preview = KnowledgeSourceWorkerAssignPreviewInput(**_body().model_dump())
+    for who, (auth, transport) in _CALLERS.items():
+        _withheld_none(registry, _subject_of(auth))
+        written = len(registry.written)
+        shown = _as_caller(
+            auth, transport, assigned_sources.handle_knowledge_source_worker_assign_preview, preview
+        )
+        out = _as_caller(
+            auth, transport, assigned_sources.handle_knowledge_source_worker_assign, _body()
+        )
+        stored = registry.rows["notes"]
+        person = who == "person over HTTP"
+        assert (out.changed, out.applied) == (person, []), who
+        assert len(registry.written) == written + person, who
+        assert stored.ack_due_at == ("" if person else _PAST), who
+        assert cwa.withheld(stored) is not person, who
+        assert shown.access_rule.acknowledgement == (None if person else "withheld"), who
+    # The withhold's end asks for the full turn that sends what it kept out.
+    assert resumed == ["ana@example.com"]
+
+
+def test_a_bots_switch_to_mirrored_and_back_keeps_the_withhold(
+    registry: _Registry, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a bot ends the withhold of a source its card no longer needs in two
+    calls: a switch to `mirrored`, where the stamp withholds nothing, that drops it, then
+    a confirmed switch back to namespace access, which needs no acknowledgement and so
+    stores the source as it stands. Both switches keep the stamp, and the source is
+    withheld again once read collection-wide."""
 
     async def kept() -> bool:
         return True
 
     monkeypatch.setattr(cwa, "keeping", kept)
-    rights = {"value": "none", "at": "2026-01-01T00:00:00+00:00"}
-    withheld = _assigned(upstream_rights=rights, ack_due_at=_PAST)
-    assert cwa.withheld(withheld)
-    plan = assigned_sources._Plan("wiki", withheld, created=False, changed=False, held=withheld)
-    resent: Any = SimpleNamespace(upstream_rights="none", collection_wide_ack=None)
-    # The card records the honoured access columns before and after the call.
-    card = cwa.CardSays()
+    world.mirror = MIRROR
+    _assign()
+    for auth in (_CALLERS["bot"][0], _CALLERS["service account"][0]):
+        _withheld_none(registry, _subject_of(auth))
+        narrowed = _as_caller(
+            auth,
+            "http",
+            assigned_sources.handle_knowledge_source_worker_assign,
+            _body(access="mirrored", permission_lag_bound_s=7200),
+        )
+        assert narrowed.switch == "narrow"
+        stored = registry.rows["notes"]
+        assert (stored.access, stored.ack_due_at) == (domain.MIRRORED_ACCESS, _PAST)
+        assert cwa.state(stored) is None  # a mirrored source is withheld by no stamp
+        registry.queue.clear()  # the narrowing's retirement of the namespace copies ran
+        preview = KnowledgeSourceWorkerAssignPreviewInput(**_body(access="namespace").model_dump())
+        confirmed = _as_caller(
+            auth, "http", assigned_sources.handle_knowledge_source_worker_assign_preview, preview
+        )
+        assert confirmed.switch == "widen"
+        widened = _as_caller(
+            auth,
+            "http",
+            assigned_sources.handle_knowledge_source_worker_assign,
+            _body(access="namespace", preview_sha256=confirmed.preview_sha256),
+        )
+        assert widened.switch == "widen"
+        stored = registry.rows["notes"]
+        assert (stored.access, stored.ack_due_at) == (domain.NAMESPACE_ACCESS, _PAST)
+        assert cwa.withheld(stored)
+        registry.queue.clear()
 
-    def token(subject: str = "ana@example.com", **claims: Any) -> AuthInfo:
-        base: dict[str, Any] = {
-            "subject": subject,
-            "org": "acme",
-            "namespaces": ("docs",),
-            "roles": (Role.ADMIN,),
-            "is_service_account": False,
-        }
-        return AuthInfo(**{**base, **claims})
 
-    def over(transport: str) -> Any:
-        op = "knowledge.source.worker_assign"
-        if transport == "mcp":
-            return invocation.mcp_call({}, {}, op, toolset="core")
-        return invocation.http_call({}, op)
+def test_the_access_rule_states_whether_the_source_needs_the_acknowledgement(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the source list, inspect or an assignment's preview answers
+    `acknowledgement_needed` other than as the source needs the acknowledgement as it
+    stands, its card counted: true for a withheld source declared `none` whose card says
+    its table profile ignores the access columns, false for one whose card says it reads
+    them, which the source card offers the declaration of `none` for, and None for a
+    source that takes no acknowledgement."""
+    from server.knowledge.store import catalog as catalog_store
+    from server.knowledge.store import sources as source_store
 
-    callers = {
-        "bot": (token(act="sa:acme:helper", delegation_id="consent-1"), "http"),
-        "service account": (token("sa:acme:sync", is_service_account=True), "http"),
-        "person over MCP": (token(), "mcp"),
-        "person over HTTP": (token(), "http"),
-    }
-    for who, (auth, transport) in callers.items():
-        bound = current_auth_var.set(auth)
-        try:
-            with over(transport):
-                after, registered = await assigned_sources._acknowledged(
-                    plan, resent, card=card, held_card=card
-                )
-                carried = assigned_sources._carried(plan)
-                shown = await assigned_sources._as_stored(
-                    plan, carried, carried, card=card, held_card=card
-                )
-        finally:
-            current_auth_var.reset(bound)
-        person = who == "person over HTTP"
-        assert registered.applied == [], who
-        assert (after.changed, cwa.withheld(after.row)) == (person, not person), who
-        assert after.row.ack_due_at == ("" if person else _PAST), who
-        assert cwa.withheld(shown) is not person, who
+    async def readers(org: str, namespace: str, **_: Any) -> Readers:
+        return Readers(frozenset({"ann", "bo"}))
+
+    async def declarers(org: str, namespace: str, wanted: Any, **_: Any) -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(cwa.collection_readers, "readers", readers)
+    # The list and inspect read who made the declaration from the audit log.
+    monkeypatch.setattr(registry, "Declaration", source_store.Declaration, raising=False)
+    monkeypatch.setattr(registry, "declarers", declarers, raising=False)
+    _assign()
+    # What the stored card records of the table profile's access columns.
+    said = {"acl_columns": ""}
+
+    def card(source_id: str) -> Any:
+        return catalog_store.card_row(
+            None,
+            ORG,
+            HOME,
+            "notes",
+            source_id=source_id,
+            changes=dict(said),
+            actor=HOST,
+            version=1,
+        )
+
+    async def shown_cards(org: str, namespace: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {(name, source_id): card(source_id) for name, source_id in keys}
+
+    async def cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {(ns, key, source_id): card(source_id) for ns, key, source_id in keys}
+
+    monkeypatch.setattr(catalog_store, "read_shown_cards", shown_cards)
+    monkeypatch.setattr(catalog_store, "read_cards", cards)
+
+    async def rules() -> list[Any]:
+        with acting_as(principal("admin", subject=HOST, namespaces=(HOME,))):
+            listed = await source_ops.handle_knowledge_source_list(
+                KnowledgeSourceListInput(org=ORG, namespace=HOME)
+            )
+            inspected = await source_ops.handle_knowledge_source_inspect(
+                KnowledgeSourceInspectInput(org=ORG, namespace=HOME, name="notes")
+            )
+            previewed = await assigned_sources.handle_knowledge_source_worker_assign_preview(
+                KnowledgeSourceWorkerAssignPreviewInput(**_body().model_dump())
+            )
+        return [listed.sources[0].access_rule, inspected.access_rule, previewed.access_rule]
+
+    def answered(acl_columns: str) -> set[tuple[Any, Any]]:
+        """The acknowledgement and `acknowledgement_needed` the three answers state."""
+        said["acl_columns"] = acl_columns
+        return {(r.acknowledgement, r.acknowledgement_needed) for r in asyncio.run(rules())}
+
+    held = _withheld_none(registry)
+    for acl_columns, needed in (("ignore", True), ("use", False), ("", False)):
+        assert answered(acl_columns) == {("withheld", needed)}, acl_columns
+    # Its stamp gone, it takes no acknowledgement.
+    registry.rows["notes"] = exposure.with_ack(held, due="")
+    assert answered("use") == {(None, None)}
 
 
 async def test_an_assignment_adding_mail_to_a_held_source_asks_for_the_acknowledgement(
@@ -1444,8 +1601,6 @@ async def test_an_assignment_adding_mail_to_a_held_source_asks_for_the_acknowled
     person's call is refused once every live process keeps acknowledgements, and a bot's
     is stored due. Mail the source held already asks nothing again."""
     from types import SimpleNamespace
-
-    from server.knowledge.app import assigned_sources
 
     held = _assigned(upstream_rights={"value": "none", "at": "2026-01-01T00:00:00+00:00"})
     plan = assigned_sources._Plan("wiki", held, created=False, changed=False, held=held)
@@ -1479,8 +1634,6 @@ async def test_an_assignment_adding_a_root_asks_for_the_acknowledgement_again(
     without the new hash is refused and a bot's is stored due. One that removes an item
     asks nothing."""
     from types import SimpleNamespace
-
-    from server.knowledge.app import assigned_sources
 
     ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
     rights = {"value": "per_item", "at": "2026-01-01T00:00:00+00:00"}
@@ -1534,8 +1687,6 @@ async def test_an_assignments_preview_states_the_acknowledgement_its_write_store
     whose declaration of `none` drops it. An assignment that changes neither keeps
     `ok`."""
     from types import SimpleNamespace
-
-    from server.knowledge.app import assigned_sources
 
     async def previewed(
         plan: Any, rights: str | None = None, mail: MailConfig | None = None
@@ -1594,7 +1745,6 @@ async def test_an_assignment_reads_the_held_card_when_the_call_read_no_card(
     the access columns its worker reported ignored, as none, so a re-send drops the
     acknowledgement they take, or when it reads a card for a source it makes or one the
     call read already."""
-    from server.knowledge.app import assigned_sources
 
     reads: list[str] = []
 
@@ -1946,8 +2096,6 @@ async def test_an_assignment_counts_ignored_access_columns_beside_the_mail_it_wr
     need one."""
     from types import SimpleNamespace
 
-    from server.knowledge.app import assigned_sources
-
     declined = _assigned(upstream_rights={"value": "none"})
     plan = assigned_sources._Plan("wiki", declined, created=True, changed=True)
     card: Any = {"mail": _HELP.as_json(), "acl_columns": "ignore"}
@@ -2020,8 +2168,6 @@ async def test_a_mapped_spec_takes_no_upstream_rights(
     one to such a source unrefused."""
     from types import SimpleNamespace
 
-    from server.knowledge.app import assigned_sources
-
     made = assigned_sources._Plan("wiki", _mapped(), created=True, changed=True)
     sent: Any = SimpleNamespace(upstream_rights="none", collection_wide_ack=None)
     _gate(monkeypatch, person=False, keeping=True)
@@ -2055,8 +2201,6 @@ async def test_an_assignment_adding_a_mailbox_asks_for_the_acknowledgement_again
     keeps acknowledgements, due with no deadline and the acknowledgement dropped before
     that, as a preview states. One that removes a mailbox asks nothing."""
     from types import SimpleNamespace
-
-    from server.knowledge.app import assigned_sources
 
     ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
     rights = {"value": "none", "at": "2026-01-01T00:00:00+00:00"}

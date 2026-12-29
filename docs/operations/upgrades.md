@@ -2286,9 +2286,9 @@ source](../features/knowledge.md#acknowledging-a-collection-wide-source)). Serve
 workers upgrade in either order. A table source read collection-wide that declares
 `upstream_rights: none` while its profile sets `acl_columns: ignore` takes no
 acknowledgement until its worker reports that, so it is withheld from the first commit of
-an upgraded worker to an upgraded server until an admin acknowledges it with **Renew** on
-its card; `loom worklist --namespace <ns> --kind acknowledgement_due` lists it. To keep
-such a source serving, declare it `per_item` before its worker is upgraded, which stores
+an upgraded worker to an upgraded server until a person with the admin role acknowledges
+it with **Renew** on its card; `loom worklist --namespace <ns> --kind acknowledgement_due`
+lists it. To keep such a source serving, declare it `per_item` before its worker is upgraded, which stores
 the acknowledgement with the declaration: a person with the admin role runs
 `loom knowledge source update --namespace <ns> --name <source> --upstream-rights per_item --dry-run`,
 then the same command without `--dry-run` and with `--collection-wide-ack` and the printed

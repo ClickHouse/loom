@@ -1318,9 +1318,10 @@ the administrator who approves the profile approves them too.
   period, before any copy of the turn lands, until a person acknowledges it
   ([acknowledging a collection-wide source](../features/knowledge.md#acknowledging-a-collection-wide-source)).
   A source that declares `none` takes no acknowledgement before that first report, so once
-  its worker runs a build that sends it, an admin acknowledges the withheld source with
-  **Renew** on its card. Declaring `per_item` beforehand stores the acknowledgement with
-  the declaration instead, and nothing is withheld: a person with the admin role runs
+  its worker runs a build that sends it, a person with the admin role acknowledges the
+  withheld source with **Renew** on its card. Declaring `per_item` beforehand stores the
+  acknowledgement with the declaration instead, and nothing is withheld: a person with the
+  admin role runs
   `loom knowledge source update --namespace <ns> --name <source> --upstream-rights per_item --dry-run`,
   then the same command without `--dry-run` and with `--collection-wide-ack` and the
   printed hash (a service account's token is refused 403 `person_only`), or a person who

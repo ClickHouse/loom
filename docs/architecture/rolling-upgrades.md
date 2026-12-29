@@ -27284,8 +27284,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`_unneeded_cleared`, `collection_wide_ack.acknowledge`), and N stamps the source
       again at its next commit that N serves. On N only a person's call over HTTP clears a
       due stamp the card no longer needs: the same assignment sent again by a bot, a
-      service account or an agent over MCP is applied and keeps the stamp
-      (`_unneeded_cleared`), which N-1 would clear. N's access rule states in
+      service account or an agent over MCP is applied and keeps the stamp, as does their
+      switch of the source to `mirrored`, where the stamp withholds nothing, so their
+      switch back to namespace access finds the source withheld (`_unneeded_cleared`);
+      N-1 clears the stamp on each of those calls. N's access rule states in
       `acknowledgement_needed`, which N-1 leaves out, whether the source needs the
       acknowledgement as it stands, its card counted, and N's source card names the
       declaration of `none` again, in place of Renew in its banner, only for a due source
@@ -27310,10 +27312,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       acknowledgement of a table source that declares `none` (an update's dry run 422
       `nothing_to_preview`, a hash 422 `nothing_to_acknowledge`), so from the mark such a
       source whose profile reads none of the access columns is withheld from that worker's
-      first commit until an admin renews it on its card; one declared `per_item`
-      beforehand holds the acknowledgement stored with that declaration, by an admin's
-      update with the dry run's hash (`collection_wide_ack.acknowledge`) or by a person's
-      assignment of a source that person assigned (`collection_wide_ack.register`), and
+      first commit until a person with the admin role renews it on its card; one declared
+      `per_item` beforehand holds the acknowledgement stored with that declaration, by
+      the update of a person with the admin role, sent with the dry run's hash
+      (`collection_wide_ack.acknowledge`), or by a person's assignment of a source that
+      person assigned (`collection_wide_ack.register`), and
       the report stamps nothing (`_unacknowledged`). Builds that cannot be read refuse
       such a commit, and such an update without a valid hash, with a retryable 503
       (`fleet_unread`), and nothing is written. N-1 reports
@@ -27355,8 +27358,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       one with no deadline getting the grace of N-1's next stamp pass; N reads the column
       again on the next upgrade. `tests/unit/test_collection_wide_ack.py` checks what
       needs the acknowledgement, the mark and an unread fleet for both stamps, the
-      mapped-spec grace, and that only a person's assignment clears a stamp the card no
-      longer needs, `tests/unit/test_source_worker_ops.py` the commit's report and the
+      mapped-spec grace, that only a person's assignment clears a stamp the card no
+      longer needs, a switch to `mirrored` and back included, and
+      `acknowledgement_needed` on the list, inspect and preview answers,
+      `tests/unit/test_source_worker_ops.py` the commit's report and the
       stored contract without it, `tests/unit/test_card_columns.py` and
       `tests/unit/test_catalog_store.py` the column through card writes and the dump,
       `tests/unit/test_mcp_person_fields.py` and `tests/unit/test_cli_knowledge_source.py`

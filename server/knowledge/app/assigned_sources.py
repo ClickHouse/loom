@@ -1254,13 +1254,14 @@ def _unneeded_cleared(
     """`row` less the acknowledgement and due stamp it holds when it needs neither an
     acknowledgement nor a declaration, its card saying it needs one (`by_card`) or not.
     Only a call a `person` makes over HTTP (`document_rules.person_over_http`) drops the
-    due stamp of a source still read collection-wide: a stamp withholds the source until a
-    person acts, so a bot's, a service account's or an agent's re-send of its assignment
-    leaves it as it stands. A source no longer read collection-wide drops it on any call."""
+    due stamp: a stamp withholds the source until a person acts, so a bot's, a service
+    account's or an agent's re-send of its assignment leaves it as it stands. A mirrored
+    source keeps it too, since it withholds nothing there (`exposure.takes_ack`), and a
+    call that switches the source back to namespace access would otherwise serve it with
+    no stamp and no person having acted."""
     if exposure.needs_ack(row, {}, by_card=by_card) or exposure.needs_declaration(row):
         return row
-    kept = not person and row.access == NAMESPACE_ACCESS
-    return exposure.with_ack(row, ack={}, due=None if kept else "")
+    return exposure.with_ack(row, ack={}, due="" if person else None)
 
 
 async def _as_stored(

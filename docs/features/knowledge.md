@@ -4334,7 +4334,7 @@ No acknowledgement can be given ahead of that first report to a table source tha
 `nothing_to_preview`, a hash sent answers 422 `nothing_to_acknowledge`, and its card
 offers no **Renew**. So once its worker runs a build that reports the access columns, such
 a source whose profile reads none of them is withheld from that worker's first commit
-until an admin acknowledges it with **Renew** on its card.
+until a person with the admin role acknowledges it with **Renew** on its card.
 `loom worklist --namespace <ns> --kind acknowledgement_due` lists it, as does the
 dashboard's Worklist card, and its card's banner says it is withheld. A source whose table
 holds access columns can instead be declared `per_item` beforehand, which stores the
@@ -4356,9 +4356,11 @@ held, or a grant widened it since), `declaration_due` (a worker source without
 `upstream_rights`) or `withheld` (past the deadline of either); it is absent for a source
 that takes none. `acknowledgement_due_at` carries the deadline of a source that is not
 `ok`, `acknowledgement_needed` whether it needs the acknowledgement as it stands (false
-for a worker source without a declaration, and for one whose due stamp nothing needs now,
-which only a declaration of `none` or a person's assignment ends), and for a worker source
-`upstream_rights` and `upstream_rights_at` carry its declaration and when it was made.
+only for a worker source that needs it for none of its declaration, a mapped spec or its
+card's mail or ignored access columns: one that lacks nothing but a declaration, and one
+whose due stamp nothing needs now, which only a declaration of `none` or a person's
+assignment ends), and for a worker source `upstream_rights` and `upstream_rights_at`
+carry its declaration and when it was made.
 List and inspect also say who made it, in `upstream_rights_by`, as the audit row of the
 update or assignment that stored it names the caller (absent when that row cannot be read,
 as after `LOOM_RETENTION_AUDIT_LOG_DAYS` ages it out; a read of the audit log that fails
@@ -4391,9 +4393,10 @@ period](#the-grace-period-of-a-due-source)). Removing items keeps the acknowledg
 `upstream_rights` sent to a source not assigned to a worker is refused 422
 `upstream_rights`, a dry run's too. A declaration of `none` that leaves the source needing
 no acknowledgement drops the one it held and its due stamp, a person's act; an assignment
-that removes its mail drops both on a person's call, and the acknowledgement alone on a
-bot's, a service account's or an agent's, which keeps the due stamp; one that narrows it to
-`mirrored` drops both on any call.
+that removes its mail, or narrows it to `mirrored`, drops both on a person's call, and the
+acknowledgement alone on a bot's, a service account's or an agent's, which keeps the due
+stamp. The stamp withholds nothing while the source is mirrored, and a later switch back
+to `namespace` finds it, so the source is withheld again until a person acts.
 
 A grant that adds a reader to a source and would raise its readers past the count its
 acknowledgement names renews it in the same call. The readers of an `everyone` grant and

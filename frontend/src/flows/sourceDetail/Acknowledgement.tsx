@@ -20,11 +20,11 @@ import { type AccessRule, readerPolicyShort, renewMessage } from "../../lib/know
  * role runs; one that has shows its declaration, who made it and when. A source running a
  * mapped spec declares nothing: Renew acknowledges it. A due source names its deadline in
  * a banner every reader sees, and one past it is withheld: the banner says it serves
- * nothing until an admin acts. One that declares `none` and whose rule says it needs no
- * acknowledgement now (`acknowledgement_needed`: its card no longer names mail or ignored
- * access columns) holds a stamp no Renew ends: its banner names the declaration of `none`
- * again, a person's act, and Renew says there is nothing to acknowledge. Any other source
- * shows no row.
+ * nothing until a person with the admin role acts. One that declares `none` and whose rule
+ * says it needs no acknowledgement now (`acknowledgement_needed`: its card no longer names
+ * mail or ignored access columns) holds a stamp no Renew ends: its banner names the
+ * declaration of `none` again, a person's act, and Renew says there is nothing to
+ * acknowledge. Any other source shows no row.
  */
 export function Acknowledgement({
   org,
@@ -119,7 +119,7 @@ function bannerWords(rule: AccessRule, withheld: boolean, declare: string, redec
     ? `its assigner declares its upstream rights in Edit assignment, or a person with the admin role runs \`${declare}\``
     : redeclare
       ? `a person with the admin role declares its upstream rights again with \`${redeclare}\``
-      : "an admin renews its acknowledgement";
+      : "a person with the admin role renews its acknowledgement";
   if (!withheld) {
     return `${undeclared ? "Declaration" : "Acknowledgement"} due by ${due}: from then it serves nothing until ${act}.`;
   }

@@ -101,7 +101,7 @@ describe("Acknowledgement", () => {
     card(due, false);
     expect(
       screen.getByText(
-        `Acknowledgement due by ${listTimeTitle(DUE)}: from then it serves nothing until an admin renews its acknowledgement.`,
+        `Acknowledgement due by ${listTimeTitle(DUE)}: from then it serves nothing until a person with the admin role renews its acknowledgement.`,
       ),
     ).toBeInTheDocument();
     cleanup();
@@ -120,7 +120,7 @@ describe("Acknowledgement", () => {
     card({ ...WIDE, acknowledged_at: null, acknowledgement: "withheld", acknowledgement_due_at: DUE }, false);
     expect(
       screen.getByText(
-        `Withheld since ${listTimeTitle(DUE)}: it serves nothing and syncs nothing new until an admin renews its acknowledgement.`,
+        `Withheld since ${listTimeTitle(DUE)}: it serves nothing and syncs nothing new until a person with the admin role renews its acknowledgement.`,
       ),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Renew" })).toBeNull();
@@ -148,7 +148,7 @@ describe("Acknowledgement", () => {
       acknowledgement_due_at: DUE,
     };
     card(withheld, true, vi.fn(), false);
-    expect(screen.getByText(/until an admin renews its acknowledgement/)).toBeInTheDocument();
+    expect(screen.getByText(/until a person with the admin role renews its acknowledgement/)).toBeInTheDocument();
     expect(screen.queryByText(/Upstream rights not declared/)).toBeNull();
     expect(screen.getByRole("button", { name: "Renew" })).toBeInTheDocument();
   });
@@ -180,7 +180,7 @@ describe("Acknowledgement", () => {
     ]) {
       cleanup();
       card(rule, true, vi.fn(), true);
-      expect(screen.getByText(/until an admin renews its acknowledgement\.$/)).toBeInTheDocument();
+      expect(screen.getByText(/until a person with the admin role renews its acknowledgement\.$/)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Renew" })).toBeInTheDocument();
     }
   });
