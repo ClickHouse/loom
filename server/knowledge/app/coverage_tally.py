@@ -24,6 +24,17 @@ which mark the tally. A shadow a read left out and no count settled marks it too
 audience. A leg that ranks those candidates beside its page hands them over with the page
 (`rank_withheld`); a search of several passes counts them once, after its last pass,
 against the page its passes serve together (`passes`).
+
+An assistant answer under an audience reads only its set, and its tool calls are requests
+of their own under its token, so no tool read cuts the namespaces the audience cut from
+the set: the answer holds them as its cut (`AnswerCut`) around each tool call
+(`carrying`), and a read of a request made with that token counts, beside its page and
+apart from its tally, the candidates of theirs that rank onto that page (`carried`,
+`rank_carried`, `note_carried`). Such a count serves, pools and notes nothing of the
+read's own: its label scopes note no served row, no per-item row and nothing on the read's
+tally, and a count that fails, is not sent or runs past the wait counts nothing and marks
+nothing (`apart`). Only the answer's coverage holds what it found, never a tool result its
+model reads.
 """
 
 from __future__ import annotations
@@ -36,6 +47,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from server.auth import reach
+from server.auth.context import current_auth
+from server.core import per_item_scope, request_work
 from server.core.ch import pool_has_room
 from server.core.read_envelope import WithheldReason
 from server.observability import degradations
@@ -139,6 +152,9 @@ class _Ranking:
     page: tuple[float, ...]
     top_k: int
     reason: WithheldReason = "audience"
+    # The answer's cut the candidates are counted into (`rank_carried`), never the tally;
+    # None for a ranking of the request's own.
+    into: AnswerCut | None = None
 
 
 _passes: ContextVar[dict[_Leg, _Ranking] | None] = ContextVar(
@@ -196,10 +212,12 @@ def _count_ranked(rankings: list[_Ranking]) -> None:
     top_k = min(ranking.top_k for ranking in rankings)
     page = sorted((key for ranking in rankings for key in ranking.page), reverse=True)
     floor = page[top_k - 1] if 0 < top_k <= len(page) else float("-inf")
-    add_withheld(
-        rankings[0].reason,
-        {address for ranking in rankings for address, key in ranking.held if key >= floor},
-    )
+    found = {address for ranking in rankings for address, key in ranking.held if key >= floor}
+    into = rankings[0].into
+    if into is None:
+        add_withheld(rankings[0].reason, found)
+    else:
+        into.found.update(a for a in found if a[0] in into.names)
 
 
 def note_audience_uncounted() -> None:
@@ -222,6 +240,91 @@ def audience_uncounted() -> bool:
     tally; False without one."""
     tally = _tally.get()
     return tally is not None and tally.audience_uncounted
+
+
+@dataclass
+class AnswerCut:
+    """The namespaces an assistant answer's audience cut from its set (`AnswerSet.cut`),
+    each one its asker reads, and the candidates of theirs its tool reads ranked onto their
+    pages (`rank_carried`, `note_carried`). `token_id`: the answer token's id, the only
+    credential whose requests count them (`carried`)."""
+
+    org: str
+    token_id: str
+    names: tuple[str, ...]
+    found: set[Address] = field(default_factory=set)
+
+
+# The cut of the answer whose tool call runs inside `carrying`; None elsewhere.
+_answer_cut: ContextVar[AnswerCut | None] = ContextVar("loom_coverage_answer_cut", default=None)
+
+
+@contextmanager
+def carrying(cut: AnswerCut | None) -> Iterator[None]:
+    """Hold `cut` for the request made inside the block: an answer's tool call, which runs
+    in this process in a task that copies the block's context. None holds nothing."""
+    token = _answer_cut.set(cut)
+    try:
+        yield
+    finally:
+        _answer_cut.reset(token)
+
+
+def carried(org: str) -> tuple[str, ...]:
+    """The namespaces of the answer's cut a read of this request counts apart: those
+    `carrying` holds, for a request in `org` made with the answer's own token, under its
+    audience and an open tally; () for every other read."""
+    cut = _answer_cut.get()
+    if cut is None or cut.org != org or not cut.names or not counting() or not reach.narrowed():
+        return ()
+    auth = current_auth()
+    return cut.names if auth is not None and auth.token_id == cut.token_id else ()
+
+
+def rank_carried(
+    leg: str,
+    namespaces: Iterable[str],
+    held: Iterable[tuple[Address, float]],
+    page: Iterable[float],
+    top_k: int,
+) -> None:
+    """`rank_withheld` for candidates of the answer's cut a leg ranked beside its page:
+    counted into the answer's cut alone, never into a read's tally, after the passes of a
+    search end when it runs several (`passes`). Nothing outside `carrying`."""
+    cut = _answer_cut.get()
+    if cut is None:
+        return
+    ranking = _Ranking(tuple(held), tuple(page), top_k, into=cut)
+    pending = _passes.get()
+    if pending is None:
+        _count_ranked([ranking])
+    else:
+        # A leg of its own: the request's own candidates of the leg are counted apart.
+        pending[(f"{leg} answer_cut", "audience", tuple(namespaces))] = ranking
+
+
+def note_carried(addresses: Iterable[Address]) -> None:
+    """Count `addresses`, candidates of the answer's cut that ranked onto a read's page,
+    into the answer's cut alone, each once: never into a read's tally, so no reply counts
+    them. An address of a namespace outside the cut is not counted."""
+    cut = _answer_cut.get()
+    if cut is not None:
+        cut.found.update(a for a in addresses if a[0] in cut.names)
+
+
+@contextmanager
+def apart() -> Iterator[None]:
+    """Around a count of the answer's cut: the label scopes it loads note no row served
+    (`request_work.uncollected`), no per-item row left out (a per-item scope that carries
+    nothing out) and nothing on the read's open count, which a tally of the block's own
+    takes; and its degradation notes stay inside the block."""
+    with (
+        request_work.uncollected(),
+        per_item_scope.bound(per_item_scope.current(), carries=False),
+        collect(),
+        degradations.scoped(),
+    ):
+        yield
 
 
 def mirrors_unasked(namespaces: Iterable[str]) -> list[str]:

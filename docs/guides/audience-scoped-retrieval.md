@@ -278,6 +278,16 @@ An answer whose set holds a namespace with an active mirrored source carries
 `mirrored: true` under an audience too. Each answer echoes `audience`, `namespaces_read` and
 `namespaces_unread_count` ([answer sets](../architecture/answer-sets.md#audiences)).
 
+A named namespace the asker reads and the audience does not is still searched apart for
+the answer's coverage, never for its model: the documents and memories in it that would
+have ranked onto a search's page are counted under `coverage.withheld.audience`, and a
+live source in it reads the `live` leg as skipped for the audience. So
+`coverage.asker_note` tells the asker, and only the asker, that sources were left out; an
+asker whose extra namespaces hold nothing the audience lacks, or nothing that matched,
+gets no note. The text, its citations and every tool result the model reads stay as they
+are, and nothing names the namespace
+([what the audience cut](../architecture/answer-sets.md#what-the-audience-cut)).
+
 With `outbound_screen_enabled`, an answer whose audience reaches past its asker is
 screened before its first byte leaves, and withheld, with `screen_withheld` set, when the
 screen blocks it or cannot run

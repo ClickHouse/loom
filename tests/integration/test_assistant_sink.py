@@ -4,12 +4,14 @@ whose host context searches the answer's set before the model's one turn.
 
 An answer for a group, or for a person named by address, reads the results of its
 searches: each echoes the audience as the answer's token spells it and labels its items
-for it, so the answer's coverage counts nothing withheld for the audience, and nothing of
-a collection only the asker reads, or of another org's document with its own marker,
-reaches any surface. A collection whose settings carry a default label, which the group
-reads, is labelled `labelled` and read as the group by the search: its result is
-withheld whole and counted under `coverage.withheld.audience`, and the same answer to the
-asker alone counts none.
+for it, so no result is withheld, and nothing of a collection only the asker reads, or of
+another org's document with its own marker, reaches any surface. The asker's collection
+the audience does not read holds a document and a memory that match the question, so the
+answer's coverage counts them under `coverage.withheld.audience`, which tells the asker
+alone. A collection whose settings carry a default label, which the group reads, is
+labelled `labelled` and read as the group by the search: its result is withheld whole
+and counted under `coverage.withheld.audience`, and the same answer to the asker alone
+counts none.
 
 The test asks questions, so it runs only where `LOOM_TEST_ASSISTANT_OFFLINE=1` states
 that the server's assistant answers with its offline provider
@@ -99,8 +101,10 @@ def test_an_answer_for_a_group_or_a_person_reads_what_its_audience_reads(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
     """ana asks from K, naming S, which only she reads, and P, which everyone reads, for
-    the group `g` and for `bob` by address; both read K and P. Another org holds a
-    document of its own with a marker and the same words."""
+    the group `g` and for `bob` by address; both read K and P. S's document and memory
+    match the question, so the answer counts them withheld for the audience without
+    naming or quoting them. Another org holds a document of its own with a marker and the
+    same words."""
     world = audience_world(control_plane_url, mint_test_token, ch_client)
     other_org, marker = unique_org("sink-other"), f"zqsink{uuid.uuid4().hex[:10]}"
     holder = _session(mint_test_token, other_org, "ana", "writer")
@@ -117,9 +121,9 @@ def test_an_answer_for_a_group_or_a_person_reads_what_its_audience_reads(
         )
         out = answer.json()
         assert (out["audience"], out["namespaces_read"]) == (audience, [world.k, world.p]), out
-        # Each result echoed the audience as the answer's token spells it, and labelled
-        # its items for it: nothing was withheld for the audience.
-        assert _withheld(answer) is None, out.get("coverage")
+        # Each result echoed the audience as the answer's token spells it and labelled its
+        # items for it, so none was withheld; what S holds that matches is counted.
+        assert (_withheld(answer) or 0) >= 1, out.get("coverage")
         leaked = [h for h in (world.s, world.words[world.s], other, marker) if h in answer.text]
         assert not leaked, f"the answer for {audience} names {leaked}"
 

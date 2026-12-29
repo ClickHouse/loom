@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import functools
+import logging
 import math
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -22,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Protocol, TypedDict, get_args
 
 from server.core import ch_params, label_scope, leg_work, naming, ttl_cache
 from server.core.background import gather_or_cancel
-from server.core.ch import query_step_tag, set_query_tag, stops_when_cut
+from server.core.ch import pool_has_room, query_step_tag, set_query_tag, stops_when_cut
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
 from server.core.read_envelope import WithheldReason
@@ -56,9 +57,12 @@ from server.knowledge.store import documents, lexical, source_candidates
 from server.knowledge.store import vector_copy as copy_repo
 from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.knowledge.app.vector_index_read import ClusteredPage, GraphPage, Plan
+
+log = logging.getLogger(__name__)
 
 
 class _CHClient(Protocol):
@@ -420,7 +424,10 @@ async def hybrid_search(
     for both `coverage_tally.COUNT_WAIT_S` at most once it is read. A count not sent, or
     one that fails or runs past that wait, which stops it, leaves the page and the other
     count served, is noted `knowledge: audience_uncounted` and marks the tally
-    (`coverage_tally.count_beside`).
+    (`coverage_tally.count_beside`). Under an assistant answer's token the namespaces of
+    the answer's cut (`coverage_tally.carried`) are ranked beside the same way, in a count
+    of their own kept apart from the request's reply, whose chunks at or nearer than the
+    page's last hit go to the answer's cut alone (`_count_carried`).
     """
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
@@ -446,7 +453,8 @@ async def _ranked_by_vector(q: HybridSearchQuery, ch: _CHClient, record: bool) -
     page = _vector_page(
         dataclasses.replace(q, audience_withheld=(), counts_labels=False), ch, record
     )
-    if not q.audience_withheld and not q.counts_labels:
+    carried = _carried(q)
+    if not q.audience_withheld and not q.counts_labels and not carried:
         return await page
     slots = await _cut_slots(q) if q.audience_withheld else 0
     served = asyncio.ensure_future(page)
@@ -455,8 +463,61 @@ async def _ranked_by_vector(q: HybridSearchQuery, ch: _CHClient, record: bool) -
         counts.append(_count_cut(q, ch, served, slots))
     if q.counts_labels:
         counts.append(_count_labels(q, ch, served))
+    if carried:
+        cut = dataclasses.replace(q, audience_withheld=carried)
+        counts.append(_count_carried(cut, ch, served))
     await gather_or_cancel(*counts)
     return served.result()
+
+
+def _carried(q: HybridSearchQuery) -> tuple[str, ...]:
+    """The answer's cut a vector ranking of `q` counts apart (`coverage_tally.carried`), but
+    the namespaces it reads or counts as its own request's cut, at most
+    `knowledge_search_max_namespaces` of them."""
+    own = {*q.namespaces, *q.audience_withheld}
+    names = [ns for ns in coverage_tally.carried(q.org) if ns not in own]
+    return tuple(names[: settings.knowledge_search_max_namespaces])
+
+
+async def _count_carried(
+    cut: HybridSearchQuery, ch: _CHClient, page: Awaitable[list[ChunkHit]]
+) -> None:
+    """Count into the answer's cut, beside `page`, the chunks of `cut.audience_withheld`
+    at or nearer than its last hit, or every one `_cut_nearest` ranks when the page holds
+    fewer than `top_k`, each source once, against the pages of a search's passes merged
+    (`coverage_tally.rank_carried`). Read apart from the request's reply
+    (`coverage_tally.apart`), and sent only when the pool has a free slot for each of its
+    statements (`_cut_slots`). A count not sent, failed or still running
+    `coverage_tally.COUNT_WAIT_S` after the page is read counts nothing and marks nothing;
+    a page that raises stops it."""
+
+    async def nearest() -> list[ChunkHit] | None:
+        with coverage_tally.apart():
+            if not pool_has_room(await _cut_slots(cut)):
+                return None
+            return await _cut_nearest(cut, ch)
+
+    counting = asyncio.ensure_future(nearest())
+    try:
+        served = await page
+    except BaseException:
+        counting.cancel()
+        await asyncio.gather(counting, return_exceptions=True)
+        raise
+    try:
+        hits = await asyncio.wait_for(counting, coverage_tally.COUNT_WAIT_S)
+    except Exception as e:  # noqa: BLE001 — a count of the answer's cut must not touch the page it counts for
+        log.debug("knowledge.search: the answer's cut was not counted: %r", e)
+        return
+    if hits:
+        # The nearer ranks first: each key is the distance negated.
+        coverage_tally.rank_carried(
+            "semantic",
+            cut.namespaces,
+            [((h.namespace, h.source_uri), -h.distance) for h in hits],
+            [-h.distance for h in served],
+            int(cut.top_k),
+        )
 
 
 async def _count_cut(

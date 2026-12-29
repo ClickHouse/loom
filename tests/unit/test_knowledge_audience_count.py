@@ -11,7 +11,9 @@ together; a statement that does not rank (`search._where`) never reads them; and
 that fails, runs past the wait once the page is read or is not sent for want of a free
 pool slot, cut namespaces past the cap or in a named set, or an active mirrored or
 observed source in the namespaces a search reads for an audience, whose copies no count
-covers, mark the tally.
+covers, mark the tally. Under an assistant answer's token the answer's cut is ranked the
+same way beside the page and counted into the answer alone; a count of it that is not
+sent, fails or runs past the wait counts and marks nothing.
 
 A defect these fail on: a row of a cut namespace served, a cut namespace bound in an
 unranked read or a postings ranking, a postings ranking that takes a key set for them, a
@@ -31,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1139,3 +1142,96 @@ async def test_the_fan_out_names_the_cut_namespaces_of_its_kinds_up_to_its_cap(
     directory.asked.clear()
     assert await fanout._audience_cut("acme", ["k"], "collection", 10) == AudienceCut()
     assert directory.asked == []
+
+
+@pytest.fixture
+def answer_cut(monkeypatch: pytest.MonkeyPatch) -> coverage_tally.AnswerCut:
+    """An assistant answer's cut, `s` and `j`, held for requests made with its token
+    under its audience, which the request here is."""
+    monkeypatch.setattr(coverage_tally, "current_auth", lambda: SimpleNamespace(token_id="ans-1"))
+    monkeypatch.setattr(coverage_tally.reach, "narrowed", lambda: True)
+    return coverage_tally.AnswerCut("acme", "ans-1", ("s", "j"))
+
+
+async def test_the_answers_cut_is_ranked_beside_the_page_and_counted_into_the_answer_alone(
+    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut
+) -> None:
+    """A search an answer's tool call makes reads only the answer's set: the answer's cut
+    is ranked in a read of its own beside the page, and the documents at or nearer than
+    the page's last hit are counted into the answer's cut, never into the search's tally
+    or notes; a short page counts every one it ranked. Fails when a chunk of the cut is
+    served or counted where the search's reply would show it."""
+    _nothing_withheld(monkeypatch)
+    rows = (
+        _row("k", "a", 0.1),
+        _row("k", "b", 0.3),
+        _row("s", "doc/1", 0.2),
+        _row("s", "doc/2", 0.3),
+        _row("j", "doc/9", 0.5),
+    )
+    degradations.begin()
+    with coverage_tally.carrying(answer_cut), coverage_tally.collect() as tally:
+        page = await search.hybrid_search(_query(), ch=_Scans(*rows))
+    assert [(h.namespace, h.source_uri) for h in page] == [("k", "a"), ("k", "b")]
+    # The page's last hit is b (0.3): doc/1 and doc/2 are at or nearer, doc/9 past it.
+    assert answer_cut.found == {("s", "doc/1"), ("s", "doc/2")}
+    assert tally.counts() == {} and not tally.audience_uncounted
+    assert degradations.current() == []
+    # A page of a alone is short: doc/9 counts too, ranked among the cut's nearest two.
+    short = coverage_tally.AnswerCut("acme", "ans-1", ("s", "j"))
+    with coverage_tally.carrying(short), coverage_tally.collect():
+        await search.hybrid_search(_query(), ch=_Scans(rows[0], rows[2], rows[4]))
+    assert short.found == {("s", "doc/1"), ("j", "doc/9")}
+
+
+async def test_a_search_of_two_passes_counts_the_answers_cut_against_their_merged_page(
+    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut
+) -> None:
+    """The private pass's page of one is short, so on its own every chunk of the cut it
+    ranked would count; the public pass fills the page, and only the chunk at or nearer
+    than the merged page's last hit is counted, once both end."""
+    _nothing_withheld(monkeypatch)
+    ch = _Scans(
+        _row("k", "a", 0.1),
+        _row("p", "b", 0.2),
+        _row("p", "c", 0.4),
+        _row("s", "doc/1", 0.15),
+        _row("s", "doc/2", 0.3),
+    )
+    with coverage_tally.carrying(answer_cut), coverage_tally.collect() as tally:
+        with coverage_tally.passes():
+            await search.hybrid_search(_query(), ch=ch)
+            await search.hybrid_search(dataclasses.replace(_query(), namespaces=("p",)), ch=ch)
+            assert answer_cut.found == set(), "nothing is counted before the passes end"
+    assert answer_cut.found == {("s", "doc/1")} and tally.counts() == {}
+
+
+@pytest.mark.parametrize("broken", ["no_room", "fails", "slow"])
+async def test_a_count_of_the_answers_cut_not_sent_or_not_finished_counts_and_marks_nothing(
+    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut, broken: str
+) -> None:
+    """A count of the answer's cut sent into a full pool is not sent, and one that fails or
+    is still running after the wait is stopped: the page is served, nothing is counted,
+    and neither the tally nor the request's notes say anything of it."""
+    _nothing_withheld(monkeypatch)
+    monkeypatch.setattr(search, "pool_has_room", lambda slots: broken != "no_room")
+    monkeypatch.setattr(coverage_tally, "COUNT_WAIT_S", 0.01)
+    ch = _CutFails(slow=broken == "slow")
+    degradations.begin()
+    with coverage_tally.carrying(answer_cut), coverage_tally.collect() as tally:
+        page = await search.hybrid_search(_query(), ch=ch)
+    assert [(h.namespace, h.source_uri) for h in page] == [("k", "a")]
+    assert answer_cut.found == set() and tally.counts() == {}
+    assert not tally.audience_uncounted and degradations.current() == []
+    assert ch.stopped is (broken == "slow")
+
+
+async def test_a_request_of_another_token_ranks_none_of_the_answers_cut(
+    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut
+) -> None:
+    _nothing_withheld(monkeypatch)
+    monkeypatch.setattr(coverage_tally, "current_auth", lambda: SimpleNamespace(token_id="x"))
+    ch = _Scans(_row("k", "a", 0.1), _row("s", "doc/1", 0.2))
+    with coverage_tally.carrying(answer_cut), coverage_tally.collect():
+        await search.hybrid_search(_query(), ch=ch)
+    assert answer_cut.found == set()

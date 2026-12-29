@@ -350,9 +350,10 @@ would be posted.
 **What the audience left out.** When the answer's coverage counts items withheld for the
 audience or for a label, or a source skipped or partly searched for the audience, as
 Loom marks a source fed by a namespace the audience cut, the asker alone reads
-`withheld_for_audience` beside the answer: they may read more in a direct message. The
-coverage counts only what the asker may read, so it never tells them of anything they
-could not read.
+`withheld_for_audience` beside the answer: they may read more in a direct message. That
+includes what matched the question in a namespace the asker named and the audience cut
+([what the audience cut](answer-sets.md#what-the-audience-cut)). The coverage counts only
+what the asker may read, so it never tells them of anything they could not read.
 
 **Owner alerts** (`alerts.owner_alert`) go in a direct message to
 `identity.owner_contact`, required once an audience names a group: a map entry for a
