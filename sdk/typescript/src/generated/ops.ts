@@ -17758,7 +17758,7 @@ export interface KnowledgeSourceWorkerCounts {
   mailbox_refused?: number;
   /** Email threads of a mirrored source not stored because their access list names more than addresses, or hashes otherwise than the mailbox's latest member report… */
   access_mismatch?: number;
-  /** Email threads of a mirrored source not stored because no complete member report of their mailbox is stored yet: each is sent again at the next pass. */
+  /** Email threads of a mirrored source not stored because their mailbox's latest member report is missing or was of an incomplete listing, or not sent because the… */
   mailbox_members_unknown?: number;
   /** Email threads of a mirrored source not stored because their access list is past LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES, which is never truncated: to store them… */
   acl_too_large?: number;
@@ -17994,7 +17994,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   dropped_elements?: Record<string, number>;
   /** With `done`, of a mail source, to a server that lists `mail_sources`: the evidence of every mailbox the worker's mapping names, those the claim withheld… */
   mailbox_evidence?: KnowledgeSourceWorkerMailboxEvidence[] | null;
-  /** With `done`, of a mail source, to a server that lists `mail_terms`: what the worker's listing of each mailbox's delegates or members found. A mirrored mail… */
+  /** With `done`, of a mail source, to a server that lists `mail_terms`: what the worker's listing of each mailbox's delegates or members found, in place of the… */
   mailbox_members?: KnowledgeSourceWorkerMailboxMembers[] | null;
   /** The upstream's estimate of the documents the turn's listing names, when it gives one; null keeps the turn's last. */
   total_estimate?: number | null;

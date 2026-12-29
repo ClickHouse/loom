@@ -158,6 +158,7 @@ function Chain({ chain, impact, onOpen }: { chain: MemoryChain; impact: boolean;
                     onClick={() =>
                       onOpen({
                         key: far.memory_key,
+                        memory_id: row.memory_id,
                         agent: row.agent,
                         user_id: row.user_id,
                         session_id: row.session_id,
