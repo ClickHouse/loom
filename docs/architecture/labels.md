@@ -4317,9 +4317,16 @@ request still open; in ClickHouse it stores a new version of each request it rea
 before. The person's drawer shows the request's state from one dry run of the row's own
 target, with beside it one naming no target, whose request it shows too when that names
 another target; a row kept in a personal collection, which has no target of its own, reads
-the second alone. The worklist lists `publication_requested` to its holders and
-`publication_declined` to its person; its cap is the cap of the read of every request naming
-the caller.
+the second alone. The worklist of a request's target lists it as `publication_requested` to
+its holders. The worklist of the namespace that keeps the row lists it, once declined, as
+`publication_declined` to its person, whichever target it names
+(`publish_requests.declined_waiting`). Asking again for the same row and target takes a
+declined request off that list: the read keeps the newest request of each row and target
+(`publication_requests.declined_for`), so a request to another target leaves it listed. The
+cap of `publication_requested` is the cap of the read of every request naming the caller.
+`publication_declined` reads at most 200 such requests of its person, those closed last
+across every namespace (`publish_requests.DECLINED_READ_MAX`), and is `capped` when it reads
+that many.
 
 ## When items leave
 
