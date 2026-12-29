@@ -10935,12 +10935,12 @@ export interface CorrectionOutcome {
   item: string;
   /** applied: the item is published as the row below. refused: the write was refused with `code`; a repeat of the accept tries it again. stale: the item's target or… */
   state: "applied" | "refused" | "stale";
-  /** applied: the published row's id. */
+  /** applied: the published row's id. Empty for a procedure item. */
   memory_id?: string;
   /** applied: the published version. */
   version?: number;
   version_text?: string;
-  /** applied: the published content's hash. */
+  /** applied, a revise or an add: the hash a read of the published row serves, or the hash the write answered where the read after it does not find the plan's row.… */
   content_sha256?: string;
   /** refused: the error code of the write. */
   code?: string;
@@ -15011,7 +15011,7 @@ export interface ConsolidateGrantOffer {
   role?: "viewer";
   /** The people named in losing_reach the grant keeps reading; a grant to everyone also keeps the org's other people. */
   keeps?: number;
-  /** The other sources at and under the namespace that every reader of their namespace reads, which the grant opens, each listed only where you read its namespace… */
+  /** At most 20, by namespace and name, of the other sources the grant opens: those at and under the namespace that every reader of their namespace reads, each… */
   opens?: ConsolidateOpened[];
   /** More such sources than `opens` lists: past 20. A source in a namespace you do not read, or read per item or by its owner alone, is not counted. */
   opens_truncated?: boolean;

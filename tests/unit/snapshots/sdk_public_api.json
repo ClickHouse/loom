@@ -3976,6 +3976,9 @@
             "consumers": [
               "body"
             ],
+            "content_embedding_set": [
+              "body"
+            ],
             "discard_model_configuration": [
               "body"
             ],

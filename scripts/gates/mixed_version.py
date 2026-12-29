@@ -8604,7 +8604,7 @@ class Scenario:
 
     def public_grant_across(self) -> None:
         """A grant of the collection `p` to `public`, in an org whose public grants N
-        turned on first (rule 1075). A base build without its write path refuses it as a
+        turned on first (rule 1076). A base build without its write path refuses it as a
         grant to the reserved subject, 422 `public_reserved`, and its dry run with a
         422, and writes no grant; one that answers the dry run itself is printed, not
         judged. While a base build without the audience gate serves, N refuses the dry

@@ -70,10 +70,10 @@ class FileSelection:
         preview commit. The pair guides inspection and may reach outside
         the preview. It leaves the original shortlist and replies intact.
         """
-        from loom.file_linked_preview import suggest
+        from loom.file_linked_preview import Assessment
 
         preview = self._catalog_preview(query, sources, expected_commit)
-        return suggest(query.strip(), sources, preview) if preview else None
+        return Assessment(query.strip(), sources, preview).pair if preview else None
 
     def candidate_lines(
         self, query: str, *, sources: SourceCatalog, texts: Mapping[str, str], expected_commit: str
@@ -84,15 +84,42 @@ class FileSelection:
         candidate has up to three one-based line numbers. The set can
         include new files. Inspect them before making a selection.
         """
+        return self._inspect_preview(query, sources, texts, expected_commit, pair_first=False)[1]
+
+    def inspect_preview(
+        self, query: str, *, sources: SourceCatalog, texts: Mapping[str, str], expected_commit: str
+    ) -> tuple[LinkedPair | None, tuple[tuple[str, tuple[int, ...]], ...]]:
+        """Try a linked pair first, then compare lines if the preview stays open.
+
+        Supply the same reader's complete catalog and source texts at the
+        preview commit. Rankings are shared only during this call. A pair
+        is a reading suggestion and takes precedence over candidate lines.
+        """
+        return self._inspect_preview(query, sources, texts, expected_commit, pair_first=True)
+
+    def _inspect_preview(
+        self,
+        query: str,
+        sources: SourceCatalog,
+        texts: Mapping[str, str],
+        expected_commit: str,
+        *,
+        pair_first: bool,
+    ) -> tuple[LinkedPair | None, tuple[tuple[str, tuple[int, ...]], ...]]:
         from loom.file_candidate_lines import suggest
+        from loom.file_linked_preview import Assessment
 
         if not isinstance(texts, Mapping):
-            return ()
+            return None, ()
         preview = self._catalog_preview(query, sources, expected_commit, test_hits=True)
         if not preview or not self.preview:
-            return ()
+            return None, ()
+        request = Assessment(query.strip(), sources, preview)
+        # A test-only preview can suggest implementation lines but never a pair.
+        if pair_first and not all(_TEST_PATH.search(p) for p in preview) and request.pair:
+            return request.pair, ()
         openings = {row["path"]: dict(row) for row in self.preview["results"]}
-        return suggest(query.strip(), sources, preview, texts, openings)
+        return None, suggest(request, texts, openings)
 
     def _catalog_preview(
         self, query: str, sources: SourceCatalog, expected_commit: str, *, test_hits: bool = False

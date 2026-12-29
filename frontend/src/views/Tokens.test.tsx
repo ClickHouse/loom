@@ -1636,7 +1636,7 @@ describe("the token form", () => {
     const personal = screen.getByRole("radio", { name: "My coding agent (acts as you)" });
     expect(personal).toHaveAttribute("aria-disabled", "true");
     expect(personal).toHaveAccessibleDescription(
-      "Sign in with single sign-on, or run `loom login`, to connect your own agent; a password sign-in to the dashboard or a token opened from a link cannot make one.",
+      "Sign out and sign in again, or run `loom login`, to connect your own agent; a token opened from a link cannot make one.",
     );
     expect(screen.getByRole("radio", { name: "Standard token" })).toBeChecked();
     // A sign-in session of the dashboard carries both claims and makes one.

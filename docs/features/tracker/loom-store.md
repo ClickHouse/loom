@@ -242,7 +242,8 @@ Background workers never read a binding on Loom's store: it has no caller. So th
 candidates and the embedding workers skip it, and the nightly backport report and the
 weekly risk fit leave out a code namespace bound to it. `code.backport_gaps` reads no
 row of the report for such a trunk and answers none, with `stale: true`, and a review
-brief's `risk` section reads no fit and answers `no_fit`.
+brief's `risk` section reads no fit and answers `no_fit`. `code.index_status` answers
+the state rows of such a code namespace without the risk fit's row.
 
 A read serves no item to a request a
 [field class](../../architecture/sharing.md#field-classes) is hidden from in a read
@@ -421,8 +422,9 @@ a code namespace is bound to. Until a read of them lands, a `code.review_brief` 
 there reads no stored brief and builds, a pull request's context pack leaves its tracker
 section out, the ingest builds no brief and the nightly backport report leaves the code
 namespace out; a brief's `risk` section answers `no_fit` there, `code.context_pack`
-serves a stored pack without its tracker section and `code.backport_gaps` answers no row.
-While the repository registry is unread, a `code.review_brief` call reads no stored brief
+serves a stored pack without its tracker section, `code.backport_gaps` answers no row and
+`code.index_status` answers a code namespace's state rows without the risk fit's. While
+the repository registry is unread, a `code.review_brief` call reads no stored brief
 either, and its build answers the registry's retryable 503. The binding keeps no copy of
 the documents, facets or links it reads; its registry row holds namespace names, kinds,
 facet fields, relation names, link attribute names and the targets of its link tables

@@ -6201,8 +6201,7 @@ class WorkerAssignFields(BaseModel):
         "assignment takes the default for the source's origin, reported in `applied`, and on "
         "a later change keeps the stored value. true is refused (BAD_CONFIG, the preview "
         "too) for a mirrored source whose terms in force bound how long its copies are kept, "
-        "whose decisions would outlive them in the namespace's mirror; send null to keep the "
-        "stored value on such a source.",
+        "which is not mined under them; send null to keep the stored value on such a source.",
     )
     collection_wide_ack: str | None = Field(
         default=None,
@@ -6584,10 +6583,10 @@ class ConsolidateGrantOffer(BaseModel):
     opens: list[ConsolidateOpened] = Field(
         default_factory=list,
         max_length=CONSOLIDATE_OPENS_MAX,
-        description="The other sources at and under the namespace that every reader of their "
-        "namespace reads, which the grant opens, each listed only where you read its "
-        "namespace, by namespace and name, at most 20; a source read per item or by its "
-        "owner alone is not listed.",
+        description="At most 20, by namespace and name, of the other sources the grant opens: "
+        "those at and under the namespace that every reader of their namespace reads, each "
+        "listed only where you read its namespace; a source read per item or by its owner "
+        "alone is not listed.",
     )
     opens_truncated: bool = Field(
         False,

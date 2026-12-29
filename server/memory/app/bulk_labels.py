@@ -232,8 +232,8 @@ async def write_labelled(
             )
         _merge_lists(out, listed, keys)
         if not dry_run:  # a dry run is no write
-            written = len(plain) + sum(not isinstance(done[i], _BulkSetResult) for i in bodies)
-            for _ in range(len(found) - written):
+            counted = len(plain) + sum(not isinstance(done[i], _BulkSetResult) for i in bodies)
+            for _ in range(len(found) - counted):
                 count_write("rejected")
         if any(e.entity_types is not None for e in input.entries):
             # The pairs that resolved for each entry written alone; none for one stored apart,
