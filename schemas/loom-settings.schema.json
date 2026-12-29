@@ -4474,6 +4474,20 @@
           "type": "integer",
           "description": "Restricted items a kept row's label may carry; past it the write is refused (per_item_label_over_limit). Read at write time only."
         },
+        "knowledge_audience_admission_max_members": {
+          "default": 50,
+          "maximum": 500,
+          "minimum": 2,
+          "type": "integer",
+          "description": "Most members such a group may resolve to; under a larger one, or one whose members cannot all be read, the bot reads no per-item item of the source. Below the fewest, no group qualifies. A runtime override is journalled: raising it widens."
+        },
+        "knowledge_audience_admission_min_members": {
+          "default": 2,
+          "maximum": 500,
+          "minimum": 2,
+          "type": "integer",
+          "description": "Fewest members a group audience bound to a bot enrolled on a source may resolve to (`audience_admission` on knowledge.source.update): under a smaller group the bot reads no per-item item of the source. A runtime override is journalled: lowering it widens."
+        },
         "knowledge_bm25_capped_blocks_max": {
           "default": 10000,
           "maximum": 1000000,
@@ -5602,7 +5616,7 @@
           "default": 5000000,
           "minimum": 1,
           "type": "integer",
-          "description": "Rows of loom.documents one reads_as dry run may read to count a mirror's copies; past it that mirror's counts answer null and the dry run's hash still confirms."
+          "description": "Rows of loom.documents one reads_as or audience admission dry run may read to count a mirror's copies; past it that mirror's counts, or each binding's, answer null and the dry run's hash still confirms."
         },
         "knowledge_source_retire_documents_per_pass": {
           "default": 40,
@@ -5652,7 +5666,7 @@
         "knowledge_source_sync_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "The knowledge_source_sync worker: pulls each registered document source's changed files into its namespace's documents. Off by default: it needs each source's credential and spends embedding calls on every changed document. It also switches on the decision_mining worker, which spends model calls mining those documents for decisions."
+          "description": "The knowledge_source_sync worker: pulls each registered document source's changed files into its namespace's documents. Off by default: it needs each source's credential and spends embedding calls on every changed document. The setting also switches on the decision_mining worker, which spends model calls mining the synced documents, and the uploads of each namespace whose mine_uploads is on, for decisions."
         },
         "knowledge_source_sync_full_interval_seconds": {
           "default": 86400,

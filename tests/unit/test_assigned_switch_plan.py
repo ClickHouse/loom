@@ -22,7 +22,12 @@ from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import mirrors, source_controls
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.assigned_source import decode_assigned_source, with_reads_as
+from server.knowledge.domain.assigned_source import (
+    decode_assigned_source,
+    with_audience_admission,
+    with_reads_as,
+)
+from server.knowledge.domain.audience_admission import Binding, Enrolment
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
 from server.memory.app import decision_lineage
@@ -210,6 +215,27 @@ def test_a_reassignment_keeps_the_reads_as_mapping_and_a_widening_drops_it(
     assert widened.access == domain.NAMESPACE_ACCESS and widened.reads_as == {}
     assert widened.worker_history is not None
     assert domain.READS_AS not in widened.worker_history.options_json
+
+
+def test_a_reassignment_keeps_the_audience_admission_and_a_widening_drops_it(
+    registry: _Registry, world: _World
+) -> None:
+    """Fails when a mirrored source re-sent with a changed item loses the bots enrolled on
+    it, which its assignment never sends, or keeps them once widened to namespace access,
+    where no copy is read per item and a later narrowing would bring them back unasked."""
+    enrolled = (Enrolment("desk-bot", (Binding("group:eng", "", True, "ann@example.com"),)),)
+    registry.rows["notes"] = with_audience_admission(_mirrored(registry, world), enrolled)
+    out = _assign(items=[{"id": "page-1"}])
+    kept = registry.rows["notes"]
+    assert out.changed and kept.audience_admission == enrolled
+    assert kept.worker_history is not None
+    assert '"audience_admission"' in kept.worker_history.options_json
+    preview = _preview(access="namespace")
+    _assign(access="namespace", preview_sha256=preview.preview_sha256)
+    widened = registry.rows["notes"]
+    assert widened.access == domain.NAMESPACE_ACCESS and widened.audience_admission == ()
+    assert widened.worker_history is not None
+    assert '"audience_admission"' not in widened.worker_history.options_json
 
 
 @pytest.mark.parametrize("sent", ["é" * 64, "AB" * 32, "ab" * 31])

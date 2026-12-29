@@ -3,6 +3,7 @@
 // repository card's Sources facet and its dialogs call these.
 import { longSignal, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import type { AudienceAdmission, AudienceEnrolmentSent } from "../lib/audienceAdmission";
 import type {
   AccessRule,
   CapabilityKey,
@@ -153,6 +154,13 @@ export interface KnowledgeSourceUpdateChanges {
   /** A namespace admin's recheck age in seconds, sent with no other change, on a shared or
    *  connected source whose copies are read per item; 0 turns it off. */
   recheck_after_s?: number;
+  /** A namespace admin's own act, sent with no other change but `dry_run` and
+   *  `preview_sha256`: every bot enrolled on a source read per item, each with the teams it
+   *  answers; it replaces the stored list and [] clears it. */
+  audience_admission?: AudienceEnrolmentSent[];
+  /** With `audience_admission`: the hash its dry run answered, which a binding the source
+   *  does not hold needs. */
+  preview_sha256?: string;
   /** A namespace admin's environment tier for the source, "" for the deployment's, and the
    *  override reason that lets one of another tier sync; sent with no other change. */
   tier?: string;
@@ -219,6 +227,9 @@ export interface KnowledgeSourceUpdateResult {
    *  its repository items; absent from an older server. */
   boards_added?: string[];
   boards_removed?: string[];
+  /** A call that sent `audience_admission`: the list as stored, or with `dry_run` as it
+   *  would be stored with what each binding admits; absent otherwise. */
+  audience_admission?: AudienceAdmission;
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }

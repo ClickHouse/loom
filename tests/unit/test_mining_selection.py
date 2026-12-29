@@ -474,7 +474,10 @@ def test_a_rolling_add_stores_its_mining_options_with_its_mining_off(
     _add(mining={"daily_budget_usd": 2})
     added = fake.rows[(ORG, NS, "design-decks")]
     assert not added.mine_decisions and not added.mining_enabled_at
-    assert json.loads(governed.controls[added.name]["mining_json"]) == {"daily_budget_usd": 2.0}
+    assert json.loads(governed.controls[added.name]["mining_json"]) == {
+        "daily_budget_usd": 2.0,
+        "default_reason": "rolling",
+    }
 
 
 @pytest.mark.parametrize(
