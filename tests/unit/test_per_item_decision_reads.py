@@ -2,9 +2,10 @@
 collection's mirror (`server.memory.app.decision_mirror`): how a key or an id finds one,
 how a recency list takes them (`_per_item_mode`, `_per_item_leg`, `_list_page`) and the
 sealed cursor it pages them with, how `memory.get` and `memory.history` read one in the
-mirror and audit it under the collection, and how `memory.timeline` merges them, the same
-for a caller admitted to none as for a collection without them. No answer names the
-mirror."""
+mirror once the collection holds none at the key and audit it under the collection, and
+how `memory.timeline` merges them, the same for a caller admitted to none as for a
+collection without them. No answer names the mirror, and each serves a decision's quote
+and check flags only when said in the item it governs from."""
 
 from __future__ import annotations
 
@@ -253,12 +254,12 @@ async def test_a_row_read_by_id_in_a_mirror_is_served_only_as_an_admitted_decisi
 
     calls = _admitting(monkeypatch, {KEY})
     note = SimpleNamespace(memory_type="semantic", memory_key=KEY)
-    assert not await handlers._per_item_admitted(ORG, COLLECTION, MIRROR, note)
+    assert await handlers._per_item_admitted(ORG, COLLECTION, MIRROR, note) == ""
     assert calls == []
     decision = SimpleNamespace(memory_type="decision", memory_key=KEY)
-    assert await handlers._per_item_admitted(ORG, COLLECTION, MIRROR, decision)
+    assert await handlers._per_item_admitted(ORG, COLLECTION, MIRROR, decision) == f"item-{KEY}"
     refused = SimpleNamespace(memory_type="decision", memory_key=KEY + "0")
-    assert not await handlers._per_item_admitted(ORG, COLLECTION, MIRROR, refused)
+    assert await handlers._per_item_admitted(ORG, COLLECTION, MIRROR, refused) == ""
 
 
 @pytest.mark.parametrize("past", [False, True])
@@ -349,6 +350,7 @@ def _decisions(n: int, *, start: datetime = AT) -> list[Any]:
     """`n` mirror rows newest first, a minute apart, every other one a decision."""
     return [
         SimpleNamespace(
+            namespace=MIRROR,
             memory_id=f"m-{i}",
             memory_key=KEY[:-2] + f"{i:02d}" if i % 2 == 0 else f"notes/{i}",
             memory_type="decision" if i % 2 == 0 else "semantic",
@@ -551,6 +553,7 @@ async def test_a_page_folds_only_a_leg_that_folds() -> None:
 
     own = [
         SimpleNamespace(
+            namespace=COLLECTION,
             memory_id=f"c-{i}",
             memory_key=f"notes/c{i}",
             memory_type="semantic",
@@ -569,9 +572,25 @@ async def test_a_page_folds_only_a_leg_that_folds() -> None:
     # Newest first: the admitted decision, then the collection's rows; the mirror's rows
     # between them were read and refused.
     assert [r.memory_id for r in page.rows] == ["m-0", "c-0", "c-1"]
-    assert page.per_item == frozenset({"m-0"}) and page.truncated and page.rows_read == 2
+    assert page.per_item == frozenset({(MIRROR, "m-0")}) and page.truncated
+    assert page.rows_read == 2
     assert page.mirror_cursor is not None
     assert _mirror_position(asked.model_copy(update={"mirror_cursor": page.mirror_cursor})) == 8
+
+
+async def test_a_page_names_a_per_item_decision_by_its_store_and_id() -> None:
+    """Fails when a page holding a collection row and the mirror copy of the same decision,
+    as a widening leaves them until its purge, marks the collection row per-item: it would
+    lose its label view and say only the item's list reads it."""
+    from server.memory.app.decision_mirror import Leg
+    from server.memory.app.query import _Leg, _list_page, _row_ref
+
+    (copy,) = _decisions(1)
+    moved = SimpleNamespace(**{**vars(copy), "namespace": COLLECTION})
+    leg = _Leg(True, Leg([copy], False, frozenset({copy.memory_key})), start=0)
+    page = await _list_page(_list(limit=3, mirror_cursor=""), [moved], leg)
+    assert page.rows == [moved, copy]
+    assert page.per_item == frozenset({(MIRROR, copy.memory_id)}) == {_row_ref(copy)}
 
 
 @pytest.mark.parametrize(
@@ -738,8 +757,10 @@ async def test_a_per_item_get_reads_in_the_mirror_and_audits_under_the_collectio
         read.append(input.namespace)
         return "identity", SimpleNamespace(memory_key=KEY)
 
-    async def row_get(input: Any, identity: Any, row: Any, *, audited_in: str = "") -> Any:
-        answered.append((input.namespace, audited_in))
+    async def row_get(
+        input: Any, identity: Any, row: Any, *, audited_in: str = "", governed_by: str = ""
+    ) -> Any:
+        answered.append((input.namespace, audited_in, governed_by))
         return MemoryGetOutput(
             found=True,
             label=LabelView(namespaces=[MIRROR]),
@@ -756,35 +777,76 @@ async def test_a_per_item_get_reads_in_the_mirror_and_audits_under_the_collectio
     out = await handlers._per_item_get(asked, False)
     assert out is not None and (out.access, out.label) == ("per_item", None)
     assert out.source_resource_id == citation_prefix(COLLECTION, ITEM_SERVED) + "Rollout"
-    assert (read, answered) == ([MIRROR], [(MIRROR, COLLECTION)])
+    assert (read, answered) == ([MIRROR], [(MIRROR, COLLECTION, ITEM)])
     assert MIRROR not in out.model_dump_json()
 
 
-async def test_a_per_item_history_reads_in_the_mirror_and_audits_under_the_collection(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("held", [False, True])
+async def test_a_per_item_history_reads_the_collection_first_then_the_mirror(
+    monkeypatch: pytest.MonkeyPatch, held: bool
 ) -> None:
+    """Fails when memory.history of a per-item key does not read the collection first, so
+    a kept decision a widening moved there is served from its mirror copy, or reads the
+    mirror without binding its cursor to the call as sent, auditing under the collection
+    and naming the sources by the item the decision governs from."""
     from server.memory.api.models_temporal import MemoryHistoryInput, MemoryHistoryOutput
     from server.memory.app import curation
 
-    read: list[tuple[str, str]] = []
+    read: list[tuple[str, Any, str]] = []
     found: list[tuple[str, str] | None] = [(MIRROR, ITEM)]
+    asked = MemoryHistoryInput(org=ORG, namespace=COLLECTION, agent="a", memory_key=KEY)
 
     async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] | None:
         return found[0]
 
-    async def history(input: Any, *, audited_in: str = "") -> MemoryHistoryOutput:
-        read.append((input.namespace, audited_in))
-        return MemoryHistoryOutput(rows=[])
+    async def history(
+        input: Any, *, sent: Any = None, governed_by: str = ""
+    ) -> MemoryHistoryOutput:
+        read.append((input.namespace, sent, governed_by))
+        listed = held and input.namespace == COLLECTION
+        return MemoryHistoryOutput.model_construct(rows=["row"] if listed else [], access="")
 
     monkeypatch.setattr(decision_mirror, "by_key", by_key)
     monkeypatch.setattr(curation, "_memory_history", history)
-    asked = MemoryHistoryInput(org=ORG, namespace=COLLECTION, agent="a", memory_key=KEY)
     out = await curation.handle_memory_history(asked)
-    assert out.access == "per_item" and read == [(MIRROR, COLLECTION)]
+    if held:
+        assert out.access == "" and read == [(COLLECTION, None, "")]
+        return
+    assert out.access == "per_item"
+    assert read == [(COLLECTION, None, ""), (MIRROR, asked, ITEM)]
     found[0] = None
     read.clear()
     out = await curation.handle_memory_history(asked)
-    assert out.access == "" and read == [(COLLECTION, "")]
+    assert out.access == "" and read == [(COLLECTION, None, "")]
+
+
+@pytest.mark.parametrize(
+    ("quoted", "kept"),
+    [
+        ((MIRROR, ITEM), True),
+        # Said in another item of its lineage, which its check never admitted.
+        ((MIRROR, ITEM_SERVED + "#source-2"), False),
+        # Where the quote's document was not read.
+        (None, False),
+    ],
+)
+def test_a_per_item_decision_read_alone_keeps_its_words_only_when_said_in_its_item(
+    quoted: tuple[str, str] | None, kept: bool
+) -> None:
+    """Fails when memory.get or memory.get_by_id of a per-item decision serves its outcome
+    quote, or the check flags that carry its words and its recording's times, said
+    anywhere but the item it governs from, as a search hit of it never does."""
+    from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
+    from server.memory.api.models_trust import CheckFlagOut, QuoteOut
+    from server.memory.app import handlers
+    from server.memory.app.decision_trust import RowTrust, TrustFields
+
+    flag = CheckFlagOut(category="term", text="Friday", field="outcome", char_start=0, char_end=6)
+    for out in (MemoryGetOutput(found=True), MemoryGetByIdOutput(found=True)):
+        out.quote, out.check_flags = QuoteOut(text="We ship on Friday."), [flag]
+        trust = RowTrust(TrustFields(origin="chat", quote_source=quoted))
+        handlers._item_words(out, trust, MIRROR, ITEM)
+        assert (out.quote is not None, bool(out.check_flags)) == (kept, kept), type(out)
 
 
 # --- a timeline ---------------------------------------------------------------------------
@@ -899,6 +961,35 @@ async def test_a_timeline_answers_a_caller_admitted_to_none_as_without_them(
         answers.append(([e.content_excerpt for e in out.events], out.total_matching))
         assert {r[0] for r in reads} == ({COLLECTION, MIRROR} if binds else {COLLECTION})
     assert answers[0] == answers[1] == ([f"event {own[0]}", f"event {own[1]}"], 4)
+
+
+async def test_a_timeline_whose_per_item_read_fails_serves_the_collections_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed read of the collection's per-item decisions fails its timeline
+    for every caller, or serves the collection's events without naming the decisions it
+    dropped in `degraded`."""
+    from server.core.errors import BackendUnavailableError
+    from server.memory.app import curation
+    from server.observability import degradations
+
+    own = [_event(COLLECTION, i, total=2) for i in (0, 1)]
+    _timeline(monkeypatch, own, [_event(MIRROR, 2, decision=True)])
+    _mirror_of(monkeypatch)
+    noted: list[tuple[str, str]] = []
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise BackendUnavailableError("the access check did not answer")
+
+    monkeypatch.setattr(decision_mirror, "read_leg", unread)
+    monkeypatch.setattr(degradations, "partial", lambda op, effect, e: noted.append((op, effect)))
+    per_item_scope.bind(DASHBOARD)
+    out = await curation.handle_memory_timeline(_timeline_input(10))
+    assert ([e.content_excerpt for e in out.events], out.total_matching) == (
+        ["event 0", "event 1"],
+        2,
+    )
+    assert noted == [("memory.timeline", decision_mirror.DROPPED)]
 
 
 async def test_a_timeline_of_a_collection_with_no_mirror_reads_its_own_events_alone(

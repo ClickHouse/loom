@@ -1147,7 +1147,10 @@ nothing runs outside the process (Loom Lite), the process running no `decision_c
 worker. A call without `preview_sha256` answers the count of the first 10,000 by memory id,
 `capped` past them, and the SHA-256 of their sorted ids. A call with the hash reads the set
 again and refuses one that changed with reason `preview_changed`, so a decision that became
-readable since the dry run is never deleted. The call runs no purge itself:
+readable since the dry run is never deleted, and it reads the set's records again just
+before it marks them, leaving out a key whose record names a governing item again (one a
+presenter listed since the set was read), since the cascade deletes a marked key whatever
+its head. The call runs no purge itself:
 `purge_decisions` deletes a key's heads on its first call and confirms it only once its
 residue check finds nothing, so most keys need a later call. It reads the set's edges
 (every incarnation's) and writes each one that is not `deleted` and carries no privacy
@@ -1752,12 +1755,26 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   audience, a request of no per-item scope and a failed read admit none, and a list or
   timeline reads none of the mirror for the first two (`decision_mirror.read_leg` prepares
   the plan before it reads), so their answer is the same whatever the mirror holds. A
-  failed read of the plan, or of its check, fails a list that folds and a timeline (503),
-  and a list that only counts serves its page with no count in `applied`.
-- **By key and by id.** A per-item key (its `~` and 16 hex) names no row of the
-  collection, since the two stores never share a key. `memory.get` of one the collection
-  misses, and `memory.history` of one before any read, so its cursor binds to one store,
-  read the mirror's rows once the key's decision is admitted (`decision_mirror.by_key`).
+  failed read of the plan, or of its check, fails a list that folds (503), whose pages
+  would skip what it did not read; a timeline then serves the collection's events alone
+  and names `item_decisions_dropped` in `degraded`, and a list that only counts serves its
+  page with no count in `applied`.
+- **Words of the item alone.** A decision is served with the words of the item it governs
+  from, the one document its check admitted the caller to, as a search hit is
+  (`decision_mirror.said_in_item`): `memory.get` and `memory.get_by_id` serve its outcome
+  quote and check flags only when the quote was read said in that item; `memory.list` and
+  `memory.timeline`, which read no quoted document, serve neither; and `memory.history`
+  names a source's title, address, link, speaker and place in a recording only for a
+  source in that item, every other source by its origin, said time and stance alone.
+- **By key and by id.** A per-item key (its `~` and 16 hex) names a row of the collection
+  only once a widening moved a kept decision there with its key and id
+  ([path changes](#path-changes)), while its copy in the mirror waits for the move's purge,
+  so the collection is read first. `memory.get` of one the collection misses, and
+  `memory.history` of one the collection lists no revision of, read the mirror's rows once
+  the key's decision is admitted (`decision_mirror.by_key`); a history's cursor is bound
+  to the call as sent, so its next page reads the collection first too. A list names each
+  row it serves by its store and id, so a page holding both copies of a moved decision
+  serves the collection's with its label view.
   `memory.get` cites it only by a section of the item it governs from, at the address the
   namespace serves the item's copy at (`decision_mirror.served_citation`), as a search
   hit does. `memory.get_by_id` reads a head where `namespace_for_id` answers; for a mirror
@@ -1780,7 +1797,9 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   of refused decisions alone sets no bound and no `truncated`, and a refused decision left
   unread sets no `truncated` either, so a caller admitted to none gets, at every `limit`,
   the page of a collection without them. A page that takes every decision of such a full
-  read reads on past it before it is served, three times as many again each time and at
+  read, or that would end the list short of it, reads on past it before it is served, so
+  an admitted decision behind it places on this page or sets `truncated` for a later one,
+  three times as many again each time and at
   least 64, under the same plan (`decision_mirror.reads_on`, `read_on`), until a read
   holds an admitted decision, the decisions end or the page has read 1,000 of them, which
   takes three reads on at most. The position counts the
@@ -1803,8 +1822,9 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   twice the page's `limit` of per-item decisions match its filters ahead of the
   collection's next row, and by varying `limit` how many refused ones match ahead of the
   one it reads, up to 1,000; no key or text of them. And a full read of refused ones
-  sets no bound, so a page that took all of it reads on, at least quadrupling the read,
-  to find whether an admitted decision places on the page: at most 1,000 decisions a
+  sets no bound, so a page that took all of it, or that would end the list short of it,
+  reads on, at least quadrupling the read, to find whether an admitted decision places on
+  the page or follows it: at most 1,000 decisions a
   page, read in three reads on at most, each a mirror read, a records read and one
   admission check, whose count no answer states. An admitted decision behind more
   refused ones than that comes on a later page after collection rows older than it, or

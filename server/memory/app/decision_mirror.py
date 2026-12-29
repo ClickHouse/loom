@@ -26,11 +26,16 @@ the two by the listing's order before its limit (`fold`). A leg that came back f
 holds a decision the caller is admitted to bounds a paged listing: no collection row older
 than the leg's last row is served. A leg of refused decisions alone sets no bound and no
 `more`, so a caller admitted to none gets the page of a collection without them. A page
-that takes every row of such a leg reads it on (`reads_on`, `read_on`), since a row past
-it may place on the page, at least quadrupling it each time up to `MIRROR_FETCH_MAX` rows
-a page, in three reads on at most, never a scan. A caller whose read plan binds no source
-reads no leg, and a leg under a plan whose read failed raises (`read_leg`) rather than
-answer an empty one.
+that takes every row of such a leg, or that would end the listing short of it, reads it on
+(`reads_on`, `read_on`), since a row past it may place on the page or follow it, at least
+quadrupling it each time up to `MIRROR_FETCH_MAX` rows a page, in three reads on at most,
+never a scan. A caller whose read plan binds no source reads no leg, and a leg under a
+plan whose read failed raises (`read_leg`) rather than answer an empty one.
+
+A per-item decision is served with the words of its governing item alone, the one document
+its check admitted: its outcome quote and check flags only when the quote was read said
+there, and a source's title, speaker, link and place in a recording only for a source
+there (`said_in_item`, `withhold_words`).
 
 Every read made for that check runs as private work (`diagnostics.private_work`), its
 statements counted nowhere, so an answer that serves no per-item decision, its
@@ -126,6 +131,26 @@ def served_citation(resource_id: str, mirror: str, collection: str, item: str) -
     if not item or not resource_id.startswith(prefix):
         return ""
     return citation_prefix(collection, served_address(item)) + resource_id.removeprefix(prefix)
+
+
+def said_in_item(address: tuple[str, str] | None, mirror: str, item: str) -> bool:
+    """Whether words a per-item decision's source quotes, said in the document at `address`
+    (its namespace and address; None where it was not read), were said in `item`, the item
+    of `mirror` it governs from: the one document its check admitted the caller to. Only
+    those are served with it: its outcome quote and the check flags that carry its words
+    and its recording's times, and a source's title, speaker, link and place in a
+    recording."""
+    return bool(item) and address == (mirror, item)
+
+
+def withhold_words(model: Any) -> None:
+    """Clear the outcome quote and the check flags `model` serves for a per-item decision
+    whose quote was not read said in its governing item (`said_in_item`), as a listing's
+    row, whose read reads no quoted document."""
+    if getattr(model, "quote", None) is not None:
+        model.quote = None
+    if getattr(model, "check_flags", None):
+        model.check_flags = []
 
 
 class Admission:
@@ -474,8 +499,9 @@ async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] 
     the caller is admitted to, and the item it governs from, which its citation may name
     (`served_citation`); None for a request whose scope serves no per-item content, a key
     of no per-item decision, a collection with no live mirror read through its items, and
-    a refused or orphaned decision. `memory.get` asks on the collection's miss;
-    `memory.history` asks before it reads anything, so its cursor binds to one store."""
+    a refused or orphaned decision. `memory.get` and `memory.history` ask once the
+    collection holds no row at the key: a kept decision a widening moved into the collection
+    keeps its key there (`decision_moves`)."""
     if per_item_scope.current().items is not per_item_scope.Items.ADMITTED:
         return None
     if not is_item_key(memory_key):
@@ -483,10 +509,18 @@ async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] 
     mirror = await item_mirror(org, collection)
     if not mirror:
         return None
+    item = await admitted_item(org, collection, mirror, memory_key)
+    return (mirror, item) if item else None
+
+
+async def admitted_item(org: str, collection: str, mirror: str, memory_key: str) -> str:
+    """The item of `mirror` the per-item decision at `memory_key` governs from, when the
+    caller is admitted to it (`admit`); '' for any other key, its record read in one
+    statement as private work."""
     records = await _records(org, mirror, [memory_key])
     if memory_key not in await admit(org, collection, mirror, records):
-        return None
-    return mirror, governing_item(records[memory_key])
+        return ""
+    return governing_item(records[memory_key])
 
 
 async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
@@ -546,14 +580,18 @@ def fold[R](
     Neither the page nor `more` depends on a refused row: a full leg of refused rows alone
     sets no bound, and a refused row left over says nothing follows, so a caller admitted
     to none gets the page of a collection without them, whatever its limit. A page that
-    took every row of such a leg reads on past it before it is served (`reads_on`); an
-    admitted row past `MIRROR_FETCH_MAX` refused ones comes on a later page, after
-    collection rows older than it, or on none once the collection's rows end first."""
+    took every row of such a leg, or that ends the listing short of it, reads on past it
+    before it is served (`reads_on`); an admitted row past `MIRROR_FETCH_MAX` refused ones
+    comes on a later page, after collection rows older than it, or on none once the
+    collection's rows end first."""
     served = [admitted(r) for r in mirror_rows]
+    # Newest first. The sort is stable, so on a tie a collection row comes first and each
+    # leg keeps its own order.
     merged = sorted(
         [(at(r), 0, i, r) for i, r in enumerate(collection_rows)]
         + [(at(r), 1, j, r) for j, r in enumerate(mirror_rows)],
-        key=lambda t: (-t[0].timestamp(), t[1], t[2]),
+        key=lambda t: t[0],
+        reverse=True,
     )
     boundary = at(mirror_rows[-1]) if mirror_full and any(served) else None
     rows: list[R] = []
@@ -576,15 +614,16 @@ def fold[R](
 
 def reads_on(leg: Leg[Any], folded: Folded[Any]) -> bool:
     """Whether a page that folded `leg` in reads the mirror on past it before it is served
-    (`read_on`): the leg was read under a plan, came back full, admits none and the page
-    took every row of it, so a row past it may place on the page; never past
+    (`read_on`): the leg was read under a plan, came back full and admits none, and the
+    page took every row of it, so a row past it may place on the page, or the page says
+    no more follow, so an admitted row past it would come on no page; never past
     `MIRROR_FETCH_MAX` rows a page."""
     took_all = folded.mirror_read == len(leg.rows)
     return (
         leg.plan is not None
         and leg.full
         and not leg.admitted
-        and took_all
+        and (took_all or not folded.more)
         and len(leg.rows) < MIRROR_FETCH_MAX
     )
 
@@ -599,6 +638,7 @@ __all__ = [
     "Folded",
     "Leg",
     "admit",
+    "admitted_item",
     "admitted_keys",
     "by_key",
     "collection_of_id",
@@ -613,6 +653,8 @@ __all__ = [
     "read_on",
     "read_on_size",
     "reads_on",
+    "said_in_item",
     "served_address",
     "served_citation",
+    "withhold_words",
 ]

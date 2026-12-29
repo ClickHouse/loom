@@ -1,8 +1,9 @@
 """The fold of a collection's per-item decisions into a listing
 (`server.memory.app.decision_mirror.fold`): merged by the listing's order before its
 limit, a refused decision never served or counted, a full mirror leg that holds an
-admitted decision bounding the page, a page that took a full leg of refused ones whole
-reading on (`reads_on`), so paging reaches every admitted decision once, and a page that
+admitted decision bounding the page, a page that took a full leg of refused ones whole, or
+that ends the collection short of it, reading on (`reads_on`), so paging reaches every
+admitted decision once, and a page that
 refused decisions alone change in no way its caller reads."""
 
 from __future__ import annotations
@@ -173,6 +174,18 @@ def test_an_admitted_row_past_the_cap_comes_late_or_on_no_page(
         ["c15"],
         ["c0"],
     ]
+
+
+def test_a_page_that_ends_the_collection_reads_on_past_refused_rows_it_did_not_take() -> None:
+    """Fails when the page that serves the collection's last row says no more follow while
+    an admitted row sits behind a full leg of refused rows older than that row, which the
+    page did not take: paging would end without it."""
+    mirror = _rows("m", [1, 2, 3], refused=frozenset({2, 3}))
+    pages = _pages(_rows("c", [10]), mirror, 1, 2)
+    assert [rows for rows, _, _ in pages] == [["c10"], ["m1"]]
+    # With no admitted row behind them, the page is the one of a collection without them.
+    refused = _rows("m", [1, 2, 3], refused=frozenset({1, 2, 3}))
+    assert _pages(_rows("c", [10]), refused, 1, 2) == _pages(_rows("c", [10]), [], 1, 2)
 
 
 @pytest.mark.parametrize("limit", [1, 2, 4, 9])

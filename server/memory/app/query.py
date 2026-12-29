@@ -548,9 +548,10 @@ async def _handle_memory_list(
         input, identity, tag_filter, _served, scope, namespace_version, ids, decision_filter
     )
     preview_chars = _preview_chars(input)
-    label_views = await _label_views(
-        input.org, [r for r in rows if str(r.memory_id) not in per_item]
-    )
+    # A per-item decision's label view would name the mirror.
+    labelled = [r for r in rows if _row_ref(r) not in per_item]
+    label_views = await _label_views(input.org, labelled)
+    labelled_ids = {id(r) for r in labelled}
     out = MemoryListOutput(
         total=total,
         today=today,
@@ -561,9 +562,9 @@ async def _handle_memory_list(
         entries=[
             _MemoryListEntry(
                 memory_key=r.memory_key,
-                access=decision_mirror.PER_ITEM if str(r.memory_id) in per_item else "",
+                access="" if id(r) in labelled_ids else decision_mirror.PER_ITEM,
                 memory_id=str(r.memory_id),
-                label=label_views.get(str(r.memory_id)),
+                label=label_views.get(str(r.memory_id)) if id(r) in labelled_ids else None,
                 memory_type=r.memory_type,
                 confidence=r.confidence,
                 version=r.version,
@@ -613,6 +614,10 @@ async def _handle_memory_list(
         out.applied.append(_not_folded())
     pairs = list(zip(out.entries, rows, strict=True))
     await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
+    for entry in out.entries:
+        if entry.access:
+            # A list reads no quoted document, so no quote is known said in its item.
+            decision_mirror.withhold_words(entry)
     await mark_protected(input.org, pairs)
     if code_states:
         set_states(out.entries, await read_states("memory.list", input.org, rows))
@@ -930,14 +935,20 @@ async def _list_legs(
 
 class _ListPage(NamedTuple):
     """A recency list's page: its rows, whether more follow, the namespace's rows it read,
-    the ids of the per-item decisions among them and the cursor the next page reads them
+    the per-item decisions among them (`_row_ref`) and the cursor the next page reads them
     on from (None when it folds none in)."""
 
     rows: list[Any]
     truncated: bool
     rows_read: int
-    per_item: frozenset[str] = frozenset()
+    per_item: frozenset[tuple[str, str]] = frozenset()
     mirror_cursor: str | None = None
+
+
+def _row_ref(row: Any) -> tuple[str, str]:
+    """A listed row's store and id: a kept per-item decision a widening moved into the
+    namespace keeps its id there while its copy in the mirror waits for its purge."""
+    return str(row.namespace), str(row.memory_id)
 
 
 async def _list_page(input: MemoryListInput, rows: list[Any], leg: _Leg | None) -> _ListPage:
@@ -956,7 +967,7 @@ async def _list_page(input: MemoryListInput, rows: list[Any], leg: _Leg | None) 
         folded.rows,
         folded.more,
         folded.collection_read,
-        frozenset(str(folded.rows[i].memory_id) for i in folded.per_item),
+        frozenset(_row_ref(folded.rows[i]) for i in folded.per_item),
         _mirror_cursor(input, leg.start + folded.mirror_read),
     )
 

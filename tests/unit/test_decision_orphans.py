@@ -8,8 +8,10 @@ plan, and phase 1 writing no edge that already carries the mark."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -324,6 +326,23 @@ class _Edge:
     cause: str
 
 
+def _governed(monkeypatch: pytest.MonkeyPatch, items: dict[str, str] | None = None) -> None:
+    """The active record of each key the mark is given governs from no item, or from the
+    item `items` names for it; the keys asked for."""
+
+    async def active_decision_records(org: str, mirror: str, keys: list[str], **_: Any) -> Any:
+        record = {"scope": "C0456"}
+        return [
+            SimpleNamespace(
+                memory_key=k,
+                record_json=json.dumps(record | {"origin_item": (items or {}).get(k, "")}),
+            )
+            for k in keys
+        ]
+
+    monkeypatch.setattr(orphans, "active_decision_records", active_decision_records)
+
+
 @pytest.mark.asyncio
 async def test_mark_writes_each_unmarked_edge_and_counts_marked_keys(
     monkeypatch: pytest.MonkeyPatch,
@@ -351,6 +370,7 @@ async def test_mark_writes_each_unmarked_edge_and_counts_marked_keys(
     monkeypatch.setattr(orphans.decision_sources, "edges_of_decisions", edges_of_decisions)
     monkeypatch.setattr(orphans.decision_sources, "set_edge_state", set_edge_state)
     monkeypatch.setattr(orphans.namespace_write_marks, "touch", lambda *a: touched.append(tuple(a)))
+    _governed(monkeypatch)
     assert await orphans.mark(ORG, MIRROR, ["k1", "k2"]) == 1
     ((edges, kw),) = written
     assert edges == [live, raced]
@@ -393,8 +413,43 @@ async def test_the_mark_keeps_each_privacy_cause_the_cascade_deletes_under(
     monkeypatch.setattr(orphans.decision_sources, "edges_of_decisions", edges_of_decisions)
     monkeypatch.setattr(orphans.decision_sources, "set_edge_state", set_edge_state)
     monkeypatch.setattr(orphans.namespace_write_marks, "touch", lambda *a: None)
+    _governed(monkeypatch)
     await orphans.mark(ORG, MIRROR, ["k1"])
     assert written == [[held[i] for i in want]]
+
+
+@pytest.mark.asyncio
+async def test_a_key_relisted_since_the_dry_run_is_left_unmarked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the purge marks a decision a presenter listed again between the read of
+    the set and the mark, whose active record names its item again: the cascade deletes a
+    marked key whatever its head, so a decision its item's list reads would go."""
+    held = {k: [_Edge((MIRROR, "decision-mining", "-", "-", k), "live", "")] for k in ("k1", "k2")}
+    asked: list[list[str]] = []
+    written: list[list[_Edge]] = []
+    touched: list[tuple[str, ...]] = []
+
+    async def edges_of_decisions(org: str, keys: list[tuple[str, ...]]) -> dict[str, Any]:
+        asked.append([k[-1] for k in keys])
+        return {k[-1]: held[k[-1]] for k in keys}
+
+    async def set_edge_state(edges: list[_Edge], **kw: Any) -> None:
+        written.append(edges)
+
+    monkeypatch.setattr(orphans.decision_sources, "edges_of_decisions", edges_of_decisions)
+    monkeypatch.setattr(orphans.decision_sources, "set_edge_state", set_edge_state)
+    monkeypatch.setattr(orphans.namespace_write_marks, "touch", lambda *a: touched.append(a))
+    _governed(monkeypatch, {"k2": "chat://acme/general/1#s1"})
+    await orphans.mark(ORG, MIRROR, ["k1", "k2"])
+    assert asked == [["k1"], ["k1"]] and written == [held["k1"]]
+    # Every key relisted: nothing is read past the records, written or touched.
+    asked.clear()
+    written.clear()
+    touched.clear()
+    _governed(monkeypatch, {"k1": "chat://acme/general/1#s1", "k2": "chat://acme/general/2#s1"})
+    assert await orphans.mark(ORG, MIRROR, ["k1", "k2"]) == 0
+    assert (asked, written, touched) == ([], [], [])
 
 
 # --- the cascade's orphaned purge ---------------------------------------------------------

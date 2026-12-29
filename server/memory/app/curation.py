@@ -714,26 +714,36 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     answers every page as a key that was never written. The first page of a decision key
     also lists the decision's versions (`decision_history.versions`).
 
-    A per-item decision's key, which the namespace holds no row at, is read in the
+    The namespace's rows are read first: a kept per-item decision a widening moved into
+    it keeps its key and id there, and its copy in the mirror waits for its purge. A
+    per-item decision's key the namespace lists no revision of is then read in the
     namespace's mirror once the list of the item it governs from admits the caller now
-    (`decision_mirror.by_key`), audited under the namespace, with `access: per_item`; a
-    refused one answers as a key never written.
+    (`decision_mirror.by_key`), its cursor bound to the call as sent, audited under the
+    namespace, with `access: per_item`, and its sources named by that item alone
+    (`decision_history.versions`); a refused one answers as the namespace's answer.
     """
-    if found := await decision_mirror.by_key(input.org, input.namespace, input.memory_key):
-        mirror, _item = found
-        out = await _memory_history(
-            input.model_copy(update={"namespace": mirror}), audited_in=input.namespace
-        )
-        out.access = decision_mirror.PER_ITEM
+    out = await _memory_history(input)
+    if out.rows or not (
+        found := await decision_mirror.by_key(input.org, input.namespace, input.memory_key)
+    ):
         return out
-    return await _memory_history(input)
+    mirror, item = found
+    in_mirror = input.model_copy(update={"namespace": mirror})
+    out = await _memory_history(in_mirror, sent=input, governed_by=item)
+    out.access = decision_mirror.PER_ITEM
+    return out
 
 
 async def _memory_history(
-    input: MemoryHistoryInput, *, audited_in: str = ""
+    input: MemoryHistoryInput,
+    *,
+    sent: MemoryHistoryInput | None = None,
+    governed_by: str = "",
 ) -> MemoryHistoryOutput:
-    """`handle_memory_history` of the namespace's rows, its sensitive reads audited under
-    `audited_in`, else the namespace read."""
+    """`handle_memory_history` of the namespace's rows. `sent`: the call as sent, when
+    `input` reads its rows in a per-item decision's mirror: the page's cursor is bound to
+    it and its sensitive reads are audited under its namespace. `governed_by`: the item of
+    that mirror the decision governs from, the one document its sources are named by."""
     from contextlib import nullcontext
 
     import server.memory.store as memory_repo
@@ -742,8 +752,9 @@ async def _memory_history(
     from server.memory.store import pg_memory
 
     started_s = int(time.time())
-    cursor_scope = _history_cursor_scope(input)
-    below = _history_below(input)
+    asked = sent or input
+    cursor_scope = _history_cursor_scope(asked)
+    below = _history_below(asked)
     after_ns = None if input.since is None else record_bound_ns(input.since)
     through_ns = None if input.until is None else record_bound_ns(input.until)
     identity = memory_repo.Identity(
@@ -802,9 +813,9 @@ async def _memory_history(
     if input.cursor is None and input.since is None and input.until is None:
         with sequential_reads() if sequential else nullcontext():
             decided = await decision_history.versions(
-                input.org, input.namespace, input.memory_key, listed, guard
+                input.org, input.namespace, input.memory_key, listed, guard, item=governed_by
             )
-    await _audit_high_history(input, listed, guard, decided, audited_in or input.namespace)
+    await _audit_high_history(input, listed, guard, decided, asked.namespace)
     # A row a revision names in `conflict_with` that the caller may not read is not named,
     # as conflicts.list leaves it out.
     readable = await conflicts_repo.ids_in_scope(
@@ -1013,6 +1024,10 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
         for r in rows
     ]
     await apply_head_trust(input.org, list(zip(events, rows, strict=True)))
+    for event in events:
+        if event.access:
+            # The read reads no quoted document, so no quote is known said in its item.
+            decision_mirror.withhold_words(event)
     block = None
     if identity is not None:
         matched = {e for r in rows for e in r.get("entities") or ()}
@@ -1051,9 +1066,22 @@ async def _per_item_events(
     take places in the read: whether such a decision is served tells a caller admitted to
     it how many refused decisions match ahead of it, up to the read's size. Nothing for a
     namespace with no live mirror read through its items, and for a caller whose read plan
-    binds no source, which reads none of the mirror."""
+    binds no source, which reads none of the mirror. A failed read serves none, noted
+    `item_decisions_dropped`, so the namespace's own events are served alone."""
     if per_item_scope.current().items is not per_item_scope.Items.ADMITTED:
         return _PerItemEvents()
+    try:
+        return await _admitted_events(input, timeline)
+    except Exception as e:  # noqa: BLE001 — an additive leg never fails the caller
+        degradations.partial("memory.timeline", decision_mirror.DROPPED, e)
+        return _PerItemEvents()
+
+
+async def _admitted_events(
+    input: MemoryTimelineInput, timeline: Callable[..., Awaitable[list[dict[str, Any]]]]
+) -> _PerItemEvents:
+    """`_per_item_events` for a request that serves per-item content, which raises what a
+    read of the mirror raises."""
     mirror = await decision_mirror.item_mirror(input.org, input.namespace)
     if not mirror:
         return _PerItemEvents()
