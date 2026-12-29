@@ -20,7 +20,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.clock_fake import ManualClock
 
 DAY = 86400.0
-DAY_OLD = datetime(2026, 3, 1, 9)
+FAMILY_FINISHED = datetime(2026, 3, 1, 9)
 WEEK = 7 * DAY
 # Any instant: the supervisor reads it from the test's clock.
 NOW = 1_800_000_000.0
@@ -111,7 +111,7 @@ async def test_the_due_time_is_logged(
     await _begin(monkeypatch, _spec(), _ago(hours_ago))
     due = datetime.fromtimestamp(NOW + due_in, UTC).isoformat(timespec="seconds")
     lines = [r.getMessage() for r in caplog.records if "next due at" in r.getMessage()]
-    assert lines and f"next due at {due} (24.0 h interval)" in lines[0]
+    assert lines and f"next due at {due} (86400s interval)" in lines[0]
 
 
 @pytest.mark.asyncio
@@ -127,35 +127,34 @@ async def test_a_worker_with_no_stagger_starts_at_once(monkeypatch: pytest.Monke
     assert await _begin(monkeypatch, spec, _ago(0.1)) == (0.0, "boot")
 
 
-@pytest.mark.parametrize("workers_pod", [True, False], ids=["workers-pod", "leader"])
+@pytest.mark.parametrize(
+    ("workers_pod", "left"),
+    [(True, 1.4 * 3600), (False, DAY - 3600)],
+    ids=["workers-pod", "leader"],
+)
 @pytest.mark.asyncio
-async def test_a_sharded_worker_on_a_workers_pod_reads_this_pods_last_pass(
-    monkeypatch: pytest.MonkeyPatch, workers_pod: bool
+async def test_a_sharded_worker_on_a_workers_pod_is_due_from_this_pods_pass(
+    monkeypatch: pytest.MonkeyPatch, workers_pod: bool, left: float
 ) -> None:
-    """Fails when a workers pod's sharded worker, which runs only this pod's entries, takes
-    its due time from another pod's pass, or a worker the leader runs reads one host's."""
-    monkeypatch.setattr(leader, "runs_shards", lambda: workers_pod)
-    spec = WorkerSpec("code_backport_gaps", DAY, AsyncMock(), sharded=True)
-    await _begin(monkeypatch, spec, _ago(22.6))
-    read = status_store.last_passes
-    assert isinstance(read, AsyncMock) and read.await_args is not None
-    assert read.await_args.kwargs == {"this_host": workers_pod}
-
-
-@pytest.mark.parametrize(("this_host", "host"), [(True, "loom-workers-1:"), (False, "")])
-@pytest.mark.asyncio
-async def test_the_last_pass_read_binds_this_host(
-    monkeypatch: pytest.MonkeyPatch, this_host: bool, host: str
-) -> None:
-    sent: list[dict[str, str]] = []
+    """This pod last ran the worker 22.6 h ago, another pod an hour ago. Fails when a
+    workers pod's sharded worker, which runs only this pod's entries, waits from the other
+    pod's pass, or when a worker the leader runs reads one host's passes."""
 
     class _CH:
-        async def query_one(self, sql: str, params: dict[str, str]) -> None:
-            sent.append(params)
+        async def query_one(self, sql: str, params: dict[str, str]) -> dict[str, datetime]:
+            host = {"loom-workers-1:": _ago(22.6), "": _ago(1.0)}[params["host"]]
+            return {"host_finished": host, "finished": _ago(1.0), "succeeded": _ago(1.0)}
 
+    monkeypatch.setattr(supervisor.time, "time", ManualClock(t=NOW).time)
+    monkeypatch.setattr(leader, "runs_shards", lambda: workers_pod)
+    monkeypatch.setattr(status_store, "_client", _CH)
     monkeypatch.setattr(status_store, "_stamps", lambda: {"instance": "loom-workers-1:9"})
-    await status_store.last_passes("w", "deploy:k8s:", this_host=this_host, ch=_CH())
-    assert sent == [{"worker": "w", "family": "deploy:k8s:", "host": host}]
+    monkeypatch.setattr(status_store, "resume_cursor", AsyncMock(return_value=""))
+    monkeypatch.setattr(supervisor, "first_pass_is_due", AsyncMock(return_value=False))
+    monkeypatch.setattr(metrics_gauges, "_worker_success", {})
+    spec = WorkerSpec("code_backport_gaps", DAY, AsyncMock(), sharded=True)
+    delay, state = await supervisor._begin_loop(spec)
+    assert state.trigger == "interval" and delay == pytest.approx(left + _phase(spec))
 
 
 @pytest.mark.asyncio
@@ -264,7 +263,7 @@ def test_a_pass_a_stop_cut_is_not_the_last_pass() -> None:
 
 @pytest.mark.parametrize(
     ("host_finished", "finished"),
-    [(datetime(2026, 3, 1, 7), datetime(2026, 3, 1, 7)), (datetime(1970, 1, 1), DAY_OLD)],
+    [(datetime(2026, 3, 1, 7), datetime(2026, 3, 1, 7)), (datetime(1970, 1, 1), FAMILY_FINISHED)],
     ids=["this-host", "family"],
 )
 @pytest.mark.asyncio
@@ -277,11 +276,11 @@ async def test_a_host_with_no_pass_of_its_own_takes_the_familys(
 
     class _CH:
         async def query_one(self, *_: object) -> dict[str, datetime]:
-            row = {"host_finished": host_finished, "finished": DAY_OLD, "succeeded": DAY_OLD}
-            return row
+            family = FAMILY_FINISHED
+            return {"host_finished": host_finished, "finished": family, "succeeded": family}
 
     got = await status_store.last_passes("w", "deploy:workers:", this_host=True, ch=_CH())
-    assert got == (finished.replace(tzinfo=UTC), DAY_OLD.replace(tzinfo=UTC))
+    assert got == (finished.replace(tzinfo=UTC), FAMILY_FINISHED.replace(tzinfo=UTC))
 
 
 @pytest.mark.asyncio

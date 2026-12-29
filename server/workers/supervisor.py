@@ -714,12 +714,12 @@ def _delay_until_due(spec: WorkerSpec, stagger: float, last: datetime) -> tuple[
     left = max(0.0, due - now)
     delay = left + _name_phase(spec, min(stagger, DUE_SPREAD_SECONDS))
     log.info(
-        "%s: last pass %.1f h ago, next due at %s (%.1f h interval) — "
+        "%s: last pass %.0fs ago, next due at %s (%.0fs interval) — "
         "first pass in %.0fs instead of the %.0fs boot stagger",
         spec.name,
-        age / 3600,
+        age,
         datetime.fromtimestamp(due, UTC).isoformat(timespec="seconds"),
-        interval / 3600,
+        interval,
         delay,
         stagger,
     )
