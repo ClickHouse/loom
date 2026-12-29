@@ -83,7 +83,6 @@ from server.memory.api.models_crud import (
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_labels import disclosure_sent
-from server.memory.api.models_trust import QuoteOut, RevisionSource
 from server.memory.app import (
     decision_mirror,
     graph_write_marks,
@@ -107,6 +106,7 @@ from server.memory.app.code_state import (
 from server.memory.app.decision_trust import (
     RowTrust,
     apply_row_trust,
+    keep_item_words,
     masked_revision,
     row_trust,
 )
@@ -975,12 +975,13 @@ async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGet
 
 
 async def _audit_sensitive_get(
-    input: MemoryGetInput, row: MemoryRow, namespace: str, governed_by: str = ""
+    input: MemoryGetInput, row: MemoryRow, namespace: str, governed_by: str
 ) -> None:
     """The `memory.sensitive_read` row of a read of a `high` row, filed under `namespace`.
     `governed_by`: the item of `input`'s namespace, a mirror, that the per-item decision
-    read governs from, which the row names so only a reader that item's list admits is
-    served it (`audit_label.per_item_field`)."""
+    read governs from, which the row names by its keyed hash (`decision_mirror.item_hmac`)
+    so only a reader the decision is served to is served it
+    (`audit_label.per_item_field`); '' for any other row."""
     if str(getattr(row, "sensitivity", "") or "") == "high":
         from server.observability import audit as _audit
 
@@ -994,7 +995,12 @@ async def _audit_sensitive_get(
             subject={
                 "memory_key": input.memory_key,
                 "memory_id": str(row.memory_id),
-                **audit_label.per_item_field(row, namespace, input.namespace, governed_by),
+                **audit_label.per_item_field(
+                    row,
+                    namespace,
+                    input.namespace,
+                    decision_mirror.item_hmac(input.namespace, governed_by),
+                ),
             },
         )
 
@@ -1267,25 +1273,18 @@ async def _per_item_get(input: MemoryGetInput, fallback_at_once: bool) -> Memory
 def _item_words(
     out: MemoryGetOutput | MemoryGetByIdOutput, trust: RowTrust, mirror: str, item: str
 ) -> None:
-    """Keep on `out`, a per-item decision of `mirror` read alone, its outcome quote and
-    check flags only when `trust` read the quote said in `item`, the item it governs from
-    (`decision_mirror.said_in_item`), as a search hit of it keeps them; and its proposed
-    revision's source, quotes and changed text only when the revision was stated in
-    `item`."""
+    """Keep on `out`, a per-item decision of `mirror` read alone, the words of `item`, the
+    item it governs from, alone, as `trust` read where its quote and its proposed revision
+    were said (`keep_item_words`), as a search hit and a review queue row of it keep
+    them."""
     fields = trust.fields
-    quoted = fields.quote_source if fields is not None else None
-    if not decision_mirror.said_in_item(quoted, mirror, item):
-        decision_mirror.withhold_words(out)
-    stated = fields.revision_source if fields is not None else None
-    rev = out.proposed_revision
-    if rev is not None and not decision_mirror.said_in_item(stated, mirror, item):
-        # Stated in another item, whose list did not admit the caller: its source by its
-        # origin and its quotes by their said times alone, and the fields it changes.
-        quotes = [QuoteOut(text="", said_at=q.said_at) for q in rev.quotes]
-        source = RevisionSource(origin=rev.source.origin)
-        out.proposed_revision = masked_revision(
-            rev.model_copy(update={"source": source, "quotes": quotes})
-        )
+    keep_item_words(
+        out,
+        quoted=fields.quote_source if fields is not None else None,
+        stated=fields.revision_source if fields is not None else None,
+        mirror=mirror,
+        item=item,
+    )
 
 
 async def _read_flagged_fields(
@@ -3230,7 +3229,7 @@ async def _memory_get_by_id_at(
             "-",
             [(row.memory_key, row)],
             mirror=namespace,
-            governed_by=item,
+            item_hmac=decision_mirror.item_hmac(namespace, item),
         )
     out = _by_id_output(
         row,
@@ -3373,8 +3372,14 @@ async def handle_memory_get_by_id(
                 "memory_id": str(row.memory_id),
                 "memory_key": row.memory_key,
                 # A per-item decision's row, filed under its collection, names the item
-                # whose list admitted the caller: only a reader it admits is served it.
-                **audit_label.per_item_field(row, collection, namespace, item),
+                # whose list admitted the caller by its keyed hash: only a reader the
+                # decision is served to is served it.
+                **audit_label.per_item_field(
+                    row,
+                    collection,
+                    namespace,
+                    decision_mirror.item_hmac(namespace, item),
+                ),
             },
         )
     from server.memory.app.instructions import instruction_refs_of

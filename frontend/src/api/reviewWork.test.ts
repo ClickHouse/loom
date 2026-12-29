@@ -278,4 +278,18 @@ describe("reviewBadge", () => {
     expect(reviewBadge(orphaned, "admin")).toBe(1);
     expect(reviewBadge(orphaned, "writer")).toBe(0);
   });
+
+  // Fails if the private decisions whose owner can no longer read them are left out of the
+  // count read, or counted by their number rather than as the collection's one entry.
+  it("counts the private decisions whose owner lost access once, for a writer", () => {
+    const at = REVIEW_KINDS.indexOf("decision_orphaned");
+    expect(REVIEW_KINDS[at + 1]).toBe("decision_owner_unadmitted");
+    const unadmitted = {
+      counts: { decision_owner_unadmitted: { n: 1, capped: false, settleRole: "writer" } },
+      hidden: [],
+      unknown: [],
+    };
+    expect(reviewBadge(unadmitted, "writer")).toBe(1);
+    expect(reviewBadge(unadmitted, "viewer")).toBe(0);
+  });
 });

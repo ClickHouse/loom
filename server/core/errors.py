@@ -58,7 +58,8 @@ class ValidationError(LoomServerError):
     `nothing_to_withdraw` for a withdraw with no confirmation or mark of the caller's
     standing, `no_change` for a correction that changes nothing, `key_change` for one
     that changes the category or scenario, `fields` for `fields` sent with an action other
-    than `correct`, `reason` for a `reason` sent with an action other than `reject`, and
+    than `correct`, `reason` for a `reason` sent with an action other than `reject`,
+    `dry_run` for a `dry_run` sent with an action other than `correct`, and
     `review_history_full` for a decision past the review record limit.
     `grants.create` answers it with `reason` `field_class_undefined`, with `field` and the
     `defined` classes, for a field class the deployment does not define, and
@@ -458,7 +459,10 @@ class ValidationError(LoomServerError):
     `derived_from_mirror` for a source row drawn from an access mirror or carrying per-item
     entries, which a copy does not carry, and `decision.record`, `decision.outcome` and a
     `decision.review` correction, note or reject reason for text per-item reads attribute,
-    which a decision and its reviews, stored in the namespace itself, cannot carry.
+    which a decision and its reviews, stored in the namespace itself, cannot carry; for a
+    per-item decision, only for reads of an item other than the one it is read through,
+    with `items` naming those items, at most `write_label_max_items`, and `items_total`
+    counting them, to a caller every one of their lists admits.
     `knowledge.source.worker.put` answers `derivation_required` (cause `derived_source`)
     for an upload its derived source needs a declaration for, `derived_from_mirror` for a
     mirror's copy whose label names or drops a namespace, and `label_too_wide` (cause
@@ -528,10 +532,26 @@ class DerivedFromMirrorError(ValidationError):
     whose label would name an access-mirrored namespace (`namespaces`), or carry per-item
     entries, which it cannot carry, and decision or review text per-item reads attribute.
     A write that stores content takes such reads into its per-item entries instead
-    (`PerItemLabelOverLimitError` past the most one row carries)."""
+    (`PerItemLabelOverLimitError` past the most one row carries). `items` holds the
+    documents review text of a decision stored in a mirror drew on beside the decision's
+    own, named as `derived_from` names them, at most `write_label_max_items` of them, and
+    the count of them all: sent as `items` and `items_total`, and given only for a caller
+    every one of their lists admits."""
 
-    def __init__(self, message: str, *, namespaces: Sequence[str]) -> None:
-        super().__init__(message, reason="derived_from_mirror", namespaces=list(namespaces))
+    def __init__(
+        self,
+        message: str,
+        *,
+        namespaces: Sequence[str],
+        items: tuple[Sequence[str], int] | None = None,
+    ) -> None:
+        named: dict[str, Any] = {}
+        if items is not None:
+            names, total = items
+            named = {"items": list(names), "items_total": total}
+        super().__init__(
+            message, reason="derived_from_mirror", namespaces=list(namespaces), **named
+        )
 
 
 # The refusal of a write drawn from more per-item reads than one row carries

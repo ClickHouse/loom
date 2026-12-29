@@ -1072,6 +1072,7 @@ async def _reconcile(
     unfinished += await _erasures(ch, store, point, erasures, still_open, steps, tally)
     tally.failed += await _index_reset(steps, journal, indexes)
     if store == "clickhouse":
+        tally.failed += await _org_lists_reset(steps)
         # After the erasures: a row republished before one ran would be deleted with it.
         await _republish(
             after,
@@ -1665,6 +1666,24 @@ async def _index_reset(
         print("  document vector indexes: reset")
     if journal is not None:
         journal.report.index_resets[DOCUMENT_INDEX.index_table] = indexes
+    return 0
+
+
+async def _org_lists_reset(steps: list[StepTime]) -> int:
+    """Under the Postgres authority, every org's content IVF lists dropped from the restored
+    ClickHouse: their sums may predate subtractions whose rows the restore lost. Whole-org
+    searches read the namespaces' own lists until each org trains again. 1 when that did
+    not complete."""
+    from server.core import pg
+    from server.knowledge.app import org_lists
+
+    if not pg.enabled():
+        return 0
+    with timed(steps, "org_lists_reset"):
+        if await _run_entry(org_lists.after_restore()) == "failed":
+            print("  content org lists: failed")
+            return 1
+        print("  content org lists: dropped, each org trains again")
     return 0
 
 

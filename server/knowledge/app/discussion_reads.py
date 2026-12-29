@@ -10,7 +10,7 @@ passes a namespace it has authorized.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -55,10 +55,19 @@ class ItemFacts:
     participant_keys: frozenset[str] = frozenset()
 
 
+def _participants(turn: Mapping[str, Any]) -> tuple[frozenset[str], frozenset[str]]:
+    """A turn map row's participant emails, lower-cased, and participants' person keys."""
+    return (
+        frozenset(str(e).lower() for e in turn.get("participant_emails") or ()),
+        frozenset(str(k) for k in turn.get("person_keys") or ()),
+    )
+
+
 def _facts(uri: str, head: dict[str, Any], turn: dict[str, Any] | None) -> ItemFacts:
     metadata = documents_repo.head_metadata(head)
     link, _date = source_fields.served(metadata.get(source_fields.LINK_KEY), None)
     turn = turn or {}
+    emails, keys = _participants(turn)
     return ItemFacts(
         source_uri=uri,
         revision=int(head.get("revision") or 0),
@@ -68,9 +77,9 @@ def _facts(uri: str, head: dict[str, Any], turn: dict[str, Any] | None) -> ItemF
         source_name=source_name_of(list(head.get("tags") or ())),
         source_link=link or "",
         recording_link=str(turn.get("recording_link") or ""),
-        participant_emails=frozenset(str(e).lower() for e in turn.get("participant_emails") or ()),
+        participant_emails=emails,
         recording_files=int(turn.get("recording_files") or 0),
-        participant_keys=frozenset(str(k) for k in turn.get("person_keys") or ()),
+        participant_keys=keys,
     )
 
 
@@ -100,6 +109,17 @@ async def item_facts(org: str, namespace: str, uris: Sequence[str]) -> dict[str,
         if source not in allowed:
             facts[uri] = replace(facts[uri], recording_link="")
     return facts
+
+
+async def participants_of(
+    org: str, namespace: str, uris: Sequence[str]
+) -> dict[str, tuple[frozenset[str], frozenset[str]]]:
+    """The recorded participant emails, lower-cased, and participants' person keys of each
+    document among `uris` with a turn map: who took part, for judging whether a person may
+    review a decision mined from it, never served. Read from the maps alone, under no
+    label condition, since the answer names no document to the caller."""
+    rows = await discussion_turns.item_rows(org, namespace, uris) if uris else {}
+    return {uri: _participants(r) for uri, r in rows.items()}
 
 
 async def turn_texts(

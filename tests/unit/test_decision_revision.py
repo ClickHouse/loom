@@ -5,6 +5,7 @@ which keeps the ordinal where it is."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -283,6 +284,42 @@ async def test_a_history_version_carries_the_removals_of_the_decisions_row(
     assert reads.closed_removals == [("h#1:hr",)]
 
 
+async def test_a_history_version_in_a_mirror_keeps_an_owner_its_list_refuses_as_a_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a version said before the current one is stored in a mirror without the
+    owner check a current version's write makes, so its record would link an owner the
+    list of its item does not admit, or when a version outside a mirror is checked."""
+    from server.memory.app import decision_review_rights
+
+    reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
+    checked: list[str] = []
+    priors: list[Any] = []
+
+    async def owner_for_write(org: str, namespace: str, payload: Any, prior: Any) -> dict[str, Any]:
+        checked.append(namespace)
+        priors.append(prior)
+        people = read_people(payload, writer_agent=EXTRACTOR_AGENT)
+        named = dataclasses.replace(people, owner=PersonRef("Ben Ode", ()))
+        return {**payload, **to_record(named)}
+
+    monkeypatch.setattr(decision_review_rights, "owner_for_write", owner_for_write)
+    writer = WriterRecord(*ME, reads_record("v3"), _at(3), "derived")
+    mirror = "acl-" + "ab" * 12
+    row = _decision_row()
+    row.namespace = mirror
+    await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
+    (closed,) = reads.closed
+    owner = json.loads(closed.fields["owner_ref"].value)
+    assert (checked, owner["name"], owner["keys"]) == ([mirror], "Ben Ode", [])
+    # Judged against the current record, whose owner the version may keep.
+    assert priors == [json.loads(reads_record("v3"))]
+    await decision.write_version(
+        _decision_row(), writer, _inp(), _people(), said_at=_at(2), history=True
+    )
+    assert checked == [mirror]
+
+
 def reads_record(rid: str) -> str:
     return json.dumps({"outcome": rid, "category": "design:joins", "scenario": "Hash join memory"})
 
@@ -322,7 +359,7 @@ async def test_a_current_version_supersedes_at_its_said_time_with_its_people(
 
     async def write_decision(**kw: Any) -> Any:
         seen.append(kw)
-        return decision.WrittenDecision("rid-v2", {})
+        return decision.WrittenDecision("rid-v2", {}, kw["payload"])
 
     monkeypatch.setattr(decision, "_write_decision", write_decision)
     monkeypatch.setattr(write_mod, "served_sha256", lambda row: "sha-read")
@@ -369,7 +406,7 @@ async def _version_class(
 
     async def write_decision(**kw: Any) -> Any:
         seen.append(kw)
-        return decision.WrittenDecision("rid-v2", {})
+        return decision.WrittenDecision("rid-v2", {}, kw["payload"])
 
     monkeypatch.setattr(decision, "_write_decision", write_decision)
     monkeypatch.setattr(write_mod, "served_sha256", lambda row: "sha-read")

@@ -435,7 +435,7 @@ UNTIMED_CACHES: dict[str, str] = {
     "live.spec_tables": "none: the names of the tables each operation of an approved spec reads",
     "llm.identity": "none: a trust's claims and a namespace's owner, read again past a minute",
     "memory.key_axis_shares": "none: a share and a probe's error",
-    "memory.list_counts": "none: counts keyed by the namespace version they were read at",
+    "memory.list_counts": "none: counts keyed by the versions and the UTC day they were read at",
     "memory.scan_counts": "none: a vector row count per namespace",
     "memory.webhook_health": "none: a webhook's failure count and cooldown",
     "slack.config_lost": "none: a source whose lost config was logged",

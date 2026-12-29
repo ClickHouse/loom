@@ -295,14 +295,16 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         ),
         "content_masking": (
             "no_content",
-            "deletes ended rows from content shards; it writes its run's keys and watermarks "
-            "and a dropped namespace's placement, no labelled table",
+            "deletes ended rows from content shards; it writes its run's keys and watermarks, "
+            "a dropped namespace's placement and the org lists' sums, and deletes the org list "
+            "records of a dropped namespace, or of a model a namespace stopped serving, no "
+            "labelled table",
         ),
         "content_compaction": (
             "no_content",
             "deletes masked and expired rows and unreferenced access groups from content shards; "
-            "it writes its run's keys and watermarks, recomputed vector centres and rebuilt "
-            "access bitmaps, no labelled table",
+            "it writes its run's keys and watermarks, recomputed vector centres, rebuilt "
+            "access bitmaps and the org code rows it moves off emptied lists, no labelled table",
         ),
         "content_backups": (
             "no_content",

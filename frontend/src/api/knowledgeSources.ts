@@ -65,10 +65,12 @@ export interface KnowledgeSourceParsedLink {
 
 export interface KnowledgeSourceUpdateChanges {
   /** Sent alone: answer the acknowledgement the source takes now (`exposure`,
-   *  `reader_count`, `ack_hash`) and change nothing. */
+   *  `reader_count`, `ack_hash`) and change nothing; beside a github source's
+   *  `private_repositories_attested` and its item changes, the one that update takes. */
   dry_run?: boolean;
   /** Sent alone: the `ack_hash` of the caller's own dry run, which renews the source's
-   *  acknowledgement at the reader count its collection has now. */
+   *  acknowledgement at the reader count its collection has now; beside a github source's
+   *  `private_repositories_attested` and its item changes, the hash of that update's. */
   collection_wide_ack?: string;
   add_items?: Record<string, unknown>[];
   add_links?: string[];

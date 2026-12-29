@@ -37,6 +37,7 @@ STORED: dict[str, Any] = {
     "derived": True,
     "mail": '{"attestations":{},"credential_ack":false,"mailboxes":["help@example.com"],'
     '"shape":"email_thread"}',
+    "acl_columns": "ignore",
 }
 
 

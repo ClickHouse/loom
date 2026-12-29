@@ -457,6 +457,31 @@ async def test_a_writer_is_offered_confirm_and_then_withdraw(reads, ana):
 
 
 @pytest.mark.asyncio
+async def test_a_reviewer_below_writer_is_offered_a_writers_actions_but_no_reason_or_note(
+    reads, ana, monkeypatch
+):
+    """Fails when a caller who reviews a decision as a writer does without a write grant,
+    as a participant of a per-item decision's item does, is not offered a writer's
+    actions, or is served the reasons and notes that go to writers alone."""
+    row = _decision()
+    mid = row["memory_id"]
+    reads.records[mid] = [
+        _record(mid, "reject", actor="human:ben", reason="never decided", note="see thread")
+    ]
+    reads.readable = False
+
+    async def reviewing(org, decisions, reviews, held, **kw):
+        return frozenset({mid}), frozenset()
+
+    monkeypatch.setattr(decision_trust, "_reviewing", reviewing)
+    t = await _one(row, with_reviews=True, with_actions=True)
+    assert t.review_actions is not None and "correct" in t.review_actions
+    assert t.reviews is not None
+    (entry,) = t.reviews
+    assert (entry.reason, entry.note) == ("", "")
+
+
+@pytest.mark.asyncio
 async def test_caller_review_is_the_callers_own_standing_confirmation_edit_or_mark(reads, ana):
     row = _decision()
     mid = row["memory_id"]
@@ -550,6 +575,39 @@ async def test_an_unloaded_entity_key_matches_her_by_her_spellings_alone(reads, 
     assert (by_email.review_actions, by_email.caller_participant) == (["confirm"], True)
     assert any(n.startswith("decision_people: person_unread") for n in noted)
     assert (ids.spellings, ids.keys) == (("ana", "ana@acme.com"), frozenset())
+
+
+@pytest.mark.asyncio
+async def test_one_request_reads_her_ids_once_but_again_after_an_unloaded_entity_key(
+    ana, monkeypatch
+):
+    """Fails when one request reads a person's directory tie again for each read that
+    matches her, as the worklist's per-item listers each do, or keeps the spellings-alone
+    answer an entity key that could not load gave, so a later read never keys her."""
+    from server.core import request_work
+
+    ties: list[str] = []
+    tie = decision_trust.auth_aliases.verified_tie
+
+    async def counted(org, subject, **kw):
+        ties.append(subject)
+        return await tie(org, subject, **kw)
+
+    monkeypatch.setattr(decision_trust.auth_aliases, "verified_tie", counted)
+    keyed = decision_trust.person_identity.identify_tie
+    loads = iter([False, True])
+
+    async def flaky(org, spellings, *, known):
+        if not next(loads):
+            raise RuntimeError("entity key unavailable")
+        return await keyed(org, spellings, known=known)
+
+    monkeypatch.setattr(decision_trust.person_identity, "identify_tie", flaky)
+    with request_work.bind(request_work.begin()), degradations.scoped():
+        unkeyed = await decision_trust.caller_ids(ORG, "human:ana")
+        found = [await decision_trust.caller_ids(ORG, "human:ana") for _ in range(3)]
+    assert unkeyed.keys == frozenset() and ties == ["ana", "ana"]
+    assert all(ids.keys == {"k-ana"} for ids in found)
 
 
 @pytest.mark.asyncio

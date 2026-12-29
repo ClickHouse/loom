@@ -3518,6 +3518,13 @@
           "type": "integer",
           "description": "Content namespaces of the cell that change embedding model at once (docs/architecture/content-shards.md#a-change-of-model): each holds both models' vectors and codes on its shards until its switch ends."
         },
+        "content_org_lists_state_ttl_s": {
+          "default": 60.0,
+          "exclusiveMinimum": 0,
+          "maximum": 3600,
+          "type": "number",
+          "description": "Seconds a process keeps an org's centre sets as it read them from the cell: a writer codes into, and a whole-org search reads, what it read at most this long ago, and a new or deleted generation waits this long plus the send bound before the next step."
+        },
         "content_org_max_bytes": {
           "default": 0,
           "minimum": 0,
@@ -3529,6 +3536,13 @@
           "minimum": 0,
           "type": "integer",
           "description": "Text bytes one org's content writers may write in a UTC hour: a write that adds text is refused with QUOTA_EXCEEDED once what the org wrote in the hour and the write's own bytes pass it. 0: no limit."
+        },
+        "content_org_tree_beam": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Top nodes, then middle nodes, an org list's lookup keeps at each level of its org's tree before it takes the nearest list under the middle nodes kept: a writer's chunk and a whole-org search alike (docs/architecture/content-shards.md#org-lists)."
         },
         "content_page_margin": {
           "default": 20,
@@ -5073,6 +5087,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Heads one `knowledge.list` statement reads on a content shard, in key order from its cursor, before it answers: a page whose heads the caller cannot read answers short, with a cursor (docs/architecture/content-shards.md#get-list-and-grep). Not measured."
+        },
+        "knowledge_content_org_lists_min_share": {
+          "default": 0.15,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number",
+          "description": "Share of an org's code rows the caller's readable namespaces must hold for a whole-org content search to scan the org's lists, not each namespace's: below it the org's lists scan more rows of namespaces the caller does not read than the namespaces' own lists scan (docs/architecture/content-shards.md#org-lists)."
         },
         "knowledge_content_recount_behind_interval_seconds": {
           "default": 600,

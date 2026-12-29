@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import copy
 import io
 import json
 import shlex
@@ -38,7 +39,13 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
         seen.append((op, body))
         return 0
 
+    def _ask(args: Any, op: str, body: dict[str, Any], **_how: Any) -> dict[str, Any]:
+        # A copy, so the call after it is compared with the body as it was sent.
+        seen.append((op, copy.deepcopy(body)))
+        return {}
+
     monkeypatch.setattr(cli, "_call", _call)
+    monkeypatch.setattr(cli, "_ask", _ask)
     return seen
 
 
@@ -339,13 +346,19 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
 
 def test_assign_sends_access_and_its_bound_only_when_given(calls: list[Any]) -> None:
     """Fails when a run without --access sends one, which would switch or reset a held
-    source a pause re-sends, or when the flags are not sent as given."""
+    source a pause re-sends, or when the flags are not sent as given. A switch to
+    `mirrored` is previewed first with the same body, which here changes no decision."""
     assign = ["assign", "--namespace", "docs", "--name", "notes", "--worker-subject", "sa:w"]
     assign += ["--reader", "pages", "--ref", "notes-1", "--generation", "3"]
     assign += ["--profile-digest", "ab" * 32, "--selection", "selected", "--item", "page-1"]
     assert run_source(assign) == 0
+    assert [op for op, _ in calls] == ["knowledge.source.worker_assign"]
     assert "access" not in calls[-1][1] and "permission_lag_bound_s" not in calls[-1][1]
+    calls.clear()
     assert run_source([*assign, "--access", "mirrored", "--permission-lag-bound-s", "7200"]) == 0
+    ops = [op for op, _ in calls]
+    assert ops == ["knowledge.source.worker_assign_preview", "knowledge.source.worker_assign"]
+    assert calls[0][1] == calls[1][1]
     assert calls[-1][1]["access"] == "mirrored"
     assert calls[-1][1]["permission_lag_bound_s"] == 7200
 
@@ -4399,6 +4412,22 @@ def test_the_github_attestation_is_sent_as_a_kind_option(tmp_path: Path, calls: 
     calls.clear()
     assert cli._cmd_update(_command([*_UPDATE, "--item", "repository:acme/web"])) == 0
     assert "kind_options" not in calls[0][1]
+
+
+def test_a_github_attestation_previews_and_sends_its_acknowledgement(calls: list[Any]) -> None:
+    """Fails when `update --private-repositories-attested` with `--dry-run` or
+    `--collection-wide-ack` is refused as a lone acknowledgement, or does not send them
+    beside the statement and the items, as the server takes the acknowledgement of
+    private repositories every reader of the collection then reads."""
+    attest = [*_UPDATE, "--item", "repository:acme/secret", "--private-repositories-attested"]
+    assert cli._cmd_update(_command([*attest, "--dry-run"])) == 0
+    assert cli._cmd_update(_command([*attest, "--collection-wide-ack", "a" * 64])) == 0
+    [(_, previewed), (_, confirmed)] = calls
+    for body in (previewed, confirmed):
+        assert body["add_items"] == [{"type": "repository", "id": "acme/secret"}]
+        assert body["kind_options"] == {"private_repositories_attested": True}
+    assert previewed["dry_run"] is True and "collection_wide_ack" not in previewed
+    assert confirmed["collection_wide_ack"] == "a" * 64 and "dry_run" not in confirmed
 
 
 def test_an_update_adds_and_removes_a_repository_by_its_name(calls: list[Any]) -> None:

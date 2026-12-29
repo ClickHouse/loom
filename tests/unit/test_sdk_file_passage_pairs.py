@@ -534,3 +534,23 @@ def test_a_call_site_can_contain_the_only_send_even_when_another_passage_wins(to
     assert sources
     query = f"We had to retry a stalled {topic}. Where does it archive the original invoice? How does it send the receipt?"
     assert not sources.shortlist(query, expected_commit=_REV)
+
+
+def test_single_file_needs_distinct_code_for_each_action_in_one_passage() -> None:
+    shared = {_SAVE, _SEND, _SHARED}
+    evidence = Evidence((), shared, {_SHARED})
+    whole = _rank(10, 4, 1)
+    left = _action_rank(_SAVE, (10, 3, 0))
+    right = _action_rank(_SEND, (10, 3, 0))
+    whole[0] = replace(whole[0], code_terms=frozenset(shared))
+    assert select(whole, left, right, whole, _TERMS, {}, evidence=evidence) == (_A,)
+    for repeated in (_SAVE, _SEND):
+        symptom = replace(evidence, observation={repeated})
+        assert not select(whole, left, right, whole, _TERMS, {}, evidence=symptom)
+        # The other action may occur somewhere else in the file.
+        scattered = [replace(whole[0], code_terms=frozenset({_SHARED, repeated})), *whole[1:]]
+        apart = [replace(right[0], supported=frozenset({8})), *right[1:]]
+        assert not select(scattered, left, apart, whole, _TERMS, {}, evidence=evidence)
+        assert select(scattered, left, right, whole, _TERMS, {}, evidence=evidence) == (_A,)
+    other = [replace(right[0], code_terms=frozenset({_SHARED})), *right[1:]]
+    assert not select(whole, left, other, whole, _TERMS, {}, evidence=evidence)
