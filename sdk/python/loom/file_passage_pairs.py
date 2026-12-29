@@ -146,6 +146,17 @@ class _Partner:
         return self.edge.symbol if self.edge else None
 
 
+def _credit(current: Match, candidate: Match, sites: tuple[tuple[int, int], ...]) -> float:
+    """Credit a full-file advantage only where its code terms occur together."""
+    near = candidate.near(sites)
+    if near and (
+        not current.local
+        or any(i in candidate.supported for lo, hi in sites for i in range(lo, hi))
+    ):
+        return 1.0
+    return near
+
+
 def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ...]) -> _Partner:
     a, b = (lead, other) if lead.whole.path < other.whole.path else (other, lead)
     strength = 0.0
@@ -174,15 +185,25 @@ def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ..
     if winner is None:
         # Without a connection the observation is the only common ground.
         grounded = min(lead.context, other.context) > 0
+    elif gain <= 0:
+        grounded = True
     else:
-        # Credit an improvement only at a site that can explain it. A caller
-        # can match the other action by accident in a distant routine.
-        grounded = gain <= 0 or any(
-            (left > 0 and other.left.near(site)) or (right > 0 and other.right.near(site))
+        sites = tuple(
+            span
             for edge in edges
-            if edge.symbol == winner.symbol
-            for site in (edge.left if other is a else edge.right,)
+            if edge.symbol == winner.symbol and edge.from_left == winner.from_left
+            for span in (edge.left if other is a else edge.right)
         )
+        grounded = (left > 0 and other.left.near(sites) > 0) or (
+            right > 0 and other.right.near(sites) > 0
+        )
+        # An unrelated passage can win the whole-file comparison for a generic
+        # helper. Compare only support at the link if it drops winning terms.
+        if grounded and not specific:
+            first = _credit(lead.left, other.left, sites)
+            second = _credit(lead.right, other.right, sites)
+            gain = max(first * other.first - lead.first, second * other.second - lead.second)
+            grounded = gain > 0
     return _Partner(other, support, gain, strength, winner, specific, grounded)
 
 
