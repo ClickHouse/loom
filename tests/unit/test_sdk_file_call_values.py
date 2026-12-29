@@ -236,3 +236,50 @@ def test_a_missing_link_does_not_force_the_deferred_reader() -> None:
     lazy = catalog.defer_sources(reader, expected_commit=_REV)
     assert lazy and not lazy.shortlist(_READ, expected_commit=_REV)
     reader.assert_not_called()
+
+
+def test_an_explicit_subject_cannot_come_from_an_unrelated_report() -> None:
+    _check(
+        _NESTED,
+        _STORE.replace("A column", "A Mapper column").replace("does Mapper", "does Projector"),
+        (),
+        links=_MEMBER,
+    )
+    _check(_SLICES, _READ.replace("the reader", "Projector"), (), links=_MEMBER)
+    _check(
+        _WRAP_SOURCE,
+        "The feed works. " + _WRAP.replace("feed iterator", "backup iterator"),
+        (),
+        links=_LINK,
+    )
+    for query in (
+        _STORE.replace("which helper", "which function in legacy.py"),
+        _STORE.replace("pick", "avoid picking"),
+        _STORE.replace("slashes", "slashes and removes duplicates"),
+    ):
+        _check(_NESTED, query, (), links=_MEMBER)
+
+
+def test_the_other_source_must_be_a_different_generator() -> None:
+    for updated in ("partition(self._payload, block_size)", "other()", "cached"):
+        _check(
+            {**_SLICES, _A: _SLICES[_A].replace("live = generate()", "live = " + updated)},
+            _READ,
+            (),
+            links=_MEMBER,
+        )
+
+
+def test_reassigning_the_dictionary_from_a_closure_changes_the_result() -> None:
+    changed = _NESTED[_A].replace(
+        "return result",
+        "def reset():\n            nonlocal result\n            result = {}\n        reset()\n        return result",
+    )
+    _check({**_NESTED, _A: changed}, _STORE, (), links=_MEMBER)
+
+
+def test_generator_defaults_and_context_setup_can_suspend_the_caller() -> None:
+    changed = _NESTED[_A].replace("def read():", "def read(arg=(yield 1)):")
+    _check({**_NESTED, _A: changed}, _STORE, (), links=_MEMBER)
+    setup = _WRAP_SOURCE[_B].replace("session = current()", "session = current((yield None))")
+    _check({**_WRAP_SOURCE, _B: setup}, _WRAP, (), links=_LINK)

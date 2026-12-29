@@ -588,6 +588,7 @@ class ResultIndex:
         self._generator = cache(_generator)
         self._formats = cache(_formats)
         self._fields = cache(file_keyed_records.fields)
+        self._key_writes = cache(file_call_values.writes)
         self._references = cache(file_version_aliases.referenced_members)
         self._versions: dict[ast.FunctionDef, file_version_aliases.Table | None] = {}
         self._replacements = cache(file_keyed_records.replacements)
@@ -872,10 +873,11 @@ class ResultIndex:
             for row, node in ((link.caller, fn), (link.target, helper))
         ):
             return None
-        value = file_call_values.inspect(fn, cls, helper)
+        value = file_call_values.inspect(fn, cls, helper, self._key_writes)
         if (
             not value
             or self._bindings(fn)[helper.name]
+            or not file_call_values.stable(fn, helper)
             or any(getattr(decl, "type_params", ()) for decl in (cls, fn, helper))
         ):
             return None

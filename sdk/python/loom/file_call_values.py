@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import _COMMAND, _REPORT_REQUEST, LocationPair, paired_locations, sentences
@@ -74,6 +74,8 @@ def question(query: str) -> LocationPair | None:
     pair = paired_locations(parts[-1].text)
     if (
         not pair
+        or re.search(r"\band\b|[./]", pair.first + " " + pair.second, re.I)
+        or re.search(r"\.(?:py|pyi|js|go|ts|java|rs)\b", query, re.I)
         or _EXCLUSION.search(query)
         or _OTHER_INTENT.search(query)
         or _OTHER_OWNER.search(query)
@@ -94,30 +96,65 @@ def request(query: str) -> Request | None:
     if not pair:
         return None
     left, right = pair.first.lower(), pair.second.lower()
-    words = frozenset(_digest(word.lower()) for word in re.findall(r"[a-zA-Z]+", query))
-    owners = frozenset(re.findall(r"\b[A-Z][A-Za-z]{2,}\b", query))
     if (
-        re.search(r"\b(?:wrap\w*|enclos\w*)\b", left)
-        and re.search(r"\b(?:generator|iterator|stream)\b", left)
-        and "context" in right.split()
-        and re.search(r"\b(?:enter\w*|prime\w*|push\w*|activat\w*)\b", right)
-        and re.search(r"\b(?:first|before|initial)\b", right)
-        and "after" not in right.split()
+        (
+            wrapper := re.fullmatch(
+                r"(?:where|how) is (?:the |a )?([a-z]+) (?:generator|iterator|stream)"
+                r" (?:wrapped|enclosed)",
+                left,
+            )
+        )
+        and re.fullmatch(
+            r"(?:how|where) does (?:the wrapper|it) (?:enter|prime|push|activate) (?:the"
+            r" |its )?(?:current )?context before (?:the )?(?:first|initial)"
+            r" (?:item|chunk|yield|value)(?: is requested)?",
+            right,
+        )
+        and (not pair.report or wrapper[1] in pair.report.lower().split())
     ):
-        return Request("wrap", words, owners)
+        return Request("wrap", frozenset({_digest(wrapper[1]), _digest("context")}), frozenset())
+    # An explicit subject takes precedence over an incidental mention in the report.
+    subjects = set(re.findall(r"\b[A-Z][A-Za-z]{2,}\b", pair.first.partition(" ")[2]))
+    reported = set(re.findall(r"\b[A-Z][A-Za-z]{2,}\b", pair.report))
+    reported.difference_update(("The", "This", "Our", "When", "With", "After", "Before"))
+    if len(subjects | reported) != 1 or re.search(
+        r"\b[A-Z][A-Za-z]{2,}\b", pair.second.partition(" ")[2]
+    ):
+        return None
+    owners = frozenset(subjects or reported)
+    words = frozenset(
+        _digest(word.lower()) for word in re.findall(r"[a-zA-Z]+", pair.report + " " + pair.first)
+    )
     if (
-        re.search(r"\b(?:cached|reused|saved|buffered)\b", left)
+        re.search(
+            r"\b(?:switch(?:es)?|selects?|chooses?|uses?) (?:to )?(?:the"
+            r" )?(?:cached|reused|saved|buffered)\b",
+            left,
+        )
         and re.search(r"\b(?:slices?|chunks?)\b", left)
-        and re.search(r"\b(?:length|size|width)\b", right)
+        and re.fullmatch(
+            r"(?:what|which (?:function|helper|method)) (?:sets|chooses|determines) (?:the"
+            r" )?(?:(?:slice|chunk|block) )?(?:length|size|width)(?: in this case)?",
+            right,
+        )
         and re.search(r"\b(?:zero|0)\b", query, re.I)
         and not re.search(r"\b(?:[1-9]\d*|negative|positive|nonzero)\b", query, re.I)
     ):
         return Request("slice", words, owners)
     if (
-        re.search(r"\b(?:choose\w*|pick\w*|select\w*|determine\w*)\b", left)
-        and "key" in left.split()
+        subjects
+        and re.fullmatch(
+            r"(?:where|how) does [a-z]+ (?:choose|pick|select|determine) (?:the |its"
+            r" )?(?:output )?key",
+            left,
+        )
         and re.search(r"\bnest(?:ed|ing)\b", query, re.I)
-        and re.search(r"\b(?:walk\w*|split\w*|follow\w*|descend\w*|travers\w*)\b", right)
+        and re.fullmatch(
+            r"which (?:code|function|helper|method) (?:walks|splits|follows|traverses)"
+            r" (?:the )?(?:dots?|slash(?:es)?|colons?)(?: to (?:populate|fill|write|build)"
+            r" (?:the )?(?:result|output|dictionary|record))?",
+            right,
+        )
     ):
         marks = {
             d
@@ -226,7 +263,7 @@ def _wrap(fn: ast.FunctionDef, helper: ast.FunctionDef) -> Value | None:
             pass
         case _:
             return None
-    if not _primed(prefix, context, relay, source):
+    if not _primed(prefix, context, relay, source) or _bindings(wrapper)[context] != 1:
         return None
     bound = _bindings(helper)
     if (
@@ -240,6 +277,8 @@ def _wrap(fn: ast.FunctionDef, helper: ast.FunctionDef) -> Value | None:
 
 
 def _primed(prefix: list[ast.stmt], context: str, relay: ast.stmt, source: str) -> bool:
+    if any(isinstance(n, (ast.Yield, ast.YieldFrom)) for step in prefix for n in ast.walk(step)):
+        return False
     match prefix:
         case [
             ast.If(
@@ -331,7 +370,7 @@ def _reused(fn: ast.FunctionDef, helper: ast.FunctionDef, owner: str) -> Value |
         return None
     match _body(fn):
         case [*_, load, build, choose, ast.If() as adjust, ast.Return(ast.Name(out))]:
-            if adjust.orelse or len(adjust.body) != 1:
+            if adjust.orelse or len(adjust.body) != 1 or not isinstance(adjust.test, ast.Name):
                 return None
             key, expr = _assigned(adjust.body[0])
             match expr:
@@ -354,10 +393,27 @@ def _reused(fn: ast.FunctionDef, helper: ast.FunctionDef, owner: str) -> Value |
             pass
         case _:
             return None
+    # The alternative must come from a separate, locally declared generator.
+    match fresh:
+        case ast.Call(ast.Name(producer), [], []):
+            pass
+        case _:
+            return None
+    if not any(
+        isinstance(n, ast.FunctionDef)
+        and n.name == producer
+        and not n.decorator_list
+        and not n.args.args
+        and not n.args.posonlyargs
+        and not n.args.kwonlyargs
+        and outer_yield(n)
+        for n in fn.body[: fn.body.index(load)]
+    ):
+        return None
     params = {p.arg for p in fn.args.args[1:]}
     bound = _bindings(fn, namespace_only=True)
     if (
-        not isinstance(fresh, ast.Call)
+        bound[producer] != 1
         or name != helper.name
         or obj != other
         or obj != fn.args.args[0].arg
@@ -452,31 +508,41 @@ def _blocks(fn: ast.FunctionDef) -> Iterator[list[ast.stmt]]:
                 pending.extend([step.body, step.orelse])
 
 
-def _nested(fn: ast.FunctionDef, helper: ast.FunctionDef, owner: str) -> Value | None:
-    mark = _delimiter(helper)
-    if not mark:
-        return None
+def writes(fn: ast.FunctionDef) -> dict[str, str]:
+    """Index adjacent key assignments once for all callees of this function."""
     match fn.body[-1]:
         case ast.Return(ast.Name(output)):
             pass
         case _:
-            return None
-    seen = []
+            return {}
+    seen: dict[str, str] = {}
     for group in _blocks(fn):
         for prior, stmt in zip(group, group[1:], strict=False):
             match stmt:
                 case ast.Expr(
                     ast.Call(ast.Name(name), [ast.Name(dst), ast.Name(key), ast.Name()], [])
-                ) if name == helper.name and dst == output:
+                ) if dst == output:
                     target, expr = _assigned(prior)
                     match expr:
                         case ast.BoolOp(
                             ast.Or(), [ast.Attribute(ast.Name(), attr), ast.Name()]
                         ) if target == key:
-                            seen.append(attr)
-    if len(seen) != 1 or _bindings(fn, namespace_only=True)[output] != 1:
-        return None
-    return Value("nested", _digest(owner.lower()), _digest(seen[0]), mark)
+                            seen[name] = attr
+    if not seen or _bindings(fn, namespace_only=True)[output] != 1:
+        return {}
+    return seen
+
+
+def stable(fn: ast.FunctionDef, helper: ast.FunctionDef) -> bool:
+    references = 0
+    for n in ast.walk(fn):
+        if isinstance(n, (ast.Nonlocal, ast.Global)):
+            return False
+        if isinstance(n, ast.Name) and n.id == helper.name:
+            references += 1
+    return references == 1 and not any(
+        isinstance(n, (ast.Nonlocal, ast.Global)) for n in ast.walk(helper)
+    )
 
 
 def outer_yield(fn: ast.FunctionDef) -> bool:
@@ -486,12 +552,24 @@ def outer_yield(fn: ast.FunctionDef) -> bool:
         node = pending.pop()
         if isinstance(node, (ast.Yield, ast.YieldFrom)):
             return True
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            # Decorators, bases and defaults run in the enclosing scope.
+            pending.extend(
+                child
+                for child in ast.iter_child_nodes(node)
+                if not isinstance(child, ast.stmt) and child is not node.body
+            )
+        else:
             pending.extend(ast.iter_child_nodes(node))
     return False
 
 
-def inspect(fn: ast.FunctionDef, cls: ast.ClassDef | None, helper: ast.FunctionDef) -> Value | None:
+def inspect(
+    fn: ast.FunctionDef,
+    cls: ast.ClassDef | None,
+    helper: ast.FunctionDef,
+    keys: Callable[[ast.FunctionDef], dict[str, str]],
+) -> Value | None:
     if (
         fn.decorator_list
         or helper.decorator_list
@@ -507,8 +585,12 @@ def inspect(fn: ast.FunctionDef, cls: ast.ClassDef | None, helper: ast.FunctionD
         return None
     if len(helper.args.args) == 2:
         return _reused(fn, helper, cls.name)
-    if len(helper.args.args) == 3:
-        return _nested(fn, helper, cls.name)
+    if (
+        len(helper.args.args) == 3
+        and (mark := _delimiter(helper))
+        and (field := keys(fn).get(helper.name))
+    ):
+        return Value("nested", _digest(cls.name.lower()), _digest(field), mark)
     return None
 
 
