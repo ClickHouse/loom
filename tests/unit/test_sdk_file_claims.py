@@ -12,8 +12,9 @@ from unittest.mock import Mock
 
 import pytest
 from loom import file_claims, file_passages, file_sources
-from loom.file_sources import SourceCatalog, _report_question, _terms
+from loom.file_sources import SourceCatalog, _aligned_question, _report_question, _terms
 
+from tests.unit import test_sdk_file_aligned_reports as aligned
 from tests.unit import test_sdk_file_ordering as ordering
 from tests.unit import test_sdk_file_rust as rust
 from tests.unit import test_sdk_file_stage_links as rust_package
@@ -101,6 +102,21 @@ def test_an_ordinary_report_stays_with_the_ranking(query: str) -> None:
     catalog = _catalog(_FILES)
     assert not file_claims.claimed(catalog, query, _terms)
     assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(_FILES)
+
+
+def test_a_claimed_symptom_and_action_get_no_passage_match() -> None:
+    """The same report without the name is answered (`test_sdk_file_aligned_reports.py`)."""
+    query = f"{aligned._OBS.replace('stream', 'FrameBuffer')} {aligned._ASK}"
+    files = {**aligned._TEXT, "src/buffer.py": "def FrameBuffer():\n    return None\n"}
+    assert _aligned_question(query) and not _report_question(query)
+    catalog = _catalog(files)
+    read = Mock(return_value=files)
+    deferred = catalog.defer_sources(read, expected_commit=_COMMIT)
+    eager = catalog.with_sources(files, expected_commit=_COMMIT)
+    assert deferred and eager
+    assert not deferred.shortlist(query, expected_commit=_COMMIT)
+    read.assert_not_called()
+    assert not eager.shortlist(query, expected_commit=_COMMIT)
 
 
 @pytest.mark.parametrize(
@@ -304,6 +320,7 @@ def test_every_check_of_the_search_is_listed_or_ends_it() -> None:
     # and text helpers that lead to a check above.
     own = {f.__name__ for f in seen if f.__module__ == file_sources.__name__}
     assert own == {
+        "_aligned_question",
         "_claimed",
         "_clauses",
         "_limit_request",
