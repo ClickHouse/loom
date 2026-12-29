@@ -260,14 +260,17 @@ def _consumer(fn: Node, case: Comparison) -> tuple[str, _Lines] | None:
         or _child(guard, "condition") not in (m[1], f"({m[1]})")
     ):
         return None
-    # A field prefix alone can match a different compound. Without the
-    # full spelling, require the collection itself to name the field.
-    collection = m[2].rsplit(".", 1)[-1].lower()
-    if field.lower() not in case.compounds and collection not in {
-        field.lower(),
-        field.lower() + "s",
-    }:
-        return None
+    # A scalar and a similarly named collection may both refer to a
+    # different compound. Only consider an abbreviated key when a guard
+    # checks the field before the lookup uses one of its elements.
+    if field.lower() not in case.compounds:
+        collection = m[2].rsplit(".", 1)[-1].lower()
+        if (
+            collection not in {field.lower(), field.lower() + "s"}
+            or not _line(steps[i]).endswith("]")
+            or not any(_early(s, f"{receiver}.{field}") for s in steps[:i])
+        ):
+            return None
     branch = _steps(guard, "consequence")
     if not branch or any(
         s.type not in {"short_var_declaration", "assignment_statement", "lexical_declaration"}

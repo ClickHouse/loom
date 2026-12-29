@@ -380,16 +380,34 @@ def test_an_early_return_does_not_identify_a_partial_field(texts: dict[str, str]
     assert _empty(_case(files), files)
 
 
-def test_a_collection_named_for_the_field_can_corroborate_a_partial_spelling() -> None:
+@pytest.mark.parametrize("checked", [False, True])
+def test_a_collection_named_for_a_scalar_does_not_confirm_its_meaning(checked: bool) -> None:
     texts = {
-        p: s.replace("Postcode", "Postbox").replace("restrictions[region]", "postboxes[region]")
+        p: s.replace("Postcode", "Postage").replace("restrictions[region]", "postages[region]")
         for p, s in _GO.items()
     }
-    # Only a simple plural qualifies. A different continuation does not.
-    request = _case(texts, query=_REPORT.replace("post code", "post location"))
-    assert _empty(request, texts)
-    named = {
-        p: s.replace("Postbox", "Postmark").replace("postboxes", "postmarks")
-        for p, s in texts.items()
+    if checked:
+        texts["screen.go"] = texts["screen.go"].replace(
+            "region :=", 'if delivery.Postage == "" { return }\n    region :='
+        )
+    assert _empty(_case(texts), texts)
+
+
+def test_an_abbreviated_lookup_key_needs_a_guarded_element_and_matching_collection() -> None:
+    texts = {
+        p: s.replace("Postcode", "Postmark")
+        .replace("restrictions[region]", "postmarks[region]")
+        .replace(
+            "region := delivery.Postmark",
+            'if delivery.Postmark == "" { return }\n    region := delivery.Postmark[0]',
+        )
+        for p, s in _GO.items()
     }
-    assert not _empty(_case(named, query=request.query), named)
+    query = _REPORT.replace("post code", "post identifier")
+    assert not _empty(_case(texts, query=query), texts)
+    for before, after in [
+        ('if delivery.Postmark == "" { return }', ""),
+        ("postmarks", "restrictions"),
+    ]:
+        other = texts | {"screen.go": texts["screen.go"].replace(before, after)}
+        assert _empty(_case(other, query=query), other)
