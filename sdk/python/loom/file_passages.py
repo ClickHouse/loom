@@ -229,6 +229,13 @@ def _observed(context: str) -> bool:
     return not _SCOPE.search(text)
 
 
+_LIMITED_REPORT = re.compile(
+    r"\b(?:(?:limited|restricted|confined) to|apart from|outside|"
+    r"skipping|ignoring|avoiding|omitting|excluding)\b",
+    re.I,
+)
+
+
 def aligned_report(query: str, question: str) -> bool:
     """Apply the same scope limits before fetching and before ranking."""
     context = query[: -(len(question) + 1)].strip(" ,.;")
@@ -245,12 +252,7 @@ def aligned_report(query: str, question: str) -> bool:
         _SCOPE.search(intent)
         or _DIRECTIVE.search(question)
         or _LIMITED.search(question)
-        or re.search(
-            r"\b(?:(?:limited|restricted|confined) to|apart from|outside|"
-            r"skipping|ignoring|avoiding|omitting|excluding)\b",
-            query,
-            re.I,
-        )
+        or _LIMITED_REPORT.search(query)
     )
 
 
@@ -287,13 +289,14 @@ def actors(question: str) -> list[str]:
 _MEASUREMENT = re.compile(
     r"(?:(?:our|my|these|the) )?(?:[a-z][\w-]* )?[a-z][\w-]+s (?P<verb>show) "
     r"(?:\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten) [a-z][\w-]*"
-    r"(?: (?:after|before|despite|during|for|on|per|with)(?: [a-z][\w-]*){1,4})?",
+    r" (?:after|before|despite|during|for|on|per|with)(?: [a-z][\w-]*){1,4}",
     re.I,
 )
 _INSTRUCTION = re.compile(
-    r"^(?:in|at|on|by|for|to|from|about|with|as|under|when|if|only|just|first|then)\b|"
+    r"^(?:\w+ing|besides|beyond|except|in|at|on|by|for|to|from|about|with|as|under|"
+    r"when|if|only|just|first|then)\b|"
     rf"\b(?:{_NOT_A_SYMPTOM}|please|kindly|always|could|may|should|would|must|"
-    r"hide|nothing|apart|outside|within|from|lines?|symbols?|methods?|matches|modules?)\b",
+    r"hide|nothing|apart|outside|within|from|lines?|symbols?|methods?|matches|modules?|functions?|alternatives?|candidates?)\b",
     re.I,
 )
 
@@ -326,7 +329,12 @@ def actions(query: str) -> tuple[str, str, str] | None:
     right = query[second.start(1) : -1].strip()
     if not _observed(context):
         return None
-    if (measured := _MEASUREMENT.fullmatch(context)) and not _INSTRUCTION.search(context):
+    if (
+        (measured := _MEASUREMENT.fullmatch(context))
+        and not _INSTRUCTION.search(context)
+        and not _LIMITED_REPORT.search(query)
+        and not _SEARCH_SCOPE.search(query)
+    ):
         context_check = context[: measured.start("verb")] + context[measured.end("verb") :]
     else:
         context_check = context

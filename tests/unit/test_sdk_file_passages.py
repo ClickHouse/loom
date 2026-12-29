@@ -401,7 +401,7 @@ def test_an_output_instruction_cannot_be_a_reported_count(prefix: str) -> None:
 
 def test_an_output_request_inside_an_action_remains_a_request() -> None:
     assert not file_passages.actions(
-        f"Credit balances show zero change. {_FIRST} How does it show the amount?"
+        f"Credit balances show zero change after the refund. {_FIRST} How does it show the amount?"
     )
 
 
@@ -424,6 +424,14 @@ def test_a_reported_count_still_needs_evidence_for_both_actions() -> None:
     "prefix",
     [
         "Apart from payments show two refund matches",
+        "Ignoring payments show two alternatives",
+        "Skipping payments show two alternatives",
+        "Omitting payments show two candidates",
+        "Avoiding payments show two functions",
+        "Besides payments show two alternatives",
+        "Besides payments show two credits after the refund",
+        "Skipping payments show two credits after the refund",
+        "Ignoring payments show two credits after the refund",
         "Credit balances show zero change. Hide the payments module",
     ],
 )
