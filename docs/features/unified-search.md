@@ -1250,6 +1250,10 @@ With a query, `snippet_chars` (40–4,000) asks for [query snippets](./memory/se
 The memories share the section budget, including their citations. A short line leaves
 more room for longer ones. Omit the field to keep the usual prefixes.
 
+Set `overflow_pointers` to `true` to use the space left after full excerpts for short cited
+lines in the memories and knowledge sections. Read the cited memory or document with
+`memory.get` or `knowledge.get`. A section that already fits stays the same. The default is off.
+
 | Field                                                                          | Default     | Meaning                                                                                                                                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `query`                                                                        | `""`        | Selects memories, decisions, knowledge and conversations.                                                                                                                                                                                                                                                                |

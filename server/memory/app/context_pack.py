@@ -2628,6 +2628,7 @@ def _put_memories(
     packed = pack_evidence(
         lines,
         char_budget=room,
+        overflow_pointers=input.overflow_pointers,
         # Keep relevance (rank) order in the packed block; the event
         # date rides each line as a label, not as a sort key.
     )
@@ -2875,6 +2876,7 @@ def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
                 default_section_tokens.get("knowledge", 300),
             )
             - _fence_reserve("knowledge", evidence),
+            overflow_pointers=input.overflow_pointers,
         )
         # A passage is no stored row: the section names no served row, and a receipt
         # for the chunk each printed line came from.
