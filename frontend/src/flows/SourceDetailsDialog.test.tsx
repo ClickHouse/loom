@@ -874,15 +874,18 @@ describe("SourceDetailsDialog", () => {
     expect(screen.queryByText("Bots read as", { selector: "dt" })).toBeNull();
   });
 
-  // Fails when the `off` the server answers for a disclosure setting it could not read
-  // shows as the choice the source stores.
-  it("shows an administrator a disclosure setting the server could not read with no choice", async () => {
+  // Fails when the `off` the server answers for a disclosure setting it could not read, or
+  // for a stored choice it does not write, shows as the choice the source stores.
+  it.each([
+    ["could not read", "BackendUnavailableError"],
+    ["stores as a value it does not write", "a stored value this build does not write"],
+  ])("shows an administrator a disclosure setting the server %s with no choice", async (_state, reason) => {
     const unreadLine = /Loom couldn't read this source's disclosure setting/;
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
       access: "mirrored",
       disclosure: "off",
-      degraded: ["knowledge.source: disclosure_unread (BackendUnavailableError)"],
+      degraded: [`knowledge.source: disclosure_unread (${reason})`],
     });
     collection();
     await screen.findByText("Runbook");
