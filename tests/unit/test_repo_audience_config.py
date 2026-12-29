@@ -19,11 +19,11 @@ import pytest
 
 from server.code.app import repo_audience
 from server.code.app.index import audience_config as ac
-from server.code.domain.audience import entry_digest
+from server.code.domain.audience import Stored, entry_digest
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.code.store.index import code_repo_audience as store
-from server.core import governance_journal, grant_cache, leases
+from server.core import governance_journal, grant_cache, leases, public_grants
 from server.core.governance_fields import UNREAD
 from server.core.logging_config import request_id_var
 from server.observability import audit
@@ -194,6 +194,31 @@ def test_two_replicas_at_once_write_audit_and_journal_the_change_once(
     (recorded,) = world.journal[0]["widening"]
     assert (recorded.actor, recorded.config_generation) == ("config:code_repos", "2")
     assert ac._done and world.outcomes.count("applied") == 1
+
+
+def test_an_entry_naming_public_is_stored_while_the_org_s_public_grants_are_off(
+    monkeypatch: pytest.MonkeyPatch, world: _World
+) -> None:
+    """Fails when the step refuses or drops an operator entry's `public` while the org's
+    public grants are off: the entry is stored as configured, and only the read side
+    withholds it until the switch is on (`repo_audience.granted_namespaces`)."""
+
+    async def off(org: str) -> bool:
+        return False
+
+    monkeypatch.setattr(public_grants, "_enabled", off)
+    configured = ("group:eng", "public")
+    _configure(monkeypatch, 1, _entry("app", configured))
+    asyncio.run(ac.apply_once())
+    row = world.rows["app"]
+    assert (row["org"], row["namespace"]) == ("acme", "app")
+    assert store.stored(row) == Stored(
+        grants=configured,
+        source="config",
+        generation=1,
+        digest=entry_digest("acme", "app", configured),
+    )
+    assert [r["subject"]["to"] for r in world.audits] == [list(configured)]
 
 
 def test_a_crash_between_the_audit_and_the_write_audits_once(

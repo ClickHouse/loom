@@ -11,30 +11,40 @@ do none of these, nor does l once taken off the list; and the answer counts the 
 it leaves out. x's run board line sent `labelled` reads as '' to r and b. A webhook notice,
 whose receiver no check runs for, leaves out every event of the task whose outcome is
 labelled; a reader's cursor read serves them to l and none of them to r, not even the
-claim, which carries no line, and reads on past them. Every op that stores a line has a
-case.
+claim, which carries no line, and reads on past them, and so does the inbox's `task.watch`
+stream, which frames l's without the line's texts. Every op that stores a line has a case.
 """
 
 from __future__ import annotations
 
 import functools
 import importlib
+import json
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 import pytest
 import pytest_asyncio
+from fastapi import FastAPI
 
 from server.auth.bearer import verify_bearer_header
 from server.auth.context import set_current_auth
-from server.core import request_work
+from server.core import per_item_scope, request_work
 from server.core.label_scope import KEPT_PRIVATE_TEXT
+from server.identity.app.per_item_facts import request_facts
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.domain.access_list import AccessList
 from server.operations.registry import ALL_OPERATIONS
 from server.tasks.app import per_item as lines
+from server.tasks.app import watch_routes
+from server.tasks.domain import cursors as task_cursors
 from server.tasks.store import repo
 from tests.integration import _mirrored_copy
+from tests.integration.per_item_questions import (  # noqa: F401 — fixture reuse
+    Asking,
+    asking,
+)
 from tests.integration.per_item_world import email
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     AGENT,
@@ -245,20 +255,79 @@ async def test_a_labelled_task_reaches_no_notice_and_a_cursor_reads_past_its_eve
     pages: dict[str, tuple[dict[str, set[str]], int]] = {}
     try:
         for who in ("l", "r"):
-            set_current_auth(await verify_bearer_header(f"Bearer {w.tokens[who]}"))
-            # A request's own work: the check of a labelled line's items marks it, and
-            # admits none where there is none to mark.
-            with request_work.bind(request_work.RequestWork()):
+            auth = await verify_bearer_header(f"Bearer {w.tokens[who]}")
+            set_current_auth(auth)
+            # The per-item scope the op endpoint resolves for a `task.updates` call, in
+            # place of the one this process's earlier calls left bound, and a request's
+            # own work: the check of a labelled line's items marks it, and admits none
+            # where there is none to mark.
+            facts = request_facts("task.updates", auth, transport="http")
+            scope = per_item_scope.resolve(per_item_scope.CensusClass.READ, None, facts)
+            per_item_scope.clear()
+            with per_item_scope.bound(scope), request_work.bind(request_work.RequestWork()):
                 pages[who] = await read(functools.partial(lines.events_served, w.org))
     finally:
         set_current_auth(None)
-    # The filter of the cursor reads of task.updates and task.watch: l, whom the outcome's
-    # items admit, is served the task's events; r none of them, not even the claim, which
-    # carries no line, since r's reads answer the task as missing.
+    # The filter of a `task.updates` cursor read, in a request's own work as the op runs it:
+    # l, whom the outcome's items admit, is served the task's events; r none of them, not
+    # even the claim, which carries no line, since r's reads answer the task as missing. A
+    # `task.watch` stream runs the same filter in its route, which the watch case reads.
     assert {"claimed", "done"} <= pages["l"][0][task_id]
     assert task_id not in pages["r"][0] and "progress" in pages["r"][0][kept_id]
     # Each cursor reads on past the events its reader is not served.
     assert notice_to == pages["r"][1] == pages["l"][1]
+
+
+async def _watched(board: Board, who: str) -> dict[str, dict[str, dict[str, Any]]]:
+    """The frames `who`'s watch of the inbox streams in one second: by task, each event's
+    by its name."""
+    w = board.writes.w
+    app = FastAPI()
+    watch_routes.attach(app)
+    # A request reaches the route with no per-item scope and no work bound; those this
+    # process's earlier calls bound stay in the test's context.
+    per_item_scope.clear()
+    with request_work.bind(None):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            r = await c.get(
+                "/v1/task/watch",
+                params={"org": w.org, "inbox": INBOX, "max_seconds": 1, "heartbeat_seconds": 1},
+                headers={"Authorization": f"Bearer {w.tokens[who]}"},
+            )
+    assert r.status_code == 200, r.text[:400]
+    frames: dict[str, dict[str, dict[str, Any]]] = {}
+    for line in r.text.splitlines():
+        if line.startswith("data: {"):
+            event = json.loads(line.removeprefix("data: "))
+            frames.setdefault(str(event["task_id"]), {})[str(event["event"])] = event
+    return frames
+
+
+async def test_a_watch_streams_a_labelled_tasks_events_to_the_readers_its_items_admit(
+    board: Board,
+    asking: Asking,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """l and r watch the inbox as writers of `eng`, which a watch of an inbox asks."""
+    kept_id, kept_fence = await board.task()
+    kept = {"agent": AGENT, "task_id": kept_id, "fence": kept_fence}
+    await board.call("xw", "task.progress", {**kept, "note": NOTE})
+    task_id, fence = await board.task()
+    owned = {"agent": AGENT, "task_id": task_id, "fence": fence}
+    done = {**owned, "outcome": {"summary": NOTE}, "per_item_outcome": "labelled"}
+    await board.call("xw", "task.complete", done)
+    # The watch reads the events past the cursor's lag.
+    monkeypatch.setattr(task_cursors, "LAG_SECONDS", 0)
+    streamed = {who: await _watched(board, who) for who in ("lw", "rw")}
+    # l, whom the outcome's items admit, is woken by the task's events, the labelled line's
+    # framed without its texts: the stream records no read.
+    assert {"claimed", "done"} <= streamed["lw"].get(task_id, {}).keys(), streamed["lw"]
+    framed = streamed["lw"][task_id]["done"]
+    assert (framed["reason"], framed["note"], framed["patch"]) == ("", "", {}), framed
+    # r is woken by none of them, not even the claim, and by the kept note's event.
+    assert task_id not in streamed["rw"] and "progress" in streamed["rw"][kept_id]
 
 
 # Every op that stores a line -> the case that writes one through it.

@@ -815,8 +815,8 @@ class AuthSettings(BaseModel):
     # agents has only `workload_exchanges_per_trust`.
     workload_exchanges_per_agent: int = Field(default=300, ge=1)
 
-    # Browser self-signup: "off" (endpoint 404s) or "open"
-    # (/v1/auth/self-signup mints JWTs scoped to the requested namespace).
+    # Browser self-signup: "off" (endpoint 404s) or "open" (/v1/auth/self-signup claims
+    # the requested namespace as a password account and starts its sign-in session).
     # A non-loopback bind refuses "open" unless identity_provider is "trust-network",
     # allow_insecure is set, or oauth_login_provider is "oidc" (which closes sign-up).
     self_signup: Literal["off", "open"] = "off"
@@ -1086,8 +1086,9 @@ class AuthSettings(BaseModel):
     # by a token that wields platform_admin (docs/architecture/security.md, who
     # wields platform_admin). False refuses every restricted read while ingest continues.
     restricted_serve: bool = True
-    # Wait for the `namespace.restricted_access` audit row of each admitted restricted read
-    # before answering; false writes it beside the answer, lost if the process dies first.
+    # Wait for the `namespace.restricted_access` audit row of each admitted restricted read,
+    # and the `namespace.platform_access` row of each namespace a platform grant admitted,
+    # before answering; false writes them beside the answer, lost if the process dies first.
     restricted_audit_inline: bool = True
     # Comma-separated origin list. "*" allows all (acceptable when
     # auth_required=True). Empty disables CORS entirely.
@@ -4093,6 +4094,58 @@ class KnowledgeSettings(BaseModel):
     # (docs/architecture/content-shards.md#access-groups). Read at each run; the default is
     # an estimate.
     content_compaction_group_page: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=1_000_000)
+    # The object store prefix the shards of content warehouses that no ClickHouse Cloud
+    # service backs up are backed up to (docs/architecture/content-shards.md#backups), as
+    # ClickHouse's S3() takes it: https://<bucket>.s3.<region>.amazonaws.com/<prefix>, or
+    # http(s)://<host>/<bucket>/<prefix> for another S3 API store. Each shard's service
+    # writes there with the static keys its `<s3>` configuration holds for the endpoint, or
+    # with its own credentials (environment, instance role) where Loom's ClickHouse user
+    # has `s3_allow_server_credentials_in_user_queries`; without either it refuses every
+    # backup. Loom lists and deletes the backups with boto3's credentials (the `aws`
+    # extra). A deployment with such a warehouse refuses to start without it.
+    content_backup_destination: str = ""
+    # Hours between a content shard's backups: Loom's of a shard, and the most a
+    # ClickHouse Cloud warehouse's backup period may be. A shard whose newest complete
+    # backup started more than twice this long ago is reported.
+    content_backup_hours: Annotated[int, LIVE] = Field(default=24, ge=1, le=168)
+    # Days back any of which a content shard's restore can reach: Loom takes a full backup
+    # each this many days and increments between, and keeps each chain until the next full
+    # one is this old; a ClickHouse Cloud warehouse's backup retention must cover it and a
+    # backup period. The batch logs a restore replays are kept 9 days, so this window,
+    # content_backup_hours and 3 hours must fit in 9 days.
+    content_backup_window_days: Annotated[int, LIVE] = Field(default=7, ge=1, le=8)
+    # Backups of content shards one service of a warehouse Loom backs up runs at once: a
+    # look starts none for a shard while this many others run there, so a warehouse's
+    # shards do not all back up in the same hour beside its inserts and merges. A shard
+    # whose due backup waits or starts more than two hours after it fell due is reported.
+    # Read at each look; the default is an estimate.
+    content_backup_concurrency: Annotated[int, LIVE] = Field(default=2, ge=1, le=64)
+    # Batch log rows a content shard's restore reads at once while it replays a namespace
+    # (docs/architecture/content-shards.md#restore), shared by its writer buckets as
+    # content_restore_page_bytes is: each bucket holds the rows it read until their batches
+    # are decided. One row is one batch, whose size no setting bounds. Read at each
+    # namespace; the default is an estimate.
+    content_restore_page_rows: Annotated[int, LIVE] = Field(default=100, ge=1, le=100_000)
+    # Logged payload bytes a content shard's restore reads at once while it replays a
+    # namespace, shared by its writer buckets, and holds of the batches it decided before it
+    # inserts what the shard lacks of them; a read or a page passes this by at most one
+    # batch. Beside these it holds one parsed batch a writer bucket waiting for its turn and
+    # the heads of the batches whose outcome no record names; a parsed batch takes several
+    # times its payload. Read at each namespace; the default is an estimate.
+    content_restore_page_bytes: Annotated[int, LIVE] = Field(default=64 * 1024 * 1024, ge=1)
+    # Queue rows a content shard's restore reads at once, with their heads, vectors and
+    # parked rows, while it deletes the rows of a namespace the drain has nothing to send
+    # for. Read at each namespace; the default is an estimate.
+    content_restore_queue_page_rows: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=100_000)
+    # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
+    # Cloud service is read from.
+    content_cloud_api_url: str = "https://api.clickhouse.cloud"
+    # The ClickHouse Cloud organization that holds the content warehouses' services.
+    content_cloud_organization: str = ""
+    # A ClickHouse Cloud API key of that organization, `<key id>:<key secret>`, with the
+    # permission to view a service's backups. Required once a warehouse names its Cloud
+    # service.
+    content_cloud_api_key: str = ""
     # Code rows a namespace's slice of a shard holds under a model before it is trained into
     # IVF lists, read at each batch; a search scans every code row of a slice at or below it
     # and probes the lists of a larger one, read at each search
@@ -4225,6 +4278,51 @@ class KnowledgeSettings(BaseModel):
     # Code rows a training's re-list, a centre recompute and a coverage check read at a time,
     # with their int8 vectors.
     content_relist_page_rows: Annotated[int, LIVE] = Field(default=10_000, ge=1)
+    # Seconds between passes of the embedding drain, which sends each content shard's
+    # queued chunks to the content embedder and steps the namespaces that change model
+    # (docs/architecture/content-shards.md#the-embedding-drain).
+    content_embed_drain_interval_seconds: int = Field(default=10, ge=1, le=600)
+    # Seconds one embedding drain pass may run: each shard's turn takes an even share of
+    # what is left. A sync turn's backpressure leaves out an org's backlog on a shard read
+    # over less (docs/architecture/content-shards.md#backpressure).
+    content_embed_drain_pass_seconds: int = Field(default=300, ge=30, le=3600)
+    # Seconds a shard's embedding drain lease, and the lease of the model switches' steps,
+    # live past their last renewal.
+    content_embed_drain_lease_ttl_seconds: int = Field(default=30, ge=6, le=300)
+    # Most chunks one drain batch sends to the embedder, whose keys it unwraps in one
+    # statement.
+    content_embed_drain_batch_chunks: Annotated[int, LIVE] = Field(default=1000, ge=1, le=1000)
+    # Queued chunks a shard's drain reads ahead: its round-robin runs over as many orgs as
+    # this holds a batch of, reads each an even share at a time, at least a batch, and moves
+    # on to the next orgs once it picked this many.
+    content_embed_drain_read_chunks: Annotated[int, LIVE] = Field(default=10_000, ge=1)
+    # Tokens a round of the drain's round-robin gives each org with queued chunks, times its
+    # weight (`/v1/admin/content_embedding.set`): with a chunk, the most an org takes ahead
+    # of its share.
+    content_embed_drain_quantum_tokens: Annotated[int, LIVE] = Field(default=8192, ge=1)
+    # Seconds the drain keeps its read of the tokens an org with a daily embedding budget
+    # was sent today, beside the tokens it sent since: each process draining one of the
+    # org's shards may send what was left at its read, so P of them may pass the budget by
+    # P - 1 times that, plus a batch each.
+    content_embed_budget_read_seconds: Annotated[float, LIVE] = Field(default=60.0, gt=0, le=3600)
+    # Hours of its drain share an org's queued chunks may hold before a sync turn of its
+    # sources in content namespaces pauses
+    # (docs/architecture/content-shards.md#backpressure).
+    content_embed_backlog_pause_hours: Annotated[float, LIVE] = Field(default=6.0, gt=0, le=168)
+    # Hours an org's oldest open extraction job (an upload or a transcription) may wait
+    # before a sync turn of its sources in content namespaces pauses.
+    content_extract_backlog_pause_hours: Annotated[float, LIVE] = Field(default=1.0, gt=0, le=168)
+    # Sync turns of one org's sources in content namespaces that the cell runs at once;
+    # `knowledge_source_sync_concurrency` stays the cap of one process.
+    content_sync_org_turns: Annotated[int, LIVE] = Field(default=4, ge=1, le=256)
+    # Files past which one query of a reconciliation turn of a Drive source in a content
+    # namespace is cut, at the first page whose files then hold more than one stamp; the
+    # next turn lists on from where it stopped
+    # (docs/architecture/content-shards.md#change-feeds).
+    content_source_reconcile_query_files: Annotated[int, LIVE] = Field(default=5000, ge=100)
+    # Changes one turn of a Drive source in a content namespace reads from its change list,
+    # up to the page that passes it; the next turn reads on from where it stopped.
+    content_source_feed_changes_per_turn: Annotated[int, LIVE] = Field(default=10_000, ge=100)
 
     # ---- outbound screen (answers bound for an audience wider than the asker) ----
     # Screen assistant answers bound for an audience wider than the asker, with the email,
@@ -5090,6 +5188,30 @@ class KnowledgeSettings(BaseModel):
         )
         if refusal:
             raise ValueError(refusal)
+        return self
+
+    @model_validator(mode="after")
+    def _check_content_backups(self) -> KnowledgeSettings:
+        from datetime import timedelta
+
+        from server.core import content_backups
+
+        if self.content_backup_destination:
+            try:
+                content_backups.destination(self.content_backup_destination)
+            except ValueError as e:
+                raise ValueError(f"LOOM_CONTENT_BACKUP_DESTINATION: {e}") from None
+        window = content_backups.window_refusal(
+            every=timedelta(hours=self.content_backup_hours),
+            window=timedelta(days=self.content_backup_window_days),
+        )
+        if window is not None:
+            raise ValueError(f"LOOM_CONTENT_BACKUP_WINDOW_DAYS: {window}")
+        key_id, _, secret = self.content_cloud_api_key.partition(":")
+        if self.content_cloud_api_key and not (key_id and secret):
+            raise ValueError("LOOM_CONTENT_CLOUD_API_KEY is <key id>:<key secret>")
+        if not is_http_url(self.content_cloud_api_url):
+            raise ValueError("LOOM_CONTENT_CLOUD_API_URL is not an http(s) URL")
         return self
 
     @model_validator(mode="after")
@@ -9262,7 +9384,7 @@ class RateLimitSettings(BaseModel):
     # ClickHouse and document bucket slots, and the pools listed with them in
     # docs/architecture/failure-and-recovery.md) that only orgs holding at most an eighth
     # of that share may take; a Postgres web process adds 2 such connections beside
-    # pg_pool_max_size. 0 = none.
+    # pg_pool_max_size. A process with serves_traffic false keeps none. 0 = none.
     tenant_pool_reserve: Annotated[float, LIVE] = Field(default=0.0, ge=0.0, le=0.5)
     # The rate of an upstream budget with no declared, header or learned limit, requests
     # a second, shared by every process (docs/architecture/upstream-budgets.md).
@@ -9363,7 +9485,8 @@ class RuntimeSettings(BaseModel):
     # the count while those rows cannot be read.
     replica_count: int = Field(default=1, ge=1)
     # False for a process no load balancer routes to (a workers-only
-    # container): its instance row does not count as a replica.
+    # container): its instance row does not count as a replica, and its pools keep
+    # no tenant reserve (tenant_pool_reserve).
     serves_traffic: bool = True
     # Seconds between this process's loom.instances heartbeats, each of which
     # also compares it with the deployment's published configuration. A row
@@ -10934,6 +11057,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # pages of 20 of 40 decisions mined from meetings measured p50 115 ms and p99 143 to
     # 145 ms, where one run against a build without it measured p50 112 ms and p99 126 ms.
     "decision.review_queue": 2000,
+    # The collection's mirror and its orphaned decisions up to the cap, then on a confirm the
+    # set's keys read again under the same predicate, and their edges read, marked and read
+    # again: bounded reads, no mutation waited on.
+    "decision.purge_orphaned": 2000,
     # The bot's row, the org's groups, the bot's namespaces and the caller's view, then
     # under the consent's lease its live rows, the org's count, the row, its journal
     # record and the audit row.
@@ -11341,8 +11468,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # copies split by whether the survivor holds them, the item check of those only it
     # holds and the label sets carrying them (or, into a collection-wide survivor, the
     # shared ones), and its decision tally; the readers of every namespace named in one
-    # read, the lineage grants, the group members, and per offered grant (at most 50) its
-    # renewal's dry run. Not measured.
+    # read, the lineage grants and the group members; where it offers a grant, the active
+    # sources at and under the survivor's namespace in one read, one reach check per
+    # namespace holding one that every reader of it reads, and one count for each of at
+    # most 20 of those in a namespace the caller reads, eight at a time; and per offered
+    # grant (at most 50) its renewal's dry run. Not measured.
     "knowledge.source.consolidate": 10000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a
@@ -11856,8 +11986,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.issuers.get": 100,
     "org.issuers.set": 1000,
     "org.list": 200,
+    # The org's directory row, read, and on a change rewritten: the router's, or with no
+    # router ClickHouse's under the org's lease.
+    "org.owner.get": 200,
+    "org.owner.set": 400,
     "org.update": 300,
     "org.model_calls": 50,
+    # A keyed read of the switch; the counts come from the grant cache.
+    "org.public_grants": 100,
+    # The switch's journalled insert, the watermark row and the counts.
+    "org.set_public_grants": 200,
     # The org layer's vocabulary: the namespace ops' cores over `_org`. A dry run, a plan
     # and the list's with_reach add the reach reads over the whole org's vocabulary.
     "org.apply_ontology": 4000,
@@ -11867,6 +12005,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.register_ontology": 1000,
     "org.set_inherited_ontology": 1000,
     "org.retention": 50,
+    "org.platform_grants": 50,
     "org.set_model_calls": 100,
     # The backfill markers, the live builds, a claim on the org's row, its read and
     # insert, and on a change the hold lists and the restamp estimate's reads.
@@ -12648,6 +12787,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "mail": the request read its admins' mail limits and sent any email they allowed, a
     # mail server's round trip. grants.invite's figure, not a measured p99.
     "namespace.join": {"mail": 3000},
+    # "mail": the call mailed the owner claim to `owner_email`, a mail server's round trip.
+    # grants.invite's figure, not a measured p99.
+    "org.create": {"mail": 3000},
+    "org.update": {"mail": 3000},
     # "review_counts": `include_review_counts`, which counts the open document drafts and
     # the open marks of the namespaces the caller publishes in, one grouped read each,
     # side by side. The drafts count first reads the namespaces' copy stamps, their

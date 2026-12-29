@@ -168,17 +168,19 @@ def _ranking_counts(rows: list[Row]) -> Row:
     )
 
 
-def _first_gold(rows: list[Row]) -> Row:
+def _gold_cost(rows: list[Row], milestone: str) -> Row:
     """For misses, charge the attempted trace up to the stopping boundary."""
-    hits = [r["first_gold"] for r in rows if r["first_gold"] is not None]
-    calls = sum(r["first_gold"]["calls"] if r["first_gold"] else len(r["ops"]) for r in rows)
-    tokens = sum((r["first_gold"] or r)["estimated_tokens"] for r in rows)
+    hits = [r[milestone] for r in rows if r[milestone] is not None]
+    calls = sum(r[milestone]["calls"] if r[milestone] else len(r["ops"]) for r in rows)
+    tokens = sum((r[milestone] or r)["estimated_tokens"] for r in rows)
+    ms = sum((r[milestone] or r)["latency_ms"] for r in rows)
     return {
         "hits": len(hits),
         "misses": len(rows) - len(hits),
         "p50_calls": percentile([h["calls"] for h in hits], 50),
         "p95_calls": percentile([h["calls"] for h in hits], 95),
         "p95_ms": percentile([h["latency_ms"] for h in hits], 95),
+        "ms_per_hit": ms / len(hits) if hits else None,
         "calls_per_hit": calls / len(hits) if hits else None,
         "estimated_tokens_per_hit": tokens / len(hits) if hits else None,
     }
@@ -203,7 +205,8 @@ def summary(rows: list[Row]) -> Row:
     return {
         "n": len(rows),
         **_ranking_counts(rows),
-        "first_gold": _first_gold(rows),
+        "first_gold": _gold_cost(rows, "first_gold"),
+        "all_gold": _gold_cost(rows, "all_gold"),
         "states": dict(Counter(r["state"] for r in rows)),
         "p50_ms": percentile(ms, 50),
         "p95_ms": percentile(ms, 95),
@@ -287,7 +290,9 @@ def score(task: Row, steps: list[Row], mode: str) -> Row:
         raise ValueError("invalid mode or trace length")
     allpaths: list[str] = []
     first: Row | None = None
+    complete: Row | None = None
     gold = set(task["gold"])
+    remaining = gold.copy()
     ms = 0.0
     tokens = 0
     state = "ok"
@@ -311,14 +316,19 @@ def score(task: Row, steps: list[Row], mode: str) -> Row:
         outcome, found = _predictions(task, step, ms, tokens)
         if outcome == "unverified_revision":
             allpaths.clear()
-            first = None
+            first = complete = None
         if outcome != "ok":
             state = outcome
         if outcome not in ("ok", "partial"):
             break
         allpaths.extend(found)
-        if first is None and not gold.isdisjoint(found):
-            first = dict(calls=len(trace), latency_ms=ms, estimated_tokens=tokens)
+        if not remaining.isdisjoint(found):
+            remaining.difference_update(found)
+            reached = dict(calls=len(trace), latency_ms=ms, estimated_tokens=tokens)
+            if first is None:
+                first = reached
+            if not remaining:
+                complete = reached
         if mode == "static":
             break
     if state in ("ok", "partial") and mode != "static" and len(trace) < len(requests(task)):
@@ -329,6 +339,7 @@ def score(task: Row, steps: list[Row], mode: str) -> Row:
         mode=mode,
         ranked_files=paths,
         first_gold=first,
+        all_gold=complete,
         estimated_tokens=tokens,
         latency_ms=ms,
         over_time=ms > task["latency_ms"],

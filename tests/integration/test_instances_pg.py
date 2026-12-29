@@ -324,21 +324,21 @@ async def test_a_workers_pod_beats_with_every_other_connection_held(
     dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A chart workers pod runs main.py's lifespan, of role `server`, with
-    LOOM_SERVES_TRAFFIC=false. Fails unless it opens the heartbeat connection beside its
-    pool: with the request places, the reserved ones and the latch proof's connection held,
-    that connection is the only one left for its beat."""
+    LOOM_SERVES_TRAFFIC=false, and keeps no reserved connection. Fails unless it opens the
+    heartbeat connection beside its pool: with the request places and the latch proof's
+    connection held, that connection is the only one left for its beat."""
     monkeypatch.setattr(retirement.get_gate(), "role", "server")
     monkeypatch.setattr(settings, "serves_traffic", False)
     monkeypatch.setattr(settings, "pg_pool_max_size", 2)
     monkeypatch.setattr(settings, "tenant_pool_reserve", 0.5)
     monkeypatch.setattr(settings, "pg_acquire_wait_ms", 200)
-    places = settings.pg_pool_max_size + pg.RESERVED_CONNECTIONS
+    places = settings.pg_pool_max_size
     leave = asyncio.Event()
     entered = [asyncio.Event() for _ in range(places + 1)]
 
     async def hold(ready: asyncio.Event, key: str) -> None:
-        # One org per connection: once the unreserved places are taken, the reserve admits
-        # only light orgs.
+        # Each holder of a request place counts under an org of its own; the request below
+        # is of an org that holds no connection.
         tenant_pool.set_key(key)
         async with pg.transaction() as conn:
             await conn.execute("SELECT 1")
@@ -364,6 +364,7 @@ async def test_a_workers_pod_beats_with_every_other_connection_held(
         assert [r["instance_id"] for r in instances.live_rows()] == [instances.instance_id()]
         reading = pg.pool_reading()
         assert reading["heartbeat_max"] == 1
+        assert reading["max"] == settings.pg_pool_max_size
         assert reading["size"] == places + pg.LATCH_PROOF_CONNECTIONS + pg.HEARTBEAT_CONNECTIONS
     finally:
         leave.set()

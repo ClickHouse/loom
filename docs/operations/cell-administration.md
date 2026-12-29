@@ -259,6 +259,28 @@ During a rolling upgrade a server of the previous release answers 404 and keeps 
 for the org, so set the cap once every server runs the new release. Moving an org to
 another cell or importing it does not carry its cap: set it again there.
 
+### Set one org's content embedding
+
+Under the Postgres authority, `POST /v1/admin/content_embedding.set` with `{"org": "acme",
+"weight": 2, "daily_tokens": 50000000}` gives one org twice the default share of each
+content shard's embedding drain and a daily budget of 50 million tokens; `{"org": "acme",
+"clear": true}` removes its controls. `window_days` and `sources` (source ids; the zero id
+for direct writes and uploads) cap the documents whose chunks are embedded at all: a writer
+queues no chunk of a document outside them, which stays searchable by its words alone. Each
+control left out takes its default: weight 1 (from 0.01 to 1,000), no budget, no cap; a
+field the route does not take answers 422. The route stores them as a `content.embedding`
+row of `loom.runtime_overrides`, applies them in the process that answered, and every other
+process adopts them within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`. Run it on the cell that
+holds the org, with that cell's platform-admin token. A wider cap applies to later writes.
+The drain reads an org's spend at most once a minute by default
+(`LOOM_CONTENT_EMBED_BUDGET_READ_SECONDS`) and sees another process's sends only at its next
+read, so each process draining the org's shards can send what the budget had left at its
+read: with P of them at once the org can pass its budget by up to P - 1 times that, plus a
+batch each. Lower the setting for a tighter budget ([the embedding
+drain](../architecture/content-shards.md#fair-shares-and-budgets)). During a rolling upgrade
+a server of the previous release answers 404 and its writers queue every chunk, so set the
+controls once every server runs the new release.
+
 ### Size a cell's search scan slots
 
 Under the Postgres authority every ClickHouse read of an org's memory, document and

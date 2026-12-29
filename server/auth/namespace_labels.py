@@ -46,10 +46,14 @@ public, its collection tree, its org-readable code and the label state (`primiti
 read as its own cache keeps it, so a revoke, a move or a setting change hides the rows in
 place within a grant poll.
 
-A change that would lapse removals is previewed before it is made (`lapse_preview`,
-`newly_lapsing`): the entries whose rule holds now and would not after it, with their
-estimated rows, per target the caller reads; the hash its confirm checks covers those
-entries, with the ones a count cleared, which still lapse (`lapse_entries`).
+The dry run of a grant, audience or default label change that would lapse removals previews
+them (`lapse_preview`, `newly_lapsing`): the entries whose rule holds now and would not
+after it, with their estimated rows, per target the caller reads; the hash its confirm
+checks covers those entries, with the ones a count cleared, which still lapse
+(`lapse_entries`). The org's public grants switch (`org.set_public_grants`) has no dry run:
+turning it off lapses every `public` entry of the places its public grants reach, turning it
+on the `everyone` and `org_readable` entries of each target the public then reaches, and the
+dashboard's confirm warns instead.
 
 A labelled write waits for every live build to serve a labelled row only through the label
 predicate (`label_writes_ready`), and a write whose label drops a namespace for every reader
@@ -111,7 +115,7 @@ from server.core.label_scope import (
 from server.core.listed_names import quoted_scope
 from server.core.logging_config import log_value
 from server.core.per_item_scope import Items, Rows
-from server.core.principals import EVERYONE, PUBLIC
+from server.core.principals import EVERYONE, PUBLIC, is_platform, subject_in
 from server.core.ttl_cache import TtlCache
 from server.observability import metrics
 from server.settings import settings
@@ -795,8 +799,9 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     hold, and the label sets of each target's shadow the request may read
     (`_with_shadows`). A request with no caller (a worker, auth off) has no reader to hide
     a row from and reads the plain filter. A read of the removals that fails hides every
-    row that carries one (`_removals`); a grant that cannot be read raises, and the request
-    fails. Each read that takes the scope notes the shadows it lets in on the running read
+    row that carries one (`_removals`); a grant that cannot be read raises, and the
+    request fails, as when the org's public grants switch cannot be read (`primitives`).
+    Each read that takes the scope notes the shadows it lets in on the running read
     (`request_work.note_admitted`), whose reply names their targets, and on the open count
     the labelled rows the audience cut (`_note_taken`)."""
     from server.auth import context
@@ -1982,6 +1987,27 @@ def _items_memo_apart() -> Iterator[None]:
         items_memo.reset(token)
 
 
+@contextmanager
+def scopes_apart() -> Iterator[None]:
+    """Inside the block, the request's label scopes are built in memos of their own: the
+    scopes (`scope_memo`), the gate checks of their label namespaces (`reach_memo`) and the
+    items they load (`_items_memo_apart`). For a count that serves no row: it neither
+    spends nor waits on what the request's reads load, and the request's reads never take
+    a scope or a check it made, whose notes stayed with it. The tasks the block starts
+    share its memos. A request with no principal keeps no scope."""
+    from server.auth import context
+
+    auth = context.current_auth()
+    scopes = scope_memo.set(None if auth is None else (auth, {}))
+    gates = reach_memo.set(GateChecks())
+    try:
+        with _items_memo_apart():
+            yield
+    finally:
+        reach_memo.reset(gates)
+        scope_memo.reset(scopes)
+
+
 async def scope_apart(org: str, sets: Mapping[str, Collection[int]]) -> tuple[LabelScope, bool]:
     """The request's scope over the targets of the shadows `sets` names, read apart from the
     request, for a count that serves no row: it checks the items of those label sets alone,
@@ -2481,15 +2507,16 @@ async def _person_context(
 ) -> tuple[str, str, str]:
     """Whom a request reads as for a person entry (its person's login handle,
     lower-cased: a person's own or personal token, a delegation's person, the person a
-    strict caller acts for; '' for a bot's own token and an attribution caller), its run
-    family when it follows the bot rules (`_bot_of`), and its audience, lower-cased."""
+    strict caller acts for; `platform:<subject>` for an operator in another org
+    (`person_behind`); '' for a bot's own token and an attribution caller), its run family
+    when it follows the bot rules (`_bot_of`), and its audience, lower-cased."""
     from server.auth.own_namespace import person_behind
 
     if auth.impersonated_by:
         reader = auth.subject if auth.bot_flags.acting_for == "strict" else ""
     else:
-        reader = person_behind(auth)
-    if "@" in reader:
+        reader = person_behind(auth, org)
+    if "@" in reader and not is_platform(reader):
         reader = await _reader_handle(org, reader)
     audience = bound.audience.wire() if bound is not None else ""
     return reader.lower(), _bot_of(auth), audience.lower()
@@ -2514,8 +2541,8 @@ async def target_grants(org: str, target: str, names: Iterable[str]) -> TargetGr
     """What the grants and label settings hold now for `target` over `names`
     (`label_scope.target_grants`), which a write's label removes under `public`,
     `everyone` and `org_readable`. No incarnation is read: a write's label takes them from
-    its evidence. Raises `LabelStateUnavailable` when the label state, the collection tree
-    or a grant cannot be read."""
+    its evidence. Raises `LabelStateUnavailable` when the label state, the collection tree,
+    a grant or the org's public grants switch cannot be read."""
     wanted = set(names)
     try:
         p = await _grant_primitives(org, {target, *wanted})
@@ -2550,7 +2577,19 @@ async def _grant_primitives(org: str, names: Iterable[str]) -> Primitives:
     namespaces), the collection tree, the grants to everyone and to the public and, when
     a name is code, the repositories' audience grants. A collection's grant counts once it
     is in the tree. Raises `LabelStateUnavailable` when the label state or the audience
-    grants cannot be read, and the grant cache's error when a grant cannot."""
+    grants cannot be read, or a read noted a failure, as the org's public grants switch
+    does (`public_grants.serves`): taken as off, it would lapse every removal entry under
+    `public` while the stored grants may still serve, and keep an `everyone` or
+    `org_readable` entry on a place they reach. Raises the grant cache's error when a grant
+    cannot be read."""
+    found, unread = await fail_closed.noting_failures(_read_primitives(org, names))
+    if unread:
+        raise LabelStateUnavailable("Whether the org's public grants are on could not be read.")
+    return found
+
+
+async def _read_primitives(org: str, names: Iterable[str]) -> Primitives:
+    """`_grant_primitives`, with each failure its reads note kept for it."""
     from server.auth import authz, sharing
     from server.auth.directory import directory
 
@@ -2564,14 +2603,14 @@ async def _grant_primitives(org: str, names: Iterable[str]) -> Primitives:
     tree: sharing.Tree
     everyone: grant_cache.GrantMap
     public: grant_cache.GrantMap
-    state, tree, everyone, public = await gather_or_cancel(*reads)
+    state, tree, everyone, public = await fail_closed.gather_noted(len(reads), reads)
     wanted = set(names)
     # The public reaches a working namespace through its default label's namespaces.
     wanted.update(n for w in wanted & state.working for n in state.default_labels.get(w, ()))
     code = frozenset(n for n in wanted if directory().code_entry(org, n) is not None)
     return Primitives(
-        everyone_direct=_granted(everyone, tree.parent),
-        public_direct=_granted(public, tree.parent),
+        everyone_direct=live_collections(everyone, tree.parent),
+        public_direct=live_collections(public, tree.parent),
         parent=MappingProxyType(tree.parent),
         code=code,
         org_readable=frozenset(
@@ -2583,8 +2622,10 @@ async def _grant_primitives(org: str, names: Iterable[str]) -> Primitives:
     )
 
 
-def _granted(grants: grant_cache.GrantMap, collections: Mapping[str, str]) -> frozenset[str]:
-    """The collections of the tree `grants` holds a live grant on."""
+def live_collections(
+    grants: grant_cache.GrantMap, collections: Mapping[str, str]
+) -> frozenset[str]:
+    """The collections of the tree (`collections`, by name) `grants` holds a live grant on."""
     return frozenset(ns for ns, rank in grants.ranks.items() if rank and ns in collections)
 
 
@@ -3071,7 +3112,7 @@ async def requested(org: str) -> Requested:
         return memo[org]
     try:
         with label_scope.per_item_ceiling(Rows.NONE):
-            found = await open_requests_for(org, str(auth.subject or ""))
+            found = await open_requests_for(org, subject_in(auth, org))
             held = await bounded_gather(REQUEST_CHECKS_AT_ONCE, (check(org, r) for r in found))
         kept = tuple(r for r, ok in zip(found, held, strict=True) if ok)
     except Exception as e:  # noqa: BLE001 — a request that cannot be read or checked admits nobody

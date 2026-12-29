@@ -291,11 +291,13 @@ class KnowledgeAddInput(PerItemInput, AudienceInput):
     # Built from: up to knowledge_derived_from_max (50 by default) source documents and the
     # revision of each this text was made from; the page is marked when one changes or is
     # deleted. Sending it replaces the stored list and stores the text as `derived` ([] as
-    # the writer's class); omitting it keeps the list. Sent with the text and class the
-    # document already holds, nothing is stored (`unchanged`) and the list still applies:
-    # naming a source's live revision clears its mark (a rebuild). Without
-    # expected_revision, a rebuild whose document another write changed in the meantime
-    # answers 409; send it again.
+    # the writer's class) unless the write declares another class; omitting it keeps the
+    # list. A write that keeps the text of a live document stored `imported` or
+    # `external`, or with no class, keeps that class whatever list it sends. Sent with the
+    # text and class the document already holds, nothing is stored (`unchanged`) and the
+    # list still applies: naming a source's live revision clears its mark (a rebuild).
+    # Without expected_revision, a rebuild whose document another write changed in the
+    # meantime answers 409; send it again.
     derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_CEILING)
     # Documents this one replaces (supersession, renames): up to knowledge_replaces_max (10
     # by default) addresses in this namespace, or knowledge:<namespace>/<source_uri> in
@@ -324,14 +326,15 @@ class KnowledgeAddInput(PerItemInput, AudienceInput):
 
 
 class _DocumentWriteAnswer(BaseModel):
-    # What the call did: `published` (a new revision is live), `unchanged` (the live
-    # document already held what was sent; nothing was stored), `conflict` (the document
-    # changed since the read the call names, such as its `expected_revision`, or the write
-    # did not build on your draft; nothing was stored, see `current`), `deleted`,
-    # `updated` (knowledge.update_metadata stored a change), or, for an add or upsert,
-    # `draft` (under Agent drafts the write is held for a person's review; readers keep
-    # the live revision). Null from a server that does not report it, as `revision` and
-    # `written` are.
+    # What the call did: `published` (a new revision is live, also when the text is kept
+    # and a stricter class stored), `unchanged` (the live document already held what was
+    # sent; nothing was stored), `conflict`, `deleted`, `updated` or `draft`.
+    # `conflict`: the document changed since the read the call names, such as its
+    # `expected_revision`, or the write did not build on your draft; nothing was stored,
+    # see `current`. `updated`: knowledge.update_metadata stored a change. `draft`, for an
+    # add or upsert: under Agent drafts the write is held for a person's review; readers
+    # keep the live revision. Null from a server that does not report it, as `revision`
+    # and `written` are.
     outcome: Outcome | None = None
     # The live revision after the call; 0 when no document is live.
     revision: int | None = None
@@ -417,6 +420,11 @@ class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput, PerItemOutcomeField):
     # The label columns the wire handler computed for the write (`labels.label_columns`),
     # which the document and its chunks store; empty keeps the head's. Never on the wire.
     _label_columns: dict[str, Any] = PrivateAttr(default_factory=dict)
+    # The live documents at the write's address, under the other name than the one it is
+    # stored under, that it replaces and its caller is served (`writes._labelled`): the
+    # write stores no weaker class than one of them holds for the same text
+    # (`writes._stored_class`). Never on the wire.
+    _replaced: tuple[Any, ...] = PrivateAttr(default=())
 
 
 class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho, PerItemRow, PerItemApplied):
@@ -487,6 +495,14 @@ class DecisionChangeOut(BaseModel):
     readable: bool
 
 
+class LinkAlert(BaseModel):
+    """Another hit in this search supersedes or contradicts this hit."""
+
+    relation: Literal["supersedes", "contradicts"]
+    # The other hit's evidence ref.
+    ref: str
+
+
 class _SearchHit(Evidence):
     model_config = ConfigDict(serialize_by_alias=True)
 
@@ -496,6 +512,10 @@ class _SearchHit(Evidence):
         if self.since is None:
             for name in _PAST_TIME_HIT_FIELDS:
                 data.pop(name, None)
+        if self.link_score is None:
+            data.pop("link_score", None)
+        if not self.link_alerts:
+            data.pop("link_alerts", None)
         if not self.glossary_name:
             data.pop("glossary_name", None)  # only a hit the glossary added carries it
         if not self.hidden_spans:
@@ -612,6 +632,10 @@ class _SearchHit(Evidence):
     # With `glossary`: the name of the query's definition this passage holds, which
     # brought it in after the ordinary hits; absent on an ordinary hit.
     glossary_name: str = ""
+    # Only on a passage added by link_graph. Orders the added passages among themselves.
+    link_score: float | None = None
+    # Explicit relations from other returned documents to this hit.
+    link_alerts: list[LinkAlert] = Field(default_factory=list)
     # True when the section is unanswered questions alone, or dated notes with no decision.
     noise: bool = False
     # The passages of the hit's document that reads leave out (comments, hidden markup,
@@ -707,10 +731,16 @@ class _SearchHit(Evidence):
     _char_start: int = PrivateAttr(default=-1)
     _line_start: int | None = PrivateAttr(default=None)
     _discussion_kind: Kind | Literal[""] | None = PrivateAttr(default=None)
-    # Whether the document may be a copy of a rolling source (`rolling.may_be_rolling`);
-    # None before its row is read, which counts as rolling. Not served: a reader that
+    # Whether the document is a copy of a rolling source (`hit_documents.any_rolling`):
+    # as its row marks it (`rolling.marked`), else for a copy `_unresolved` holds as its
+    # source's window says once read. None before its row is read, which counts as
+    # rolling, and while `_unresolved` waits for that window. Not served: a reader that
     # keeps text derived from the hit past its request reads it.
     _rolling: bool | None = PrivateAttr(default=None)
+    # The row's metadata of a copy at a worker-fed source's addresses that neither its
+    # stamp nor its kind marks (`rolling.unresolved_at`), whose source's window decides
+    # `_rolling`; None for any other hit. Not served.
+    _unresolved: dict[str, Any] | None = PrivateAttr(default=None)
     # The transcriber that wrote a machine transcript (`media.transcribed_by_of`); None for
     # any other document. Not served: the discussion block carries it.
     _transcribed_by: TranscribedBy | None = PrivateAttr(default=None)
@@ -945,6 +975,8 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # `live_sources`, `glossary`, `sources`, `kinds` and `date: "created"` are refused
     # with it. None = what is held now.
     known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # Add passages one link from the hits and flag explicit replacements and conflicts.
+    link_graph: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Experimental: also return, after the hits, passages that hold another name of a
     # governed definition the query names (docs/features/knowledge.md). Default off.
     glossary: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
@@ -1038,6 +1070,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
         "live_sources": (
             "The connected-source search; search.query asks connected sources with live."
         ),
+        "link_graph": "Ranks neighbors of the document hits on the knowledge.search page.",
         "glossary": "A block of definitions after the hits, which a fused answer has no place for.",
         "glossary_namespaces": "The namespaces the glossary compares.",
         "include_hidden": "A person's HTTP-only option, refused to agents and over MCP.",
@@ -1051,6 +1084,12 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
         if len(set(named)) != len(named):
             raise ValueError("live_sources names a source more than once")
         return v
+
+    @model_validator(mode="after")
+    def _links_need_current_relevance(self) -> KnowledgeSearchInput:
+        if self.link_graph and (self.known_as_of is not None or self.order == "recent"):
+            raise ValueError("link_graph requires a present-time search ordered by relevance")
+        return self
 
     @model_validator(mode="after")
     def _glossary_namespaces_need_glossary(self) -> KnowledgeSearchInput:
@@ -1383,8 +1422,9 @@ class KnowledgeBulkAddInput(PerItemInput, AudienceInput, PerItemOutcomeField):
     # result) or `imported`. The server decides every other class.
     source_class: str | None = None
     # True skips an entry whose live document has the same title, description, content,
-    # tags and metadata and names it in `unchanged`; with or without it an entry
-    # replaces the document at its `source_uri`. False (the default) writes every entry.
+    # tags and metadata and the class the entry would store, and names it in `unchanged`;
+    # with or without it an entry replaces the document at its `source_uri`. False (the
+    # default) writes every entry.
     replace: bool = False
 
 
@@ -2010,14 +2050,17 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     abstain: bool = False
     # Why it abstained: `budget_capped` (over the cost cap), `llm_disabled`
     # (LOOM_LLM_PROVIDER=none), `no_chunks` (nothing to read), `needs_clarification`,
-    # `ambiguous`, `invalid_plan` (see `clarification`) or `empty_answer`.
+    # `ambiguous`, `invalid_plan` (see `clarification`), `empty_answer` or `timed_out`
+    # (240 s). A synthesis that did not end within 240 s abstains `timed_out`: name fewer
+    # documents or a lower `max_windows`.
     abstain_reason: str = ""
     # ambiguous: the question to ask; invalid_plan: why no plan held; needs_clarification:
     # the dataset to approve (knowledge.dataset_approve); empty otherwise.
     clarification: Annotated[str, CONTENT] = ""
     # The calculation run over the datasets, cited in `answer` as `[knowledge.query#1]`.
     calculations: list[SynthesizeCalculation] = Field(default_factory=list)
-    # LLM that wrote the notes and the answer; empty when it abstained before any call.
+    # LLM that wrote the notes and the answer; empty when it abstained before any call or
+    # at its time bound.
     model: str = ""
     # Hidden text
     # Chunks of the named documents whose text the original hid, not read.
@@ -3167,9 +3210,9 @@ class KnowledgeIngestOptions(BaseModel):
 class KnowledgeIngestInput(BaseModel):
     """Extract an uploaded file (the extractor service parses it, the server
     checks what it returns; the server converts a transcript upload, `.vtt` or
-    `.transcript.json`, itself) and publish it as a document revision,
-    asynchronously: the answer names the job, and `knowledge.ingest_status`
-    follows it."""
+    `.transcript.json`, itself, and threads a `.eml` or `.mbox` upload into one
+    document a thread) and publish it as a document revision, asynchronously: the
+    answer names the job, and `knowledge.ingest_status` follows it."""
 
     org: str
     namespace: str
@@ -3179,17 +3222,22 @@ class KnowledgeIngestInput(BaseModel):
     # The document's stable identifier in the namespace; a later ingest of the same
     # source_uri publishes its next revision. A new document is not stored at a
     # `catalog://` address, a catalogue card's, or at an `entity:<kind>/<key>` address, an
-    # entity record's.
+    # entity record's. For a `.eml` or `.mbox` upload, the prefix of each thread
+    # document's address, so the same file ingested again under it rewrites the same
+    # threads.
     source_uri: str
     # Document title; empty takes the upload's file name, or for a `.transcript.json`
     # upload the file's own `title` when it has one. The secret screen masks it and the
-    # description.
+    # description. A `.eml` or `.mbox` upload's threads each take their subject: there it
+    # has no effect and is named in ignored_args, as the description is.
     title: Annotated[str, LEDGER_WITHHELD] = ""
     # Prepended with the title to each chunk before embedding.
     description: Annotated[str, LEDGER_WITHHELD] = ""
     # Labels stored on the document and every chunk.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
-    # Free-form JSON stored with the document and every chunk.
+    # Free-form JSON stored with the document and every chunk. An upload for a `mailbox`
+    # writes its mail source's threads, which carry none of it, nor `source_link` or
+    # `source_modified_at`: each is named in ignored_args.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # As `knowledge.add`'s: an https link to where the document came from, stored in
     # `metadata` as `source_link` and never fetched.
@@ -3198,11 +3246,14 @@ class KnowledgeIngestInput(BaseModel):
     # offset, stored in UTC in `metadata` as `source_modified_at`.
     source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
     # Publish only if the source's live revision is this one (0: no live document);
-    # unset publishes over whatever is live.
+    # unset publishes over whatever is live. A `.eml` or `.mbox` upload writes each
+    # thread over the revision it holds: there it has no effect and is named in
+    # ignored_args.
     expected_revision: int | None = Field(default=None, ge=0)
     # Publish an extraction that lost part of the source (coverage incomplete),
     # marked `partial`; off fails it instead. An audio or video transcript is published
-    # either way, `partial` when it lacks something (its coverage's `lost`).
+    # either way, `partial` when it lacks something (its coverage's `lost`), and so is a
+    # `.eml` or `.mbox` upload's threads, where it is named in ignored_args.
     allow_partial: bool = False
     # Overrides for what the file cannot say about itself.
     options: KnowledgeIngestOptions = Field(default_factory=KnowledgeIngestOptions)
@@ -3215,6 +3266,17 @@ class KnowledgeIngestInput(BaseModel):
     session_id: str = Field(default="", max_length=256)
     # `derived`, `external` or `imported` when the content is not the writer's own.
     source_class: str | None = None
+    # For a `.eml` or `.mbox` upload by a namespace admin: the mailbox the mail came from,
+    # written as the threads of the mail source `mail_source`, which must name it. A mail
+    # file takes this or `own_mail`.
+    mailbox: str = Field(default="", max_length=320)
+    # The name of the mail source that names `mailbox`; required with `mailbox`.
+    mail_source: str = Field(default="", max_length=200)
+    # For a `.eml` or `.mbox` upload, in place of `mailbox`: true writes each thread one of
+    # the caller's verified addresses sent or received as the caller's own, which only the
+    # caller reads. A server that does not thread mail names it in ignored_args, as it
+    # stores the file as one text document every reader of the namespace reads.
+    own_mail: bool = False
     # Re-extract this live document from its stored original to check it for hidden text, in
     # place of an upload: nothing is published when the extracted text differs from the live
     # revision (the job fails `text_changed`). Writer role; for loom docs recheck-hidden.
@@ -3231,7 +3293,8 @@ class KnowledgeIngestOutput(BaseModel):
     source_uri: str
     namespace: str = ""
     # Arguments sent that have no effect on this upload (`transcription` on a file that
-    # is not audio or video).
+    # is not audio or video, `mailbox`, `mail_source` and `own_mail` on a file that is not
+    # mail, and on a mail file those its job reads nothing of).
     ignored_args: list[str] = Field(default_factory=list)
 
 
@@ -3275,7 +3338,12 @@ class KnowledgeIngestStatusOutput(AudienceEcho):
     error_message: str = ""
     # The format the file was extracted as, empty before extraction.
     format: str = ""
-    # What the extraction covered (unit, total, extracted, failed, lost).
+    # What the extraction covered (unit, total, extracted, failed, lost). A `.eml` or
+    # `.mbox` upload's counts threads, and also `threads` (written or already held),
+    # `not_own` (other people's threads an upload of your own left out),
+    # `skipped_automated` (threads left with no message: automated mail alone or, for a
+    # mailbox, mail its source's sender rules leave out) and `html_unread` (messages sent
+    # only as HTML that no extractor read, kept with no body).
     coverage: dict[str, Any] | None = None
     # The extractor's warnings about the file.
     warnings: list[str] = Field(default_factory=list)

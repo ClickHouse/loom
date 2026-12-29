@@ -380,7 +380,8 @@ class ScopeStatus(BaseModel):
     # index holds. For the scope `derived`, an admin's, the shadow's vectors of the class
     # a scan of it ranks; memory's sums the shadow's private, shared and chunks scopes,
     # where `threshold.scope_vectors` counts the largest of them alone, as the watch
-    # judges it.
+    # judges it. The scope `mirror`'s are a platform admin's alone: they count copies
+    # whose access lists may leave the namespace's admin out.
     rows: int | None = None
     indexed_rows: int | None = None
     # The share, 0 to 1, of the index's rows whose source row is no longer live.

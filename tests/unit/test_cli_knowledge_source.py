@@ -20,6 +20,7 @@ from loom import _person_only
 from server.cli import knowledge_source as cli
 from server.core.hashing import sha256_text
 from server.knowledge.app import mining_view
+from server.knowledge.domain import rolling
 from server.knowledge.domain import sources as source_domain
 from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, NOTES, UNAPPLIED
@@ -65,6 +66,8 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"mailbox": None, "attest_mailbox": [], "withdraw_attestation": []}
     base |= {"terms_attestation": None}
     base |= {"acknowledge_wide_credential": None}
+    base |= {"external_senders": None, "sender_exclusion": None, "clear_sender_exclusions": False}
+    base |= {"automated_senders": None, "attachment_names": None}
     base |= {"unfurl_host": [], "unfurl_per_item": None, "unfurl_timeout_s": None}
     base |= {"unfurl_max_chars": None, "unfurl_key_pattern": [], "no_unfurl_key_patterns": None}
     base |= {"no_unfurl": None, "audience_admission": [], "no_audience_admission": None}
@@ -300,6 +303,11 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         attest_mailbox=[],
         withdraw_attestation=[],
         acknowledge_wide_credential=None,
+        external_senders=None,
+        sender_exclusion=None,
+        clear_sender_exclusions=False,
+        automated_senders=None,
+        attachment_names=None,
         preview_sha256="",
         collection_wide_ack=None,
         upstream_rights=None,
@@ -712,7 +720,14 @@ def test_turning_on_a_rolling_source_whose_stored_switch_mines_nothing_warns_fir
         org="acme", namespace="docs", name="decks", kind="gdrive", source_id="id-decks"
     )
     views = mining_view.views(
-        "acme", [(held, "")], {}, None, frozenset(), {}, op="knowledge.source.inspect"
+        "acme",
+        [(held, "")],
+        {},
+        None,
+        frozenset(),
+        {},
+        windows={"decks": rolling.rolling_of(held)},
+        op="knowledge.source.inspect",
     )
     view = asyncio.run(views)["decks"]
     seen = _inspected_as(monkeypatch, capsys, view.model_dump(mode="json"))
@@ -4952,6 +4967,47 @@ NO_ROUTE = (
     "each {item} is counted no_extractor. An operator enables one (the chart's "
     "transcriber.enabled, or audio and video routes in document_extractors_json)."
 )
+# On `none` before every process transcribes a source's media, when no kind is named.
+ROLLOUT = (
+    "Not every Loom process on this deployment transcribes a source's audio and video yet, so "
+    "nothing is transcribed until every one runs the build that does."
+)
+# A remote route with no price leaves the files it takes untranscribed, never all of them.
+UNPRICED = (
+    "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files "
+    "routed to it are not transcribed: each of their jobs ends stt_unpriced. A platform "
+    "admin sets the price."
+)
+NO_QUOTA = (
+    "This namespace's daily quota is 0, so it transcribes nothing until "
+    "knowledge_stt_daily_audio_seconds is raised."
+)
+# A kind no file of which is transcribed, by why.
+KIND_NO_ROUTE = (
+    "{kinds} files are not transcribed: no transcriber on this deployment takes them, so each "
+    "is counted no_extractor. An operator adds a route for them (document_extractors_json)."
+)
+KIND_UNPRICED = (
+    "{kinds} files are not transcribed: the remote transcriber that takes them has no price "
+    "(knowledge_stt_price_per_minute_usd), so each of their jobs ends stt_unpriced. A platform "
+    "admin sets the price."
+)
+
+
+def _named(*pairs: tuple[str, str]) -> list[dict[str, str]]:
+    """`untranscribed` as the answer carries it: each kind with why."""
+    return [{"kind": kind, "reason": reason} for kind, reason in pairs]
+
+
+# What a connected source's answer holds: a route, nothing counted.
+UNSERVED = _projection(
+    audio_hours_per_window=None,
+    window_days=None,
+    files_counted=0,
+    backfill_hours=0.0,
+    backfill_days_at_quota=0,
+    untranscribed=[],
+)
 
 
 @pytest.mark.parametrize(
@@ -4980,17 +5036,66 @@ NO_ROUTE = (
             ],
         ),
         (_projection(route="none"), [NO_ROUTE.format(item="audio or video file")]),
+        # Every kind is named no_route on `none`: the one warning says so.
+        (
+            UNSERVED | {"route": "none", "untranscribed": _named(("audio", "no_route"))},
+            [NO_ROUTE.format(item="audio or video file")],
+        ),
         (
             _projection(route="none", backfill_days=30),
             [NO_ROUTE.format(item="meeting without a transcript")],
         ),
+        # Not every process transcribes a source's media yet: no kind is named, and the
+        # warning names no missing transcriber.
+        (UNSERVED | {"route": "none"}, [ROLLOUT]),
         (
-            _projection(route="unpriced"),
-            [
-                "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so "
-                "nothing is transcribed: each job ends stt_unpriced. A platform admin sets "
-                "the price."
-            ],
+            _projection(route="none", files_counted=0, backfill_days=30, untranscribed=[]),
+            [ROLLOUT],
+        ),
+        # Nothing counted, as a connected source's answer has it: the warning alone.
+        (_projection(route="unpriced", files_counted=0, untranscribed=[]), [UNPRICED]),
+        # Some of a kind's media types go to an unpriced remote route and the rest to a local
+        # one, which alone count: no kind is named.
+        (_projection(route="unpriced", untranscribed=[]), [UNPRICED, *DRIVE_LINES]),
+        # A previous build's answer has no `untranscribed` and counts the files it never
+        # transcribes: the warning stands in place of its hours and of the quota they pass.
+        (_projection(route="unpriced", fits=False), [UNPRICED]),
+        # The answer names the kind: one warning says which, the general one is not added.
+        (
+            _projection(route="unpriced", untranscribed=_named(("video", "unpriced"))),
+            [KIND_UNPRICED.format(kinds="Video"), *DRIVE_LINES],
+        ),
+        # No route takes video, though the route is local.
+        (
+            _projection(untranscribed=_named(("video", "no_route"))),
+            [KIND_NO_ROUTE.format(kinds="Video"), *DRIVE_LINES],
+        ),
+        # A connected source's answer: the warnings alone, one for each reason.
+        (
+            UNSERVED
+            | {
+                "route": "unpriced",
+                "untranscribed": _named(("video", "no_route"), ("audio", "unpriced")),
+            },
+            [KIND_NO_ROUTE.format(kinds="Video"), KIND_UNPRICED.format(kinds="Audio")],
+        ),
+        (
+            UNSERVED
+            | {
+                "route": "unpriced",
+                "untranscribed": _named(("video", "unpriced"), ("audio", "unpriced")),
+            },
+            [KIND_UNPRICED.format(kinds="Audio and video")],
+        ),
+        # A daily quota of 0 with nothing counted, as a connected source's answer has it.
+        (
+            UNSERVED | {"daily_quota_hours": 0.0, "fits": False, "backfill_days_at_quota": None},
+            [NO_QUOTA],
+        ),
+        (
+            UNSERVED
+            | {"route": "unpriced", "daily_quota_hours": 0.0, "backfill_days_at_quota": None},
+            [UNPRICED, NO_QUOTA],
         ),
         (
             _projection(route="unread", estimated=True),
@@ -5063,8 +5168,19 @@ NO_ROUTE = (
         "cut",
         "no-quota",
         "none",
+        "none-named",
         "none-recording",
+        "none-rollout",
+        "none-rollout-recording",
         "unpriced",
+        "unpriced-mixed",
+        "unpriced-previous-build",
+        "unpriced-named",
+        "no-route-named",
+        "uncounted-two-reasons",
+        "uncounted-both-unpriced",
+        "no-quota-uncounted",
+        "no-quota-unpriced-uncounted",
         "unread",
         "once",
         "meeting-transcripts",
@@ -5120,3 +5236,57 @@ def test_a_recording_dry_run_prints_the_notice_then_its_projection(
     command = lines[-len(RECORDING_LINES) - 1]
     assert lines[-len(RECORDING_LINES) - 2] == "Then add the source:"
     assert shlex.split(command)[-1] == "--participants-notified"
+
+
+def test_the_sender_options_reach_the_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a sender option is not sent as given, an exclusion is sent twice, a
+    clear is not an empty list, or a run without a sender option sends one."""
+    sent = _inspect_answers(monkeypatch, {"card": {"tags": []}})
+    senders = ["--external-senders", "omit_bodies", "--sender-exclusion", "@example.org"]
+    senders += ["--sender-exclusion", "bot@example.net", "--sender-exclusion", "@example.org"]
+    senders += ["--attachment-names", "off"]
+    assert run_source([*UPDATE, *senders]) == 0
+    assert run_source([*UPDATE, "--clear-sender-exclusions"]) == 0
+    assert run_source([*UPDATE, "--automated-senders", "include"]) == 0
+    assert _updates(sent) == [
+        {
+            "external_senders": "omit_bodies",
+            "sender_exclusions": ["@example.org", "bot@example.net"],
+            "attachment_names": "off",
+        },
+        {"sender_exclusions": []},
+        {"automated_senders": "include"},
+    ]
+    with pytest.raises(SystemExit):
+        run_source([*UPDATE, "--clear-sender-exclusions", "--sender-exclusion", "@example.org"])
+    assert run_source([*UPDATE, "--attachment-names", "off", "--pause"]) == 2
+
+
+def test_assign_sends_the_sender_options_and_its_preview_prints_the_terms_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `assign` leaves a sender option out, or its preview words the terms
+    itself rather than printing the line the server answered."""
+    line = (
+        "At most 7 days (your limit); the provider's terms are known after the worker's first pass"
+    )
+    sent = answer_every_call(
+        monkeypatch,
+        200,
+        {
+            "name": "help",
+            "created": True,
+            "changed": True,
+            "access_rule": {"reader_policy": "source_permission_checked", "stores_copy": True},
+            "mail_terms_line": line,
+            "external_senders_effective": "omit_bodies",
+        },
+    )
+    mail = ["--shape", "email_thread", "--mailbox", "help@example.com"]
+    mail += ["--external-senders", "exclude", "--attachment-names", "off", "--dry-run"]
+    assert run_source([*ASSIGN_MAIL, "--org", "acme", *mail]) == 0
+    assert sent[-1]["op"] == "knowledge.source.worker_assign_preview"
+    assert (sent[-1]["external_senders"], sent[-1]["attachment_names"]) == ("exclude", "off")
+    out = capsys.readouterr().out.splitlines()
+    assert line in out
+    assert "external senders in force: omit_bodies" in out

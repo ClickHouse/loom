@@ -20,12 +20,12 @@ own grants: unlike an ordinary namespace, never through an inheriting creator.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from server.auth.fail_closed import gather_noted, note_unreadable
 from server.core import collection_tree, grant_cache, pg, pg_groups
 from server.core.errors import BACKEND_NOT_NOW
 from server.core.listed_names import quoted_name, quoted_scope
@@ -37,9 +37,11 @@ from server.core.principals import (
     PERSONAL_PREFIX,
     PUBLIC,
     USER,
+    is_platform,
     is_public,
     personal_name,
     principal_id,
+    subject_in,
 )
 from server.operations.base import Role, grant_rank, rank_role
 
@@ -276,8 +278,12 @@ async def _held_by(org: str, subject: str) -> list[str]:
 
 async def principals(auth: AuthorizationClaims, org: str) -> list[str]:
     """Every grant subject this request holds: those its subject holds (`_held_by`) and
-    its agent (the caller checked it may act in `org`)."""
-    out = await _held_by(org, auth.subject)
+    its agent (the caller checked it may act in `org`). A platform admin in another org
+    holds its `platform:` grants alone, none of a member's who shares its handle."""
+    subject = subject_in(auth, org)
+    if is_platform(subject):
+        return [subject]
+    out = await _held_by(org, subject)
     if auth.agent_principal:
         out.append(auth.agent_principal)
     return out
@@ -479,12 +485,11 @@ _GRANT_READS_AT_ONCE = 8
 async def _grant_maps(org: str, subjects: list[str]) -> list[grant_cache.GrantMap]:
     """Each subject's grant map, read a few side by side: a user in many groups
     waits a few round trips after a grant change, not one per group, and leaves
-    the pool to other requests."""
-    maps: list[grant_cache.GrantMap] = []
-    for i in range(0, len(subjects), _GRANT_READS_AT_ONCE):
-        batch = subjects[i : i + _GRANT_READS_AT_ONCE]
-        maps.extend(await asyncio.gather(*(grant_cache.grant_map(org, s) for s in batch)))
-    return maps
+    the pool to other requests. A read a map noted as failed (the public principal's
+    on an unread switch, `public_grants.serves`) is noted for the caller's check too."""
+    return await gather_noted(
+        _GRANT_READS_AT_ONCE, (grant_cache.grant_map(org, s) for s in subjects)
+    )
 
 
 def reach_map(collection: str, grants: Iterable[tuple[str, str, int]]) -> dict[str, int]:
@@ -523,7 +528,6 @@ async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
     `LabelStateUnavailable` when the label state cannot be read."""
     from server.auth import namespace_labels, reach
     from server.auth.authz import may_act_in_org
-    from server.auth.fail_closed import note_unreadable
 
     if auth is None or not may_act_in_org(auth, org):
         return []
@@ -594,7 +598,6 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
     `required_role` there. A platform admin (an operator's erasure or export)
     passes."""
     from server.auth import authz
-    from server.auth.fail_closed import note_unreadable
 
     if auth.has_role(Role.PLATFORM_ADMIN):
         return

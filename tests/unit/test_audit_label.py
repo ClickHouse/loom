@@ -568,3 +568,295 @@ def test_a_snapshot_tail_withholds_the_documents_a_write_cited() -> None:
     plain = '{"memory_key":"plan","derived_from":["notes/a"]}'
     assert audit_label.without_items(plain) == plain
     assert audit_label.without_items('"knowledge:"') == '"knowledge:"'
+
+
+# --- the read of a per-item decision ------------------------------------------------------
+
+# A collection's mirror, which opens to no token, and the address there of the item a
+# per-item decision is read through (`decision_mirror.governing_item`).
+COLLECTION, MIRROR = "eng", "acl-0123456789abcdef01234567"
+ITEM = "chat://acme/general/1700000000.000100#source-1"
+OTHER_ITEM = "chat://acme/random/1700000000.000200#source-1"
+DECISION_KEY, DECISION_ID = "decision:plan~0123456789abcdef", "33333333-3333-3333-3333-333333333333"
+# The decision's row in the mirror: stored there with no label set and no removal.
+MIRROR_ROW = {
+    "org": ORG,
+    "namespace": MIRROR,
+    "memory_id": DECISION_ID,
+    "memory_key": DECISION_KEY,
+    "label_set_id": 0,
+    "reach_removed": [],
+}
+# The entry the audit row of its read carries.
+ITEM_ENTRY = {
+    "namespace": f"{COLLECTION}~derived",
+    "input_namespaces": [],
+    "label_set_id": 0,
+    "reach_removed": [],
+    "items": [{"mirror": MIRROR, "source_uri": ITEM}],
+}
+
+
+def _read_subject(key: str, memory_id: str, row: Any, *items: str) -> str:
+    """A `memory.sensitive_read` subject as stored under the collection: of a per-item
+    decision of the mirror read through each of `items`, or of an ordinary row."""
+    labels = audit_label.subject_field(row)
+    for item in items:
+        labels[audit_label.FIELD] += audit_label.per_item_field(row, COLLECTION, MIRROR, item)[
+            audit_label.FIELD
+        ]
+    fields = {"memory_key": key, "memory_id": memory_id, **labels}
+    stored = audit_row("memory.sensitive_read", ORG, COLLECTION, "sa:member", fields)
+    return str(stored["subject"])
+
+
+PER_ITEM_READ = _read_subject(DECISION_KEY, DECISION_ID, MIRROR_ROW, ITEM)
+TWO_ITEMS_READ = _read_subject(DECISION_KEY, DECISION_ID, MIRROR_ROW, ITEM, OTHER_ITEM)
+ORDINARY_READ = _read_subject("plain", MEMORY_ID, PLAIN)
+# A collection scope that reads every label set its shadow holds.
+READS_EVERY_SET = LabelScope(
+    targets=(COLLECTION,), shadows={f"{COLLECTION}~derived": (READ_SET, OTHER_SET)}
+)
+
+
+@pytest.fixture
+def audit_read() -> Iterator[request_work.RequestWork]:
+    """A request bound as the transport binds `audit.list`, an op with no census class: it
+    serves every per-item row the caller's check admits."""
+    from server.core import per_item_scope
+    from server.core.per_item_scope import RequestFacts
+
+    facts = RequestFacts(op="audit.list", transport="http")
+    work = request_work.RequestWork()
+    with request_work.bind(work), per_item_scope.bound(per_item_scope.resolve(None, None, facts)):
+        yield work
+
+
+def _lists(
+    monkeypatch: pytest.MonkeyPatch, admitted: set[str] | None, *, fails: bool = False
+) -> list[tuple[list[Any], bool, bool]]:
+    """Install the per-item check: the current list of each item of the mirror in
+    `admitted` admits the caller, None for a check that could not verify its answer; each
+    call's items, whether it ran bound to check rows alone (marking no mirror read) and as
+    private work. The request is its caller's own read under no audience."""
+    from server.core import diagnostics, per_item_scope
+    from server.core.label_scope import ItemRef, ItemsChecked
+
+    calls: list[tuple[list[Any], bool, bool]] = []
+
+    async def check(org: str, items: Any) -> ItemsChecked | None:
+        assert org == ORG
+        calls.append(
+            (sorted(items), per_item_scope.current().checks_rows, diagnostics.codes_only())
+        )
+        if fails:
+            raise RuntimeError("lists unread")
+        if admitted is None:
+            return None
+        return ItemsChecked(frozenset(ItemRef(MIRROR, i) for i in admitted))
+
+    monkeypatch.setattr(label_scope, "_item_check", check)
+    monkeypatch.setattr(audit_label, "_copies_check", lambda names: list(names) == [COLLECTION])
+    return calls
+
+
+def _reads_page(*subjects: str) -> list[AuditRow]:
+    """`audit.list`'s page of the collection: a member's sensitive reads."""
+    return [
+        AuditRow(
+            ts=datetime(2030, 1, 1, tzinfo=UTC),
+            event_type="memory.sensitive_read",
+            org=ORG,
+            namespace=COLLECTION,
+            actor="sa:member",
+            subject=s,
+            request_id=f"r{i}",
+            row_hash=f"{i}" * 64,
+        )
+        for i, s in enumerate(subjects)
+    ]
+
+
+def test_the_read_of_a_per_item_decision_names_its_item_and_serves_it_to_no_reader() -> None:
+    """Fails when the audit row of a per-item decision's read is stored without the entry
+    of the item it is read through, or when a reader is served the entry, which names the
+    mirror and the item. The row of an ordinary read carries none."""
+    assert json.loads(PER_ITEM_READ)[audit_label.FIELD] == [ITEM_ENTRY]
+    served = caller_audit_subject("memory.sensitive_read", PER_ITEM_READ, org=ORG)
+    assert json.loads(served) == {"memory_key": DECISION_KEY, "memory_id": DECISION_ID}
+    assert MIRROR not in served and ITEM not in served
+    assert audit_label.FIELD not in ORDINARY_READ
+    # The entry rides beside the row's own label.
+    field = audit_label.per_item_field(LABELLED, COLLECTION, MIRROR, ITEM)
+    assert field == {audit_label.FIELD: [LABEL, ITEM_ENTRY]}
+
+
+def test_a_build_that_does_not_read_items_serves_a_per_item_read_to_nobody() -> None:
+    """Fails when the entry, judged by its label columns alone as a build without the item
+    check judges it, is admitted by a scope of the collection that reads every label set
+    of its shadow, or by one that leaves nothing of the collection out: during a rolling
+    upgrade such a build would serve the row to every viewer."""
+    columns = {k: v for k, v in ITEM_ENTRY.items() if k != audit_label.ITEMS}
+    for scope in (READS_EVERY_SET, NO_SHADOW, LabelScope(targets=(COLLECTION,))):
+        assert not label_scope.admits(columns, scope), scope
+
+
+async def test_audit_list_names_a_per_item_read_only_to_a_caller_its_items_list_admits(
+    monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
+) -> None:
+    """Fails when `audit.list` serves a viewer of the collection whom the item's list does
+    not admit the audit row of a member's read of a per-item decision, or its key or id. A
+    caller the list admits is served it without the entry, under its stored hash, and the
+    answer is marked as one that read a mirror; an ordinary `high` read is served to both,
+    with no check asked."""
+    from server.insights.app import audit as handler
+
+    _scope(monkeypatch, READS_EVERY_SET)
+    page = _reads_page(PER_ITEM_READ, ORDINARY_READ)
+    calls = _lists(monkeypatch, set())
+    rows = await handler._caller_rows(ORG, page)
+    assert [r.subject for r in rows] == [ORDINARY_READ]
+    assert [r.row_hash for r in rows] == [page[1].row_hash]
+    assert DECISION_KEY not in rows[0].model_dump_json()
+    assert calls == [([label_scope.ItemRef(MIRROR, ITEM)], True, True)]
+    assert not request_work.mirror_marked()
+    _lists(monkeypatch, {ITEM})
+    rows = await handler._caller_rows(ORG, page)
+    assert [json.loads(r.subject) for r in rows] == [
+        {"memory_key": DECISION_KEY, "memory_id": DECISION_ID},
+        {"memory_key": "plain", "memory_id": MEMORY_ID},
+    ]
+    assert [r.row_hash for r in rows] == [p.row_hash for p in page]
+    assert [r.actor for r in rows] == ["sa:member", "sa:member"]
+    assert request_work.mirror_marked()
+    calls = _lists(monkeypatch, set())
+    ordinary = await handler._caller_rows(ORG, _reads_page(ORDINARY_READ))
+    assert [r.subject for r in ordinary] == [ORDINARY_READ]
+    assert calls == []
+
+
+async def test_a_per_item_read_is_served_only_where_every_item_it_names_is_admitted(
+    monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
+) -> None:
+    """One check for every item of the page, each once, whatever the label scope reads; a
+    row whose own label the scope refuses stays refused."""
+    asked = _scope(monkeypatch, NO_SHADOW)
+    calls = _lists(monkeypatch, {ITEM})
+    labelled = _subject(
+        memory_key=DECISION_KEY,
+        row_labels=[LABEL, audit_label.item_entry(COLLECTION, MIRROR, ITEM)],
+    )
+    subjects = [PER_ITEM_READ, TWO_ITEMS_READ, PER_ITEM_READ, ORDINARY_READ, labelled]
+    assert await audit_label.served(ORG, subjects) == [True, False, True, True, False]
+    both = sorted([label_scope.ItemRef(MIRROR, ITEM), label_scope.ItemRef(MIRROR, OTHER_ITEM)])
+    assert calls == [(both, True, True)]
+    # The item entries load no label scope; the row's own label loads its target's.
+    assert asked == [(ORG, (TARGET,))]
+
+
+@pytest.mark.parametrize("check", ["unverified", "fails", "none_installed", "no_copies_check"])
+async def test_a_per_item_read_whose_item_cannot_be_checked_is_served_to_nobody(
+    monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork, check: str
+) -> None:
+    """Fails when a check that could not verify its answer, one that fails, no item check
+    at all, or no check of whether the request reads per-item decisions serves the audit
+    row of a per-item read, or fails the page's ordinary rows."""
+    _scope(monkeypatch, READS_EVERY_SET)
+    _lists(monkeypatch, None if check != "no_copies_check" else {ITEM}, fails=check == "fails")
+    if check == "none_installed":
+        monkeypatch.setattr(label_scope, "_item_check", None)
+    if check == "no_copies_check":
+        monkeypatch.setattr(audit_label, "_copies_check", None)
+    assert await audit_label.served(ORG, [PER_ITEM_READ, ORDINARY_READ]) == [False, True]
+    assert not request_work.mirror_marked()
+
+
+async def test_a_per_item_read_is_served_only_to_a_request_that_serves_per_item_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a request whose scope serves no per-item row of other writers (a
+    snapshot's default, `include_per_item: false` or `"own"`), or one with no request bag,
+    whose answer cannot be marked, is served the audit row of a per-item read; the first
+    asks no check."""
+    from server.core import per_item_scope
+    from server.core.per_item_scope import CensusClass, RequestFacts
+
+    _scope(monkeypatch, READS_EVERY_SET)
+    calls = _lists(monkeypatch, {ITEM})
+    facts = RequestFacts(op="namespace.snapshot", transport="http")
+    for sent in (None, False, "own"):
+        scope = per_item_scope.resolve(CensusClass.BULK, sent, facts)
+        with request_work.bind(request_work.RequestWork()), per_item_scope.bound(scope):
+            assert await audit_label.served(ORG, [PER_ITEM_READ]) == [False], sent
+    assert calls == []
+    every = per_item_scope.resolve(None, None, RequestFacts(op="audit.list", transport="http"))
+    with per_item_scope.bound(every):
+        assert await audit_label.served(ORG, [PER_ITEM_READ]) == [False]
+    assert len(calls) == 1
+
+
+async def test_a_bots_read_under_a_group_audience_is_served_no_per_item_read(
+    monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
+) -> None:
+    """A bot's read under a group audience reads no per-item decision
+    (`source_access.serves_copies`), though the item check admits it when every person
+    its bindings name is on the item's list. Fails when such a read is served the audit
+    row of a per-item decision's read, or asks the check, or when the bot's own read under
+    no audience is not served it."""
+    from server.auth import reach
+    from server.auth.reach import Audience, Reach
+    from server.knowledge.app import source_access
+    from server.settings import settings
+    from tests.unit.principals import acting_as, principal
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: True)
+    _scope(monkeypatch, READS_EVERY_SET)
+    calls = _lists(monkeypatch, {ITEM})
+    monkeypatch.setattr(audit_label, "_copies_check", source_access.serves_copies)
+    group = Reach(org=ORG, bot="desk-bot", audience=Audience("group", name="eng", sent="group:eng"))
+    bot = principal("viewer", org=ORG, namespaces=(COLLECTION,), subject="sa:desk-bot")
+    with acting_as(bot):
+        with reach.bound(group, metered=False):
+            assert await audit_label.served(ORG, [PER_ITEM_READ, ORDINARY_READ]) == [False, True]
+        assert calls == []
+        assert await audit_label.served(ORG, [PER_ITEM_READ, ORDINARY_READ]) == [True, True]
+    assert len(calls) == 1
+
+
+async def test_an_unreadable_item_entry_serves_the_row_to_nobody(
+    monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
+) -> None:
+    _scope(monkeypatch, READS_EVERY_SET)
+    _lists(monkeypatch, {ITEM})
+    entry = {k: v for k, v in ITEM_ENTRY.items() if k != audit_label.ITEMS}
+    unreadable = [
+        {**entry, "items": "acl-0123"},
+        {**entry, "items": []},
+        {**entry, "items": [{"mirror": MIRROR}]},
+        {**entry, "items": [{"mirror": "", "source_uri": ITEM}]},
+        {**entry, "items": [[MIRROR, ITEM]]},
+    ]
+    subjects = [_subject(memory_key=DECISION_KEY, row_labels=[e]) for e in unreadable]
+    assert await audit_label.served(ORG, subjects) == [False] * len(subjects)
+
+
+async def test_an_export_names_a_per_item_read_only_as_audit_list_does(
+    monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
+) -> None:
+    """`erasure.export`'s audit section reads through the same check, and serves no
+    entry."""
+    from server.erasure.app import handlers
+
+    monkeypatch.setattr(handlers, "readable_names", AsyncMock(return_value=frozenset()))
+    monkeypatch.setattr(handlers, "listed_namespaces", AsyncMock(return_value=frozenset()))
+    _scope(monkeypatch, READS_EVERY_SET)
+    rows: list[dict[str, object]] = [
+        {"event_type": "memory.sensitive_read", "namespace": COLLECTION, "subject": s}
+        for s in (PER_ITEM_READ, ORDINARY_READ)
+    ]
+    ordinary = {"memory_key": "plain", "memory_id": MEMORY_ID}
+    decision = {"memory_key": DECISION_KEY, "memory_id": DECISION_ID}
+    for admitted, served in ((set(), [ordinary]), ({ITEM}, [decision, ordinary])):
+        _lists(monkeypatch, admitted)
+        _, audit_rows = await handlers._as_the_caller_reads(ORG, [], rows)
+        assert [json.loads(str(r["subject"])) for r in audit_rows] == served

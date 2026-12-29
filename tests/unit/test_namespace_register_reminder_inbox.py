@@ -76,7 +76,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
         return {"inbox": inbox, "owner_namespace": owner} if org == ORG and owner else None
 
     monkeypatch.setattr(h, "get_client", lambda: world)
-    monkeypatch.setattr(h, "resolve_subject", lambda: "owner@example.com")
+    monkeypatch.setattr(h, "resolve_subject", lambda _org: "owner@example.com")
     monkeypatch.setattr(h, "account_change", _held)
     monkeypatch.setattr(h.namespaces_repo, "fetch_row", _fetch_row)
     monkeypatch.setattr(h, "require_admin_of_existing", _admin)

@@ -523,6 +523,14 @@ async def _audit_publish(ch: RecordingCH, c: dict[str, Any]) -> None:
     await pg_publish.insert_audit_rows([row], ch=ch, retried=True)
 
 
+async def _registry_columns(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The columns the repository registry's table has, which its copy at the first Postgres
+    boot and a restore read."""
+    from server.core import pg_code_repos
+
+    await pg_code_repos.clickhouse_columns(ch)
+
+
 async def _authority_record(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The boot's read of the recorded authority, and of whether ClickHouse holds memory."""
     from server.core import pg_profile
@@ -651,6 +659,7 @@ async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import document_parses as P
 
     await P.currency(ORG, [(NS, "doc://a")], ch=ch)
+    await P.link_targets(ORG, {(NS, "doc://a"): ("sha", 1)}, links_since=4, ch=ch)
     await P.page_parses(ORG, {(NS, "doc://a"): ("sha", 1)}, warnings=True, ch=ch)
     await P.decisions_behind_page(ORG, None, batch=200, version=6, ch=ch)
     await P.decisions_behind_page(ORG, (NS, "doc://a"), batch=200, version=6, ch=ch)
@@ -1164,6 +1173,17 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # The copy at one address, as a put reads it: whether its chunks are live.
     await sources.document_at(ORG, NS, f"source-doc:{item.source_id}:" + "a" * 64, ch=ch)
+    # The list of a mail source's newest thread from one mailbox: one row.
+    await sources.mailbox_access(ORG, item.home, item.source_id, "help@example.com", ch=ch)
+    # The threads a mail source holds, by mailbox, as its acknowledgement shows them: one
+    # statement over the source's key range, grouped by the mailbox each thread names.
+    await sources.count_mailbox_threads(ORG, NS, item.source_id, ch=ch)
+    # The copies mail uploads wrote for one mailbox whose list a turn's end renews, those
+    # off its entries first, then the oldest, a page of them.
+    entries = '{"anyone":false,"emails":["help@example.com"],"unread":false}'
+    await sources.uploaded_threads(
+        ORG, item.home, item.source_id, "b" * 64, entries, 1_770_109_200_000, 500, ch=ch
+    )
     # The copies at a batch's addresses, as a put_batch reads them, the addresses sent as
     # an external table.
     await sources.documents_at(
@@ -1526,6 +1546,7 @@ def cases() -> list[Case]:
             {},
         ),
         Case("boot.authority_record", "server.core.pg_profile", _authority_record, {}),
+        Case("boot.registry_columns", "server.core.pg_code_repos", _registry_columns, {}),
         Case("cli.export_shadow_probe", "server.cli.instance_export", _export_shadow_probe, {}),
         Case(
             "cli.reextract_sessions",

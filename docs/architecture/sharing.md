@@ -234,26 +234,93 @@ member takes effect within the consistency window below.
 
 ### Public grants
 
+A grant to `public` serves only while its org's public grants are on
+(`server/core/public_grants.py`): one row per org in `loom.org_public_grants`, set by
+`org.set_public_grants`, and an org with no row is off. Every access decision reads it in
+one of two places: `grant_cache.grant_map` answers the public principal an empty map while
+it is off, and `repo_audience.granted_namespaces` drops `public` from the grants it is
+asked for. So no caller's principals, audience read, label lapse rule or ceiling reads a
+stored public grant while it is off, and turning it on serves every one again. The counts
+of who reads a place that `sharing.reach_map` takes from the stored grants drop the
+public's grant there too: `readers.people_holding` and `readers.holding`, which the
+publication requests and the outcome checks read, `collection_readers.widened_in`, whose
+`public` a collection-wide source's acknowledgement and a consolidation's reach read, and
+`collection_readers.opened_publicly`, which a source's card reads, and
+`grants.collections_without_reader`, which a user erasure's status reads. Each process
+keeps the switch as a grant-cache org value of its own kind (`PUBLIC_GRANTS`), dropped
+where it changes and within `LOOM_ACL_WATERMARK_POLL_SECONDS` elsewhere, as a grant change
+is, and under the Postgres authority a change bumps the org's policy as a grant does,
+since a write's labels read the public's grants. The read is a decision read of the stored
+row; one that fails counts as off, is not kept, and is noted as a failed read of the
+access check running (`request_work.note_unreadable`, which `fail_closed` reads), as a
+grant that cannot be read is, so a refusal it causes is the server's rather than a
+verified one. The gate reads each principal's grant map in a task of its own and carries
+such a note back to the check (`fail_closed.gather_noted`), and a bound request's read of
+what its audience reads, one task its checks share, carries it back to each check that
+awaits it (`reach.audience_namespaces`). `readers.holding`, `readers.people_holding` and
+`grants.collections_without_reader` read the stored row past the cache instead
+(`public_grants.enabled`) and raise 503 when it cannot be read, as they do for a grant
+that cannot be read: an unread switch taken as off would leave out holders and readers the
+stored grant may still serve. A label removal rule decides nothing on it: the org facts it
+reads refuse with `LabelStateUnavailable` (`namespace_labels._grant_primitives`), so a
+read whose label scope holds removal entries, a write whose label is derived from its
+evidence, a declassify by lapsed entries, a label listing and a dry run answer 503. Taken
+as off, the switch would lapse every removal entry under `public` while the stored grants
+may still serve, and keep an `everyone` or `org_readable` entry on a place those grants
+reach, which is not the narrower answer for a read the gate admitted while the switch read
+as on.
+
+The switch stays a ClickHouse table under the Postgres authority, as the repositories'
+audience grants do. `grant_map` reads it only once the public principal holds a live grant
+in the org, and `granted_namespaces` only once a repository's stored row names `public`,
+so an org with neither, the common case, makes no ClickHouse read of it on the gate
+path; an org with one reads it once per cache period, and while ClickHouse cannot answer
+its public grants open nothing, which is the narrower answer. A Postgres head would make
+the gate independent of ClickHouse for those orgs too, at the cost of a second store, a
+boot copy and a mirror for one flag per org.
+
+The listings and journal records that read grants as stored (`grants.list`, a repository's
+`audience_grants`, a label setting's preview, a move's journal record) still show a public
+grant while the switch is off: they say what is stored, which the switch serves again, and
+an admin's edit of a repository's list keeps the `public` it holds rather than dropping it.
+`org.public_grants` counts those grants as stored, past the switch and deciding no access:
+the collections whose stored live grants name `public` (`grant_cache.stored_map`) and the
+repositories whose stored audience grants name it (`repo_audience.stored_rows`), a
+restricted repository's too, though it serves none.
+
+The switch is off by default because a public grant is the one grant that reaches people
+outside the org: an org decides once, as an org, that its content may leave it before any
+collection admin can make it do so. Turning it on takes the authority a public grant
+takes (`authz.org_wide_admin`); turning it off only narrows, so any org admin may. While it
+is off the grants are withheld rather than deleted: turning it off is then a reversible
+stop that loses no admin's decision, a deletion would need its own erasure and journal
+path, and turning it back on restores exactly the grants that were made, each with its own
+dry run and audit rows. Builds before the switch serve every public grant whatever it
+says; an org's switch takes effect once no such build is live.
+
 `grants.create` of `public` is its own path (`server/identity/app/public_grant.py`). It is
 refused unless the collection is shared and not restricted, the role is `viewer`, the
 grant lists no field class (one would unmask its fields to anyone), and the caller is an
 admin of the collection and an org admin (`authz.org_wide_admin`). The op's gate admits an
 org admin on every shared collection, so the handler asks the gate again for the admin
 role without the access administration flag, before it reads the classification: an org
-admin with no admin grant there is answered as for a missing collection. Then, until every
-live replica runs the audience migration, it
-refuses with 503 `OVERLOADED`, `reason: "rollout_incomplete"`, and a 30-second retry
-(`machines.require_fleet`), so no older build serves a child of the collection under
-`public`. A dry run counts what the grant opens and what stays withheld, over what the
-caller reads, and writes what every reader may be told of it in an audit row of its own
-(`grants.public_preview`), waited for. The confirm sends back the dry run's hash, which
-covers the collection's live grants, its label settings and the removal entries the grant
-would lapse (`namespace_labels.lapse_entries`), never a count: the hash computed again
-must match (else 409 `preview_changed`), and the caller's own record with that hash must
-exist from the last day (else 409 `preview_required`). A dry run hashes before it counts,
-so a change that lands while it counts makes the confirm's hash differ and the person
-never confirms counts the hash does not stand for; one read of the entries the grant
-lapses gives the hash its entries and the counts their places. A confirm first finds its
+admin with no admin grant there is answered as for a missing collection. Past every one
+of those checks it refuses with 403 `public_grants_off` while the org's public grants
+are off, read from the stored row (`public_grants.require_on`; a read that fails refuses
+with 503), so a caller the checks before it refuse is not told the switch. Then, until
+every live replica runs the audience migration, it refuses with 503 `OVERLOADED`,
+`reason: "rollout_incomplete"`, and a 30-second retry (`machines.require_fleet`), so no
+older build serves a child of the collection under `public`. A dry run counts what the
+grant opens and what stays withheld, over what the caller reads, and writes what every
+reader may be told of it in an audit row of its own (`grants.public_preview`), waited
+for. The confirm sends back the dry run's hash, which covers the collection's live
+grants, its label settings and the removal entries the grant would lapse
+(`namespace_labels.lapse_entries`), never a count: the hash computed again must match
+(else 409 `preview_changed`), and the caller's own record with that hash must exist from
+the last day (else 409 `preview_required`). A dry run hashes before it counts, so a
+change that lands while it counts makes the confirm's hash differ and the person never
+confirms counts the hash does not stand for; one read of the entries the grant lapses
+gives the hash its entries and the counts their places. A confirm first finds its
 caller's record, which never changes once written, and counts, since a count of a large
 collection could outlast the claim's bound; then under the collection's account claim it
 reads the directory row's classification as stored, past the process's snapshot (else 422
@@ -299,16 +366,17 @@ so a reply posted to a channel draws on nothing a member of the channel could no
 | `user:<handle>`, `user:<email>` | That person's reach: their direct grants, the collections they, their groups, `everyone` and `public` read, the org-readable repositories, and the repositories whose audience grants name one of their groups or `public` |
 | `group:<id>`                    | The collections the group, `everyone` and `public` read, the org-readable repositories, and the repositories whose audience grants name the group or `public`                                                              |
 | `everyone`                      | The collections `everyone` and `public` read, the org-readable repositories, and the repositories whose audience grants name `public`                                                                                      |
-| `public`                        | The collections `public` reads, and the repositories whose audience grants name `public`                                                                                                                                   |
+| `public`                        | The collections `public` reads, and the repositories whose audience grants name `public`, while the org's public grants are on; nothing while they are off                                                                 |
 
-An org-readable repository counts for an audience only while neither its entry nor its
-directory row restricts it, as the gate decides. A restricted one reaches a person
-audience through that person's direct grant on it, or through its audience grants naming
-one of their groups, and a group audience through its audience grants naming that
-group; it never reaches `public`. A repository branch that takes its trunk's readers is
-read by every audience that reads the trunk. A narrowed read whose directory, or whose
-repositories' audience grants, cannot be read answers 503 `audience_directory_unread`, a
-retryable refusal, and serves nothing.
+Every row counts a grant to `public` only while the org's public grants are on ([public
+grants](#public-grants)). An org-readable repository counts for an audience only while
+neither its entry nor its directory row restricts it, as the gate decides. A restricted
+one reaches a person audience through that person's direct grant on it, or through its
+audience grants naming one of their groups, and a group audience through its audience
+grants naming that group; it never reaches `public`. A repository branch that takes its
+trunk's readers is read by every audience that reads the trunk. A narrowed read whose
+directory, or whose repositories' audience grants, cannot be read answers 503
+`audience_directory_unread`, a retryable refusal, and serves nothing.
 
 A request names the audience in the op's `audience` field or, over HTTP, the
 `X-Loom-Audience` header; a token can be bound to one by its `aud_principal` claim, and
@@ -1101,7 +1169,10 @@ content's class. Access never reads them; a write declares the agent, the sessio
 downgraded class (`derived`, `external`, `imported`), the end user comes from the token,
 and `knowledge.search` returns all of them on each hit and filters on the session and the
 class. A rewrite of the same text keeps them; new text, or a new original, takes the
-writer's.
+writer's. The class has one more rule: no write that keeps the text stores an `imported`
+or `external` document under a weaker class, and one that declares the text copied stores
+the stricter of that class and the document's, so `external` declared over `imported`
+stores `imported` ([provenance](../features/provenance.md#fields)).
 
 A user erasure (`scope_type = user_id`) deletes every version of the documents and chunks
 that user wrote in any namespace of the org (an end-user token, or a token minted with
@@ -1131,9 +1202,10 @@ other account holds, or, while their account holds a verified email, a verified 
 theirs that no other account holds; an email their account stores unverified names them
 only as such an alias), whole or as the ledger stored it cut, has that entry and the
 digest of its arguments scrubbed, and keeps its caller's identity and every other entry.
-The newest-call row of `user:<id>` is deleted. Deleting a SCIM group revokes the grants
-that named it, so a group made later under the same id starts with none. Collections that
-hold other writers' documents stay: Loom deletes only what its writer asked to delete.
+The newest-call row of each subject that names the user is deleted: `user:<id>` and, in
+any letter case, each spelling of that list. Deleting a SCIM group revokes the grants that
+named it, so a group made later under the same id starts with none. Collections that hold
+other writers' documents stay: Loom deletes only what its writer asked to delete.
 `collection.delete` purges what its collection held (a namespace erasure that takes the
 rows off disk) before the collection leaves the tree. A user-scope `erasure.export`
 returns the chunks and the conversation rows (transcript turns, saved messages and

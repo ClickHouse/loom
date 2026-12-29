@@ -43,6 +43,7 @@ from server.memory.store.dedup import (
     find_orphan_duplicates,
     live_ids_in_scope,
     status_by_rows,
+    successor_ids,
     superseded_successors,
 )
 from server.memory.store.delete_checks import (
@@ -184,6 +185,7 @@ from server.memory.store.reads import (
     one_per_key,
     overlay_usage_totals_many,
     pending_heads_by_keys,
+    readable_shadow_version,
     rows_at_keys,
     served_key_rows,
     session_writers,
@@ -399,6 +401,7 @@ __all__ = [
     "key_holds_established_fact",
     "keys_holding_facts",
     "pending_heads_by_keys",
+    "readable_shadow_version",
     "rows_at_keys",
     "whole_rows",
     "with_parent_classes",
@@ -483,6 +486,7 @@ __all__ = [
     "stub_heads",
     "supersede_active_record",
     "supersede_duplicates",
+    "successor_ids",
     "superseded_successors",
     "tombstone_by_id",
     "tombstone_cascade_by_ids",

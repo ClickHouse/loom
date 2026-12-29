@@ -289,6 +289,28 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "no_content",
             "copies content shards' term counts into the cell's term statistics, no labelled table",
         ),
+        "content_masking": (
+            "no_content",
+            "deletes ended rows from content shards; it writes its run's keys and watermarks "
+            "and a dropped namespace's placement, no labelled table",
+        ),
+        "content_compaction": (
+            "no_content",
+            "deletes masked and expired rows and unreferenced access groups from content shards; "
+            "it writes its run's keys and watermarks, recomputed vector centres and rebuilt "
+            "access bitmaps, no labelled table",
+        ),
+        "content_backups": (
+            "no_content",
+            "backs up content shards whole to an object store and deletes old backups there; "
+            "it writes no table",
+        ),
+        "content_embed_drain": (
+            "no_content",
+            "sends content shards' queued chunks to the embedder; it writes their vectors "
+            "through the namespaces' writers, token meters and unembedded counts, and deletes "
+            "or parks queue rows, no labelled table",
+        ),
         "content_recall": (
             "no_content",
             "writes a content slice's probes mark from its recall counts, no labelled table",

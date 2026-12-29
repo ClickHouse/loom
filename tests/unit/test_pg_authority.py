@@ -7743,13 +7743,13 @@ async def test_a_send_deadline_measures_the_server_clock_it_lacks(
             return {"ms": 1_700_000_000_000}
 
     monkeypatch.setattr(rmt_carry, "_server_anchor", None)
-    monkeypatch.setattr(rmt_carry, "_skew_at", -math.inf)
+    monkeypatch.setattr(rmt_carry, "_skew_due", -math.inf)
     ch = _CH()
     deadline = await rmt_carry.measured_send_deadline(ch)
     assert deadline == pytest.approx(1_700_000_000 + 15, abs=1)
     await rmt_carry.measured_send_deadline(ch)
     assert ch.reads == 1  # measured lately: not again
-    monkeypatch.setattr(rmt_carry, "_skew_at", time.monotonic() - 61)
+    monkeypatch.setattr(rmt_carry, "_skew_due", -math.inf)
     await rmt_carry.measured_send_deadline(ch)
     assert ch.reads == 2  # stale: measured again, as the watcher would
 

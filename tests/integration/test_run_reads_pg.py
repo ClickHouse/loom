@@ -3,15 +3,17 @@ duplicate row adds nothing, another reader's read of the same namespace is a row
 own that erasing the first reader leaves, a run keeps the first begin row stored, a run
 begun again over its expired rows is recorded anew before the sweep reaches them, a
 retention pass deletes the rows past their expiry and keeps a fresh one, the erasure
-steps leave none of their scope's rows, and an org's deletion pages through its rows on the
-whole key, the readers' array included. Runs in a database of its own; needs only
+steps leave none of their scope's rows, a read recorded after an erasure was asked for is
+not its residue, and an org's deletion pages through its rows on the whole key, the
+readers' array included. Runs in a database of its own; needs only
 LOOM_PG_DSN."""
 
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import AsyncIterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -19,6 +21,7 @@ import pytest
 from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.erasure.store import org_scope, steps_pg
+from server.erasure.store.mutations import recorded_scope
 from server.memory.app import run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.memory.store import run_reads_pg
@@ -124,6 +127,33 @@ async def test_a_sweep_deletes_expired_rows_and_keeps_a_fresh_one(
         deleted, _ = await run_reads_pg.sweep_expired(100)
         assert deleted == 1
         assert await admin.fetchval("SELECT array_agg(run_key) FROM loom.run_reads") == ["run:new"]
+
+
+async def test_a_read_recorded_after_an_erasure_was_asked_for_is_not_its_residue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader who goes on reading in an erased scope records reads, and item reads,
+    behind the step; one recorded in the erasure's own second is still its residue, and so
+    is every item read of a namespace, which serves no document once erased."""
+    asked = datetime(2030, 1, 1, 12, 0, 0, 500_000, tzinfo=UTC)
+    scopes = [
+        ("namespace", "r1"),
+        ("session", json.dumps({"namespace": "team", "session_id": "s1"})),
+        ("user_id", "sa:x"),
+    ]
+    tables = ("loom.run_reads", "loom.run_read_items")
+    async with _authority(monkeypatch) as admin:
+        row = _read("run:a", "r1", session="s1")
+        item = {**row, "kind": "item", "item": "doc-1"}
+        await run_reads_pg.record([row], [item])
+        for recorded, left in ((asked + timedelta(seconds=1), 0), (asked, 1)):
+            for table in tables:
+                await admin.execute(f"UPDATE {table} SET first_read_at = $1", recorded)
+            with recorded_scope(asked):
+                for scope_type, value in scopes:
+                    counts = await steps_pg.pg_residue("acme", scope_type, value)
+                    items = 1 if scope_type == "namespace" else left
+                    assert [counts[f"pg:{t}"] for t in tables] == [left, items], scope_type
 
 
 async def test_the_erasure_steps_leave_none_of_their_scope(monkeypatch: pytest.MonkeyPatch) -> None:

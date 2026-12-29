@@ -429,6 +429,7 @@ async def test_a_link_page_notes_each_link_and_the_rows_read_at_its_ends(
 def _chunk(index: int, content: str, parent: str = "", user: str = "-") -> dict[str, Any]:
     return {
         "session_id": "s",
+        "import_user_id": "",
         "chunk_index": index,
         "content": content,
         "agent": "a",
@@ -460,9 +461,13 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
             after = params.get("c_idx", -1)
             return [c for c in stored if c["chunk_index"] > after][: params["lim"]]
 
-    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, int], list[str]]:
-        found = {("s", 0): ["k", "gone"], ("s", 1): ["vault"], ("s", 4): ["prefs"]}
-        return {("s", i): found.get(("s", i), []) for i in range(6)}
+    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, int, str, str], list[str]]:
+        found = {
+            ("s", 0, "", ""): ["k", "gone"],
+            ("s", 1, "", ""): ["vault"],
+            ("s", 4, "", ""): ["prefs"],
+        }
+        return {("s", i, "", ""): found.get(("s", i, "", ""), []) for i in range(6)}
 
     async def marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:
         # `vault`, a row the caller does not read, had a high version.
@@ -501,7 +506,12 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
         MemoryExportEvidenceInput(org="o", namespace="team", kind="chunks", limit=2)
     )
     assert [c.chunk_index for c in first.chunks] == [0] and first.held_high == 1
-    assert first.has_more and evidence_transfer._decode_cursor(first.next_cursor) == ("s", 1)
+    assert first.has_more and evidence_transfer._decode_cursor(first.next_cursor) == (
+        "s",
+        1,
+        "",
+        "",
+    )
     rest = await evidence_transfer.handle_memory_export_evidence(
         MemoryExportEvidenceInput(
             org="o", namespace="team", kind="chunks", limit=2, cursor=first.next_cursor
@@ -522,7 +532,14 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
         (5, []),
     ]
     assert audits == [
-        [{"kind": "chunks", "session_id": "s", "chunk_index": 1, "memory_keys": ["note"]}]
+        [
+            {
+                "kind": "chunks",
+                "session_id": "s",
+                "chunk_index": 1,
+                "memory_keys": ["note"],
+            }
+        ]
     ]
 
 
@@ -549,7 +566,7 @@ async def test_a_chunk_page_notes_each_chunk_it_serves_with_its_label_columns(
             assert "namespace, label_set_id, reach_removed" in sql
             return stored[: params["lim"]]
 
-    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, int], list[str]]:
+    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, int, str, str], list[str]]:
         return {}
 
     async def marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:

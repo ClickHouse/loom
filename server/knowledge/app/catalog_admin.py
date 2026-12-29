@@ -32,6 +32,7 @@ from server.core.ch import sequential_reads
 from server.core.errors import BadConfigError, OverloadedError, ValidationError
 from server.core.listed_names import quoted_name
 from server.core.naming import fits_namespace
+from server.core.read_envelope import Applied
 from server.identity.app.namespace_lifecycle import reach_of
 from server.knowledge.api.models_catalog import CardLintFinding, SourceCardSummary
 from server.knowledge.api.models_contract import TERMS_NOTE_MAX
@@ -41,6 +42,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateOutput,
 )
 from server.knowledge.app import (
+    collection_wide_ack,
     contract_admin,
     contract_view,
     document_rules,
@@ -830,7 +832,8 @@ async def update_card(
         # First: the mail migration is later than both migrations the card gate waits for,
         # so a fleet behind either is behind it too, and this refusal says the call stored
         # nothing.
-        await mail_guard.require_fleet()
+        await mail_guard.require_fleet(mail)
+    await mail_guard.require_terms_fleet(input.terms)
     await require_cards_fleet(sent)
     advice = check_card(sent, origins=await origins_for(src, linked_hosts(sent)))
     async with sources_lease(input.org, input.namespace):
@@ -846,6 +849,14 @@ async def update_card(
             if ctx.mail is not None
             else ([], [])
         )
+        applied: list[Applied] = []
+        if ctx.mail is not None:
+            # A mailbox added to what an acknowledgement covered stores the source due,
+            # before the card names it: withheld until a person renews the
+            # acknowledgement once every live process keeps acknowledgements.
+            applied = await collection_wide_ack.stamp_mailboxes(
+                live, ctx.mail.before, ctx.mail.after
+            )
         # A withdrawal is recorded before the card stops naming it, an attestation after.
         await governance_journal.record(restrictive)
         row = await write_changes(live, stored, changes)
@@ -877,6 +888,7 @@ async def update_card(
         card=shown,
         contract=contract,
         mailboxes=_mailboxes(ctx.mail),
+        applied=applied,
         **registration,
     )
 

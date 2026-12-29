@@ -91,6 +91,7 @@ from server.knowledge.app import (
     marks_read,
     pg_serving,
     source_publication,
+    source_windows,
     synced_from,
 )
 from server.knowledge.app.code_readers import readable_repo, repo_display_names
@@ -129,6 +130,7 @@ from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import as_noted, text_owner
 from server.knowledge.store import document_parses
+from server.knowledge.store import sources as source_store
 from server.memory.app import labels as write_labels
 from server.memory.app.read_receipts import note_document, row_label
 from server.memory.domain import prompt_fence
@@ -212,19 +214,16 @@ _CONTINUATION = ("reply_offset", "reply_set", "reply_unit")
 
 
 async def rolling_window(
-    org: str, namespace: str, metadata: Mapping[str, Any]
+    org: str, namespace: str, uri: str, metadata: Mapping[str, Any]
 ) -> rolling.Rolling | None:
-    """The window a document's copy is under (`rolling.document_rolling`): its
-    `source_terms` stamp, or for an unstamped Drive copy its source's, the one its
-    `source_name` names in `namespace`. The source is read only when the copy may be
-    rolling (`rolling.may_be_rolling`); a failed read raises."""
-    if not rolling.may_be_rolling(metadata):
+    """The window the document at `uri` is under, from its metadata and the source that
+    wrote it, registered in `namespace` (`source_windows.resolve_rolling`): a copy, stamped
+    or not, is under its source's, and one whose source is not found under the default.
+    The source is read only when the copy may be rolling (`rolling.may_be_rolling_at`); a
+    failed read raises."""
+    if not rolling.may_be_rolling_at(uri, metadata):
         return None
-    from server.knowledge.store import sources as source_store
-
-    name = str(metadata.get("source_name") or "")
-    src = await source_store.get_source(org, namespace, name) if name else None
-    return rolling.document_rolling(metadata, src)
+    return (await source_windows.resolve_rolling(org, {uri: (namespace, uri, metadata)}))[uri]
 
 
 # A copy a decision rests on: (document namespace, source name, address, revision, when
@@ -233,23 +232,23 @@ CitedCopy = tuple[str, str, str, int, datetime | None]
 
 
 async def copy_window_ends(org: str, copies: Collection[CitedCopy]) -> dict[CitedCopy, datetime]:
-    """The end of the window of each copy of `copies` whose source is rolling and recorded
-    its revision before mining it (`rolling.MINED_KEY`, `rolling.window_end`), as the
-    decisions mined from it carry it. A copy of another source, or one no recorded range
-    judges (one mined before mining was turned on, the backfill's revision 0 on an edge
-    written before then, or one whose range was dropped once its decisions were stamped),
-    has none. One read of the source and one of its ranges for
-    each source named; a failed read raises."""
-    from server.knowledge.store import sources as source_store
-
+    """The end of the window of each copy of `copies` whose source is under one
+    (`source_windows.named_windows`, a worker-fed source's from its terms in force) and
+    recorded its revision before mining it (`rolling.MINED_KEY`, `rolling.window_end`), as
+    the decisions mined from it carry it. A copy of another source, or one no recorded
+    range judges (one mined before mining was turned on, the backfill's revision 0 on an
+    edge written before then, or one whose range was dropped once its decisions were
+    stamped), has none. One registry read for each source named, one read of the
+    worker-fed ones' sync states per namespace on ClickHouse and one of their cards, then
+    one read of its ranges for each source under a window; a failed read raises."""
     by_source: dict[tuple[str, str], set[CitedCopy]] = {}
     for copy in copies:
         if copy[1]:
             by_source.setdefault(copy[:2], set()).add(copy)
+    held = await source_windows.named_windows(org, by_source)
     ends: dict[CitedCopy, datetime] = {}
     for (namespace, name), cited in sorted(by_source.items()):
-        src = await source_store.get_source(org, namespace, name)
-        window = rolling.rolling_of(src) if src is not None else None
+        src, window = held.get((namespace, name), (None, None))
         if src is None or window is None:
             continue
         uris = sorted({copy[2] for copy in cited})
@@ -1360,7 +1359,7 @@ async def _current_answer(
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
             await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
         if row is not None:  # from where the row is stored: a copy's mirror, a shadow
-            await item_labels.label_answer(input.org, output, row.namespace)
+            await item_labels.label_answer(input.org, output, row.namespace, row.source_uri)
         output._projection = keep  # before the graph and the page are measured
         output = await _fit_answer(input, row, output)
         # After the page, which it reads: `true` is shorter than `false`, so it still fits.
@@ -1468,7 +1467,9 @@ async def _graph_alone(
         namespace=input.namespace,
         source_class=walk.seeds[0].source_class,
     )
-    await item_labels.label_answer(input.org, output, walk.seeds[0].namespace)
+    stored = walk.seeds[0]._stored_at
+    assert stored is not None  # an entity address is read elsewhere (`handle_knowledge_get`)
+    await item_labels.label_answer(input.org, output, *stored)
     output._projection = keep
     item_links_read.note_walk(output, walk, input)
     room = graph_room(output, input)

@@ -112,6 +112,7 @@ from server.transport._common import (
     ledger_identity,
     ledger_keeps_error_message,
     ledger_keeps_result_names,
+    ledger_withholds_arguments,
     log_server_refusal,
     op_audit_actor,
     sli_columns,
@@ -879,11 +880,12 @@ def _stamp_admitted_tenant(op: Operation, call: _HttpCall) -> None:
     user is published as that user, whatever the body names."""
     request_id, auth, identity = call.request_id, call.auth, call.identity
     filed = ledger_identity(op.name, call.raw_body)
-    # A ledger user that is unset (SENTINEL) is published as the token's subject, so
-    # a federated token's traces carry the real user.
+    # A ledger user that is unset (SENTINEL) is published as the token's subject as it
+    # is in the org (`op_audit_actor`), so a federated token's traces carry the real
+    # user; the request's read receipts and model calls read this user too.
     effective_user_id = filed["user_id"]
     if (not effective_user_id or effective_user_id == SENTINEL) and auth is not None:
-        effective_user_id = auth.subject
+        effective_user_id = op_audit_actor(auth, identity["org"])
     # SENTINEL ("-") means the caller sent no session, and must not become a literal
     # session named "-".
     span_session_id: str | None = filed["session_id"]
@@ -1032,7 +1034,7 @@ async def _finish_success(
         namespace=identity["namespace"],
         # The ledger row's agent, read once the gate admitted the call.
         agent=ledger_identity(op.name, raw_body)["agent"],
-        actor=op_audit_actor(auth),
+        actor=op_audit_actor(auth, identity["org"]),
         input_obj=payload,
         elapsed_ms=elapsed_ms,
         response_body=response_body,
@@ -1343,8 +1345,10 @@ def _emit_event(
     # What the row holds of the call beside its identity (`ledger_arguments`).
     filed = ledger_arguments(op.name, raw_body, failed=not success)
     # memory_key (memory.* family) lets cost.summary roll up per key; empty for ops
-    # without one and for a key the row does not take.
+    # without one, for a key the row does not take and on a row that keeps no argument.
     memory_key = filed.get("memory_key", "")
+    answer = private_notes.team_part(result)
+    keep_names = ledger_keeps_result_names(op.name)
     from server.auth.context import current_auth as _current_auth
 
     emit_agent_event(
@@ -1357,12 +1361,15 @@ def _emit_event(
         memory_key=memory_key,
         impersonated_by=acting_party(_current_auth()),
         raw_args=filed,
-        result=private_notes.team_part(result),
+        result=answer,
         error=error,
         keep_error_message=ledger_keeps_error_message(op.name),
-        keep_result_names=ledger_keeps_result_names(op.name),
+        keep_result_names=keep_names,
         answered=answered,
         server_fault=answered_unverified(),
+        withhold_args=ledger_withholds_arguments(
+            raw_body, answer, keep_result_names=keep_names, error=error
+        ),
         **sli_columns(op.name, "http"),
     )
 

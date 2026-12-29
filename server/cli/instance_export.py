@@ -1204,12 +1204,19 @@ _LEFT_BEHIND = (
         "WHERE org IN {orgs:Array(String)})",
         "active",
     ),
-    # The org's own governance: its model-call switch while off, and its default retention.
+    # The org's own governance: its model-call switch while off, its public grants switch
+    # while on (no grant to `public` travels either), and its default retention.
     (
         "model_calls_off",
         "(SELECT org, '' AS namespace, enabled FROM loom.org_model_calls FINAL "
         "WHERE org IN {orgs:Array(String)})",
         "enabled = 0",
+    ),
+    (
+        "public_grants_on",
+        "(SELECT org, '' AS namespace, enabled FROM loom.org_public_grants FINAL "
+        "WHERE org IN {orgs:Array(String)})",
+        "enabled = 1",
     ),
     (
         "org_retention",

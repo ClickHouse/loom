@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 from server.memory.api.models_search import _MemorySearchHit
@@ -17,6 +19,7 @@ from server.memory.app.search.digest_descent import (
     digest_descent_enabled,
 )
 from server.memory.app.search.evidence import keep_one_hint
+from server.memory.app.search.promoted import cap_promoted, promote_successors
 from server.memory.app.search.replaced import bring_replaced, place_replaced
 from server.memory.app.search.review_filter import enforce_reviewed_only
 from server.memory.app.search.scoring import rows_per_key
@@ -42,7 +45,9 @@ def _drop_excluded_keys(ctx: SearchContext) -> None:
         return
     before = len(ctx.all_hits)
     ctx.all_hits = [h for h in ctx.all_hits if str(getattr(h, "memory_key", "") or "") not in excl]
-    ctx.actual_work["excluded_keys_dropped"] = before - len(ctx.all_hits)
+    ctx.actual_work["excluded_keys_dropped"] = (
+        int(ctx.actual_work.get("excluded_keys_dropped", 0)) + before - len(ctx.all_hits)
+    )
 
 
 def collapse_rows(hits: list[_MemorySearchHit], namespace: str) -> list[_MemorySearchHit]:
@@ -82,8 +87,31 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     cap (`keep_one_hint`), so no earlier drop takes the hint it kept. On the whole fused
     pool, so a dropped row leaves no hole in top_k and a parked page's tail is as clean as
     the first page. When asked, the facts the found ones replaced join the pool first and
-    take their places once their successors are named (`replaced`)."""
-    brought = await bring_replaced(ctx)  # first, so every trim below judges these rows too
+    take their places once their successors are named (`replaced`). Otherwise only the
+    facts left after filtering can answer for a name. Any additional successors pass
+    through the same filters."""
+    brought = await bring_replaced(ctx)
+    await _trim_pool(ctx, brought)
+    quality = getattr(ctx.input, "quality_filter", False)
+    if quality:
+        ctx.all_hits = keep_one_hint(ctx.all_hits, ctx.actual_work)
+    added = await promote_successors(ctx)
+    if added:
+        # Share the work counters, but do not read the original rows a second time.
+        extra = replace(ctx, all_hits=added)
+        await _trim_pool(extra, [], prior=ctx.all_hits)
+        ctx.all_hits = collapse_rows(ctx.all_hits + extra.all_hits, ctx.input.namespace)
+        if quality:
+            ctx.all_hits = keep_one_hint(ctx.all_hits, ctx.actual_work)
+        cap_promoted(ctx, added)
+
+
+async def _trim_pool(
+    ctx: SearchContext,
+    brought: list[_MemorySearchHit],
+    *,
+    prior: Sequence[_MemorySearchHit] = (),
+) -> None:
     _drop_excluded_keys(ctx)
     pooled = len(ctx.all_hits)
     ctx.all_hits = collapse_rows(ctx.all_hits, ctx.input.namespace)
@@ -92,11 +120,13 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     if getattr(ctx.input, "quality_filter", False):
         from server.memory.domain.fact_quality import drop_junk_and_restatements
 
-        ctx.all_hits, _dropped = drop_junk_and_restatements(
-            ctx.all_hits, settled_only=ctx.input._serve_line is not None
+        ctx.all_hits, dropped = drop_junk_and_restatements(
+            ctx.all_hits, settled_only=ctx.input._serve_line is not None, prior=prior
         )
-        if _dropped:
-            ctx.actual_work["quality_dropped"] = _dropped
+        if dropped:
+            counts = ctx.actual_work.setdefault("quality_dropped", {})
+            for reason, count in dropped.items():
+                counts[reason] = counts.get(reason, 0) + count
     await hide_pool_duplicates(ctx)
     # Summaries, predecessors and duplicate replacements entered after ranking.
     ctx.all_hits = _apply_min_body_chars(ctx.all_hits, ctx.input)
@@ -128,9 +158,9 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     pooled = len(ctx.all_hits)
     await annotate_hits(ctx.input, ctx.all_hits)
     if pooled != len(ctx.all_hits):
-        ctx.actual_work["code_removed_dropped"] = pooled - len(ctx.all_hits)
-    if getattr(ctx.input, "quality_filter", False):
-        ctx.all_hits = keep_one_hint(ctx.all_hits, ctx.actual_work)
+        ctx.actual_work["code_removed_dropped"] = (
+            ctx.actual_work.get("code_removed_dropped", 0) + pooled - len(ctx.all_hits)
+        )
 
 
 def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:
@@ -266,6 +296,10 @@ async def _assemble_final_hits(
         summary_chars=_summary_chars(input, int(_asm_settings.memory_search_excerpt_chars)),
         settled_only=input._serve_line is not None,
     )
+    if "successors_promoted" in ctx.actual_work:
+        ctx.actual_work["successors_promoted"] = sum(
+            1 for h in final_hits if h.matched_via_superseded
+        )
     # Fact rows first: verbatim chunks hold at most the request's share of the block; surplus
     # chunks give their slots to the best stored fact rows the window did not reach. 0 = off.
     chunk_cap_share = float(getattr(input, "chunk_cap_share", None) or 0.0)

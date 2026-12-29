@@ -337,7 +337,7 @@ async def test_a_label_needs_one_person_behind_the_credential(
             raise folded
         return folded
 
-    monkeypatch.setattr(app, "person_behind", lambda auth: subject)
+    monkeypatch.setattr(app, "person_behind", lambda auth, org: subject)
     monkeypatch.setattr(app, "folded_person", folded_person)
     with pytest.raises(refusal) as e:
         await app.labeller_of(ORG)
@@ -348,7 +348,7 @@ async def test_the_labeller_is_the_folded_person(monkeypatch: pytest.MonkeyPatch
     async def folded_person(org: str, who: str) -> str:
         return who.lower()
 
-    monkeypatch.setattr(app, "person_behind", lambda auth: "Ana@Example.com")
+    monkeypatch.setattr(app, "person_behind", lambda auth, org: "Ana@Example.com")
     monkeypatch.setattr(app, "folded_person", folded_person)
     assert await app.labeller_of(ORG) == ANA
 
@@ -1716,3 +1716,23 @@ async def test_a_sampled_decisions_review_reads_from_its_standing_records(
         (stored[m], m): outcome for m, outcome in ids.items()
     }
     assert read == [refs], "one read of the records, whichever namespace stores each"
+
+
+async def test_a_mirrored_precision_item_reads_its_review_from_the_task_namespace(
+    world: World,
+) -> None:
+    mirrored = _item_row("p1", kind="precision", per_item=1)
+    world.add(mirrored)
+
+    claimed = await _call(ANA, "claim", item_kind="precision")
+    assert _states(claimed) == {"p1": "claimed"}
+
+    # Once a review stands on the decision in the task's namespace, list reports reviewed
+    # and a fresh claim skips an unheld mirrored precision item whose review already stands.
+    world.reviews[(NS, mirrored["memory_id"])] = "correct"
+    assert _states(await _call(ANA, "list", item_kind="precision")) == {"p1": "reviewed"}
+
+    mirrored2 = _item_row("p2", kind="precision", per_item=1)
+    world.add(mirrored2)
+    world.reviews[(NS, mirrored2["memory_id"])] = "correct"
+    assert (await _call(BO, "claim", item_kind="precision")).none_left

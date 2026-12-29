@@ -879,6 +879,8 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await K.mark_docs_superseded(ORG, NS, {"doc://a": 5}, when=_DT, ch=ch)
     await K.retire_versions(ORG, NS, [("doc://a", 5)], embedding_models=["m"], when=_DT, ch=ch)
+    # An embedding rebuild's snapshot and publication: every retirement again under its label.
+    await K.carry_retirements("m2", ch=ch)
     await K.delete_versions(ORG, NS, [("doc://a", 5)], ch=ch)
     await D.get_many_by_uris(ORG, NS, ["doc://a"], include_superseded=f, ch=ch)
     # A label credit's read of whether the request may read a live document, label only.
@@ -917,6 +919,11 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.list_with_chunk_counts(ORG, [NS], uri_contains="doc", ch=ch)
     await document_marks.stale_page(
         ORG, [NS], repo_id="", after=document_marks.STALE_START, limit=10, uri_contains="doc", ch=ch
+    )
+    # The worklist's stale sections: the class and the text's hash of the live documents
+    # whose headings a label spells.
+    await D.head_columns(
+        ORG, NS, ["doc://a"], ("source_class", "content_sha256"), deleted=False, ch=ch
     )
     # A folder of the documents (`knowledge.list` with `delimiter`): the top, and a later
     # page of a folder under the filters a list takes.
@@ -2255,18 +2262,20 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     RD.clear_cache()
     await RD.resolve(ORG, NS, ch=ch)
     await CF.prefetch_write_config(ORG, NS, "preference", "k1")
-    await fetch_timeline(
-        org=ORG,
-        namespace=NS,
-        entities=["nate"] if f else (),
-        tags=["ops"] if f else None,
-        memory_key_prefix="user_" if f else "",
-        since=_DT if f else None,
-        until=_DT if f else None,
-        order="asc" if f else "desc",
-        ch=ch,
-        scope=WHOLE_NAMESPACE,
-    )
+    timeline: dict[str, Any] = {
+        "org": ORG,
+        "entities": ["nate"] if f else (),
+        "tags": ["ops"] if f else None,
+        "memory_key_prefix": "user_" if f else "",
+        "since": _DT if f else None,
+        "until": _DT if f else None,
+        "order": "asc" if f else "desc",
+        "ch": ch,
+        "scope": WHOLE_NAMESPACE,
+    }
+    await fetch_timeline(namespace=NS, **timeline)
+    # The read of the namespace's per-item decisions in its mirror, which takes no total.
+    await fetch_timeline(namespace=NS, memory_type="decision", total=False, **timeline)
 
 
 async def _list_score(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3139,7 +3148,7 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await grants_repo.member_count(ORG, ["col-a", "col-b"], held={}, ch=ch)
     # The readers a user erasure's status counts over the lineages of the org's sources.
-    await grants_repo.reader_counts(ORG, ["col-a", "col-b"], ch=ch)
+    await grants_repo.reader_counts(ORG, ["col-a", "col-b"], public=False, ch=ch)
     # The people a grant to everyone admits, which a collection-wide source's
     # acknowledgement counts: their number, and which of those the grants name are among
     # them.
@@ -3702,6 +3711,15 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The scheduled pass's selection and its read of one namespace's mode.
     await store.opted_in(limit=20, refused=["x"], ch=ch)
     await store.pass_mode(ORG, NS, ch=ch)
+    await store.publication_keys(
+        ORG,
+        NS,
+        prefix="tips/",
+        tags=["share-with-team", "auto-publish", "lesson"],
+        limit=20,
+        offset=0,
+        ch=ch,
+    )
     # The model step's reads: the proposals a model may be sent, then their cut text.
     await store.opinion_rows(ORG, NS, limit=20, ch=ch)
     # A request's read of the proposals it names.
@@ -3747,6 +3765,8 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.edges_of_decisions(ORG, [key], ch=ch)
     await store.edges_of_documents(ORG, NS, ["a.md"], namespace=NS, ch=ch)
     await store.edges_of_documents(ORG, NS, ["a.md"], ch=ch)
+    # A source's edges, a mirrored one's by the suffix its copies' addresses end in.
+    await store.edges_of_source(ORG, NS, "drive", limit=500, uri_suffix="#s1", ch=ch)
     await store.set_edge_state([edge], state="retired", cause="deleted", ch=ch)
     await store.set_edge_state(
         [edge], state="kept", kept_by="pinned", judged_version=3, scrub_text=True, ch=ch
@@ -3778,6 +3798,18 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.last_versions(ORG, NS, ["k1"], ch=ch)
     await documents.head_facts(ORG, NS, ["a.md"], ch=ch)
     await documents.head_labels(ORG, NS, ["a.md"], ch=ch)
+
+
+async def _decision_orphans(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements over a mirror's orphaned decisions
+    (`server.memory.store.decision_orphans`): whether it holds one, the capped count with
+    its oldest, the ids a purge reads and its keys read again before the mark."""
+    from server.memory.store import decision_orphans as store
+
+    await store.exists(ORG, _ACL_MIRROR, ch=ch)
+    await store.count(ORG, _ACL_MIRROR, 10_001, ch=ch)
+    await store.ids(ORG, _ACL_MIRROR, 10_000, ch=ch)
+    await store.still_orphaned(ORG, _ACL_MIRROR, ["decision:a", "decision:b"], ch=ch)
 
 
 # The edge `edges_of_decisions` reads of the drive's key: its speaker is on the version
@@ -4568,6 +4600,7 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
     await store.same_text(ch, ORG, NS, ["ab" * 32], scope)
+    await store.promotion_groups(ch, ORG, NS, ["ab" * 32])
     await store.text_floors(ch, ORG, NS, [(AGENT, "-", "-", "k1", "ab" * 32)])
     await proposals.graded_counts(ch, ORG, NS, ["k1", "k2"], scope, floors={"k1": 1})
     await conversations.live_threads(ORG, NS, ["t1", "t2"], reach=mine_only(NS), ch=ch)
@@ -5580,6 +5613,9 @@ def cases() -> list[Case]:
             {"rewrite": ("plain", "lineage", "placed")},
             rows=_DECISION_EDGE_ROWS,
         )
+    )
+    out.append(
+        Case("decision_orphans", "server.memory.store.decision_orphans", _decision_orphans, {})
     )
     out.append(
         Case(

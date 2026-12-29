@@ -21,7 +21,6 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -53,6 +52,7 @@ from server.knowledge.domain import content_batch
 from server.knowledge.store import access_groups, vector_codes
 from server.settings import settings
 from server.workers import pass_context
+from server.workers.registry import pass_deadline_seconds, worker_spec
 
 ROOT = Path(__file__).resolve().parents[2]
 NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
@@ -286,7 +286,7 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     async def forget_cell_rows(orgs: Any, pairs: Any) -> None:
         calls.append(("forget_cell_rows", (sorted(orgs), sorted(pairs)), {}))
 
-    async def take(*_a: Any) -> None:
+    async def take(*_a: Any, **_kw: Any) -> None:
         raise AssertionError("a masking run stops no writer")
 
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
@@ -534,7 +534,7 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
     async def unreferenced(_c: Any, *_key: Any, **_kw: Any) -> list[bytes]:
         return k.unreferenced.pop(0) if k.unreferenced else []
 
-    async def take(_org: str, _ns: str, bucket: int) -> None:
+    async def take(_org: str, _ns: str, bucket: int, *, entry: object = None) -> None:
         calls.append(("take", bucket))
 
     async def hand_back(_org: str, _ns: str, bucket: int) -> None:
@@ -721,6 +721,15 @@ async def test_a_group_unreferenced_at_two_runs_goes_under_the_shards_writer_lea
     assert ("drop_run", (99,), {}) in compaction.calls and result.groups == 1
 
 
+async def test_a_run_records_at_most_a_page_of_unreferenced_groups_a_namespace(
+    shard: _Shard, compaction: _Compaction, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_compaction_group_page", 3)
+    await cc.compact_shard(5, cc.Result())
+    reads = _of(compaction.calls, "unreferenced_now")
+    assert reads and all(kw == {"limit": 3} for _, _, kw in reads)
+
+
 async def test_a_group_a_batch_referenced_before_the_take_stays(
     shard: _Shard, compaction: _Compaction
 ) -> None:
@@ -751,15 +760,15 @@ async def test_a_shard_whose_run_fails_is_named_and_the_others_compacted(
 ) -> None:
     seen: list[int] = []
 
-    async def registry() -> Any:
-        return SimpleNamespace(shards={5: None, 6: None, 8: None})
+    async def serving_shards() -> list[int]:
+        return [5, 6, 8]
 
     async def compact_shard(shard_id: int, result: cc.Result) -> None:
         seen.append(shard_id)
         if shard_id == 6:
             raise RuntimeError("unreachable")
 
-    monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
     monkeypatch.setattr(cc, "compact_shard", compact_shard)
     result = await cc.run()
     assert seen == [5, 6, 8] and result.shards == 2 and result.failed == [6]
@@ -797,6 +806,17 @@ async def test_the_compaction_worker_runs_once_an_interval_and_a_failed_shard_at
     cursor["value"] = json.dumps(left)
     await compaction_worker.run_pass()
     assert ran == [None, [6], [6], None]
+
+
+def test_each_pass_gets_its_settings_cadence_and_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "content_masking_interval_seconds", 120)
+    monkeypatch.setattr(settings, "content_masking_pass_seconds", 5000)
+    monkeypatch.setattr(settings, "content_compaction_pass_seconds", 6000)
+    assert worker_spec("content_masking").interval_seconds == 120
+    assert pass_deadline_seconds("content_masking") == 5000
+    assert pass_deadline_seconds("content_compaction") == 6000
 
 
 # -- receipts ------------------------------------------------------------------------------

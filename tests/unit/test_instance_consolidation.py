@@ -476,6 +476,8 @@ def test_a_bundle_that_left_rows_behind_opens_and_its_plan_counts_them(tmp_path:
     _finish(w, {"source": {"deployment_id": SOURCE}, "left_behind": left})
     bundle = Bundle.open(tmp_path / "b")
     lines = plan_lines(bundle, _plan([]), {"acme": EMPTY})
+    assert "memory history, conversations and tasks stay on the source" in lines[0]
+    assert "loom instance absorb" in lines[0]
     for line in (
         "  left behind: code_repos: 1 to register again",
         "  left behind: knowledge_sources: 1 to register again",
@@ -483,6 +485,18 @@ def test_a_bundle_that_left_rows_behind_opens_and_its_plan_counts_them(tmp_path:
         "  left behind: suites: 2",
     ):
         assert line in lines, lines
+
+
+def test_a_plan_with_no_counted_omissions_still_leaves_history_on_the_source(
+    tmp_path: Path,
+) -> None:
+    from server.cli.instance_import import plan_lines
+
+    _finish(BundleWriter(tmp_path / "b"), {"source": {"deployment_id": SOURCE}})
+    plan = _plan([])
+    lines = plan_lines(Bundle.open(tmp_path / "b"), plan, {"acme": EMPTY})
+    assert "memory history" in lines[0] and "keep the source" in lines[0]
+    assert lines[-1] == f"plan {plan.digest}"
 
 
 def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land() -> None:
@@ -2738,6 +2752,7 @@ _GROUPED = {
     "composite_reads",
     "tracker_sources",
     "model_calls_off",
+    "public_grants_on",
     "org_retention",
     "outbound_screen",
     "directory_erasures",
@@ -2752,11 +2767,12 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
     owner's namespace while it is not deleted; a stewardship target counts while its newest
     assignment names a review interval, the namespace's own while it names a steward; a
     composite read counts once while a version of it serves or waits for approval; a tracker
-    source, the model-call switch, the default retention, an outbound screen term or
-    detector action and an address kept out of the org's directory count with the org's own
-    settings (namespace '') while the source is active, the switch off, the retention set,
-    the term or action not removed and the address erased, and so does an address that was a
-    person's, once whichever stores saw it; a skill counts while its acts hold a revision
+    source, the model-call switch, the public grants switch, the default retention, an
+    outbound screen term or detector action and an address kept out of the org's directory
+    count with the org's own settings (namespace '') while the source is active, the
+    model-call switch off, the public grants switch on, the retention set, the term or action
+    not removed and the address erased, and so does an address that was a person's, once
+    whichever stores saw it; a skill counts while its acts hold a revision
     that is not void; a closed correction counts while its plan waits for review or was
     applied in part; a page's link counts when its writer named it in a field, not in the
     text's frontmatter; an item's link counts when an agent or a person asserted it, not a
@@ -2833,6 +2849,11 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
     setup.append(
         "INSERT INTO loom.org_model_calls (org, enabled, version) VALUES ('o', 1, 1), "
         "('o', 0, 2), ('p', 0, 1)"
+    )
+    # o's public grants went on after they were off; p is another org.
+    setup.append(
+        "INSERT INTO loom.org_public_grants (org, enabled, version) VALUES ('o', 0, 1), "
+        "('o', 1, 2), ('p', 1, 1)"
     )
     setup.append(
         "INSERT INTO loom.org_retention (org, retention_days, version) VALUES ('o', 0, 1), "
@@ -2930,6 +2951,7 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         ("model_calls_off", "", 1),
         ("org_retention", "", 1),
         ("outbound_screen", "", 2),
+        ("public_grants_on", "", 1),
         ("skills", "n", 1),
         ("skills", "other", 1),
         ("stewards", "n", 2),
@@ -2953,6 +2975,7 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         ("model_calls_off", "", 1),
         ("org_retention", "", 1),
         ("outbound_screen", "", 2),
+        ("public_grants_on", "", 1),
         ("skills", "n", 1),
         ("stewards", "n", 2),
         ("suites", "n", 2),
@@ -3258,6 +3281,24 @@ def test_the_end_users_only_deletion_refusals_name_are_decided(tmp_path: Path) -
     assert p.problems == []
     users = [(s.subject, s.action) for s in p.subjects if s.subject.startswith("user:")]
     assert users == [("user:u1", "keep"), ("user:u2", "keep")]
+
+
+def test_the_plan_asks_no_decision_about_an_operator_of_the_source(tmp_path: Path) -> None:
+    """A platform grant names an operator of the source deployment, which the import leaves
+    out (`_grants`): the plan asks no one to map or drop it."""
+    from server.cli import instance_import as imp
+
+    w = BundleWriter(tmp_path / "b")
+    with w.section("namespaces") as sink:
+        sink.write(_ns("acme", "team", "x"))
+    with w.section("grants") as sink:
+        for subject in ("platform:sa:operator", "x"):
+            sink.write({"org": "acme", "namespace": "team", "subject": subject, "role": "viewer"})
+    _finish(w, {"source": {"deployment_id": SOURCE}, "namespaces": {"acme": ["team"]}})
+    rules = parse_map({"subjects": {"acme/x": "drop"}})
+    p = imp.build_plan(Bundle.open(tmp_path / "b"), rules, {"acme": EMPTY}, {})
+    assert p.problems == [] and p.proposals == {}
+    assert [s.subject for s in p.subjects] == ["x"]
 
 
 def test_who_verified_locked_or_wrote_settings_is_decided(tmp_path: Path) -> None:
@@ -5624,3 +5665,61 @@ async def test_a_target_row_under_public_is_no_grant_or_revocation_of_a_person(
         ("ann", "team"),
         ("bea@x.io", "lab"),
     ]
+
+
+async def test_an_import_leaves_out_a_platform_grant_of_the_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import writes a grant to `platform:<subject>`, which names an operator
+    of the source deployment, no one on the target, or does not count it; or asks the
+    plan to decide that subject."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.auth import aliases
+    from server.cli import instance_import as imp
+    from server.identity.store import grants as grants_repo
+
+    written: list[dict[str, Any]] = []
+
+    async def insert_rows(rows: list[dict[str, Any]], *, ch: Any) -> None:
+        written.extend(rows)
+
+    async def query_all(sql: str, params: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def same(org: str, subject: str) -> str:
+        return subject
+
+    async def alone(org: str, subject: str) -> list[str]:
+        return [subject]
+
+    monkeypatch.setattr(aliases, "canonical_subject", same)
+    monkeypatch.setattr(aliases, "verified_spellings", alone)
+    monkeypatch.setattr(aliases, "spellings", alone)
+    monkeypatch.setattr(grants_repo, "insert_rows", insert_rows)
+    monkeypatch.setattr(imp, "_identity", nullcontext)
+    grants = [
+        {"org": "s", "namespace": "n", "subject": s, "role": "viewer"}
+        for s in ("platform:sa:operator", "bob")
+    ]
+    counted: Counter[str] = Counter()
+
+    def subject(org: str, s: str) -> str:
+        assert not s.startswith("platform:"), "the plan was asked to map an operator"
+        return s
+
+    run: Any = SimpleNamespace(
+        ch=SimpleNamespace(query_all=query_all),
+        bundle=SimpleNamespace(arecords=lambda section: _aiter(grants)),
+        by_source={("s", "n"): NsDecision("s", "n", "t", "team", "create")},
+        subject=subject,
+        revoked=set(),
+        now=datetime(2026, 2, 1),
+        actor="process:cli:instance",
+        next_version=lambda: 7,
+        count=lambda _d, name, n=1: counted.update({name: n}),
+    )
+    await imp._grants(run)
+    assert counted == {"grants": 1, "grants_platform_dropped": 1}
+    assert [(r["subject"], r["namespace"]) for r in written] == [("bob", "team")]

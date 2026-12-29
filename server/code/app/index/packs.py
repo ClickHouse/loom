@@ -14,6 +14,7 @@ import logging
 from typing import Any
 
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -294,13 +295,53 @@ async def tracker_on_loom_store(org: str, ns: str) -> bool:
     return bool(tracker_ns) and await tracker_source(org, tracker_ns).reads_loom()
 
 
+def without_tracker_section(pack: str) -> str:
+    """`pack` as it is served where the tracker answers each caller from its own reach. The
+    tracker section is cut by position, whatever its lines hold: every line from the first
+    line that is the `qa` header up to, not including, the last line of the pack that is
+    the `files` header, which the build writes last; with no such line after the `qa`
+    header, every line to the end. Of the rest, the header lines and every section
+    `SECTION_HEADERS` names but `qa` are kept in pack order, and a section under a header
+    this build does not name is left out too."""
+    lines = pack.split("\n")
+    marks = [line.rstrip() for line in lines]  # a header line as `filter_sections` reads one
+    if SECTION_HEADERS["qa"] in marks:
+        start = marks.index(SECTION_HEADERS["qa"])
+        files = SECTION_HEADERS["files"]
+        last = len(marks) - 1 - marks[::-1].index(files) if files in marks else -1
+        pack = "\n".join(lines[:start] + (lines[last:] if last > start else []))
+    return filter_sections(pack, [name for name in SECTION_HEADERS if name != "qa"])
+
+
+async def stored_tracker_rows_unread(org: str, ns: str) -> bool:
+    """Whether a reader of code namespace `ns` reads no row stored of its tracker for every
+    reader of `ns` alike (the risk fit, a stored pack's tracker section, the backport
+    report): over a binding on Loom's store (`tracker_on_loom_store`), which the writers
+    of those rows leave out, and when that check fails, noted `tracker: store_unread`."""
+    try:
+        return await tracker_on_loom_store(org, ns)
+    except Exception as e:  # noqa: BLE001 — a store check that fails serves no stored tracker row
+        degradations.partial("tracker", "store_unread", e)
+        return True
+
+
+async def stored_pack_served(org: str, ns: str, pack: str) -> str:
+    """A stored pack of code namespace `ns` as `code.context_pack` serves it: as stored,
+    or `without_tracker_section` where a reader of `ns` reads no row stored of its
+    tracker (`stored_tracker_rows_unread`)."""
+    return without_tracker_section(pack) if await stored_tracker_rows_unread(org, ns) else pack
+
+
 async def _tracker_lines(
     org: str, ns: str, pr_number: int, changed_symbols: list[dict[str, Any]]
 ) -> list[str]:
     """The `qa` section, or [] (absence, never a failed pack). The reads and the
     restricted-namespace gate are tracker_section_rows'; a pack is stored, so only
     `served` rows enter it, and a binding on Loom's store, whose rows are `caller` ones,
-    is not read."""
+    is not read. The section holds one line per row, `- <fact line>` or
+    `- open #N [<severity>, bisect <outcome>]: <title>`: every run of whitespace in a row's
+    text, a line break of any kind included, is written as one space, with none at the
+    row's end."""
     try:
         if await tracker_on_loom_store(org, ns):
             return []
@@ -322,7 +363,8 @@ async def _tracker_lines(
             )
     if not out:
         return []
-    return ["", SECTION_HEADERS["qa"], *out]
+    # each row is one line of the pack: every run of whitespace in its text is one space
+    return ["", SECTION_HEADERS["qa"], *(" ".join(line.split()) for line in out)]
 
 
 async def _envelope_line(

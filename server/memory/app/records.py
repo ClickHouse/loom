@@ -27,6 +27,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.ifc import copied_class
+from server.core.listed_names import quoted_name
 from server.core.naming import SENTINEL, target_of
 from server.core.past_time import resolve_instants
 from server.knowledge.app import coverage_tally
@@ -414,8 +415,9 @@ async def handle_memory_schema_propose(
             detail={
                 "code": "SCHEMA_ACTIVE",
                 "message": (
-                    f"record schema {input.name!r} is active in {input.namespace}; propose "
-                    "under another name, or ask an admin to register the change"
+                    f"record schema {quoted_name(input.name)} is active in "
+                    f"{quoted_name(input.namespace)}; propose under another name, or ask an "
+                    "admin to register the change"
                 ),
             },
         )
@@ -503,7 +505,7 @@ def _record_key(
                     "code": "MISSING_IDENTITY_FIELD",
                     "message": (
                         f"identity fields need a concrete value for "
-                        f"{input.schema_name!r}: {missing_identity}"
+                        f"{quoted_name(input.schema_name)}: {missing_identity}"
                     ),
                     "fields": missing_identity,
                 },
@@ -1437,7 +1439,10 @@ async def _active_schema(
     if not schema or str(schema.get("status")) != "active":
         raise HTTPException(
             status_code=404,
-            detail={"code": "SCHEMA_NOT_FOUND", "message": f"schema {name!r} not active"},
+            detail={
+                "code": "SCHEMA_NOT_FOUND",
+                "message": f"schema {quoted_name(name)} not active",
+            },
         )
     field_defs = await _schema_fields(org, namespace, schema)
     by_name = {str(f["field_name"]): f for f in field_defs}
@@ -1739,7 +1744,7 @@ async def copy_records(
             org, to_namespace, schema, memory_key, ids
         )
         if active_there - set(ids):
-            raise CopyRefused(f"another active record holds the key in {to_namespace}")
+            raise CopyRefused(f"another active record holds the key in {quoted_name(to_namespace)}")
         stored, _active, fields = await record_rewrites.stored(
             org, from_namespace, schema, memory_key, ids, field_map
         )

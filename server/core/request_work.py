@@ -14,7 +14,8 @@ client, the Postgres pool, code spans, the ask service, the provider clients, th
 broker and the schema guard write into it. `event_args` flattens it onto the ledger row.
 It also carries one authorization outcome the row's `status_class` reads:
 `answered_unverified`, set by `server.auth.fail_closed` when the request hid a row because
-a read the check needed failed.
+a read the check needed failed. Beside the bag, `note_unreadable` notes such a failed read
+for the check running, which `fail_closed` turns into that outcome when the check refuses.
 The bag also holds the wall of each traced span (`timed`, fed by `otel.traced` and the
 fences' admission and release) and when the request's first durable write returned
 (`note_accepted`), which `loom.write_trace` records. A step the request runs after its
@@ -153,6 +154,10 @@ class RequestWork:
     # The (org, namespace) the rows the call leaves are filed in, whatever namespace it
     # names (`file_in`); None for every call that names no private note.
     filed_in: tuple[str, str] | None = None
+    # Each (org, namespace) a platform grant admitted the caller on during the call
+    # (`note_platform_access`), until the transport writes their audit rows
+    # (`take_platform_access`).
+    platform_access: set[tuple[str, str]] = field(default_factory=set)
     # The checks that admitted the calling principal on a namespace while the call's
     # handler ran (`note_handler_check`): (org, namespace) to the name and rank of the
     # highest role admitted. None until a handler starts; `noting_handler_checks` only
@@ -419,6 +424,14 @@ def begin() -> RequestWork:
     return bag
 
 
+def ensure() -> RequestWork:
+    """The bag bound to this context, else a fresh one bound now: a route outside the op
+    registry that asks the gate binds one first, so what the gate keeps for the call
+    (`note_platform_access`) has a place."""
+    bag = _current.get()
+    return bag if bag is not None else begin()
+
+
 @contextmanager
 def bind(bag: RequestWork | None) -> Iterator[None]:
     """Restore a logical owner's bag when a stream closes in another context; None binds no
@@ -432,6 +445,20 @@ def bind(bag: RequestWork | None) -> Iterator[None]:
 
 def current() -> RequestWork | None:
     return None if codes_only() else _current.get()
+
+
+# Whether a read the running access check needs failed, so it carried on as if the read
+# found nothing. Per task, unlike the bag: `server.auth.fail_closed` reads and resets it
+# around each check. Kept here so a read below the auth layer notes one too.
+unreadable_read: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "authz_unreadable", default=False
+)
+
+
+def note_unreadable() -> None:
+    """A read the running access check needs failed, and it carries on as if the read found
+    nothing: a refusal the check makes is the server's (`server.auth.fail_closed`)."""
+    unreadable_read.set(True)
 
 
 def share_key() -> object | None:
@@ -741,6 +768,27 @@ def row_namespace() -> tuple[str, str] | None:
     noted one, when `drop_row_namespace` dropped it, or outside a request."""
     bag = _current.get()
     return bag.row_namespace if bag is not None else None
+
+
+def note_platform_access(org: str, namespace: str) -> None:
+    """Keep that a platform grant admitted the caller on (org, namespace)
+    (`authz._platform_grant_admits`): the call leaves one `namespace.platform_access` audit
+    row per pair, however many checks admitted it. Kept also while diagnostics hide the
+    bag; nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.platform_access.add((org, namespace))
+
+
+def take_platform_access() -> list[tuple[str, str]]:
+    """The pairs `note_platform_access` kept since the last take, sorted, and forget them:
+    each audit row is written once."""
+    bag = _current.get()
+    if bag is None:
+        return []
+    taken = sorted(bag.platform_access)
+    bag.platform_access.clear()
+    return taken
 
 
 def file_in(org: str, namespace: str) -> None:
@@ -1471,6 +1519,7 @@ __all__ = [
     "current",
     "drop_policy_call",
     "drop_row_namespace",
+    "ensure",
     "exposed_agent",
     "file_in",
     "filed_in",
@@ -1488,6 +1537,7 @@ __all__ = [
     "note_lowered_hit",
     "note_pg_statement",
     "note_pg_wait",
+    "note_platform_access",
     "note_row_namespace",
     "note_schema_skipped",
     "note_screen",
@@ -1498,4 +1548,5 @@ __all__ = [
     "policy_call",
     "row_namespace",
     "summary_int",
+    "take_platform_access",
 ]

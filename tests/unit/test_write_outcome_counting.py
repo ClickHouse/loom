@@ -9,10 +9,20 @@ These tests pin the boundary mapping rather than the whole write path: the
 handler derives the refusal outcome once from the raised `HTTPException` or Loom error,
 so this is where a newly-added refusal branch either gets counted or silently
 does not.
+
+A batch write counts each entry once, under the outcome `memory.set` counts for the
+same verdict or refusal.
 """
 
 from __future__ import annotations
 
+import ast
+import functools
+import inspect
+import re
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,8 +31,40 @@ from fastapi import HTTPException
 
 import server.memory.app.write as _mw
 from server.core.errors import BackendUnavailableError, LoomServerError, ValidationError
+from server.core.hashing import sha256_value
+from server.memory.api.models_bulk import (
+    BLACKLISTED,
+    CHECKS_REQUIRED,
+    PROTECTED,
+    REFUSED,
+    REJECTED,
+    REJECTED_BEFORE,
+    UNCHECKED,
+    WRITE_REFUSED,
+    MemoryBulkSetInput,
+    _BulkSetEntry,
+    _BulkSetResult,
+)
 from server.memory.api.models_crud import MemorySetInput
+from server.memory.app import (
+    blacklist_guard,
+    bulk_labels,
+    bulk_rows,
+    bulk_set,
+    capture_review,
+    conflicts,
+    set_commit,
+)
 from server.memory.app import write as write_mod
+from server.memory.app.bulk_verdicts import BulkVerdictPlan
+from server.memory.domain import protection
+from server.memory.domain.conflicts import ConflictPeer, ConflictResult
+from server.memory.domain.review_policy import NamespaceRules
+from server.memory.domain.suite_gate import Check, SuiteAnswer
+from server.memory.store import protection_gate, review_gate, suite_gate
+from server.observability import metrics
+from server.settings import settings
+from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
 
 
 def _input() -> MemorySetInput:
@@ -251,3 +293,465 @@ def test_every_mapped_code_is_actually_raised_by_the_handler() -> None:
     mapped = set(_mw._WRITE_OUTCOME_BY_ERROR_CODE)
 
     assert mapped <= raised, f"mapped but never raised: {sorted(mapped - raised)}"
+
+
+def _row_id(n: int) -> str:
+    return f"00000000-0000-0000-0000-{n:012d}"
+
+
+def _peer(n: int, *, pinned: bool = False) -> ConflictPeer:
+    return ConflictPeer(
+        memory_id=_row_id(n), memory_key=f"peer_{n}", similarity=0.9, pinned=pinned, canonical=""
+    )
+
+
+# What the store holds before the batch, by key: (row id, value, pinned).
+_HELD = {
+    "revised": (_row_id(1), "The dog is Biscuit.", 0),
+    "restated": (_row_id(2), "The deploy window is Tuesday.", 0),
+    "held_by_a_pin": (_row_id(3), "The favorite color is blue.", 1),
+}
+# The batch, in order: key -> the value it sends.
+_SENT = {
+    "fresh": "The office is in Lisbon.",
+    "revised": "The dog is Bowie.",
+    "restated": "The deploy window is Tuesday.",
+    "held_by_a_pin": "The favorite color is green.",
+    "merged": "The cat is Miso.",
+    "near_copy": "The cat's name is Miso.",
+    "disputed": "The cat is Mochi.",
+    "beside_a_pin": "The cat is Momo.",
+}
+# The conflict verdict of each row the batch builds that meets one.
+_VERDICTS = {
+    "merged": ConflictResult(verdict="merge", peers=[_peer(4)], existing_memory_id=_row_id(4)),
+    "near_copy": ConflictResult(verdict="duplicate", peers=[_peer(5)], duplicate_of_id=_row_id(5)),
+    "disputed": ConflictResult(verdict="conflict", peers=[_peer(6)]),
+    "beside_a_pin": ConflictResult(
+        verdict="rejected", peers=[_peer(7, pinned=True)], pinned_blocker_id=_row_id(7)
+    ),
+}
+
+
+async def _batch(monkeypatch: pytest.MonkeyPatch, *, mark: str) -> Any:
+    """Write `_SENT` over `_HELD` as one batch whose rows meet `_VERDICTS`; a conflict
+    mark comes to `mark` once the rows are in."""
+    stored = [
+        {
+            "memory_key": key,
+            "memory_id": memory_id,
+            "content_sha256": sha256_value(value),
+            "pinned": pinned,
+            "created_at": datetime(2025, 1, 2, 3, 4, 5),
+        }
+        for key, (memory_id, value, pinned) in _HELD.items()
+    ]
+    wire_stubs(monkeypatch, StubCH(lookup_rows=stored), BatchEmbedder(), [])
+    no_delete_in_flight(monkeypatch)
+
+    async def verdicts(_input: Any, rows: list[dict[str, Any]], *_a: Any, **_k: Any) -> Any:
+        return {
+            i: _VERDICTS[row["memory_key"]]
+            for i, row in enumerate(rows)
+            if row["memory_key"] in _VERDICTS
+        }
+
+    async def marked(**_k: Any) -> str:
+        return mark
+
+    monkeypatch.setattr(bulk_set, "_bulk_conflict_verdicts", verdicts)
+    monkeypatch.setattr(conflicts, "mark_peers_conflicted", marked)
+    return await bulk_set.handle_memory_bulk_set(
+        MemoryBulkSetInput(
+            org="test",
+            namespace="personal",
+            agent="cursor",
+            user_id="u",
+            session_id="s",
+            entries=[_BulkSetEntry(memory_key=k, value=v) for k, v in _SENT.items()],
+        ),
+        reinforce=False,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mark", "disputed"),
+    [("conflict", "conflicted"), ("clear", "created")],
+    ids=["marked", "clear"],
+)
+async def test_a_batch_counts_each_entry_once_under_the_outcome_of_its_answer(
+    monkeypatch: pytest.MonkeyPatch, counted: list[str], mark: str, disputed: str
+) -> None:
+    """Each entry of a batch ticks the outcome `memory.set` counts for the same answer:
+    one that stored no row (a merge, a pinned peer's rejection) is no `created`, and a
+    conflict counts `conflicted` only once its mark landed."""
+    out = await _batch(monkeypatch, mark=mark)
+    assert {r.memory_key: (bool(r.version), r.conflict_verdict) for r in out.written} == {
+        "fresh": (True, ""),
+        "revised": (True, ""),
+        "restated": (False, ""),
+        "held_by_a_pin": (False, "pinned"),
+        "merged": (False, "merge"),
+        "near_copy": (True, "duplicate"),
+        "disputed": (True, mark),
+        "beside_a_pin": (False, "rejected"),
+    }
+    expected = ["created", "updated", "unchanged", "rejected", "merged", "duplicate", disputed]
+    assert Counter(counted) == Counter([*expected, "rejected"])
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_settle_raises_counts_each_entry_once_as_stamped_before_it(
+    monkeypatch: pytest.MonkeyPatch, counted: list[str]
+) -> None:
+    """The count stands beside the audit row: a batch whose verdicts fail to settle still
+    ticks once per entry, under the verdict each held before the settle, so a conflict
+    whose mark was never tried counts `conflicted`."""
+
+    async def failing(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("the settle failed")
+
+    monkeypatch.setattr(bulk_set, "_bulk_settle_verdicts", failing)
+    with pytest.raises(RuntimeError, match="the settle failed"):
+        await _batch(monkeypatch, mark="clear")
+    expected = ["created", "updated", "unchanged", "rejected", "merged", "duplicate", "conflicted"]
+    assert Counter(counted) == Counter([*expected, "rejected"])
+
+
+# The text of the entry each batch below leaves out, and its hash.
+_LEFT_OUT = "The standup is at ten."
+_LEFT_OUT_SHA = sha256_value(_LEFT_OUT)
+
+
+class _KeeperCH(StubCH):
+    """A store where another key of the writer, from an earlier session, holds the bytes
+    of `_LEFT_OUT`."""
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        if "content_sha256 IN" not in sql:
+            return await super().query_all(sql, params)
+        keeper = {"memory_key": "keeper", "memory_id": _row_id(8), "head_tags": []}
+        return [
+            keeper | {"namespace": "personal", "session_id": "s-old", "head_sha": _LEFT_OUT_SHA}
+        ]
+
+
+async def _batch_leaving_out(monkeypatch: pytest.MonkeyPatch, verdict: str) -> Any:
+    """Write a new key and `_LEFT_OUT` as one batch that answers the second `verdict`
+    without writing it: '' folds it into the row that holds its bytes."""
+    pinned = {"memory_key": "left_out", "memory_id": _row_id(9), "pinned": 1}
+    held = [pinned | {"content_sha256": sha256_value("The standup is at nine.")}]
+    ch = _KeeperCH() if verdict == "" else StubCH(held if verdict == PROTECTED else [])
+    wire_stubs(monkeypatch, ch, BatchEmbedder(), [])
+    no_delete_in_flight(monkeypatch)
+    batch = MemoryBulkSetInput(
+        org="test",
+        namespace="personal",
+        agent="cursor",
+        user_id="u",
+        session_id="s",
+        entries=[
+            _BulkSetEntry(memory_key="fresh", value="The office is in Lisbon."),
+            _BulkSetEntry(memory_key="left_out", value=_LEFT_OUT),
+        ],
+    )
+
+    async def find_match(*, org: str, namespace: str, value: str, **_k: Any) -> Any:
+        if _LEFT_OUT not in value:
+            return None
+        return blacklist_guard.BlacklistPattern(
+            "p1", org, namespace, "standup", "substring", "namespace", ""
+        )
+
+    async def people_only(_ch: Any, _org: str, namespaces: Any) -> dict[str, NamespaceRules]:
+        return dict.fromkeys(namespaces, NamespaceRules("", protection.PEOPLE))
+
+    async def suites(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
+        asked = [(org, namespace, key, sha) for key, sha in pairs]
+        failed = Check("standups", 3, "failed", passed=1, failed=2)
+        return SuiteAnswer(
+            answered=frozenset(asked), checks={k: failed for k in asked if k[2] == "left_out"}
+        )
+
+    async def dropped_before(_ch: Any, _input: Any, shas: list[str]) -> set[str]:
+        return {_LEFT_OUT_SHA} & set(shas)
+
+    async def no_facts(*_a: Any, **_k: Any) -> set[str]:
+        return set()
+
+    if verdict == BLACKLISTED:
+        monkeypatch.setattr(blacklist_guard, "find_match", find_match)
+    elif verdict == PROTECTED:  # a person's pin, in a namespace where only people change one
+        monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
+        monkeypatch.setattr(review_gate, "read", people_only)
+        monkeypatch.setattr(protection_gate, "_own_call", lambda: False)
+    elif verdict == CHECKS_REQUIRED:
+        monkeypatch.setattr(suite_gate, "_reader", suites)
+    elif verdict == REJECTED_BEFORE:  # a capture its writer reviews
+        batch._propose = True
+        monkeypatch.setattr(capture_review, "rejected_before", dropped_before)
+        monkeypatch.setattr("server.memory.store.keys_holding_facts", no_facts)
+    return await bulk_set.handle_memory_bulk_set(batch, reinforce=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("verdict", "outcome"),
+    [
+        ("", "deduplicated"),
+        (BLACKLISTED, "blacklisted"),
+        (PROTECTED, "protected"),
+        pytest.param(CHECKS_REQUIRED, "rejected", marks=pytest.mark.suite_gate),
+        (REJECTED_BEFORE, "rejected"),
+    ],
+    ids=["folded", "blacklisted", "protected", "held by a suite", "dropped in review before"],
+)
+async def test_an_entry_a_batch_leaves_out_counts_the_outcome_of_its_answer(
+    monkeypatch: pytest.MonkeyPatch, counted: list[str], verdict: str, outcome: str
+) -> None:
+    """An entry the handler answers without writing it ticks once, beside the entry the
+    batch wrote: under `deduplicated` for one folded into the row that holds its bytes,
+    and under what `memory.set` counts for a refusal."""
+    out = await _batch_leaving_out(monkeypatch, verdict)
+    fresh, left_out = out.written
+    assert (fresh.memory_key, bool(fresh.version)) == ("fresh", True)
+    assert (left_out.memory_key, left_out.version, left_out.conflict_verdict) == (
+        "left_out",
+        0,
+        verdict,
+    )
+    assert out.identity_duplicates == ({"left_out": "keeper"} if verdict == "" else {})
+    assert counted == ["created", outcome]
+
+
+def _answered(
+    *results: tuple[str, int, str], held: tuple[str, ...] = (), folded: tuple[str, ...] = ()
+) -> bulk_rows._BulkWriteState:
+    """A batch's state once its entries are answered `results` ((key, version, verdict)
+    each), over the live keys `held`, the keys `folded` each into another row of its bytes."""
+    state = bulk_rows._BulkWriteState()
+    state.existing_ids = {key: f"id-{key}" for key in held}
+    state.identity_duplicates = {key: "keeper" for key in folded}
+    state.results = [
+        _BulkSetResult(memory_key=key, version=version, conflict_verdict=verdict)
+        for key, version, verdict in results
+    ]
+    return state
+
+
+def test_a_refused_entry_counts_what_memory_set_counts_for_the_same_refusal() -> None:
+    """Every verdict that refuses an entry has the outcome of memory.set's refusal: the one
+    its code maps to, `rejected` for a code it does not map, `protected` for a memory only
+    a person changes."""
+    by_code = _mw._WRITE_OUTCOME_BY_ERROR_CODE
+    refusals = {
+        verdict: by_code.get(code, "rejected")
+        for code, verdict in bulk_labels._VERDICT_OF_CODE.items()
+    }
+    refusals |= {
+        REJECTED: by_code["PINNED_CONFLICT"],
+        UNCHECKED: by_code["BLACKLISTED"],
+        PROTECTED: "protected",
+        REJECTED_BEFORE: "rejected",
+        WRITE_REFUSED: "rejected",
+    }
+    assert set(refusals) == REFUSED
+    state = _answered(*[("k", 0, verdict) for verdict in refusals])
+    assert bulk_rows.entry_outcomes(state) == list(refusals.values())
+
+
+@pytest.mark.parametrize("verdict", ["", "clear", "refines", "duplicate", "conflict"])
+@pytest.mark.parametrize("held", [True, False], ids=["revision", "first"])
+def test_a_row_a_batch_writes_counts_what_memory_set_counts_for_its_verdict(
+    verdict: str, held: bool
+) -> None:
+    state = _answered(("k", 7, verdict), held=("k",) if held else ())
+    canonical = "peer" if verdict == "duplicate" else ""
+    assert bulk_rows.entry_outcomes(state) == [
+        set_commit._set_write_outcome(canonical, verdict, held)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("results", "folded", "expected"),
+    [
+        ([("k", 1, ""), ("k", 2, "")], (), ["created", "updated"]),
+        ([("k", 1, "duplicate"), ("k", 2, "clear")], (), ["duplicate", "updated"]),
+        # A merge stores no version: the entry after it writes the key's first.
+        ([("k", 0, "merge"), ("k", 1, "")], (), ["merged", "created"]),
+        ([("k", 0, "merge"), ("k", 0, "merge")], (), ["merged", "merged"]),
+        ([("k", 1, ""), ("k", 0, "")], (), ["created", "unchanged"]),
+        ([("k", 0, ""), ("k", 0, "")], ("k",), ["deduplicated", "deduplicated"]),
+        # Once the batch wrote the key, an entry that writes nothing restates that row.
+        (
+            [("k", 0, ""), ("k", 1, ""), ("k", 0, "")],
+            ("k",),
+            ["deduplicated", "created", "unchanged"],
+        ),
+    ],
+    ids=[
+        "written twice",
+        "after a duplicate",
+        "after a merge",
+        "merge repeated",
+        "restated",
+        "folded twice",
+        "folded then written",
+    ],
+)
+def test_each_entry_of_a_key_sent_more_than_once_has_its_own_outcome(
+    results: list[tuple[str, int, str]], folded: tuple[str, ...], expected: list[str]
+) -> None:
+    assert bulk_rows.entry_outcomes(_answered(*results, folded=folded)) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["strict_append", "review"])
+async def test_an_append_and_a_batch_of_proposals_count_their_entries_once(
+    monkeypatch: pytest.MonkeyPatch, counted: list[str], kind: str
+) -> None:
+    """The two kinds of batch that settle no row but their own tick once per entry."""
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    for name in (
+        "write_entity_vectors",
+        "write_entity_edges",
+        "write_entity_triples",
+        "write_derived_facts",
+        "_bulk_audit",
+    ):
+        monkeypatch.setattr(bulk_set, name, nothing)
+    state = _answered(("k", 1, ""), ("held", 0, "review_required"))
+    setattr(state, kind, True)
+    write = MemoryBulkSetInput(
+        org="o",
+        namespace="n",
+        agent="a",
+        entries=[{"memory_key": "k", "value": "v"}, {"memory_key": "held", "value": "w"}],
+    )
+    clock = SimpleNamespace(mark=lambda _stage: None)
+    await bulk_set._bulk_follow_ups(None, write, state, BulkVerdictPlan(), None, {}, [], clock)
+    assert counted == ["created", "rejected"]
+
+
+_ROOT = Path(__file__).resolve().parents[2]
+_COUNTER = "loom.memory.writes"
+
+
+def _counted_outcomes() -> set[str]:
+    """Every outcome the write paths count, read from the code that decides it: the
+    boundary's map and its fallback, the outcome of a row memory.set stores, and the
+    batch path's outcome of each answer an entry can get."""
+    stored = {
+        set_commit._set_write_outcome(canonical, verdict, held)
+        for canonical in ("", "peer")
+        for verdict in ("clear", "conflict")
+        for held in (True, False)
+    }
+    answers = [("folded", 0, ""), ("k", 0, ""), ("k", 1, ""), ("k", 2, ""), ("k", 0, "merge")]
+    answers += [("k", 3, "duplicate"), ("k", 4, "conflict")]
+    answers += [("k", 0, verdict) for verdict in sorted(REFUSED)]
+    batch = bulk_rows.entry_outcomes(_answered(*answers, folded=("folded",)))
+    boundary = {*_mw._WRITE_OUTCOME_BY_ERROR_CODE.values(), _mw._WRITE_OUTCOME_UNMAPPED}
+    return stored | set(batch) | boundary
+
+
+# The two functions an outcome is handed to: the counter and the wrapper the handlers call.
+_COUNTERS = ("record_memory_write", "count_write")
+
+
+def _strings(*nodes: ast.AST | None) -> set[str]:
+    """The string literals under `nodes`."""
+    under = (n for node in nodes if node is not None for n in ast.walk(node))
+    return {n.value for n in under if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+
+
+def _counts(called: ast.expr) -> bool:
+    """Whether a call of `called` counts its argument: one of `_COUNTERS`, or a handler's
+    own `count`."""
+    if isinstance(called, ast.Name):
+        return called.id in (*_COUNTERS, "count")
+    return isinstance(called, ast.Attribute) and called.attr in _COUNTERS
+
+
+@functools.cache
+def _literal_outcomes() -> frozenset[str]:
+    """Every outcome the server names as a literal where one is counted: an argument of
+    `count_write`, of `record_memory_write` or of a handler's own `count`, in any module
+    that names one of the two; a value of the batch path's two maps; and what
+    `_set_write_outcome` returns and `entry_outcomes` assigns. An outcome a variable
+    carries from another function is out of its reach."""
+    found = {*bulk_rows._VERDICT_OUTCOMES.values(), *bulk_rows._REFUSAL_OUTCOMES.values()}
+    for decides in (set_commit._set_write_outcome, bulk_rows.entry_outcomes):
+        body = ast.walk(ast.parse(inspect.getsource(decides)))
+        found |= _strings(*(n.value for n in body if isinstance(n, ast.Return | ast.Assign)))
+    for path in (_ROOT / "server").rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        if any(name in source for name in _COUNTERS):
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.Call) and _counts(node.func):
+                    found |= _strings(*node.args, *(k.value for k in node.keywords))
+    return frozenset(found)
+
+
+def _instrument_description(name: str) -> str:
+    """The description `observability/metrics` creates the instrument `name` with."""
+    tree = ast.parse(inspect.getsource(metrics._init_memory_instruments))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            given = {keyword.arg: keyword.value for keyword in node.keywords}
+            named = given.get("name")
+            if isinstance(named, ast.Constant) and named.value == name:
+                return str(ast.literal_eval(given["description"]))
+    raise AssertionError(f"observability/metrics creates no instrument {name}")
+
+
+def _listed_outcomes(where: str) -> list[str]:
+    """The outcomes one of the four lists of them names, in its order."""
+    if where == "deploy/hyperdx_dashboards.md":
+        table = (_ROOT / where).read_text(encoding="utf-8").split("\n| Outcome ", 1)[1]
+        return re.findall(r"^\| `([a-z_]+)`", table.split("\n\n", 1)[0], re.M)
+    if where == "docs/features/observability/telemetry.md":
+        rows = (_ROOT / where).read_text(encoding="utf-8").splitlines()
+        (row,) = [line for line in rows if line.startswith(f"| `{_COUNTER}`")]
+        return re.split(r",\s*", row.split("write outcomes: ", 1)[1].split(";", 1)[0])
+    if where == "the instrument description":
+        described = _instrument_description(_COUNTER)
+        return described[described.index("(") + 1 : described.rindex(")")].split("/")
+    enum = (set_commit.count_write.__doc__ or "").split("bounded enum:", 1)[1]
+    lines = [line for line in enum.split("Keep this list", 1)[0].splitlines() if line.strip()]
+    # Each line: the kind of outcome, its names between slashes, a note in brackets.
+    named = [re.sub(r"\(.*", "", line).split(None, 1)[1] for line in lines]
+    return [name.strip() for names in named for name in names.split("/")]
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "deploy/hyperdx_dashboards.md",
+        "docs/features/observability/telemetry.md",
+        "the instrument description",
+        "the docstring of count_write",
+    ],
+)
+def test_each_list_of_the_outcomes_names_what_the_code_counts(where: str) -> None:
+    """A dashboard filter is built from any of the four lists: each names every outcome
+    the write paths count, once, and no other, and the server names no literal outside
+    them where it counts an outcome (`_literal_outcomes`)."""
+    counted = _counted_outcomes()
+    assert _literal_outcomes() <= counted
+    assert sorted(_listed_outcomes(where)) == sorted(counted)
+
+
+def test_the_page_names_each_refusal_code_the_write_paths_map() -> None:
+    """The per-namespace query tells a refusal by its error code: the page names every
+    code `memory.set` maps to an outcome and a batch maps to an entry's verdict."""
+    page = " ".join((_ROOT / "deploy/hyperdx_dashboards.md").read_text(encoding="utf-8").split())
+    named = page.split("a refusal by its error code (", 1)[1].split(")", 1)[0]
+    mapped = {*_mw._WRITE_OUTCOME_BY_ERROR_CODE, *bulk_labels._VERDICT_OF_CODE}
+    assert mapped <= set(re.findall(r"`([A-Z_]+)`", named))

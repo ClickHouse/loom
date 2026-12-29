@@ -27,11 +27,11 @@ from typing import Any, Literal, NamedTuple
 from server.core import leases
 from server.core.ch import get_client
 from server.core.errors import ValidationError
+from server.core.principals import actor_for
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunOutput
 from server.memory.app import copy_rules
 from server.memory.app.copy_rule_standing import standing
-from server.memory.domain import trust
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
     UNATTENDED_TRIGGERS,
@@ -173,7 +173,7 @@ async def _made(
             scope=WHOLE_NAMESPACE,
             # The proposal names who authorized the copy, so the review that decides it
             # is never the owner's own.
-            actor=trust.actor_for(owner, is_service_account=False),
+            actor=actor_for(owner, is_service_account=False),
             audit_actor=requester,
             trigger=trigger,
             now=now,
