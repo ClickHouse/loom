@@ -423,11 +423,14 @@ def _moves_with_time(input: MemoryListInput, decision_filter: DecisionFilter | N
 def _version_misses(input: MemoryListInput, decision_filter: DecisionFilter | None) -> bool:
     """Whether a list's answer can change while the namespace version stands still, so a
     `known_version` poll reads the page: its rows move with no write (`_moves_with_time`),
-    or a person filter's keys do, which the person's records and grants in other
-    namespaces and their account give. The counts stay cached under a person filter:
-    their key holds the keys the person resolved to."""
-    return _moves_with_time(input, decision_filter) or (
-        decision_filter is not None and bool(decision_filter.tag_groups)
+    the ids an `instruction_state` filter matches do with a sync, which writes the refs
+    and no version of the namespace, or a person filter's keys do, which the person's
+    records and grants in other namespaces and their account give. The counts stay cached
+    under a person filter: their key holds the keys the person resolved to."""
+    return (
+        _moves_with_time(input, decision_filter)
+        or bool(input.instruction_state)
+        or (decision_filter is not None and bool(decision_filter.tag_groups))
     )
 
 
@@ -557,7 +560,7 @@ async def _handle_memory_list(
             namespace_version=namespace_version,
             unchanged=True,
         )
-    # After the watermark, so a poll that learns "nothing moved" reads no ref.
+    # After the watermark, so a poll that learns "nothing moved" builds no id filter.
     ids = await _memory_id_filter(input)
     if ids is None:
         return _project_entries(

@@ -267,6 +267,37 @@ async def test_an_empty_namespace_never_answers_unchanged(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
+async def test_a_poll_under_an_instruction_state_filter_reads_the_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A sync writes the refs an `instruction_state` filter matches and no version of the
+    namespace, so the memories the list matches change while its watermark stands: a
+    `known_version` poll under the filter is never answered `unchanged`."""
+    from server.memory.app import instruction_hide
+    from server.memory.app.query import _handle_memory_list
+    from server.memory.store import instructions as refs_store
+
+    declined: list[str] = []
+
+    async def org_has_refs(org: str) -> bool:
+        return True
+
+    async def any_memory_in_state(org: str, ns: str, states: Any, **kw: Any) -> bool:
+        return bool(declined)
+
+    monkeypatch.setattr(instruction_hide, "org_has_refs_cached", org_has_refs)
+    monkeypatch.setattr(refs_store, "any_memory_in_state", any_memory_in_state)
+    empty = await _handle_memory_list(_listed(instruction_state="declined"), None)
+    assert (empty.namespace_version, _Calls.lists) == ("4200", 0), "no memory in the state"
+    declined.append("a line a sync declined")
+    polled = await _handle_memory_list(
+        _listed(instruction_state="declined", known_version="4200"), None
+    )
+    assert polled.unchanged is False and polled.namespace_version == "4200"
+    assert _Calls.lists == 1, "the poll read the page"
+
+
+@pytest.mark.asyncio
 async def test_a_nanosecond_version_round_trips_as_a_string(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
