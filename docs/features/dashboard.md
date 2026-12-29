@@ -2580,14 +2580,13 @@ The panel has three tabs. The address records the open tab in `sources_tab`.
   took the caller as admin and the composite list's did not, as for a platform admin
   without the admin role on a restricted namespace, the Composite reads section offers no
   change and says "Changing composite reads needs the admin role on this namespace, which
-  this read did not find for you." When the Catalogue
-  is empty, readers who can add a source see **Show Sources**. It opens the Sources tab
-  and moves focus there. Other readers see who can add sources to the current namespace
-  or collection. The tab omits these instructions when adding sources is off, when the
-  namespace or collection takes no new sources, and until the Sources list has been read.
-  Past 20 pages of cards it says more exist and names `loom sources catalog`; a failed
-  read shows the error with its request id, and a server without the catalogue has no
-  Catalogue tab. A card with
+  this read did not find for you." When the Catalogue is empty, readers who can add a
+  source see **Show Sources**. It opens the Sources tab and moves focus there. Other
+  readers see who can add sources to the current namespace or collection. The tab omits
+  these instructions when adding sources is off, when the namespace or collection takes no
+  new sources, and until the Sources list has been read. Past 20 pages of cards it says
+  more exist and names `loom sources catalog`; a failed read shows the error with its
+  request id, and a server without the catalogue has no Catalogue tab. A card with
   [mode advice](../architecture/source-contract.md#mode-advice) shows it under
   **Mode advice** to every reader: the window and when it was computed, then one row per
   move with its data set, its rung now and the rung advised, and its reasons in words,

@@ -3463,11 +3463,9 @@ namespace, such as a restricted namespace without their admin grant: the Catalog
 every platform admin as the namespace's admin, while the list serves pending versions, and
 the composite ops act, only for a caller with the admin role there. The section then says
 "Changing composite reads needs the admin role on this namespace, which this read did not
-find for you.", and shows even when the list is empty. When the Catalogue's read ignored
-`lint` and no source's card is on the tab, the tab says "This read did not confirm you as
-an admin of this namespace, so the admin actions are hidden. Refresh to ask again."; with a
-source's card, it says that lint findings show only to an admin. Each of these lines says
-"collection" in a collection, and the section's never shows beside the tab's.
+find for you." ("collection" in a collection) and shows even when the list is empty. When
+the Catalogue's own read ignored `lint`, the tab shows its notice in place of this line
+([the Catalogue tab](dashboard.md#document-sources)).
 
 Without `dry_run` a declaration whose parts all pass is stored as `pending` under its
 digest: the hash of its description and its declaration, without the name, so the same
