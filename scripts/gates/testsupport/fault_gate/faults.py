@@ -59,6 +59,7 @@ class Runner:
     def __init__(self, d: Deployment, wl: Workload, seed: int) -> None:
         self.d = d
         self.wl = wl
+        self.seed = seed
         self.rng = random.Random(seed)
         self.report: dict[str, Any] = {
             "faults": {},
@@ -653,6 +654,10 @@ class Runner:
             "-q",
             "-p",
             "tests._no_skips",
+            # The order of the cases, which this seed makes the same again.
+            "-p",
+            "randomly",
+            f"--randomly-seed={self.seed}",
             *(f"--deselect={path}::{case}" for case in left_out),
             path,
         ]
@@ -666,7 +671,7 @@ class Runner:
                         cwd=ROOT,
                         stdout=out,
                         stderr=subprocess.STDOUT,
-                        timeout=1.2 * 60 * schedule.LEAKAGE_MIN,  # past the phase's budget
+                        timeout=60 * schedule.LEAKAGE_KILL_MIN,
                     ).returncode
                 )
             )

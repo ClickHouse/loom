@@ -105,8 +105,8 @@ def document_host(home: Path) -> Iterator[DocumentHost]:
 @contextmanager
 def public_client_server(host: DocumentHost) -> Iterator[str]:
     """The base URL of a Loom server that fetches documents from `host` alone, as the
-    module docstring says. It also trusts what this process does: a cell's router can
-    serve a certificate of its own."""
+    module docstring says. It also trusts the certificates of this process's
+    `SSL_CERT_FILE`, such as a cell router's."""
     trusted = host.certificate.with_name("trusted.pem")
     inherited = os.environ.get("SSL_CERT_FILE")
     texts = [p.read_text() for p in (host.certificate, *([Path(inherited)] if inherited else []))]

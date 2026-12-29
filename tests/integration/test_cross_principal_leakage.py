@@ -2349,7 +2349,9 @@ async def test_an_observed_copy_reaches_no_reader_its_presenter_set_leaves_out(
             # the one for an address nothing holds.
             read = await read_by(token, copy.public_uri)
             absent = await read_by(token, f"{copy.public_uri}-absent")
-            assert read.status_code == absent.status_code, (who, read.text[:300])
+            assert (read.status_code, absent.status_code) == (200, 200), (who, read.text[:300])
+            leaked = [s for s in hidden if s != copy.public_uri and s in read.text]
+            assert not leaked, (who, leaked)
             assert read.json() == {**absent.json(), "source_uri": copy.public_uri}, (who, read.text)
             for r in (*searched, *told):
                 leaked = [s for s in hidden if s in r.text]
@@ -5813,20 +5815,21 @@ def test_a_copy_rule_preview_reads_the_source_only_for_its_readers(
 
 
 def test_a_copy_and_a_stated_memory_name_their_source_only_to_its_readers(
-    control_plane_url, seed, tokens
+    control_plane_url, seed, mint_test_token
 ) -> None:
-    """A writer of A and B copies a row of A into B and proposes a row in B that states a
-    memory of A. A reader of B alone gets no lineage of the copy, and `memory.proposals`
-    answers the stated memory of A as it answers a key A does not hold. The writer, who
-    reads A, gets both named."""
+    """A writer of A and of a namespace B of this case copies a row of A into B and proposes
+    a row in B that states a memory of A. A reader of B alone gets no lineage of the copy,
+    and `memory.proposals` answers the stated memory of A as it answers a key A does not
+    hold. The writer, who reads A, gets both named. The copy holds A's canary, so B is not
+    tenant B's namespace, where the other cases, in any order, look for none."""
     from server.auth.jwt import mint_token
 
-    nonce = _canary()
+    nonce, ns_b = _canary(), f"tenant-b-copy-{uuid.uuid4().hex[:6]}"
     seed.nonces.append(nonce)
     both = mint_token(
         subject=f"{nonce}-both",
         org=seed.org,
-        namespaces=[seed.ns_a, seed.ns_b],
+        namespaces=[seed.ns_a, ns_b],
         roles=["writer"],
         ttl_seconds=600,
         is_service_account=False,
@@ -5843,12 +5846,12 @@ def test_a_copy_and_a_stated_memory_name_their_source_only_to_its_readers(
         "from_org": seed.org,
         "from_namespace": seed.ns_a,
         "memory_key": f"src/{nonce}",
-        "to_namespace": seed.ns_b,
+        "to_namespace": ns_b,
         "target_key": f"copy/{nonce}",
     }
     r = _post(control_plane_url, both, "memory.copy_to", copy)
     assert r.status_code == 200, r.text
-    in_b = {"org": seed.org, "namespace": seed.ns_b, "agent": "-"}
+    in_b = {"org": seed.org, "namespace": ns_b, "agent": "-"}
     for key, trace in ((f"held/{nonce}", f"src/{nonce}"), (f"absent/{nonce}", "absent")):
         r = _post(
             control_plane_url,
@@ -5877,7 +5880,7 @@ def test_a_copy_and_a_stated_memory_name_their_source_only_to_its_readers(
             control_plane_url,
             token,
             "memory.proposals",
-            {"org": seed.org, "namespace": seed.ns_b, "memory_keys": keys},
+            {"org": seed.org, "namespace": ns_b, "memory_keys": keys},
         )
         assert r.status_code == 200, r.text
         return {p["memory_key"]: p["source"] for p in r.json()["proposals"]}
@@ -5896,11 +5899,18 @@ def test_a_copy_and_a_stated_memory_name_their_source_only_to_its_readers(
         listed_both, max_wait=15, description="the writer's listing to hold both proposals"
     )
     assert mine[f"held/{nonce}"]["state"] == "readable"
-    for who in ("b_writer", "b_viewer", "b_scoped"):
-        out = provenance(tokens[who])
+    readers = {
+        "writer": mint_test_token(org=seed.org, namespaces=[ns_b], roles=["writer"], subject="bob"),
+        "viewer": mint_test_token(
+            org=seed.org, namespaces=[ns_b], roles=["viewer"], subject="carol"
+        ),
+        "scoped": _mapped_token(seed.org, _SCOPED_SUBJECT, {ns_b: "admin"}),
+    }
+    for who, token in readers.items():
+        out = provenance(token)
         lineage = [out[f] for f in ("copied_from_namespace", "copied_from_memory_id")]
         assert lineage + [out["copied_from_key"]] == ["", "", ""], f"{who}: {out}"
-        sources = stated(tokens[who])
+        sources = stated(token)
         assert sources[f"held/{nonce}"] == sources[f"absent/{nonce}"], f"{who}: {sources}"
         assert sources[f"held/{nonce}"]["refs"] == [], f"{who}: {sources}"
 

@@ -33,6 +33,8 @@ JOB_TIMEOUT_MIN = {"postgres": 360, "clickhouse": 325, "lite": 80, "content": 28
 # the gate's runner the file took 98 minutes under ClickHouse alone and 86 against a cell, and
 # the restarts 4.
 LEAKAGE_MIN = 115
+# When the file is killed: past the phase's budget, and within the job's timeout.
+LEAKAGE_KILL_MIN = 1.1 * LEAKAGE_MIN
 # The cases whose seed writes rows only ClickHouse's own authority reads. They skip under
 # Postgres, and a skip fails the phase, so the profiles on Postgres leave them out; the
 # `clickhouse` profile runs the file whole.
