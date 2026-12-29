@@ -41,13 +41,13 @@ const WAIT = { timeout: 5000 };
 const INTRO =
   "Each source has a card here: what the source holds and how current it is. Agents read the catalogue, including each source's example questions, to choose where to look before they search.";
 const adminIntro = (noun: PlaceNoun) =>
-  `${INTRO} You administer this ${noun}, so the cards also show spend over the last 30 days, upstream rate and lint findings. Edit card… on a source's card changes that card.`;
+  `${INTRO} You administer this ${noun}, so the cards also show spend over the last 30 days, upstream rate and lint findings. On a source's card, Edit card… changes it.`;
 // Every part a card shows, the contract included: what each read of the tab names.
 const ALL = [...CARD_FIELDS];
 
 // Each call's answer in order; the last answers every later call. An applied move's update
 // is taken as sent.
-let answers: Array<() => Response>;
+let answers: Array<() => Response | Promise<Response>>;
 const UPDATE = "/v1/knowledge.source.update";
 const fetchMock = vi.fn(async (path: string, _init: { body: string }) => {
   if (path === UPDATE) return Response.json({ name: "runbooks" });
@@ -107,30 +107,31 @@ describe("the Catalogue tab", () => {
   });
 
   // Fails when the tab does not open with what the catalogue is, with sources or without,
-  // draws it as a heading, tells a reader who does not administer the place of the spend,
-  // rate, lint findings or Edit card only an admin's cards carry, or names the wrong place.
+  // draws it as a heading, tells a reader who does not administer the place, or an admin of
+  // a tab with no card, of the spend, rate, lint findings or Edit card only an admin's cards
+  // carry, or names the wrong place.
   it.each([
-    ["a viewer, with sources", false, VIEWER, "namespace"],
-    ["a viewer, with no source", false, EMPTY, "namespace"],
-    ["an admin, with sources", true, ADMIN, "namespace"],
-    ["an admin, with no source", true, EMPTY, "namespace"],
-    ["a collection's admin", true, ADMIN, "collection"],
-  ] as const)("says what the catalogue is to %s", async (_who, admin, answer, noun) => {
+    ["a viewer, with sources", false, VIEWER, "namespace", false],
+    ["a viewer, with no source", false, EMPTY, "namespace", false],
+    ["an admin, with sources", true, ADMIN, "namespace", true],
+    ["an admin, with no source", true, EMPTY, "namespace", false],
+    ["a collection's admin", true, ADMIN, "collection", true],
+  ] as const)("says what the catalogue is to %s", async (_who, admin, answer, noun, adminLine) => {
     answers = [page(answer)];
     const { baseElement } = show(admin, null, noun);
     expect(await screen.findByRole("button", { name: "Refresh" }, WAIT)).toBeInTheDocument();
-    const intro = screen.getByText(admin ? adminIntro(noun) : INTRO);
+    const intro = screen.getByText(adminLine ? adminIntro(noun) : INTRO);
     expect(intro).toBeVisible();
     expect(intro.tagName).toBe("P");
     expect(screen.queryByRole("heading", { name: /Each source has a card/ })).toBeNull();
-    if (!admin) expect(screen.queryByText(/You administer/)).toBeNull();
+    if (!adminLine) expect(screen.queryByText(/You administer/)).toBeNull();
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
   // Fails when the opening line waits for the read's answer or leaves with a failed read, or
   // an admin is told what their cards show before any card is read.
   it("says what the catalogue is while it reads and after a failed read", async () => {
-    answers = [(() => new Promise<never>(() => {})) as unknown as () => Response];
+    answers = [() => new Promise<Response>(() => {})];
     show(true);
     expect(screen.getByText(INTRO)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();

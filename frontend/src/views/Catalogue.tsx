@@ -24,7 +24,7 @@ const CATALOGUE_INTRO =
 /** The opening line's addition for a namespace admin whose answer carries their parts:
  *  what only their cards show, and where a source's card is edited. */
 const adminIntro = (noun: PlaceNoun) =>
-  `You administer this ${noun}, so the cards also show spend over the last 30 days, upstream rate and lint findings. ${EDIT_CARD} on a source's card changes that card.`;
+  `You administer this ${noun}, so the cards also show spend over the last 30 days, upstream rate and lint findings. On a source's card, ${EDIT_CARD} changes it.`;
 
 /** Who the Sources tab lets add a source here: `you` when it offers this reader Add a
  *  source, `others` when only the place's writers and admins can, and null when adding is
@@ -99,9 +99,9 @@ export function Catalogue({
 
   // Plain text, not a heading: the tab's name is its title. It shows while the tab reads and
   // after a failed read too, since what the tab is does not wait on its answer. The admin's
-  // sentences wait for the cards, and stay out when the server ignored `lint`: it names it
-  // only for a caller it does not take as the namespace's admin, whose cards then carry
-  // no spend, rate or lint.
+  // sentences wait for the cards, stay out of an empty tab, and stay out when the server
+  // ignored `lint`: it names it only for a caller it does not take as the namespace's admin,
+  // whose cards then carry no spend, rate or lint.
   const intro = (adminParts: boolean) => (
     <p className="text-sm text-text-muted">
       {CATALOGUE_INTRO}
@@ -145,7 +145,7 @@ export function Catalogue({
   const empty = !sources.length && !repositorySets.length && !pushedSets.length;
   return (
     <div className="space-y-4" aria-busy={busy || undefined}>
-      {intro(admin && !lintIgnored)}
+      {intro(admin && !lintIgnored && !empty)}
       <div className="flex flex-wrap items-center justify-end gap-3">
         {admin && lintIgnored && <p className="mr-auto text-sm text-text-muted">{LINT_ABSENT}</p>}
         <Button type="secondary" htmlType="button" iconLeft="refresh" onClick={again}>

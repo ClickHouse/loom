@@ -2555,9 +2555,9 @@ The panel has three tabs. The address records the open tab in `sources_tab`.
   Library's load. A line above the cards, in every state, says that each source has a card
   telling what the source holds and how current it is, and that agents read the catalogue,
   each source's example questions included, to choose where to look before they search;
-  once the cards are read, a namespace admin's line adds what only their cards show, unless
-  the server ignored the request for lint findings. Each card shows the name, kind and
-  type, the mode, the quality tier, the state and the
+  once cards are read and shown, a namespace admin's line adds what only their cards show,
+  unless the server ignored the request for lint findings. Each card shows the name, kind
+  and type, the mode, the quality tier, the state and the
   authority grade in words (each with what it means in a tooltip), then the description,
   tags, document count, the four clocks (each "`<Clock>`: `<state>` · at `<time>` · within
   `<bound>`"), capability words, archive, the first 10 items (**Show all** lists the rest),
