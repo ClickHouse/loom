@@ -79,16 +79,8 @@ import { queueReadSignal } from "./queueReadSignal";
 import { MemoryKey, useMemoryLookup } from "./ReviewMemoryKey";
 import { ProposalsPanel } from "./Proposals";
 import { restateNoteOf, restateOf, useRestates } from "./restates";
-import {
-  readReviewCounts,
-  reviewDecided,
-  suggestionCountKey,
-  STEWARDSHIP_ITEM_KEYS,
-  setViewParam,
-  urlParam,
-  useIdentity,
-  useStore,
-} from "../../lib/state";
+import { reviewDecided, STEWARDSHIP_ITEM_KEYS, setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
+import { readReviewCounts, suggestionCountKey } from "../../lib/reviewCounts";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { Panel } from "../../components/ui/Panel";
 import { LoadingSkeleton, PageHeader, SectionHeading, Summary, TabTrigger, Unavailable } from "../../components/ui";

@@ -1638,8 +1638,8 @@ for review ([below](#corrections-in-the-worklist)), and the `labelled_output` ki
 runs whose labelled rows, or whose Declared complete writes into a target that asks for
 review, wait for the caller's review ([below](#labelled-outputs-in-the-worklist)), the
 `publication_requested` kind the memories kept for a person who asks the caller to publish
-them to this namespace, the `publication_declined` kind the caller's own requests to
-publish that were declined
+them to this namespace, the `publication_declined` kind the caller's own declined requests
+to publish memories kept in this namespace
 ([publication requests](../architecture/labels.md#publication-requests)), and the
 `label_item_gone` and `kept_person_inactive` kinds the memories that read for nobody, as an
 item of their label left Loom or as they are kept for a person who left
