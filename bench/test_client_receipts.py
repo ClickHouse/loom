@@ -831,6 +831,20 @@ def test_graph_sites_count_whole_lines_only(
     assert strict["rereads"] == 1
 
 
+@pytest.mark.parametrize("op", ["callers", "callees"])
+def test_graph_tier_shared_across_edges(tmp_path: Path, context: Row, op: str) -> None:
+    from server.transport.code_lean import lean_code
+
+    edges = [dict(path=PATH, line=i, from_symbol="f", tier="treesitter") for i in (1, 2, 3)]
+    data = lean_code("code." + op, dict(edges=edges, boundaries=[_boundary()]))
+    assert data["defaults"] == {"tier": "treesitter"}
+    assert all("tier" not in row for row in data["edges"])
+    graph = call("a", "loom_code_" + op, json.dumps(data), name="f")
+    read = call("b", "Read", "2→δ-private", file_path=PATH)
+    result = navigation_run(tmp_path, *graph, *read, END)
+    assert result["overlap"] == {"Read": 1, "Grep": 0}
+
+
 def test_graph_snippets_must_include_the_whole_line(tmp_path: Path, context: Row) -> None:
     def run(site: Row) -> Row:
         response = json.dumps(dict(edges=[], boundaries=[site]))
@@ -859,6 +873,19 @@ def test_graph_snippets_must_include_the_whole_line(tmp_path: Path, context: Row
 
 def test_graph_summaries_cannot_hide_unmeasured_source(tmp_path: Path, context: Row) -> None:
     unsupported: list[tuple[str, Row, Row]] = [
+        ("callers", {}, {"edges": [], "defaults": {"tier": 1}}),
+        ("callers", {}, {"edges": [], "defaults": {"tier": "semantic", "text": "other"}}),
+        ("callees", {}, {"edges": [], "defaults": {}}),
+        (
+            "impact",
+            {},
+            {
+                "impacted_symbols": [],
+                "impacted_tests": [],
+                "co_change_files": [],
+                "defaults": {"tier": "treesitter"},
+            },
+        ),
         ("callers", {}, {"note": "partial answer"}),
         ("callers", {}, {"edges": [], "ambiguous": True, "candidates": ["f", "g"]}),
         ("callers", {"pr_number": 1}, {"edges": []}),

@@ -18,7 +18,9 @@ _WALK = (
     "counts_floor unresolved_calls ambiguous_calls epistemic causes by_hop_counts "
     "truncated resolved_by note"
 )
-_EDGES = _WALK + " edges seed seed_symbols ambiguous candidates dispatch_seeds candidate_sites"
+_EDGES = (
+    _WALK + " edges defaults seed seed_symbols ambiguous candidates dispatch_seeds candidate_sites"
+)
 _IMPACT = _WALK + (
     " impacted_symbols impacted_tests co_change_files blast_radius_score touched_symbols "
     "touched_source_left_out co_change_missing paths_seen owners reverts verdict"
@@ -114,6 +116,15 @@ def graph_reply(op: str, args: Row, data: Row) -> None:
                     row.get("path") and ("from" in row or "subject" in row)
                 ):
                     raise ValueError("unrecognized verification evidence")
+        elif name == "defaults":
+            # The transport hoists a common tier out of the edge list.
+            if (
+                not isinstance(value, dict)
+                or set(value) != {"tier"}
+                or not isinstance(value["tier"], str)
+                or not value["tier"]
+            ):
+                raise ValueError("unrecognized graph defaults")
         elif name in _METADATA:
             _labels(value, _METADATA[name])
         elif name in ("paths_seen", "touched_symbols", "co_change_missing"):
