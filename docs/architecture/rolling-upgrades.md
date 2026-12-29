@@ -27636,7 +27636,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       not check this rule.
 
 1086. **A write's audit row keeps a document it cites only where its own read found the
-      cited namespace's own document** (no migration, no setting, no wire field;
+      cited namespace's own document** (no migration, no setting, no new wire field;
       `labels.audited_refs`). N's audit row of a stored write, and each entry of a bulk
       write's `labels`, keeps every memory key the write sent and a `knowledge:`
       reference only where the write's own read of its citations found the cited
@@ -27649,10 +27649,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       as stored, so on either build labelled outputs list and count such a document an
       N-1 write cited and none an N write cited, and a namespace snapshot's audit tail
       leaves out every document reference (`audit_label.without_items`). With auth off
-      both builds keep every reference. A rollback leaves N's rows stored without the
-      references N never kept, and needs no step.
-      `tests/unit/test_audited_citations.py` checks N's side; the mixed-version gate does
-      not check this rule.
+      both builds keep every reference. Only the description of `derived_from_unreadable`
+      in `governance.labelled_list` changes on the wire: both builds count it the same
+      way from the row. A rollback leaves N's rows stored without the references N never
+      kept, and needs no step. `tests/unit/test_audited_citations.py` checks N's side;
+      the mixed-version gate does not check this rule.
 
 ## What checks them
 

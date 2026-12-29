@@ -2170,14 +2170,17 @@ async def _item_rows(ctx: WriteContext, refs: Sequence[EvidenceRef]) -> list[Map
 def _kept_refs(refs: Sequence[EvidenceRef], rows: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
     """The references of `refs` a write's label keeps for its audit row (`audited_refs`):
     each memory key, and a document only where `rows`, what the write's own read of its
-    items found (`_item_rows`), hold the cited namespace's own document at the address.
-    A document that read left out is left out too: one missing, one in a namespace the
-    writer does not read, and one the namespace holds no version of that its label scope
-    admits, such as the copy of an item whose list does not admit the writer or that a
-    read under an audience is not served. So is one read as a mirrored copy, which the
-    label carries as an item. Its address was judged by no read of the write, and it can
+    items found (`_item_rows`), hold the cited namespace's own document at the address:
+    stored in the namespace or in its derived shadow (`naming.target_of`), so a shadow
+    version the read finds counts as the cited document. A document that read left out
+    is left out too: a missing one; one in a namespace the writer does not read; a
+    version of the namespace's own that the request's label scope does not admit; and a
+    mirrored copy of an item whose list does not admit the writer, or that a read under
+    an audience is not served. Its address was judged by no read of the write, and it can
     be a per-item item's and end in an upstream title's words, while `loom.audit_log`
-    outlives the item and every erasure."""
+    outlives the item and every erasure. A copy the read did find is no document of the
+    namespace's own either: the label carries it as an item, and `audited_refs` keeps no
+    document of such a write."""
     own = {
         (naming.target_of(str(r["namespace"])), str(r["source_uri"]))
         for r in rows

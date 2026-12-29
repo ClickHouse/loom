@@ -453,9 +453,10 @@ def without_items(subject: str) -> str:
     entry of its `labels`, any of which may name a per-item item (`_without_documents`). A
     row is stored without such a `source_resource_id` (`stored_subject`), and with such a
     reference only for a write whose own read found the cited namespace's own document and
-    whose label carries no per-item item (`labels.audited_refs`); a row of such a write,
-    and one written by an earlier build, a build N-1 during a rolling upgrade among them,
-    may hold them. A subject that names none is returned as stored, byte for byte."""
+    whose label carries no per-item item, or for a write with auth off, which keeps every
+    reference it sent (`labels.audited_refs`); a row of such a write, and one written by
+    an earlier build, a build N-1 during a rolling upgrade among them, may hold them. A
+    subject that names none is returned as stored, byte for byte."""
     if _DOCUMENT_REF not in subject:
         return subject
     try:

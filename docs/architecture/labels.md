@@ -1351,25 +1351,26 @@ end in an upstream title's words, a person's name among them, while the audit lo
 the item and every erasure. So the row keeps every memory key the write sent, and a
 document reference only where the write's own read of its citations found the cited
 namespace's own document at that address (`labels.audited_refs`), at the top level and in
-each entry of a bulk write's `labels`. A citation that read does not resolve adds nothing
-to the label and is left out of the row: a missing document, one in a namespace the writer
-does not read, one whose label the request's scope does not admit, and the copy of an item
-whose list no longer admits the writer or that a read under an audience other than a bot's
-bound group audience is not served, since such a read reads no mirror. The read finds a
-namespace's own documents and the copies its mirrors hold, not a version stored in the
-namespace's derived shadow. A citation the read resolves to a mirrored copy puts its item
-on the label, and the row of a write whose label carries per-item items keeps no document
-reference at all: the label does not say which reference reached which item. The cited
-items of [labelled outputs](#labelled-outputs) are read from the references a row keeps.
-With auth off a write reads none of its citations, and its row keeps every reference it
-sent. No row keeps a `source_resource_id` that cites a document (`knowledge:`), as
-`decision.record` and `memory.move` take it and the decision miner writes it
-(`audit_label.stored_subject`). A namespace snapshot's audit tail serves no document
-reference of either field (`audit_label.without_items`), for a row of any write and any
-build. An op that names a document by its address in an input field (`source_uri`,
-`source_uris`) keeps the address as sent, as an input subject keeps every naming field
-(`audit.input_subject`). `loom doctor --rollback-to` reads the writer rule of these rows,
-those of the bulk ops and of source uploads included, to find the bots that wrote.
+each entry of a bulk write's `labels`. The namespace's own document is the one stored in
+the namespace or in its derived shadow: a shadow version the read finds counts as the
+cited document. A citation that read does not resolve adds nothing to the label and is
+left out of the row: a missing document, one in a namespace the writer does not read, a
+version of the namespace's own that the request's label scope does not admit, and the
+copy of an item whose list no longer admits the writer or that a read under an audience
+other than a bot's bound group audience is not served, since such a read reads no mirror.
+A citation the read resolves to a mirrored copy puts its item on the label, and the row of
+a write whose label carries per-item items keeps no document reference at all: the label
+does not say which reference reached which item. The cited items of [labelled
+outputs](#labelled-outputs) are read from the references a row keeps. With auth off a
+write reads none of its citations, and its row keeps every reference it sent. No row
+keeps a `source_resource_id` that cites a document (`knowledge:`), as `decision.record`
+and `memory.move` take it and the decision miner writes it (`audit_label.stored_subject`).
+A namespace snapshot's audit tail serves no document reference of either field
+(`audit_label.without_items`), for a row of any write and any build. An op that names a
+document by its address in an input field (`source_uri`, `source_uris`) keeps the address
+as sent, as an input subject keeps every naming field (`audit.input_subject`). `loom
+doctor --rollback-to` reads the writer rule of these rows, those of the bulk ops and of
+source uploads included, to find the bots that wrote.
 
 ### Each entry of a bulk write
 

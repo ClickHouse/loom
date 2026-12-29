@@ -9011,7 +9011,7 @@ export interface LabelledRow {
   written_at: string; // date-time
   /** The items its write cited that you read. */
   derived_from?: DerivedItem[];
-  /** Its write's other cited items: unreadable to you, deleted or never stored. */
+  /** The other cited items its write's audit row keeps, which hold no document the write's own read did not find: unreadable to you, deleted or never stored. */
   derived_from_unreadable?: number;
 }
 

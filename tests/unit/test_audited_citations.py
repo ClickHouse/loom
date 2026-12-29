@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth import authz
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.datetimes import naive_utc_now
 from server.knowledge.app import copy_freshness, document_reads, source_access, source_documents
 from server.knowledge.app.source_access import Admitted
@@ -155,6 +155,27 @@ async def test_a_write_keeps_the_documents_its_read_found_and_every_memory_key(
     assert labels.audited_refs(label) == [OWN_REF, NOTE_REF, LOST_REF]
     stored = _stored("memory.set", {"memory_key": "k", **labels.audit_fields(label)})
     assert stored["derived_from"] == [OWN_REF, NOTE_REF, LOST_REF]
+
+
+async def test_a_found_address_keeps_only_the_namespace_it_was_found_in(docs: Docs) -> None:
+    """Fails when a document is kept by its address alone: the same address in a namespace
+    the writer does not read was never found, and its reference is left out."""
+    docs.heads.update({DOCS: {OWN}, "hidden": {OWN}})
+    docs.unread = {"hidden"}
+    label = await _label(OWN_REF, f"knowledge:hidden/{OWN}")
+    assert labels.audited_refs(label) == [OWN_REF]
+
+
+def test_a_version_in_the_derived_shadow_is_the_namespaces_own_document() -> None:
+    """Fails when a cited document the read finds in its namespace's derived shadow, where
+    a labelled version is stored, is not kept as the namespace's own; a copy in a mirror
+    at another address is not."""
+    refs = tuple(labels.parse_ref(r) for r in (OWN_REF, ITEM_REF))
+    rows = [
+        {"namespace": naming.shadow_of(DOCS), "source_uri": OWN},
+        {"namespace": MIRROR, "source_uri": COPY},
+    ]
+    assert labels._kept_refs(refs, rows) == (OWN_REF,)
 
 
 # The copy of the item the mirror holds, and the collection holding the item's address as

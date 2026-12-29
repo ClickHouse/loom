@@ -2181,8 +2181,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "to a reader the decision is served to. A row keeps no `source_resource_id` that "
         "cites a document (`audit_label.stored_subject`), and a write's row keeps a "
         "document reference of its `derived_from` only when the write's own read found the "
-        "cited namespace's own document and its label carries no per-item item "
-        "(`labels.audited_refs`): a citation can name a per-item item by its address."
+        "cited namespace's own document and its label carries no per-item item, or, with "
+        "auth off, every reference the write sent (`labels.audited_refs`): a citation can "
+        "name a per-item item by its address."
     ),
     # -- counters and aggregates: ids or counts, no text -----------------------
     "loom.memory_usage_totals": "SummingMergeTree of the usage ledger; counts by memory_id.",

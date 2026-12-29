@@ -353,12 +353,13 @@ def _write_of(r: store.Selected) -> tuple[str, str, str]:
 async def _cited(
     org: str, rows: Sequence[store.Selected]
 ) -> dict[tuple[str, str, str], tuple[str, ...]]:
-    """What the last `memory.set` or `knowledge.upsert` of each of `rows` sent in
-    `derived_from`, by `_write_of`. Read first from the page's oldest version, which holds
-    the write of every row such a write last wrote; then, for the rows whose write was not
-    found there, from the oldest first write of what they hold, which no later version (a
-    declassify, a lock, neither writing such an audit row) moves. Neither read reaches past
-    the lists' bound, so a write before it shows none."""
+    """The `derived_from` references the audit row of the last `memory.set` or
+    `knowledge.upsert` of each of `rows` keeps (`labels.audited_refs`), by `_write_of`.
+    Read first from the page's oldest version, which holds the write of every row such a
+    write last wrote; then, for the rows whose write was not found there, from the oldest
+    first write of what they hold, which no later version (a declassify, a lock, neither
+    writing such an audit row) moves. Neither read reaches past the lists' bound, so a
+    write before it shows none."""
     bound = to_naive_utc(lists_bound())
     since = max(min(to_naive_utc(r.written_at) for r in rows), bound)
     found = await _writes_since(org, rows, since)

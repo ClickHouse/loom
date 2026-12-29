@@ -733,10 +733,10 @@ async def cited(
     uris: Collection[tuple[str, str]],
     oldest: datetime,
 ) -> dict[tuple[str, str, str], tuple[str, ...]]:
-    """The references the latest write of each memory id and of each (target, document
-    address) sent in `derived_from`, by (target, memory id, address) with the other '';
-    read from `oldest` on. A write that sent none answers none; an id with no write since
-    `oldest` is absent."""
+    """The `derived_from` references the audit row of the latest write of each memory id
+    and of each (target, document address) keeps (`labels.audited_refs`), by (target,
+    memory id, address) with the other ''; read from `oldest` on. A row that keeps none
+    answers none; an id with no write since `oldest` is absent."""
     if not memory_ids and not uris:
         return {}
     params = {

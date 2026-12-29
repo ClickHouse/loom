@@ -336,7 +336,10 @@ class LabelledRow(BaseModel):
     )
     derived_from_unreadable: int = Field(
         default=0,
-        description="Its write's other cited items: unreadable to you, deleted or never stored.",
+        description=(
+            "The other cited items its write's audit row keeps, which hold no document the "
+            "write's own read did not find: unreadable to you, deleted or never stored."
+        ),
     )
 
 
