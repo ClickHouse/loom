@@ -31,7 +31,9 @@ _IMPLIED_BY: dict[str, tuple[str, ...]] = {
     "SHOW ROW POLICIES": ("SHOW ACCESS", "ACCESS MANAGEMENT", "ALL"),
     "SHOW TABLES": ("SHOW", "ALL"),
     "SHOW COLUMNS": ("SHOW", "ALL"),
-    "REMOTE": ("SOURCES", "ALL"),
+    # `system.grants` splits a grant of every source (SOURCES) into a READ and a WRITE row
+    # with no `access_object`.
+    "REMOTE": ("READ", "SOURCES", "ALL"),
     "CLUSTER": ("ALL",),
     "SYSTEM SYNC REPLICA": ("SYSTEM", "ALL"),
     "SYSTEM FLUSH ASYNC INSERT QUEUE": ("SYSTEM FLUSH", "SYSTEM", "ALL"),
@@ -281,18 +283,31 @@ async def host_names(ch: Any, topology: Topology) -> dict[str, str]:
     with exactly one name, the names together the listing. The topology's own refusals (two
     servers under one host name, several shards) come first, then what attach's own user
     lacks by its own `SHOW GRANTS FINAL` (this read needs READ ON REMOTE), before any read
-    through `clusterAllReplicas`."""
+    through `clusterAllReplicas`, then that read when ClickHouse denies it."""
     if refusals := topology.refusals():
         raise Refused(refusals)
     with query_tag(TAG):
         if lacking := await first_refusals(ch, topology):
             raise Refused(lacking)
-        rows = await ch.query_all(
-            "SELECT hostName() AS h, groupArrayIf(host_name, is_local) AS names "
-            "FROM clusterAllReplicas({c:String}, system.clusters) WHERE cluster = {c:String} "
-            f"GROUP BY h {CLUSTER_SQL}",
-            {"c": topology.cluster},
-        )
+        try:
+            rows = await ch.query_all(
+                "SELECT hostName() AS h, groupArrayIf(host_name, is_local) AS names "
+                "FROM clusterAllReplicas({c:String}, system.clusters) WHERE cluster = {c:String} "
+                f"GROUP BY h {CLUSTER_SQL}",
+                {"c": topology.cluster},
+            )
+        except Exception as e:  # only a refused read is judged here; the rest pass on
+            if error_code(e) != _ACCESS_DENIED:
+                raise
+            # The user's `SHOW GRANTS` passed, but it shows none of these causes.
+            reason = (
+                f"the first read of every host was denied ({error_line(e, limit=None)}). Grant "
+                "the user READ ON REMOTE and the other grants docs/operations/cell-attach.md "
+                "lists on every host, directly or through a default role; SHOW GRANTS prints "
+                "WRITE ON REMOTE alone as REMOTE too. Every host must also run the read as this "
+                "user: set an interserver secret, or set the cluster's user to this one"
+            )
+            raise Refused([Refusal(f"user {await _own_user(ch)}", reason)]) from e
     where = f"cluster {topology.cluster}"
     refusals = []
     out: dict[str, str] = {}

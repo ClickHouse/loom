@@ -337,6 +337,32 @@ def _evidence(value: Any, block: Mailboxes) -> dict[str, str]:
     }
 
 
+def _members(value: Any, block: Mailboxes) -> tuple[str, ...] | None:
+    """One mailbox's delegates or members from the result of its call, each address
+    lower-cased and named once; None when the listing is not complete: no `members_path`,
+    a value there that is no list, or an entry that is no address (a nested group, say)."""
+    if block.members_path is None:
+        return None
+    try:
+        listed = found(value, block.members_path)
+    except ReaderError:
+        return None
+    if not isinstance(listed, list):
+        return None
+    out: list[str] = []
+    for entry in listed:
+        address = entry
+        if block.member_address_path is not None:
+            try:
+                address = found(entry, block.member_address_path)
+            except ReaderError:
+                return None
+        if not isinstance(address, str) or address.count("@") != 1 or not address.strip():
+            return None
+        out.append(address.strip().lower())
+    return tuple(dict.fromkeys(out))
+
+
 def _tombstoned(value: Any, tombstone: Tombstone | None) -> bool:
     """Whether `value` is marked removed: the value at the tombstone's path is one of
     its values, of the same JSON type. A path that reaches nothing marks nothing."""
@@ -662,6 +688,8 @@ class MappedReader:
         # The ids this reader's listing or fetch read with their tombstone: `removed`
         # answers them `gone`.
         self._tombstoned: set[str] = set()
+        # Each mapped mailbox's members as `mailbox_evidence` last read them.
+        self._members: dict[str, tuple[str, ...] | None] = {}
         # The last document this reader read. A not-found answer is a removal only
         # while the scope still answers: the listing names an item again, or this
         # document reads again. Otherwise it may be a lost connection.
@@ -1297,18 +1325,27 @@ class MappedReader:
             return []
         self._stepped = False
         reported: list[dict[str, Any]] = []
+        self._members = {}
         for address in block.addresses:
             try:
                 reply = await self._call(
                     block.call, {"mailbox": address, "scope": self._scope}, deadline
                 )
                 refuse(self._mapping, reply)
-                reported.append({"address": address, **_evidence(reply.value(block.result), block)})
+                value = reply.value(block.result)
+                reported.append({"address": address, **_evidence(value, block)})
+                self._members[address] = _members(value, block)
             except ReaderError as e:
                 if e.code not in _ONE_MAILBOX:
                     raise
                 reported.append({"address": address, "failed": True})
+                self._members[address] = None
         return reported
+
+    def mailbox_members(self) -> dict[str, tuple[str, ...] | None]:
+        """Each mapped mailbox's delegates or members as the last `mailbox_evidence` read
+        them from the same calls, None for a listing that was not complete; {} before."""
+        return dict(self._members)
 
     async def removed(
         self, document_id: str, *, deadline: float

@@ -2300,7 +2300,8 @@
               "terms": {
                 "storage": "x",
                 "bounded_days": 1,
-                "note": "x"
+                "note": "x",
+                "outside_bodies": "allow"
               },
               "credential_mode": "x",
               "data_sets": [
@@ -2702,7 +2703,8 @@
               "terms": {
                 "storage": "x",
                 "bounded_days": 1,
-                "note": "x"
+                "note": "x",
+                "outside_bodies": "allow"
               },
               "credential_mode": "x",
               "data_sets": [
@@ -5025,7 +5027,8 @@
                 "params": {
                   "k": "x"
                 }
-              }
+              },
+              "access": "x"
             }
           ],
           "edges": [
@@ -8324,7 +8327,8 @@
                       "params": {
                         "k": "x"
                       }
-                    }
+                    },
+                    "access": "x"
                   }
                 }
               ],
@@ -8554,7 +8558,8 @@
                       "params": {
                         "k": "x"
                       }
-                    }
+                    },
+                    "access": "x"
                   }
                 }
               ],

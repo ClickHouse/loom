@@ -16,7 +16,7 @@ from typing import Any, NamedTuple, NotRequired, TypedDict, cast
 
 from server.core import label_scope
 from server.core.key_range import after_key_params, after_key_sql
-from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
 from server.knowledge.domain.anchor_rows import version_after
 from server.knowledge.domain.sections import SectionCol
 
@@ -195,6 +195,38 @@ async def page_parses(
         if is_current(cast(TextStamp, r), content_sha256=sha, version=version):
             current[key] = dict(r["properties"])
     return PageParses(counts, current, bounds, decision_counts)
+
+
+async def link_targets(
+    org: str,
+    heads: Mapping[tuple[str, str], tuple[str, int]],
+    *,
+    links_since: int,
+    ch: _Reads | None = None,
+) -> dict[tuple[str, str], list[tuple[str, str, str]]]:
+    """Local targets and their alternate addresses for the current text of a search page."""
+    if not heads:
+        return {}
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        f"""
+        SELECT namespace, source_uri, content_sha256, doc_version, tombstoned_at,
+               arrayMap(l -> [l.target_namespace, l.target_uri, l.alt_uri], md_links) AS targets
+        FROM {TABLE} FINAL
+        WHERE org = {{org:String}}
+          AND (namespace, source_uri) IN {{docs:Array(Tuple(String, String))}}
+          AND tombstoned_at IS NULL AND parse_version >= {{since:UInt16}}
+        LIMIT {{n:UInt32}}
+        """,
+        {"org": org, "docs": sorted(heads), "since": links_since, "n": len(heads)},
+    )
+    found: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+    for row in rows:
+        key = (row["namespace"], row["source_uri"])
+        sha, version = heads[key]
+        if is_current(cast(TextStamp, row), content_sha256=sha, version=version):
+            found[key] = [(ns, uri, alt) for ns, uri, alt in row["targets"]]
+    return found
 
 
 async def records(

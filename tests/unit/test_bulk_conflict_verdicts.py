@@ -50,7 +50,6 @@ def _entry(state, key: str, memory_id: str, sha: str, **labels: Any) -> None:
     assert not _bulk_skip_gate(entry, sha, state, None)
     result = _BulkSetResult(memory_key=key, version=1, memory_id=memory_id)
     state.entry_metas.append(None)
-    state.n_updated += 1
     row = {
         "session_id": "s",
         "tags": [],
@@ -354,7 +353,6 @@ def _batch(stored_sha: str, *entries: tuple[str, bool]):
             continue
         result = _BulkSetResult(memory_key="k", version=1, memory_id="e1")
         state.entry_metas.append(None)  # type: ignore[arg-type]
-        state.n_updated += 1
         row = {
             "session_id": "s",
             "tags": [],

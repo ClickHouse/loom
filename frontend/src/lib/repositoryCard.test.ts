@@ -105,7 +105,7 @@ describe("verbForState: one verb per state, the same five words on both facets",
 
 describe("buildCards joins code.repos and tracker.source.list by repository", () => {
   it("one card for ClickHouse/ClickHouse with both facets; the private namespace joins it too because its repos name it", () => {
-    const cards = buildCards([branch()], [source()]);
+    const cards = buildCards("dev", [branch()], [source()]);
     expect(cards).toHaveLength(1);
     const c = cards[0];
     expect(c.repo).toBe("ClickHouse/ClickHouse");
@@ -118,15 +118,58 @@ describe("buildCards joins code.repos and tracker.source.list by repository", ()
 
   it("a namespace naming two repositories sits on both cards", () => {
     const two = ns({ namespace: "qa-both", repos: ["ClickHouse/ClickHouse", "ClickHouse/example-private"] });
-    const cards = buildCards([branch()], [source({ namespaces: [two] })]);
+    const cards = buildCards("dev", [branch()], [source({ namespaces: [two] })]);
     expect(cards.map((c) => c.repo).sort()).toEqual(["ClickHouse/ClickHouse", "ClickHouse/example-private"]);
     expect(cards.every((c) => c.record?.namespaces[0].ns.namespace === "qa-both")).toBe(true);
   });
 
+  it("only the card in the tracker’s organization gets its namespaces", () => {
+    const cards = buildCards(
+      "org-a",
+      [
+        branch({ org: "org-a", namespace: "a" }),
+        branch({ org: "org-b", namespace: "b", repo: "clickhouse/clickhouse" }),
+      ],
+      [source({ namespaces: [ns()] })],
+    );
+    expect(cards.map((c) => c.code?.branches.map((b) => b.namespace)).sort()).toEqual([["a"], ["b"]]);
+    expect(cards.map((c) => c.name).sort()).toEqual([
+      "ClickHouse/ClickHouse, organization org-a",
+      "clickhouse/clickhouse, organization org-b",
+    ]);
+    expect(cards.find((c) => c.sharedOrg === "org-a")?.record?.namespaces).toHaveLength(1);
+    expect(cards.find((c) => c.sharedOrg === "org-b")?.record).toBeNull();
+  });
+
+  it("keeps a tracker-only card when another organization indexes its repository", () => {
+    const cards = buildCards("dev", [branch({ org: "other" })], [source()]);
+    expect(cards).toHaveLength(2);
+    expect(cards.find((c) => c.sharedOrg === "dev")?.code).toBeNull();
+    expect(cards.find((c) => c.sharedOrg === "other")?.record).toBeNull();
+  });
+
+  it("a fork listed beside its original in one organization is a branch on the same card", () => {
+    const cards = buildCards(
+      "dev",
+      [
+        branch({ repo_key: "github.com/clickhouse/clickhouse" }),
+        branch({ namespace: "f", branch: "fix", repo_key: "github.com/fork/clickhouse" }),
+      ],
+      [],
+    );
+    expect(cards.map((c) => c.code?.branches.map((b) => b.branch))).toEqual([["master", "fix"]]);
+  });
+
+  it("one organization's cards say no organization", () => {
+    const [c] = buildCards("dev", [branch(), branch({ namespace: "b", branch: "25.8" })], []);
+    expect([c.sharedOrg, c.name]).toEqual([undefined, "ClickHouse/ClickHouse"]);
+  });
+
   it("a tracker namespace whose repos match no configured repository gets its own card headed by the repository it declares", () => {
-    const cards = buildCards([branch()], [source()]);
+    const cards = buildCards("dev", [branch()], [source()]);
     expect(cards.map((c) => c.repo)).toEqual(["ClickHouse/ClickHouse"]);
     const withStranger = buildCards(
+      "dev",
       [branch()],
       [source({ namespaces: [ns({ namespace: "tracker-other", repos: ["Acme/widgets"] })] })],
     );
@@ -141,6 +184,7 @@ describe("buildCards joins code.repos and tracker.source.list by repository", ()
 
   it("a namespace declaring no repository is headed by its source's name; the join is case-insensitive", () => {
     const cards = buildCards(
+      "dev",
       [branch({ repo: "clickhouse/clickhouse" })],
       [source({ namespaces: [ns(), ns({ namespace: "tracker-loose", repos: [] })] })],
     );
@@ -149,13 +193,14 @@ describe("buildCards joins code.repos and tracker.source.list by repository", ()
   });
 
   it("a code-only repository has no record facet; a QA-less deployment yields code cards only", () => {
-    const cards = buildCards([branch()], []);
+    const cards = buildCards("dev", [branch()], []);
     expect(cards[0].record).toBeNull();
     expect(cards[0].code?.branches).toHaveLength(1);
   });
 
   it("sorts repositories you read first, then joinable ones, then by name", () => {
     const cards = buildCards(
+      "dev",
       [
         branch({ repo: "B/read", namespace: "b", my_status: "member", my_role: "viewer" }),
         branch({ repo: "A/restricted", namespace: "a", join_policy: "approval" }),
@@ -168,62 +213,73 @@ describe("buildCards joins code.repos and tracker.source.list by repository", ()
 
   it("restricted when every facet namespace needs approval", () => {
     const locked = buildCards(
+      "dev",
       [branch({ join_policy: "approval" })],
       [source({ namespaces: [ns({ classification: "restricted", join_policy: "approval" })] })],
     );
     expect(locked[0].restricted).toBe(true);
-    const mixed = buildCards([branch({ join_policy: "approval" })], [source({ namespaces: [ns()] })]);
+    const mixed = buildCards("dev", [branch({ join_policy: "approval" })], [source({ namespaces: [ns()] })]);
     expect(mixed[0].restricted).toBe(false);
   });
 
   it("a member of a restricted repository still sees it as restricted", () => {
     // The server's class decides, not the caller's standing as a maintainer.
     const member = buildCards(
+      "dev",
       [branch({ join_policy: "approval", classification: "restricted", my_status: "member", my_role: "admin" })],
       [],
     );
     expect(member[0].restricted).toBe(true);
     const openMember = buildCards(
+      "dev",
       [branch({ join_policy: "open", classification: "standard", my_status: "member", my_role: "viewer" })],
       [],
     );
     expect(openMember[0].restricted).toBe(false);
     // without the field, approval alone is not restricted
-    const noClass = buildCards([branch({ join_policy: "approval", my_status: "member", my_role: "viewer" })], []);
+    const noClass = buildCards(
+      "dev",
+      [branch({ join_policy: "approval", my_status: "member", my_role: "viewer" })],
+      [],
+    );
     expect(noClass[0].restricted).toBe(false);
   });
 
   it("maintained when the caller is admin on a branch or on a record namespace", () => {
-    expect(buildCards([branch({ my_role: "admin", my_status: "member" })], [])[0].maintained).toBe(true);
-    expect(buildCards([branch()], [source({ namespaces: [ns({ member_role: "admin" })] })])[0].maintained).toBe(true);
-    expect(buildCards([branch()], [source()])[0].maintained).toBe(false);
+    expect(buildCards("dev", [branch({ my_role: "admin", my_status: "member" })], [])[0].maintained).toBe(true);
+    expect(buildCards("dev", [branch()], [source({ namespaces: [ns({ member_role: "admin" })] })])[0].maintained).toBe(
+      true,
+    );
+    expect(buildCards("dev", [branch()], [source()])[0].maintained).toBe(false);
   });
 });
 
 describe("primaryAction: exactly one primary button", () => {
   it("Open the branch you read, before anything else", () => {
-    const [c] = buildCards([branch({ my_status: "member", my_role: "viewer" })], [source()]);
+    const [c] = buildCards("dev", [branch({ my_status: "member", my_role: "viewer" })], [source()]);
     expect(primaryAction(c)).toMatchObject({ verb: "Open", branch: { branch: "master" } });
   });
   it("Open the record when only the record is read", () => {
     const [c] = buildCards(
+      "dev",
       [branch({ join_policy: "approval" })],
       [source({ namespaces: [ns({ member_role: "viewer" })] })],
     );
     expect(primaryAction(c)).toMatchObject({ verb: "Open", record: expect.any(Object) });
   });
   it("Join the open branch first; the record's Join when the code is restricted; Request access when nothing is open", () => {
-    expect(primaryAction(buildCards([branch()], [source()])[0])).toMatchObject({
+    expect(primaryAction(buildCards("dev", [branch()], [source()])[0])).toMatchObject({
       verb: "Join",
       branch: { branch: "master" },
     });
-    expect(primaryAction(buildCards([branch({ join_policy: "approval" })], [source()])[0])).toMatchObject({
+    expect(primaryAction(buildCards("dev", [branch({ join_policy: "approval" })], [source()])[0])).toMatchObject({
       verb: "Join",
       record: expect.any(Object),
     });
     expect(
       primaryAction(
         buildCards(
+          "dev",
           [branch({ join_policy: "approval" })],
           [source({ namespaces: [ns({ classification: "restricted", join_policy: "approval" })] })],
         )[0],
@@ -231,13 +287,14 @@ describe("primaryAction: exactly one primary button", () => {
     ).toMatchObject({ verb: "Request access", branch: expect.any(Object) });
   });
   it("Withdraw request when the only thing left is pending; nothing on a closed repository", () => {
-    expect(primaryAction(buildCards([branch({ my_status: "pending", join_policy: "approval" })], [])[0])).toMatchObject(
-      { verb: "Withdraw request" },
-    );
-    expect(primaryAction(buildCards([branch({ join_policy: "closed" })], [])[0])).toBeNull();
+    expect(
+      primaryAction(buildCards("dev", [branch({ my_status: "pending", join_policy: "approval" })], [])[0]),
+    ).toMatchObject({ verb: "Withdraw request" });
+    expect(primaryAction(buildCards("dev", [branch({ join_policy: "closed" })], [])[0])).toBeNull();
   });
   it("the primary branch (master) wins over another branch in the same state", () => {
     const [c] = buildCards(
+      "dev",
       [branch({ namespace: "a", branch: "25.8" }), branch({ namespace: "b", branch: "master" })],
       [],
     );
@@ -250,7 +307,7 @@ describe("a delegated token's own grant its gate ignores", () => {
   const own = branch({ my_status: "member", my_role: "", join_policy: "open", readable: false });
   it("is not read, offers no join that would change nothing, and a leave still ends it", () => {
     expect([branchState(own), leavable(own)]).toEqual(["held", true]);
-    const [c] = buildCards([own], []);
+    const [c] = buildCards("dev", [own], []);
     expect(c.code).toMatchObject({ joinedCount: 0, joinable: [] });
   });
 });
@@ -263,7 +320,7 @@ describe("a delegated token where neither it nor its creator reads", () => {
   const restricted = branch({ namespace: "code-ch-r", join_policy: "approval", classification: "restricted" });
   it("offers no join or request off a restricted namespace", () => {
     expect([branchState(open, true), branchState(asked, true)]).toEqual(["closed", "closed"]);
-    const c = must(buildCards([open, asked], [source({ namespaces: [ns()] })], true)[0], "card");
+    const c = must(buildCards("dev", [open, asked], [source({ namespaces: [ns()] })], true)[0], "card");
     expect(c.code).toMatchObject({ joinable: [], delegated: true });
     expect(c.record?.namespaces.map((n) => n.state)).toEqual(["closed"]);
     expect(primaryAction(c)).toBeNull();
@@ -301,7 +358,7 @@ describe("a restricted branch the token does not name (`token_scope`)", () => {
   });
   it("offers no join or request, which the token's claim would still refuse", () => {
     expect(branchState(unnamed)).toBe("closed");
-    expect(buildCards([unnamed], [])[0].code).toMatchObject({ joinable: [] });
+    expect(buildCards("dev", [unnamed], [])[0].code).toMatchObject({ joinable: [] });
   });
   it("keeps a role or a request the caller holds", () => {
     expect(branchState({ ...unnamed, my_status: "member", my_role: "admin" })).toBe("member");
@@ -321,7 +378,7 @@ describe("a branch read through an inheriting service account's creator", () => 
     expect([branchState(asking), waiting(asking), leavable(asking)]).toEqual(["member", true, false]);
   });
   it("opens, and counts as read and maintained", () => {
-    const [c] = buildCards([inherited], []);
+    const [c] = buildCards("dev", [inherited], []);
     expect(primaryAction(c)).toMatchObject({ verb: "Open", branch: { branch: "master" } });
     expect(c.code).toMatchObject({ joinedCount: 1, maintained: true, joinable: [] });
   });

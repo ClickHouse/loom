@@ -366,6 +366,53 @@ async def test_text_postgres_cannot_store_is_a_422(store: Store) -> None:
     assert store.rows == {}
 
 
+@pytest.mark.parametrize("option", ["error", "compact"])
+@pytest.mark.parametrize(
+    "text",
+    [{"addition": "y\x00" * 10}, {"addition": "y" * 20, "separator": "\x00"}],
+    ids=["addition", "separator"],
+)
+async def test_an_overflowing_append_of_text_postgres_cannot_store_archives_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch, text: dict[str, str], option: str
+) -> None:
+    """Fails when an append past `char_limit` whose addition or separator holds a NUL
+    character answers the size refusal, which names `on_overflow="compact"`, or, sent
+    with that option, archives the block's oldest text before the store refuses its row:
+    each answers what the store answers an append that fits."""
+    from server.memory.app import offload_heads
+
+    archived: list[str] = []
+
+    @asynccontextmanager
+    async def lease(names: list[str], **_: Any) -> AsyncIterator[Any]:
+        yield lambda value: None
+
+    async def fetch(org: str, namespace: str, blob_key: str) -> None:
+        return None
+
+    async def offload(identity: Any, **kwargs: Any) -> None:
+        archived.append(kwargs["text"])
+
+    monkeypatch.setattr(lease_writes, "fenced_many", lease)
+    monkeypatch.setattr(offload_heads, "fetch", fetch)
+    monkeypatch.setattr(offload_heads, "offload", offload)
+    await wm.handle_working_memory_set(
+        _input(WorkingMemorySetInput, content="x" * 190, char_limit=200), label=_label()
+    )
+    block = dict(store.rows[KEY])
+    with pytest.raises(ValidationError) as fits:
+        await wm.handle_working_memory_append(
+            _input(WorkingMemoryAppendInput, addition="\x00"), label=_label()
+        )
+
+    with pytest.raises(ValidationError) as refused:
+        await wm.handle_working_memory_append(
+            _input(WorkingMemoryAppendInput, **text, on_overflow=option), label=_label()
+        )
+    assert refused.value.message == fits.value.message
+    assert archived == [] and store.rows[KEY] == block
+
+
 async def test_get_and_render_read_postgres(store: Store) -> None:
     await wm.handle_working_memory_set(
         _input(WorkingMemorySetInput, content="hello"), label=_label()

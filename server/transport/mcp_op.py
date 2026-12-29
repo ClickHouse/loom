@@ -495,6 +495,9 @@ _INSTEAD: dict[str, str] = {
         "`loom worklist` prints",
         "the CLI's `loom call` with this operation",
     ),
+    "decision.purge_orphaned": person_decision(
+        "the Review queue's Decisions tab", "loom review purge-orphaned"
+    ),
     "governance.labelled_list": operator_read(
         "on the dashboard's Review queue → Labelled outputs",
         "the CLI's `loom call` with this operation",
@@ -713,6 +716,15 @@ _INSTEAD: dict[str, str] = {
     "org.set_retention": _org_admin_change("sets the org's default retention"),
     "org.platform_grants": operator_read(
         "on the dashboard's Users page, under Operator access",
+        "the CLI's `loom call` with this operation",
+    ),
+    "org.owner.get": operator_read(
+        "on the dashboard's Users page, under Operator access",
+        "the CLI's `loom call` with this operation",
+    ),
+    "org.owner.set": person_decision(
+        "on the dashboard's Users page, where an org admin changes the owner address under "
+        "Operator access",
         "the CLI's `loom call` with this operation",
     ),
     "person.alias_add": _ALIAS_CHANGE,

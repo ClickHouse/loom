@@ -67,7 +67,15 @@ MARKED_SITES = {
     ),
 }
 # The sites that name a receipt table and delete other rows only, each with why.
-OTHER_DELETES: dict[str, str] = {}
+OTHER_DELETES: dict[str, str] = {
+    "server.erasure.app.content_masking.mask_shard": (
+        "deletes from content shard tables, and for a dropped namespace its batch logs, term "
+        "statistics and lease rows on the cell"
+    ),
+    "server.erasure.app.content_compaction._rewrite": (
+        "rewrites the content shard tables of `content_passes.DROPPED`"
+    ),
+}
 _Def = ast.FunctionDef | ast.AsyncFunctionDef
 _Ref = tuple[str, str]  # (module, name)
 
@@ -283,6 +291,14 @@ def test_every_receipt_delete_names_a_marker_writer() -> None:
         f"{STORE}.delete_for_source",
         f"{STORE}.delete_for_addresses",
     } <= {name for name, marks in found.items() if marks}
+
+
+def test_no_receipt_table_is_on_a_content_shard() -> None:
+    """The entries of `OTHER_DELETES` rest on this."""
+    from server.erasure.store import content_passes
+
+    receipts = {"read_receipts", "read_receipts_private"}
+    assert content_passes.DROPPED and not receipts & set(content_passes.DROPPED)
 
 
 @pytest.mark.parametrize(

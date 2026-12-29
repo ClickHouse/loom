@@ -259,8 +259,9 @@ class WorklistEntry(BaseModel):
     # `decision_owner_inactive`, the person's open decisions: those not superseded,
     # rejected, deleted, expired or past their stated validity, with no known outcome;
     # under `kept_person_inactive`, on the person's first entry, the live memories kept for
-    # the person in the namespace. Absent under every other kind and on the person's other
-    # entries.
+    # the person in the namespace; under `decision_orphaned`, the collection's orphaned
+    # decisions, a floor when the entry's `state` is `capped`. Absent under every other kind
+    # and on the person's other entries.
     open_count: int | None = None
 
     @model_serializer(mode="wrap")

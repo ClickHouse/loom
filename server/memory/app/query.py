@@ -9,20 +9,28 @@ import logging
 import math
 import re
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
-from typing import Any, Literal, NamedTuple, TypedDict
+from typing import Any, Final, Literal, NamedTuple, TypedDict
 
 from fastapi import HTTPException
 
 from server.auth.context import current_auth
 from server.core import audit_label, label_scope, per_item_scope, pg, usage_counters
+from server.core.background import gather_or_cancel
 from server.core.ch import caller_shaped, get_client
+from server.core.cursor_envelope import filters_digest
+from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now
+from server.core.error_summary import error_summary
+from server.core.errors import ValidationError
+from server.core.logging_config import log_value
 from server.core.past_time import Instants
 from server.core.per_item_scope import OwnKept
-from server.core.read_envelope import Coverage, continues
+from server.core.read_envelope import Applied, Coverage, continues
+from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
@@ -50,6 +58,7 @@ from server.memory.api.models_search import (
 )
 from server.memory.app import (
     decision_filters,
+    decision_mirror,
     disclosure,
     labels,
     per_item_marks,
@@ -530,6 +539,8 @@ async def _handle_memory_list(
     if (
         known is not None
         and not _version_misses(input, decision_filter)
+        # A per-item decision's write moves its mirror's version, not the namespace's.
+        and input.mirror_cursor is None
         and namespace_version
         and str(known) == namespace_version
     ):
@@ -550,39 +561,19 @@ async def _handle_memory_list(
     # A caller that wants the number and not the page gets the two counts and no rows (asking
     # for `limit 1` instead would cost the whole page statement — ~4 MB for one integer).
     count_only = bool(input.count_only)
-    rows: list[Any] = []
-    if not count_only:
-        # +1 to detect truncation.
-        rows = await memory_repo.list_by_namespace(
-            identity,
-            memory_type=input.memory_type or None,
-            key_prefix=input.prefix or None,
-            source_trace=input.source_trace or None,
-            tag_filter=tag_filter,
-            contains=input.contains or None,
-            decision_filter=decision_filter,
-            pinned_only=input.pinned_only,
-            conflicted_only=input.conflicted_only,
-            undecided_only=input.undecided_only,
-            deleted_only=input.deleted_only,
-            order_by="created_at_desc",
-            limit=input.limit + 1,
-            offset=input.offset,
-            include_tombstoned=input.include_tombstoned,
-            preview=True,  # The stored 2 KB preview, not the value
-            **_served,
-            **ids,
-            scope=scope,
-            own_kept=per_item_scope.current().own_kept,
-        )
+    mode = _per_item_mode(input)
+    rows, leg = await _list_legs(
+        input,
+        identity,
+        mode,
+        _list_filters(input, tag_filter, decision_filter, _served, ids, scope),
+    )
     # Sampled before the rows, so the rows are never older than the version, and again after
     # them, the namespace's newest version beside it: a write in between leaves rows newer
     # than the version, so none is served (a pager reads it as moved).
     if namespace_version and not count_only and await _change_watermark(input) != mark:
         mark, namespace_version = _Watermark(0, 0), ""
-    truncated = len(rows) > input.limit
-    rows = rows[: input.limit]
-    rows_read = len(rows)
+    rows, truncated, rows_read, per_item, mirror_cursor = await _list_page(input, rows, leg)
     # A row whose located version was gone before its preview was read is left out, after
     # the page's own figures are taken: the next read lists it at its head.
     rows = [r for r in rows if not r.value_unread]
@@ -600,7 +591,8 @@ async def _handle_memory_list(
         input, identity, tag_filter, _served, scope, mark, ids, decision_filter
     )
     preview_chars = _preview_chars(input)
-    label_views = await _label_views(input.org, rows)
+    # A per-item decision's label view would name the mirror.
+    label_views = await _label_views(input.org, [r for r in rows if _row_ref(r) not in per_item])
     out = MemoryListOutput(
         total=total,
         today=today,
@@ -611,8 +603,9 @@ async def _handle_memory_list(
         entries=[
             _MemoryListEntry(
                 memory_key=r.memory_key,
+                access=decision_mirror.PER_ITEM if mirrored else "",
                 memory_id=str(r.memory_id),
-                label=label_views.get(str(r.memory_id)),
+                label=None if mirrored else label_views.get(str(r.memory_id)),
                 memory_type=r.memory_type,
                 confidence=r.confidence,
                 version=r.version,
@@ -652,13 +645,18 @@ async def _handle_memory_list(
                 instruction_refs=refs.get(str(r.memory_id), []),
                 fact_scope_label=person_label(input.org, r.tags, r.actor),
             )
-            for r, (pv, pcut) in ((r, _preview_for_list(r, preview_chars)) for r in rows)
+            for r, mirrored, (pv, pcut) in (
+                (r, _row_ref(r) in per_item, _preview_for_list(r, preview_chars)) for r in rows
+            )
         ],
         truncated=truncated,
         rows_read=rows_read,
+        next_mirror_cursor=mirror_cursor,
     )
+    if mode == "ask" and leg is not None:
+        out.applied.append(_not_folded())
     pairs = list(zip(out.entries, rows, strict=True))
-    await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
+    await _page_trust(input, pairs)
     await mark_protected(input.org, pairs)
     if code_states:
         set_states(out.entries, await read_states("memory.list", input.org, rows))
@@ -667,6 +665,16 @@ async def _handle_memory_list(
             input.org, input.namespace, pairs, narrowed=scope.narrowed, by=input._marks_by
         )
     return _project_entries(out, keep)
+
+
+async def _page_trust(input: MemoryListInput, pairs: list[tuple[_MemoryListEntry, Any]]) -> None:
+    """Set the trust fields of a page's entries (`apply_page_trust`), with no check flags
+    on a per-item decision: a list reads no quoted document, so none of its words is known
+    said in the item it governs from (`decision_mirror.withhold_words`)."""
+    await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
+    for entry, _row in pairs:
+        if entry.access:
+            decision_mirror.withhold_words(entry)
 
 
 # The private notes the first page of a team's list carries; `private_to` reads the rest.
@@ -916,6 +924,316 @@ async def _shadow_version(input: MemoryListInput, label: label_scope.LabelScope)
     if not shadows:
         return 0
     return await memory_repo.namespace_version(input.org, shadows[0])
+
+
+def _list_filters(
+    input: MemoryListInput,
+    tag_filter: TagFilter | None,
+    decision_filter: DecisionFilter | None,
+    served: ServedFlags,
+    ids: MemoryIdFilter,
+    scope: ReadFilters,
+) -> dict[str, Any]:
+    """The filters both legs of a recency list read with: the namespace's rows and, folded
+    in, its per-item decisions (`_per_item_leg`)."""
+    return {
+        "memory_type": input.memory_type or None,
+        "key_prefix": input.prefix or None,
+        "source_trace": input.source_trace or None,
+        "tag_filter": tag_filter,
+        "contains": input.contains or None,
+        "decision_filter": decision_filter,
+        "pinned_only": input.pinned_only,
+        "conflicted_only": input.conflicted_only,
+        "undecided_only": input.undecided_only,
+        "deleted_only": input.deleted_only,
+        "order_by": "created_at_desc",
+        "include_tombstoned": input.include_tombstoned,
+        "preview": True,  # The stored 2 KB preview, not the value
+        **served,
+        **ids,
+        "scope": scope,
+        "own_kept": per_item_scope.current().own_kept,
+    }
+
+
+async def _list_legs(
+    input: MemoryListInput,
+    identity: Any,
+    mode: _PerItemMode | None,
+    filters: Mapping[str, Any],
+) -> tuple[list[Any], _Leg | None]:
+    """The namespace's `limit + 1` rows, the one past the page telling it truncated, read
+    beside the leg of its per-item decisions (`_per_item_leg`) from the position its
+    `mirror_cursor` carries, the first to fail cancelling the other; neither for a list
+    that asks for the counts alone. A cursor not issued for the request is refused before
+    either read."""
+    import server.memory.store as memory_repo
+
+    if input.count_only:
+        return [], None
+    start = _mirror_position(input) if mode is not None else 0
+    # `gather_or_cancel` takes awaitables of one type: the results are typed apart.
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        memory_repo.list_by_namespace(
+            identity, limit=input.limit + 1, offset=input.offset, **filters
+        ),
+        _per_item_leg(input, mode, filters, start),
+    )
+    rows: list[Any]
+    leg: _Leg | None
+    rows, leg = await gather_or_cancel(*reads)
+    return rows, leg
+
+
+class _ListPage(NamedTuple):
+    """A recency list's page: its rows, whether more follow, the namespace's rows it read,
+    the per-item decisions among them (`_row_ref`) and the cursor the next page reads them
+    on from (None when it folds none in)."""
+
+    rows: list[Any]
+    truncated: bool
+    rows_read: int
+    per_item: frozenset[tuple[str, str]] = frozenset()
+    mirror_cursor: str | None = None
+
+
+def _row_ref(row: Any) -> tuple[str, str]:
+    """A listed row's store and id: a kept per-item decision a widening moved into the
+    namespace keeps its id there while its copy in the mirror waits for its purge."""
+    return str(row.namespace), str(row.memory_id)
+
+
+async def _list_page(input: MemoryListInput, rows: list[Any], leg: _Leg | None) -> _ListPage:
+    """The page of the namespace's `limit + 1` rows `rows`, with the per-item decisions of
+    `leg` folded in by the list's order (`decision_mirror.fold`) when it read some, the
+    mirror read on past a leg of refused decisions the page took whole
+    (`decision_mirror.reads_on`)."""
+    if leg is None or not leg.folds:
+        return _ListPage(rows[: input.limit], len(rows) > input.limit, min(len(rows), input.limit))
+    mirror_leg = leg.mirror
+    folded = _fold(input, rows, mirror_leg)
+    while leg.read_on is not None and decision_mirror.reads_on(mirror_leg, folded):
+        mirror_leg = await leg.read_on(mirror_leg)
+        folded = _fold(input, rows, mirror_leg)
+    return _ListPage(
+        folded.rows,
+        folded.more,
+        folded.collection_read,
+        frozenset(_row_ref(folded.rows[i]) for i in folded.per_item),
+        _mirror_cursor(input, leg.start + folded.mirror_read),
+    )
+
+
+def _fold(
+    input: MemoryListInput, rows: list[Any], mirror_leg: decision_mirror.Leg[Any]
+) -> decision_mirror.Folded[Any]:
+    """The namespace's rows `rows` and the mirror's `mirror_leg` merged into a page by the
+    list's order (`decision_mirror.fold`)."""
+    return decision_mirror.fold(
+        rows,
+        mirror_leg.rows,
+        mirror_leg.full,
+        lambda r: str(r.memory_key) in mirror_leg.admitted,
+        input.limit,
+        lambda r: r.created_at,
+    )
+
+
+# How a recency list of the present takes its namespace's per-item decisions
+# (`_per_item_mode`).
+_PerItemMode = Literal["fold", "ask", "count"]
+
+
+def _per_item_mode(input: MemoryListInput) -> _PerItemMode | None:
+    """How a recency list of the present takes the per-item decisions of its namespace's
+    mirror: `fold` with `include_per_item: true` and a `mirror_cursor`; `ask` with the
+    option and no `mirror_cursor`, which folds none in and names the field in `applied`;
+    `count` under a scope that counts what it leaves out. None for any other list: kept,
+    deleted, tombstoned, private, of another type, or one that neither asks nor counts."""
+    if input.kept_only or input.deleted_only or input.include_tombstoned or input.private_to:
+        return None
+    if input.memory_type not in (None, "decision"):
+        return None
+    scope = per_item_scope.current()
+    if scope.items is per_item_scope.Items.ADMITTED:
+        return "fold" if input.mirror_cursor is not None else "ask"
+    return "count" if scope.counts else None
+
+
+@dataclass(frozen=True)
+class _Leg:
+    """A recency list's read of its namespace's mirror, which holds the per-item decisions:
+    with `folds`, the bounded read of them (`mirror`, `decision_mirror.read_leg`) from the
+    position `start` in the list's order, and how to read on past it
+    (`decision_mirror.read_on`); otherwise none, the list having counted them or folded
+    none in."""
+
+    folds: bool
+    mirror: decision_mirror.Leg[Any] = decision_mirror.Leg()
+    start: int = 0
+    read_on: Callable[[decision_mirror.Leg[Any]], Awaitable[decision_mirror.Leg[Any]]] | None = (
+        field(default=None, compare=False)
+    )
+
+
+async def _per_item_leg(
+    input: MemoryListInput, mode: _PerItemMode | None, filters: Mapping[str, Any], start: int
+) -> _Leg | None:
+    """The leg of a recency list of the present (`mode`) over its namespace's per-item
+    decisions: at most `leg_size(limit)` of them, read with the list's `filters` from the
+    position `start` and admitted in one check (`decision_mirror.read_leg`). Under a scope
+    that counts, the decisions of the leg the caller is admitted to are counted as left
+    out (`per_item_scope.note_left_out`), so a caller admitted to none answers as for a
+    namespace without them. None for a list of no mode, and for one that does not fold
+    in a namespace with no live mirror read through its items. A list that folds none in
+    never fails on the leg: a failed read leaves its count unstated
+    (`per_item_scope.note_uncounted`)."""
+    if mode is None:
+        return None
+    if mode == "fold":
+        return await _read_leg(input, mode, filters, start)
+    try:
+        return await _read_leg(input, mode, filters, start)
+    except Exception as e:  # noqa: BLE001 — a list serves its rows whatever it left out
+        log.warning(
+            "per-item decisions of %s/%s left out uncounted: %s",
+            log_value(input.org),
+            log_value(input.namespace),
+            error_summary(e),
+        )
+        per_item_scope.note_uncounted()
+        return None
+
+
+async def _read_leg(
+    input: MemoryListInput, mode: _PerItemMode, filters: Mapping[str, Any], start: int
+) -> _Leg | None:
+    """`_per_item_leg`'s read, which raises what a read of the mirror raises. A list that
+    folds always answers a leg, an empty one where there is no mirror or its caller's plan
+    binds no source, so its cursor does not tell a namespace with per-item decisions apart
+    from one without."""
+    import server.memory.store as memory_repo
+
+    folds = mode == "fold"
+    counts = not folds and per_item_scope.current().counts
+    if counts:
+        # Counted whatever matched, so the answer's entry says nothing of the mirror.
+        per_item_scope.note_left_out()
+    mirror = await decision_mirror.item_mirror(input.org, input.namespace)
+    if not mirror:
+        return _Leg(True, start=start) if folds else None
+    if mode == "ask" and not counts:
+        return _Leg(folds=False)
+    identity = memory_repo.Identity(
+        org=input.org,
+        namespace=mirror,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+    )
+
+    # Only decisions are folded in, so no other row of the mirror takes a place in the read.
+    decisions = {**filters, "memory_type": "decision"}
+
+    async def read(skip: int, n: int) -> Sequence[Any]:
+        """`n` decisions past the first `skip` from `start`."""
+        return await memory_repo.list_by_namespace(
+            identity, limit=n, offset=start + skip, **decisions
+        )
+
+    def key_of(row: Any) -> str:
+        return str(row.memory_key)
+
+    leg = await decision_mirror.read_leg(
+        input.org,
+        input.namespace,
+        mirror,
+        input.limit,
+        partial(read, 0),
+        key_of,
+        counting=not folds,
+    )
+    if not folds:
+        per_item_scope.note_left_out(rows=len(leg.admitted))
+        return _Leg(folds=False)
+
+    async def read_on(past: decision_mirror.Leg[Any]) -> decision_mirror.Leg[Any]:
+        return await decision_mirror.read_on(
+            input.org, input.namespace, mirror, partial(read, len(past.rows)), key_of, past
+        )
+
+    return _Leg(True, leg, start, read_on)
+
+
+def _not_folded() -> Applied:
+    """The `applied` entry of a list that asked for its namespace's per-item decisions with
+    no `mirror_cursor`: none was folded in, and a pager that sends `mirror_cursor` gets
+    them."""
+    return Applied(field="mirror_cursor", requested=None, served=None, reason="per_item_not_folded")
+
+
+# What a list's position in its namespace's per-item decisions is sealed for.
+_MIRROR_POSITION: Final = "memory.list mirror position"
+# The fields of a list that choose none of its rows (its page, its reply's shape, the
+# per-item option, the run): a mirror cursor reads back whatever they are.
+_UNBOUND_FIELDS: Final = frozenset(
+    {
+        "limit",
+        "offset",
+        "mirror_cursor",
+        "count_only",
+        "preview_chars",
+        "fields",
+        "known_version",
+        "include_per_item",
+        "run_id",
+        "reply_chars",
+        "reply_offset",
+        "reply_item_offset",
+        "reply_set",
+    }
+)
+
+
+def _mirror_scope(input: MemoryListInput) -> tuple[str, str, str]:
+    """What a list's mirror cursor is bound to: the op, the caller and a digest of every
+    other field of the request that is not at its default, so it reads back only for the
+    caller and the filters it was issued for. A position read under other filters would
+    tell how many rows they matched, refused ones included. A field at its default
+    chooses as an unsent one does, so a build that adds a field with a default reads the
+    cursors of the build before it, and they read its own."""
+    auth = current_auth()
+    chosen = input.model_dump(mode="json", exclude=set(_UNBOUND_FIELDS), exclude_defaults=True)
+    return ("memory.list mirror", auth.subject if auth else "", filters_digest(chosen))
+
+
+def _mirror_cursor(input: MemoryListInput, position: int) -> str:
+    """The cursor a list's next page reads its namespace's per-item decisions on from:
+    `position`, the mirror rows read so far, refused ones included, sealed at a fixed
+    width, so neither its text nor its length tells the position."""
+    return encode_bound_key(_mirror_scope(input), seal_handle(_MIRROR_POSITION, f"{position:012d}"))
+
+
+def _mirror_position(input: MemoryListInput) -> int:
+    """The position a list reads its namespace's per-item decisions from: 0 for a first
+    page (`mirror_cursor` '' or unset), else the one its cursor carries. A cursor issued
+    for another caller or other filters, or not issued here, is the caller's error (422)."""
+    if not input.mirror_cursor:
+        return 0
+    try:
+        position = open_sealed(
+            _MIRROR_POSITION, decode_bound_key(input.mirror_cursor, _mirror_scope(input))
+        )
+    except ValidationError:
+        position = None
+    if position is None or not position.isdigit():
+        raise ValidationError(
+            "mirror_cursor is not one memory.list answered for this request; read the first "
+            "page with mirror_cursor ''",
+            reason="bad_cursor",
+        )
+    return int(position)
 
 
 async def _served_by_authority(

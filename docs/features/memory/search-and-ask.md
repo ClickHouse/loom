@@ -564,6 +564,21 @@ facts they found to the ones those replaced, one step back and for at most half 
 up. `retrieval_confidence` compares the first hit with the next one that did not move up.
 `memory.ask` serves the replaced facts its own search finds.
 
+Without `include_superseded`, a retired name still leads to what holds now. When the query
+uses a specific name (a flag, a variable, a path, a command, a tool or a product) that no
+memory found mentions, `memory.search` and `loom_search` look for replaced facts that do and
+serve the live fact at the end of each one's chain, up to four links on. Such a hit names the
+replaced key in `matched_via_superseded`, and its `similarity` is at least that of the
+replaced text. The replaced fact itself is not served. At most three facts join a page this
+way, in its free places or else its last ones, up to half of `top_k`; a memory the query
+names itself keeps its place. Both facts must pass the caller's read scope, label checks,
+date window and `reviewed_only` requirement. The result filters `exclude_keys` and
+`min_body_chars` apply to the live fact. A later page checks the replaced fact again.
+A caller who may no longer read it gets the live fact without
+`matched_via_superseded` and without the similarity the replaced text gave it.
+`recipe: "fast"` leaves the step out, and `loom_search` does not take it for the decisions
+it adds from the scoped repository's namespace.
+
 A value its writer rewrote under the same key leaves no such row:
 [`memory.history`](./history-and-provenance.md#versions-memoryhistory) lists each version
 of the key. For what held on a day, send `as_of`, with `include_superseded: true` when the

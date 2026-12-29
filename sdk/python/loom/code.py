@@ -30,7 +30,7 @@ from loom.file_selection import (
     preview_request,
     shortlist,
 )
-from loom.file_sources import DeferredSources, SourceCatalog, check_classes
+from loom.file_sources import DeferredSources, SourceCatalog, _digest, check_classes
 from loom.pointers import DEFAULT_POINTERS, block_for, search_request
 
 if TYPE_CHECKING:
@@ -261,7 +261,12 @@ class CodeClient:
                 paths = await sources._check_preview(query, scope["org"], namespace, preview)
             else:
                 paths = sources._check_preview(query, scope["org"], namespace, preview)
-        return FileSelection(None, definition, preview, paths, _namespace=namespace)
+        request = None
+        if not paths and definition is None and len(query) <= 256 and query.isprintable():
+            request = scope["org"], _digest(query)
+        return FileSelection(
+            None, definition, preview, paths, _namespace=namespace, _request=request
+        )
 
     async def pointer_block(
         self,

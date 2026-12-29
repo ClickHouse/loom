@@ -659,6 +659,7 @@ async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import document_parses as P
 
     await P.currency(ORG, [(NS, "doc://a")], ch=ch)
+    await P.link_targets(ORG, {(NS, "doc://a"): ("sha", 1)}, links_since=4, ch=ch)
     await P.page_parses(ORG, {(NS, "doc://a"): ("sha", 1)}, warnings=True, ch=ch)
     await P.decisions_behind_page(ORG, None, batch=200, version=6, ch=ch)
     await P.decisions_behind_page(ORG, (NS, "doc://a"), batch=200, version=6, ch=ch)
@@ -1172,6 +1173,9 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # The copy at one address, as a put reads it: whether its chunks are live.
     await sources.document_at(ORG, NS, f"source-doc:{item.source_id}:" + "a" * 64, ch=ch)
+    # The threads a mail source holds, by mailbox, as its acknowledgement shows them: one
+    # statement over the source's key range, grouped by the mailbox each thread names.
+    await sources.count_mailbox_threads(ORG, NS, item.source_id, ch=ch)
     # The copies at a batch's addresses, as a put_batch reads them, the addresses sent as
     # an external table.
     await sources.documents_at(

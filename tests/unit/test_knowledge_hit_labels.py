@@ -10,6 +10,7 @@ from collections.abc import Iterable
 
 import pytest
 
+from server.auth import audience_label
 from server.core import label_scope
 from server.core.evidence import TextRange
 from server.knowledge.api.models_discussion import DiscussionDocument, Turn
@@ -137,6 +138,29 @@ async def test_hits_are_labelled_from_where_their_rows_are_stored(asked: list[se
     assert [h["namespace"] for h in served] == ["c", "c"]
     assert [h["_meta"]["ifc"]["audience_label"] for h in served] == ["labelled", "members"]
     assert "~derived" not in str(served)
+
+
+async def test_an_item_served_from_an_admitted_copy_is_noted_as_its_label_names_it(
+    asked: list[set[str]],
+) -> None:
+    """A hit by its ref and a fetched document by its address, each under the namespace the
+    reply names; a copy the read did not admit, and a namespace's own row, are not noted."""
+    admitted, refused, own = _hit("hall"), _hit("hall"), _hit("hall")
+    admitted.ref, refused.ref, own.ref = "doc:1", "doc:2", "doc:3"
+    admitted._stored_at, refused._stored_at = (MIRROR, "a#1"), (MIRROR, "b#1")
+    fetched, other = (
+        KnowledgeGetOutput(found=True, source_uri=uri, namespace="hall") for uri in ("a", "b")
+    )
+    with audience_label.watch_admitted_items() as served:
+        audience_label.note_admitted_copy((MIRROR, "a#1"))
+        await item_labels.label_hits(ORG, [admitted, refused, own])
+        await item_labels.label_answer(ORG, fetched, MIRROR, "a#1")
+        await item_labels.label_answer(ORG, other, MIRROR, "b#1")
+        assert served == {("hall", "doc:1"), ("hall", "a")}
+        # Another source's copy of the same passage, which the read did not admit.
+        refused.ref = "doc:1"
+        await item_labels.label_hits(ORG, [refused, admitted])
+    assert served == {("hall", "a")}
 
 
 async def test_labelling_keeps_whether_a_program_wrote_a_cited_passage(

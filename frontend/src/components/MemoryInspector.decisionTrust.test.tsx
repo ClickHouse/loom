@@ -5,6 +5,7 @@ import type { DecisionConfirmation, MemoryDetail, MyNamespaceEntry, WhoAmI } fro
 import { CURRENT_LABEL, compareLabel, versionLabel } from "../lib/pastTimeWords";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
+import { PER_ITEM_BADGE, PER_ITEM_TIP } from "./DecisionTrust";
 import { MemoryInspector } from "./MemoryInspector";
 
 // A decision in the drawer: where it came from beside its type, who said its outcome under
@@ -171,6 +172,21 @@ describe("MemoryInspector decision trust", () => {
     expect(screen.getByText("Said by Ben · 12:34 into the recording · Nov 3, 2026, 14:12 UTC")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open recording" })).toHaveAccessibleDescription("then go to 12:34");
     expect(screen.queryByText(BANNER)).toBeNull();
+  });
+
+  // Fails when a decision only its item's list admits reads like one every reader of the
+  // namespace reads, or says so by colour alone.
+  it("badges a per-item decision in words, with the tooltip that says who reads it", async () => {
+    vi.mocked(getMemory).mockResolvedValue({ ...DECISION, access: "per_item" });
+    await open();
+    const badge = screen.getByText(PER_ITEM_BADGE).closest<HTMLElement>("[role=note]");
+    expect(badge).not.toBeNull();
+    badge?.focus();
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(PER_ITEM_TIP);
+    cleanup();
+    vi.mocked(getMemory).mockResolvedValue(DECISION);
+    await open();
+    expect(screen.queryByText(PER_ITEM_BADGE)).toBeNull();
   });
 
   it("marks the quote's flagged words and lists its check flags under it", async () => {

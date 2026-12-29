@@ -49,7 +49,7 @@ from server.auth import machines
 from server.auth.context import current_auth
 from server.core import ch_params, leases
 from server.core.background import bounded_gather
-from server.core.ch import get_client
+from server.core.ch import decision_reads, get_client
 from server.core.datetimes import (
     as_aware_utc,
     naive_utc_now_ms,
@@ -72,7 +72,7 @@ from server.knowledge.api.models_decision_strata import (
     SampleRuleIn,
     SourceFigures,
 )
-from server.knowledge.app import copy_freshness, item_links_read
+from server.knowledge.app import copy_freshness, item_links_read, source_windows
 from server.knowledge.app.document_reads import copy_name, known_documents
 from server.knowledge.domain import addresses, rolling
 from server.knowledge.domain import decision_strata as ds
@@ -191,11 +191,14 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
         rule = resolve_rule(input.rule or SampleRuleIn(), [s.name for s in sources])
         # An assigned source's switch is in its controls row.
         controls = await read_controls(org, namespace, [s.name for s in sources if is_assigned(s)])
+        windows = await source_windows.windows(sources)
         mining = [
             s.name
             for s in sources
             if drawn_from(
-                s, mining_json_of(controls.get(s.name), kind=s.kind, source_id=s.source_id)
+                s,
+                windows[s.source_id],
+                mining_json_of(controls.get(s.name), kind=s.kind, source_id=s.source_id),
             )
             and (not rule.sources or s.name in rule.sources)
         ]
@@ -205,13 +208,13 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
     return await get(input, rows[0])
 
 
-def drawn_from(src: KnowledgeSource, mining_json: str) -> bool:
-    """A source whose items a stratum draws, as `rule_text` states it: one that is not
-    rolling (`rolling.rolling_of`), and either the miner mines it (`mining.mines`, with
-    `mining_json`, its stored mining options) or it is mirrored, so the per-item
-    documents a mirror holds are measured too. A rolling copy's expiry would take its
-    labels with it."""
-    return rolling.rolling_of(src) is None and (
+def drawn_from(src: KnowledgeSource, window: rolling.Rolling | None, mining_json: str) -> bool:
+    """A source whose items a stratum draws, as `rule_text` states it: one under no window
+    (`window`, its own as `source_windows.window` reads it), and either the miner mines it
+    (`mining.mines`, with `mining_json`, its stored mining options) or it is mirrored, so
+    the per-item documents a mirror holds are measured too. A rolling copy's expiry would
+    take its labels with it."""
+    return window is None and (
         mines(src, mining_json) or src.access == source_rules.MIRRORED_ACCESS
     )
 
@@ -676,7 +679,7 @@ async def _read(org: str, namespace: str, task_id: str) -> _Read:
         store.progress(org, namespace, task_id), store.stored_report(org, namespace, task_id)
     )
     items = [r for r in rows if r["row_kind"] == "item"]
-    precision = [review_ref(r) for r in items if r["item_kind"] == "precision"]
+    precision = [review_ref(namespace, r) for r in items if r["item_kind"] == "precision"]
     live, reviews = await asyncio.gather(
         item_heads(org, items), decision_sample.reviews(org, precision)
     )
@@ -699,7 +702,7 @@ async def get(
         rule=wire_rule(rule),
         rule_text=rule_text(rule),
         drawn_at=_drawn_at(row),
-        origins=_progress(rule, read),
+        origins=_progress(rule, input.namespace, read),
         public_default_origins=list(RELEASED_DEFAULT_ORIGINS),
     )
     if read.report is not None:
@@ -727,7 +730,7 @@ def _with_report(out: DecisionSampleOutput, stored: Mapping[str, Any]) -> None:
     out.reported_at = as_aware_utc(stored["ts"])
 
 
-def _progress(rule: SampleRule, read: _Read) -> dict[str, OriginProgress]:
+def _progress(rule: SampleRule, namespace: str, read: _Read) -> dict[str, OriginProgress]:
     """Per origin of the rule: what was drawn, what the draw found short of the rule, how
     far labelling and review got, and the items whose address holds no live document the
     caller's read serves now."""
@@ -738,7 +741,7 @@ def _progress(rule: SampleRule, read: _Read) -> dict[str, OriginProgress]:
         p = out.setdefault(r["origin"], OriginProgress())
         if r["item_kind"] == "precision":
             p.precision_drawn += 1
-            review = read.reviews.get(review_ref(r))
+            review = read.reviews.get(review_ref(namespace, r))
             p.precision_reviewed += review is not None and review.outcome != "pending"
         elif r["set_id"] == r["item_id"]:
             p.documents_drawn += 1
@@ -812,11 +815,12 @@ async def admitted(org: str, namespace: str, items: Sequence[Mapping[str, Any]])
             copies[(_served_at(r), copy)].append(item_id)
         else:
             own[(str(r["item_namespace"]), str(r["source_uri"]))].append(item_id)
-    shown = await documents.admitted_at(org, await copy_freshness.kept_at(org, own))
-    out = {i for key in shown for i in own[key]}
-    if copies:
-        known = await known_documents(org, namespace, list(copies), publish=True)
-        out.update(i for key in known for i in copies[key])
+    with decision_reads():
+        shown = await documents.admitted_at(org, await copy_freshness.kept_at(org, own))
+        out = {i for key in shown for i in own[key]}
+        if copies:
+            known = await known_documents(org, namespace, list(copies), publish=True)
+            out.update(i for key in known for i in copies[key])
     return out
 
 
@@ -836,11 +840,11 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     precision = [r for r in items if r["item_kind"] == "precision"]
     (heads, scored), reviews = await asyncio.gather(
         _live_and_scored(org, namespace, rows, items),
-        decision_sample.reviews(org, [review_ref(r) for r in precision]),
+        decision_sample.reviews(org, [review_ref(namespace, r) for r in precision]),
     )
     # A review stands on the decision, not on the document it was first said in, so a
     # decision whose document is gone counts while its review stands.
-    reviewed = [_reviewed(r, reviews[review_ref(r)]) for r in precision]
+    reviewed = [_reviewed(r, reviews[review_ref(namespace, r)]) for r in precision]
     by_origin = ds.report_figures(reviewed, scored.labelled, scored.lineage, rule.origins)
     by_source = ds.source_figures(reviewed, scored.recalled)
     reported = {
@@ -861,9 +865,11 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     return await get(input, row, read=_Read(rows, heads.keys(), reviews, reported))
 
 
-def review_ref(row: Mapping[str, Any]) -> tuple[str, str]:
-    """Where a sampled decision's review is read: its storing namespace and memory id."""
-    return str(row["item_namespace"]), str(row["memory_id"])
+def review_ref(namespace: str, row: Mapping[str, Any]) -> tuple[str, str]:
+    """Where a sampled decision's review is read: the task's namespace and the decision's
+    memory id. No token writes a mirror, so a mined decision is always the task's
+    namespace's even when its document was drawn from a mirror."""
+    return namespace, str(row["memory_id"])
 
 
 def _reviewed(row: Mapping[str, Any], review: decision_sample.Review) -> ds.Reviewed:

@@ -125,8 +125,7 @@ def test_a_raise_is_always_above_the_mean_probes_until_every_list() -> None:
 # -- the exact top 10 on clickhouse-local ----------------------------------------------------
 
 
-class Shard(leg.Shard):
-    TABLES = (*leg.Shard.TABLES, "metering")
+Shard = leg.Shard
 
 
 @pytest.fixture
@@ -615,7 +614,15 @@ def _truth_rows(docs: Sequence[int], *, ranked: int = 100) -> list[dict[str, Any
 def _stats_rows(rows: int, readable: int) -> list[dict[str, Any]]:
     """A slice's plan statement's row: its code rows and the caller's readable ones."""
     return [
-        {"ns_id": NS, "gens": [], "probes": 0, "cleared": 0, "rows": rows, "readable": readable}
+        {
+            "ns_id": NS,
+            "gens": [],
+            "probes": 0,
+            "cleared": 0,
+            "rows": rows,
+            "readable": readable,
+            "unembedded": 0,
+        }
     ]
 
 

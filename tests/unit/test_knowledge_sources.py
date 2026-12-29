@@ -728,6 +728,30 @@ def test_list_answers_the_pending_purge_of_a_source_it_no_longer_lists(
         assert out.sources[0].sync.revocation is not None
 
 
+# Fails when a list reads the namespace's sources or their sync states from a replica
+# behind the caller's own change of one: the dashboard reads a list right after each change
+# of a source's items or channels, and draws what the list answers.
+def test_a_list_reads_the_sources_and_their_sync_states_sequentially(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    reads: list[tuple[str, bool]] = []
+    list_sources, read_states = fake.list_sources, fake.read_states
+
+    async def listed(org: str, ns: str) -> list[KnowledgeSource]:
+        reads.append(("sources", sequential_reads_active()))
+        return await list_sources(org, ns)
+
+    async def states(org: str, ns: str, names: dict[str, str], **kw: Any) -> dict[str, Any]:
+        reads.append(("states", sequential_reads_active()))
+        return await read_states(org, ns, names, **kw)
+
+    monkeypatch.setattr(fake, "list_sources", listed)
+    monkeypatch.setattr(fake, "read_states", states)
+    asyncio.run(app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS)))
+    assert reads[:2] == [("sources", True), ("states", True)]
+
+
 def test_list_and_inspect_return_config_and_sync_never_the_credential(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

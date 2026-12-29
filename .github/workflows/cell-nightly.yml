@@ -79,10 +79,11 @@ jobs:
   # and one reading a replica behind (tests/integration/test_governance_journal_load.py),
   # and removals with a replica stopped or killed
   # (tests/integration/test_governance_journal_replicas.py, whose three-replica case skips:
-  # the job starts two). Both run in one pytest session, which boots each stack's server
-  # once.
+  # the job starts two). Then sequentially consistent reads after a delete empties the last
+  # quorum part (tests/integration/test_quorum_parts_replicas.py). All run in one pytest
+  # session, which boots each stack's server once.
   governance-journal-load:
-    name: Governance journal on two replicas
+    name: Governance journal and quorum reads on two replicas
     needs: clickhouse
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -143,11 +144,12 @@ jobs:
           echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
       - name: Start two ClickHouse replicas
         run: docker compose -f dev/docker-compose.ch-replicas-2.yml up -d --wait
-      - name: Load each store for 10 minutes, then journal removals with a replica stopped or killed
+      - name: Load each store for 10 minutes, journal removals without a replica, read past an emptied part
         run: >-
           .venv/bin/python -m pytest -q -p no:cacheprovider -m replicated_ch
           tests/integration/test_governance_journal_load.py
           tests/integration/test_governance_journal_replicas.py
+          tests/integration/test_quorum_parts_replicas.py
       - name: Stop the replicas
         if: always()
         run: docker compose -f dev/docker-compose.ch-replicas-2.yml down -v

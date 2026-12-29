@@ -140,8 +140,8 @@ class ReviewEntry(BaseModel):
     # withdraw only: the review_id it undoes.
     withdraws: str = ""
     # correct only: `imported` or `external` when the version before or after the
-    # correction was copied from outside Loom, by that version's own class; '' otherwise,
-    # where the decision's class stands for the record.
+    # correction was copied from outside Loom, by that version's own class; '' otherwise.
+    # Over MCP `before` and `after` are fenced whatever class the record names.
     source_class: str = ""
 
     @classmethod

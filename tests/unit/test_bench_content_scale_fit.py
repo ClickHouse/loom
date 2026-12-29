@@ -1,7 +1,7 @@
 """bench/content_scale_fit.py: the shared-slope fit and its bootstrap over queries, a
 figure's interval at one size, the pooling rule for the generator, the planning line's
-raise, the generator's checks and the check that two sources share one slope. Pure: no
-server."""
+raise, the generator's checks, the check that two sources share one slope and the mean
+over a cell's draws. Pure: no server."""
 
 from __future__ import annotations
 
@@ -188,6 +188,16 @@ def test_generator_check_fails_calibration_at_the_held_out_size_and_bad_predicti
     assert not fits.passed([])
 
 
+def test_the_filtered_figures_are_checked_alone_with_no_calibration_check() -> None:
+    low, high = fits.FILTERED_FIGURES
+    predictions = [_prediction(low, 105.0), _prediction(high, 80.0)]
+
+    checks = fits.predicted_within(predictions, fits.FILTERED_FIGURES)
+
+    assert [(c.name, c.verdict) for c in checks] == [(low, "pass"), (high, "fail")]
+    assert checks[1].detail == "predicted 80, real 100 (90 to 110)"
+
+
 def test_a_figures_interval_brackets_it_and_leaves_undefined_resamples_out() -> None:
     records = np.asarray([0.8, 0.9, 1.0, 1.0, 0.7] * 20)
 
@@ -212,3 +222,16 @@ def test_same_slope_within_the_tolerance_over_the_same_sizes() -> None:
     assert fits.same_slope(_slope(0.50), _slope(0.56)).verdict == "fail"
     assert fits.same_slope(_slope(0.50), _slope(0.50, sizes=SIZES[:3])).verdict == "fail"
     assert fits.same_slope(_slope(0.50), _slope(None)).detail == "a source is not fit"
+
+
+def test_draws_mean_averages_a_figure_over_draws_that_share_their_queries() -> None:
+    # Two draws of three queries, each record a query's recall and rows after 2 probes.
+    first = np.asarray([[[0.5, 1.0], [10, 20]]] * 3, dtype=np.float32)
+    second = np.asarray([[[1.0, 1.0], [30, 60]]] * 3, dtype=np.float32)
+    records = np.stack([first, second], axis=1)
+    stat = fits.draws_mean(fits.rows_for_recall(0.95))
+
+    assert stat(records) == pytest.approx((20 + 30) / 2)
+    # A draw that never reaches the target leaves the cell's figure undefined.
+    never = np.asarray([[[0.5, 0.6], [10, 20]]] * 3, dtype=np.float32)
+    assert math.isinf(stat(np.stack([first, never], axis=1)))

@@ -137,7 +137,8 @@ async def update(
     `unfurl_alone`), for a namespace administrator, on a source that takes one (422
     `not_governable`), once every live replica writes controls and runs UNFURL_MIGRATION
     (503 `rollout_incomplete`). Written into the source's controls under the sources lease,
-    its other controls carried; a value the source already holds writes nothing."""
+    its other controls carried; a value the source already holds writes nothing, and
+    controls this build cannot read refuse the change (`stored_for_change`)."""
     from server.knowledge.app import source_controls, sources  # they import this module
 
     assert input.unfurl is not None  # the caller's branch
@@ -150,7 +151,7 @@ async def update(
     value = stored_value(input.unfurl)
     async with sources.sources_lease(src.org, src.namespace):
         fresh = await sources.fresh_under_lease(src, "knowledge.source.update")
-        stored = await source_controls.stored_controls(fresh)
+        stored = await source_controls.stored_for_change(fresh, "its unfurl option is unchanged")
         if stored.controls.unfurl_json != value:
             await source_controls.write_controls(
                 fresh,
