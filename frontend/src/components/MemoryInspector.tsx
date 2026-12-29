@@ -91,6 +91,7 @@ import {
   ConfirmationLabel,
   DecisionQuoteView,
   OriginBadge,
+  PerItemBadge,
   ReviewHistory,
   reviewNotice,
   RederivingBanner,
@@ -2462,6 +2463,7 @@ export function MemoryInspector({
                     {detail.memory_type === "decision" && detail.origin && (
                       <dd className="col-start-2 flex flex-wrap gap-1">
                         <OriginBadge origin={detail.origin} />
+                        <PerItemBadge access={detail.access} />
                         {/* A read whose reviews went unread says so where the actions sit. */}
                         {!reviewsUnreadHere && (
                           <ConfirmationLabel

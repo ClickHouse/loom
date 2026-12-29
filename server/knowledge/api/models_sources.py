@@ -86,13 +86,20 @@ from server.knowledge.domain.kinds.base import (
 )
 from server.knowledge.domain.kinds.gdrive import REFERENCE_MAX_CHARS
 from server.knowledge.domain.kinds.github import BOARD_RULE_CHARS, BOARD_RULES_MAX
+from server.knowledge.domain.kinds.mail import AutomatedSenders
 from server.knowledge.domain.kinds.notion import (
     UNSHARE_BOUND,
     UNSHARE_BOUND_MAX_S,
     UNSHARE_BOUND_MIN_S,
 )
 from server.knowledge.domain.link_checks import REPORT_GROUPS
-from server.knowledge.domain.mail_guard import ADDRESS_MAX, ATTESTATION_TEXT_MAX
+from server.knowledge.domain.mail_guard import (
+    ADDRESS_MAX,
+    ATTESTATION_TEXT_MAX,
+    SENDER_EXCLUSIONS_MAX,
+    AttachmentNames,
+    ExternalSenders,
+)
 from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
 from server.knowledge.domain.removal_request import MAX_REQUESTER
@@ -3184,6 +3191,8 @@ _DERIVATION = (
 
 
 MAILBOXES_MAX = 500  # not a setting: the wire bound; the deployment's is lower
+# An address or an `@domain` whose messages a mail source leaves out.
+SenderExclusion = Annotated[str, StringConstraints(min_length=3, max_length=ADDRESS_MAX)]
 _ATTESTATIONS = (
     "A person admin's attestations to add or replace, by address; others are kept. "
     "{address, withdraw: true} withdraws one, [] withdraws all. Each answers only a "
@@ -3198,6 +3207,54 @@ _CREDENTIAL_ACK = (
     "that reaches more than the named mailboxes. Sent only by a person holding admin on the "
     "namespace, over HTTP; null keeps it."
 )
+_SENDERS_GATED = (
+    " A change reaches a stored thread when the thread is next written: on a mirrored "
+    "source when the worker reads its list again, past half its permission_lag_bound_s; "
+    "on another, when the thread changes upstream. Taken only once every live process "
+    "reads the sender fields (503 OVERLOADED `rollout_incomplete`)."
+)
+_EXTERNAL_SENDERS = (
+    "How a mail source treats a sender outside the org's verified domains: `include` keeps "
+    "the message, `omit_bodies` keeps its turn (sender, time and link) with no body, "
+    "`exclude` leaves it out and counts it. Unless the terms in force say "
+    "`outside_bodies: allow`, `include` reads as `omit_bodies`, which "
+    "`external_senders_effective` shows. A deployment with no cell router verifies no "
+    "domain, so there every sender is outside. null keeps it (`include` for a new source)."
+    + _SENDERS_GATED
+)
+_SENDER_EXCLUSIONS = (
+    "Addresses or @domains whose messages a mail source leaves out, at most 500; a list "
+    "replaces the stored one, [] clears it, null keeps it." + _SENDERS_GATED
+)
+_AUTOMATED_SENDERS = (
+    "Whether a mail source keeps automated mail (auto-replies, delivery reports, mail from "
+    "a no-reply address, bulk mail nobody answered): `exclude` leaves it out and counts it. "
+    "null keeps it (`exclude` for a new source)." + _SENDERS_GATED
+)
+_ATTACHMENT_NAMES = (
+    "List attachment names and sizes in each message's turn; content is never read. null "
+    "keeps it (`on` for a new source)." + _SENDERS_GATED
+)
+_MAIL_TERMS_LINE = (
+    "Of a mail source: the line its card shows for its terms, how long copies are kept and "
+    "whether outside senders' bodies are stored, as the server words it; clients print it "
+    "unchanged."
+)
+_EXTERNAL_EFFECTIVE = (
+    "Of a mail source: the rule its outside senders are kept under, its `external_senders` "
+    "raised to `omit_bodies` from `include` unless the terms in force say "
+    "`outside_bodies: allow`."
+)
+# The sender fields as a mail source's card stores them, which list and inspect answer to
+# a namespace admin: `sender_exclusions` replaces the whole list, so an update reads it here.
+_STORED_TO_ADMIN = " As stored, to a namespace admin; absent otherwise."
+_EXTERNAL_STORED = "Of a mail source: its `external_senders`." + _STORED_TO_ADMIN
+_EXCLUSIONS_STORED = (
+    "Of a mail source: its `sender_exclusions`, in the order set, which an update replaces "
+    "whole; send this list with an entry added or removed to change one." + _STORED_TO_ADMIN
+)
+_AUTOMATED_STORED = "Of a mail source: its `automated_senders`." + _STORED_TO_ADMIN
+_ATTACHMENT_NAMES_STORED = "Of a mail source: its `attachment_names`." + _STORED_TO_ADMIN
 _MAILBOXES = (
     "The mailboxes or list archives a mail source reads, 1 to the deployment's "
     "LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. A mailbox whose "
@@ -3585,6 +3642,19 @@ class KnowledgeSourceEntry(BaseModel):
         default=None,
         description="Of a mail source, to a namespace admin: each mailbox it names with the "
         "guard's verdict as of the last check; absent otherwise.",
+    )
+    mail_terms_line: str | None = Field(
+        default=None, description=_MAIL_TERMS_LINE + " To a namespace admin; absent otherwise."
+    )
+    external_senders_effective: ExternalSenders | None = Field(
+        default=None,
+        description=_EXTERNAL_EFFECTIVE + " To a namespace admin; absent otherwise.",
+    )
+    external_senders: ExternalSenders | None = Field(default=None, description=_EXTERNAL_STORED)
+    sender_exclusions: list[str] | None = Field(default=None, description=_EXCLUSIONS_STORED)
+    automated_senders: AutomatedSenders | None = Field(default=None, description=_AUTOMATED_STORED)
+    attachment_names: AttachmentNames | None = Field(
+        default=None, description=_ATTACHMENT_NAMES_STORED
     )
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
     progress: KnowledgeSourceProgress | None = Field(default=None, description=PROGRESS_DESCRIPTION)
@@ -4566,10 +4636,12 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "mirrored or observed source, whose decisions only the people each item's list admits "
         "read. A person's connected account is never mined. Default unchanged; false stops "
         "mining from the next document and leaves the decisions already mined; true is "
-        "refused (BAD_CONFIG) for a person's connected account and a mirrored or observed "
-        "rolling gdrive source. A native rolling gdrive source is mined only once true is "
-        "sent for it, with a rolling_days window of at least 4 days: its decisions, confirmed "
-        "or not, and the rows derived from them are purged with the window. For a source "
+        "refused (BAD_CONFIG) for a person's connected account, a mirrored or observed "
+        "rolling gdrive source, and a mirrored source assigned to a worker whose terms in "
+        "force bound how long its copies are kept. A native rolling gdrive source is mined "
+        "only once true is sent for it, with a rolling_days window of at least 4 days: its "
+        "decisions, confirmed or not, and the rows derived from them are purged with the "
+        "window. For a source "
         "assigned to a worker, or a mirrored or observed one, it is sent with no other change "
         "but `mining`, by a namespace admin, and answers 503 rollout_incomplete until every "
         "Loom process mines it.",
@@ -4821,6 +4893,20 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     mailbox_credential_ack: bool | None = Field(
         None, description="Of a mail source, a card field: " + _CREDENTIAL_ACK
     )
+    external_senders: ExternalSenders | None = Field(
+        None, description="Of a mail source, a card field: " + _EXTERNAL_SENDERS
+    )
+    sender_exclusions: list[SenderExclusion] | None = Field(
+        None,
+        max_length=SENDER_EXCLUSIONS_MAX,
+        description="Of a mail source, a card field: " + _SENDER_EXCLUSIONS,
+    )
+    automated_senders: AutomatedSenders | None = Field(
+        None, description="Of a mail source, a card field: " + _AUTOMATED_SENDERS
+    )
+    attachment_names: AttachmentNames | None = Field(
+        None, description="Of a mail source, a card field: " + _ATTACHMENT_NAMES
+    )
     derivation: Literal["cancel", "resume"] | None = Field(
         None,
         description="Cancel the re-derivation of the source's stored items that a profile "
@@ -5004,6 +5090,16 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         exclude_if=lambda value: value is None,
         description="Of a mail source whose mail fields the call set: each mailbox with its "
         "verdict; left out otherwise.",
+    )
+    applied: list[Applied] = Field(
+        default_factory=list,
+        description="What the call stored that it did not ask for: an acknowledgement left "
+        "due, `collection_wide_ack` with reason acknowledgement_due, when a card edit names "
+        "a mailbox the mail source's acknowledgement does not cover, which withholds the "
+        "source from every reader until a person renews it, or before every live process "
+        "keeps acknowledgements leaves it due with no deadline. Only a card edit's stamp is "
+        "named: an item update that adds a root to an acknowledged source is not. [] when a "
+        "card edit stamped nothing.",
     )
     profile: ProfileAnswer | None = Field(
         default=None,
@@ -5570,6 +5666,19 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         description="Of a mail source, to a namespace admin: each mailbox it names with the "
         "guard's verdict as of the last check; absent otherwise.",
     )
+    mail_terms_line: str | None = Field(
+        default=None, description=_MAIL_TERMS_LINE + " To a namespace admin; absent otherwise."
+    )
+    external_senders_effective: ExternalSenders | None = Field(
+        default=None,
+        description=_EXTERNAL_EFFECTIVE + " To a namespace admin; absent otherwise.",
+    )
+    external_senders: ExternalSenders | None = Field(default=None, description=_EXTERNAL_STORED)
+    sender_exclusions: list[str] | None = Field(default=None, description=_EXCLUSIONS_STORED)
+    automated_senders: AutomatedSenders | None = Field(default=None, description=_AUTOMATED_STORED)
+    attachment_names: AttachmentNames | None = Field(
+        default=None, description=_ATTACHMENT_NAMES_STORED
+    )
     rate_budget: KnowledgeSourceRateBudget | None = Field(
         default=None,
         description="The source's declared upstream rate as stored, with nulls for none, "
@@ -6021,8 +6130,11 @@ class WorkerAssignFields(BaseModel):
         None,
         description="`namespace`: every reader of the namespace reads the copies. "
         "`mirrored`: each copy is read only by the readers its upload's access list admits, "
-        "through the namespace's mirror. Left out: `namespace` for a new source, and a held "
-        "source keeps its own access and its permission_lag_bound_s.",
+        "through the namespace's mirror. Left out: `mirrored` for a new mail source "
+        "(`shape: email_thread`), `namespace` for any other new source, and a held source "
+        "keeps its own access and its permission_lag_bound_s. A new mail source sent "
+        "`namespace`, and a held namespace source the call makes a mail source, need "
+        "`preview_sha256`.",
     )
     permission_lag_bound_s: int | None = Field(
         None,
@@ -6083,7 +6195,10 @@ class WorkerAssignFields(BaseModel):
         None,
         description="Whether decisions are mined from the copies; null on the first "
         "assignment takes the default for the source's origin, reported in `applied`, and on "
-        "a later change keeps the stored value.",
+        "a later change keeps the stored value. true is refused (BAD_CONFIG, the preview "
+        "too) for a mirrored source whose terms in force bound how long its copies are kept, "
+        "whose decisions would outlive them in the namespace's mirror; send null to keep the "
+        "stored value on such a source.",
     )
     collection_wide_ack: str | None = Field(
         default=None,
@@ -6099,13 +6214,23 @@ class WorkerAssignFields(BaseModel):
         + " A source that does not hold `none` takes it only from a person over HTTP (403 "
         "person_only). Left out, a held source keeps its own.",
     )
+    external_senders: ExternalSenders | None = Field(None, description=_EXTERNAL_SENDERS)
+    sender_exclusions: list[SenderExclusion] | None = Field(
+        None, max_length=SENDER_EXCLUSIONS_MAX, description=_SENDER_EXCLUSIONS
+    )
+    automated_senders: AutomatedSenders | None = Field(None, description=_AUTOMATED_SENDERS)
+    attachment_names: AttachmentNames | None = Field(None, description=_ATTACHMENT_NAMES)
     preview_sha256: str = Field(
         "",
         pattern=r"^([0-9a-f]{64})?$",
-        description="Required when the call widens who reads the copies (mirrored to "
-        "namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the "
-        "switch, which holds while the source's version, the access and the live grants made "
-        "on the namespace itself are unchanged. Ignored by the preview and by any other call.",
+        description="Required when the call widens who reads the copies: a switch from "
+        "mirrored to namespace, a new mail source sent `access: namespace`, or a held "
+        "namespace source the call makes a mail source. The preview_sha256 of "
+        "knowledge.source.worker_assign_preview for the same call, which holds while the "
+        "source's version (of a switch), the access and the live grants made on the "
+        "namespace itself are unchanged, and of a mail source its worker_subject, "
+        "profile_digest, mailboxes and sender fields. Ignored by the preview and by any "
+        "other call.",
     )
     modes: ModesField = None
     lag_bounds: LagBoundsField = None
@@ -6149,7 +6274,12 @@ class KnowledgeSourceWorkerAssignInput(PerItemInput, WorkerAssignFields, Audienc
     the namespace reads its copies, or with `access: mirrored` into the namespace's
     mirror, where each copy is read by the readers its upload's access list admits; a
     mirrored assignment answers 503 OVERLOADED `rollout_incomplete` until every live
-    process stores access lists. Another `access` switches a held source: its copies at
+    process stores access lists. A new mail source (`shape: email_thread`) sent no
+    `access` is mirrored, each thread read by its mailbox's delegates or members
+    (BAD_CONFIG `mirrored_sources_off` where mirrored sources are off); one sent
+    `access: namespace` widens that, so it needs the `preview_sha256` of its preview as
+    a switch to `namespace` does, and so does a held namespace source the call makes a
+    mail source. Another `access` switches a held source: its copies at
     the previous home are retired and its next turn, once they are gone, sends every
     document again to the new one. A switch to `mirrored` applies at once; a switch to
     `namespace` widens who reads the copies, so it needs the `preview_sha256` of
@@ -6198,6 +6328,16 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
         exclude_if=lambda value: value is None,
         description="Of a call that sends a mail field: each mailbox with the verdict decided "
         "now; left out otherwise.",
+    )
+    mail_terms_line: str | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description=_MAIL_TERMS_LINE + " Of a call that sends a mail field; left out otherwise.",
+    )
+    external_senders_effective: ExternalSenders | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description=_EXTERNAL_EFFECTIVE + " Of a call that sends a mail field; left out otherwise.",
     )
     switch: AccessSwitch = Field(
         "",
@@ -6283,9 +6423,11 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
         description="With a switch of a mirrored source: of `copies`, those whose access list "
         "is past the source's bound now; 0 otherwise.",
     )
-    # With a switch: the people who read the copies now (narrow) or will (widen), through
-    # grants on the namespace and its ancestors, each group expanded through its members,
-    # the count a collection-wide source's acknowledgement records; 0 with no switch.
+    # With a switch, a new mail source sent `access: namespace`, or a held namespace source
+    # the call makes a mail source: the people who read the copies now (narrow) or will
+    # (widen), through grants on the namespace and its ancestors, each group expanded
+    # through its members, the count a collection-wide source's acknowledgement records; 0
+    # otherwise.
     readers: int = 0
     losing_reach: list[str] = Field(
         default_factory=list,
@@ -6313,11 +6455,25 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
         description="Of a call that sends a mail field: each mailbox with the verdict decided "
         "now, as the assignment would answer it; left out otherwise.",
     )
+    mail_terms_line: str | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description=_MAIL_TERMS_LINE + " Of a call that sends a mail field, under the terms "
+        "the call sends, or else the card's; left out otherwise.",
+    )
+    external_senders_effective: ExternalSenders | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description=_EXTERNAL_EFFECTIVE + " Of a call that sends a mail field; left out otherwise.",
+    )
     preview_sha256: str = Field(
         "",
-        description="With a widening: send it with knowledge.source.worker_assign to confirm "
-        "the switch; '' otherwise. It covers the source, its version, the access it takes "
-        "and the live grants made on the namespace itself, never the counts.",
+        description="With a widening (a switch to namespace, a new mail source sent "
+        "`access: namespace`, or a held namespace source the call makes a mail source): "
+        "send it with knowledge.source.worker_assign to confirm the call; '' otherwise. It "
+        "covers the source (its id and version for a switch; of a mail source, its worker "
+        "subject, spec digest, mailboxes and sender fields), the access it takes and the "
+        "live grants made on the namespace itself, never the counts.",
     )
     paths: list[KnowledgeSourcePathOffer] = Field(
         default_factory=list,

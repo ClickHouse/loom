@@ -2569,11 +2569,16 @@ The panel has three tabs. The address records the open tab in `sources_tab`.
   repository document sets and the pushed sets follow. A namespace admin's cards add the
   spend over 30 days, the upstream rate and the card's lint findings, and **Edit card…**
   on a source's card; the tab shows only what the answer carries, so a reader sees what
-  the API answers them. When the Catalogue is empty, readers who can add a source see
-  **Show Sources**. It opens the Sources tab and moves focus there. Other readers see
-  who can add sources to the current namespace or collection. The tab omits these
-  instructions when adding sources is off, when the namespace or collection takes no new
-  sources, and until the Sources list has been read.
+  the API answers them. The server ignores the request for lint findings from a caller it
+  does not take as the namespace's admin, such as one whose admin grant it could not
+  verify. Once a source's card is shown, the tab then says "Lint findings show only to an
+  admin of this namespace, and this read did not confirm you as one. Refresh to ask
+  again." ("collection" in a collection). The tab offers such a caller no **Edit card…**
+  and no change to a composite read, since both need the admin grant. When the Catalogue
+  is empty, readers who can add a source see **Show Sources**. It opens the Sources tab
+  and moves focus there. Other readers see who can add sources to the current namespace
+  or collection. The tab omits these instructions when adding sources is off, when the
+  namespace or collection takes no new sources, and until the Sources list has been read.
   Past 20 pages of cards it says more exist and names `loom sources catalog`; a failed
   read shows the error with its request id, and a server without the catalogue has no
   Catalogue tab. A card with
@@ -2634,15 +2639,16 @@ applied move moves the focus to the **Contract** heading, reads the advice, the 
 with the Overview's tier and the Sources list again.
 
 **Edit card…**, at the end of the Overview's card for the place's administrator and on a
-source's card in the Catalogue, opens one dialog for every text field of the card: the
-description (500 characters), up to 8 tags, the authority grade, the examples as a JSON
-list (a parse error names its line and column), **Archived on** and **Preferred
-sources**, and each item's description and, on a channel, its tags, in pages of 50 with a
-filter. The items are the card's own, so a followed channel has its row. Save sends only
-the changed fields in one call. A refusal of the card lint shows the server's sentence
-and each finding, and nothing is saved; advice is shown before the dialog closes. When
-a server a release behind ignores a field, the dialog names it ("Saved without the
-authority grade. Try again after the upgrade.") and stays open.
+source's card in the Catalogue when the server answers its reader as that administrator,
+opens one dialog for every text field of the card: the description (500 characters), up
+to 8 tags, the authority grade, the examples as a JSON list (a parse error names its line
+and column), **Archived on** and **Preferred sources**, and each item's description and,
+on a channel, its tags, in pages of 50 with a filter. The items are the card's own, so a
+followed channel has its row. Save sends only the changed fields in one call. A refusal
+of the card lint shows the server's sentence and each finding, and nothing is saved;
+advice is shown before the dialog closes. When a server a release behind ignores a field,
+the dialog names it ("Saved without the authority grade. Try again after the upgrade.")
+and stays open.
 
 In **Access**, **Explain access** takes an item (its address as its source names it) and a
 person (an email or a sign-in subject), and says whether that person can read the item

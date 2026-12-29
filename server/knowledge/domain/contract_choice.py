@@ -141,13 +141,20 @@ def parse_bounds(raw: str) -> dict[ClockName, int]:
 
 
 def parse_terms(raw: str) -> Terms | None:
-    """Stored terms that are set; None for a value that cannot be read."""
+    """Stored terms that are set; None for a value that cannot be read. An
+    `outside_bodies` this build does not know reads as `deny`, so it never loosens."""
     stored = _object(raw) or {}
     storage = next((s for s in _STORAGES if s == stored.get("storage")), None)
     days, note = _bound(stored.get("bounded_days")), stored.get("note", "")
     if storage is None or type(note) is not str or (storage == "bounded" and days is None):
         return None
-    return Terms(storage, bounded_days=(days or 0) if storage == "bounded" else 0, note=note)
+    outside = stored.get("outside_bodies")
+    return Terms(
+        storage,
+        bounded_days=(days or 0) if storage == "bounded" else 0,
+        note=note,
+        outside_bodies=None if outside is None else ("allow" if outside == "allow" else "deny"),
+    )
 
 
 def parse_action(raw: str) -> DeletionAction:
@@ -183,8 +190,13 @@ def rung_json(rung: Rung) -> dict[str, Any]:
 
 
 def terms_json(terms: Terms) -> dict[str, Any]:
+    """`terms` as stored and served; `outside_bodies` only when the terms state it, so
+    terms that do not keep the form an earlier build wrote."""
     days = terms.bounded_days if terms.storage == "bounded" else None
-    return {"storage": terms.storage, "bounded_days": days, "note": terms.note}
+    out: dict[str, Any] = {"storage": terms.storage, "bounded_days": days, "note": terms.note}
+    if terms.outside_bodies is not None:
+        out["outside_bodies"] = terms.outside_bodies
+    return out
 
 
 # The card columns a contract is stored in (`columns_of`).
@@ -391,9 +403,11 @@ def validate_change(
         new = replace(new, lag_bounds={**new.lag_bounds, **change.lag_bounds})
     if change.terms is not None:
         if looser_terms(contract.terms, change.terms):
+            allows = terms_text(contract.terms)
+            if change.terms.outside_bodies == "allow" and contract.terms.outside_bodies != "allow":
+                allows = "no outside senders' bodies"
             raise ChoiceRefused(
-                "terms_looser",
-                f"terms can only be tightened: the spec allows {terms_text(contract.terms)}",
+                "terms_looser", f"terms can only be tightened: the spec allows {allows}"
             )
         new = replace(new, terms=change.terms, terms_unread=False)
     if change.modes is not None:

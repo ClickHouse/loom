@@ -188,6 +188,7 @@ from server.knowledge.app import (
     source_access,
     source_locate,
     source_search,
+    source_windows,
     source_worker_turns,
     vector_ivf_maintenance,
 )
@@ -281,7 +282,9 @@ from server.memory.app import (
     decision_gates,
     decision_lineage_links,
     decision_lineage_write,
+    decision_mirror,
     decision_moves,
+    decision_orphans,
     decision_people_read,
     decision_purge,
     decision_sample,
@@ -2541,6 +2544,31 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     assert any("toString(status) AS state FROM loom.memory_records" in sql for sql in sent), sent
 
 
+async def _orphaned_decisions(client: _SettingsRecorder) -> None:
+    """A collection's orphaned decisions, counted for its admins' worklist entry, read to
+    the first one for a count-only read, listed by id for the purge, and the purge's read
+    of its keys again under the same predicate, then its two reads of their edges, which
+    choose the edges it marks and what it answers queued. The predicate answers one
+    orphaned decision, so the edge reads run."""
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        orphaned = "AS r INNER JOIN" in " ".join(sql.split())
+        return [{"memory_id": "m1", "memory_key": "decision:a"}] if orphaned else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        patch.setattr(decision_mirror, "item_mirror", AsyncMock(return_value="acl-m"))
+        patch.setattr(decision_orphans.namespace_write_marks, "touch", lambda *_, **__: None)
+        await decision_orphans.count("acme", "team")
+        await decision_orphans.any_orphaned("acme", "team")
+        await decision_orphans.ids("acme", "team")
+        await decision_orphans.mark("acme", "acl-m", ["decision:a"])
+    assert len(client.sent) == 6, client.sent
+
+
 async def _decision_sample_rows(client: _SettingsRecorder) -> None:
     """Whether a decision sample lists a precision item, or releases a claim on it: the
     read of the sampled rows by id, which locates their keys and reads those keys' heads."""
@@ -3093,6 +3121,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "duplicate preview": _duplicate_preview,
     "decision purge reads": _decision_purge_reads,
     "decision move reads": _decision_move_reads,
+    "orphaned decisions": _orphaned_decisions,
     "decision sample rows": _decision_sample_rows,
     "decision sample admitted documents": _decision_sample_admitted_documents,
     "derived purge reads": _derived_purge_reads,
@@ -4763,6 +4792,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "source card mail fields": lambda c: catalog.read_mail("acme", "docs", [("notes", "s1")], ch=c),  # type: ignore[arg-type]
+    # A worker-fed source's terms in force, which decide its rolling window: a purge, a
+    # release, a refused pin, a draw and whether a put derives its copy again. Read at
+    # sequential consistency, so a card or a declared contract written moments ago bounds it.
+    "worker-fed source's card terms": _sequential(lambda c: source_windows.card_of(_ASSIGNED)),
+    "worker-fed sources' cards": _sequential(
+        lambda c: source_windows.fed_windows("acme", [(_ASSIGNED, {})])
+    ),
+    "sources' windows": _sequential(lambda c: source_windows.windows([_ASSIGNED])),
     # A declassification's confirm widens exactly the rows its selection reads, and a
     # reviewed confirm settles the writes these read.
     "declassify selection": lambda c: declassify_store.select(
@@ -4798,6 +4835,9 @@ _STOOD_IN: dict[str, pytest.MarkDecorator | tuple[pytest.MarkDecorator, ...]] = 
     "mail guard address history": pytest.mark.address_history,
     "source card mail fields": pytest.mark.source_controls,
     "disclosure rights": pytest.mark.source_controls,
+    "worker-fed source's card terms": pytest.mark.source_controls,
+    "worker-fed sources' cards": pytest.mark.source_controls,
+    "sources' windows": pytest.mark.source_controls,
 }
 
 

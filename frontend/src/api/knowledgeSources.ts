@@ -935,6 +935,25 @@ export interface SourceAssignment {
   /** The review's `ack_hash`: acknowledges what the source exposes to every reader of the
    *  namespace and how many read it. A review never sends one. */
   collection_wide_ack?: string;
+  /** A mail source's senders outside the organization: `include`, `omit_bodies` (each
+   *  turn without its body) or `exclude`. Left out, the source keeps its own. */
+  external_senders?: ExternalSenders;
+  /** Addresses or `@domain`s whose messages a mail source leaves out; replaces the list. */
+  sender_exclusions?: string[];
+  /** Whether a mail source keeps automated mail; left out, the source keeps its own. */
+  automated_senders?: "include" | "exclude";
+  /** Whether each message's turn lists its attachments' names and sizes. */
+  attachment_names?: "on" | "off";
+}
+
+export type ExternalSenders = "include" | "omit_bodies" | "exclude";
+
+/** A mail source's terms as the server words them: `mail_terms_line`, the line its card
+ *  shows, and `external_senders_effective`, the rule its outside senders are kept under.
+ *  Absent for any other source and from an older server. */
+export interface MailTerms {
+  mail_terms_line?: string;
+  external_senders_effective?: ExternalSenders;
 }
 
 export type MailboxAttestation =
@@ -967,7 +986,7 @@ export interface DecisionSwitchPreview {
  *  copies, whether a copy is stored, whether later matches are included and how many
  *  items it names. A mirrored plan also answers the deployment's limits on its bound,
  *  0 otherwise and from a server that does not send them. */
-export interface AssignmentPreview {
+export interface AssignmentPreview extends MailTerms {
   name: string;
   source_id: string;
   created: boolean;
@@ -1012,7 +1031,7 @@ export interface AssignmentPreview {
   ignored_args?: string[];
 }
 
-export interface AssignmentSaved {
+export interface AssignmentSaved extends MailTerms {
   name: string;
   source_id: string;
   created: boolean;

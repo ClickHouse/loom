@@ -31,10 +31,14 @@ class KnowledgeSourceExposureRoot(BaseModel):
     id: str
     # '' when no read gave it.
     title: str = ""
-    # `page`, `database`, `data_source`, or `container` for a kind with no page tree.
+    # `page`, `database`, `data_source`, `container` for a kind with no page tree, or
+    # `mailbox` for a mail source's mailbox, whose id is its address.
     kind: str
-    # The items under it; None when not counted.
+    # The items under it, a mailbox's threads; None when not counted.
     items: int | None = None
+    # The people the upstream lists as reading it, a mailbox's delegates or members as
+    # its worker last listed them in full; None when not reported.
+    members: int | None = None
 
 
 class KnowledgeSourceExposure(BaseModel):

@@ -9702,6 +9702,17 @@
       "string"
      ]
     },
+    "repository_sets[].contract.terms.outside_bodies": {
+     "enum": [
+      "allow",
+      "deny"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
     "repository_sets[].contract.terms.storage": {
      "required": true,
      "type": [
@@ -11922,6 +11933,17 @@
     "sources[].contract.terms.note": {
      "required": false,
      "type": [
+      "string"
+     ]
+    },
+    "sources[].contract.terms.outside_bodies": {
+     "enum": [
+      "allow",
+      "deny"
+     ],
+     "required": false,
+     "type": [
+      "null",
       "string"
      ]
     },
@@ -16429,6 +16451,13 @@
      "required": true,
      "type": [
       "object"
+     ]
+    },
+    "graph.nodes[].access": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
      ]
     },
     "graph.nodes[].address": {
@@ -35032,6 +35061,13 @@
       "object"
      ]
     },
+    "knowledge.results[].linked[].node.access": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
     "knowledge.results[].linked[].node.address": {
      "required": true,
      "type": [
@@ -36558,6 +36594,13 @@
      "required": true,
      "type": [
       "object"
+     ]
+    },
+    "memory.results[].linked[].node.access": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
      ]
     },
     "memory.results[].linked[].node.address": {

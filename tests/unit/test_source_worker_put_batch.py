@@ -62,7 +62,7 @@ from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_controls import Controls
-from server.knowledge.domain.source_fields import BYTES_KEY
+from server.knowledge.domain.source_fields import BYTES_KEY, DERIVED_AT_KEY
 from server.knowledge.domain.sources import MIRRORED_ACCESS, mirror_uri_suffix
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
@@ -178,6 +178,7 @@ def lane(world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPat
                 "source_revision": metadata.get("source_revision", ""),
                 "source_partition": metadata.get("source_partition", ""),
                 "bytes_sha256": metadata.get("source_bytes_sha256", ""),
+                "derived_at": metadata.get("derived_at", ""),
                 "content_sha256": shown["content_sha256"],
                 "searchable": shown["searchable"],
                 "access": shown["access"],
@@ -895,7 +896,13 @@ def test_the_copies_at_a_batchs_addresses_are_one_keyed_statement() -> None:
 
     uris = ["source-doc:s:b", "source-doc:s:a", "source-doc:s:a"]
     assert asyncio.run(source_store.documents_at("acme", "docs", uris, ch=_Client())) == {}
-    assert seen["params"] == {"org": "acme", "ns": "docs", "n": 2, "bytes_key": BYTES_KEY}
+    assert seen["params"] == {
+        "org": "acme",
+        "ns": "docs",
+        "n": 2,
+        "bytes_key": BYTES_KEY,
+        "derived_key": DERIVED_AT_KEY,
+    }
     assert seen["sql"].endswith("LIMIT 1 BY source_uri LIMIT {n:UInt32}")
     assert "source-doc:" not in seen["sql"]
     assert "source_uri IN (SELECT source_uri FROM listed)" in seen["sql"]

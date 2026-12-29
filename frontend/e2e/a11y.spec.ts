@@ -184,6 +184,46 @@ test("the Decisions tab's edit, accept and decline dialogs", async ({ page }) =>
   expect(await violations(page)).toEqual([]);
 });
 
+// The Decisions tab's Delete dialog for a collection's orphaned decisions, after its count.
+test("the Decisions tab's Delete dialog for orphaned decisions", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await installApi(page);
+  await page.route("**/v1/decision.review_queue", (r) => r.fulfill({ json: queuePage([]) }));
+  const kinds = [{ kind: "decision_orphaned", total: 1, settle_role: "admin" }];
+  await page.route("**/v1/namespace.worklist", (r) =>
+    r.fulfill({
+      json: r.request().postDataJSON().count_only
+        ? { kinds }
+        : {
+            kinds,
+            entries: [
+              {
+                kind: "decision_orphaned",
+                target_kind: "memory",
+                target_key: "",
+                agent: "-",
+                ref: "",
+                revision: null,
+                state: "open",
+                label: "Orphaned decisions",
+                waiting_since: "2026-12-01 00:00:00",
+                open_count: 3,
+              },
+            ],
+          },
+    }),
+  );
+  await page.route("**/v1/decision.purge_orphaned", (r) =>
+    r.fulfill({ json: { count: 3, capped: false, preview_sha256: "a".repeat(64), queued: 0 } }),
+  );
+  await page.goto("/admin/review_queue?tab=meetings_chat");
+  await page.getByRole("button", { name: "Delete…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Delete orphaned decisions" });
+  await expect(dialog.getByText("Delete 3 decisions that no one can read? This cannot be undone.")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+});
+
 // Publish to <namespace>… on a row whose label view offers it: the preview the server filled,
 // and the Disclosures list of Labelled outputs.
 for (const width of [1400, 375]) {

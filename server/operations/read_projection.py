@@ -49,10 +49,12 @@ from server.core.errors import ValidationError
 # it was asked (the per-item rows it left out among it); absent when it says nothing.
 # `label` too, which names the namespaces a labelled row is hidden from readers without
 # (`labels.view_of`): a reader that narrows `fields` still tells such a row's text from
-# text every reader of the namespace reads. It is absent on an unlabelled row.
+# text every reader of the namespace reads. It is absent on an unlabelled row. So is
+# `access`, which names a decision only its item's list reads; absent on any other row.
 GET_ALWAYS: frozenset[str] = frozenset(
     {
         "found",
+        "access",
         "coverage",
         "applied",
         "unchanged",
@@ -80,9 +82,12 @@ GET_AT_ALWAYS: frozenset[str] = GET_ALWAYS | {"verdict", "withheld", "since"}
 # `source_class` comes with every entry too, so the prompt fence tells a copied memory's
 # text whatever the projection.
 # A labelled row's `label` comes with its entry for the reason `GET_ALWAYS` keeps it.
+# A per-item decision's `access` comes with its entry too: a reader that narrows `fields`
+# still tells a decision only its item's list reads.
 LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
     {
         "memory_key",
+        "access",
         "source_class",
         "label",
         "sensitivity",

@@ -149,7 +149,12 @@ from server.erasure.domain.scopes import (
 )
 from server.erasure.domain.speaker_match import run_read_is_persons
 from server.erasure.store import memory_names, pg_spellings
-from server.erasure.store.mutations import current_doc_filter, current_saga, doc_filter_sql
+from server.erasure.store.mutations import (
+    current_doc_filter,
+    current_saga,
+    doc_filter_sql,
+    recorded_before,
+)
 from server.erasure.store.predicates import (
     ERASED_ANSWER,
     ERASED_RELEASED,
@@ -1826,16 +1831,18 @@ async def _erase_session_pages(org: str, delete: str, namespace: str, session_id
 
 async def _session_run_reads(org: str, scope_value: str, table: str = _RUN_READS) -> int:
     """The session's reads (or their item entries), of every namespace each read, as its
-    step deletes them."""
+    step deletes them, recorded up to the second the erasure was, as ClickHouse's census
+    counts them (`predicates.RUN_READ_SESSION_UP_TO`)."""
     session = parse_session_scope(scope_value)
     if pg.unstorable((org, session.namespace, session.session_id)):
         return 0
     n = await pg.fetchval(
         f"SELECT count(*) FROM {table} WHERE org = $1 AND session_namespace = $2 "
-        "AND session_id = $3",
+        "AND session_id = $3 AND first_read_at < $4",
         org,
         session.namespace,
         session.session_id,
+        recorded_before(),
     )
     return int(n or 0)
 
@@ -4535,15 +4542,13 @@ async def _count_kept_tasks(
     updated up to the second the erasure was recorded in
     (`predicates.TASK_KEPT_LINE_UP_TO`), and the events kept for one of them that the outbox
     has not sent yet."""
-    from server.erasure.store import mutations
-
     names = [s for s in spellings if not pg.unstorable(s)]
     tasks = await conn.fetchval(
         f"SELECT count(*) FROM loom.tasks WHERE {_KEPT_TASK} AND updated_at < $3 "
         "AND task_id <> ALL($4::uuid[])",
         org,
         names,
-        mutations.recorded() + timedelta(seconds=1),
+        recorded_before(),
         list(besides),
     )
     unsent = await conn.fetchval(_KEPT_UNSENT, org, _kept_needles(names))
@@ -5591,8 +5596,9 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "dedicated shard its one org's name; no content."
     ),
     "loom.content_warehouses": (
-        "a content warehouse's writer and search service endpoints and its search "
-        "service's replica bounds; no tenant data."
+        "a content warehouse's writer and search service endpoints, its search "
+        "service's replica bounds and the ClickHouse Cloud service that backs it up; no "
+        "tenant data."
     ),
     "loom.content_seal": "whether a boot sealed the rows stored plain; no tenant data.",
     "loom.pg_migrations": "the migration ledger; no tenant data.",
@@ -6292,12 +6298,10 @@ async def _scope_tasks(
     `spellings` or hold a line kept for one of them, with the events kept for one of them
     that the outbox has not sent."""
     if scope_type != "namespace":
-        from server.erasure.store import mutations
-
         named, answered = await _person_tasks(conn, org, spellings)
         # An answer kept for them counts up to the second the erasure was recorded in, as a
         # kept line does (`_count_kept_tasks`).
-        before = mutations.recorded() + timedelta(seconds=1)
+        before = recorded_before()
         blanks = sum(r["updated_at"] < before for r in answered)
         # A question kept for them is one of `named`, which the step deletes whole.
         kept = await _count_kept_tasks(conn, org, spellings, named)
@@ -6319,12 +6323,19 @@ async def _scope_run_reads(
     conn: Any, org: str, scope_type: str, arg: Any, spellings: Sequence[str], table: str
 ) -> int:
     """A namespace's reads (or their item entries), or those whose `subjects` hold one of a
-    user's spellings."""
+    user's spellings, recorded up to the second the erasure was, as ClickHouse's census
+    counts them (`predicates.RUN_READ_NS_UP_TO`): a reader who goes on asking records more
+    behind the step. Each item entry of a namespace counts: it holds an address, and none
+    is served once the namespace's documents and mirrors went."""
     if scope_type == "namespace":
         pred, value = "namespace = ANY($2::text[])", arg
     else:
         pred, value = "subjects && $2::text[]", _person_spellings(str(arg), spellings)
-    n = await conn.fetchval(f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", org, value)
+    args: list[Any] = [org, value]
+    if scope_type != "namespace" or table != _RUN_READ_ITEMS:
+        pred += " AND first_read_at < $3"
+        args.append(recorded_before())
+    n = await conn.fetchval(f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", *args)
     return int(n or 0)
 
 
