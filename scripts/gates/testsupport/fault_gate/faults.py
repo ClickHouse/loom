@@ -20,11 +20,11 @@ from typing import Any, TypeVar
 from scripts.gates.testsupport.fault_gate import child, cold_reads, oracle, schedule
 from scripts.gates.testsupport.fault_gate.deployment import (
     CH_PORTS,
-    ROOT,
     ContentDeployment,
     Deployment,
     GateError,
     PostgresDeployment,
+    Proc,
     ReplicatedDeployment,
     answers,
     wait_for,
@@ -550,22 +550,20 @@ class Runner:
             path,
         ]
         limit = schedule.LEAKAGE_KILL_MIN[self.d.profile]
-        log = self.d.logs / "leakage.log"
+        proc = Proc("leakage", argv, env, self.d.logs)
 
         def run() -> int | None:
-            """The file's exit code; None when it was killed at the limit."""
-            with log.open("w") as out:
-                try:
-                    return subprocess.run(
-                        argv,
-                        env=env,
-                        cwd=ROOT,
-                        stdout=out,
-                        stderr=subprocess.STDOUT,
-                        timeout=60 * limit,
-                    ).returncode
-                except subprocess.TimeoutExpired:
-                    return None
+            """The file's exit code; None when it was killed at the limit, with the servers
+            its cases started."""
+            self.d.extras.append(proc)
+            proc.start()
+            assert proc.popen is not None
+            try:
+                return proc.popen.wait(timeout=60 * limit)
+            except subprocess.TimeoutExpired:
+                return None
+            finally:
+                proc.stop()
 
         code = await self.blocking(run)
         self.fact("exit", code)
