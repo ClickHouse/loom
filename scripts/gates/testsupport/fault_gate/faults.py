@@ -82,7 +82,7 @@ class Runner:
         self.drops = 0  # F2: the responses dropped before the drop mode
         self.stopped = ""  # F3: the stopped sender
         self.stopped_at = 0.0
-        self.killed = ""  # F5 and F4: the killed lease holder
+        self.killed = ""  # F5 and F4: the server killed, for `restart_killed`
         # F6: the holder, its term, the store its lease lives in and its proxy's count of
         # held requests before the fault.
         self.holder = ""
@@ -147,8 +147,8 @@ class Runner:
         self.report["unproven"] += found
 
     def exit_code(self) -> int:
-        """The finished run's exit code: 1 for a violation, a phase past its budget, a fault
-        that proved nothing or a run that judged no read of a key (`judge_faults`)."""
+        """The finished run's exit code: 1 for a violation, a phase past its budget or an
+        `unproven` entry."""
         violations = any(o["violations"] for o in self.report["oracles"])
         return int(bool(violations or self.report["overruns"] or self.report["unproven"]))
 
