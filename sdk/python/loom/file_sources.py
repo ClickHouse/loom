@@ -877,7 +877,11 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
 
 def _report_question(query: str) -> str:
     question = file_passages.question(query)
-    return "" if _DECLARATION_NOUN.search(question) else question
+    if _DECLARATION_NOUN.search(question) or any(
+        _SPELLED.search(word) for word in _IDENTIFIER.findall(question) if word not in ("A", "I")
+    ):
+        return ""
+    return question
 
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:

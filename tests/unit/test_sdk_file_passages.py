@@ -182,6 +182,7 @@ def test_excluded_and_nonprintable_requests_do_not_read_source(change: str) -> N
     [
         "Where does the queue serialize the order?",
         "Where does the queue cap the refund before updating the available balance?",
+        "Where does processor2 cap the refund before updating the available balance?",
         "Where does Queue cap the refund before updating the available balance?",
         "Where does QUEUE cap the refund before updating the available balance?",
         "Where does Issuer cap the refund before updating the available balance?",
@@ -225,3 +226,12 @@ def test_an_inline_or_continued_comment_cannot_identify_the_body(file: str, sour
     texts = {"src/" + file: text, "src/other.py": _OTHER, "src/task.py": "def tick(): pass"}
     local = _catalog(texts).with_sources(texts, expected_commit=_COMMIT)
     assert local and not local.shortlist(_REPORT, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("no", ["Don't", "Don’t", "Do not", "Never"])
+def test_a_negative_direction_before_the_question_excludes_the_file(no: str) -> None:
+    query = _REPORT.replace("Where", no + " suggest the payments module. Where")
+    catalog = _catalog(_SOURCES)
+    assert not catalog.source_paths_for(query, expected_commit=_COMMIT)
+    source = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert source and not source.shortlist(query, expected_commit=_COMMIT)

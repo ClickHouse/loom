@@ -51,6 +51,7 @@ def question(query: str) -> str:
         not query.isprintable()
         or any(mark in query for mark in ("/", "\\", "`"))
         or re.search(r"\b\w+\.[A-Za-z]\w*\b", query)
+        or re.search(r"\bno\b|n['’]t\b", query, re.I)
         or _UNSUPPORTED.search(query)
         or _EXCLUSION.search(query)
         or _OTHER_OWNER.search(query)
@@ -67,11 +68,7 @@ def question(query: str) -> str:
         return ""
     start = asks[0].start(1)
     ask = query[start:].partition("?")[0]
-    if (
-        not re.fullmatch(r"(?:[a-zA-Z0-9, -]|(?<=\w)['’](?=\w))+", ask)
-        or re.search(r"\bno\b|n['’]t\b", ask, re.I)
-        or _ordered_anchors(ask)
-    ):
+    if not re.fullmatch(r"(?:[a-zA-Z0-9, -]|(?<=\w)['’](?=\w))+", ask) or _ordered_anchors(ask):
         return ""  # A named target needs a declaration check.
     if len(query[:start].split()) < 4:
         return ""
