@@ -446,7 +446,7 @@ operation.
   choice, or `loom knowledge source add --private-teams-attested`
   ([syncing a tracker's teams](#syncing-a-trackers-teams)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
-  in **Documents → Sources**, where a source's **Held (N)** link (or
+  in the dashboard's **Documents → Sources**, where a source's **Held (N)** link (or
   **Held values…** in a mirrored source's row menu) lists each held value masked and
   releases or purges it; `loom sources held` (the SDK CLI). Not served over MCP: only a
   namespace admin lets a credential back in ([held values](#held-values)).

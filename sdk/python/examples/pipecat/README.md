@@ -10,6 +10,11 @@ it. Pipecat needs no audio or model provider for this example. Loom can still
 call its configured embedding and extraction providers, with their credentials
 and costs.
 
+The same processors are published as
+[`pipecat-clickhouse-loom`](../../../../integrations/pipecat-clickhouse-loom/README.md).
+That package imports this adapter. Its README covers the community package
+install, its own example, the compatibility note, and how maintainers publish it.
+
 ## Install
 
 Use Python 3.11 or later and an application virtual environment. Install the SDK

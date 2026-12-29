@@ -95,6 +95,9 @@ _NO_OPTIONS = {
     "code_ship._build": _HOLDER,
     "compliance_chain.main": _PROG,
     "demo._cmd_demo": _SENTENCE,
+    "doctor._doctor_collection_wide_ack_check": "a worklist named in a sentence with its namespace left "
+    "open; the check reads the deployment's store, and the doctor's `--server-url` names the "
+    "client's server, not that store",
     "evaluate.<module>": "a walkthrough step's claim: what the command it ran is expected to do",
     "evaluate._erased": "the requester stored with an erasure",
     "init._cmd_init": _SENTENCE,
