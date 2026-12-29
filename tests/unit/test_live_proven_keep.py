@@ -10,7 +10,7 @@ one person or for an operation's own audience; and a refusal offers at most thre
 records of the same registration over the tables it names, the store order kept, a
 record of another value or registration, classed `high`, or under a label the reader
 does not hold left out, and notes as served only those its bounded rewrite lists; the
-record of a statement with no literal is a proven query as a ClickHouse read serves
+record of a statement with no parameter is a proven query as a ClickHouse read serves
 it, without its empty `example`."""
 
 from __future__ import annotations

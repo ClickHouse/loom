@@ -725,18 +725,19 @@ def _update_senders() -> set[str]:
     that ends with `ALTER TABLE` and another table of `loom` is that table's command
     (`_other_tables_joined`); any other mutation's text is listed, whatever its table.
 
-    The scan reads a literal that holds a statement's head whole, from `ALTER TABLE` or
-    `UPDATE` to the `UPDATE` or `SET` after the table, and a double-quoted text that
-    opens with `UPDATE <column> =`, which is how it reads a statement split right before
-    the `UPDATE` of an `ALTER`. Among what it does not read: a text a helper builds
-    (`_acts_scrub` in server/erasure/store/steps_memory.py); a constant imported from
-    another module; in a class method, a constant's name, or a mutation's text that no
-    `mutation=` precedes; a mutation's text whose first column is interpolated, unless
-    `mutation=` precedes it; a statement written as one text whose table is a variable
-    not named `table`; a conversation statement whose head is split anywhere else (after
-    `ALTER TABLE`, inside the table's name, between `UPDATE` and the table, or between
-    the table and `SET`); and a mutation's text in single quotes, or one that does not
-    open at its quote."""
+    The scan reads a literal that holds such a statement's head whole, from `ALTER TABLE`
+    or `UPDATE` to the `UPDATE` or `SET` after the table, and a double-quoted text that
+    opens with `UPDATE` right after `mutation=`, or with `UPDATE <column> =`, which is
+    how it reads a statement split right before the `UPDATE` of an `ALTER`. Among what it
+    does not read: a text a helper builds (`_acts_scrub` in
+    server/erasure/store/steps_memory.py); a constant imported from another module; in a
+    class method, a constant's name, or a mutation's text that no `mutation=` precedes; a
+    mutation's text whose first column is interpolated, unless `mutation=` precedes it; a
+    statement written as one text whose table is a variable not named `table`; a
+    conversation statement whose head is split anywhere but there (after `ALTER TABLE`,
+    inside the table's name, between the `UPDATE` of an `UPDATE … SET` and its table, or
+    between that table and `SET`); and a mutation's text in single quotes, or one whose
+    `UPDATE` does not follow its quote at once."""
     found = set()
     for path in sorted((ROOT / "server").rglob("*.py")):
         source = path.read_text()

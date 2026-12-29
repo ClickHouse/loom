@@ -26358,8 +26358,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       refusal reads, so an offer can hold fewer than the source has to give. N-1's
       `live_promotion` pass over the source proposes no draft for its shape: while the
       shape is among the 20 with the most runs of the shapes past the thresholds that hold
-      a record a spec may copy and have no draft and no operation, it takes another
-      shape's place at each pass. A code-only release leaves the workers with N-1's leader
+      a record a spec may copy and have no draft and no operation, it holds one of those
+      20 places at each pass. A code-only release leaves the workers with N-1's leader
       until it stops (rule 6); N's pass proposes the shape by the rule of any other. N-1's
       `learnings.list` serves a draft N proposed for such a shape with no hash to approve
       it by, and N-1's `learnings.review` refuses its promotion with a 422 and withdraws
