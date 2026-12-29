@@ -594,8 +594,10 @@ class ResultIndex:
         self._references = cache(file_version_aliases.referenced_members)
         self._versions: dict[ast.FunctionDef, file_version_aliases.Table | None] = {}
         self._replacements = cache(file_keyed_records.replacements)
+        # Capturing the index here would keep the checkout alive in a cycle.
+        replacements = self._replacements
         self._changed_fields = cache(
-            lambda scope: frozenset(attr for _, attr in self._replacements(scope))
+            lambda scope: frozenset(attr for _, attr in replacements(scope))
         )
         self._conversion = cache(file_encoded_fields.producer)
         self._encoder = cache(file_encoded_fields.consumer)
