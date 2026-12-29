@@ -2070,8 +2070,7 @@ async def test_the_cut_counts_of_a_fused_search_whose_cut_label_state_is_unread_
     count counts, the one that took the scope from the memo too, and the request's answer
     stays verified. Fails when a count whose scope may have missed the cut's shadow rows
     counts what the rest of the cut holds."""
-    from server.auth import authz
-    from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSets
+    from server.auth.namespace_labels import ShadowSets
 
     cut_shadows = {"s~derived", "j~derived"}
 
@@ -2079,12 +2078,6 @@ async def test_the_cut_counts_of_a_fused_search_whose_cut_label_state_is_unread_
         if not readable and cut_shadows.intersection(shadows):
             raise namespace_labels.LabelStateUnavailable()
         return {s: ShadowSets() for s in shadows}
-
-    async def row_reach(org: str, name: str, role: Any = None) -> bool:
-        return name == "k"
-
-    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
-        return {n: NamespaceLabelFacts() for n in names}
 
     async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets, org=org)
@@ -2095,8 +2088,6 @@ async def test_the_cut_counts_of_a_fused_search_whose_cut_label_state_is_unread_
     _nothing_withheld(monkeypatch)
     monkeypatch.setattr(lexical_leg.knowledge_bm25, "postings_namespaces", _no_postings)
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
-    monkeypatch.setattr(authz, "row_reach", row_reach)
-    monkeypatch.setattr(namespace_labels, "facts", facts)
     monkeypatch.setattr(namespace_labels, "_scope", plain)
     monkeypatch.setattr(namespace_labels, "_removals", no_removals)
     monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)

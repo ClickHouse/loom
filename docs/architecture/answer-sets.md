@@ -144,22 +144,21 @@ Those reads run apart from the call (`coverage_tally.apart`): their label scopes
 checks and item loads use memos of their own, with the whole item budget, they serve,
 pool and note nothing, and a check in one that could not verify counts nothing and
 leaves the call's answer verified. The counts beside the legs of one document search,
-which run at once, share their label scopes and gate checks, each count still loading
-items in a memo of its own, and build each label scope once between them
-(`namespace_labels.counts_share_scopes`, `shared_scope`): the token's own scope over
-the cut, and the one judged for the asker, each with one gate check per label namespace
-and one read of their incarnations. A count that takes a scope another count built
-counts nothing when that build could not verify a check or read the label state, as the
-count that built it does. Each count ranks as many candidates as the page holds, and
-those ranked at or ahead of the row at the page's size in the same ranking, or every one
-when that ranking holds fewer rows, are counted into the answer alone, never into a
-result the model reads. Each leg of a fused (`hybrid`) document search reads three times
-the page, and at least twenty rows, and its counts still rank against the page's size
-(`HybridSearchQuery.page_k`): a candidate the leg ranks past the page is not counted,
-though fusion may still leave out one it ranks within it. A document search that fetches
-again, deeper, after leaving out stale rows counts nothing again. The answer's coverage
-counts the cut's candidates under `withheld.audience` and the labelled rows under
-`withheld.label`.
+which run at once, build each label scope once between them and share its gate checks
+(`namespace_labels.counts_share_scopes`, `shared_scope`), each count still loading items
+in a memo of its own: the token's own scope over the cut, and the one judged for the
+asker, each with one gate check per label namespace and one read of their incarnations.
+A count that takes a scope another count built counts nothing when that build could not
+verify a check or read the label state, as the count that built it does. Each count
+ranks as many candidates as the page holds, and those ranked at or ahead of the row at
+the page's size in the same ranking, or every one when that ranking holds fewer rows,
+are counted into the answer alone, never into a result the model reads. Each leg of a
+fused (`hybrid`) document search reads three times the page, and at least twenty rows,
+and its counts still rank against the page's size (`HybridSearchQuery.page_k`): a
+candidate the leg ranks past the page is not counted, though fusion may still leave out
+one it ranks within it. A document search that fetches again, deeper, after leaving out
+stale rows counts nothing again. The answer's coverage counts the cut's candidates under
+`withheld.audience` and the labelled rows under `withheld.label`.
 
 When the cut holds a ready live source with an approved spec, the coverage's leg named
 `live` reads skipped for the audience, or partly searched where a search's live section
