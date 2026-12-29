@@ -105,13 +105,18 @@ async def test_the_ops_store_reads_the_same_statement(own_code_table: list[str])
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-async def test_capacity_counts_a_lagging_org_from_the_head(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("head", "namespaces"), [([{"active": True}], 2), ([], 1)], ids=["active", "empty"]
+)
+async def test_capacity_counts_a_lagging_org_from_the_head(
+    monkeypatch: pytest.MonkeyPatch, head: list[dict[str, Any]], namespaces: int
+) -> None:
     async def fetch(sql: str, bound: list[str]) -> list[dict[str, Any]]:
         if "loom.mirror_deliveries" in sql:
             assert bound == ["loom.namespaces"]
             return [{"org": "lagging"}]
         assert "FROM loom.namespaces" in sql and bound == ["lagging"]
-        return [{"active": True}]
+        return head
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
@@ -121,9 +126,9 @@ async def test_capacity_counts_a_lagging_org_from_the_head(monkeypatch: pytest.M
         "('lagging', 'one', true), ('lagging', 'two', true), "
         "('current', 'one', true), ('current', 'two', false)",
     )
-    # One active namespace on the head replaces both stale rows.
+    # The head's active namespaces of the org, one or none, replace both stale rows.
     got = await ops_store.capacity_class_reading(ch=ch)  # type: ignore[arg-type]
-    assert got.namespaces == 2
+    assert got.namespaces == namespaces
 
 
 def test_the_gauge_observes_the_share_of_the_admitted_class(

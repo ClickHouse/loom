@@ -86,6 +86,61 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   failing, look for a writer inserting one row per statement (`system.query_log` grouped
   by `log_comment`, [query attribution](./monitoring.md#logs-traces-and-query-attribution)).
 
+### Reads fail with code 289, REPLICA_IS_NOT_IN_QUORUM
+
+- **Symptom:** on self-hosted ClickHouse replicas, every sequentially consistent read of one
+  table fails on every replica with
+  `Replica doesn't have part '<part>' which was successfully written to quorum`. An org's
+  deletion can end `stuck`, and the workers that read the table fail each pass.
+- **Cause:** a delete emptied the last part that a quorum insert wrote to a partition, and
+  ClickHouse removed the part while Keeper still named it. `loom migrate` prevents this by
+  setting `remove_empty_parts = 0` on the replicated tables that take sequential quorum
+  inserts (`TABLES` in `server/core/schema/quorum_parts.py`). It leaves out one partitioned
+  by org: `loom.namespaces` of a deployment that changed from the ClickHouse authority to
+  Postgres, where each deletion of an org with rows written since the change causes the
+  error. It repairs no table already in that state.
+- **Check:** the partition's id is the part's name up to the first `_` (`all` for a table with
+  no partition key). Count the rows it still holds on each replica, without
+  `select_sequential_consistency`:
+
+  ```sql
+  SELECT count() FROM loom.<table> WHERE _partition_id = '<id>';
+  ```
+
+- **Fix:** the next quorum insert into the partition repairs it. To repair it now, stop every
+  Loom server and worker first: a row written between the count and the drop would be dropped
+  with the partition, and a row deleted while it is inserted again would come back. Then run a
+  sequential read and the count again on each replica:
+
+  ```sql
+  SELECT count() FROM loom.<table> SETTINGS select_sequential_consistency = 1;
+  SELECT count() FROM loom.<table> WHERE _partition_id = '<id>';
+  ```
+
+  Go on only when every read still answers 289. Drop the partition when every count is 0:
+
+  ```sql
+  ALTER TABLE loom.<table> DROP PARTITION ID '<id>';
+  ```
+
+  When it holds rows, insert one of them again. A `ReplacingMergeTree` table merges the copy
+  away; `run_reads` and `security_canaries` keep it until its TTL, and `authority_copy` until
+  its marker is deleted:
+
+  ```sql
+  INSERT INTO loom.<table> SELECT * FROM loom.<table> WHERE _partition_id = '<id>' LIMIT 1
+  SETTINGS insert_quorum = 'auto', insert_quorum_parallel = 0, async_insert = 0,
+           insert_deduplicate = 0;
+  ```
+
+  Then run `loom migrate` and start the servers and workers again. Without it the next
+  delete can bring the error back: a boot with no pending migration file does not set
+  `remove_empty_parts`. A boot that applied its files and stopped at a table setting
+  (`setting:<name>` in its error) has none pending when it starts again, so it needs
+  `loom migrate` too. `loom doctor` names each table that `loom migrate` has still to set
+  on its `remove_empty_parts` line. Neither covers a `loom.namespaces` partitioned by org,
+  so the deletion of an org can bring the error back there: repeat the repair then.
+
 ### Writes take seconds after a ClickHouse Cloud replica restart
 
 - **Symptom:** write-heavy operations (`memory.set`, `run.*`, `conversation.append`)

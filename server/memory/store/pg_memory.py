@@ -3993,6 +3993,23 @@ async def keys_by_ids(
     return {(r["namespace"], str(r["memory_id"])): r["memory_key"] for r in rows}
 
 
+async def successor_ids(
+    org: str, namespaces: Sequence[str], memory_ids: Sequence[str], *, scope: Any
+) -> dict[tuple[str, str], str]:
+    """The `superseded_by` id of the newest live `superseded` head of each id under each of
+    `namespaces`' targets inside `scope` (`_newest_in_scope`), keyed by (namespace, id)
+    (`dedup.successor_ids`)."""
+    rows = await _newest_in_scope(
+        "namespace, memory_id, coalesce(row->>'superseded_by', '') AS superseded_by",
+        org,
+        namespaces,
+        memory_ids,
+        scope=scope,
+        where=" AND row->>'status' = 'superseded'",
+    )
+    return {(r["namespace"], str(r["memory_id"])): r["superseded_by"] for r in rows}
+
+
 async def active_heads_by_ids(
     org: str, namespaces: Sequence[str], memory_ids: Sequence[str], *, scope: Any
 ) -> list[dict[str, Any]]:

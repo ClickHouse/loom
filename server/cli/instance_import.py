@@ -2048,7 +2048,11 @@ async def _documents(run: _Run) -> None:
 
 def plan_lines(bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> list[str]:
     """The plan as the dry run prints it, and the transfer worker stores it."""
-    lines: list[str] = []
+    lines = [
+        "This import is selective. The memory history, conversations and tasks stay "
+        "on the source. To retain them, keep the source or use `loom instance absorb` "
+        "to transfer whole orgs between servers when their names are free on the target."
+    ]
     content = carried(bundle)
     owners = {
         (r["org"], r["namespace"]): str(r.get("owner_email") or "")

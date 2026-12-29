@@ -50,6 +50,7 @@ from loom.file_selection import (
     _complete,
     _is_package_reference,
     _locations,
+    _missing_action,
     _ordered_anchors,
     class_request,
     definition_reference,
@@ -610,6 +611,10 @@ class FileCatalog:
         answer = _locations(original, match(self._modules, query)) or _locations(
             original, connected(query, (), self._owners, self._links)
         )
+        if len(answer) == 1 and any(
+            m.path == answer[0] and _missing_action(query, m.stem, m.names) for m in self._modules
+        ):
+            return ()
         # A lowercase request can match the filename of the contract itself.
         if self._missing_class(query, answer) or (
             implementation and any(self._contract_at(path, name) for path in answer)

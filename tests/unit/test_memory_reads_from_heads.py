@@ -68,6 +68,7 @@ class _ClickHouse:
 _READERS = (
     "active_heads_by_ids",
     "keys_by_ids",
+    "successor_ids",
     "superseded_heads",
     "high_entities_by_ids",
     "head_sensitivities",
@@ -157,6 +158,18 @@ async def test_successors_under_postgres_name_the_successor_key_read_in_scope(
         ("superseded_heads", "o", sorted(pooled[:3]), ("scope", OWN_SESSION)),
         ("keys_by_ids", "o", ["m", "n"], [_mid(11), _mid(12)], ("scope", OWN_SESSION)),
     ]
+
+
+@pytest.mark.asyncio
+async def test_the_links_of_a_chain_under_postgres_are_read_from_the_heads_in_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    links = {("n", _mid(1)): _mid(2), ("m", _mid(3)): ""}
+    calls = _postgres(monkeypatch, successor_ids=links)
+    ids = [_mid(3), _mid(1), "junk"]
+    got = await dedup.successor_ids("o", ["n", "m"], ids, scope=OWN_SESSION, ch=_NoClickHouse())
+    assert got == {("n", _mid(1)): _mid(2)}
+    assert calls == [("successor_ids", "o", ["m", "n"], [_mid(1), _mid(3)], ("scope", OWN_SESSION))]
 
 
 @pytest.mark.asyncio
