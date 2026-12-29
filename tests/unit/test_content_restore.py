@@ -764,10 +764,13 @@ async def test_a_lost_database_whose_placement_does_not_read_is_reported_and_kep
 
 
 async def test_the_restored_copy_keeps_only_the_namespaces_the_run_restores(
-    lost_database: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    warehouses: dict[str, Any], lost_database: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # A Cloud restore into shard 9, the restored service's copy of the lost database.
+    target = Shard(9, "pooled", "", "new", "shard_5", "closed", 1 << 40)
+    warehouses["registry"] = _registry([LOST, target], old="svc-old", new="svc-new")
     entry = _entry()
-    lost_database["placed"] = [
+    placed = [
         content_placement.Placed(7, 9, 3, "active", 1, "acme", "docs"),
         _placed(1, "active", 1),
         _placed(1, "active", 2),
@@ -801,7 +804,11 @@ async def test_the_restored_copy_keeps_only_the_namespaces_the_run_restores(
 
     async def writer_client(shard: int) -> str:
         assert shard == 9
-        return "old.shard_5"
+        return "new.shard_5"
+
+    async def every(c: str) -> list[content_placement.Placed]:
+        assert c == "new.shard_5"
+        return placed
 
     async def on(_shard: int, _org: str = "") -> list[Entry]:
         return [entry]
@@ -814,24 +821,27 @@ async def test_the_restored_copy_keeps_only_the_namespaces_the_run_restores(
     monkeypatch.setattr(org_lists, "after_shard_restore", after_shard_restore)
     monkeypatch.setattr(restore.content_migrate, "apply_shard", nothing)
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_placement, "every", every)
     monkeypatch.setattr(restore, "_on", on)
     monkeypatch.setattr(restore, "_fence", nothing)
     monkeypatch.setattr(store, "finish", finish)
     report = restore.Report("r", 5)
     await restore._restore_database(_run(target=9), LOST, "new", "shard_5", report)
+    # The copy is the target's own database: the run keeps it.
+    assert warehouses["dropped"] == []
     assert report.dropped == 5
     # The org lists' sets of this cell's orgs with rows in the backup go; another cell's
     # org's set is that cell's.
     assert sets == [{7: "acme", 8: "beta"}]
     assert lost_database["deleted"] == [
-        ("old.shard_5", [(7, 1), (7, 2), (7, 3), (7, 4), (8, 5), (9, 6), (11, 7)])
+        ("new.shard_5", [(7, 1), (7, 2), (7, 3), (7, 4), (8, 5), (9, 6), (11, 7)])
     ]
     assert named == [{1, 2, 5}]
     # An id no directory row names loses this cell's rows of it; one placed elsewhere in
     # this cell, and another cell's, keep theirs.
     assert lost_database["finished"] == [
-        ("old.shard_5", 5, [1, 5], True),
-        ("old.shard_5", 5, [2, 3, 7], False),
+        ("new.shard_5", 5, [1, 5], True),
+        ("new.shard_5", 5, [2, 3, 7], False),
     ]
 
 

@@ -965,14 +965,14 @@ async def _keep_placed(
     placed: Sequence[content_placement.Placed],
     kept: Collection[tuple[int, int]],
 ) -> int:
-    """Delete from the restored shard behind `c` the rows of each namespace of `placed`, its
-    `placement` rows, that is not one of `kept` (org id, ns id), whose rows come back. Its
-    `placement` row stays, `dropped` with its names cleared: an id of this cell no directory
-    row names any more (an erasure's old id, a deleted org's) also loses its batch logs,
-    term statistics, org lists' records on shard `lost` and leases; an id a directory row
-    places on another shard keeps them, and so does another cell's namespace, which that
-    cell's directory still places on the lost shard. Returns how many namespaces it
-    dropped."""
+    """`placed` is the restored copy's `placement` rows, and `kept` the (org id, ns id) of
+    the namespaces whose rows come back. Delete the rows of every other namespace from the
+    copy behind `c`; its `placement` row stays, `dropped` with its names cleared. An id of
+    this cell no directory row names any more (an erasure's old id, a deleted org's) also
+    loses its batch logs, term statistics, org lists' records on shard `lost` and leases; an
+    id a directory row places on another shard keeps them, and so does another cell's
+    namespace, which that cell's directory still places on the lost shard. Returns how many
+    namespaces it dropped."""
     # A `dropped` row's rows may be in the backup still: it copies the tables one at a time.
     gone = [p for p in placed if (p.org_id, p.ns_id) not in kept]
     if not gone:
