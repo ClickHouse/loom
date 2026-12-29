@@ -70,6 +70,7 @@ UNMARKED: dict[tuple[str, str], str] = {
     ("autogen.py", "LoomMemory.query"): "AutoGen's query, a search its caller asks for",
     ("claude_memory.py", "AsyncLoomMemoryTool._under"): "a memory tool command the model runs",
     ("claude_memory.py", "AsyncLoomMemoryTool._text"): "a memory tool command the model runs",
+    ("semantic_kernel.py", "_Searches.search_documents"): "a document search the model runs",
     ("haystack.py", "LoomDocumentStore._get"): (
         "the SDK raises when a server a release behind leaves include_per_item of a "
         "knowledge.get unapplied"

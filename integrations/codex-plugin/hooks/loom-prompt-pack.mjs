@@ -256,7 +256,7 @@ function renderLookup(lookup, body, response, repo, token) {
   if (lookup.op === "code.edit_context") {
     if (lookup.traceback) return tracebackText(lookup, response, repo, token);
     if (lookup.localRead) return editPointer(lookup.name, response, token);
-    if (lookup.definitions) return definitionPathPointer(lookup, response, token);
+    if (lookup.definitions) return definitionPathPointer(lookup, response, repo, token);
     const flow = response.flow;
     if (flow?.status !== "found" || !Array.isArray(flow.hops) || !flow.hops.length) return "";
     const first = flow.hops[0];

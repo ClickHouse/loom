@@ -1,4 +1,4 @@
-"""The reserve every per-process pool keeps for light tenants (`TenantPool`): request and
+"""The reserve these per-process pools keep for light tenants (`TenantPool`): request and
 held slots, body and upload bytes and uploads (`server.core.admission`), ClickHouse
 statement and stream slots (`server.core.ch`), Postgres connections (`server.core.pg`),
 the document bucket's slots (`server.core.object_store`), the code index status slots and
@@ -19,9 +19,9 @@ take that org's key (`set_key`), as the evidence pack route and the read of an o
 namespace classification do. A code index status counts under the org of its namespace,
 whichever call started it. A unit taken before its request's key is known counts in the
 pool's total alone until the request claims it (`claim`), which the rule may refuse. Only a
-process that serves requests keeps the reserve: at 0, the default, and in the workers child
-or a command, a pool admits as a plain counter or semaphore does, room only and first come
-first served.
+server process that serves traffic keeps the reserve: at 0, the default, in the workers
+child or a command, and in a process with LOOM_SERVES_TRAFFIC false, a pool admits as a
+plain counter or semaphore does, room only and first come first served.
 """
 
 from __future__ import annotations
@@ -62,13 +62,15 @@ def set_key(key: str) -> str:
 
 
 def serving() -> bool:
-    """Whether this process serves requests; the workers child and a command run none."""
+    """Whether this is a server process, one that runs the lifespan of `server.main`: the
+    workers child and a command are not, and a workers pod is."""
     return retirement.get_gate().role == "server"
 
 
 def reserve_fraction() -> float:
-    """LOOM_TENANT_POOL_RESERVE where requests run, else 0."""
-    return settings.tenant_pool_reserve if serving() else 0.0
+    """LOOM_TENANT_POOL_RESERVE in a server process that serves traffic, else 0: the workers
+    child, a command and a process with LOOM_SERVES_TRAFFIC false keep no reserve."""
+    return settings.tenant_pool_reserve if serving() and settings.serves_traffic else 0.0
 
 
 def share_reserve(size: int) -> int:
