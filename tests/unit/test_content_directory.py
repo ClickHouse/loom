@@ -839,7 +839,7 @@ CALLER_ROLES = {
     ("server/knowledge/app/recall_check.py", "_truth"): "search",
     ("server/knowledge/app/content_search.py", "_fresh_client"): "search",
     ("server/knowledge/app/content_search.py", "hedged"): "search",
-    ("server/knowledge/app/content_search.py", "_slice_plans"): "search",
+    ("server/knowledge/app/content_search.py", "_read_plans"): "search",
     ("server/knowledge/app/content_search.py", "admitted"): "search",
     ("server/knowledge/store/shard_segments.py", "_rows"): "search",
 }

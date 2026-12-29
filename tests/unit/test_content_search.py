@@ -30,11 +30,12 @@ from typing import Any
 import numpy as np
 import pytest
 
-from server.core import bm25, ch, ch_request_cost, content_directory, pg
+from server.core import bm25, ch, ch_request_cost, content_directory, pg, scan_slots
 from server.core.content_directory import Entry, Resolution, ShardRange
 from server.core.content_placement import Placed
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.core.label_scope import LabelScope
+from server.core.single_flight import SingleFlight
 from server.insights.domain.analysis import LOG_TEXT_CUT
 from server.knowledge.app import access_scope, content_bm25, recall_check, vector_leg
 from server.knowledge.app import content_search as app
@@ -984,7 +985,9 @@ class _Search:
                 for ns, m in models.items()
             }
 
-        async def scope_stats(org_id: int, scope: Any, terms: Sequence[int]) -> ScopeStats:
+        async def scope_stats(
+            org_id: int, scope: Any, terms: Sequence[int], **kw: Any
+        ) -> ScopeStats:
             await act("stats")
             return _terms(terms, len({ns for ns, _ in scope}))
 
@@ -1177,7 +1180,7 @@ async def test_a_process_with_no_stage_times_answers_from_the_shard_that_answere
     """Each stage keeps its floor alone while a stage after it is timed fewer than
     `content_hedge_min_samples` times: shard 1's statement is sent and answered, and its
     candidates rescored and checked for the page, search after search, each answering by the
-    deadline. Each shard's plan is read once: kept, or shared by the six searches."""
+    deadline. A plan that answered is read once and kept."""
     fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
     monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 200)
     monkeypatch.setattr(settings, "content_hedge_min_samples", 10)
@@ -1192,7 +1195,9 @@ async def test_a_process_with_no_stage_times_answers_from_the_shard_that_answere
         assert (answer.shards, answer.answered) == (2, 1)
         assert ("rescore", 1) in fakes.done and ("page", 1) in fakes.done
         assert _reasons(answer) == [("deadline", "partial")]
-    assert sorted(k for k in fakes.asked if k[0] == "plan") == [("plan", 1), ("plan", 2)]
+    assert fakes.asked.count(("plan", 1)) == 1
+    if slow == 2:
+        assert fakes.asked.count(("plan", 2)) == 1
 
 
 async def test_a_stage_that_sent_no_statement_is_not_timed(
@@ -1208,7 +1213,7 @@ async def test_a_stage_that_sent_no_statement_is_not_timed(
     assert answer.answered == 0 and not fakes.sent
     assert [_stage_p(app.SOME, stage) for stage in app.Stage] == [None, None, None]
     # Every candidate statement runs past its cut-off: no rescoring or page is sent. The
-    # plans, released, answer the next search, which waits for their reads.
+    # plans, released, are kept, and the next search plans from them.
     fakes.release.set()
     fakes.delays[1] = fakes.delays[2] = 5.0
     answer = await fakes.search()
@@ -1247,8 +1252,8 @@ async def test_late_term_statistics_run_on_and_the_next_search_plans_from_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The rollup read runs past its cut-off: that search sends the vector leg alone, but
-    the read runs on, so the next search joins it and plans its lexical leg from it, and the
-    one after that from the scope's entry it filled. The rollup is read once."""
+    the read runs on and fills the scope's entry, and the next searches plan their lexical
+    leg from it. The rollup is read once."""
     scope_stats = content_bm25.scope_stats
     fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
     monkeypatch.setattr(content_bm25, "scope_stats", scope_stats)
@@ -1280,8 +1285,8 @@ async def test_a_late_plan_runs_on_and_the_next_search_sends_its_shard_a_stateme
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Shard 2's plan runs past its cut-off: that search sends it no statement, but the read
-    runs on, so the next search joins it and sends both shards their statements, and the one
-    after that plans shard 2 from the plan it kept. Each plan is read once."""
+    runs on and keeps the plan, and the next searches plan shard 2 from it and send both
+    shards their statements. Each plan is read once."""
     fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
     monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 300)
     fakes.held.add(("plan", 2))
@@ -1316,6 +1321,78 @@ async def test_searches_that_miss_the_same_plan_or_term_statistics_share_one_rea
     assert [(a.answered, a.coverage) for a in answers] == [(2, [])] * 5
     assert sorted(k for k in fakes.asked if k[0] == "plan") == [("plan", 1), ("plan", 2)]
     assert len(reads) == 1 and len(fakes.sent) == 10
+
+
+async def test_a_shared_plan_or_term_statistics_read_counts_on_no_searchs_scan_slots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two searches on different scan slot accounts share each plan read and the rollup
+    read, which run on no account: one search's refused claim fails no other search."""
+    scope_stats = content_bm25.scope_stats
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    monkeypatch.setattr(content_bm25, "scope_stats", scope_stats)
+    fakes.delays["plan"] = 0.05
+    slice_stats = vector_codes.slice_stats
+    accounts: list[scan_slots.Account | None] = []
+
+    async def plans(*args: Any, **kw: Any) -> Any:
+        accounts.append(scan_slots.ACCOUNT.get())
+        return await slice_stats(*args, **kw)
+
+    async def scope_rows(org_id: int, slices: Any, terms: Sequence[int]) -> list[Any]:
+        accounts.append(scan_slots.ACCOUNT.get())
+        await asyncio.sleep(0.05)
+        return []
+
+    async def search(org: str) -> app.ContentAnswer:
+        scan_slots.ACCOUNT.set(scan_slots.Account(org, admitted=False, permits=1))
+        return await fakes.search()
+
+    monkeypatch.setattr(vector_codes, "slice_stats", plans)
+    monkeypatch.setattr(content_term_stats, "scope_rows", scope_rows)
+    answers = await asyncio.gather(search("acme"), search("globex"))
+    assert [(a.answered, a.coverage) for a in answers] == [(2, [])] * 2
+    assert sorted(k for k in fakes.asked if k[0] == "plan") == [("plan", 1), ("plan", 2)]
+    assert accounts == [None, None, None]
+
+
+@pytest.mark.parametrize("stuck", ["plan", "stats"])
+async def test_a_search_sends_its_own_read_once_the_shared_one_is_older_than_the_budget(
+    monkeypatch: pytest.MonkeyPatch, stuck: str
+) -> None:
+    """Shard 2's plan read, or the rollup read, stalls. The next search joins it while it is
+    younger than the class's budget and loses that part too; once it is older, a search
+    sends a read of its own, which answers, and the search after that reads what it kept."""
+    scope_stats = content_bm25.scope_stats
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    monkeypatch.setattr(content_bm25, "scope_stats", scope_stats)
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 300)
+    # The shared reads' ages, which the test moves.
+    now = [0.0]
+    monkeypatch.setattr(app, "_plan_reads", SingleFlight(clock=lambda: now[0]))
+    monkeypatch.setattr(content_bm25, "_READS", SingleFlight(clock=lambda: now[0]))
+    reads: list[Sequence[int]] = []
+
+    async def scope_rows(org_id: int, slices: Any, terms: Sequence[int]) -> list[Any]:
+        reads.append(terms)
+        if stuck == "stats" and len(reads) == 1:
+            await fakes.release.wait()
+        return []
+
+    def sent() -> int:
+        return fakes.asked.count(("plan", 2)) if stuck == "plan" else len(reads)
+
+    monkeypatch.setattr(content_term_stats, "scope_rows", scope_rows)
+    if stuck == "plan":
+        fakes.held.add(("plan", 2))
+    for _ in range(2):
+        answer = await fakes.search()
+        assert _reasons(answer) == [("deadline", "partial")] and sent() == 1
+    now[0] = 0.3
+    fakes.held.clear()
+    for _ in range(2):
+        answer = await fakes.search()
+        assert (answer.answered, answer.coverage) == (2, []) and sent() == 2
 
 
 @pytest.mark.parametrize("failed", [True, False])

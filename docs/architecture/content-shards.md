@@ -1090,7 +1090,11 @@ shard is sent its vector leg alone. The searches of a process that miss the same
 statistics, or the same slices' plans for the same caller, share one read while it runs. The
 cut-off stops only a search's wait for that read: the read runs on and fills its cache, so
 the next search of the scope finds the term statistics, and the caller's next search the
-plans. A query with no term long enough to index reads no term statistics, as its lexical
+plans. A read older than the search's budget outlived the search that started it and may
+have stalled, so a search then sends its own, which the later ones share, while the old one
+runs on. A shared read counts on no search's scan slots ([search cost per
+tenant](failure-and-recovery.md#search-cost-per-tenant)), so one search's refusal fails no
+other. A query with no term long enough to index reads no term statistics, as its lexical
 leg has nothing to read. An answer the deadline cut, a shard or the term statistics that
 failed or a lost vector leg, an early page a caller asked for, and a page still short after
 its last refill round each say so in the knowledge entry of its coverage, which names

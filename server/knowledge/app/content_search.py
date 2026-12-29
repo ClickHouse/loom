@@ -29,7 +29,9 @@ whose plan or statement failed, loses its part of the answer, and so does the le
 when the term statistics were not read; the coverage says so without naming the shard. An
 early page, which a caller asks for, says so too. Searches that miss the same plan share one
 read of it, as those that miss the same term statistics do (`content_bm25`): a search that
-stops waiting at its cut-off leaves the read running, and it fills the cache.
+stops waiting at its cut-off leaves the read running, and it fills the cache. A read older
+than the class's budget may have stalled, so a later search sends its own. A shared read
+counts on no search's scan slots, so one search's refusal fails no other.
 """
 
 from __future__ import annotations
@@ -368,7 +370,8 @@ _slice_stats: TtlCache[tuple[int, int, int, str, bytes, frozenset[UUID]], SliceS
 type _PlanRead = tuple[int, int, int, bytes, frozenset[UUID], frozenset[tuple[int, str]]]
 # The plan reads running, by (the cache's generation, shard, org_id, the caller's
 # principals' digest, the sources shown, each slice missing and its model). A read started
-# before a clear fills nothing, so later misses start another.
+# before a clear fills nothing, so later misses start another, as does a miss once the read
+# is older than its search's budget.
 _plan_reads: SingleFlight[_PlanRead, dict[int, SliceStats]] = SingleFlight()
 
 
@@ -396,11 +399,19 @@ def _by_shard(entries: Sequence[Entry]) -> dict[int, _Shard]:
 
 
 async def _slice_plans(
-    s: _Shard, org_id: int, models: Mapping[int, str], scope: AccessScope, shown: frozenset[UUID]
+    s: _Shard,
+    org_id: int,
+    models: Mapping[int, str],
+    scope: AccessScope,
+    shown: frozenset[UUID],
+    *,
+    max_age_s: float,
 ) -> dict[int, SliceStats]:
     """The plan of each slice of `models` (ns_id to its serving model) on `s` for the
     caller: kept entries, and one statement for the slices missing, shared with the other
-    searches that miss the same slices for the same caller while it runs."""
+    searches that miss the same slices for the same caller while it runs and is younger than
+    `max_age_s`. It counts on no search's scan slots, as every search that joins it takes
+    its answer."""
     caller = _caller(scope)
     found: dict[int, SliceStats] = {}
     for ns, model in models.items():
@@ -411,7 +422,9 @@ async def _slice_plans(
     if missing:
         key = (_slice_stats.generation, s.shard, org_id, caller, shown, frozenset(missing.items()))
         read = functools.partial(_read_plans, s.shard, org_id, missing, scope, shown)
-        found |= await _plan_reads.run(key, read, context=background.outside_request())
+        found |= await _plan_reads.run(
+            key, read, context=background.shared_load_context(), max_age_s=max_age_s
+        )
     return found
 
 
@@ -585,18 +598,25 @@ async def _query_vectors(
 
 
 async def _term_stats(
-    org_id: int, entries: Collection[Entry], terms: Sequence[int], until: float, found: _Round
+    org_id: int,
+    entries: Collection[Entry],
+    terms: Sequence[int],
+    until: float,
+    found: _Round,
+    *,
+    max_age_s: float,
 ) -> ScopeStats | None:
-    """The scope's term statistics (`content_bm25.scope_stats`) read by the monotonic time
-    `until`. None for a query of no terms, whose lexical leg reads nothing, and, noted in
-    `found`, when the read failed or was still running then: the lexical leg then has no
-    plan, and each shard is sent its vector leg alone. A read still running then runs on
-    and fills the cache."""
+    """The scope's term statistics (`content_bm25.scope_stats`, joining a read younger than
+    `max_age_s`) read by the monotonic time `until`. None for a query of no terms, whose
+    lexical leg reads nothing, and, noted in `found`, when the read failed or was still
+    running then: the lexical leg then has no plan, and each shard is sent its vector leg
+    alone. A read still running then runs on and fills the cache."""
     if not terms:
         return None
     try:
         async with asyncio.timeout(max(until - time.monotonic(), 0.0)):
-            return await content_bm25.scope_stats(org_id, content_bm25.slices(entries), terms)
+            slices = content_bm25.slices(entries)
+            return await content_bm25.scope_stats(org_id, slices, terms, max_age_s=max_age_s)
     except TimeoutError:
         found.stats_late = True
     except Exception as e:  # noqa: BLE001 — the vector leg answers without the statistics
@@ -641,7 +661,8 @@ async def _candidates(
     )
     shape = scope_class(len(entries), whole_org=whole_org)
     note_budget_shape(shape)
-    deadline = started + budget_s(shape)
+    budget = budget_s(shape)
+    deadline = started + budget
     found = _Round(left_out=set(left_out))
     if not entries:
         return _Scope([], access, {}, _NO_LEXICAL, shape, deadline), found
@@ -652,13 +673,17 @@ async def _candidates(
 
     async def slice_plans(s: _Shard) -> dict[int, SliceStats]:
         served = {e.ns_id: e.models[0] for e in s.entries if e.models}
-        return await _slice_plans(s, org_id, served, access, shown) if served else {}
+        if not served:
+            return {}
+        return await _slice_plans(s, org_id, served, access, shown, max_age_s=budget)
 
     # The plans are read beside the embeds, so each slice's model is planned: a slice whose
-    # model has no vector by the cut-off is then left out of its shard's statement.
+    # model has no vector by the cut-off is then left out of its shard's statement. A shared
+    # read older than a whole budget outlived the search that started it and may have
+    # stalled: a later search sends its own rather than wait on it.
     (embedded, embed_late), stats, (plans, plan_late, plan_failed) = await asyncio.gather(
         _query_vectors(query, models, ready),
-        _term_stats(org_id, entries, terms, ready, found),
+        _term_stats(org_id, entries, terms, ready, found, max_age_s=budget),
         _gather({shard: slice_plans(s) for shard, s in shards.items()}, ready),
     )
     vectors.update(embedded)

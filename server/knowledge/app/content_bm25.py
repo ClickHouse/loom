@@ -9,15 +9,17 @@ slices' corpus rows, and serves them for `knowledge_bm25_corpus_ttl_s` after tha
 whatever the rollup wrote since: an entry is at most that much older than the rollup. A
 read that finds the same stamp adds its terms to the entry; one that finds another replaces
 it. The cache only spares reads: a miss reads the rollup, and the misses of one scope and
-terms share that read, which runs to its end and fills the entry even when every search
-waiting for it stopped. ClickHouse-only and Loom Lite never call this module: only content
-shards feed the rollup."""
+terms share that read while it is younger than the bound each names; it runs to its end and
+fills the entry even when every search waiting for it stopped, and counts on no search's
+scan slots. ClickHouse-only and Loom Lite never call this module: only content shards feed
+the rollup."""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
 import functools
+import math
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -74,7 +76,8 @@ _SCOPES: TtlCache[tuple[int, tuple[Slice, ...]], _Scope] = TtlCache(
     maxweight=_UNITS_KEPT,
 )
 # The rollup reads running, by (the cache's generation, org_id, the scope's slices, the
-# terms read). A read started before a clear fills nothing, so later misses start another.
+# terms read). A read started before a clear fills nothing, so later misses start another,
+# as does a miss once the read is older than its `max_age_s`.
 _READS: SingleFlight[tuple[int, int, tuple[Slice, ...], frozenset[int]], _Scope] = SingleFlight()
 
 
@@ -109,11 +112,14 @@ def _read(
     return _Scope(checked, stamp, chunks, length, merged)
 
 
-async def scope_stats(org_id: int, scope: Sequence[Slice], terms: Sequence[int]) -> ScopeStats:
-    """The statistics of the slices `scope` of org `org_id` for `terms`: the process's
-    entry while it is younger than `knowledge_bm25_corpus_ttl_s` and holds every term, and
+async def scope_stats(
+    org_id: int, scope: Sequence[Slice], terms: Sequence[int], *, max_age_s: float = math.inf
+) -> ScopeStats:
+    """The statistics of the slices `scope` of org `org_id` for `terms`: the process's entry
+    while it is younger than `knowledge_bm25_corpus_ttl_s` and holds every term, and
     otherwise one read of the rollup, shared with the other misses of the same scope and
-    terms while it runs."""
+    terms while it runs and started less than `max_age_s` ago. It counts on no caller's scan
+    slots, as every caller that joins it takes its answer."""
     key = (org_id, tuple(sorted(set(scope))))
     terms = list(dict.fromkeys(t for t in terms if t != CORPUS_TERM))
     kept = _SCOPES.get(key)
@@ -123,7 +129,9 @@ async def scope_stats(org_id: int, scope: Sequence[Slice], terms: Sequence[int])
     if kept is None or not fresh or any(t not in kept.terms for t in terms):
         reading = (_SCOPES.generation, *key, frozenset(terms))
         fill = functools.partial(_fill, key, terms)
-        kept = await _READS.run(reading, fill, context=background.outside_request())
+        kept = await _READS.run(
+            reading, fill, context=background.shared_load_context(), max_age_s=max_age_s
+        )
     found = {t: s for t in terms if (s := kept.terms.get(t)) is not None}
     return ScopeStats(kept.chunks, kept.length, found)
 
