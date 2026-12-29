@@ -521,6 +521,10 @@ export interface ConsolidateAnswer {
   losing_reach_count: number;
   offers: ConsolidateOffer[];
   preview_sha256: string;
+  /** `<provider>: <effect>` notes of what the answer left out: a dry run that could not
+   *  check a namespace for the caller lists none of its sources under an offer and notes
+   *  `identity: source_opens_unverified`. */
+  degraded?: string[];
 }
 
 /** Consolidate registrations of one upstream into `survivor`: an org admin's act, a dry run
