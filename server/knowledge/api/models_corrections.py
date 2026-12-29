@@ -442,8 +442,7 @@ class CorrectionOutcome(BaseModel):
         default="",
         description="applied, a revise or an add: the hash a read of the published row"
         " serves, or the hash the write answered where the read after it does not find the"
-        " plan's row. An accept that finds the row an earlier accept wrote holds the hash"
-        " its read serves. Empty for a procedure item.",
+        " plan's row. Empty for a procedure item.",
     )
     code: str = Field(default="", description="refused: the error code of the write.")
     reason: str = Field(

@@ -1417,10 +1417,9 @@ search, and an item's words never choose the kind of read. Questions about what 
 for a decision, or about conflicts unless the question reads as help (how to settle
 one), read
 `namespace.worklist`, and that rule is checked before the count rule; one that also asks
-for a count or a trend reads the analysis catalog after the worklist, because the
-worklist counts conflicts, disputed definitions, changed evidence, open reports, stale
-verifications, reviews, proposals, drafted answers, skill drafts and waiting corrections
-alone. Named code
+for a count or a trend reads the analysis catalog after the worklist, because the worklist
+counts only what [its kinds](../features/namespaces-and-sharing.md#the-worklist) hold and
+the question's words reach past them: a task or an embedding waits too. Named code
 questions use a symbol lookup;
 conceptual code questions use code search; Loom usage questions use help search;
 counts use the analysis catalog; other questions use memory and document search.

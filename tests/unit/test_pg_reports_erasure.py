@@ -21,6 +21,7 @@ import pytest
 
 from server.core import authority_copy, pg
 from server.core.errors import BackendUnavailableError
+from server.core.listed_names import LISTED_BYTES
 from server.erasure.app import saga, saga_steps
 from server.erasure.domain.failure_reason import (
     ABANDONED_REASON_PREFIX,
@@ -30,7 +31,7 @@ from server.erasure.domain.failure_reason import (
 from server.erasure.store import mutations, org_scope, steps_pg
 from server.knowledge.domain import reports as rules
 from server.settings import settings
-from tests.unit._erasure_steps import LISTED_BYTES, PageConn, serve_pages
+from tests.unit._erasure_steps import PageConn, Statements, serve_pages
 from tests.unit._pg_counts import counting, on_a_bitmap_read
 from tests.unit.test_erasure_census_tail import _run as _run_saga
 
@@ -69,7 +70,7 @@ def test_the_table_is_counted_held_dated_and_deleted_with_its_org() -> None:
     assert authority_copy.TABLE_CLASSES["knowledge_reports"] == "empty by design"
 
 
-def _locked(tx: list[tuple[str, tuple[Any, ...]]]) -> list[tuple[str, tuple[Any, ...]]]:
+def _locked(tx: Statements) -> Statements:
     """A transaction's statements after its lock, which must open it: its wait bounded
     first, then the org's lock alone."""
     assert tx[0][0] == f"SET LOCAL lock_timeout = {int(settings.pg_commit_lock_timeout_ms)}"
@@ -77,7 +78,7 @@ def _locked(tx: list[tuple[str, tuple[Any, ...]]]) -> list[tuple[str, tuple[Any,
     return tx[2:]
 
 
-def _planned(tx: list[tuple[str, tuple[Any, ...]]]) -> list[tuple[str, tuple[Any, ...]]]:
+def _planned(tx: Statements) -> Statements:
     """A user page's read and writes after its lock: the read alone runs under the settings
     that keep it on the GIN index with a plan for the user's keys."""
     bitmap_read, read, scans_back, *writes = _locked(tx)

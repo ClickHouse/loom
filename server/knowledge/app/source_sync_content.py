@@ -27,6 +27,7 @@ from server.core.datetimes import parse_iso_aware
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain import source_passes as passes
+from server.knowledge.domain.kinds.gdrive import corpora
 from server.knowledge.domain.sources import KnowledgeSource, home, include_in, json_object
 from server.knowledge.store import sources as store
 from server.settings import settings
@@ -34,14 +35,6 @@ from server.settings import settings
 FEED = "content_feed"
 FOLDERS = "content_folders"
 RECONCILE = passes.CONTENT_RECONCILE
-
-
-def corpora(src: KnowledgeSource) -> list[str]:
-    """The change list corpora a source's turn reads: each shared drive item's, and the
-    account's own ('') unless every item is a shared drive."""
-    drives = sorted({str(i["id"]) for i in src.items if i["type"] == "shared_drive"})
-    own = any(i["type"] != "shared_drive" for i in src.items)
-    return ["", *drives] if own else drives
 
 
 def reconcile_due(src: KnowledgeSource, detail: Mapping[str, Any]) -> bool:
@@ -53,7 +46,7 @@ def reconcile_due(src: KnowledgeSource, detail: Mapping[str, Any]) -> bool:
     `knowledge_source_sync_full_interval_seconds`, which keeps the deletion clock within
     its bound)."""
     feed = detail.get(FEED)
-    if not isinstance(feed, dict) or not set(corpora(src)) <= feed.keys():
+    if not isinstance(feed, dict) or not set(corpora(src.items)) <= feed.keys():
         return True
     return bool(detail.get("full")) or sync.full_due(dict(detail))
 
@@ -149,7 +142,7 @@ async def _step(
     docs/architecture/content-shards.md#change-feeds describes them."""
     stored = detail.get(FEED)
     kept = stored if isinstance(stored, dict) and not begins else {}
-    feed = _Feed({k: str(v) for k, v in kept.items() if k in corpora(src)})
+    feed = _Feed({k: str(v) for k, v in kept.items() if k in corpora(src.items)})
     if begins:
         t.kind_state[FEED] = None
     if reconciling is not None:
@@ -329,7 +322,7 @@ async def _take_tokens(
     reconciliation's first span leaves that reconciliation not whole: its spans so far had
     no change list of that corpus."""
     taken: set[str] = set()
-    for corpus in corpora(src):
+    for corpus in corpora(src.items):
         if corpus in feed.tokens:
             continue
         try:

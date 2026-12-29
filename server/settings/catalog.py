@@ -4323,6 +4323,14 @@ class KnowledgeSettings(BaseModel):
     # Changes one turn of a Drive source in a content namespace reads from its change list,
     # up to the page that passes it; the next turn reads on from where it stopped.
     content_source_feed_changes_per_turn: Annotated[int, LIVE] = Field(default=10_000, ge=100)
+    # Top nodes, then middle nodes, an org list's lookup keeps at each level of its org's
+    # tree before it takes the nearest list under the middle nodes kept: a writer's chunk
+    # and a whole-org search alike (docs/architecture/content-shards.md#org-lists).
+    content_org_tree_beam: Annotated[int, LIVE] = Field(default=4, ge=1, le=64)
+    # Seconds a process keeps an org's centre sets as it read them from the cell: a writer
+    # codes into, and a whole-org search reads, what it read at most this long ago, and a
+    # new or deleted generation waits this long plus the send bound before the next step.
+    content_org_lists_state_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0, le=3600)
 
     # ---- outbound screen (answers bound for an audience wider than the asker) ----
     # Screen assistant answers bound for an audience wider than the asker, with the email,
@@ -4474,6 +4482,11 @@ class KnowledgeSettings(BaseModel):
     # How many of each leg's best a content search fuses by reciprocal rank, whatever the
     # number of rescoring rounds (docs/architecture/content-shards.md#a-content-search).
     knowledge_content_fusion_depth: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
+    # Share of an org's code rows the caller's readable namespaces must hold for a whole-org
+    # content search to scan the org's lists, not each namespace's: below it the org's lists
+    # scan more rows of namespaces the caller does not read than the namespaces' own lists
+    # scan (docs/architecture/content-shards.md#org-lists).
+    knowledge_content_org_lists_min_share: Annotated[float, LIVE] = Field(default=0.15, ge=0, le=1)
     # Heads one `knowledge.list` statement reads on a content shard, in key order from its
     # cursor, before it answers: a page whose heads the caller cannot read answers short,
     # with a cursor (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
@@ -4794,6 +4807,15 @@ class KnowledgeSettings(BaseModel):
     # Mirrored reads require a complete listing and group observation within this
     # many seconds; missing or older evidence admits nobody.
     knowledge_source_acl_stale_seconds: int = Field(default=3600, ge=1)
+    # A mirrored source in a content namespace whose upstream keeps a permission feed holds
+    # evidence while its last complete permissions listing started within this many seconds
+    # and its feed is drained to within knowledge_source_acl_stale_seconds, with no gap.
+    knowledge_source_feed_listing_max_age_seconds: Annotated[int, LIVE] = Field(
+        default=604_800, ge=3600
+    )
+    # Changes one read of such a source's permission feed takes before their copies' lists
+    # are written and the feed moves past them; a turn reads on while its time lasts.
+    knowledge_source_feed_changes_per_page: Annotated[int, LIVE] = Field(default=1000, ge=10)
     # Most seconds a source assigned to a worker with mirrored access may trust a copy's
     # access list after the worker read it. A larger permission_lag_bound_s is refused,
     # and one stored above this is read as this value until it is raised again. Below
