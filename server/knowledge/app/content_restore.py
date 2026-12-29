@@ -798,7 +798,7 @@ class Leftover:
         await store.delete_pairs(
             c, content_masking.DROPPED_TABLES, pairs, content_masking.PATCHED_TABLES
         )
-        await content_masking.finish_drops(c, self.ours, cell_rows=False)
+        await content_masking.finish_drops(c, self.shard.shard, self.ours, cell_rows=False)
 
 
 async def leftover(lost: Shard) -> Leftover | None:
@@ -934,22 +934,22 @@ async def _restore_database(
     await content_migrate.apply_shard(run.target)
     c = await content_directory.writer_client(run.target)
     entries = await _on(lost.shard)
-    report.dropped = await _keep_placed(c, entries)
+    report.dropped = await _keep_placed(c, lost.shard, entries)
     # The backup's `placement` rows say `active`: until the namespace serves again, the
     # passes that read them leave it alone.
     await _fence(c, [e for e in entries if e.state == "restoring"])
     return await store.finish(run, "restored")
 
 
-async def _keep_placed(c: ch.ContentShardClient, entries: Sequence[Entry]) -> int:
+async def _keep_placed(c: ch.ContentShardClient, lost: int, entries: Sequence[Entry]) -> int:
     """Delete from the restored shard behind `c` the rows of each namespace its `placement`
     holds that is not one of `entries`, whose rows come back. Its `placement` row stays,
     `dropped` with its names cleared: an id of this cell no directory row names any more (an
-    erasure's old id, a deleted org's) also loses its batch logs, term statistics and
-    leases; an id a directory row places on another shard keeps them, and so does another
-    cell's namespace, which that cell's directory still places on the lost shard. Each of
-    `entries` is checked against its row (`content_placement.check_target`). The namespaces
-    dropped."""
+    erasure's old id, a deleted org's) also loses its batch logs, term statistics, org
+    lists' records on shard `lost` and leases; an id a directory row places on another
+    shard keeps them, and so does another cell's namespace, which that cell's directory
+    still places on the lost shard. Each of `entries` is checked against its row
+    (`content_placement.check_target`). The namespaces dropped."""
     kept = {(e.org_id, e.ns_id): e for e in entries}
     placed = await content_placement.every(c)
     for p in placed:
@@ -970,9 +970,9 @@ async def _keep_placed(c: ch.ContentShardClient, entries: Sequence[Entry]) -> in
     forgotten = [p for p in ours if p.ns_id not in named]
     elsewhere = [p for p in dropping if p.cell != settings.cell_number or p.ns_id in named]
     if forgotten:
-        await content_masking.finish_drops(c, forgotten)
+        await content_masking.finish_drops(c, lost, forgotten)
     if elsewhere:
-        await content_masking.finish_drops(c, elsewhere, cell_rows=False)
+        await content_masking.finish_drops(c, lost, elsewhere, cell_rows=False)
     return len(dropping)
 
 

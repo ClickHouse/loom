@@ -642,8 +642,10 @@ def lost_database(warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -
     async def delete_pairs(c: str, tables: Any, pairs: set[tuple[int, int]], _p: Any) -> None:
         seen["deleted"].append((c, sorted(pairs)))
 
-    async def finish_drops(c: str, dropped: list[Any], *, cell_rows: bool = True) -> None:
-        seen["finished"].append((c, [p.ns_id for p in dropped], cell_rows))
+    async def finish_drops(
+        c: str, shard: int, dropped: list[Any], *, cell_rows: bool = True
+    ) -> None:
+        seen["finished"].append((c, shard, [p.ns_id for p in dropped], cell_rows))
 
     async def warehouse_client(name: str, database: str = "default") -> str:
         return name if database == "default" else f"{name}.{database}"
@@ -780,14 +782,14 @@ async def test_the_restored_copy_keeps_only_the_namespaces_the_run_restores(
 
     monkeypatch.setattr(pg, "connection", connection)
     monkeypatch.setattr(content_directory, "named_ns_ids", named_ns_ids)
-    assert await restore._keep_placed("old.shard_5", [entry]) == 3  # type: ignore[arg-type]
+    assert await restore._keep_placed("old.shard_5", 5, [entry]) == 3  # type: ignore[arg-type]
     assert lost_database["deleted"] == [("old.shard_5", [(7, 1), (7, 2), (7, 3), (7, 4)])]
     assert named == [{1, 2}]
     # An id no directory row names loses this cell's rows of it; one placed elsewhere in
     # this cell, and another cell's, keep theirs.
     assert lost_database["finished"] == [
-        ("old.shard_5", [1], True),
-        ("old.shard_5", [2, 3], False),
+        ("old.shard_5", 5, [1], True),
+        ("old.shard_5", 5, [2, 3], False),
     ]
 
 
@@ -815,7 +817,7 @@ async def test_a_lost_database_another_cell_serves_from_loses_only_this_cells_ro
     assert warehouses["dropped"] == []
     assert lost_database["deleted"] == [("old.shard_5", [(7, 1), (7, 4)])]
     # Their namespaces serve on the target: their batch logs, statistics and leases stay.
-    assert lost_database["finished"] == [("old.shard_5", [1, 4], False)]
+    assert lost_database["finished"] == [("old.shard_5", 5, [1, 4], False)]
     assert "kept: another cell's namespaces serve from it" in caplog.text
     # Once this cell's rows there are `dropped`, nothing of it is left.
     lost_database["placed"] = [_placed(1, "dropped", 1), _placed(2, "dropping", 3)]

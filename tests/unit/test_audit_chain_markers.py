@@ -70,7 +70,7 @@ MARKED_SITES = {
 OTHER_DELETES: dict[str, str] = {
     "server.erasure.app.content_masking.mask_shard": (
         "deletes from content shard tables, and for a dropped namespace its batch logs, term "
-        "statistics and lease rows on the cell"
+        "statistics, org list records and lease rows on the cell"
     ),
     "server.erasure.app.content_compaction._rewrite": (
         "rewrites the content shard tables of `content_passes.DROPPED`"

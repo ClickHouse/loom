@@ -223,6 +223,7 @@ _SHARD_CONTENT = frozenset(
         "segments",
         "vectors",
         "vector_codes",
+        "vector_codes_org",
         "vector_centres",
         "chunk_terms",
         "postings",
@@ -689,6 +690,23 @@ _PATHS: dict[str, PathRule] = {
             "and a batch that references one writes it again"
         ),
     ),
+    # An org's IVF lists (`server/knowledge/store/org_lists.py`): a generation no writer
+    # codes into and no search reads, a re-list's or a move's rows of versions that ended,
+    # a namespace's rows and records under a model it no longer serves, and every org's
+    # sets after a restore of the cell's ClickHouse.
+    "knowledge.org_lists": PathRule(
+        "housekeeping",
+        frozenset({"loom.content_org_lists", "content.vector_codes_org"}),
+        "worker",
+        reason=(
+            "deletes centre sets and org list rows no search reads: a generation a newer one "
+            "replaced or a stopped training left, the rows a cut re-list left, the copies a "
+            "re-list or a move wrote of versions that ended meanwhile, which the masking pass "
+            "deleted already, a moved row's old copy, a namespace's rows and records under a "
+            "model it no longer serves once their members left the sums, and every set whose "
+            "sums a restore may have outdated; a set is derived, and the org trains again"
+        ),
+    ),
     # A content slice's training deleting every generation of a model's space but the one
     # it keeps (`vector_codes.delete_centres_but`, `delete_codes_but`).
     "knowledge.vector_training": PathRule(
@@ -754,11 +772,12 @@ _PATHS: dict[str, PathRule] = {
     # (`content_masking.finish_drops`).
     "content.namespace_drop": PathRule(
         "housekeeping",
-        frozenset({"loom.content_batch_logs", "loom.content_term_stats"}),
+        frozenset({"loom.content_batch_logs", "loom.content_term_stats", "loom.content_org_lists"}),
         "worker",
         reason=(
-            "deletes the batch logs and the term statistics of a namespace an erasure gave a "
-            "fresh id, once its rows have left its shards; the erasure was recorded"
+            "deletes the batch logs, the term statistics and the org lists' records of a "
+            "namespace an erasure gave a fresh id, once its rows have left its shards; the "
+            "erasure was recorded"
         ),
     ),
     "reembed.delete_old": PathRule(
