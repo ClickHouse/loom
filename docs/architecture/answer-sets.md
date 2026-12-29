@@ -145,10 +145,10 @@ checks and item loads use memos of their own, with the whole item budget, they s
 pool and note nothing, and a check in one that could not verify counts nothing and
 leaves the call's answer verified. The counts beside the legs of one document search,
 which run at once, build each label scope once between them and share its gate checks
-(`namespace_labels.counts_share_scopes`, `shared_scope`), each count still loading items
-in a memo of its own: the token's own scope over the cut, and the one judged for the
-asker, each with one gate check per label namespace and one read of their incarnations.
-A count that takes a scope another count built counts nothing when that build could not
+(`namespace_labels.counts_share_scopes`, `shared_scope`): the token's own scope over the
+cut, and the one judged for the asker, each with one gate check per label namespace and
+one read of their incarnations. Each count still loads items in a memo of its own. A
+count that takes a scope another count built counts nothing when that build could not
 verify a check or read the label state, as the count that built it does. Each count
 ranks as many candidates as the page holds, and those ranked at or ahead of the row at
 the page's size in the same ranking, or every one when that ranking holds fewer rows,
