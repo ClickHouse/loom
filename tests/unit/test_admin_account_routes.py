@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from server.auth import machines, org_view
 from server.auth.jwt import mint_token
-from server.core import instances
+from server.core import instances, request_work
 from server.core.errors import BackendUnavailableError
 from server.identity.app import account_admin, admin_account_routes, bot_view
 from server.identity.store import bot_use
@@ -873,7 +873,7 @@ def test_a_view_a_failed_read_cut_answers_503_never_a_partial_list(
             fail_closed.note_unreadable()  # a read the view needs failed
         return OrgWideView(hidden=frozenset({"r"}), readable=None)
 
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(org_view, "org_wide_view", cut_in_o2)
     named = _list_bots("platform_admin", body={"org": "o1"})
     assert sorted(_bots(named)) == ["aud", "b1", "granter"]

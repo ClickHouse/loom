@@ -71,12 +71,13 @@ from server.knowledge.api.models_decision_strata import (
 )
 from server.knowledge.app import record_writes
 from server.knowledge.app.decision_strata import (
+    Reviews,
     admitted,
     item_heads,
     item_out,
     item_texts,
+    listed_reviews,
     require_fleet,
-    review_ref,
     written_by,
 )
 from server.knowledge.app.people import PersonUnresolved, folded_person
@@ -85,8 +86,6 @@ from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.store import decision_strata as store
 from server.knowledge.store.discussion_turns import turn_maps_many
 from server.knowledge.store.documents import RevisionHead
-from server.memory.app import decision_sample
-from server.memory.app.decision_sample import Review
 from server.memory.domain.trust import subject_of
 
 # not a setting: the sets a claim may take that it reads at a time, and at most in all
@@ -367,7 +366,7 @@ class _Standing:
 
     maps: dict[ds.Address, TurnMap]
     texts: dict[ds.Address, ds.ItemText]
-    reviews: dict[tuple[str, str], Review]
+    reviews: Reviews
     disputes: dict[str, bool]  # item id -> its two labels disagree
 
     def turn_map(self, row: Mapping[str, Any]) -> TurnMap | None:
@@ -414,20 +413,19 @@ async def _standing(
     their precision items, and with `turns` every item's turn map at its pinned revision,
     for an answer's turn counts and a label's spans; without, only the maps a name is
     read from. A name is read only where two labellers marked a person at different
-    spans."""
+    spans. Every item of `sets` is one the caller's read admits (`_recheck`, `_choose`),
+    so its review is read where its decision is stored (`listed_reviews`)."""
     items = {item_id: row for s in sets.values() for item_id, row in s.items.items()}
     pairs = {item_id: pair for s in sets.values() for item_id, pair in _pairs(s).items()}
     asked = _asked(pairs.values())
     mapped = items.keys() if turns else {i for i, span in asked if span.turn}
-    precision = [
-        review_ref(call.namespace, r) for r in items.values() if r["item_kind"] == "precision"
-    ]
+    precision = [r for r in items.values() if r["item_kind"] == "precision"]
     maps_by_key, texts, reviews = await asyncio.gather(
         turn_maps_many(
             call.org, [(*ds.item_address(items[i]), int(items[i]["revision"])) for i in mapped]
         ),
         item_texts(call.org, (items[i] for i, span in asked if not span.whole_turn)),
-        decision_sample.reviews(call.org, precision),
+        listed_reviews(call.org, call.namespace, precision),
     )
     maps = {(ns, uri): tm for (ns, uri, _), tm in maps_by_key.items()}
     person = _named(items, maps, texts)
@@ -467,8 +465,8 @@ def _item(
         turns=len(tm.turns) if tm is not None else 0,
     )
     if s.kind == "precision":
-        review = standing.reviews.get(review_ref(call.namespace, row))
-        out.state = "reviewed" if review is not None and review.outcome != "pending" else "claimed"
+        review = standing.reviews.of(row)
+        out.state = "reviewed" if review.outcome != "pending" else "claimed"
         return out
     seated = standing.seated(s)
     effective = ds.effective_labels(seated, s.labels.get(item_id, {}))
@@ -579,21 +577,12 @@ async def _scan(call: _Call) -> _Scan:
 
 async def _with_room(call: _Call, scan: _Scan, part: Sequence[str]) -> list[str]:
     """The sets of `part` with a seat for the caller, in order. A precision item has one
-    while no one holds it and no person's review of its decision stands; a labelling set
-    while fewer than two hold it to label it, or two do, one of its items needs
-    adjudication and no one holds it to adjudicate."""
+    while no one holds it, and, once the caller's read admits it, no person's review of
+    its decision stands (`_unreviewed`); a labelling set while fewer than two hold it to
+    label it, or two do, one of its items needs adjudication and no one holds it to
+    adjudicate."""
     if call.input.item_kind == "precision":
-        free = [s for s in part if not scan.holders(s)]
-        reviews = await decision_sample.reviews(
-            call.org, [review_ref(call.namespace, r) for s in free for r in scan.items[s]]
-        )
-        return [
-            s
-            for s in free
-            if all(
-                reviews[review_ref(call.namespace, r)].outcome == "pending" for r in scan.items[s]
-            )
-        ]
+        return [s for s in part if not scan.holders(s)]
     full = [
         s
         for s in part
@@ -605,6 +594,19 @@ async def _with_room(call: _Call, scan: _Scan, part: Sequence[str]) -> list[str]
         standing = await _standing(call, sets, turns=False)
         disputed = {s.set_id for s in sets.values() if standing.disputed(s)}
     return [s for s in part if scan.role(s, "labelling") == "held" or s in disputed]
+
+
+async def _unreviewed(call: _Call, scan: _Scan, sets: Sequence[str]) -> list[str]:
+    """The sets of `sets` in which no item's decision has a standing review by a person
+    (`listed_reviews`). `sets` are precision sets whose every item the caller's read
+    admits (`admitted`): no review is read before that admission, so a claim reads no
+    review of a decision the mirror stores that the caller's list refuses."""
+    if not sets:
+        return []
+    reviews = await listed_reviews(
+        call.org, call.namespace, [r for s in sets for r in scan.items[s]]
+    )
+    return [s for s in sets if all(reviews.of(r).outcome == "pending" for r in scan.items[s])]
 
 
 def _eligible(call: _Call, scan: _Scan) -> list[str]:
@@ -651,12 +653,15 @@ async def _choose(
             item_heads(call.org, rows), admitted(call.org, call.namespace, rows)
         )
         heads |= found
-        chosen += [
+        taken = [
             s
             for s in room
             if all(r["item_id"] in shown for r in scan.items[s])
             and any(r["state"] != "drifted" and ds.item_address(r) in found for r in scan.items[s])
         ]
+        if call.input.item_kind == "precision":
+            taken = await _unreviewed(call, scan, taken)
+        chosen += taken
         if len(chosen) >= count:
             break
     stop = chosen[count - 1] if len(chosen) >= count else ahead[-1]
