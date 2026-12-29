@@ -22,7 +22,13 @@ from typing import Any
 
 from server.core.naming import SHADOW_SUFFIX, target_sql
 from server.core.pg_registry import folded
-from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
+from server.core.principals import (
+    HUMAN_PREFIX,
+    PROCESS_PREFIX,
+    SERVICE_ACCOUNT,
+    UNMAPPED,
+    USER,
+)
 from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.erasure.domain.scopes import (
     ERASED,
@@ -42,13 +48,7 @@ from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, USER_RECORD_SQL
 from server.memory.domain.memory_types import PROVEN_QUERY
 from server.memory.domain.run_reads import BEGIN, INCOMPLETE, ITEM, ITEM_INCOMPLETE, PARENT
 from server.memory.domain.set_chunk_session import CAPTURE_SOURCE
-from server.memory.domain.trust import (
-    ACTOR_SUBJECT,
-    HUMAN_PREFIX,
-    PRINCIPAL_KINDS,
-    PROCESS_PREFIX,
-    fold_principal,
-)
+from server.memory.domain.trust import ACTOR_SUBJECT, PRINCIPAL_KINDS, fold_principal, names_user
 from server.tasks.domain.questions import KEPT_FOR, PRIVATE_ANSWER, QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
 
@@ -414,21 +414,12 @@ PROVEN_QUERY_ACTOR = (
 )
 
 
-def names_user(column: str) -> str:
-    """A principal column (`kind:subject`) naming the user under one of their spellings
-    (`spellings`, lower-cased)."""
-    return (
-        "has({spellings:Array(String)},"
-        f" lowerUTF8(replaceRegexpOne({column}, '{PRINCIPAL_KINDS}', '')))"
-    )
-
-
 # What a consent column puts before the user's spelling, beyond `names_user`'s kinds. The
 # person, who approves their own consent or opts out of a group consent, is stored as a
 # sign-in names them, bare or as the `user:` principal, as is the org admin who set a group
 # consent; the revoker after `admin:` from the admin routes (a bot's disable revokes its
 # consents), where the operator's subject may itself be `user:<id>`, or after `human:` or
-# `process:` from an op (`trust.actor_for`).
+# `process:` from an op (`principals.actor_for`).
 CONSENT_PREFIXES = f"^(admin:)?({USER})?"
 # A consent the user gave a bot, set for a group, opted out of or revoked, under any of
 # their spellings, as `names_user` compares them.
@@ -616,6 +607,12 @@ CREDIT_CITER = f"(has({{spellings:Array(String)}}, lowerUTF8(user_id)) OR {names
 # What a census counts of them: the credits stamped up to the second the erasure was
 # recorded in, as for `RECEIPT_READER_UP_TO`.
 CREDIT_CITER_UP_TO = f"({CREDIT_CITER} AND ts <= {{recorded_at:DateTime}})"
+# A search trace row whose reader (`actor`, a `kind:subject` principal) names the user
+# under any of their spellings.
+SEARCH_TRACE_READER = names_user("actor")
+# What a census counts of them: the traces stamped up to the second the erasure was
+# recorded in, as for `CREDIT_CITER_UP_TO` and `CODE_CALLER_UP_TO`.
+SEARCH_TRACE_READER_UP_TO = f"({SEARCH_TRACE_READER} AND ts <= {{recorded_at:DateTime}})"
 # A run read by the user: as end user, token subject, run family or one of the request's
 # principals, each stamped lower-cased into `subjects` when the row is written, so
 # `user_bloom` serves the step and the census.

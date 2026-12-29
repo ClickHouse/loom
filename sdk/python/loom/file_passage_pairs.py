@@ -1,0 +1,255 @@
+"""Choose files for two actions only when each has independent local support."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from itertools import combinations
+from math import sqrt
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Set
+
+    from loom.file_passage_links import Link, Links
+    from loom.file_passages import Match
+
+
+@dataclass(frozen=True, slots=True)
+class _File:
+    whole: Match
+    left: Match
+    right: Match
+    # Relative to the best score for each part of the question.
+    score: float
+    first: float
+    second: float
+    context: float
+
+
+def _shortlist(
+    whole: list[Match], left: list[Match], right: list[Match], context: list[Match]
+) -> dict[str, _File]:
+    # Keep room for an action whose vocabulary differs from the observation.
+    paths = {m.path for m in (*whole[:16], *left[:4], *right[:4])}
+    rows, a, b, obs = ({m.path: m for m in group} for group in (whole, left, right, context))
+    if rows.keys() != a.keys() or rows.keys() != b.keys() or (obs and rows.keys() != obs.keys()):
+        return {}
+    return {
+        p: _File(
+            rows[p],
+            a[p],
+            b[p],
+            rows[p].score / whole[0].score,
+            a[p].score / left[0].score,
+            b[p].score / right[0].score,
+            obs[p].score / context[0].score if obs and context[0].score > 0 else 0.0,
+        )
+        for p in sorted(paths)
+        if rows[p].score > 0
+    }
+
+
+def _covers(a: _File, b: _File, minimum: float) -> bool:
+    return max(a.first, b.first) >= minimum and max(a.second, b.second) >= minimum
+
+
+def _direct(
+    a: _File, b: _File, lead: _File, terms: tuple[Set[bytes], Set[bytes]], edges: tuple[Link, ...]
+) -> bool:
+    """Receipt calls can explain both actions even if a third file describes the symptom."""
+    if min(a.score, b.score) < 0.25:
+        return False
+    directions: set[bool] = set()
+    first: set[bytes] = set()
+    second: set[bytes] = set()
+    names: dict[bool, set[bytes]] = {True: set(), False: set()}
+    for edge in edges:
+        if edge.kind not in ("typed", "construct"):
+            continue
+        x, y = a.whole.near(edge.left), b.whole.near(edge.right)
+        if edge.kind == "construct":
+            source, target, local = (a, b, x) if edge.from_left else (b, a, y)
+            if (
+                target is lead
+                and source.context >= 0.6
+                and local >= 0.6
+                and any(edge.terms & words for words in terms)
+                and _covers(a, b, 0.5)
+            ):
+                return True
+            continue
+        if min(x, y) > 0.1:
+            names[edge.from_left].add(edge.symbol)
+        if sqrt(x * y) >= 0.6:
+            directions.add(edge.from_left)
+            if edge.terms & terms[0]:
+                first.add(edge.symbol)
+            if edge.terms & terms[1]:
+                second.add(edge.symbol)
+    if min(a.score, b.score) < 0.5:
+        return False
+    if (a is lead or b is lead) and len(directions) == 2:
+        return True
+    if not _covers(a, b, 0.6):
+        return False
+    if first and second and len(first | second) >= 2:
+        return True
+    # Displacing the leader requires several distinct calls in the same direction.
+    return (
+        a is not lead
+        and b is not lead
+        and min(lead.first, lead.second) < 0.25
+        and max(a.context, b.context) >= 0.5
+        and max(map(len, names.values())) >= 3
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Partner:
+    file: _File
+    support: float
+    gain: float
+    strength: float
+    symbol: bytes | None
+    specific: bool
+    grounded: bool
+
+    @property
+    def rank(self) -> float:
+        return self.support + 0.35 * min(0.4, max(0.0, self.gain))
+
+
+def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ...]) -> _Partner:
+    a, b = (lead, other) if lead.whole.path < other.whole.path else (other, lead)
+    strength = 0.0
+    symbol: bytes | None = None
+    specific = False
+    for edge in edges:
+        if edge.kind == "construct":
+            continue
+        x, y = a.whole.near(edge.left), b.whole.near(edge.right)
+        # Either action may refer to either end of the link.
+        split = max(
+            a.left.near(edge.left) * b.right.near(edge.right),
+            a.right.near(edge.left) * b.left.near(edge.right),
+        )
+        weight = edge.weight * (0.65 * sqrt(x * y) + 0.2 * sqrt(split) + 0.15 * max(x, y))
+        hit = bool(edge.terms & words)
+        if hit and edge.kind == "typed":
+            weight *= 1.2
+        if weight >= (0.5 if edge.kind == "state" else 0.4) and weight > strength:
+            strength, symbol = weight, edge.symbol
+            specific = edge.kind == "state" or (edge.kind == "typed" and hit)
+    # One strong link is enough. Repeated calls to the same helper add no votes.
+    left, right = other.first - lead.first, other.second - lead.second
+    gain = max(left, right) if symbol is not None else (left + right) / 2
+    support = other.score + (0.25 if symbol is not None else 0.0)
+    if symbol is None:
+        # Without a connection the observation is the only common ground.
+        grounded = min(lead.context, other.context) > 0
+    else:
+        # Credit an improvement only at a site that can explain it. A caller
+        # can match the other action by accident in a distant routine.
+        grounded = gain <= 0 or any(
+            (left > 0 and other.left.near(site)) or (right > 0 and other.right.near(site))
+            for edge in edges
+            if edge.symbol == symbol
+            for site in (edge.left if other is a else edge.right,)
+        )
+    return _Partner(other, support, gain, strength, symbol, specific, grounded)
+
+
+def _choose(
+    lead: _File, partners: list[_Partner], close: bool, weak: bool, observed: bool
+) -> tuple[str, ...]:
+    ranked = sorted(partners, key=lambda p: -p.rank)
+    if ranked:
+        best = ranked[0]
+        linked = best.symbol is not None
+        # Close clients of the same helper do not identify a unique partner.
+        shared = linked and any(
+            best.rank - p.rank <= 0.05 and p.symbol == best.symbol for p in ranked[1:]
+        )
+        if not shared and best.support >= 0.5 and best.gain >= (-0.2 if linked else 0.0):
+            if not best.grounded or (not linked and best.gain == 0):
+                return ()
+            if len(ranked) > 1 and (
+                best.rank == ranked[1].rank or not linked and best.rank - ranked[1].rank < 0.02
+            ):
+                return ()
+            if (close and weak) or (not observed and best.strength < 0.6):
+                return ()
+            # A nearby caller may only repeat the symptom. Require a win on
+            # an action, a witnessed role or a call near both passage peaks.
+            stronger = best.gain > 0 and max(best.file.first, best.file.second) == 1
+            if not stronger and not best.specific and best.strength < 2 / 3:
+                return ()
+            return lead.whole.path, best.file.whole.path
+    if (
+        observed
+        and not close
+        and all(p.file.score <= 0.8 for p in ranked)
+        and lead.whole.local >= 2
+        and min(lead.first, lead.second) >= 0.4
+        and min(lead.left.local, lead.right.local) > 0
+    ):
+        return (lead.whole.path,)
+    return ()
+
+
+def select(
+    whole: list[Match],
+    left: list[Match],
+    right: list[Match],
+    context: list[Match],
+    terms: tuple[Set[bytes], Set[bytes]],
+    links: Links,
+) -> tuple[str, ...]:
+    """Return an empty tuple when either action lacks evidence or the files are ambiguous."""
+    if len(whole) < 2 or whole[0].score < 2.5 or not left or not right:
+        return ()
+    distinct = terms[0] - terms[1], terms[1] - terms[0]
+    if not all(distinct) or min(left[0].score, right[0].score) <= 0:
+        return ()
+    files = _shortlist(whole, left, right, context)
+    if not files:
+        return ()
+    lead = files[whole[0].path]
+    chosen: tuple[str, ...] = ()
+    for x, y in combinations(files, 2):
+        edges = links.get((x, y))
+        if edges and _direct(files[x], files[y], lead, distinct, edges):
+            if chosen:
+                return ()
+            chosen = (x, y) if files[x].score >= files[y].score else (y, x)
+    direct = bool(chosen)
+    if not chosen:
+        words = terms[0] | terms[1]
+        partners = []
+        for path, row in files.items():
+            if row is not lead:
+                lo, hi = sorted((lead.whole.path, path))
+                partners.append(_partner(lead, row, words, links.get((lo, hi), ())))
+        chosen = _choose(
+            lead,
+            partners,
+            whole[1].score >= 0.9 * whole[0].score,
+            min(left[0].score, right[0].score) < 0.5,
+            bool(context and context[0].score > 0),
+        )
+    if not chosen:
+        return ()
+    selected = [files[p].whole for p in chosen]
+    # Grammar tables and lookup keys may be literals. Require an independent
+    # call between the two files and a body match at the other end.
+    if not all(m.local for m in selected) and not (
+        direct
+        and any(m.local for m in selected)
+        and all(m.local or m.literals >= 2 for m in selected)
+    ):
+        return ()
+    # A strong match to the observation alone may completely ignore the other action.
+    a, b = files[chosen[0]], files[chosen[-1]]
+    if not _covers(a, b, 0.2) or max(a.first, a.second, b.first, b.second) < 0.5:
+        return ()
+    return chosen

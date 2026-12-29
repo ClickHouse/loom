@@ -93,3 +93,35 @@ tests:
       - eval_time: 90m
         alertname: LoomOrgIdentityStale
         exp_alerts: []
+  - name: a source near its acknowledgement deadline
+    interval: 15m
+    input_series:
+      # Each pass, every 15 minutes, finds one source due within the alert window.
+      - series: loom_knowledge_collection_wide_ack_due_total{job="loom/loom.loom",instance="loom-workers-1:7",state="due_soon"}
+        values: 0+1x8
+      - series: loom_knowledge_collection_wide_ack_due_total{job="loom/loom.loom",instance="loom-workers-1:7",state="withheld"}
+        values: 0x8
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoomCollectionWideAckDue
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: LoomCollectionWideAckDue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "A source read by every reader of its namespace is near its acknowledgement deadline"
+              description: "The retirement pass found sources read by every reader of their namespace that are due an acknowledgement or an upstream_rights declaration within knowledge_collection_wide_ack_alert_days of their deadline, from which they serve nothing until a person acknowledges or declares. The worklist's acknowledgement_due and declaration_due entries name each source to its namespace admins."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcollectionwideackdue
+  - name: a withheld source alone fires nothing
+    interval: 15m
+    input_series:
+      # Each pass finds two sources withheld past their deadline and none due soon.
+      - series: loom_knowledge_collection_wide_ack_due_total{job="loom/loom.loom",instance="loom-workers-1:7",state="withheld"}
+        values: 0+2x8
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: LoomCollectionWideAckDue
+        exp_alerts: []

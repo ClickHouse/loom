@@ -19,13 +19,14 @@ releases them all at shutdown.
 A batch: (1) reads the heads of its documents and refuses what an erasure removed, what
 moved past the head an entry read and a stale `expected_revision`; (2) reads its keys and
 its namespace's holds in one Postgres statement and refuses what a hold keeps; (3) writes
-its batch log, waited, on the cell's service, while its lease is held; (4) inserts every row
-a version needs, in parallel, then (5) its heads, guarded by the namespace's placement, the
-commit point; (6) re-checks its lease, answering `outcome_unknown` when it was lost; (7)
-inserts its sync entries, whose failure is logged: the batch is committed by then. Every
-insert is sent under the lease (`rmt_carry.under_lease`), and a send left unanswered keeps
-the bucket from running anything else until it can no longer run. A batch whose heads did
-not land is closed by the holder before its next batch or release.
+its batch log, waited, on the cell's service, while its lease is held; (4) inserts the
+marker of each deleted version it restores, then every row a version needs, in parallel,
+then (5) its heads, guarded by the namespace's placement, the commit point; (6) re-checks
+its lease, answering `outcome_unknown` when it was lost; (7) inserts its sync entries, whose
+failure is logged: the batch is committed by then. Every insert is sent under the lease
+(`rmt_carry.under_lease`), and a send left unanswered keeps the bucket from running
+anything else until it can no longer run. A batch whose heads did not land is closed by the
+holder before its next batch or release.
 
 The embedder returns each vector to its bucket's writer (`submit_vectors`), whose next
 batch inserts it as a `vectors` row while its version's head, read in step 1, is `live`,
@@ -49,6 +50,7 @@ import time
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import (
+    AsyncIterator,
     Awaitable,
     Callable,
     Collection,
@@ -578,6 +580,35 @@ async def hand_back(org: str, namespace: str, bucket: int) -> None:
         await leases.release_writer_row(lease)
 
 
+@contextlib.asynccontextmanager
+async def operation_leases(
+    org: str, namespace: str, buckets: Iterable[int]
+) -> AsyncIterator[list[leases.RowLease]]:
+    """The leases of `buckets` of `namespace`, in their order, all taken at once for an
+    operation (`take_for_operation`), so it waits for its slowest take alone, and handed
+    back when the block ends. Every take ends before any failure is raised, so each lease
+    taken is handed back."""
+    taken: list[int] = []
+
+    async def take_one(bucket: int) -> leases.RowLease:
+        lease = await take_for_operation(org, namespace, bucket)
+        taken.append(bucket)
+        return lease
+
+    try:
+        found = await asyncio.gather(*map(take_one, buckets), return_exceptions=True)
+        _raise_first(found)
+        yield [f for f in found if isinstance(f, leases.RowLease)]
+    finally:
+        for bucket in taken:
+            try:
+                await hand_back(org, namespace, bucket)
+            except Exception as e:  # noqa: BLE001 — an unreleased lease expires on its own
+                log.warning(
+                    "content writer %s: hand-back failed: %s: %s", namespace, type(e).__name__, e
+                )
+
+
 async def change_buckets(org: str, namespace: str, count: int) -> content_directory.Entry:
     """Change `namespace`'s writer-bucket count to `count`. Every writer lease of the
     namespace is handed to this operation (`take_for_operation`), all at once, so the
@@ -589,12 +620,6 @@ async def change_buckets(org: str, namespace: str, count: int) -> content_direct
     namespace cannot take."""
     entry = await content_directory.read_for_write(org, namespace)
     content_directory.bucket_change(entry, count)
-    taken: list[int] = []
-
-    async def take_one(bucket: int) -> leases.RowLease:
-        lease = await take_for_operation(org, namespace, bucket)
-        taken.append(bucket)
-        return lease
 
     async def close(bucket: int, lease: leases.RowLease) -> None:
         stopped = Bucket(entry, bucket, lease)
@@ -605,23 +630,13 @@ async def change_buckets(org: str, namespace: str, count: int) -> content_direct
             # close's too.
             await _sends_over(stopped)
 
-    buckets = range(entry.writer_buckets)
-    try:
-        found = await asyncio.gather(*map(take_one, buckets), return_exceptions=True)
-        _raise_first(found)
-        held = [f for f in found if isinstance(f, leases.RowLease)]
+    async with operation_leases(org, namespace, range(entry.writer_buckets)) as held:
         # Every close ends before a lease is handed back, a failed one's included.
-        _raise_first(await asyncio.gather(*map(close, buckets, held), return_exceptions=True))
+        closes = map(close, range(entry.writer_buckets), held)
+        _raise_first(await asyncio.gather(*closes, return_exceptions=True))
         async with content_directory.writing() as w:
-            return await content_directory.set_writer_buckets(w, entry, count)
-    finally:
-        for bucket in taken:
-            try:
-                await hand_back(org, namespace, bucket)
-            except Exception as e:  # noqa: BLE001 — an unreleased lease expires on its own
-                log.warning(
-                    "content writer bucket change: hand-back failed: %s: %s", type(e).__name__, e
-                )
+            changed = await content_directory.set_writer_buckets(w, entry, count)
+    return changed
 
 
 def _raise_first(answers: Iterable[object]) -> None:
@@ -1078,7 +1093,7 @@ async def _plan(
     built.rows["vectors"] += [_vector_row(b, v) for v in kept]
     again = vector_lists.recoded(written, heads)
     await _code(b, shard, built, again, vector_lists.group_of(written, heads))
-    erasure = bool(todo) and all(e.op is Op.ERASE for e in todo)
+    erasure = bool(todo) and all(e.erasure for e in todo)
     return results, landed, _Plan(shard, built, version, erasure, kept)
 
 
@@ -1273,7 +1288,7 @@ def _key_gone(b: Bucket, e: Entry, own: Sequence[StoredHead], keys: source_keys.
     again. An erasure step needs none."""
     if e.op is Op.WRITE:
         return _address(b, e) not in keys.sealing
-    if e.op is Op.ERASE or not e.sealed:
+    if e.erasure or not e.sealed:
         return False
     return _document_key(b, _version(own, e.content_version), keys) is None
 
@@ -1300,6 +1315,8 @@ class _Built:
     # are assigned just before they are sent.
     interned: Interned | None = None
     coded: list[content_vectors.ToCode] = field(default_factory=list)
+    # The markers of the deleted versions it restores, sent before every other row.
+    restoring: list[dict[str, Any]] = field(default_factory=list)
 
     def add(self, other: _Built) -> None:
         for table, found in other.rows.items():
@@ -1611,7 +1628,8 @@ def _head_change(
 ) -> None:
     """A head change of a stored version: one head row, in the state its op writes. A
     metadata change keeps the version's rows, an access-group move included; a restore
-    that carries its segments indexes them again."""
+    that carries its segments indexes them again. An erasure's head keeps no key, group
+    or person (`cb.ERASED_COLUMNS`), and a scrub's sets the person columns it names."""
     h = _version(own, e.content_version)
     extra: dict[str, Any] = dict(e.head)
     reindexes = e.op is Op.RESTORE and bool(e.segments)
@@ -1624,15 +1642,21 @@ def _head_change(
             # bucket's: a change of bucket count may have given the document to it.
             extra["writer_bucket"] = b.bucket
     if e.op is Op.ERASE:
+        extra.update(cb.ERASED_COLUMNS)
         extra["erased_hashes"] = sorted({*h.erased_hashes, *e.erased_hashes})
     if e.sealed and (key := _document_key(b, h, keys)) is not None:
-        # Step 2 refused a head change whose key was not read; an erasure step keeps the
-        # stored `enc`.
+        # Step 2 refused a head change whose key was not read.
         extra["enc"] = _sealed_head(b, e, key, e.content_version)
     state = cb.STATE_OF[e.op] or h.state
+    # Only an erasure step acts on a withdrawn version, and it stays withdrawn: an `erased`
+    # row of it would sort above the head its batch left in place.
+    if h.state == cb.WITHDRAWN:
+        state = cb.WITHDRAWN
     built.rows["heads"].append(_moved(b, h, version, state, extra))
     if h.state == "live" and state != "live":
         built.recount = True
+    if e.op is Op.RESTORE and h.state == "deleted":
+        built.restoring.append(cb.restore_marker(b.ids(), b.names(), h))
     if reindexes and e.group is not None:
         _index(b, built, e, e.content_version, e.group, indexes[e.group.id], f"restore:{version}")
 
@@ -1663,11 +1687,12 @@ async def _commit(
 
 
 async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, erasure: bool) -> None:
-    """Steps 4 to 7: the rows a version needs, in parallel, every one answered before the
-    heads, the commit point; the recount mark; the lease re-check; the sync entries. Every
-    send goes under the lease, and one left unanswered blocks the bucket (`_sends_over`).
-    A head insert that fails other than by the placement guard raises OutcomeUnknown. A
-    sync entries insert that fails is logged: the batch is committed by then."""
+    """Steps 4 to 7: the restore markers, then the rows a version needs, in parallel, every
+    one answered before the heads, the commit point; the recount mark; the lease re-check;
+    the sync entries. Every send goes under the lease, and one left unanswered blocks the
+    bucket (`_sends_over`). A head insert that fails other than by the placement guard
+    raises OutcomeUnknown. A sync entries insert that fails is logged: the batch is
+    committed by then."""
     rows = built.rows
     # The generations read just before the code rows go out: a batch that codes into one
     # generation alone was sent before the next one's centres were visible.
@@ -1675,6 +1700,9 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
         b.lists, shard, b.entry.org_id, b.entry.ns_id, built.coded
     )
     with _sending(b):
+        # The markers go first: a masking delete that could take a restored version's rows
+        # then reads its marker or its head.
+        await shard_writes.insert(shard, "pass_sets", built.restoring)
         await _send_before_heads(shard, built)
         try:
             # A batch of returned vectors alone has no head: nothing is sent.

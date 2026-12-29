@@ -366,9 +366,17 @@ def _platform_admin() -> AuthInfo:
 
 
 def _org_wide_writer() -> AuthInfo:
+    """A `*` writer token acting for a subject: the one `*` token that acts in an org, on
+    the subject's grants there (`authz._spans_orgs`)."""
     from tests.unit.principals import principal
 
-    return principal(Role.WRITER, org="*", namespaces=("*",), service_account=False)
+    return principal(
+        Role.WRITER,
+        org="*",
+        namespaces=("*",),
+        service_account=False,
+        impersonated_by="sa:relay",
+    )
 
 
 def _bind(
@@ -576,6 +584,12 @@ def test_a_tracker_call_naming_no_org_runs_in_the_callers_org(
     auth = _platform_admin() if who == "platform_admin" else _org_wide_writer()
     arguments = {"namespace": "tracker-x", "numbers": [1]}
     result, ran = _tracker_call(monkeypatch, arguments, auth=auth)
+    if who == "org_wide_writer":
+        # Its claim names no org's namespaces and its subject holds no grant in `o`, so the
+        # gate of that org refuses it, naming that org's index.
+        assert result["isError"] is True and "'o/tracker-x'" in result["content"][0]["text"]
+        assert ran == []
+        return
     assert result["isError"] is False, result
     assert ran == [("o", "tracker-x")]
 

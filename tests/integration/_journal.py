@@ -52,6 +52,11 @@ def bucket_env(prefix: str) -> dict[str, str]:
     }
 
 
+def _journal_root(env: Mapping[str, str]) -> str:
+    # Like object_store.journal_root, beside the deployment's originals.
+    return f"{env['LOOM_DOCUMENT_S3_PREFIX']}-governance-journal/"
+
+
 def bucket_copy(env: Mapping[str, str]) -> dict[str, str]:
     """A new bucket holding a copy of every journal object of `env`'s bucket under the same
     key, and nothing else, and the setting that makes it the document bucket: a restore
@@ -59,7 +64,7 @@ def bucket_copy(env: Mapping[str, str]) -> dict[str, str]:
     client = _client(env["LOOM_DOCUMENT_S3_ENDPOINT_URL"])
     source, bucket = env["LOOM_DOCUMENT_S3_BUCKET"], f"loom-it-{uuid.uuid4().hex[:12]}"
     client.create_bucket(Bucket=bucket)
-    prefix = f"{env['LOOM_DOCUMENT_S3_PREFIX']}/governance-journal/"
+    prefix = _journal_root(env)
     for page in client.get_paginator("list_objects_v2").paginate(Bucket=source, Prefix=prefix):
         for o in page.get("Contents", []):
             client.copy_object(
@@ -173,7 +178,7 @@ def _started(env: Mapping[str, str]) -> bool:
 
 def _keys(env: Mapping[str, str], under: str) -> set[str]:
     """The names of the journal's objects under `under`."""
-    prefix = f"{env['LOOM_DOCUMENT_S3_PREFIX']}/governance-journal/{under}"
+    prefix = _journal_root(env) + under
     client = _client(env["LOOM_DOCUMENT_S3_ENDPOINT_URL"])
     listed = client.list_objects_v2(Bucket=env["LOOM_DOCUMENT_S3_BUCKET"], Prefix=prefix)
     return {o["Key"].removeprefix(prefix) for o in listed.get("Contents", [])}

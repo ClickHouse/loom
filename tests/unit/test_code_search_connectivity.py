@@ -496,7 +496,22 @@ async def test_page_needs_all_verified_definitions_and_unique_endpoint_spellings
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["support", "pagerank", "weighted"])
-async def test_no_route_override_when_the_ordinary_blend_already_has_the_helpers(method):
+async def test_hybrid_keeps_unscored_steps_ahead_of_a_shared_sink_without_a_lookup(method):
+    callers = [f"caller{i}" for i in range(6)]
+    repo = _route_repo([*_ORDER, "logger", *callers, "serialize", "convert", "validate"])
+    repo.lexical_search_chunks.return_value = repo.lexical_search_chunks.return_value[:3]
+    repo.sites.extend(_site(name, "logger") for name in ["handler", "writer", *callers])
+
+    page = await _page(repo, method=method)
+    assert [u.symbol for u in page.units] == _ROUTE
+    assert all(u.via == "vector" for u in page.units[2:])
+    assert len(repo.calls) == 4 and len(repo.stats_calls) == 1
+    repo.definition_chunks.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["support", "pagerank", "weighted"])
+async def test_no_route_override_when_the_ordinary_blend_scores_all_helpers(method):
     repo = _route_repo()
     repo.sites = [
         _site("handler", "check"),

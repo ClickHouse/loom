@@ -18,13 +18,14 @@ import json
 import logging
 from collections.abc import Callable, Iterator
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
 from pydantic import ValidationError
 
 from server.core import request_work
-from server.core.errors import ProviderUnavailableError
+from server.core.errors import ModelCallRefused, ModelEndpointInsecure, ProviderUnavailableError
 from server.embedding import compatible
 from server.embedding import content as content_embedding
 from server.embedding._provider import EmbedderInputTooLarge, MalformedEmbedding
@@ -482,6 +483,41 @@ async def test_the_endpoint_down_loses_only_the_documents_vector(
         memories, documents = await content_embedding.query_vectors("who owns billing", MODEL)
     assert memories == await served.embed("who owns billing")
     assert documents is None
+
+
+async def test_a_query_the_endpoint_refuses_with_a_4xx_loses_only_its_documents_vector(
+    self_hosted: pytest.MonkeyPatch,
+) -> None:
+    """A non-truncating endpoint answers a long query 413, which is not retried: the
+    content search answers lexically, as for an endpoint that is down."""
+    async with _client(self_hosted, lambda request: httpx.Response(413)):
+        assert await content_embedding.documents_vector("who owns billing", MODEL) is None
+
+
+async def test_a_refused_or_insecure_endpoint_loses_only_the_documents_vector() -> None:
+    """A restricted scope's endpoint not listed as allowed refuses before a byte leaves:
+    the documents' vector leg is lost, not the search. Any other error still fails."""
+
+    class Refusing:
+        def __init__(self, error: BaseException) -> None:
+            self.error = error
+
+        async def embed(self, text: str) -> list[float]:
+            raise self.error
+
+    for error in (ModelEndpointInsecure("plain http"), ModelCallRefused("refused")):
+        embedder: Any = Refusing(error)
+        assert await content_embedding._documents_vector(embedder, "q") is None
+    broken: Any = Refusing(RuntimeError("a bug"))
+    with pytest.raises(RuntimeError):
+        await content_embedding._documents_vector(broken, "q")
+    server_error: Any = Refusing(
+        httpx.HTTPStatusError(
+            "boom", request=httpx.Request("POST", "http://x"), response=httpx.Response(500)
+        )
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        await content_embedding._documents_vector(server_error, "q")
 
 
 async def test_a_failed_memories_embed_stops_the_endpoints_call(

@@ -354,7 +354,7 @@ async def test_compact_rejects_oversized_pointer_before_offload(monkeypatch) -> 
 @pytest.mark.asyncio
 async def test_append_default_on_overflow_remains_error(monkeypatch) -> None:
     ch = StubCH()
-    ch.block_rows.append([_head_row("x" * 90, char_limit=100)])
+    ch.block_rows.append([_head_row("x" * 190, char_limit=200)])
     _patch_ch(monkeypatch, ch)
 
     with pytest.raises(HTTPException) as exc:
@@ -366,10 +366,188 @@ async def test_append_default_on_overflow_remains_error(monkeypatch) -> None:
     assert exc.value.detail["code"] == "WORKING_MEMORY_LIMIT_EXCEEDED"
     # The refusal names the option that archives the block's oldest text instead.
     assert exc.value.detail["message"] == (
-        "working-memory content length 111 exceeds char_limit 100; send "
+        "working-memory content length 211 exceeds char_limit 200; send "
         'on_overflow="compact" to archive the block\'s oldest text and append'
     )
     assert ch.insert_calls == []
+    # The append the refusal names is served.
+    out = await wm_handlers.handle_working_memory_append(
+        WorkingMemoryAppendInput(**_ident(), addition="y" * 20, on_overflow="compact"),
+        label=UNLABELLED,
+    )
+    assert out.archived_chars == 190 and out.value_length <= 200
+
+
+def _labelled_head(content: str, char_limit: int) -> dict[str, Any]:
+    """A block's head whose label names a namespace, stored in the shadow of `n`."""
+    from server.core import naming
+
+    return _head_row(
+        content,
+        char_limit=char_limit,
+        namespace=naming.shadow_of("n"),
+        input_namespaces=["secret-ns"],
+        label_set_id=12345,
+        reach_removed=[],
+        derived_from_run="",
+    )
+
+
+def _admit_labelled_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have the request read the head `_labelled_head` builds, whose set carries no item."""
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+
+    shadow = naming.shadow_of("n")
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=("n",), shadows={shadow: (12345,)})
+
+    async def namespace_only(
+        org: str, namespace: str, label_set: int
+    ) -> tuple[int, tuple[Any, ...]]:
+        assert (org, namespace, label_set) == ("o", shadow, 12345)
+        return 0, ()
+
+    async def stored(org: str, ns: str, label_set: LabelSet, *, actor: str = "") -> None:
+        return None
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(labels, "items_of_set", namespace_only)
+    monkeypatch.setattr(labels, "record_write", stored)
+
+
+# An overflowing append whose block cannot be archived, by the state that refuses it: the
+# head, the addition, and the code its refusal carries when it asks to compact.
+_OLDER = "older " * 50
+_NOT_ARCHIVED: dict[str, tuple[dict[str, Any], str, str]] = {
+    "narrow_token": (_head_row(_OLDER, char_limit=320), "extra " * 10, "AUTH_INSUFFICIENT"),
+    "labelled": (_labelled_head(_OLDER, 320), "extra " * 10, "LABELLED_COMPACTION_UNSUPPORTED"),
+    "reach_removed": (
+        _head_row(_OLDER, char_limit=320, reach_removed=["secret-ns#1:left"]),
+        "extra " * 10,
+        "LABELLED_COMPACTION_UNSUPPORTED",
+    ),
+    "no_room": (_head_row("x" * 90, char_limit=100), "y" * 20, "WORKING_MEMORY_LIMIT_EXCEEDED"),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", sorted(_NOT_ARCHIVED))
+async def test_an_overflow_refusal_names_the_option_only_where_it_archives(
+    monkeypatch, state: str
+) -> None:
+    """Fails when the 422 of an overflowing append names `on_overflow="compact"` to a
+    caller whose append with that option is refused: a token that reads below the
+    namespace, a block whose label names a namespace or holds a removal entry, and an
+    addition with no room beside the pointer once the whole block is archived."""
+    from server.core.errors import AuthInsufficientError
+
+    head, addition, code = _NOT_ARCHIVED[state]
+    ch = StubCH()
+    ch.block_rows = [[dict(head)]]
+    _patch_ch(monkeypatch, ch)
+    _admit_labelled_head(monkeypatch)
+    monkeypatch.setattr(wm_handlers, "request_narrowed", lambda: state == "narrow_token")
+
+    with pytest.raises(HTTPException) as plain:
+        await wm_handlers.handle_working_memory_append(
+            WorkingMemoryAppendInput(**_ident(), addition=addition), label=UNLABELLED
+        )
+    length = len(f"{head['content']}\n{addition}")
+    assert plain.value.detail["message"] == (
+        f"working-memory content length {length} exceeds char_limit {head['char_limit']}"
+    )
+    with pytest.raises((HTTPException, AuthInsufficientError)) as asked:
+        await wm_handlers.handle_working_memory_append(
+            WorkingMemoryAppendInput(**_ident(), addition=addition, on_overflow="compact"),
+            label=UNLABELLED,
+        )
+    refused = asked.value
+    assert (refused.detail["code"] if isinstance(refused, HTTPException) else refused.code) == code
+    assert ch.insert_calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_overflow_refusal_leaves_the_option_out_for_a_slice_over_the_offload_limit(
+    monkeypatch,
+) -> None:
+    """Fails when the 422 of an overflowing append names `on_overflow="compact"` while the
+    slice that option archives is over `context_offload_max_bytes`, which the offload
+    refuses with 413, or leaves the option out for a slice of exactly that many bytes."""
+    ch = StubCH()
+    # No room for a tail beside the pointer and the addition: the slice is the whole block.
+    ch.block_rows = [[_head_row("x" * 190, char_limit=200)]]
+    _patch_ch(monkeypatch, ch)
+    append = WorkingMemoryAppendInput(**_ident(), addition="y" * 20)
+    refusal = "working-memory content length 211 exceeds char_limit 200"
+
+    monkeypatch.setattr(context_offload.settings, "context_offload_max_bytes", 189)
+    with pytest.raises(HTTPException) as plain:
+        await wm_handlers.handle_working_memory_append(append, label=UNLABELLED)
+    assert plain.value.detail["message"] == refusal
+    with pytest.raises(HTTPException) as asked:
+        await wm_handlers.handle_working_memory_append(
+            append.model_copy(update={"on_overflow": "compact"}), label=UNLABELLED
+        )
+    assert asked.value.status_code == 413
+    assert ch.insert_calls == []
+
+    monkeypatch.setattr(context_offload.settings, "context_offload_max_bytes", 190)
+    with pytest.raises(HTTPException) as named:
+        await wm_handlers.handle_working_memory_append(append, label=UNLABELLED)
+    assert named.value.detail["message"] == refusal + wm_handlers._COMPACT_REMEDY
+    out = await wm_handlers.handle_working_memory_append(
+        append.model_copy(update={"on_overflow": "compact"}), label=UNLABELLED
+    )
+    assert out.archived_chars == 190
+
+
+@pytest.mark.asyncio
+async def test_an_overflow_refusal_leaves_the_option_out_for_a_summary_postgres_cannot_store(
+    monkeypatch,
+) -> None:
+    """Fails when, under the Postgres authority, the 422 of an overflowing append sent
+    with a `compact_summary` Postgres cannot store names `on_overflow="compact"`, which
+    the offload refuses with 422 naming `summary`; when that refusal reads or writes an
+    archive; or when the 422 leaves the option out for a summary Postgres stores."""
+    from server.core.errors import ValidationError
+    from server.memory.app import offload_heads
+
+    head = _head_row(_OLDER, char_limit=320)
+    ch = StubCH()
+    _patch_ch(monkeypatch, ch)
+    monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: True)
+
+    async def write(identity: Any, block_key: str, decide: Any, *, actor: str = "") -> Any:
+        return decide([head])
+
+    async def reached(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("an archive Postgres cannot store reached its store")
+
+    monkeypatch.setattr(pg_working_memory, "write", write)
+    monkeypatch.setattr(offload_heads, "fetch", reached)
+    monkeypatch.setattr(offload_heads, "offload", reached)
+    append = WorkingMemoryAppendInput(
+        **_ident(), addition="extra " * 10, compact_summary="older\x00notes"
+    )
+    refusal = "working-memory content length 361 exceeds char_limit 320"
+
+    with pytest.raises(HTTPException) as plain:
+        await wm_handlers.handle_working_memory_append(append, label=UNLABELLED)
+    assert plain.value.detail["message"] == refusal
+    with pytest.raises(ValidationError) as asked:
+        await wm_handlers.handle_working_memory_append(
+            append.model_copy(update={"on_overflow": "compact"}), label=UNLABELLED
+        )
+    assert asked.value.extra["field"] == "summary"
+    assert ch.insert_calls == []
+
+    with pytest.raises(HTTPException) as named:
+        await wm_handlers.handle_working_memory_append(
+            append.model_copy(update={"compact_summary": "older notes"}), label=UNLABELLED
+        )
+    assert named.value.detail["message"] == refusal + wm_handlers._COMPACT_REMEDY
 
 
 @pytest.mark.asyncio
@@ -565,38 +743,10 @@ async def test_compact_retries_when_block_changes_between_offload_and_commit(mon
 async def test_compact_and_overflow_append_refuse_labelled_content_without_writing_blob(
     monkeypatch,
 ) -> None:
-    from server.core import label_scope, naming
-    from server.core.label_scope import LabelScope
-    from server.memory.app import labels as app_labels
-
     ch = StubCH()
-    shadow_ns = naming.shadow_of("n")
-    labelled_head = _head_row(
-        "restricted line 1\nrestricted line 2",
-        char_limit=50,
-        version=3,
-        namespace=shadow_ns,
-        input_namespaces=["secret-ns"],
-        label_set_id=12345,
-        reach_removed=[],
-        derived_from_run="",
-    )
-    ch.block_rows = [[labelled_head]]
+    ch.block_rows = [[_labelled_head("restricted line 1\nrestricted line 2", 50)]]
     _patch_ch(monkeypatch, ch)
-
-    async def allow_all_scope(org: str, targets: Any) -> LabelScope:
-        return LabelScope(targets=("n",), shadows={shadow_ns: (12345,)})
-
-    async def fake_record_write(org: str, ns: str, label_set: LabelSet, *, actor: str = "") -> None:
-        return None
-
-    async def namespace_only(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
-        assert (org, shadow, label_set) == ("o", shadow_ns, 12345)
-        return 0, ()
-
-    monkeypatch.setattr(app_labels, "items_of_set", namespace_only)
-    monkeypatch.setattr(label_scope, "scope", allow_all_scope)
-    monkeypatch.setattr(app_labels, "record_write", fake_record_write)
+    _admit_labelled_head(monkeypatch)
 
     # 1. working_memory.compact on a labelled block is refused before any blob write
     with pytest.raises(HTTPException) as exc:

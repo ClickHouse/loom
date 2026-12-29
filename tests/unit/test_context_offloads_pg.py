@@ -269,10 +269,14 @@ def test_the_postgres_path_drops_nul_from_a_default_summary_only(
         handlers.handle_context_offload(ContextOffloadInput(**IDENT, content="a\x00b"))
     )
     assert seen == ["ab"] and out.summary == "ab"
-    asyncio.run(
-        handlers.handle_context_offload(ContextOffloadInput(**IDENT, content="x", summary="c\x00d"))
-    )
-    assert seen[-1] == "c\x00d"  # the caller's: offload_heads refuses it (422)
+    # The caller's keeps its NUL, which refuses the offload before it reaches a store.
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(
+            handlers.handle_context_offload(
+                ContextOffloadInput(**IDENT, content="x", summary="c\x00d")
+            )
+        )
+    assert refused.value.extra["field"] == "summary" and seen == ["ab"]
 
 
 def test_an_offload_key_names_its_scope_and_is_no_original(

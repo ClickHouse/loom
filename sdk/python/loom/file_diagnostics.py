@@ -1,4 +1,4 @@
-"""Connect a Rust parser's count guard to the Display arm for the returned error."""
+"""Connect a Rust parser's rejection to the Display arm for the returned error."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import sentences
+from loom.file_intent import paired_locations, sentences
 from loom.file_omissions import parsed_prefix
 from loom.file_rust import _code, _steps, ok_value
 from loom.file_selection import _locations, _ordered_anchors, _root, _spelling
@@ -44,12 +44,27 @@ _FORMAT = re.compile(
 _COMMAND = re.compile(r"^(?:trace|follow|show(?: me)?|locate|find|identify|point (?:me|us) to) ")
 _JOIN = re.compile(r",? (back to|through to|through|into|to|and) ")
 _ROLE = re.compile(r"^(?:where (?:is )?)?(?:the |this |that )?(?:(?:code|function|method) that )?")
+_DELIMITED = re.compile(
+    r"(?:an?|the|my|our) (?P<owner>[a-z]+) (?:starting with|beginning with|with) "
+    r"(?:an?|the) (?:(?:lone|single|standalone) )?(?P<token>[a-z]+) "
+    r"(?:fails(?: to parse)?|is rejected) (?:when|if|after|as soon as) "
+    r"(?:(?:(?:i|we) (?:add|append)|followed by) (?:an?|the) "
+    r"(?P<separator>[a-z]+)(?: and another [a-z]+)?|(?:an?|the) (?P<following>[a-z]+) follows)"
+)
+_REJECT = re.compile(
+    r"(?:(?:input|combination|sequence|pair|it) rejected|"
+    r"does (?:the )?parser reject (?:the |this |that )?(?:input|combination|sequence|pair|it))"
+)
+_RENDER = re.compile(
+    rf"(?:does (?:the )?{_MESSAGE} get |{_MESSAGE} )"
+    r"(?:formatted|written|worded)(?: for the user)?"
+)
 
 
 class _Request(NamedTuple):
     owner: str
     unit: str
-    maximum: int
+    maximum: int | None
     separator: str
     reverse: bool
 
@@ -94,6 +109,13 @@ def _observation(clause: str) -> tuple[str, str, int, str, bool] | None:
 
 
 def _request(query: str) -> _Request | None:
+    if (pair := paired_locations(query)) and (match := _DELIMITED.fullmatch(pair.report.lower())):
+        left, right = (_ROLE.sub("", part.lower()) for part in (pair.first, pair.second))
+        reverse = bool(_RENDER.fullmatch(left) and _REJECT.fullmatch(right))
+        separator = _SEPARATORS.get(match["separator"] or match["following"])
+        if not separator or not (reverse or _REJECT.fullmatch(left) and _RENDER.fullmatch(right)):
+            return None
+        return _Request(_root(match["owner"]), _root(match["token"]), None, separator, reverse)
     parts = sentences(query)
     if len(parts) < 2:
         return None
@@ -221,10 +243,11 @@ class _Failure(NamedTuple):
     field: str
     enum: str
     variant: str
+    payload: bool = False
 
 
 class _Boundary(NamedTuple):
-    maximum: int
+    maximum: int | None
     failure: _Failure
     separator: str
 
@@ -234,17 +257,40 @@ def _trait(method: Node) -> str:
     return _text(impl.child_by_field_name("trait")) if impl else ""
 
 
-def _failure(mod: _Module, error: str, guard: Node) -> _Failure | None:
+def _plain_argument(method: Node, value_type: str) -> str:
+    # Removing all whitespace would turn a modifier and a binding
+    # into a different identifier, e.g. "mut raw" into "mutraw".
+    params = _steps(method.child_by_field_name("parameters"))
+    if len(params) != 1 or params[0].type != "parameter":
+        return ""
+    pattern = params[0].child_by_field_name("pattern")
+    if (
+        not pattern
+        or pattern.type != "identifier"
+        or _code(params[0].child_by_field_name("type")) != value_type
+        or len(_steps(params[0])) != 2
+    ):
+        return ""
+    return _text(pattern)
+
+
+def _failure(mod: _Module, error: str, guard: Node, *, token: str = "") -> _Failure | None:
     """The returned constructor must place the variant in the field read by Display."""
     body = _steps(guard.child_by_field_name("consequence"))
     if (
         len(body) != 1
         or body[0].type != "return_expression"
-        or guard.child_by_field_name("alternative")
+        or (not token and guard.child_by_field_name("alternative"))
     ):
         return None
-    raised = re.fullmatch(rf"returnErr\({error}::(\w+)\((\w+)::(\w+)\)\)", _code(body[0]))
-    if not raised or not (constructor := mod.functions.get(f"{error}::{raised[1]}")):
+    raised = re.fullmatch(
+        rf"returnErr\({error}::(\w+)\((\w+)::(\w+)(?:\((\w+)\))?\)\)", _code(body[0])
+    )
+    if (
+        not raised
+        or (raised[4] and raised[4] != token)
+        or not (constructor := mod.functions.get(f"{error}::{raised[1]}"))
+    ):
         return None
     enum, variant = raised[2], raised[3]
     declaration = mod.structs.get(error)
@@ -252,11 +298,7 @@ def _failure(mod: _Module, error: str, guard: Node) -> _Failure | None:
         not declaration
         or _trait(constructor)
         or _code(constructor.child_by_field_name("return_type")) not in ("Self", error)
-        or not (
-            arg := re.fullmatch(
-                rf"\((\w+):{enum}\)", _code(constructor.child_by_field_name("parameters"))
-            )
-        )
+        or not (argument := _plain_argument(constructor, enum))
     ):
         return None
     fields = _steps(declaration.child_by_field_name("body"))
@@ -274,15 +316,23 @@ def _failure(mod: _Module, error: str, guard: Node) -> _Failure | None:
     if len(values) != 1:
         return None
     assignment = _code(values[0])
-    if assignment == f"{name}:{arg[1]}" or assignment == name == arg[1]:
-        return _Failure(name, enum, variant)
+    if assignment == f"{name}:{argument}" or assignment == name == argument:
+        return _Failure(name, enum, variant, bool(raised[4]))
     return None
 
 
-def _writes(value: Node | None, sink: str) -> bool:
+def _writes(value: Node | None, sink: str, binding: str = "") -> bool:
     if value and value.type == "block":
         steps = _steps(value)
         value = steps[0] if len(steps) == 1 else None
+    if binding:
+        if not value or value.type != "macro_invocation":
+            return False
+        message = re.fullmatch(
+            rf'write!\(\s*{sink}\s*,\s*"([^"{{}}]*\{{\}}[^"{{}}]*)"\s*,\s*{binding}\s*,?\s*\)',
+            _text(value),
+        )
+        return bool(message and "\\" not in message[1] and any(ch.isalpha() for ch in message[1]))
     if (
         not value
         or value.type != "call_expression"
@@ -290,9 +340,11 @@ def _writes(value: Node | None, sink: str) -> bool:
     ):
         return False
     args = _steps(value.child_by_field_name("arguments"))
-    return (
-        len(args) == 1 and args[0].type == "string_literal" and bool(_text(args[0])[1:-1].strip())
-    )
+    if len(args) != 1 or args[0].type != "string_literal":
+        return False
+    text = _text(args[0])[1:-1]
+    # Neither a control escape nor a line continuation proves output.
+    return "\\" not in text and bool(text.strip())
 
 
 def display_method(mod: _Module, owner: str) -> tuple[str, list[Node]] | None:
@@ -308,8 +360,8 @@ def display_method(mod: _Module, owner: str) -> tuple[str, list[Node]] | None:
         or _code(method.child_by_field_name("return_type")) != "fmt::Result"
         or not (
             params := re.fullmatch(
-                r"\(&self,(\w+):&mutfmt::Formatter(?:<'_>)?\)",
-                _code(method.child_by_field_name("parameters")),
+                r"\(\s*&\s*self\s*,\s*(\w+)\s*:\s*&\s*mut\s+fmt\s*::\s*Formatter(?:\s*<\s*'_\s*>)?\s*\)",
+                _text(method.child_by_field_name("parameters")),
             )
         )
     ):
@@ -318,7 +370,7 @@ def display_method(mod: _Module, owner: str) -> tuple[str, list[Node]] | None:
 
 
 def _formats(mod: _Module, error: str, failure: _Failure) -> bool:
-    field, enum, variant = failure
+    field, enum, variant, payload = failure
     if variant not in mod.types.get(enum, set()) or not (display := display_method(mod, error)):
         return False
     sink, steps = display
@@ -339,8 +391,18 @@ def _formats(mod: _Module, error: str, failure: _Failure) -> bool:
         # A wildcard, binding, conditional arm or alternation can consume the error first.
         if not re.fullmatch(rf"{enum}::\w+(?:\([\w,]+\))?", pattern):
             return False
-        if pattern == f"{enum}::{variant}":
-            if found or not _writes(arm.child_by_field_name("value"), sink):
+        if pattern.partition("(")[0] == f"{enum}::{variant}":
+            binding = ""
+            if payload:
+                bound = re.fullmatch(
+                    rf"{enum}\s*::\s*{variant}\s*\(\s*([a-z]\w*)\s*\)", _text(node)
+                )
+                if not bound or bound[1] == sink or _shadowed(mod.root, {bound[1]}):
+                    return False
+                binding = bound[1]
+            elif "(" in pattern:
+                return False
+            if found or not _writes(arm.child_by_field_name("value"), sink, binding):
                 return False
             found = True
     return found
@@ -633,13 +695,187 @@ def from_str_input(fn: Node, mod: _Module) -> tuple[str, str] | None:
         _trait(fn) != "FromStr"
         or mod.imports.get("FromStr") not in ("core::str::", "std::str::")
         or _code(fn.child_by_field_name("return_type")) != "Result<Self,Self::Err>"
-        or not (arg := re.fullmatch(r"\((\w+):&str\)", _code(fn.child_by_field_name("parameters"))))
+        or not (argument := _plain_argument(fn, "&str"))
     ):
         return None
     items = _steps(fn.parent)
     if len(items) != 2 or not (associated := re.fullmatch(r"typeErr=(\w+);", _code(items[0]))):
         return None
-    return arg[1], associated[1]
+    return argument, associated[1]
+
+
+def _some_bindings(condition: Node, names: tuple[str, ...]) -> bool:
+    """A reference, wildcard or item path is not a fresh binding."""
+    pattern = condition.child_by_field_name("pattern")
+    if not pattern or pattern.type != "tuple_struct_pattern":
+        return False
+    items = _steps(pattern)
+    if len(items) != 2 or _text(items[0]) != "Some":
+        return False
+    values = _steps(items[1]) if items[1].type == "tuple_pattern" else items[1:]
+    return len(values) == len(names) and all(
+        v.type == "identifier" and _text(v) == name and name != "_"
+        for v, name in zip(values, names, strict=True)
+    )
+
+
+def _reads_token(reader: Node, mod: _Module) -> bool:
+    """Each successful branch returns the consumed character and its unmodified suffix."""
+    if (
+        reader.end_byte - reader.start_byte > 2048
+        or _code(reader.child_by_field_name("return_type")) != "Option<(char,&str)>"
+        or not (argument := _plain_argument(reader, "&str"))
+    ):
+        return False
+    scope = reader.child_by_field_name("body")
+    if not scope:
+        return False
+    suffixes: set[str] = set()
+    body = _steps(scope)
+    while len(body) == 1 and body[0].type == "if_expression":
+        branch = body[0]
+        condition = branch.child_by_field_name("condition")
+        if not condition or condition.type != "let_condition":
+            return False
+        match = re.fullmatch(
+            rf"letSome\((\w+)\)={argument}\.strip_prefix\(('[^']')\)",
+            _code(condition),
+        )
+        if (
+            not match
+            or not _some_bindings(condition, (match[1],))
+            or _code(branch.child_by_field_name("consequence"))
+            != (f"{{Some(({match[2]},{match[1]}))}}")
+        ):
+            return False
+        suffixes.add(match[1])
+        body = _steps(branch.child_by_field_name("alternative"))
+        if len(body) == 1 and _code(body[0]) == "{None}":
+            # A pattern named by a constant tests only that suffix.
+            return not (_shadowed(scope, suffixes) or _shadowed(mod.root, suffixes))
+    return False
+
+
+def _trim(steps: list[Node], source: str) -> str:
+    if (
+        steps
+        and steps[0].type == "let_declaration"
+        and not steps[0].child_by_field_name("alternative")
+    ):
+        name = _text(steps[0].child_by_field_name("pattern"))
+        value = steps[0].child_by_field_name("value")
+        if name.isidentifier() and _character(value, source + ".trim_start_matches") == "' '":
+            steps.pop(0)
+            return name
+    return source
+
+
+def _shadowed(scope: Node, names: set[str]) -> bool:
+    """Conditional imports and block items can bind names absent from the module index."""
+    for item in scope.named_children:
+        # A macro expansion at item scope can introduce a new binding.
+        if item.type == "macro_invocation" or (
+            item.type == "expression_statement"
+            and any(v.type == "macro_invocation" for v in item.named_children)
+        ):
+            return True
+        if any(
+            _text(item.child_by_field_name(field)).removeprefix("r#") in names
+            for field in ("name", "alias")
+        ):
+            return True
+        if item.type == "use_declaration":
+            pending = [item]
+            while pending:
+                node = pending.pop()
+                if node.type == "use_wildcard" or (
+                    node.type == "identifier" and _text(node).removeprefix("r#") in names
+                ):
+                    return True
+                pending.extend(node.named_children)
+    return False
+
+
+def _accepts_token(branch: Node, owner: str) -> bool:
+    steps = _steps(branch.child_by_field_name("consequence"))
+    if len(steps) != 1 or steps[0].type != "return_expression":
+        return False
+    returned = _steps(steps[0])
+    return bool(
+        len(returned) == 1
+        and (value := ok_value(returned[0]))
+        and value.type == "scoped_identifier"
+        and _text(value.child_by_field_name("path")) in ("Self", owner)
+    )
+
+
+def _delimited(fn: Node, mod: _Module, owner: str) -> tuple[str, str, _Boundary] | None:
+    """The token works alone. A separator alone suffices to reject any continuation."""
+    if not (signature := from_str_input(fn, mod)):
+        return None
+    source, error = signature
+    scope = fn.child_by_field_name("body")
+    steps = _steps(scope)
+    source = _trim(steps, source)
+    if (
+        not scope
+        or not steps
+        or steps[0].type != "if_expression"
+        or not (condition := steps[0].child_by_field_name("condition"))
+        or condition.type != "let_condition"
+    ):
+        return None
+    matched = re.fullmatch(
+        rf"letSome\(\(([a-z]\w*),([a-z]\w*)\)\)=(\w+)\({source}\)",
+        _code(condition),
+    )
+    if not matched:
+        return None
+    token, tail, name = matched.groups()
+    if (
+        token == tail
+        or not _some_bindings(condition, (token, tail))
+        or name in (source, signature[0])
+        or name in mod.imports
+        or not (reader := mod.functions.get(name))
+        or not _reads_token(reader, mod)
+    ):
+        return None
+    branch = steps[0].child_by_field_name("consequence")
+    body = _steps(branch)
+    rest = _trim(body, tail)
+    if (
+        not branch
+        or rest == token
+        or not body
+        or body[0].type != "if_expression"
+        or _code(body[0].child_by_field_name("condition")) != rest + ".is_empty()"
+        or not _accepts_token(body[0], owner)
+    ):
+        return None
+    branches = _steps(body[0].child_by_field_name("alternative")) or body[1:]
+    if not branches or branches[0].type != "if_expression":
+        return None
+    guard = branches[0]
+    separator = _character(guard.child_by_field_name("condition"), rest + ".starts_with")
+    words = _spelling(name)
+    if (
+        separator not in _SEPARATORS.values()
+        or separator == "' '"
+        or not words
+        or not (failure := _failure(mod, error, guard, token=token))
+        or words[-1] not in _spelling(failure.variant)
+    ):
+        return None
+    prelude = {"Option", "Some", "None", "Result", "Ok", "Err"}
+    protected = prelude | {owner, error, failure.enum}
+    if (
+        _shadowed(mod.root, prelude | {token, tail})
+        or _shadowed(scope, protected | {name, token, tail, signature[0], source})
+        or _shadowed(branch, protected | {token, tail, rest})
+    ):
+        return None
+    return words[-1], error, _Boundary(None, failure, separator)
 
 
 def _checked(fn: Node, mod: _Module, owner: str, decl: Node) -> tuple[str, str, _Boundary] | None:
@@ -780,6 +1016,39 @@ def _entrypoints(
     return names
 
 
+def _rendered(
+    root: _Module, mod: _Module, module: str, error: str, failure: _Failure, load: ModuleLoader
+) -> tuple[str, str] | None:
+    target = re.fullmatch(r"crate::(\w+)::", mod.imports.get(failure.enum, ""))
+    if (
+        not target
+        or target[1] not in root.children
+        or target[1] == module
+        or not (other := load(target[1]))
+        or other.imports.get(error) != f"crate::{module}::"
+        or not _formats(other, error, failure)
+    ):
+        return None
+    if failure.payload:
+        if any(
+            _shadowed(scope.root, {"write"})
+            or any(
+                node.type == "attribute_item" and "macro_use" in _text(node)
+                for node in scope.root.named_children
+            )
+            for scope in (root, other)
+        ):
+            return None
+        if not any(
+            _code(v) == failure.variant + "(char)"
+            for item in other.root.named_children
+            if item.type == "enum_item" and _text(item.child_by_field_name("name")) == failure.enum
+            for v in _steps(item.child_by_field_name("body"))
+        ):
+            return None
+    return mod.path, other.path
+
+
 def diagnostic_sites(
     catalog: FileCatalog, load: ModuleLoader | None, digest: Callable[[str], bytes]
 ) -> dict[bytes, tuple[str, str] | None]:
@@ -800,24 +1069,22 @@ def diagnostic_sites(
             if mod.imports.get(owner) == "crate::"
             else mod.structs.get(owner)
         )
-        if not decl or not (checked := _checked(fn, mod, owner, decl)):
+        if not decl:
             continue
-        field, error, boundary = checked
-        maximum, failure, separator = boundary
-        target = re.fullmatch(r"crate::(\w+)::", mod.imports.get(failure.enum, ""))
-        pair = None
-        if (
-            target
-            and target[1] in root.children
-            and target[1] != module
-            and (other := load(target[1]))
-            and other.imports.get(error) == f"crate::{module}::"
-            and _formats(other, error, failure)
-        ):
-            pair = mod.path, other.path
-        names = _subjects(owner, decl) | _entrypoints(catalog, root, mod, module, owner, error)
-        for name in names:
-            for delimiter in ("", separator) if separator in _SEPARATORS.values() else ("",):
-                key = digest(f"{name} {_root(field)} {maximum} {delimiter}")
-                sites[key] = pair if key not in sites else None
+        for checked in (_checked(fn, mod, owner, decl), _delimited(fn, mod, owner)):
+            if not checked:
+                continue
+            field, error, boundary = checked
+            maximum, failure, separator = boundary
+            pair = _rendered(root, mod, module, error, failure, load)
+            names = _subjects(owner, decl)
+            delimiters: tuple[str, ...] = (separator,)
+            if maximum is not None:
+                names.update(_entrypoints(catalog, root, mod, module, owner, error))
+                field = _root(field)
+                delimiters = ("", separator) if separator in _SEPARATORS.values() else ("",)
+            for name in names:
+                for delimiter in delimiters:
+                    key = digest(f"{name} {field} {maximum} {delimiter}")
+                    sites[key] = pair if key not in sites else None
     return sites

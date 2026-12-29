@@ -879,6 +879,8 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await K.mark_docs_superseded(ORG, NS, {"doc://a": 5}, when=_DT, ch=ch)
     await K.retire_versions(ORG, NS, [("doc://a", 5)], embedding_models=["m"], when=_DT, ch=ch)
+    # An embedding rebuild's snapshot and publication: every retirement again under its label.
+    await K.carry_retirements("m2", ch=ch)
     await K.delete_versions(ORG, NS, [("doc://a", 5)], ch=ch)
     await D.get_many_by_uris(ORG, NS, ["doc://a"], include_superseded=f, ch=ch)
     # A label credit's read of whether the request may read a live document, label only.
@@ -917,6 +919,11 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.list_with_chunk_counts(ORG, [NS], uri_contains="doc", ch=ch)
     await document_marks.stale_page(
         ORG, [NS], repo_id="", after=document_marks.STALE_START, limit=10, uri_contains="doc", ch=ch
+    )
+    # The worklist's stale sections: the class and the text's hash of the live documents
+    # whose headings a label spells.
+    await D.head_columns(
+        ORG, NS, ["doc://a"], ("source_class", "content_sha256"), deleted=False, ch=ch
     )
     # A folder of the documents (`knowledge.list` with `delimiter`): the top, and a later
     # page of a folder under the filters a list takes.
@@ -3869,17 +3876,19 @@ _ACTIVE_DECISION_ROWS = rows_by_substring(
 
 async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of a record rewritten in place (`server.memory.store.record_rewrites`):
-    the read of a key's records, its active records and their field rows; the insert of
-    each record again at a higher version and the read of the ones that landed; and the
-    erasure form's deletes of their lower rows and of the conflict rows naming them, every
-    one or (a person's keys cleared) those of an owner or decision maker ref holding one of
-    the keys. `whole` is a bound parameter, so one insert shape serves both forms."""
+    the read of a key's records, its active records and their field rows, and of the
+    versions a copy's target holds of them; the insert of each record again at a higher
+    version and the read of the ones that landed; and the erasure form's deletes of their
+    lower rows and of the conflict rows naming them, every one or (a person's keys
+    cleared) those of an owner or decision maker ref holding one of the keys. `whole` is a
+    bound parameter, so one insert shape serves both forms."""
     from server.memory.domain.decision_schema import SCHEMA_NAME
     from server.memory.store import record_rewrites as store
 
     key = (ORG, NS, SCHEMA_NAME, "k1")
     ids, names = [_UUID], ["outcome", "owner"]
     await store.stored(*key, ids, names, ch=ch)
+    await store.versions(*key, ids, ch=ch)
     change = store.Restamp(
         record_json='{"outcome": "x"}',
         status="superseded",
@@ -3890,6 +3899,30 @@ async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.restamp(*key, {_UUID: change}, {_UUID: 5}, version=6, now=_DT, whole=True, ch=ch)
     await store.delete_below(*key, ids, names, version=6, ch=ch)
     await store.delete_below(*key, ids, names, version=6, conflict_keys=["pk-1"], ch=ch)
+
+
+async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of a mined decision moved between the two stores of its collection
+    (`server.memory.store.decision_moves`): the read of the decisions a source's documents
+    hold edges to, the read of the keys whose copy landed, the reads of what the move
+    copies through a writer's own path, every keyed copy and the edges' copy with the
+    count each is checked against (each count answers a row, so each insert is rendered),
+    and the read of the record ids the extractor holds at the key
+    (`records.writer_record_ids`)."""
+    from server.memory.domain.decision_schema import SCHEMA_NAME
+    from server.memory.domain.lineage import EXTRACTOR_WRITER
+    from server.memory.store import decision_moves as store
+    from server.memory.store import records
+
+    await store.source_keys(ORG, NS, "drive", ("live", "kept"), ch=ch)
+    await store.memory_versions(ORG, NS, "k1", ch=ch)
+    await store.copied_keys(ORG, ["k1"], from_namespace=NS, to_namespace="ns2", ch=ch)
+    await store.embedding_rows(ORG, NS, "k1", ch=ch)
+    await store.chunk_rows(ORG, NS, "k1", ch=ch)
+    await store.proposal_rows(ORG, NS, "k1", ch=ch)
+    await store.copy_rows(ORG, "k1", [_UUID], from_namespace=NS, to_namespace="ns2", ch=ch)
+    await store.copy_edges(ORG, "k1", from_namespace=NS, to_namespace="ns2", scope="", ch=ch)
+    await records.writer_record_ids(ORG, NS, SCHEMA_NAME, "k1", EXTRACTOR_WRITER, ch=ch)
 
 
 async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -5573,6 +5606,15 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("record_rewrites", "server.memory.store.record_rewrites", _record_rewrites, {}))
+    out.append(
+        Case(
+            "decision_moves",
+            "server.memory.store.decision_moves",
+            _decision_moves,
+            {},
+            rows=rows_by_substring({"SELECT count() AS n FROM": [{"n": 1}]}),
+        )
+    )
     out.append(
         Case(
             "record_query.at",

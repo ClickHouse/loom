@@ -223,6 +223,23 @@ class Stores:
         )
         return f"postgres://loom:{CH_PASSWORD}@127.0.0.1:{port}/loom"
 
+    def sql_surface_host(self, label: str) -> str:
+        """ClickHouse reaches Postgres on the bridge. Only Loom uses the published port."""
+        name = f"{self.prefix}-pg-{label}"
+        address = subprocess.check_output(
+            [
+                "docker",
+                "inspect",
+                "--format",
+                "{{.NetworkSettings.Networks.bridge.IPAddress}}",
+                name,
+            ],
+            text=True,
+        ).strip()
+        if not address:
+            raise GateFailed(f"no Docker bridge address for {name}")
+        return f"{address}:5432"
+
     def s3(self) -> str:
         """An S3-compatible store; its endpoint. Each stage of a run starts its own."""
         port = _free_port()
@@ -763,9 +780,19 @@ def upgrade(stores: Stores, work: Path, base: str) -> tuple[Deployment, int, Pat
 
 def move(src: Deployment, dst: Deployment, *flags: str, secrets: dict[str, str]) -> float:
     started = time.monotonic()
+    if host := dst.env.get("LOOM_SQL_SURFACE_PG_HOST"):
+        secrets = {**secrets, "LOOM_SQL_SURFACE_PG_HOST": host}
     print(src.loom("deployment", "move", *flags, extra=secrets)[-1500:])  # the plan
-    print(src.loom("deployment", "move", *flags, "--apply", extra=secrets)[-2500:])
+    applied = src.loom("deployment", "move", *flags, "--apply", extra=secrets)
+    print(applied[-2500:])
+    if "LOOM_MOVE_PG_DSN" in secrets:
+        check_sql_surface(applied)
     return time.monotonic() - started
+
+
+def check_sql_surface(applied: str) -> None:
+    if "✓ Postgres: the SQL surface reads its grants from Postgres" not in applied:
+        raise GateFailed("ClickHouse could not read the SQL surface's Postgres grants")
 
 
 def ladder(stores: Stores, work: Path, base: str, bulk_n: int) -> None:
@@ -781,28 +808,30 @@ def ladder(stores: Stores, work: Path, base: str, bulk_n: int) -> None:
     stage("ClickHouse to another ClickHouse")
     ch_b = stores.clickhouse("b")
     secrets = {"LOOM_MOVE_CH_PASSWORD": CH_PASSWORD}
-    took = move(a, a, "--to-clickhouse", f"http://loom@127.0.0.1:{ch_b}/loom", secrets=secrets)
     b = Deployment.clickhouse("b", work, ch_b)
+    took = move(a, b, "--to-clickhouse", f"http://loom@127.0.0.1:{ch_b}/loom", secrets=secrets)
     _check(b, exp, bulk, ch_b, took, token, shape="clickhouse", code=code)
     sli_history_verify(ch_b, ORG)
     a.refuses()
 
     stage("Postgres beside the same ClickHouse (the switch)")
     pg_1 = stores.postgres("1", PG_OLD)
-    took = move(b, b, secrets={"LOOM_MOVE_PG_DSN": pg_1})
     b_pg = Deployment.clickhouse("b-pg", work, ch_b, pg_1)
+    b_pg.env["LOOM_SQL_SURFACE_PG_HOST"] = stores.sql_surface_host("1")
+    took = move(b, b_pg, secrets={"LOOM_MOVE_PG_DSN": pg_1})
     _check(b_pg, exp, bulk, ch_b, took, token, shape="clickhouse+postgres", code=code)
 
     stage("ClickHouse and Postgres to another pair, a newer Postgres major")
     ch_c, pg_2 = stores.clickhouse("c"), stores.postgres("2", PG_NEW)
+    c = Deployment.clickhouse("c", work, ch_c, pg_2)
+    c.env["LOOM_SQL_SURFACE_PG_HOST"] = stores.sql_surface_host("2")
     took = move(
         b_pg,
-        b_pg,
+        c,
         "--to-clickhouse",
         f"http://loom@127.0.0.1:{ch_c}/loom",
         secrets={**secrets, "LOOM_MOVE_PG_DSN": pg_2},
     )
-    c = Deployment.clickhouse("c", work, ch_c, pg_2)
     _check(c, exp, bulk, ch_c, took, token, shape="clickhouse+postgres", code=code)
     sli_history_verify(ch_c, ORG)
     b_pg.refuses()
@@ -865,7 +894,12 @@ def lite(stores: Stores, work: Path) -> None:
     code = seed_code(src, "dev", work)
     ch, pg = stores.clickhouse("lite"), stores.postgres("lite", PG_OLD)
     url = f"http://loom@127.0.0.1:{ch}/loom"
-    secrets = {"LOOM_MOVE_CH_PASSWORD": CH_PASSWORD, "LOOM_MOVE_PG_DSN": pg}
+    host = stores.sql_surface_host("lite")
+    secrets = {
+        "LOOM_MOVE_CH_PASSWORD": CH_PASSWORD,
+        "LOOM_MOVE_PG_DSN": pg,
+        "LOOM_SQL_SURFACE_PG_HOST": host,
+    }
     # Without Lite's key the move would run under another root: it points at `loom lite`.
     try:
         src.loom("deployment", "move", "--to-clickhouse", url, extra=secrets)
@@ -880,10 +914,12 @@ def lite(stores: Stores, work: Path) -> None:
     print(src.loom(*lite_move, extra=secrets)[-1500:])  # the plan
     applied = src.loom(*lite_move, "--apply", extra=secrets)
     print(applied[-2500:])
+    check_sql_surface(applied)
     if "LOOM_SEALING_SECRET=<the same value as LOOM_JWT_SECRET" not in applied:
         raise GateFailed("the Lite move's settings do not name the root Lite sealed under")
     took = time.monotonic() - started
     dst = Deployment.clickhouse("lite-target", work, ch, pg)
+    dst.env["LOOM_SQL_SURFACE_PG_HOST"] = host
     # Lite with auth off sealed its saved credentials under its root secret: the moved
     # deployment keeps that as its sealing root, as the move's settings say, and turns auth
     # on under a root secret of its own, recorded and published as a new root is.

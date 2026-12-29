@@ -32,6 +32,8 @@ A, B = ("docs", "kb://a.md"), ("team", "kb://b.md")
 WAIT_S = SOURCE_CLAIM_S + saga_steps._CLAIM_MARGIN_S
 # Every tag of saga e1's mutations, as a read of system.mutations matches it.
 E1_COMMANDS = "%erasure:e1:%"
+# The bytes of the longest list of names a line holds, as `quoted_name` bounds one name.
+LISTED_BYTES = 2_046
 
 
 def _command(reason: str = "", *, done: bool = False) -> dict[str, Any]:
@@ -410,16 +412,8 @@ async def test_a_name_still_found_after_the_last_rewrite_fails_the_step(
     assert "acme" not in str(busy.value) and "ana" not in str(busy.value)
 
 
-async def test_a_step_that_fails_on_a_name_logs_how_many_addresses_and_their_namespaces(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Fails when a step that still finds a name after its last rewrite leaves no record
-    of where: the ledger's reason names no scope, so the server log holds one warning
-    with the erasure, the count of addresses and their namespaces. Fails too when that
-    line holds a document's address or a spelling of the user."""
-    stores = _Stores(monkeypatch)
-    again = ("docs", "kb://c.md")
-    stores.found = [[A]] * saga_steps._PEOPLE_PASSES + [[A, B, again]]
+async def _line_of_a_failed_run(stores: _Stores, caplog: pytest.LogCaptureFixture) -> str:
+    """The one line the step logs when it fails as a step of the erasure `e1`."""
     with (
         caplog.at_level(logging.WARNING, logger=saga_steps.log.name),
         mutations.saga_scope("e1"),
@@ -427,9 +421,43 @@ async def test_a_step_that_fails_on_a_name_logs_how_many_addresses_and_their_nam
     ):
         await stores.run()
     [line] = [r.getMessage() for r in caplog.records if r.name == saga_steps.log.name]
-    assert "erasure e1" in line and "3 document addresses" in line
-    assert "'acme/docs', 'acme/team'" in line
-    assert "kb://" not in line and "ana" not in line
+    return line
+
+
+async def test_a_step_that_fails_on_a_name_logs_how_many_addresses_and_their_namespaces(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a step that still finds a name after its last rewrite leaves no record
+    of where: the ledger's reason names no scope, so the server log holds one warning
+    with the erasure, the count of addresses and their namespaces, each once. Fails too
+    when that line holds a document's address or a spelling of the user."""
+    stores = _Stores(monkeypatch)
+    again = ("docs", "kb://c.md")
+    stores.found = [[A]] * saga_steps._PEOPLE_PASSES + [[A, B, again]]
+    assert await _line_of_a_failed_run(stores, caplog) == (
+        "erasure e1: 3 document addresses still name the user after 3 rewrites, "
+        "in 'acme/docs', 'acme/team'"
+    )
+
+
+async def test_the_line_names_the_leading_namespaces_and_counts_the_rest(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the line of a step that still finds a name grows with the namespaces
+    that hold one: it names the leading ones, each whole, within the bound on listed
+    names, and says how many more there are."""
+    stores = _Stores(monkeypatch)
+    spread = [(f"team-{i:03d}", "kb://a.md") for i in range(300)]
+    stores.found = [[A]] * saga_steps._PEOPLE_PASSES + [spread]
+    line = await _line_of_a_failed_run(stores, caplog)
+    head, _, listed = line.partition(" rewrites, in ")
+    assert head == "erasure e1: 300 document addresses still name the user after 3"
+    names, _, more = listed.rpartition(" and ")
+    shown = names.split(", ")
+    assert shown == [f"'acme/team-{i:03d}'" for i in range(len(shown))]
+    assert more == f"{300 - len(shown)} more namespaces"
+    following = f"'acme/team-{len(shown):03d}'"
+    assert len(names.encode()) <= LISTED_BYTES < len(f"{names}, {following}".encode())
 
 
 async def test_each_page_of_claims_is_done_at_its_own_free_read(

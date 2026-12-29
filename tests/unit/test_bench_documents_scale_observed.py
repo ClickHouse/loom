@@ -221,20 +221,22 @@ def test_a_workload_that_cannot_make_its_changes_is_withheld_before_the_base_sch
 
 
 def test_the_documented_dry_run_flags_make_their_changes_and_fit_the_rate_model() -> None:
-    """The flags of the dry run docs/benchmarks/running.md shows build a workload that can
-    make the changed pass's changes, which the deployment's rate model lists at the
-    default cadence and sync settings."""
+    """The flags of every dry run docs/benchmarks/running.md shows for the observed setup
+    build a workload that can make the changed pass's changes, which the deployment's
+    rate model lists at the default cadence and sync settings."""
     from bench import documents_scale_load as dsl
 
     doc = (ROOT / "docs" / "benchmarks" / "running.md").read_text(encoding="utf-8")
-    [line] = [x for x in doc.splitlines() if x.lstrip().startswith("--observed-presenters")]
+    lines = [x for x in doc.splitlines() if x.lstrip().startswith("--observed-presenters")]
+    assert lines
     argv = ["--size", "fifth", "--tokens", "t", "--spend-cap-usd", "1"]
-    args = dsl.parser().parse_args([*argv, *shlex.split(line.rstrip(" \\"))])
-    w = dso.workload_for(args, args.observed_presenters)
-    assert len(w.changed().touched) == dso.CHANGED
-    fits, figures = dso.listing_fit(w, args.observed_cadence_s)
-    assert fits, figures
-    assert not dso.describe(args).endswith(": withheld")
+    for line in lines:
+        args = dsl.parser().parse_args([*argv, *shlex.split(line.rstrip(" \\"))])
+        w = dso.workload_for(args, args.observed_presenters)
+        assert len(w.changed().touched) == dso.CHANGED
+        fits, figures = dso.listing_fit(w, args.observed_cadence_s)
+        assert fits, figures
+        assert not dso.describe(args).endswith(": withheld")
 
 
 def test_a_presenter_credential_maps_back_and_no_other_does() -> None:
@@ -518,7 +520,7 @@ async def test_rewrites_past_the_changed_items_fail_and_equal_pass(
     }
     asked = {s: params for s, params in obs.run.ch.asked}
     turn = next(p for s, p in asked.items() if "knowledge_source_passes" in s)
-    assert turn == {"org": ds.ORG, "id": "s1", "ns": "obs", "after": 200_000}
+    assert turn == {"org": ds.ORG, "id": "s1", "ns": dso.OBS_NS, "after": 200_000}
     window = next(p for s, p in asked.items() if "uniqExact(version)" in s)
     assert (window["s"], window["u"]) == (100_000_000_000, 300_000_000_000)
     unchanged = next(i for i in range(w.items) if i not in w.items_changed and i not in late)
@@ -1475,6 +1477,31 @@ def _held(w: dso.ObservedWorkload, *, signed_in: bool = False) -> dso.Held:
     return held
 
 
+async def test_the_sources_collection_is_a_shared_one_a_refusal_of_which_withholds() -> None:
+    from server.auth.sharing import is_collection
+
+    assert is_collection(dso.OBS_NS)  # a group audience reads collections alone
+    seen: list[_Sent] = []
+    run = _Run(transport=_transport(_ok, seen))
+    async with arms.client(run, run.admin) as http:
+        assert await dso._register(run, http) is None
+    assert [(s.path, s.body) for s in seen] == [
+        ("/v1/collection.create", {"org": ds.ORG, "namespace": dso.OBS_NS})
+    ]
+    assert seen[0].headers["authorization"] == "Bearer admin"
+
+    def taken(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        detail = {"code": "COLLECTION_NAME_TAKEN", "message": "the name is in use"}
+        return httpx.Response(409, json={"detail": detail})
+
+    run = _Run(transport=_transport(taken, []))
+    async with arms.client(run, run.admin) as http:
+        assert await dso._register(run, http) == (
+            f"collection.create {dso.OBS_NS}: 409:COLLECTION_NAME_TAKEN: the name is in use; "
+            "send the admin token of the subject that made it, or use a new bench org"
+        )
+
+
 async def test_the_add_names_the_source_and_proves_the_deployments_route() -> None:
     w = _w()
     held = _held(w, signed_in=True)
@@ -1482,13 +1509,13 @@ async def test_the_add_names_the_source_and_proves_the_deployments_route() -> No
 
     def answer(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
         held.upstream._seen("search", dso.INTEGRATION_TOKEN)
-        return httpx.Response(200, json={"namespace": "obs", "name": dso.SOURCE_NAME})
+        return httpx.Response(200, json={"namespace": dso.OBS_NS, "name": dso.SOURCE_NAME})
 
     run = _Run(transport=_transport(answer, seen))
     assert await dso._add_source(run, held, _args()) is None
     assert seen[0].body == {
         "org": ds.ORG,
-        "namespace": "obs",
+        "namespace": dso.OBS_NS,
         "name": "obs-src",
         "kind": "notion",
         "items": [{"type": "workspace"}],
@@ -1523,7 +1550,7 @@ async def test_an_add_of_a_source_an_earlier_run_kept_checks_that_source() -> No
 
     assert await dso._add_source(_Run(transport=_transport(answer, seen)), held, _args()) is None
     assert [s.path for s in seen] == ["/v1/knowledge.source.add", "/v1/knowledge.source.check"]
-    assert seen[1].body == {"org": ds.ORG, "namespace": "obs", "name": "obs-src"}
+    assert seen[1].body == {"org": ds.ORG, "namespace": dso.OBS_NS, "name": "obs-src"}
     assert seen[1].headers["authorization"] == "Bearer tok-admin"
 
     def unreached(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
@@ -1561,7 +1588,9 @@ async def test_a_kept_source_that_states_another_cadence_is_set_to_the_runs(
 
     monkeypatch.setattr(source_store, "latest_source", latest)
     monkeypatch.setattr(mirrors, "live_mirror", live)
-    presentable = [{"name": dso.SOURCE_NAME, "namespace": "obs", "id": "s1", "notice_version": 3}]
+    presentable = [
+        {"name": dso.SOURCE_NAME, "namespace": dso.OBS_NS, "id": "s1", "notice_version": 3}
+    ]
 
     def answer(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
         if request.url.path == "/v1/knowledge.source.update":
@@ -1574,7 +1603,7 @@ async def test_a_kept_source_that_states_another_cadence_is_set_to_the_runs(
     [update] = [x for x in seen if x.path == "/v1/knowledge.source.update"]
     assert update.body == {
         "org": ds.ORG,
-        "namespace": "obs",
+        "namespace": dso.OBS_NS,
         "name": "obs-src",
         "kind_options": {"listing_cadence_s": 1_800},
     }
@@ -1778,9 +1807,9 @@ async def test_unsampled_presenters_are_seeded_through_the_row_builder(
     held = _held(w, signed_in=True)
     ids = {0: "k0/c0", 1: "k1/new", 2: "k2/c2"}
     prior = [
-        presenters.presenter_row(ds.ORG, "obs", "s1", "sub-1", connection_id="k1/old",
+        presenters.presenter_row(ds.ORG, dso.OBS_NS, "s1", "sub-1", connection_id="k1/old",
                                  consented_at=datetime.now(UTC), notice_version=3, version=5),
-        presenters.presenter_row(ds.ORG, "obs", "s1", "sub-2", connection_id="k2/c2",
+        presenters.presenter_row(ds.ORG, dso.OBS_NS, "s1", "sub-2", connection_id="k2/c2",
                                  consented_at=datetime.now(UTC), notice_version=3, version=5),
     ]  # fmt: skip
     written: list[Any] = []
@@ -1813,7 +1842,7 @@ async def test_readers_present_on_their_current_connection_and_the_late_stop(
 
     def row(p: int, cid: str, state: str = "presenting") -> Any:
         return presenters.presenter_row(
-            ds.ORG, "obs", "s1", f"sub-{p}", connection_id=cid,
+            ds.ORG, dso.OBS_NS, "s1", f"sub-{p}", connection_id=cid,
             consented_at=datetime.now(UTC), notice_version=3, version=1, state=state,
         )  # fmt: skip
 
@@ -2026,7 +2055,7 @@ async def test_the_teardown_removes_the_source_and_keeps_the_admins_grant() -> N
     assert sorted(r["subject"] for r in revokes) == sorted(w.email(p) for p in range(w.presenters))
     assert {r["role"] for r in revokes} == {"viewer"}
     assert dso.ADMIN_EMAIL not in {r["subject"] for r in revokes}
-    assert report["kept"] == [f"{dso.ADMIN_EMAIL} admin on obs"]
+    assert report["kept"] == [f"{dso.ADMIN_EMAIL} admin on {dso.OBS_NS}"]
     assert (report["revoked"], report["refused"], report["refusals"]) == (w.presenters, 0, [])
 
 

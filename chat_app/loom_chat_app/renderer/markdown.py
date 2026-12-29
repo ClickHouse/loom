@@ -39,7 +39,7 @@ _Host = tuple[str, int | None]
 _Vet = Callable[[str, str], tuple[ir.Inline, ...]]
 
 
-def _split(url: str) -> tuple[SplitResult, _Host] | None:
+def split_web_url(url: str) -> tuple[SplitResult, _Host] | None:
     """The parts of a web URL with a host and no user, and its host and port; None for
     any other."""
     try:
@@ -62,13 +62,13 @@ class Vetter:
     def of(cls, cited: Iterable[str]) -> Vetter:
         by_host: dict[_Host, list[SplitResult]] = {}
         for url in cited:
-            if (split := _split(url)) is not None:
+            if (split := split_web_url(url)) is not None:
                 by_host.setdefault(split[1], []).append(split[0])
         return cls(by_host)
 
     def vet(self, label: str, url: str) -> tuple[ir.Inline, ...]:
         """The link, kept when its host is cited, else as text with its URL as code."""
-        split = _split(url)
+        split = split_web_url(url)
         if split is None or not (same_host := self.by_host.get(split[1])):
             return as_text(label, url)
         u = split[0]
@@ -81,7 +81,7 @@ class Vetter:
 def _kept(label: str, url: str) -> tuple[ir.Inline, ...]:
     """The link kept when it is a web link, which every link the operator wrote may be,
     else as text with its URL as code."""
-    if _split(url) is None:
+    if split_web_url(url) is None:
         return as_text(label, url)
     return (ir.Link(label or url, url),)
 

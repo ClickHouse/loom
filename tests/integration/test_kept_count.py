@@ -21,9 +21,10 @@ import pytest
 
 from server.auth import machines
 from server.auth.jwt import mint_token
-from server.memory.app import run_reads
+from server.core import instances
+from server.memory.app import context_pack, run_reads
 from server.memory.domain.labels import Claims, principal_of
-from server.memory.domain.run_reads import ITEM
+from server.memory.domain.run_reads import ITEM, READ
 from server.settings import settings
 from tests.integration.disclosure_world import (  # noqa: F401 — fixture reuse
     Disclosing,
@@ -41,11 +42,26 @@ from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
 pytestmark = pytest.mark.asyncio
 
 TEXT = "The list price rises four percent next quarter."
+# What x's bot notes for x: a fact of its own. A write that restates a row of its own label
+# set is stored as that row's duplicate, which no list serves and no pack counts.
+BOT_TEXT = "The renewal notice goes out sixty days before the term ends."
+
+
+@pytest.fixture(autouse=True)
+def _count_waited_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pack waits `_START_READ_TIMEOUT_S` for its count and answers none past it
+    (`tests/unit/test_kept_count.py`). These cases are of the count, so each pack waits for
+    it however slowly the host reads."""
+    monkeypatch.setattr(context_pack, "_START_READ_TIMEOUT_S", 60.0)
 
 
 async def _kept(writes: Writes, who: str, **fields: Any) -> Any:  # noqa: F811
     body = {"namespace": ENG, "agent": AGENT, "query": "list price", **fields}
-    return (await writes.w.ok(who, "context.pack", body)).get("kept")
+    answer = await writes.w.ok(who, "context.pack", body)
+    kept = answer.get("kept")
+    # A pack that leaves its count out names why in `degraded`.
+    assert kept is not None or not fields.get("kept_count"), answer.get("degraded")
+    return kept
 
 
 async def _count(writes: Writes) -> int:  # noqa: F811
@@ -139,22 +155,29 @@ async def _bot_writes_for_x(
     acting = principal_of(Claims("x", token_id="jti-bx", act=f"sa:{bot}"))
     assert acting is not None
     await run_reads.begin(w.org, run, acting)
-    read = run_reads._row(
+    # The run's read of `P` as the recorder stores it: the read of `P`'s mirror, by which
+    # the run recorded a read, and the item entry, which attributes the write. A write
+    # whose run read a mirror waits until every live replica records item entries, which
+    # this process learns from a heartbeat read it never makes.
+    monkeypatch.setattr(instances, "live_rows", lambda: [instances.row()])
+    run_key, mirror, ident = f"run:{run}", w.item_p.mirror, run_reads.Ident(actor="x")
+    read = run_reads._row(w.org, run_key, READ, mirror, 0, "", acting, ident)
+    item = run_reads._row(
         w.org,
-        f"run:{run}",
+        run_key,
         ITEM,
-        w.item_p.mirror,
+        mirror,
         0,
         "",
         acting,
-        run_reads.Ident(actor="x"),
+        ident,
         item=w.item_p.source_uri,
         reader_person="x",
         delegator="x",
     )
-    await run_reads.store.insert([read])
+    await run_reads.store.insert([read, item])
 
-    body = {"namespace": ENG, "agent": AGENT, "memory_key": key, "value": TEXT}
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": key, "value": BOT_TEXT}
     out = await w.ok("bx", "memory.set", body, **{"X-Loom-Run-Id": run})
     assert out["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, out
 

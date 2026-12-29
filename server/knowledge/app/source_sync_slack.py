@@ -127,7 +127,6 @@ from server.knowledge.domain import access_list, failures, screen, slack_follow
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
-from server.knowledge.domain.mining import served_mines
 from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
 from server.knowledge.domain.slack import ADDRESS_PREFIX, Person, Rendered
 from server.knowledge.domain.slack_archive import (
@@ -585,11 +584,13 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
 def _kept(result: sync.TurnResult, src: KnowledgeSource, detail: dict[str, Any]) -> sync.TurnResult:
     """`result` with each channel's entry as the sync state keeps it
     (`slack_domain.stored_entry`), a read channel's mining notice settled from whether
-    the source mines and the mining confirmations `detail` holds
+    the source mines, a per-item source by the switch in the controls its turn read
+    (`slack_sources.notice_mines`), and the mining confirmations `detail` holds
     (`slack_domain.settled_mining_notice`)."""
     entries = result.kind_state.get("slack_channels")
     if isinstance(entries, dict):
-        mining = served_mines(src)
+        gate = source_gate.current()
+        mining = slack_sources.notice_mines(src, gate.controls if gate is not None else None)
         confirmed = slack_follow.confirmations(detail.get(slack_domain.MINING_CONFIRMED))
         stored = {}
         for cid, entry in entries.items():

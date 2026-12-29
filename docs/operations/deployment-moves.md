@@ -179,6 +179,15 @@ loom revoke-token --subject <name> --org <org>
 Then move again with `--forget-deleted-orgs`, which `clickhouse-loom-lite --move` and
 `loom lite --move` take too.
 
+For the [SQL views](../reference/sql-surface.md), ClickHouse also needs a route to
+Postgres. When Loom runs on the host and connects to a published port on
+`127.0.0.1`, that address inside the ClickHouse container leads back to ClickHouse.
+On a shared Compose network with a service named `postgres`, set
+`LOOM_SQL_SURFACE_PG_HOST=postgres:5432` for the move and keep it on the target.
+If the move reports that the SQL surface admits no row, correct the address or
+grants and run `loom migrate` on the target. The authority switch can succeed
+while the views remain closed.
+
 Start the deployment again with `LOOM_STORAGE_AUTHORITY=postgres` and `LOOM_PG_DSN`. A
 Postgres with no synchronous standby needs `LOOM_PG_DURABILITY=local`
 ([durability](postgres.md)); ClickHouse Managed Postgres with its HA standbys keeps the

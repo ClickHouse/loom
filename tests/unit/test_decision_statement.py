@@ -8,6 +8,7 @@ import pytest
 
 from server.memory.app import decisions as svc
 from server.memory.domain import decision_statement as stmt
+from server.memory.domain.decision_scope import decision_key
 
 
 def test_the_statement_leaves_out_the_category_and_field_labels() -> None:
@@ -83,7 +84,7 @@ def test_every_part_at_its_record_limit_is_stored_whole(ch: str) -> None:
         assert part.strip() in value
     assert value.endswith(f"Realized: {payload['realized_outcome'].strip()} (succeeded).")
     assert "..." not in value and "…" not in value
-    key = svc.decision_key("c", "s")
+    key = decision_key("c", "s")
     _, embed_text, _ = embedding_texts("decision", value, json.dumps(value), key)
     assert len(embed_text) <= EXCERPT_LIMIT and embed_text.endswith(f" (#{key})")
 

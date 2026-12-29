@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
@@ -31,6 +32,7 @@ from server.knowledge.domain import content_postings as postings
 from server.knowledge.domain.content_postings import Chunk
 from server.knowledge.domain.hidden_text import ChunkMark
 from server.knowledge.store import content_postings as store
+from server.knowledge.store import content_search as search_store
 from server.settings import settings
 from server.workers import leader, pass_context
 from tests.integration import _content_documents as documents
@@ -564,18 +566,21 @@ async def test_statistics_leave_out_what_a_reader_of_the_namespace_may_not_see(
     await refresh_term_stats([shard])
 
     def seen(stats: postings.ScopeStats) -> tuple[int, int, dict[int, int]]:
-        return stats.chunks, stats.length, {t: s.chunks for t, s in stats.terms.items()}
+        return stats.chunks, stats.length, {t: postings.chunks_of(stats, t) for t in stats.terms}
 
     async def of(ns: documents.Ns) -> postings.ScopeStats:
-        return await content_bm25.scope_stats(ns.org_id, [(ns.ns_id, shard)], terms)
+        return await content_bm25.scope_stats(
+            ns.org_id, [(ns.ns_id, shard)], terms, max_age_s=math.inf
+        )
 
     base = await of(alone)
     assert base.chunks == 3 and base.length == 3 + 4 + 2
     assert seen(await of(mixed)) == seen(base)
     mirrored = await of(mirror)
     assert (mirrored.chunks, mirrored.length) == (0, 0)
-    assert {s.chunks for s in mirrored.terms.values()} == {0}
-    assert mirrored.terms and all(s.crossings for s in mirrored.terms.values())
+    held = [s for by_ns in mirrored.terms.values() for s in by_ns.values()]
+    assert held and {s.chunks for s in held} == {0}
+    assert all(s.crossings for s in held)
     for ns in (mixed, mirror):
         assert await store.recount(c, ns.org_id, ns.ns_id) == []
 
@@ -617,6 +622,8 @@ ORDER BY score DESC
 LIMIT 10
 """
 _GRANULE = int(content_schema.tables()["postings"].settings["index_granularity"])
+# The chunk versions the leg keeps: more than the 10 best each case compares.
+_KEEP = 200
 
 
 def _fill(client: Any, ns: documents.Ns, parts: int) -> None:
@@ -645,7 +652,7 @@ class _Leg:
 
     async def stats(self) -> postings.ScopeStats:
         return await content_bm25.scope_stats(
-            self.ns.org_id, [(self.ns.ns_id, self.shard)], [_TERM]
+            self.ns.org_id, [(self.ns.ns_id, self.shard)], [_TERM], max_age_s=math.inf
         )
 
     async def statement(
@@ -654,13 +661,17 @@ class _Leg:
         """The leg's statement, with the term's posting counts `stale` times what they
         are."""
         stats = await self.stats()
-        held = stats.terms[_TERM]
+        held = stats.terms[_TERM][self.ns.ns_id]
         crossings = tuple((lv, before * stale, n * stale) for lv, before, n in held.crossings)
-        terms = {_TERM: postings.TermStats(held.chunks, crossings)}
-        scope = postings.ScopeStats(stats.chunks, stats.length, terms)
-        plan = content_bm25.lexical_plan(scope, [_TERM], share)
-        readable = store.readable_groups({self.ns.ns_id: groups})
-        return content_bm25.leg_statement(self.ns.org_id, [self.ns.ns_id], plan, readable)
+        terms = {_TERM: {self.ns.ns_id: postings.TermStats(held.chunks, crossings)}}
+        scope = postings.ScopeStats(stats.chunks, stats.length, terms, stats.namespaces)
+        plan = content_bm25.lexical_plan(scope, [_TERM], {self.ns.ns_id: share})
+        # The candidate statement's lexical arm, the reader's bitmap holding `groups`.
+        params: dict[str, Any] = {"org_id": self.ns.org_id, "rg": groups}
+        arm = search_store.lexical_sql(
+            params, [self.ns.ns_id], plan.reads, plan.summed.idfs, plan.summed.avgdl, _KEEP
+        )
+        return f"WITH bitmapBuild({{rg:Array(UInt32)}}) AS _r0 {arm}", params
 
     async def run(
         self, groups: list[int], share: float, *, stale: float = 1.0
@@ -706,7 +717,8 @@ async def test_the_leg_reads_a_bounded_range_and_a_narrow_reader_finds_its_best_
         await refresh_term_stats([shards.pooled[0]])
         leg = _Leg(client, c, shards.pooled[0], ns)
         # The term's postings fill hundreds of levels; its statistics keep a few.
-        assert len((await leg.stats()).terms[_TERM].crossings) <= _ROWS.bit_length() + 1
+        held = (await leg.stats()).terms[_TERM][ns.ns_id]
+        assert len(held.crossings) <= _ROWS.bit_length() + 1
         # The planner aims at twice the budget and reads up to two and a half times it.
         per_term = settings.knowledge_content_lexical_postings_per_term
         assert settings.knowledge_content_lexical_read_margin == 2.0

@@ -425,8 +425,9 @@ export interface MemoryListResponse {
   total: number;
   // Of `total`, how many were created since UTC midnight today.
   today: number;
-  // The namespace's newest memory version; send it back as `known_version` and an
-  // unchanged namespace answers `unchanged: true` with no rows, total or today. A decimal
+  // The later of the namespace's newest memory version and the newest among the rows of
+  // its derived shadow the caller may read; send it back as `known_version` and, while it
+  // stands, the answer is `unchanged: true` with no rows, total or today. A decimal
   // string: the value is above 2^53, which a JS number would round.
   namespace_version?: string;
   unchanged?: boolean;

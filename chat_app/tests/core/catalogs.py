@@ -1,5 +1,5 @@
-"""The catalogue answers the command and Home tests serve, a clock they move, and the
-text of the replies they read."""
+"""The catalogue and observed-source answers the command, Home and connect-line tests
+serve, a clock they move, and the text of the replies they read."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from loom_chat_app.adapters.base import PlatformEvent
 from loom_chat_app.adapters.testing import MemoryPlatform
 
 JOURNEYS = Path(__file__).parents[1] / "fixtures" / "journeys"
+# The sources command's second message: its observed sources, or why they are not listed.
+SECTION = frozenset({"sources_observed_heading", "sources_unavailable_line"})
 
 
 def journey(name: str) -> dict[str, Any]:
@@ -53,6 +55,20 @@ def answer(*cards: dict[str, Any]) -> dict[str, Any]:
     return {"sources": list(cards)}
 
 
+def observed(
+    sid: str, name: str, *, kind: str = "wiki", namespace: str = "handbook", state: str = ""
+) -> dict[str, Any]:
+    """A row of the presentable listing: an observed source and the asker's state."""
+    return {
+        "id": sid,
+        "name": name,
+        "kind": kind,
+        "namespace": namespace,
+        "presenter_state": state,
+        "notice_version": 1,
+    }
+
+
 class At:
     """A clock that reads `T0` until a test moves it."""
 
@@ -74,6 +90,12 @@ def lines(text: str) -> str:
 def replies(platform: MemoryPlatform, entry: str | None = None) -> list[str]:
     """The text of each post, or of each post of `entry`, one line a block."""
     return [lines(p.text) for p in platform.posts if entry is None or p.payload.entry == entry]
+
+
+def catalogue(platform: MemoryPlatform) -> list[str]:
+    """The text of each post but the sources command's observed sources, one line a
+    block."""
+    return [lines(p.text) for p in platform.posts if p.payload.entry not in SECTION]
 
 
 def home_opened(platform: MemoryPlatform, user: str = "member-1") -> PlatformEvent:

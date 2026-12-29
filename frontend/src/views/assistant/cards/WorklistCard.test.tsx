@@ -491,7 +491,7 @@ describe("Assistant: the worklist card", () => {
     expect(conflicts).toHaveTextContent("The row contradicts another live row.");
     expect(rowsOf(card, "Conflicts")).toHaveLength(2);
     const proposals = section(card, "Proposals");
-    expect(proposals).toHaveTextContent("1 proposals");
+    expect(proposals).toHaveTextContent("1 item");
     expect(proposals).not.toHaveTextContent(/listed|Showing/);
     expect(within(proposals).queryByRole("button", { name: /^List all/ })).toBeNull();
     expect(proposals).toHaveTextContent("The row was written as a proposal.");
@@ -925,7 +925,7 @@ describe("Assistant: the worklist card", () => {
       .map((h) => h.textContent);
     expect(headings).toEqual(["Conflicts", "Proposals"]);
     expect(cutLine(card, "Conflicts")).toHaveTextContent(/^Showing 2 of 12$/);
-    expect(section(card, "Proposals")).toHaveTextContent("1 proposals");
+    expect(section(card, "Proposals")).toHaveTextContent("1 item");
     expect(rowsOf(card, "Conflicts")[0]).toHaveTextContent("Served 12× to 3 agents in the last 30 days");
     expect(card).not.toHaveTextContent(NOT_LISTED_HERE);
     expect(card).not.toHaveTextContent(
@@ -985,6 +985,19 @@ describe("Assistant: the worklist card", () => {
     expect(within(card).queryByTestId("assistant-card-refused")).toBeNull();
     expect(within(card).queryByRole("alert")).toBeNull();
     expect(card).not.toHaveTextContent(NOT_LISTED_HERE);
+  });
+
+  it("shows one scheduled check with its review owner", async () => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [kind("review", 1, { settle_op: "stewardship.review", settle_role: "writer" })],
+      items: [],
+      entries: [review("glossary/sla", { state: "never_reviewed", steward: "ana", responsible: "ana" })],
+    });
+    const reviews = section(card, "Reviews");
+    expect(reviews).toHaveTextContent("1 item");
+    expect(reviews).not.toHaveTextContent("1 reviews");
+    expect(reviews).toHaveTextContent("Review owner ana");
   });
 
   it("opens a review at its item on the Stewardship tab", async () => {
@@ -2072,7 +2085,7 @@ describe("Assistant: the worklist card", () => {
     expect(row).not.toHaveTextContent(/passed|readable/);
   });
 
-  // Fails when the problem's words or "falls to" is missing.
+  // An unavailable owner still appears beside the backup.
   it("names the steward and who it falls to", async () => {
     const card = await openWorklist(
       evidence(
@@ -2081,7 +2094,7 @@ describe("Assistant: the worklist card", () => {
       ),
     );
     expect(stewardOf(rowsOf(card, "Conflicts")[0])).toBe(
-      "Steward ana@example.com · Steward has no writer grant · falls to bo@example.com",
+      "Review owner ana@example.com · Needs writer access · Backup owner bo@example.com",
     );
     cleanup();
     resetInsights();
@@ -2089,26 +2102,29 @@ describe("Assistant: the worklist card", () => {
     const stuck = await openWorklist(
       evidence({ steward: "group:docs", responsible: "", steward_problem: "group_inactive" }),
     );
-    expect(stewardOf(rowsOf(stuck, "Conflicts")[0])).toBe("Steward group docs · Group inactive · nobody can act");
+    expect(stewardOf(rowsOf(stuck, "Conflicts")[0])).toBe(
+      "Review owner group docs · Group inactive · No available owner",
+    );
     cleanup();
     resetInsights();
     const able = await openWorklist(evidence({ steward: "ana@example.com", responsible: "ana@example.com" }));
-    expect(stewardOf(rowsOf(able, "Conflicts")[0])).toBe("Steward ana@example.com");
+    expect(stewardOf(rowsOf(able, "Conflicts")[0])).toBe("Review owner ana@example.com");
   });
 
-  it("names the fallback steward", async () => {
-    const card = await openWorklist(evidence({}, { fallback_steward: "bo@example.com" }));
-    expect(stewardOf(rowsOf(card, "Conflicts")[0])).toBe("No steward; the namespace's fallback is bo@example.com");
-    cleanup();
-    resetInsights();
-    // A fallback that cannot act is not offered.
+  it("names the backup owner responsible for a scheduled item without a review owner", async () => {
+    const card = await openWorklist(evidence({ responsible: "bo@example.com", steward_problem: "unassigned" }));
+    expect(stewardOf(rowsOf(card, "Conflicts")[0])).toBe("No review owner · Backup owner bo@example.com");
+  });
+
+  it("never assigns a namespace backup owner to an item with no schedule", async () => {
     for (const answer of [
+      { fallback_steward: "bo@example.com" },
       { fallback_steward: "bo@example.com", fallback_problem: "steward_no_grant" },
       { fallback_steward: "" },
       { fallback_steward: null, fallback_problem: null },
     ]) {
       const none = await openWorklist(evidence({}, answer));
-      expect(stewardOf(rowsOf(none, "Conflicts")[0])).toBe("No steward");
+      expect(stewardOf(rowsOf(none, "Conflicts")[0])).toBe("No review owner");
       cleanup();
       resetInsights();
     }
@@ -2121,7 +2137,7 @@ describe("Assistant: the worklist card", () => {
         { fallback_steward: null, fallback_problem: null },
       ),
     );
-    expect(stewardOf(rowsOf(card, "Conflicts")[0])).toBe("Steward: not available");
+    expect(stewardOf(rowsOf(card, "Conflicts")[0])).toBe("Review owner unavailable");
   });
 
   it("shows the steward of an entry whose target is a memory or a document", async () => {
@@ -2141,10 +2157,10 @@ describe("Assistant: the worklist card", () => {
       ),
     );
     const [sla, slo] = rowsOf(card, "Reviews");
-    expect(stewardOf(sla)).toBe("Steward ana@example.com");
-    expect(stewardOf(slo)).toBe("Steward: not available");
+    expect(stewardOf(sla)).toBe("Review owner ana@example.com");
+    expect(stewardOf(slo)).toBe("Review owner unavailable");
     // A document with no steward says so; a definition is no target of stewardship.
-    expect(stewardOf(rowsOf(card, "Audit note")[0])).toBe("No steward");
+    expect(stewardOf(rowsOf(card, "Audit note")[0])).toBe("No review owner");
     expect(stewardOf(rowsOf(card, "Disputed definitions")[0])).toBeNull();
     // An entry carries no count.
     expect(sla).not.toHaveTextContent(/Served|runs/);

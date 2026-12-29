@@ -392,7 +392,7 @@ async def test_an_org_default_row_carries_every_column(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(org_retention, "_refuse_unsupported", no_refusal)
     monkeypatch.setattr(org_retention, "one_org", lambda org: None)
-    monkeypatch.setattr(org_retention, "caller", lambda: ("admin", None))
+    monkeypatch.setattr(org_retention, "caller", lambda _org: ("admin", None))
     monkeypatch.setattr(org_retention, "get_client", lambda: None)
     monkeypatch.setattr(org_retention.repo, "org_row", org_row)
     monkeypatch.setattr(org_retention.repo, "insert_org_row", insert_org_row)

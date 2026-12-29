@@ -241,7 +241,7 @@ async def test_a_second_reply_over_the_same_namespaces_writes_nothing_and_a_new_
     await _record(_bot(), _served("a", "b"))
     await _record(_bot(), _served("a", "b"))
     assert len(store.inserts) == 1
-    bound = SimpleNamespace(audience=SimpleNamespace(wire=lambda: "group:eng"))
+    bound = SimpleNamespace(org=ORG, audience=SimpleNamespace(wire=lambda: "group:eng"))
     monkeypatch.setattr(run_reads.reach, "current", lambda: bound)
     await _record(_bot(), _served("a"))
     assert len(store.inserts) == 2
@@ -1931,12 +1931,13 @@ async def test_a_timeline_notes_each_served_rows_label_columns(
 
 
 async def test_a_writer_identity_and_session_key_add_no_statement_to_a_chain_read(
-    store: _CH,
+    store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The keys beside the run join its first level's statement: the chain read sends as
     many statements with them as without, and answers their item entries, each read time
     in naive UTC as the other rows' times are, and item markers, while their incomplete
     markers leave the run complete."""
+    monkeypatch.setattr(run_reads, "naive_utc_now_ms", lambda: datetime(2026, 1, 3))
     store.begin = [{"family": "ana@example.com", "first_read_at": datetime(2026, 1, 1)}]
     store.levels["run:r1"] = [
         {"run_key": "run:r1", "kind": "read", "namespace": "a", "incarnation": 0, "audience": ""}
@@ -1974,7 +1975,7 @@ async def test_a_writer_identity_and_session_key_add_no_statement_to_a_chain_rea
         datetime(2026, 1, 2, 3, 4, 5),
     )
     assert got.items_lost == {"wid:tok:jti-2"} and not got.incomplete
-    # Both reads bind the start of the writer identity window.
+    # Both reads bind the start of the writer identity window, each by its own clock read.
     level, marker = (p for sql, p in store.params if "DISTINCT" in sql or "GROUP BY" in sql)
     assert level["since"] == marker["since"]
     store.marked.append({"run_key": "run:r1", "kind": "incomplete"})

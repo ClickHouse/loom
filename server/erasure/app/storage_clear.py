@@ -19,7 +19,10 @@ deletes again and keeps the first run's `completed_at`.
 A backup taken after the stamp holds none of the saga's rows; ClickHouse deletes the parts
 the pass replaced after their `old_parts_lifetime` (8 minutes by default). A saga an older
 build may have tombstoned (`may_have_tombstoned`) gets none: its tombstones are live rows,
-which no rewrite removes.
+which no rewrite removes. Nor, under the Postgres authority, does a saga whose scope reaches
+an org's content shards (a user's, a namespace's): their compaction pass clears no replica's
+filesystem cache yet, so nothing bounds when the rows it rewrote leave it
+(docs/architecture/content-shards.md#the-compaction-pass).
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Any
 
-from server.core import org_registry
+from server.core import content_directory, org_registry, pg
 from server.core.past_time import CLOCK_MARGIN_S
 from server.erasure.app.saga_steps import steps_for
 from server.erasure.domain.scopes import census_scope_type
@@ -62,14 +65,33 @@ async def stamp(started: datetime, ended: datetime, masks: Mapping[str, int], *,
         rows = await erasure_ledger.unstamped_completed(
             before=started, refused=refused, after=after, limit=_PAGE, ch=ch
         )
-        taken = org_registry.taken(rows, refused, lambda r: str(r["org"]))
-        clear = [str(r["id"]) for r in taken if _clear(r, masks)]
+        taken = list(org_registry.taken(rows, refused, lambda r: str(r["org"])))
+        on_shards = await _on_shards({str(r["org"]) for r in taken})
+        clear = [
+            str(r["id"])
+            for r in taken
+            if _clear(r, masks) and not (str(r["org"]) in on_shards and _reaches_shards(r))
+        ]
         await erasure_ledger.stamp_storage_clear(clear, ended, before=started, ch=ch)
         stamped += len(clear)
         if len(rows) < _PAGE:
             return stamped
         after = str(rows[-1]["id"])
         pass_context.check_stop()
+
+
+async def _on_shards(orgs: set[str]) -> set[str]:
+    """Those of `orgs` with a content namespace; none outside the Postgres authority, which
+    alone places one, and which this read alone reaches."""
+    if not orgs or not pg.enabled():
+        return set()
+    return await content_directory.placed_orgs(orgs)
+
+
+def _reaches_shards(row: dict[str, Any]) -> bool:
+    """Whether the saga of the receipt's scope runs a step on content shards."""
+    steps = steps_for(census_scope_type(str(row["scope_type"])))
+    return any(step.startswith("content_shards.") for step, _ in steps)
 
 
 def _deleted_tables(scope_type: str) -> set[str]:

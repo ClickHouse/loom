@@ -16,11 +16,12 @@ import pytest
 
 from server.memory.app import decisions as svc
 from server.memory.app.kind_records import ensure_kind_schema
+from server.memory.domain.decision_scope import decision_key
 from server.memory.domain.record_kinds import KINDS
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
 from tests.unit.decision_inputs import record_input
 
-_KEY = svc.decision_key("deploy", "Roll back or hotfix the image?")
+_KEY = decision_key("deploy", "Roll back or hotfix the image?")
 _RECORD_ID = "00000000-0000-0000-0000-0000000000d1"
 # The seeded record's schema id; nothing looks a schema up by it (the record plane uses its name).
 _SCHEMA_ID = "00000000-0000-0000-0000-0000000000a1"
@@ -518,7 +519,7 @@ async def test_a_refused_memory_row_leaves_no_active_record(
     with pytest.raises(HTTPException) as refused:
         await h.handle_decision_record(record_input(caused_by=[], influenced_by=[]))
     assert refused.value.detail == locked
-    key = svc.decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
+    key = decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
     assert await h._decision_records(local, "o", "n", [key]) == {}
     assert await local.query_all("SELECT 1 FROM loom.memory_records") == []
 
@@ -1460,7 +1461,7 @@ async def test_one_tombstone_statement_retires_each_key_by_its_own_writer(local:
     from server.memory import store as memory_repo
 
     version = await _write_decision_rows(local, "claude")
-    other_key = svc.decision_key("deploy", "Pause the canary?")
+    other_key = decision_key("deploy", "Pause the canary?")
     record = (await local.query_all("SELECT * FROM loom.memory_records FINAL"))[0]
     await local.insert(
         "loom.memory_records",

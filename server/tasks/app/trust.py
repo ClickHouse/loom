@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from server.auth.context import caller_in
 from server.tasks.app.common import (
     _caller_is_human,
     _err,
@@ -44,7 +45,7 @@ async def _poster_may_post(
         return True
     # A listed agent LABEL admits only a caller with no token to check; with one, the entry
     # must name its subject.
-    if not _token_subject() and agent != "-" and agent in posters:
+    if not caller_in(inbox["org"]) and agent != "-" and agent in posters:
         return True
     return await _in_scope(
         inbox["org"], inbox["owner_namespace"], write=True, hides_answer=hides_answer
@@ -80,15 +81,6 @@ async def _is_owner_principal(inbox: InboxRow, subject: str) -> bool:
     if subject.startswith("sa:"):
         return await repo.service_account_creator(inbox["org"], subject) == owner
     return False
-
-
-def _token_subject() -> str:
-    """The verified subject of the caller's token; "" without one. Unlike
-    `_caller_subject` it never falls back to a body field."""
-    from server.auth.context import current_auth
-
-    auth = current_auth()
-    return str(auth.subject) if auth is not None and auth.subject else ""
 
 
 async def _owner_side(inbox: InboxRow, *, subject: str, agent: str, verified: bool) -> bool:
@@ -140,7 +132,7 @@ async def _decide_mode(
     otherwise; any other poster is ``review`` unless a row promotes it.
     ``verified``: `subject` came from a token (default: it is this call's)."""
     if verified is None:
-        verified = bool(subject) and subject == _token_subject()
+        verified = bool(subject) and subject == caller_in(inbox["org"])
     policies = await repo.fetch_policies(inbox["org"], inbox["inbox"])
     policy = repo.resolve_policy(policies, poster_subject=subject, poster_agent=agent, kind=kind)
     if policy is None:

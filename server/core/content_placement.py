@@ -131,6 +131,13 @@ async def rows(c: ch.ContentShardClient, org_id: int, ns_ids: Sequence[int]) -> 
     return {p.ns_id: p for p in map(_placed, found)}
 
 
+async def every(c: ch.ContentShardClient) -> list[Placed]:
+    """The latest `placement` row of every namespace the shard holds or held: the passes'
+    read of what to work on."""
+    found = await c.query_all(f"SELECT {_COLUMNS} FROM placement FINAL ORDER BY org_id, ns_id")
+    return [_placed(r) for r in found]
+
+
 async def insert(c: ch.ContentShardClient, placed: Iterable[Placed]) -> None:
     await c.insert("placement", [p.as_row() for p in placed])
 

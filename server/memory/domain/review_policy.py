@@ -15,7 +15,7 @@ from typing import Any, NamedTuple, TypeGuard
 
 from server.core.errors import AuthInsufficientError, OverloadedError
 from server.core.naming import is_shadow
-from server.memory.domain import trust
+from server.core.principals import HUMAN_PREFIX
 from server.memory.domain.proposal_review import (
     other_name,
     permitted,
@@ -131,7 +131,7 @@ def rule_on(raw: Any) -> bool:
 def is_person(actor: str) -> bool:
     """Whether a writer (`server.memory.app.provenance.writer_actor`) is a person. A
     service account, a pipeline, a command and a write with no identity are not."""
-    return actor.startswith(trust.HUMAN_PREFIX)
+    return actor.startswith(HUMAN_PREFIX)
 
 
 def is_served(row: Any) -> bool:
@@ -576,6 +576,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.list_ontology",
             "org.model_calls",
             "org.plan_ontology",
+            "org.platform_grants",
             "org.retention",
             "org.sso.get",
             "usage.month",

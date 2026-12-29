@@ -2,6 +2,7 @@
 
 import ast
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from loom.file_catalog import from_files
@@ -365,11 +366,10 @@ def test_neither_text_matching_nor_a_direct_call_proves_the_bypass(changes):
 def test_unlinked_constructors_do_not_parse_any_source(monkeypatch):
     catalog, texts = _catalog(mode="absent")
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("Checking ordinary source needs no candidate class syntax")
-
-    monkeypatch.setattr(ast, "parse", unexpected)
+    parse = Mock(wraps=ast.parse)
+    monkeypatch.setattr(ast, "parse", parse)
     assert catalog.with_sources(texts, expected_commit=_SHA)
+    parse.assert_not_called()
 
 
 @pytest.mark.parametrize(

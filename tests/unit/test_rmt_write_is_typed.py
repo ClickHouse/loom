@@ -248,9 +248,17 @@ _EMBEDDING_ALLOW: dict[tuple[str, str], str] = {
         "_write_revision builds emb_rows with _update_embedding_row (build_embedding_row) "
         "and hands them over"
     ),
+    ("server/memory/app/consolidate.py", "_write_summary_vector"): (
+        "_write_canonical builds the row with _canonical_embedding_row (build_embedding_row) "
+        "and hands it over"
+    ),
     ("server/memory/app/namespace_rollback.py", "_follow_ups"): (
         "apply_rollback builds each stub with build_embedding_row (_stub); _write's nested "
         "follow-up inserts them under the commit's lease"
+    ),
+    ("server/memory/app/decision_moves.py", "_copy_search"): (
+        "inserts the key's search documents as `decision_moves.embedding_rows` read them, "
+        "every column, with only the namespace replaced"
     ),
     ("server/memory/workers/embedding.py", "_insert"): (
         "run_pass hands it the pass's rows, each built with build_embedding_row (its retry "
