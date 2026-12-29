@@ -20,11 +20,14 @@ unread item set and a set past the request's item bound admit nothing: the first
 leave the scope `items_unchecked`, a set past the bound, which is not loaded,
 `items_past_bound`, and a list's refusal and a retired item neither. The bound counts the
 item rows a request loaded, once a load succeeds, a count's loads within a bound of their
-own, and a set that does not fit refuses itself alone; a memo apart has a bound of its
-own; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, the item sets
-load in parts that each fit a form field, or as bigints from Postgres, and the statement
-that finds the caller's own sets sends its ids in such parts too, and asks once per
-request and writer of a set, also from scopes built at once."""
+own, and a set that does not fit refuses itself alone, marked past the shared bound when
+the scope's own sets alone would fit it, which a read that must find every row the caller
+may read (`whole_scope`) refuses, as it does a scope its label sets leave unchecked; a
+memo apart has a bound of its own; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets
+that carry items, the item sets load in parts that each fit a form field, or as bigints
+from Postgres, and the statement that finds the caller's own sets sends its ids in such
+parts too, and asks once per request and writer of a set, also from scopes built at
+once."""
 
 from __future__ import annotations
 
@@ -38,7 +41,13 @@ import pytest
 
 from server.auth import authz, context, fail_closed, namespace_labels, reach
 from server.auth.jwt import AuthInfo
-from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
+from server.auth.namespace_labels import (
+    LabelStateUnavailable,
+    NamespaceLabelFacts,
+    ShadowSet,
+    ShadowSets,
+    _OrgState,
+)
 from server.core import (
     ch,
     ch_params,
@@ -655,8 +664,11 @@ async def test_past_the_item_bound_the_remaining_sets_are_refused_and_counted(
     monkeypatch.setattr(label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 2)
     scope = await _read()
     assert scope.shadows == {SHADOW: (21, 24)} and scope.per_item == {SHADOW: frozenset({21})}
-    # Refused by the bound, which the same read meets again, not left unread.
+    # Refused by the bound, which the same read meets again, not left unread: the shadow's
+    # own sets pass it, so a read of this scope alone refuses the set too.
     assert (scope.items_unchecked, scope.items_past_bound) == (False, True)
+    assert scope.items_past_shared_bound is False
+    assert await _whole(monkeypatch, scope) is scope
     assert world.check.asked == [[A, B]] and world.capped == [1]
     # The set past the bound is not loaded either: its count says it does not fit.
     assert world.loads == [[101]] and world.unverified == 0
@@ -670,6 +682,69 @@ async def test_a_set_an_unverified_check_refused_earlier_stays_unchecked(world: 
     world.check.admits = {A, B, C, D}
     assert (await _read()).items_unchecked is True
     assert world.check.asked == [[A, B, C]]
+
+
+async def _whole(monkeypatch: pytest.MonkeyPatch, scope: LabelScope) -> LabelScope:
+    """`whole_scope` over `scope`, the request's scope of `c` as the loader built it."""
+
+    async def current(org: str, targets: Any) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "scope", current)
+    return await namespace_labels.whole_scope(ORG, ["c"])
+
+
+async def test_a_set_past_the_bound_only_for_another_namespaces_loads_refuses_a_whole_read(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another namespace's sets, loaded first in the request, spent the item rows that
+    `c`'s sets fit alone: the scope marks the set past a shared bound, and a read that must
+    find every row the request may read refuses rather than answer `c`'s per-item rows as
+    missing. Fails when such a set reads as one past `c`'s own bound, which every read
+    refuses, so a write citing `c` and that namespace drops `c`'s items."""
+    monkeypatch.setattr(label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 4)
+    other = (ShadowSet(31, ("r1#0",), 104, 3),)
+    world.items[104] = (D, E, F)
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets(SETS if s == SHADOW else other) for s in shadows}
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    world.check.admits = {A, B, C, D, E, F}
+    first = await namespace_labels._with_shadows(ORG, LabelScope(targets=("d",)))
+    assert first.per_item == {"d~derived": frozenset({31})}
+    scope = await _read()
+    assert scope.per_item == {} and scope.items_past_bound is True
+    assert scope.items_past_shared_bound is True
+    with pytest.raises(LabelStateUnavailable):
+        await _whole(monkeypatch, scope)
+    # Read alone, `c`'s sets fit the bound.
+    with namespace_labels._items_memo_apart():
+        alone = await _read()
+    assert alone.per_item == {SHADOW: frozenset({21, 22})}
+    assert (alone.items_past_bound, alone.items_past_shared_bound) == (False, False)
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param(LabelScope(targets=("c",), shadows_unread=True), id="label sets unread"),
+        pytest.param(LabelScope(targets=("c",), items_unchecked=True), id="items unchecked"),
+        pytest.param(
+            LabelScope(targets=("c",), summary_unread=True, removals_unverified=True),
+            id="removals unread",
+        ),
+        pytest.param(
+            LabelScope(targets=("c",), unheld={"c": ("s#0",)}, removals_unverified=True),
+            id="lapsed removal unverified",
+        ),
+    ],
+)
+async def test_a_scope_that_may_leave_out_a_readable_row_refuses_a_whole_read(
+    world: Any, monkeypatch: pytest.MonkeyPatch, scope: LabelScope
+) -> None:
+    with pytest.raises(LabelStateUnavailable):
+        await _whole(monkeypatch, scope)
 
 
 async def test_a_memo_apart_has_the_whole_item_bound_and_leaves_the_requests(
@@ -710,7 +785,10 @@ async def test_the_bound_counts_the_item_rows_a_request_loaded(
     world.items[104] = (D,)
     later = [ShadowSet(25, ("r1#0",), 104, 1), ShadowSet(26, ("r3#0",), 104, 1)]
     read = await namespace_labels._readable_item_sets(ORG, later, with_items=False)
-    assert read == namespace_labels.ItemSetsRead(past_bound=frozenset({104}))
+    # Alone, its one item row fits: only the request's earlier loads left it out.
+    assert read == namespace_labels.ItemSetsRead(
+        past_bound=frozenset({104}), past_shared=frozenset({104})
+    )
     # Both label sets that carry the refused item set are counted.
     assert world.capped == [2]
     assert world.loads == [[101, 102]] and world.check.asked == [[A, B, C]]

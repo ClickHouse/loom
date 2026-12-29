@@ -936,11 +936,14 @@ async def _scope(
     """The scope over `targets` under the org's `removals` (None: they could not be read,
     or the org holds more than `label_removals_max`). An entry whose rule lapsed is held
     only by a caller the gate admits to its namespace now (`_gate_reads`), at the
-    incarnation the entry names; an answer the gate could not verify holds nothing."""
+    incarnation the entry names; an answer the gate could not verify holds nothing. Either
+    failure, and not the bound, makes the scope `removals_unverified`."""
     from server.auth.fail_closed import note_answered_unverified
 
     if removals is None:
-        return LabelScope(targets=targets, summary_unread=True)
+        return LabelScope(
+            targets=targets, summary_unread=True, removals_unverified=removals_unread(org)
+        )
     wanted = None if targets is None else frozenset(targets)
     of_target: dict[str, list[Removal]] = {}
     for r in removals:
@@ -951,6 +954,7 @@ async def _scope(
     p = await primitives(org, {*of_target, *(r.namespace for e in of_target.values() for r in e)})
     readable: dict[str, bool] = {}
     unheld: dict[str, tuple[str, ...]] = {}
+    unverified = False
     for target, entries in of_target.items():
         facts = label_scope.grant_facts(target, {r.namespace for r in entries}, p)
         gone = label_scope.lapsed(entries, facts)
@@ -964,13 +968,14 @@ async def _scope(
                     if verdict is None:
                         # A row hidden because the grant could not be read is the server's.
                         note_answered_unverified()
+                        unverified = True
                     readable[r.namespace] = verdict is True
                 if readable[r.namespace]:
                     continue
             left_out.add(r.entry)
         if left_out:
             unheld[target] = tuple(sorted(left_out))
-    return LabelScope(targets=targets, unheld=unheld)
+    return LabelScope(targets=targets, unheld=unheld, removals_unverified=unverified)
 
 
 async def _gate_reads(auth: AuthInfo, org: str, namespace: str) -> bool | None:
@@ -1559,6 +1564,7 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
         per_item=per_item,
         items_unchecked=bool(checked.unchecked),
         items_past_bound=bool(checked.past_bound),
+        items_past_shared_bound=bool(checked.past_shared),
         withhold=withhold,
         uncounted=uncounted,
         own_only=own_only,
@@ -2124,13 +2130,21 @@ async def shared_scope(org: str, targets: Iterable[str]) -> LabelScope:
 async def whole_scope(org: str, targets: Iterable[str]) -> LabelScope:
     """The request's scope over `targets` (`label_scope.scope`), for a read that must find
     every row the request may read, as a write's label reads the items it cites. Raises
-    `LabelStateUnavailable` when the scope may lack a set the request reads: a target's
-    label sets, or a grant one names, went unread (`LabelScope.shadows_unread`), or a set
-    that carries items was refused before every item was checked (`items_unchecked`). A
-    set refused past a bound (`items_past_bound`) is refused again by every read, so a row
-    of it is one the request may not read."""
+    `LabelStateUnavailable` when the scope may leave out a row a request of it alone reads:
+    a target's label sets, or a grant one names, went unread (`LabelScope.shadows_unread`);
+    a set that carries items was refused before every item was checked (`items_unchecked`)
+    or because the request's other reads spent its item rows (`items_past_shared_bound`);
+    or the removals, or the gate check that holds a lapsed entry, went unread
+    (`removals_unverified`). A set past a shadow's id bound or past the item rows of the
+    scope's own sets, and every row carrying a removal of an org past
+    `label_removals_max`, are left out by every read, so the request may not read them."""
     scope = await label_scope.scope(org, targets)
-    if scope.shadows_unread or scope.items_unchecked:
+    if (
+        scope.shadows_unread
+        or scope.items_unchecked
+        or scope.items_past_shared_bound
+        or scope.removals_unverified
+    ):
         raise LabelStateUnavailable("The label sets a read needs could not be read whole.")
     return scope
 
@@ -2197,7 +2211,9 @@ class ItemSetsRead(NamedTuple):
     the limit's name (`clamped`), and the items of the first, when asked for (`items`).
     `unchecked` names the item sets refused unread or holding an item whose check could not
     verify, and `past_bound` those not loaded within the request's bound: both without a
-    check of every item, the second refused again by the same read."""
+    check of every item, the second refused again by the same read. `past_shared` holds
+    those of `past_bound` that fit the item rows bound with the sets of their own read
+    alone, left out because the request's other loads spent it (`_load_item_sets`)."""
 
     read: frozenset[int] = frozenset()
     own: frozenset[int] = frozenset()
@@ -2205,6 +2221,7 @@ class ItemSetsRead(NamedTuple):
     items: frozenset[ItemRef] = frozenset()
     unchecked: frozenset[int] = frozenset()
     past_bound: frozenset[int] = frozenset()
+    past_shared: frozenset[int] = frozenset()
 
 
 async def _readable_item_sets(
@@ -2235,7 +2252,7 @@ async def _readable_item_sets(
     scope = per_item_scope.current()
     own_rows = scope.rows is Rows.OWN and not counting
     async with memo.lock:
-        loaded, past = await _load_item_sets(org, memo, sets, counting=counting)
+        loaded, past, shared = await _load_item_sets(org, memo, sets, counting=counting)
         whole = {i: items for i, items in loaded.items() if label_scope.RETIRED_ITEM not in items}
         wanted = {i for items in whole.values() for i in items}
         with (
@@ -2261,7 +2278,11 @@ async def _readable_item_sets(
         )
         if own_rows and scope.items is Items.NONE:
             return ItemSetsRead(
-                own=read | own, clamped=refused, unchecked=unchecked, past_bound=past
+                own=read | own,
+                clamped=refused,
+                unchecked=unchecked,
+                past_bound=past,
+                past_shared=shared,
             )
         return ItemSetsRead(
             read,
@@ -2270,6 +2291,7 @@ async def _readable_item_sets(
             frozenset(item for i in read for item in whole[i]) if with_items else frozenset(),
             unchecked,
             past,
+            shared,
         )
 
 
@@ -2280,15 +2302,17 @@ async def load_item_sets(org: str, sets: Sequence[ShadowSet]) -> dict[int, tuple
         return {}
     memo = _memo()
     async with memo.lock:
-        loaded, _ = await _load_item_sets(org, memo, sets)
+        loaded, _, _ = await _load_item_sets(org, memo, sets)
         return loaded
 
 
 async def _load_item_sets(
     org: str, memo: ItemMemo, sets: Sequence[ShadowSet], *, counting: bool = False
-) -> tuple[dict[int, tuple[ItemRef, ...]], frozenset[int]]:
-    """Each item set of `sets` the request loads, with its items, under `memo`'s lock, and
-    the item sets that did not fit its bound. In the order given, a set the request has not
+) -> tuple[dict[int, tuple[ItemRef, ...]], frozenset[int], frozenset[int]]:
+    """Each item set of `sets` the request loads, with its items, under `memo`'s lock, the
+    item sets that did not fit its bound, and of those the ones that would fit it were
+    `sets` the request's only load, in the same order: left out only because the request's
+    other loads spent the bound first. In the order given, a set the request has not
     loaded is taken when its `item_count` fits the item rows the request has left of
     `LABEL_ITEM_ROWS_LOADED_MAX`, which a load charges once it succeeds, and one it loaded,
     for either kind of load, costs nothing more. A count's load (`counting`) charges a
@@ -2301,36 +2325,42 @@ async def _load_item_sets(
     loads none, and names no count either."""
     taken: dict[int, int] = {}
     refused: set[int] = set()
-    charge = 0
+    shared: set[int] = set()
+    charge = alone = 0
     used = memo.counted if counting else memo.loaded
+    bound = label_scope.LABEL_ITEM_ROWS_LOADED_MAX
     for set_id, count in {s.item_set_id: s.item_count for s in sets if s.item_count > 0}.items():
+        fits_alone = alone + count <= bound
+        alone += count if fits_alone else 0
         if (org, set_id) in memo.sets:
             taken[set_id] = count
-        elif used + charge + count <= label_scope.LABEL_ITEM_ROWS_LOADED_MAX:
+        elif used + charge + count <= bound:
             charge += count
             taken[set_id] = count
         else:
             refused.add(set_id)
+            if fits_alone:
+                shared.add(set_id)
     if refused:
         if not counting:
             metrics.count_label_per_item_check_capped(sum(s.item_set_id in refused for s in sets))
         # The rows it leaves out are of items no check judged: no count holds them.
         per_item_scope.note_uncounted()
-    past = frozenset(refused)
+    past, past_shared = frozenset(refused), frozenset(shared)
     if not taken:
-        return {}, past
+        return {}, past, past_shared
     try:
         loaded = await item_sets(org, taken)
     except Exception as e:  # noqa: BLE001 — an unread item set serves no row that carries it
         log.warning("item sets of org %s unread: %s", log_value(org), error_summary(e))
         # The rows it leaves out are of items no check judged: no count holds them.
         per_item_scope.note_uncounted()
-        return {}, past
+        return {}, past, past_shared
     if counting:
         memo.counted += charge
     else:
         memo.loaded += charge
-    return {i: as_counted(loaded[i], count) for i, count in taken.items()}, past
+    return {i: as_counted(loaded[i], count) for i, count in taken.items()}, past, past_shared
 
 
 def as_counted(items: tuple[ItemRef, ...], count: int) -> tuple[ItemRef, ...]:

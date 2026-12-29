@@ -833,16 +833,30 @@ async def test_a_cited_document_whose_label_the_writer_lacks_adds_what_a_missing
     [
         pytest.param(LabelScope(targets=("r1",), shadows_unread=True), id="label sets unread"),
         pytest.param(LabelScope(targets=("r1",), items_unchecked=True), id="items unchecked"),
+        pytest.param(
+            LabelScope(targets=("r1",), items_past_bound=True, items_past_shared_bound=True),
+            id="item rows spent by other reads",
+        ),
+        pytest.param(
+            LabelScope(targets=("r1",), summary_unread=True, removals_unverified=True),
+            id="removals unread",
+        ),
+        pytest.param(
+            LabelScope(targets=("r1",), unheld={"r1": ("s#1",)}, removals_unverified=True),
+            id="lapsed removal unverified",
+        ),
     ],
 )
 @pytest.mark.parametrize("ref", ["memory:r1/k", "knowledge:r1/a.md"])
 async def test_an_item_whose_label_sets_went_unread_is_derivation_pending(
     world: World, monkeypatch: pytest.MonkeyPatch, scope: LabelScope, ref: str
 ) -> None:
-    """Fails when a cited memory or document is read under a label scope that may lack a
-    set the writer reads (its label sets, or a grant one names, unread; a set of items
-    refused unchecked): a labelled item the writer may read would be answered as missing,
-    and the write stored with none of its label. Refused 503 before any item is read."""
+    """Fails when a cited memory or document is read under a label scope that may leave
+    out a row the writer reads (its label sets, a grant one names, its removals or a
+    lapsed removal's gate check unread; a set of items refused unchecked or past item rows
+    the request's other reads spent): an item the writer may read would be answered as
+    missing, and the write stored with none of its label. Refused 503 before any item is
+    read."""
     asked = _cite_stored_documents(monkeypatch, {("r1", "a.md"): _row("r1")}, scope)
     world.memory[("r1", "k")] = _row("r1")
     with pytest.raises(DerivationPendingError) as e:

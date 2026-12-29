@@ -39,6 +39,10 @@ def _head(namespace: str, uri: str, **label: Any) -> dict[str, Any]:
     }
 
 
+# The columns of a document stored in the shadow under label set 7, which names `hr`.
+LABELLED = {"label_set_id": 7, "input_namespaces": ["hr#0"], "version": 2}
+
+
 def _copy(mirror: str, uri: str, at: int) -> Admitted:
     return Admitted(
         namespace=NS,
@@ -162,15 +166,29 @@ async def test_an_unread_mirror_check_refuses(world: dict[str, Any]) -> None:
     [
         pytest.param(LabelScope(targets=(NS,), shadows_unread=True), id="label sets unread"),
         pytest.param(LabelScope(targets=(NS,), items_unchecked=True), id="items unchecked"),
+        pytest.param(
+            LabelScope(targets=(NS,), items_past_bound=True, items_past_shared_bound=True),
+            id="item rows spent by other reads",
+        ),
+        pytest.param(
+            LabelScope(targets=(NS,), summary_unread=True, removals_unverified=True),
+            id="removals unread",
+        ),
+        pytest.param(
+            LabelScope(targets=(NS,), unheld={NS: ("s#1",)}, removals_unverified=True),
+            id="lapsed removal unverified",
+        ),
     ],
 )
 async def test_a_scope_that_could_not_read_the_label_sets_whole_refuses(
     world: dict[str, Any], scope: LabelScope
 ) -> None:
-    """Fails when a scope that may lack a set the caller reads, because the label sets or
-    a grant one names went unread or a set of items was refused unchecked, answers the
-    shadow's documents as missing: a labelled document the caller may read would label
-    the write with nothing. It refuses before any head is read."""
+    """Fails when a scope that may leave out a row the caller reads answers it as
+    missing: a labelled document the caller may read, or one carrying a removal the caller
+    holds, would label the write with nothing. That is a scope whose label sets, a grant
+    one names, its removals or a lapsed removal's gate check went unread, or whose set of
+    items was refused unchecked or past item rows the request's other reads spent. It
+    refuses before any head is read."""
     world["scope"] = scope
     world["heads"][SHADOW] = {ONE}
     world["labelled"][(SHADOW, ONE)] = LABELLED
@@ -179,15 +197,12 @@ async def test_a_scope_that_could_not_read_the_label_sets_whole_refuses(
     assert world["head_reads"] == [] and world["checks"] == []
 
 
-async def test_a_set_refused_past_a_bound_reads_as_before(world: dict[str, Any]) -> None:
-    """Fails when a set refused past a bound refuses the read: every read refuses it
-    again, so its rows are ones the caller may not read, and a refusal would stop every
-    write that cites the namespace for good."""
+async def test_a_set_past_its_own_bound_reads_as_before(world: dict[str, Any]) -> None:
+    """Fails when a set past a bound the namespace's own sets pass refuses the read: every
+    read refuses it again, so its rows are ones the caller may not read, and a refusal
+    would stop every write that cites the namespace for good."""
     world["scope"] = LabelScope(targets=(NS,), items_past_bound=True)
     assert await document_reads.readable_heads(ORG, NS, [OWN]) == [_head(NS, OWN)]
-
-
-LABELLED = {"label_set_id": 7, "input_namespaces": ["hr#0"], "version": 2}
 
 
 async def test_a_document_stored_in_the_derived_shadow_is_read_with_its_label(

@@ -1117,7 +1117,13 @@ class LabelScope:
     items was refused without a check of every item because it was unread or an item's check
     unverified, and `items_past_bound` because it was past a bound (the request's item rows,
     a shadow's ids), which refuses it again. Either way a read serves fewer rows, while a
-    count that must be whole (the kept count) refuses. `withhold` maps a shadow to the label
+    count that must be whole (the kept count) refuses. `items_past_shared_bound` says one
+    such set fit the request's item rows with the scope's own sets alone, and was left out
+    because the request's other reads had spent them, and `removals_unverified` that the
+    removals could not be read (a failed read, not `label_removals_max`) or the gate check
+    that holds a lapsed entry could not verify: each may leave out a row a request of this
+    scope alone reads, so a read that must find every row the request may read refuses
+    (`namespace_labels.whole_scope`). `withhold` maps a shadow to the label
     sets of no items its caller reads and the request's audience does not: a search whose
     answer counts reads their rows apart (`withheld_scope`) and counts them under `label`,
     and each read that takes the scope marks its count partial for the audience until one
@@ -1135,8 +1141,9 @@ class LabelScope:
     carries items the check admits, whose other writers' rows, or every row, it leaves out.
     `clamped` names the limits that refuse the first. Each read that takes the scope counts
     them all (`namespace_labels._note_taken`). The condition reads none of `shadows_unread`,
-    `items_unchecked`, `items_past_bound`, `withhold`, `uncounted`, `loaded`, `kept`,
-    `left_out` and `clamped`, so `cache_key` leaves them out. `kept_person_entries` maps a
+    `items_unchecked`, `items_past_bound`, `items_past_shared_bound`, `removals_unverified`,
+    `withhold`, `uncounted`, `loaded`, `kept`, `left_out` and `clamped`, so `cache_key`
+    leaves them out. `kept_person_entries` maps a
     shadow to the kept person entries its readable sets carry, those read on the reader's
     own rows alone included, which those sets' ids fix: a read takes the caller's own kept
     rows only from a shadow whose sets hold its entry, or a capped one
@@ -1154,6 +1161,8 @@ class LabelScope:
     per_item: Mapping[str, frozenset[int]] = field(default_factory=dict)
     items_unchecked: bool = False
     items_past_bound: bool = False
+    items_past_shared_bound: bool = False
+    removals_unverified: bool = False
     uncounted: bool = False
     own_only: Mapping[str, frozenset[int]] = field(default_factory=dict)
     own_actor: str = ""

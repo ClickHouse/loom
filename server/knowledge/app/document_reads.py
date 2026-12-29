@@ -2205,13 +2205,12 @@ async def readable_heads(
     as missing."""
     # not served: the label reads the rows' namespace and label columns
     from server.auth import namespace_labels
-    from server.core.ch import current_query_tag, query_tag
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
     async def shadow_heads(name: str, uris: list[str]) -> dict[str, dict[str, Any]]:
-        # Counted in no work of the request, untagged: the call's tag is back after them.
-        with private_work(), query_tag(current_query_tag()):
+        # A hidden head here must not add to the call's counted statements or bytes.
+        with private_work():
             return await documents_repo.head_reach(org, name, uris)
 
     served = await copy_freshness.served(org, namespace, source_uris, strict=True)

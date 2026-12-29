@@ -27715,14 +27715,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reader of the target, until N-1 stops serving. A writer whose scope does not admit
       the document is labelled alike on both builds, as for a missing document. N refuses
       a write that cites a memory or a document 503 `derivation_pending` when the cited
-      namespace's label scope may lack a set the writer reads (its label sets, or a grant
-      one names, unread, or a set of items refused unchecked), where N-1 reads under that
-      scope and labels the write without an item stored in the shadow that the scope
-      leaves out. Both builds store and read labelled rows, so a rollback leaves N's rows
-      readable as stored and needs no step. No pass labels again a row written before the
-      rollout or by N-1. `tests/unit/test_readable_heads_mirrors.py` and
-      `tests/unit/test_label_for_write.py` check N's side; the mixed-version gate does not
-      check this rule.
+      namespace's label scope may leave out a row the writer reads (its label sets, a
+      grant one names, the removals or the gate check that holds a lapsed removal unread;
+      a set of items refused unchecked, or past the item rows the request's other reads
+      spent), where N-1 reads under that scope and labels the write without an item the
+      scope leaves out. Both builds store and read labelled rows, so a rollback leaves N's
+      rows readable as stored and needs no step. No pass labels again a row written before
+      the rollout or by N-1. `tests/unit/test_readable_heads_mirrors.py`,
+      `tests/unit/test_label_for_write.py`, `tests/unit/test_namespace_labels_items.py`
+      and `tests/unit/test_request_scope.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 
