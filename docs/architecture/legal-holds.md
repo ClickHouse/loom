@@ -348,7 +348,13 @@ records that no active hold covers any more:
    bulk delete with a `knowledge.delete` audit row, and the documents stay restorable for
    89 days.
 3. A privacy remove tombstones the live head through the privacy removal, which purges
-   every version; a deleted head is marked removed for the purge.
+   every version; a deleted head is marked removed for the purge. Right before it removes
+   a group's records, after the page's cancels and retirements, the leg reads the row of
+   the group's source again and asks the group's evaluator again about those records. It
+   removes the records both answers remove; a record the second answer does not remove
+   stays deferred and its namespace is walked again next round. A second read that fails
+   ends the namespace's release as a failed statement does. The second answer costs a
+   group with a record to remove one read of the row and the evaluator's own reads again.
 4. A hold placed between the read and the delete keeps the record deferred. Unreadable
    holds run nothing in that namespace.
 5. Under the Postgres authority, before the leg cancels a record or marks one removed

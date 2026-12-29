@@ -5406,9 +5406,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     )
     audience_admission: list[KnowledgeSourceAudienceEnrolmentStored] | None = Field(
         default=None,
-        description="To a namespace admin, with sign-in on: the bots enrolled on the source "
-        "and the group audiences each reads its per-item copies under, [] for none. Else null, "
-        "as on a source that takes and holds none.",
+        description="Null unless a namespace admin asks with sign-in on: the bots enrolled "
+        "on the source and the group audiences each reads its copies under, [] for none; null "
+        "too on a source that takes no enrolment and holds none.",
     )
     # Whether the worker of a source assigned to a worker subject also reads its users and
     # groups in identity turns (`identity_stream`, set by `worker_assign`); false for every

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from unittest.mock import Mock
 
 import pytest
@@ -87,7 +88,7 @@ def test_a_class_table_references_a_guarded_conversion(
         (_TABLE, "class Parcel", "class ParcelAgain"),
         (_IMPL, "amount is None", "amount is not None"),
         (_IMPL, "amount is None", "other is None"),
-        (_IMPL, "raise TypeError", "return TypeError"),
+        (_IMPL, "raise TypeError('missing')", "return TypeError('missing')  # not a raise"),
         (_IMPL, "int(amount)", "int(other)"),
         (_IMPL, "total * 1000", "other * 1000"),
         (_IMPL, "total * 1000", "total / 1000"),
@@ -226,3 +227,24 @@ def test_a_write_to_the_helper_module_can_shadow_a_builtin(name: str) -> None:
     assert local and not local.shortlist(
         _ASK.replace("null values", "booleans"), expected_commit=_REV
     )
+
+
+@pytest.mark.parametrize(
+    ("part", "before", "after"),
+    [
+        (_TABLE, "{'weight_kg': convert.read_weight_kg}", "convert.read_weight_kg"),
+        (_IMPL, "if amount is None:", "if not amount:"),
+        (_IMPL, "raise TypeError('missing')", "return 0"),
+    ],
+)
+def test_files_that_cannot_hold_a_match_are_not_parsed(
+    monkeypatch: pytest.MonkeyPatch, part: str, before: str, after: str
+) -> None:
+    files = {**_SOURCE, part: _SOURCE[part].replace(before, after)}
+    catalog = _catalog(files, links=())
+    whole = _catalog(_SOURCE, links=())
+    parse = Mock(wraps=ast.parse)
+    monkeypatch.setattr(ast, "parse", parse)
+    assert not entries(catalog, files, {}, _terms)
+    parse.assert_not_called()
+    assert entries(whole, _SOURCE, {}, _terms)

@@ -234,6 +234,19 @@ def _no_usage_meter_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_namespace_classification_kept() -> Iterator[None]:
+    """The restricted and closed namespaces a process keeps per org, with when their read
+    began: past `jwt_revocation_max_stale_seconds` every name of the org may be closed, so
+    a snapshot an earlier test left would change what a later one is told, by how long
+    ago it ran. Each test starts and ends with none."""
+    from server.identity.app import namespace_classification
+
+    namespace_classification._reset_for_tests()
+    yield
+    namespace_classification._reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _no_audit_key_history_kept() -> Iterator[None]:
     """The governance journal's audit key history a process keeps (`audit_signing`)
     starts and ends each test empty, so no test signs under another's journal."""

@@ -807,7 +807,7 @@
           "default": "default",
           "pattern": "^[A-Za-z0-9_.-]*$",
           "type": "string",
-          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold."
+          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A content search kills a hedge's losing statement on every replica of its content warehouse's cluster of this name. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold."
         },
         "ch_database": {
           "default": "loom",
@@ -3257,6 +3257,13 @@
           "type": "integer",
           "description": "Clusters merged concurrently by memory.consolidate; 1 = sequential."
         },
+        "content_candidate_threads": {
+          "default": 32,
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Threads a content search's candidate statement runs on, half a 62-vCPU search replica's (docs/architecture/content-shards.md#a-content-search). An estimate until the candidate statement's wall time is measured by thread count."
+        },
         "content_codes_merge_share": {
           "default": 0.0025,
           "exclusiveMaximum": 1,
@@ -3305,6 +3312,20 @@
           "type": "integer",
           "description": "Code rows a namespace's slice of a shard holds under a model before it is trained into IVF lists, read at each batch; a search scans every code row of a slice at or below it and probes the lists of a larger one, read at each search (docs/architecture/content-shards.md#training). Its rule: the largest count whose exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at least 0.995. The default is an estimate of it."
         },
+        "content_hedge_min_samples": {
+          "default": 20,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Answers of one shard and statement kind a process must have timed before it hedges that kind on that shard, and times of one stage of a content search's class before an earlier stage sets aside its p99: below it the process has no percentile to go by (docs/architecture/content-shards.md#hedging)."
+        },
+        "content_hedge_window": {
+          "default": 200,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The recent answers of one shard and statement kind a process keeps for their percentiles, and the recent times of one stage of a content search's class: a hedge waits out the answers' p95, and a stage's cut-off sets aside each later stage's p99."
+        },
         "content_list_min_rows": {
           "default": 32,
           "minimum": 1,
@@ -3322,6 +3343,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Content namespaces of the cell that change embedding model at once (docs/architecture/content-shards.md#a-change-of-model): each holds both models' vectors and codes on its shards until its switch ends."
+        },
+        "content_page_margin": {
+          "default": 20,
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Candidates past the page a content search's head check reads in the same round, which replace in order the page's candidates it refuses (docs/architecture/content-shards.md#a-content-search)."
         },
         "content_probe_table": {
           "default": "{\"lists\": [[64, 21], [128, 31], [256, 53], [512, 85], [1023, 123]], \"slope\": 0.75, \"shares\": [[1, 1.0], [0.3, 1.08], [0.1, 1.26], [0.01, 1.7], [0.001, 4.0]], \"slices\": [[1, 1.0], [3, 0.89], [6, 0.85], [12, 0.81]], \"coarse\": 64}",
@@ -3384,6 +3412,20 @@
           "type": "integer",
           "description": "Days of samples the daily recall check reads a slice's recall from, those since the slice's last training or raise."
         },
+        "content_refill_heads": {
+          "default": 40,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Candidates of the fused list a refill round's head check reads, once the margin's passing candidates run out."
+        },
+        "content_refill_rounds": {
+          "default": 3,
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Most refill rounds a content search runs; a page still short after them is served short and says so in its coverage."
+        },
         "content_relist_page_rows": {
           "default": 10000,
           "minimum": 1,
@@ -3413,6 +3455,20 @@
           "exclusiveMinimum": 1,
           "type": "number",
           "description": "How many times its rows at training a trained slice holds before it is trained again, which bounds the rows a search scans to that many times the trained size."
+        },
+        "content_shared_read_budgets": {
+          "default": 4.0,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "number",
+          "description": "How many of its class's budgets old a plan or term statistics read another content search started may be for a search to join it; an older one may have stalled, so the search sends its own (docs/architecture/content-shards.md#a-content-search)."
+        },
+        "content_stage_floor_share": {
+          "default": 0.5,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number",
+          "description": "The least share of the time left that a content search's stage keeps once it starts, whatever the later stages' p99s set aside: those come only from stages that ran, so without it a slow spell would leave a stage no time and its times would never fall (docs/architecture/content-shards.md#a-content-search). A stage keeps this share alone while a later stage is not timed yet, so it is above 0. An estimate until each stage's share of the deadline is measured."
         },
         "content_training_check_seconds": {
           "default": 600.0,
@@ -4683,12 +4739,26 @@
           "type": "number",
           "description": "Seconds for each bounded step of local connected-account cleanup; provider revocation has its own bound (knowledge_connected_revoke_timeout_s)."
         },
-        "knowledge_content_lexical_candidates": {
-          "default": 200,
+        "knowledge_content_fusion_depth": {
+          "default": 100,
           "maximum": 10000,
           "minimum": 1,
           "type": "integer",
-          "description": "Chunk versions the lexical leg on a content shard keeps, its best by BM25 (docs/architecture/content-shards.md#the-lexical-leg)."
+          "description": "How many of each leg's best a content search fuses by reciprocal rank, whatever the number of rescoring rounds (docs/architecture/content-shards.md#a-content-search)."
+        },
+        "knowledge_content_lexical_completion_more_namespaces": {
+          "default": 1600,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "C for a search that spans more than one content namespace (docs/architecture/content-shards.md#a-content-search). An estimate until its lexical recall is measured across five namespaces."
+        },
+        "knowledge_content_lexical_completion_one_namespace": {
+          "default": 800,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "C for a search of one content namespace: the lexical candidates each shard's candidate statement returns, its best by BM25 over the postings it read, and those the search completes from `chunk_terms` (docs/architecture/content-shards.md#a-content-search). An estimate until its lexical recall is measured on labelled retrieval sets."
         },
         "knowledge_content_lexical_df_share_cap": {
           "default": 0.1,

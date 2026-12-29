@@ -43,6 +43,7 @@ import functools
 import hashlib
 import itertools
 import json
+import math
 import os
 import re
 import sys
@@ -29442,7 +29443,7 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     from server.knowledge.domain import content_postings as postings
     from server.knowledge.domain.content_postings import Chunk
     from server.knowledge.domain.hidden_text import ChunkMark
-    from server.knowledge.store import content_postings as store
+    from server.knowledge.store import content_search as search_store
     from tests.integration import _content_documents as documents
 
     # The refresh writes, and the planner reads, the cell's term statistics.
@@ -29463,7 +29464,9 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     async def summed() -> postings.Summed:
         await _content_shards.refresh_term_stats([shard])
         content_bm25.reset_cache()
-        scope = await content_bm25.scope_stats(a.org_id, [(a.ns_id, shard)], terms)
+        scope = await content_bm25.scope_stats(
+            a.org_id, [(a.ns_id, shard)], terms, max_age_s=math.inf
+        )
         return postings.summed(scope, terms)
 
     before = await summed()
@@ -29479,18 +29482,18 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     assert after == before
     # Alpha is in half the namespace's chunks: past the df share cap it would draw none.
     monkeypatch.setattr(content_bm25.settings, "knowledge_content_lexical_df_share_cap", 1.0)
-    scope = await content_bm25.scope_stats(a.org_id, [(a.ns_id, shard)], terms)
+    scope = await content_bm25.scope_stats(a.org_id, [(a.ns_id, shard)], terms, max_age_s=math.inf)
     plan = content_bm25.lexical_plan(scope, terms, 1.0)
     assert plan.summed == after
-    sql, params = content_bm25.leg_statement(
-        a.org_id, [a.ns_id], plan, store.readable_groups({a.ns_id: [0]})
-    )
-    hits = await store.leg(c, sql, params)
-    assert {h.group_index for h in hits} == {0}
-    keys = {h.doc_key8: h for h in hits}
+    # The candidate statement's lexical arm, the reader's bitmap holding group index 0.
+    params: dict[str, Any] = {"org_id": a.org_id, "rg": [0]}
+    arm = search_store.lexical_sql(params, [a.ns_id], plan.reads, after.idfs, after.avgdl, 200)
+    rows = await c.query_all(f"WITH bitmapBuild({{rg:Array(UInt32)}}) AS _r0 {arm}", params)
+    assert {int(r["group_index"]) for r in rows} == {0}
+    keys = {int(r["doc_key8"]): r for r in rows}
     assert postings.doc_key8(documents.doc_key("listed")) not in keys
     # A hidden chunk's hit says so, for the page to withhold.
-    assert keys[postings.doc_key8(documents.doc_key("hidden"))].hidden == 1
+    assert int(keys[postings.doc_key8(documents.doc_key("hidden"))]["hidden"]) == 1
     content_bm25.reset_cache()
 
 
