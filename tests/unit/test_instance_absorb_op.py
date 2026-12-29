@@ -2436,16 +2436,27 @@ def test_rename_requires_one_clickhouse_org_and_a_distinct_name() -> None:
             ia._pass_key(checked, names, target)
 
 
-def test_rename_refuses_org_salted_erasures_before_landing() -> None:
+@pytest.mark.parametrize(
+    "table",
+    [
+        "speaker_suppressions",
+        "memory_suggestions",
+        "memory_suggestion_rejections",
+        "decision_mining",
+        "decision_mining_spend",
+        "learnings_queue",
+    ],
+)
+def test_rename_refuses_org_salted_records_before_landing(table: str) -> None:
     class Source:
-        def query(self, sql: str, parameters: dict[str, str], settings: dict[str, Any]) -> Any:
+        def query(self, sql: str, parameters: dict[str, Any], settings: dict[str, Any]) -> Any:
             assert settings["select_sequential_consistency"] == 1
+            if "learnings_queue" in sql:
+                assert "query_history" in parameters["private_kinds"]
             assert parameters["org"] == "acme"
-            return type(
-                "Result", (), {"result_rows": [(1,)] if "speaker_suppressions" in sql else []}
-            )
+            return type("Result", (), {"result_rows": [(1,)] if table in sql else []})
 
-    with pytest.raises(ia.AbsorbRefused, match="speaker_suppressions"):
+    with pytest.raises(ia.AbsorbRefused, match=table):
         ia._check_rename(Source(), "loom", "acme")
 
 

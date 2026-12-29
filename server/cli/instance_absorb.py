@@ -1309,8 +1309,12 @@ def _check_rename(src: Any, database: str, org: str) -> None:
     from server.cli import move_ch
     from server.core.principals import PERSONAL_PREFIX
     from server.memory.domain.decision_schema import MAKER_TAG, OWNER_TAG
+    from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
     from server.memory.domain.fact_scope import PERSON_PREFIX
 
+    # Upload mining uses an org-derived UUIDv5 for both deduplication and spend
+    # (mining.may_be_uploads_id). Registered sources have random UUIDs.
+    upload = "substring(toString(source_id), 15, 1) = '5'"
     checks = {
         "speaker_suppressions": "1",
         "speaker_erasure_items": "1",
@@ -1321,6 +1325,13 @@ def _check_rename(src: Any, database: str, org: str) -> None:
         "document_removals": "1",
         "erasure_requests": "1",
         "memory_projection_failures": "status != 'resolved'",
+        # A rejection outlives the suggestion whose org, keys and kind produced
+        # its fingerprint. The suggestion's public id uses that fingerprint too.
+        "memory_suggestion_rejections": "1",
+        "memory_suggestions": "1",
+        "decision_mining": upload,
+        "decision_mining_spend": upload,
+        "learnings_queue": "source_kind IN {private_kinds:Array(String)}",
         "document_links": "target_key != 0",
         "document_link_targets": "1",
         "link_target_checks": "1",
@@ -1344,6 +1355,7 @@ def _check_rename(src: Any, database: str, org: str) -> None:
                 "person": PERSON_PREFIX,
                 "maker": MAKER_TAG,
                 "owner": OWNER_TAG,
+                "private_kinds": list(PRIVATE_CANDIDATE_KINDS),
             },
             settings=dict(cc.FRESH_READS),
         ).result_rows:

@@ -127,8 +127,10 @@ on the central deployment.
 
 The plan refuses a rename when records depend on the original name, including
 erasure and opt-out records, personal namespaces, person-scoped memories,
-directory identity hashes, pending owner claims and document link indexes.
-It names the table. Keep the original name to move those records intact.
+directory identity hashes, pending owner claims, memory suggestions and their
+rejections, upload mining records, private drafts, unresolved projection failures
+and document link indexes. It names the table. Keep the original name to move
+those records intact.
 To combine current data in an existing org instead, use `instance merge` and
 keep the source or a [restorable backup](backup-and-recovery.md) for its history.
 
