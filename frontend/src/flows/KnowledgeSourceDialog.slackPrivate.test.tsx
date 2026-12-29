@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getNamespace } from "../api";
 import { addKnowledgeSource } from "../api/knowledgeSources";
 import {
-  MIRRORED_NOT_MINED,
+  PER_ITEM_MINING_LINE,
   sourceAddBody,
   SLACK_PRIVATE_ABOUT,
   SLACK_PRIVATE_WORDS,
@@ -143,18 +143,18 @@ describe("private channels on a slack add", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
-  // Fails when a source kept for its channels' members, which is never mined, offers the
-  // mining control or sends a choice.
-  it("shows why a source kept for its members is not mined, in place of the mining control", async () => {
+  // Fails when a source kept for its channels' members hides the mining control or does
+  // not say who reads its decisions.
+  it("offers the mining control for a source kept for its members, saying who reads its decisions", async () => {
     classified("restricted");
     vi.mocked(addKnowledgeSource).mockRejectedValue(new Error("stop"));
     open(true);
     expect(screen.getByLabelText(MINING)).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("checkbox", { name: SLACK_PRIVATE_WORDS.read }));
-    expect(screen.queryByLabelText(MINING)).toBeNull();
-    expect(screen.getByText(`${MINING}: ${MIRRORED_NOT_MINED}`)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("radio", { name: SLACK_PRIVATE_WORDS.namespace("Research") }));
     expect(screen.getByLabelText(MINING)).toBeInTheDocument();
+    expect(screen.getByText(PER_ITEM_MINING_LINE, { exact: false })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: SLACK_PRIVATE_WORDS.namespace("Research") }));
+    expect(screen.queryByText(PER_ITEM_MINING_LINE, { exact: false })).toBeNull();
     fireEvent.click(screen.getByRole("radio", { name: SLACK_PRIVATE_WORDS.members }));
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(1));

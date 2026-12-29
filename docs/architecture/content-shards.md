@@ -93,7 +93,7 @@ rebuilds them on its target.
 | Table                                                | Engine and key                                                                                                                       | Read                                                                                                                                                     |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `heads`                                              | ReplacingMergeTree(`head_version`), `(org_id, ns_id, doc_key, content_version)`                                                      | one row per document version: state, address, access group, wrapped document key and `key_no`, sealed metadata `enc`, label head columns, person columns |
-| `segments`                                           | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | the sealed [segment](#segments), its window's span, its version's chunk count and its chunk's `hidden`, `hidden_passage` and `hidden_reason`             |
+| `segments`                                           | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | the sealed [segment](#segments), its window's span, its end, its version's chunk count and its chunk's `hidden`, `hidden_passage` and `hidden_reason`    |
 | `vectors`                                            | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk, model)`                                                                 | rescoring and the masking pass, by key                                                                                                                   |
 | `vector_codes`                                       | ReplacingMergeTree(`ins_time`), `(…, model, list, doc_key, content_version, chunk)`                                                  | the code scan, one list's rows at a time                                                                                                                 |
 | `vector_centres`                                     | MergeTree, `(…, model, generation, level, list)`                                                                                     | the list choice; a row marks a generation complete                                                                                                       |
@@ -352,12 +352,13 @@ through it carries them, and none can be sent without them
 Only these reads send `ch.SHARD_KEYED_READ` as well: the read of the stored vectors a batch
 codes again (`vector_codes.vectors_of`), the reads of the lists and members of the groups it
 interns again for them (`access_groups.stored_groups`), the read of a slice's marks a
-training makes (`vector_codes.marks`), and a search's read of its slices' plan and its
-rescoring ([the vector leg](#the-vector-leg)). The settings are 64 KiB cache segments and
-reads, one read task a key and the I/O pool's streams, so a miss reads only its keys'
-blocks, a granule in each part whose range brackets a key. Every other statement keeps the
-defaults, which read long ranges in fewer requests: other reads by key, and the recall
-check's scans ([the recall check](#the-recall-check)).
+training makes (`vector_codes.marks`), a search's read of its slices' plan and its rescoring
+([the vector leg](#the-vector-leg)), and the reads by address ([get, list and
+grep](#get-list-and-grep), [heads by address](#heads-by-address)). The settings are 64 KiB
+cache segments and reads, one read task a key and the I/O pool's streams, so a miss reads
+only its keys' blocks, a granule in each part whose range brackets a key. Every other
+statement keeps the defaults, which read long ranges in fewer requests: other reads by key,
+and the recall check's scans ([the recall check](#the-recall-check)).
 
 ## Sealing
 
@@ -392,18 +393,25 @@ and no overlap: segment 0 runs from 0 to window 1's start, segment i from window
 to window i + 1's start, and the last to the end of the text. So the text is the segments
 joined in chunk order, and text no window holds, such as a heading line or a preamble, is in
 the segment before it. A row keeps plain its window's `window_start` and `window_end`, in
-characters, `window_end` exclusive, its version's `chunk_count`, and its chunk's `hidden`,
-`hidden_reason` and `hidden_passage`, so a read picks the segments a window reaches into,
-knows when it holds all of a version, and leaves out hidden chunks, without opening any.
-Chunk i's window is rebuilt from segment i and the segments after it that start before its
-end, and embedded under the context its chunker gave it (`chunking.window_context`): the
-characters the write embedded, so the embedding input's digest is the same.
+characters, `window_end` exclusive, where its segment ends (`text_end`), its version's
+`chunk_count`, and its chunk's `hidden`, `hidden_reason` and `hidden_passage`, so a read
+picks the segments a window reaches into, sizes a version's text by its last segment's end,
+knows when it holds all of a version, and leaves out hidden chunks, without opening any. The
+last window's end does not size the text: a heading tail sits past it, in the last segment.
+Text no window holds is marked by no chunk, so a read of a whole version cuts hidden text by
+the document's hidden passages, which ride the sealed payload instead: each passage's hash,
+reason, place and offsets in the text, kept by the segment it starts in. A write passes them
+with the chunks' marks, and a chunk marked with a passage they lack is refused. Chunk i's
+window is rebuilt from segment i and the segments after it that start before its end, and
+embedded under the context its chunker gave it (`chunking.window_context`): the characters
+the write embedded, so the embedding input's digest is the same.
 
 `enc` holds raw bytes: a 12-byte nonce, then AES-256-GCM, at the segment's place, over the
-zlib-compressed JSON of the segment's text, its heading path, its speakers and the spans of
-marker lines its windows read as spaces, each left out when empty
-(`content_seal.seal_bytes`). A segment takes 28 bytes over its compressed JSON. Each segment
-carries its own heading path, so one opens without the segments before it.
+zlib-compressed JSON of the segment's text, its heading path, its speakers, the spans of
+marker lines its windows read as spaces and the hidden passages that start in it, each left
+out when empty (`content_seal.seal_bytes`). A segment takes 28 bytes over its compressed
+JSON. Each segment carries its own heading path, so one opens without the segments before
+it.
 
 A document's shard is the one its writer bucket names: `content_directory.doc_bucket`, from
 the first 8 bytes of its `doc_key`, big-endian, for its writer and its readers alike.
@@ -492,56 +500,89 @@ included: where hidden or labelled documents are many, rankings differ slightly.
 ## The lexical leg
 
 The leg plans a search once, from the scope's term statistics, and sends every shard the
-same plan (`server/knowledge/app/content_bm25.py`). The statistics come from the cell's
-rollup ([term statistics](#term-statistics)) in one statement: the corpus rows of the
-scope's slices, each a namespace's rows on one shard, and the rows of the query's terms. A
-search sums N, the summed length and each term's document frequency over those slices, as
-the cell's BM25 sums each namespace's, and scores the postings of every shard with those
-sums.
+same plan, of which each shard reads the namespaces it holds
+(`server/knowledge/app/content_bm25.py`). The statistics come from the cell's rollup ([term
+statistics](#term-statistics)) in one statement: the corpus rows of the scope's slices, each
+a namespace's rows on one shard, and the rows of the query's terms. A search sums N, the
+summed length and each term's document frequency over those slices, as the cell's BM25 sums
+each namespace's, and scores the postings of every shard with those sums.
 
 A term in more than `knowledge_content_lexical_df_share_cap` of the scope's counted chunks
 draws no candidates: the leg reads none of its postings, and its IDF stays in the scope's
-statistics. Each other term reads about `knowledge_content_lexical_read_margin` ×
-`knowledge_content_lexical_postings_per_term` postings across the whole scope, its best by
-level, wherever they sit. The planner sums
-the term's crossings over the slices into one curve: each slice's running count at a level
-is exact at a kept level and just before one, and log-linear between them, where the counts
-differ by less than twice. On that curve it finds the first level τ whose running count
-reaches the target, and the share q of τ's postings the levels before τ leave to read. Every
-shard then reads the term's postings at levels before τ, and at τ those whose posting key
-is below `floor(q·2^64)`: one range of the `postings` key a term. Posting keys are uniform
-hashes of the document key, so q takes the same share of every slice's postings at τ, and
-the shards' reads together are the scope's best postings of the term in (level, key) order.
-A namespace whose postings weigh more keeps its share, as a split of the budget by each
-shard's document frequency would not. A term with no more postings than the target is read
-whole.
+statistics. Each other term is read in each namespace of the scope to about
+`knowledge_content_lexical_read_margin` × `knowledge_content_lexical_postings_per_term`
+postings, the namespace's best by level, at a boundary of the namespace's own. The planner
+sums the term's crossings over the namespace's slices into one curve: each slice's running
+count at a level is exact at a kept level and just before one, and log-linear between them,
+where the counts differ by less than twice. On that curve it finds the first level τ whose
+running count reaches the target, and the share q of τ's postings the levels before τ leave
+to read. Every shard that holds the namespace then reads the term's postings there at levels
+before τ, and at τ those whose posting key is below `floor(q·2^64)`, all of τ when q is one:
+one range of the `postings` key a (namespace, term), each namespace's level and key bound in
+the shard's one statement. Posting keys are uniform hashes of the document key, so q takes
+the same share of each slice's postings at τ, and the shards' reads together are the
+namespace's best postings of the term in (level, key) order. No budget moves between
+namespaces: a namespace's read depends on its own counts alone, so one whose weights run
+lower keeps its budget, which one boundary over the whole scope would leave to the heavier
+namespaces. A whole-org search reads up to about twice the budget a term in each namespace.
 
-The statistics trail the shards: a document's counts reach them when the refresh copies
-the hour it was written in, about `knowledge_content_term_stats_interval_seconds` plus
+A namespace whose list of a term holds no more postings than the target reads it whole: the
+(namespace, term) prefix of the key, no padding to another namespace's budget, and no rows
+past the range's own edge granules. A search whose read of a term stopped at a namespace's τ
+and q names that namespace: the knowledge entry of its coverage is `partial` with
+`lexical_capped`, its `lexical` is `capped`, and its `namespaces` lists the cut namespaces
+the caller reads. The planner knows them before any statement is sent, so naming them reads
+nothing. A term the cap drops is not a cut.
+
+The statistics trail the shards: a document's counts reach them when the refresh copies the
+hour it was written in, about `knowledge_content_term_stats_interval_seconds` plus
 `knowledge_content_term_stats_settle_s` after that hour ends, and later when the refresh is
 behind. Until then a read uses the counts it finds, so its N, lengths and IDFs, and how far
-into each term it reads, are those of the slices' last refresh. A term the statistics hold
-no postings of, written since its slices' last refresh or in none of them, is read on each
-shard to the target, its best postings in (level, key) order, with the IDF of a term no
-chunk holds. So a word that only new documents hold is found from their first search.
+into each term it reads, are those of the slices' last refresh. A list the counts hold
+within the target is read whole, so a posting written into it since is read too, however far
+the list grew; a longer list stops at the τ and q of its counts, so what was written since
+past them waits for the refresh. A term the statistics hold no postings of in a namespace,
+written since its slices' last refresh or in none of them, is read on each shard that holds
+the namespace to the target, its best postings in (level, key) order, in one branch for all
+such reads of the shard, each read to the largest of their targets, whose bitmap check names
+their namespaces alone; a term no namespace holds takes the IDF of a term no chunk holds. So
+a word that only new documents hold is found from their first search.
 
-A caller who can read a share of the scope below
+A caller who can read a share of a namespace below
 `knowledge_content_lexical_widen_below_share` reads that setting over its share times as
-many, at most `knowledge_content_lexical_widen_max` times; a share not estimated reads the
-most.
+many of the namespace's postings, at most `knowledge_content_lexical_widen_max` times; a
+namespace whose bitmaps count none of its rows reads the most. The share is the namespace's
+own, so a narrow reader of one namespace widens there alone.
 
 The leg is an arm of the shard's candidate statement ([a content search](#a-content-search),
-`content_search.lexical_sql`), which reads each term's range of the plan in every namespace
-of the scope the shard holds, and a term read to the target its best postings there. It
-keeps each posting whose access-group index the caller's readable bitmap of its namespace
-holds, the bitmap the statement computes once for both legs
-([the vector leg](#the-vector-leg)), sums its BM25 terms per chunk version and group index,
-and keeps the best C: `knowledge_content_lexical_completion_one_namespace` for a search of
-one namespace, `knowledge_content_lexical_completion_more_namespaces` for one of more. After
-a permission change a chunk can sit under two group indexes until the old group's postings
-are deleted: a caller who reads both gets it twice with one score, and the search keeps one.
-Postings are not masked: the page's head check refuses a row whose version ended or whose
-group is not its head's.
+`content_search.lexical_sql`), which reads the plan's range of each (namespace, term) of the
+namespaces the shard holds in one scan, and each term read to the target in one branch. A
+term's whole reads, most of a scope's, are one condition, their namespaces in a bound array,
+and each read cut at a level is one range, its values elements of bound arrays, so the
+statement binds as many values whatever its namespaces. It keeps each posting whose
+access-group index the caller's readable bitmap of its namespace holds, the bitmap the
+statement computes once for both legs ([the vector leg](#the-vector-leg)), sums its BM25
+terms per chunk version and group index, and keeps the best C:
+`knowledge_content_lexical_completion_one_namespace` for a search of one namespace,
+`knowledge_content_lexical_completion_more_namespaces` for one of more. After a permission
+change a chunk can sit under two group indexes until the old group's postings are deleted: a
+caller who reads both gets it twice with one score, and the search keeps one. Postings are
+not masked: the page's head check refuses a row whose version ended or whose group is not
+its head's.
+
+The server's time to plan the statement grows faster than its ranges, so a statement holds
+at most `knowledge_content_lexical_cut_ranges` ranges of reads cut at a level: 64 by
+default, a range each for eight namespaces of eight cut terms, and at most 128. Past them,
+cut reads of one term on the shard share a range. Each term starts with one range of all its
+cut reads in (level, key) order, and the range whose namespaces would read the most levels
+past their own cut-off is split where its two parts read the fewest, until the statement
+holds the setting's ranges; a query of more cut terms than the setting keeps a range a term.
+Each cut-off counts as its level plus its key's share of that level, so cut-offs in one
+level are apart too. A shared range reads each of its namespaces to the deepest cut-off
+among them and keeps, as it scans, only the postings before the namespace's own, so the
+leg's candidates do not change. A range of one (namespace, term) reads the namespace's
+target and at most a granule either side; a shared range reads, besides, each of its
+namespaces' postings between the namespace's cut-off and the range's deepest.
 
 ## Term statistics
 
@@ -587,12 +628,15 @@ current counts, so a page read again writes the same rows.
 
 A slice's stamp is the write time of its corpus row, which every insert that writes the
 slice's terms writes too, so a reader sees the stamp move with them. A process keeps each
-scope's merged statistics, keyed by the org and its slices, with the stamps it read, and
-serves them for `knowledge_bm25_corpus_ttl_s` after that read, whatever the refresh wrote
-since: an entry is at most that much older than the rollup. A read that finds the same
-stamps adds its terms to the entry; one that finds another replaces it. The cache only
-spares reads: a miss, or a term the entry lacks, reads the rollup, and the merge of a wide
-scope's slices runs off the event loop.
+scope's statistics, each term's merged over each namespace's slices, keyed by the org and
+the scope's slices, with the stamps it read, and serves them for
+`knowledge_bm25_corpus_ttl_s` after that read, whatever the refresh wrote since: an entry is
+at most that much older than the rollup. A read that finds the same stamps adds its terms to
+the entry while the entry stays within the cache's bound, about 40 MB a process, and
+otherwise replaces it, as one that finds another stamp does. An entry weighs its namespaces
+times its terms, and one past the bound alone, a whole org's read of many terms, is not
+kept. The cache only spares reads: a miss, or a term the entry lacks, reads the rollup, and
+the merge of a wide scope's slices runs off the event loop.
 
 A deleted row stays as its key's last version until a merge with cleanup, which ClickHouse
 keeps experimental and Loom does not turn on. So the table keeps a row for every term a
@@ -1026,9 +1070,9 @@ and beside the embeds plans each shard's statement from this process's caches: e
 plan (`vector_codes.slice_stats`, refreshed by the bitmaps' counts each candidate statement
 returns, and read again `knowledge_bm25_corpus_ttl_s` after its last read, so a raised probe
 count or a new generation reaches a caller however often it searches), a statement a shard
-for what the cache misses, and the lexical leg's plan of the whole scope ([the lexical
-leg](#the-lexical-leg)), for the caller's readable share of the scope's code rows as the
-bitmaps count them.
+for what the cache misses, and the lexical leg's plan, each namespace's read of each term at
+the namespace's own boundary ([the lexical leg](#the-lexical-leg)), for the caller's
+readable share of each namespace's code rows as the bitmaps count them, off the event loop.
 
 Each shard planned gets one candidate statement, whatever its slice count, all sent at once
 to the warehouse's search service (`content_search.candidate_sql`). It computes the caller's
@@ -1036,10 +1080,25 @@ readable bitmap of each namespace once, runs the vector leg and the lexical leg 
 bitmaps, and returns each namespace's `placement` row and the bitmaps' counts of its code
 rows. It reads no table by key but its postings ranges: it runs with the keyed-read settings
 (`ch.SHARD_KEYED_READ`), `content_candidate_threads` threads, `LOG_TEXT_CUT` and a query id,
-and its code scan's subquery sets the server's defaults again. A namespace its `placement`
-row does not serve is dropped from the answer as `content_placement.verdict` decides: a
-`restoring` one is left out and named, and a moved one reads the directory again once, then
-refuses.
+and its code scan's subquery sets the server's defaults again. The server's time to plan it
+grows with the scope's namespaces on the shard, each a bitmap and its reads, and the lexical
+leg bounds its cut ranges ([the lexical leg](#the-lexical-leg)). At the default 64 ranges, a
+statement of both legs and five query terms, each cut in every namespace, takes ClickHouse
+26.12 with four CPUs about 0.51 s over 100 namespaces, 0.72 s over 150, 0.93 s over 200 and
+1.22 s over 260; when one of the terms is read to a limit in each namespace, that branch
+adds about 0.15 to 0.3 s. Those times are on empty tables, so planning alone: at the default
+target of 32,768 postings a cut read, the statement over 200 namespaces also reads about 33
+million posting rows. The candidate stage has the deadline less the rescoring and page
+stages' p99, and never less than half the time left after the plan stage, which waits on the
+embeds. So of the whole-org budget's 900 ms a shard has time for about 100 of the org's
+namespaces on it, fewer when terms are read to a limit, and past that the search loses the
+shard's part at the cut-off. At any value of the setting, a statement of both legs and five
+query terms over 240 namespaces holds the server's default parse limits, with four of the
+terms cut and one read to a limit in each namespace and a withheld copy source in each,
+whose subtraction adds the most syntax to the namespace's bitmap. A namespace its
+`placement` row does not serve is dropped from the answer as `content_placement.verdict`
+decides: a `restoring` one is left out and named, and a moved one reads the directory again
+once, then refuses.
 
 The shards' vector candidates are rescored in rounds ([the vector leg](#the-vector-leg)),
 and beside the rounds the best C lexical candidates of all the shards, by their scores over
@@ -1101,11 +1160,12 @@ stalled one every four budgets, an estimate. A shared read counts on no search's
 ([search cost per tenant](failure-and-recovery.md#search-cost-per-tenant)), so one search's
 refusal fails no other. A query with no term long enough to index reads no term statistics,
 as its lexical leg has nothing to read. An answer the deadline cut, a shard or the term
-statistics that failed or a lost vector leg, an early page a caller asked for, and a page
-still short after its last refill round each say so in the knowledge entry of its coverage,
-which names readable namespaces only and never a shard. A namespace a follow-up's
-`placement` row no longer serves is left out and named, as the search reads the directory no
-more.
+statistics that failed or a lost vector leg, an early page a caller asked for, a page still
+short after its last refill round, and a lexical read cut at a namespace's boundary each say
+so in the knowledge entry of its coverage, the first of them that holds, which names
+readable namespaces only and never a shard; after a cut the entry's `lexical` is `capped`
+whichever holds first. A namespace a follow-up's `placement` row no longer serves is left
+out and named, as the search reads the directory no more.
 
 ### Hedging
 
@@ -1121,6 +1181,151 @@ after the answer (`content_search.hedged`). A server with no cluster of that nam
 no Keeper for a statement across it, is one server and kills it itself, as it does with a
 `ch_cluster` of '', and a statement it finds already ended needs no kill. A hedge never goes
 to the writer service.
+
+### The glossary leg
+
+A content search matches its query against governed definitions as knowledge.search's
+glossary pass does ([matching the namespace's
+glossary](../features/knowledge.md#matching-the-namespaces-glossary)) when its request sends
+`glossary: true`, or sends none while `content_search_glossary` is on
+(`server/knowledge/app/content_glossary.py`). It compares the definitions of
+`glossary_namespaces`, or of the addressed namespace, and checks each as a read before
+anything is read: one the caller may not read refuses the search with 403. The match
+(`named_definitions`, under the term leg's limits) starts with the search, beside its scope
+resolution and its embeds, and the candidate statements wait for it at most
+`memory_term_leg_wait_ms` after the embeds are done, and never past their cut-off. A match
+not done by then is cancelled: the statements go without the names, the answer's `glossary`
+block says `timed_out`, and the coverage's knowledge entry says the deadline cut the answer.
+The term statistics of the query's own words are read at once, as without the leg, so a slow
+embed or match never costs the lexical leg; the words the names add are read once the match
+has settled. Names whose words are not read by the cut-off are dropped the same way, and the
+block says `failed` when that read failed. The names are dropped the same way when the
+query's own statistics are not read, as no shard is then sent a lexical leg for them to
+join. The pass's own rules decide the block's status, its receipts and the other names
+(`glossary_search.decide`), so the two searches agree on what a query names. An answer whose
+scope resolved no namespace searched nothing and carries no block.
+
+Under `expanded`, the lexical leg of each shard's one candidate statement also looks for the
+first `content_glossary_names_max` of the other names, leaving out a name too short to index
+(`content_glossary.synonyms`). The query is scored as though it named the definition's term:
+the term's words take the place of the name the query holds, and in a passage each
+occurrence of another name counts as one occurrence of each of the term's words, so a
+passage that says another name twice scores as one that says the term twice. A name of
+several words occurs as often as its rarest word, as a posting holds no positions. A name
+that shares a word with the term, such as "Phoenix" beside "Project Phoenix", adds nothing:
+the shared word already counts it, and without positions its occurrences inside the term
+cannot be told apart. Of two names where one holds every word of the other, such as
+"recurring revenue" inside "annual recurring revenue", only the shorter counts, as a passage
+that says the longer says the shorter too. Each of the term's words takes its document
+frequency plus each name's, and the names' words are read in the term statistics and the
+postings as the query's are (`content_glossary.summed`). Completion counts the names the
+same way from `chunk_terms`.
+
+A passage that holds none of the query's own words was found by the names alone; with no
+vector rank in fusion it is glossary-only. It must hold every word of a name the query does
+not hold, and each statement returns at most `glossary_search.glossary_room` of them, a
+quarter of the page and at least one, beside its best lexical candidates; each statement
+keeps them in a bounded sorted array, so its rows are never sorted whole. Of all the shards'
+rows the names alone found, completion and fusion take the best quarter of the page and
+`content_page_margin` more, so they take no ordinary passage's place. The page serves at
+most a quarter, walking past the others. A glossary-only passage is served with
+`glossary_name`, the first name its opened text holds whole, as the pass serves its own. One
+whose text holds none is dropped, and the page walks on once from where it stopped, within
+the refill rounds left, opening only the passages it adds. One of those that holds no name
+either is dropped too, and while the fused list holds more the coverage says the page is
+short.
+
+## Get, list and grep
+
+A content namespace's reads by address (`server/knowledge/app/shard_reads.py`) run under the
+Postgres authority alone, beside [a content search](#a-content-search): ClickHouse-only and
+Loom Lite keep the cell's reads, and no namespace is served from them until the content
+tier's cutover routes `knowledge.get`, `knowledge.list` and `knowledge.grep` to them. Each
+resolves its namespaces and the caller's access scope (`access_scope.shard_scope`) once,
+which refuses a strict caller whose withhold state was not read, and sends its statements to
+the shards' search services (`server/knowledge/store/shard_reads.py`), hedged as a search's
+are. Each statement reads the `placement` row of every namespace it reads beside its own
+rows, so a restoring namespace is left out and named in coverage and a moved one reads the
+directory again once; it reads by key or key range with `ch.SHARD_KEYED_READ`, and its head
+check is the page's: access, label scope, withholding and, for a shared-only read, shared
+heads. A document's head is its newest row that is not `withdrawn`, the state that closes a
+batch that did not land, as the writer reads it (`content_batch.current`); an erased or
+taken-back document has no head and is served by no read. No predicate reads a sealed
+column: the process opens the segments under the version's document key, from one Postgres
+statement for the source keys, and leaves out what the read does not serve.
+
+A get is one statement on the document's shard and one Postgres statement. The statement
+reads the document's head rows by key, each version's newest. Access is judged on the
+document's newest head whatever version is served: it passes the head check as a fetch by
+address, and its `hidden_visible` lists the passages shown, so a principal removed from it
+reads no version. The served version is the current one (a deleted one too with
+`include_superseded`), the newest of a `revision`, or the one live at `known_as_of`, never
+an erased or withdrawn one. A version's `content_version` is its writer's clock in
+nanoseconds, which merges keep, so the version live at a time is the newest one written by
+then, unless its newest head row deleted it by then; merges keep only each version's newest
+head row, so a restore hides the deletion before it, and a metadata change of a deleted head
+dates the deletion at that change. The same statement reads the served version's segments by
+`segments`' key. A version whose rows are not each of its chunks once from 0, or whose key
+is gone, reads as missing. The served text is cut of the hidden passages its segments carry,
+by their exact spans, as the cell's reads cut a document's (`hidden_text.served`): a passage
+is cut unless the newest head shows it or a person's call over HTTP sets `include_hidden`,
+which is refused before any read otherwise, and a hidden slide or sheet is kept and listed.
+A mirrored copy is served only when the mirror leg's plan admits the stored list of its
+newest head's group as a read by address.
+
+A list is one statement a shard holding the namespace, over heads alone: it reads
+`knowledge_content_list_scan_heads` documents' newest heads in key order from its cursor,
+passes the live ones (deleted ones too, on request) that pass the head check, an address
+prefix and a tag asked for, and returns the first page of them with the window's last key
+and how many heads it read. The page ends at the least last key of a shard whose window was
+full: a page the caller's access thinned answers short, with a cursor.
+
+A grep matches in the process. When its pattern requires whole words, one narrowing
+statement a shard reads the postings of those words, under the caller's readable bitmaps as
+the lexical leg does, and finds the documents whose postings of one version hold every word
+of a branch of the pattern, at most `knowledge_content_grep_candidates` a shard. A posting
+is a whole word lowered, while grep matches any substring, so a word of a literal narrows
+only when the pattern bounds it by separators on both sides (`shard_reads.grep_terms`); a
+pattern with no such word narrows nothing. The postings key holds the term and level before
+the document, so a narrowing that resumes prunes only within each term and level's range.
+Then a page at a time, of `knowledge_content_grep_page_documents` candidates, one sizes
+statement a shard holding them reads their documents' newest heads, checks them, and sizes
+each passing one by its version's text length, its last segment's `text_end`, read from
+`segments`' key and that plain column alone. A pattern that narrows nothing pages through
+every document in key order the same way, each shard sizing its next
+`knowledge_content_grep_page_documents` documents, and the page ends at the least last key
+of a shard that read that many. The page keeps the documents in key order while their text,
+all shards together, fits `knowledge_content_grep_page_chars`, and at least the first, so a
+page holds at most that much text, or one document, however many shards it reads; then one
+text statement a shard holding a kept document reads the kept documents' newest heads,
+checks them again and reads the passing ones' segments, and one Postgres statement reads
+their source keys. Each document's served text is cut as a get cuts it and scanned line by
+line in key order. No page starts after grep's deadline. The first page's statements and
+scan run whatever the clock says, so a call moves past its cursor; every other statement,
+the first narrowing too, has the time left as its limit: a first narrowing past it pages
+every document instead, and a later statement past it ends the call at the last page read.
+The answer names where the next page resumes, by the namespace's id and the document key, so
+a grep resumes in place though a namespace it read is left out now.
+
+A list and a grep answer in key order, a hash of the address, and keep none of the cell's
+orders: neither `knowledge.list`'s `order` (`ingested`, `recent`, `stale_since`) nor its
+`delimiter`, nor grep's path order. The content tier's cutover names this as a wire break
+for content namespaces.
+
+## Heads by address
+
+`server/knowledge/store/shard_heads.py` answers `heads`, `head_lists`, `head_revisions` and
+`head_hashes` with the signatures and answers of their `pg_documents` twins over the shard's
+`heads` rows, for the content tier's cutover to point their readers at. Each sends one
+statement to each shard holding one of the sources asked, the shard its writer bucket names,
+which reads their head rows by key beside the namespace's `placement` row. A restoring
+namespace refuses with 503 rather than answer without its heads, and a namespace an erasure
+is dropping with ERASURE_RUNNING (409), as its writer refuses them. A head is the document's
+newest row that is not `withdrawn`, deleted ones included. An erased document has none, as
+an erasure deletes its twin's head, nor has a taken-back one. No head is owed, since a
+batch's rows are in place once its head insert is acknowledged. A shard keeps no plain
+measure of a version's text, so `head_revisions` answers `text_bytes` 0, and `head_lists`
+reads each live head's group's stored list in the same statement.
 
 ## The recall check
 
@@ -1319,6 +1524,74 @@ services](content-directory.md#warehouse-services)), since it writes what its re
 The deletes run under the `knowledge.model_switch` path of the governance journal, a
 housekeeping path: no search embeds with the space they remove. A namespace that is not
 `active` waits.
+
+## Erasure
+
+Two steps of the erasure saga reach content shards, under the Postgres authority alone
+(`server/knowledge/app/content_erasure.py`, run from `server/erasure/app/saga_steps.py`):
+a step finds a namespace's shard only through its directory row, and ClickHouse-only and
+Loom Lite run neither. A session erasure has no step here, as documents have none in the
+cell.
+
+`content_shards.erase_by_user`, a user erasure's step after `pg_knowledge.delete`, reads on
+each shard, `content_erasure_page_versions` at a time, the versions of the org's namespaces
+whose newest head row is the user's, or names one of the user's spellings in
+`published_by`, `protected_by` or `hidden_visible_by`, each compared as a principal,
+without its `human:`, `human:user:` or `process:` kind and lower-cased, as
+`document_people.scrub` compares it (`server/knowledge/store/shard_erasure.py`). Each
+namespace's writer then runs, ahead of its queued batches:
+
+- for each of the user's versions, an `erased` head. From its commit the head check refuses
+  every row of the version. It keeps the version's keys, address, revision and content
+  hashes as deletion evidence, so a write of the erased revision or hash is refused
+  `DocumentErased`, and nothing else of the row: no wrapped key, sealed metadata, title,
+  tag, link, identity or person, and group 0 for its access group
+  (`content_batch.ERASED_COLUMNS`). An erasure of a version older than the document's head
+  leaves the head in place, and one of a `withdrawn` version, which was never acknowledged,
+  keeps it `withdrawn` with the same columns stripped, so it never heads the document.
+- for each other writer's version that names the user, a `withdrawn` one included, a head
+  row of the same version, in the same state, with each such column `<erased>` (a scrub),
+  as `document_people.scrub` rewrites a document's people in the cell.
+
+A version whose newest head is `erased` or scrubbed is not read again, so a run that
+completes leaves none to find. A writer's refusal fails the step, which runs again. The
+earlier head rows that still name the user, among them the batch's row below a user's
+`withdrawn` version that the erasure stripped, and an erased version's segments, vectors and
+code rows, stay on the shard, refused by the head check, until a pass removes them.
+
+`content_shards.drop`, a namespace erasure's step after `pg_knowledge.delete`, runs for
+each namespace of the scope that has a directory row, its shadow and mirrors among them:
+
+1. It takes every writer lease of the namespace, handed over by a live holder or taken once
+   it expired ([a change of bucket count](content-writers.md#a-change-of-bucket-count) takes
+   them the same way); a write meanwhile answers `writer_starting`.
+2. Under the directory row claim of the namespace whose holds keep it (a shadow's target, a
+   mirror's namespace, or itself), the claim a hold placement there writes under, one
+   Postgres transaction reads those active holds and sets the namespace's `key_step`
+   ([content directory](content-directory.md#reads)).
+3. Each shard's `placement` row of the namespace turns `dropping` one generation above the
+   `active` one, read back: no head of the old id lands from here, and no read serves it.
+4. Under the claim again, one Postgres transaction reads the holds again, gives the name a
+   fresh `ns_id`, `active`, with released lease rows and `key_step` cleared (`renumber`),
+   for the scope's last namespace records the step in the erasure's ledger row, and deletes
+   the namespace's source keys, last. The fresh id's `active` `placement` rows go in after
+   it; a write that comes first is refused by the head-insert guard and retried. The
+   namespace is writable and empty at once.
+
+The old id's rows, sealed and unsealed, stay under its `dropping` row until a pass removes
+them, and so do its lease rows. A namespace being moved or restored fails the step, which
+runs again. The step marks itself in the ledger row in the transaction that deletes the last
+namespace's keys, or alone when no namespace of the scope is on a shard, so a Postgres
+restore that keeps the mark keeps every namespace's drop, and its replay runs the step again
+only for an erasure whose mark the restore lost.
+
+Until the hold reads on content shards exist, a step that would change a namespace with an
+active hold fails with `HOLDS_UNREADABLE` before it rewrites a head or deletes a key, and
+the saga runs it again without counting the attempt. A namespace step that fails after it
+set `key_step`, under a hold or not, clears it in a transaction of its own under the same
+claim. A first hold read that finds a hold also clears a `key_step` left by an earlier
+attempt that stopped. So a hold can be placed while the step waits or after the saga stops
+retrying.
 
 ## Registries
 

@@ -50,6 +50,16 @@ _ACTOR_RE = re.compile(r"^(human|process):\S+$")
 _UNSET_HASHES = frozenset({"", "0"})
 
 
+def names_user(column: str) -> str:
+    """A ClickHouse condition that principal column `column` (`kind:subject`) names the
+    user under one of their spellings (`{spellings:Array(String)}`, lower-cased): its
+    subject without its kind, lower-cased, as `ACTOR_SUBJECT` reads `actor`."""
+    return (
+        "has({spellings:Array(String)},"
+        f" lowerUTF8(replaceRegexpOne({column}, '{PRINCIPAL_KINDS}', '')))"
+    )
+
+
 def is_valid_actor(actor: str) -> bool:
     return bool(_ACTOR_RE.match(actor or ""))
 

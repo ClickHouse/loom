@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import inspect
 import json
+import re
 from typing import Any
 
 import httpx
@@ -379,13 +380,25 @@ def test_the_model_is_offered_no_input_the_mcp_listing_hides() -> None:
     assert marked == []
 
 
-def test_every_tool_the_model_may_be_offered_says_what_it_does(
+# Where a sentence ends inside a text: its mark, any bracket or quote that closes after
+# it, then a space.
+_SENTENCE_END = re.compile(r"[.?!][)\]\"'`]*\s")
+# One sentence bounds what a description holds, not only its marks: the most clauses
+# joined by "; " and the most characters, each the widest text's own (`insights.query`,
+# and `live.query` with ad hoc SQL and composite reads).
+_CLAUSES_MAX = 7
+_CHARS_MAX = 795
+
+
+def test_every_operation_the_model_may_be_offered_says_what_it_does(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a tool an answer may be offered describes itself in more than one
-    sentence, or names a tool: every tool of both rosters and the live tool, over one
-    namespace and over a set, the document count a corpus without facets is offered, and
-    the live tool with ad hoc SQL, with composite reads and with both."""
+    """Fails when an operation an answer may be offered describes itself in more than one
+    sentence, in more clauses or characters than the widest text holds, or names a tool:
+    every operation of both rosters and the live tool, over one namespace and over a set,
+    the document count a corpus without facets is offered, and the live tool with ad hoc
+    SQL, with composite reads and with both. The rule covers operations: the declarations
+    the host runs itself carry their own texts (`context.DESCRIPTIONS`)."""
     # With a ClickHouse user per statement the SQL tool is offered too.
     monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     every = context.ROSTER | corpus.ROSTER | {"live.query"}
@@ -408,7 +421,9 @@ def test_every_tool_the_model_may_be_offered_says_what_it_does(
     for name, text in told:
         # One sentence on what the tool does: not its own name, not its handler's notes,
         # and no other tool, which the model may not be offered (`agent._arguments`).
-        assert "\n" not in text and text.endswith(".") and ". " not in text, (name, text)
+        assert "\n" not in text and text.endswith("."), (name, text)
+        assert not _SENTENCE_END.search(text), (name, text)
+        assert text.count("; ") < _CLAUSES_MAX and len(text) <= _CHARS_MAX, (name, text)
         assert "loom_" not in text, (name, text)
         assert [op for op in OPERATIONS_BY_NAME if op in text] == [], (name, text)
 
@@ -669,10 +684,19 @@ def _set_fields(kind: dict[str, Any]) -> dict[str, Any]:
     return {name: value for name, value in kind.items() if value is not None}
 
 
+# The text of a worklist kind's entry: why its rows wait, the op and role that settle
+# them, the role that lists them.
+_KIND_TEXT = ("reason", "settle_op", "settle_role", "listing_role")
+
+
 def _as_counts(kind: dict[str, Any]) -> dict[str, Any]:
     """A worklist kind's entry as its counts: without its text and its null fields."""
-    text = ("reason", "settle_op", "settle_role", "listing_role")
-    return {name: value for name, value in _set_fields(kind).items() if name not in text}
+    return {name: value for name, value in _set_fields(kind).items() if name not in _KIND_TEXT}
+
+
+def _kinds_with_text(answer: dict[str, Any]) -> list[str]:
+    """The kinds of a worklist answer whose entry carries any of the kind's text."""
+    return [k["kind"] for k in answer["kinds"] if any(name in k for name in _KIND_TEXT)]
 
 
 def _on_an_assistant_connection(answer: dict[str, Any]) -> dict[str, Any]:
@@ -921,11 +945,6 @@ def _a_longer_catalogue_lists_no_rows(
     bound = type(settings).model_fields["assistant_max_tool_result_chars"].default
     monkeypatch.setattr(settings, "assistant_max_tool_result_chars", bound)
     return {**_widest_worklist_answer(worklist.KINDS[0].kind, 1), "items": [], "entries": []}
-
-
-def _kinds_with_text(sent: dict[str, Any]) -> list[str]:
-    """The kinds of a worklist answer that carry why their rows wait."""
-    return [k["kind"] for k in sent["kinds"] if "reason" in k]
 
 
 async def test_an_assistant_worklist_answer_that_lists_no_rows_is_sent_uncut_on_the_assistants_call(

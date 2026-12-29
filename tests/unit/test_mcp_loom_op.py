@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import server.transport.mcp as mcp
 import server.transport.mcp_call as mcp_call
 from server.auth.jwt import mint_token
+from server.core.request_tail import RequestTailMiddleware
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.settings import settings
@@ -53,6 +54,7 @@ def _client(monkeypatch: pytest.MonkeyPatch, *, authed: bool) -> TestClient:
         monkeypatch.setattr(settings, "identity_provider", "single-user")
     app = FastAPI()
     mcp.attach(app)
+    app.add_middleware(RequestTailMiddleware)  # as the server mounts it: a marked call needs it
     return TestClient(app)
 
 

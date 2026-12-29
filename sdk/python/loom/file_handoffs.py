@@ -200,6 +200,7 @@ class _Result(NamedTuple):
     caller: _Span
     target: _Span
     use: file_result_uses.Evidence
+    link: Link
 
 
 def _body(
@@ -293,11 +294,11 @@ def handoffs(
     spans = {}
     tails = TailIndex(catalog)
     conflicts = file_conflicts.ConflictIndex(catalog)
-    returns = file_result_uses.ResultIndex(catalog, sources, terms)
+    returns = file_result_uses.ResultIndex(catalog, sources, terms, trees)
     budget = 384 * 1024
     for path in sorted(paths):
         try:
-            tree = trees.get(path) or ast.parse(sources[path])
+            tree = file_local_calls.source_tree(path, sources, trees)
         except (ValueError, SyntaxError, OverflowError, RecursionError):
             return Calls()
         conflicts.scope(path, tree)
@@ -345,13 +346,25 @@ def handoffs(
         target = spans.get((b.path, b.start, b.end, b.name))
         if origin and target and b.name in origin[1]:
             if (use := returns.use(link)) is not None:
-                verified.append(_Result(origin[0], target[0], use))
+                verified.append(_Result(origin[0], target[0], use, link))
             # A word match, conflict or slice always needs a server link.
             if catalog._links:
                 result.append(
                     Handoff(origin[0], target[0], tails.field(a, b), conflicts.keys(a, b))
                 )
     return Calls(tuple(result), tuple(verified), tuple(defaults), routes)
+
+
+def result_link(request: file_result_uses.Request, evidence: Calls, terms: _Terms) -> Link | None:
+    matches = [
+        row.link
+        for row in evidence.verified
+        if isinstance(row.use, file_result_uses.Use)
+        and request.names(row.target.declaration, terms)
+        and (not request.owner or row.link.caller.qualified.split("::")[1:-1] == [request.owner])
+        and request.matches(row.use)
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _supports(a: _Span, b: _Span, req: _Request) -> bool:
@@ -403,6 +416,10 @@ def pair_paths(query: str, evidence: Calls, terms: _Terms) -> tuple[str, ...]:
         ]
         return _locations(query, matched[0]) if len(matched) == 1 else ()
     if (links or evidence.verified) and (flow := file_result_uses.request(query, terms)):
+        if isinstance(flow, file_result_uses.Request):
+            if link := result_link(flow, evidence, terms):
+                return _locations(query, (link.target.path, link.caller.path))
+            return ()
         if isinstance(flow, file_encoded_fields.Field):
             choices = {(e.target.path, e.caller.path) for e in evidence.verified if e.use is flow}
             return _locations(query, choices.pop()) if len(choices) == 1 else ()

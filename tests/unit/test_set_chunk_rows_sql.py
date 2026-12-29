@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.core.ch_params import FIELD_BYTES, chunks
+from server.core.hashing import sha256_value
 from server.memory.app.retrieval import pool
 from server.memory.app.retrieval.pool import SetChunkRow, _set_chunk_rows, read_set_rows
 from server.memory.app.set_chunks import plan_set_chunks, set_chunk_identities
@@ -74,16 +75,20 @@ def _chunk(user: str, value: Any, index: int = 0) -> SearchHit:
     )
 
 
-def _named(chunk: SearchHit, session: str, version: int) -> dict[Any, SetChunkRow]:
+def _named(chunk: SearchHit, session: str, version: int, value: Any) -> dict[Any, SetChunkRow]:
     key = ("bot", "u", "lesson_a", 0, chunk.chunk_sha256)
-    return {key: SetChunkRow(("bot", "u", session), version, (), "", False)}
+    return {
+        key: SetChunkRow(
+            ("bot", "u", session), version, (), "", False, sha256_value(value), "semantic"
+        )
+    }
 
 
 @pytest.mark.asyncio
 async def test_a_chunk_names_the_row_whose_value_cuts_it() -> None:
     ch = _local_ch(_row("u", "s1", 1, LONG_V1), _row("u", "s2", 2, LONG_V2))
     chunk = _chunk("u", LONG_V1)
-    assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s1", 1)
+    assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s1", 1, LONG_V1)
 
 
 @pytest.mark.asyncio
@@ -97,21 +102,21 @@ async def test_a_chunk_no_rows_value_cuts_any_more_names_none() -> None:
 async def test_two_rows_holding_one_value_give_the_chunk_to_the_newest() -> None:
     ch = _local_ch(_row("u", "s1", 1, LONG_V1), _row("u", "s2", 5, LONG_V1))
     chunk = _chunk("u", LONG_V1)
-    assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s2", 5)
+    assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s2", 5, LONG_V1)
 
 
 @pytest.mark.asyncio
 async def test_two_rows_at_one_version_give_the_chunk_to_one_of_them_always() -> None:
     ch = _local_ch(_row("u", "s2", 4, LONG_V1), _row("u", "s1", 4, LONG_V1))
     chunk = _chunk("u", LONG_V1)
-    assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s1", 4)
+    assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s1", 4, LONG_V1)
 
 
 @pytest.mark.asyncio
 async def test_a_newer_duplicate_of_the_value_leaves_the_chunk_to_the_served_row() -> None:
     ch = _local_ch(_row("u", "s1", 1, LONG_V1), _row("u", "s2", 5, LONG_V1, status="duplicate"))
     chunk = _chunk("u", LONG_V1)
-    assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s1", 1)
+    assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s1", 1, LONG_V1)
 
 
 @pytest.mark.asyncio
@@ -125,7 +130,7 @@ async def test_a_row_embedded_under_another_model_still_names_its_chunks() -> No
     # the vector checks rank a row; they do not decide whether it is served
     ch = _local_ch(_row("u", "s1", 1, LONG_V1, model="an-older-model"))
     chunk = _chunk("u", LONG_V1)
-    assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s1", 1)
+    assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s1", 1, LONG_V1)
 
 
 @pytest.mark.asyncio
@@ -140,7 +145,15 @@ async def test_a_row_inside_the_hard_tags_names_its_chunk_with_its_tags() -> Non
     ch = _local_ch(_row("u", "s1", 1, LONG_V1, tags="['kind:lesson', 'x']"))
     chunk = _chunk("u", LONG_V1)
     (named,) = (await _set_chunk_rows(ch, _q(tags=["kind:lesson"]), [chunk])).values()
-    assert named == SetChunkRow(("bot", "u", "s1"), 1, ("kind:lesson", "x"), "", False)
+    assert named == SetChunkRow(
+        ("bot", "u", "s1"),
+        1,
+        ("kind:lesson", "x"),
+        "",
+        False,
+        sha256_value(LONG_V1),
+        "semantic",
+    )
 
 
 @pytest.mark.asyncio
@@ -160,7 +173,15 @@ async def test_a_chunk_names_its_rows_class_and_attestation_at_the_version_it_wa
     )
     chunk = _chunk("u", LONG_V1)
     (named,) = (await _set_chunk_rows(ch, _q(), [chunk])).values()
-    assert named == SetChunkRow(("bot", "u", "s1"), 2, (), newer[0], bool(newer[1]))
+    assert named == SetChunkRow(
+        ("bot", "u", "s1"),
+        2,
+        (),
+        newer[0],
+        bool(newer[1]),
+        sha256_value(LONG_V1),
+        "semantic",
+    )
 
 
 @pytest.mark.asyncio
@@ -174,12 +195,12 @@ async def test_only_the_writers_newest_rows_of_the_key_are_matched(
         *[_row("u", f"s{i}", i, LONG_V2) for i in range(1, 6)], _row("u", "s9", 9, LONG_V1)
     )
     chunk = _chunk("u", LONG_V1)
-    assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s9", 9)
+    assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s9", 9, LONG_V1)
     # a value only rows past the bound hold names no row
     assert await _set_chunk_rows(ch, _q(), [_chunk("u", LONG_V2)]) == {}
     monkeypatch.setattr(settings, "memory_search_set_chunk_rows", 64)
     older = _chunk("u", LONG_V2)
-    assert await _set_chunk_rows(ch, _q(), [older]) == _named(older, "s5", 5)
+    assert await _set_chunk_rows(ch, _q(), [older]) == _named(older, "s5", 5, LONG_V2)
 
 
 @pytest.mark.asyncio
@@ -201,7 +222,7 @@ async def test_a_hard_category_decides_whether_the_row_is_served(
     )
     chunk = _chunk("u", LONG_V1)
     rows = await _set_chunk_rows(ch, _q(category=category), [chunk])
-    assert rows == (_named(chunk, "s1", 1) if named else {})
+    assert rows == (_named(chunk, "s1", 1, LONG_V1) if named else {})
 
 
 @pytest.mark.asyncio
@@ -239,7 +260,7 @@ async def test_rows_holding_one_value_chunk_it_once(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(pool, "set_chunk_identities", counting)
     ch = _local_ch(*(_row("u", s, v, LONG_V1) for s, v in (("s1", 1), ("s2", 2), ("s3", 3))))
     chunk = _chunk("u", LONG_V1)
-    assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s3", 3)
+    assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s3", 3, LONG_V1)
     assert calls == ["semantic"]
 
 
@@ -255,7 +276,7 @@ async def test_one_text_under_two_types_is_cut_by_each_type() -> None:
     text = json.dumps(procedure)
     ch = _local_ch(_row("u", "s1", 1, text), _row("u", "s2", 2, text, memory_type="procedural"))
     chunk = _chunk("u", procedure)  # a chunk of its semantic (JSON) text
-    assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s1", 1)
+    assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s1", 1, procedure)
 
 
 @pytest.mark.asyncio
@@ -276,7 +297,7 @@ async def test_a_read_of_every_stage_one_writer_names_what_a_read_of_the_pool_na
     monkeypatch.setattr(pool, "read_set_rows", read_again)
     named = await _set_chunk_rows(ch, _q(), [chunk], early)
     assert again == []
-    assert named == _named(chunk, "s1", 1)
+    assert named == _named(chunk, "s1", 1, LONG_V1)
 
 
 @pytest.mark.asyncio
@@ -284,4 +305,4 @@ async def test_a_pooled_writer_the_early_read_left_out_is_read_after_it() -> Non
     ch = _local_ch(_row("u", "s1", 1, LONG_V1), _row("v", "s2", 2, LONG_V2))
     chunk = _chunk("u", LONG_V1)
     early = read_set_rows(ch, _q(), {("bot", "v", "lesson_a")})
-    assert await _set_chunk_rows(ch, _q(), [chunk], early) == _named(chunk, "s1", 1)
+    assert await _set_chunk_rows(ch, _q(), [chunk], early) == _named(chunk, "s1", 1, LONG_V1)

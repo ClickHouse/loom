@@ -1709,12 +1709,14 @@ judged there as the release judges them (or that names them, when the erasure as
 purged as soon as it is mined (`speaker_saga.after_mined`): memory is not held. Its key
 is written on the document's wait row first. A key that purge leaves unconfirmed fails the
 mining try: each later try purges the keys the row names with those it finds, and so does
-the release. A mining also stores the person's words in a version that is not current,
-or in a proposal, when it places a change onto another document's decision: a change said
-before the decision's current version is an earlier version, and one to a decision a
-person stands behind is a proposal. A decision only such a version or proposal of which
-quotes the person is judged over every version and proposal at once and kept as
-`speaker.decisions` keeps one (items 1 to 3 of
+the release. A held copy in a mirror, which holds no entry, is judged by the entries of
+the namespace it mirrors, as the release judges a mirror's copy: none of their choices
+applies, and a name alone matches no one. A mining also stores the person's words in a
+version that is not current, or in a proposal, when it places a change onto another
+document's decision: a change said before the decision's current version is an earlier
+version, and one to a decision a person stands behind is a proposal. A decision only such
+a version or proposal of which quotes the person is judged over every version and proposal
+at once and kept as `speaker.decisions` keeps one (items 1 to 3 of
 [decisions version by version](#decisions-version-by-version)): those versions are
 scrubbed and those proposals deleted (`speaker_saga._keep_quoting`). A change that a write
 since its read leaves fails the mining try, and the next try finds the decision again.
