@@ -28,7 +28,12 @@ conversation gets only a pointer the asker alone sees.
 The answering pass reads the thread the question replies in: past
 `threads.dm_message_cap` human messages in a direct conversation it posts the cap note
 and asks nothing, and otherwise it sends the thread's newest messages as the question's
-history (`threads.history`). It asks Loom under the turn's request id and audience, and
+history (`threads.history`). In a person's direct conversation, while readiness finds
+consented delegation ready, it first asks for the asker's delegated token
+(`delegation.Delegation`): the answer then reads under it, so it reads what the asker
+reads, and otherwise acting for them; once the answer posted, the consent or renewal
+link goes to the asker alone (`private_lines`). A channel's answer never reads as one
+person. It asks Loom under the turn's request id and audience, and
 posts nothing until the answer is whole: its citations checked, its completion read, and
 its echo showing it was read for that audience within the answer set. The answer is
 composed and split into at most four messages (`renderer.compose`, `renderer.split`),
@@ -69,6 +74,7 @@ from loom_chat_app import (
     limits,
     logs,
     metrics,
+    private_lines,
     sources,
     threads,
 )
@@ -89,6 +95,14 @@ from loom_chat_app.admission import ConversationFacts, Refused
 from loom_chat_app.audience import Resolution
 from loom_chat_app.catalog import Catalog, Reader
 from loom_chat_app.config import ChatAppConfig
+from loom_chat_app.delegation import (
+    CONSENT,
+    Delegation,
+    Required,
+    Token,
+    TokenOutcome,
+    Unavailable,
+)
 from loom_chat_app.home import Home
 from loom_chat_app.loom_client import (
     AnswerResult,
@@ -119,6 +133,7 @@ from loom_chat_app.renderer import compose, ir
 from loom_chat_app.store.base import (
     REPLAYED,
     Delivery,
+    LeaseLost,
     Store,
     StoreUnavailable,
     Turn,
@@ -142,6 +157,12 @@ _REFUSALS: Final = frozenset({"refused", "too_long"})
 _DIRECT_EVENTS: Final = frozenset({"direct", "edit"})
 # The longest the owner line's read may hold an answer back.
 OWNER_LINE_S: Final = 2.0
+# How a person's direct-message answer read, as `loom.chat_app.delegation` counts it.
+_DELEGATION_OUTCOMES: Final[Mapping[type[TokenOutcome], str]] = {
+    Token: "delegated",
+    Required: "consent_needed",
+    Unavailable: "unavailable",
+}
 
 
 @dataclass(frozen=True)
@@ -152,10 +173,6 @@ class TurnContext:
     asker: Asker
     question: ThreadMessage  # the question as it reads now
     resolution: Resolution  # the audience the answer is read for, and where it goes
-
-
-class LeaseLost(Exception):
-    """The fence found another replica's live lease on the turn."""
 
 
 class AnswerLost(Exception):
@@ -198,6 +215,7 @@ class Runner:
         self.progress = Progress(self)
         self.catalog = Catalog(cfg, loom, self.directory, clock=clock, monotonic=monotonic)
         self.home = Home(cfg, adapter, loom, readiness, self.catalog, self.grants)
+        self.delegation = Delegation(cfg, store, loom, clock=clock)
 
     def answer_target(self, turn: Turn) -> Target:
         """Where the turn's answer goes, and so where a resumed turn looks for it: the
@@ -585,7 +603,11 @@ class Runner:
         if res.audience is not None:
             options["audience"] = res.audience
         question = ctx.question.text
-        req = AskRequest(question, history, turn.turn_id, turn.request_id, ctx.asker, options)
+        delegated = await self._delegated(turn, ctx)
+        bearer = delegated.access_token if isinstance(delegated, Token) else None
+        req = AskRequest(
+            question, history, turn.turn_id, turn.request_id, ctx.asker, options, bearer
+        )
         try:
             answer = await self._unless_stopped(turn, req)
         except LoomFailure as f:
@@ -658,6 +680,7 @@ class Runner:
             # posted, under the lease; the turn settles once they are.
             await self._settle(turn, END_MARK["posted"], keep_run=True)
             await charts.post_charts(self, turn, answer, target, enabled=self.cfg.charts.enabled)
+        await self._link_lines(turn, delegated)
         reason = "destination_changed" if moved else ""
         if await self.finish(turn, "posted", answer.outcome or "ok", reason, run_id=answer.run_id):
             if res.fallback:
@@ -668,6 +691,31 @@ class Runner:
                 metrics.DESTINATION_CHANGED.add(1)
         # An answer got through: the next misconfiguration alerts the owner again.
         await alerts.release(self.store, "loom_misconfigured")
+
+    async def _delegated(self, turn: Turn, ctx: TurnContext) -> TokenOutcome | None:
+        """For a person's direct message, the asker's delegated token, or why the answer
+        reads acting for them. None for any other turn, whose answer never reads as one
+        person, and with delegation off, both counted as nothing; None too while readiness
+        finds delegation not ready."""
+        if ctx.kind != "direct" or ctx.asker.kind != "person" or not self.cfg.delegation.enabled:
+            return None
+        if not self.readiness().delegation.ready:
+            metrics.DELEGATION.add(1, {"outcome": "not_ready"})
+            return None
+        got = await self.delegation.token_for_turn(turn, ctx.asker.subject)
+        metrics.DELEGATION.add(1, {"outcome": _DELEGATION_OUTCOMES[type(got)]})
+        return got
+
+    async def _link_lines(self, turn: Turn, delegated: TokenOutcome | None) -> None:
+        """After the answer posted, the consent link of an asker who has not let the app
+        read as them, or the renewal link of a consent that ends soon, each to the asker
+        alone, at most once per interval (`private_lines.offer`)."""
+        if isinstance(delegated, Required) and delegated.consent_link:
+            link = {"link": delegated.consent_link}
+            await private_lines.offer(self, turn, CONSENT, CONSENT, "consent_line", link)
+        elif isinstance(delegated, Token) and delegated.renewal_link:
+            link = {"link": delegated.renewal_link}
+            await private_lines.offer(self, turn, "renewal", "renewal", "renewal_line", link)
 
     async def _compose(
         self, turn: Turn, ctx: TurnContext, answer: AnswerResult
@@ -898,16 +946,35 @@ class Runner:
 
     async def _whole_answer(self, turn: Turn, req: AskRequest) -> AnswerResult:
         """Loom's answer once its stream ended; nothing before that is posted. Each step
-        shows on the progress message."""
-        answer = None
-        async for event in self.loom.answer(req):
-            if isinstance(event, Step):
-                self.progress.show(turn, label_of(event))
-            elif isinstance(event, FinalAnswer):
-                answer = event.answer
-        if answer is None:
-            raise LoomFailure.empty(req)
-        return answer
+        shows on the progress message. A request under the asker's delegated token that
+        Loom refused with 401 before any event is sent once more, under a token exchanged
+        in place of the refused one; a second refusal, or no new token, fails the turn as
+        any refusal does. It never falls back to acting for the asker: the request was
+        sent."""
+        renew = req.bearer is not None
+        while True:
+            answer, started = None, False
+            try:
+                async with contextlib.aclosing(self.loom.answer(req)) as events:
+                    async for event in events:
+                        started = True
+                        if isinstance(event, Step):
+                            self.progress.show(turn, label_of(event))
+                        elif isinstance(event, FinalAnswer):
+                            answer = event.answer
+            except LoomFailure as f:
+                if not renew or started or f.status != 401:
+                    raise
+                renew = False
+                person, refused = req.asker.subject, req.bearer or ""
+                got = await self.delegation.token_for_turn(turn, person, refused=refused)
+                if not isinstance(got, Token):
+                    raise
+                req = dataclasses.replace(req, bearer=got.access_token)
+                continue
+            if answer is None:
+                raise LoomFailure.empty(req)
+            return answer
 
     async def _failed(self, turn: Turn, f: LoomFailure, kind: ConversationKind) -> None:
         if f.code == "NOT_APPLIED":

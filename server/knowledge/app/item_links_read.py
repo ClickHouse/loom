@@ -508,9 +508,10 @@ class EndRef:
     address: str
     owners: tuple[Address, ...]
     seed_namespace: str
-    # the side that lists the link, as the rows of each asserting item other than the
-    # seed name it, by key and address, each once: the item each asserting namespace
-    # stores there is looked for too (`resolve`)
+    # the side that lists the link, by key and address, each once, as its rows name it:
+    # those of each asserting item other than the seed, and the seed's own where a row
+    # of the link carries an attribute. The item each asserting namespace stores there
+    # is looked for too (`resolve`)
     listed: tuple[tuple[int, str], ...] = ()
 
     def namespaces(self, readable: Container[Address] | None = None) -> list[str]:
@@ -791,8 +792,8 @@ async def resolve[K: Hashable](
     decision (`decision_ends.resolve`), as an end and as the owner of its links, or to
     nothing, so a link that names one the reader cannot read is left out. An end records,
     beside the item it names, the other items the namespaces asserting its link store at
-    the address of either end (`_with_places`), from the same heads, so only an item the
-    reader may read."""
+    the address of either end (`_with_places`), the side that lists the link where its
+    rows list it (`_ends`), from the same heads, so only an item the reader may read."""
     org = scope.org
     out: dict[K, Resolved] = {}
     items: dict[K, EndRef] = {}
@@ -1182,23 +1183,28 @@ async def node_links(
     }
 
 
-def _ends(rows: Iterable[EndRow], seed: SeedRef) -> dict[LinkKey, EndRef]:
+def _ends(rows: Sequence[EndRow], seed: SeedRef) -> dict[LinkKey, EndRef]:
     """The other end of each link of `rows` that does not name the seed, with the items
     whose rows assert that link by namespace and address, as one key's rows hold them. A
     link's rows are all at hand once it is whole, so its end is looked for in the same
     namespaces in the same order whatever shares its page, and whichever key or
     statement its rows came from first. Each end also lists the side its rows are read
-    from (`EndRef.listed`), as the rows of each asserting item other than the seed name
-    it, where it may name a document: a link the seed alone asserts lists nothing."""
+    from (`EndRef.listed`), where it may name a document: as the rows of each asserting
+    item other than the seed name it, and as the seed's own rows name it where a row of
+    the link carries an attribute. The seed's rows of a link with none list nothing, as
+    its rows hold no text to mask (`masked_under`)."""
     own = frozenset(seed.keys)
+    # the links that hold text to mask: a row of each carries an attribute
+    noted = {r.link for r in rows if r.attributes}
     owners: dict[LinkKey, set[Address]] = {}
     addresses: dict[LinkKey, str] = {}
     listed: dict[LinkKey, set[tuple[int, str]]] = {}
     for r in rows:
         if r.other_key not in own:
-            owners.setdefault(r.link, set()).add((r.namespace, r.owner_uri))
+            owner = (r.namespace, r.owner_uri)
+            owners.setdefault(r.link, set()).add(owner)
             addresses.setdefault(r.link, r.other_address)
-            if (r.namespace, r.owner_uri) != _at(seed) and _names_document(r.end_address):
+            if (owner != _at(seed) or r.link in noted) and _names_document(r.end_address):
                 listed.setdefault(r.link, set()).add((r.end_key, r.end_address))
     return {
         link: EndRef(

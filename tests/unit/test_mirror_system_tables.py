@@ -26,6 +26,7 @@ _MOVE_COPIES = "the tables a move copies or clears, no security mirror among the
 # or why the statement never reads a mirror's rows through the guard.
 SITES = {
     # Declared scopes.
+    "server/cli/cell_move_remove.py::_ch_orgs": "orgs",
     "server/erasure/store/org_scope.py::count_orgs": "orgs",
     "server/identity/store/namespace_census.py::in_use": "orgs",
     "server/identity/store/namespace_census.py::_org_probe": "orgs",
@@ -54,6 +55,7 @@ SITES = {
     "server/cli/cell_move_fence.py::_inserts": "system.processes, no mirror",
     "server/cli/cell_move_fence.py::add": "a constraint, which writes no row, in `publishing()`",
     "server/cli/cell_move_fence.py::drop": "a constraint, which writes no row, in `publishing()`",
+    "server/cli/cell_move_fence.py::moves_shown": "system.tables, no mirror",
     "server/cli/cell_move_fence.py::mutations": "system.mutations, no mirror",
     "server/cli/cell_move_fence.py::shown": "system.tables, no mirror",
     "server/cli/cell_move_fence.py::unproved": "system.tables, no mirror",
@@ -67,6 +69,15 @@ SITES = {
     "server/cli/backup.py::_take": "SYSTEM SYNC REPLICA reads no rows",
     "server/cli/backup.py::_take_backup_definitions": "a restore, which publishes the mirrors it writes",
     "server/cli/backup.py::restore_refusal": "a message",
+    # Removal at a cell, under the move's org in `loom cell move remove` and behind the
+    # cell's barrier in `loom cell restore`, which runs with the cell stopped.
+    "server/cli/cell_move_remove.py::_ch_count": "removal's count of the org's rows",
+    "server/cli/cell_move_remove.py::_insert_row": "the `org.move_out` row of audit_log, no mirror",
+    "server/cli/cell_move_remove.py::_move_records": "a Postgres statement",
+    "server/cli/cell_move_remove.py::_pg_holds": "a Postgres statement",
+    "server/cli/cell_move_remove.py::_pg_orgs": "a Postgres statement",
+    "server/cli/cell_move_remove.py::audit_days": "audit_log, no mirror",
+    "server/cli/cell_move_remove.py::write_move_out": "audit_log, no mirror",
     "server/cli/cell_scan.py::reverse_clickhouse": "DESCRIBE reads no rows",
     "server/cli/cell_scan.py::ch_scan_sql": "judge_clickhouse never scans a mirror",
     "server/cli/cell_writers.py::_view_reads_outside": "a message",

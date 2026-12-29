@@ -34,6 +34,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import (
     collection_wide_ack,
     consolidate,
+    copy_freshness,
     document_rules,
     document_state,
     item_check,
@@ -69,11 +70,10 @@ def _clocks(at: datetime | None, state: str = "current") -> str:
 
 
 def _per_item(world: World, *namespaces: str) -> list[KnowledgeSource]:
-    """The registrations of `namespaces` read per item, their copies in the mirror."""
+    """The registrations of `namespaces` read per item, their copies in the mirror, which
+    no registry row names."""
     for ns in namespaces:
-        world.rows[(ns, "wiki")] = replace(
-            world.rows[(ns, "wiki")], access="observed", mirror=MIRROR
-        )
+        world.rows[(ns, "wiki")] = replace(world.rows[(ns, "wiki")], access="observed")
     return [world.rows[(ns, "wiki")] for ns in namespaces]
 
 
@@ -104,6 +104,8 @@ class World:
     admins_of: set[str] = field(default_factory=lambda: {SURVIVOR, TEAM})
     lines: dict[str, list[str]] = field(default_factory=lambda: {TEAM: [TEAM, SURVIVOR]})
     hidden: set[str] = field(default_factory=set)  # collections the caller may not list
+    withheld: set[str] = field(default_factory=set)  # stored addresses past a source's bound
+    label_hidden: set[str] = field(default_factory=set)  # those the label condition hides
     homes: dict[str, str] = field(default_factory=dict)  # namespace -> its one live mirror
     others: list[KnowledgeSource] = field(default_factory=list)
     clocks: str = field(default_factory=lambda: _clocks(datetime.now(UTC)))
@@ -171,6 +173,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             (page.shared if address in theirs else page.only).append(address)
         return page
 
+    async def served(org: str, ns: str, uris: list[str]) -> list[str]:
+        return [u for u in uris if u not in w.withheld]
+
+    async def label_hidden(org: str, ns: str, uris: list[str]) -> set[str]:
+        assert w.withheld.isdisjoint(uris)
+        return w.label_hidden & set(uris)
+
     async def source_decisions(org: str, ns: str, name: str) -> decision_lineage.SourceTally:
         w.reads.append(("source_decisions", ""))
         return decision_lineage.SourceTally(unfrozen=2, frozen=1)
@@ -212,7 +221,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return [s for s in w.rows.values() if s.active and s.tenant_key == tenant] + w.others
 
     async def newest_clocks_of(org: str, nss: list[str], ids: list[str]) -> dict[Any, Any]:
-        return {(nss[0], ids[0]): (datetime.now(UTC), w.clocks)} if w.clocks else {}
+        # The sync files a per-item source's clocks under its mirror.
+        [ns], [source_id] = nss, ids
+        per_item = any(
+            s.source_id == source_id and s.access != "namespace" for s in w.rows.values()
+        )
+        filed = w.homes.get(SURVIVOR, MIRROR) if per_item else SURVIVOR
+        return {(ns, source_id): (datetime.now(UTC), w.clocks)} if w.clocks and ns == filed else {}
 
     async def check(org: str, items: list[ItemRef]) -> ItemsChecked:
         w.reads.append(("check", ""))
@@ -274,6 +289,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(documents, "held_items", held_items)
     monkeypatch.setattr(documents, "shared_items", shared_items)
     monkeypatch.setattr(documents, "item_addresses", item_addresses)
+    monkeypatch.setattr(copy_freshness, "served", served)
+    monkeypatch.setattr(documents, "label_hidden", label_hidden)
     monkeypatch.setattr(decision_lineage, "source_decisions", source_decisions)
     monkeypatch.setattr(decision_lineage, "repoint_edges", repoint_edges)
     monkeypatch.setattr(collection_readers, "readers_in", readers_in)
@@ -422,6 +439,17 @@ def test_a_per_item_copy_names_only_the_items_its_list_admits(world: World) -> N
     [retiring] = _call().retiring
     assert retiring.only_here == 2 and retiring.only_here_named == ["v2"]
     assert retiring.only_here_named_truncated and retiring.labelled_rows == 2
+
+
+def test_a_collection_wide_copy_names_only_the_items_a_read_serves(world: World) -> None:
+    """Fails when a dry run names an address that knowledge.source.inspect leaves out: one
+    of a source withheld past its deletion bound, or of a row whose label the caller does
+    not hold. Both stay in the count."""
+    world.held[TEAM_COPIES] = {"u1", "v1", "v2", "v3"}
+    world.withheld, world.label_hidden = {"v1"}, {"v3"}
+    [retiring] = _call().retiring
+    assert retiring.only_here == 3 and retiring.only_here_named == ["v2"]
+    assert retiring.only_here_named_truncated
 
 
 def test_labelled_rows_no_label_entry_can_carry_over_refuse_the_retirement(

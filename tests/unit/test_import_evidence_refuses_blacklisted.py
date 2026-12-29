@@ -253,6 +253,7 @@ async def test_a_chunk_that_holds_a_deleted_text_is_left_out_and_the_rest_are_wr
         "line_start": 0,
         "line_end": 0,
         "source_url": "okf:import",
+        "source_class": "imported",
         "created_at": rows[0]["created_at"],
         "tombstoned_at": None,
     }

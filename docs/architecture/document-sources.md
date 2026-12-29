@@ -3364,11 +3364,13 @@ offers, and reads the item names, labelled rows and decisions only once its hash
   read from its bound on the table key, then the survivor's copies at those addresses).
   Of those, the items only it holds are named to the caller where the item's list admits
   them (`item_check.check`) for a per-item copy, and to its namespace's admin for a
-  collection-wide one; and for a per-item copy the labelled and kept rows carrying one of
-  them are counted (`labels.rows_carrying_items`), which are served to nobody once the
-  retiring copy goes and listed `label_item_gone`. Last, the decisions mined from its
-  copies in its namespace (`decision_lineage.source_decisions`): a mirror's documents are
-  never mined.
+  collection-wide one, less those a read leaves out, as inspect names none: a source
+  withheld past its deletion bound (`copy_freshness.served`) and a row the caller's label
+  condition hides (`documents.label_hidden`). They stay in the count. For a per-item copy,
+  the labelled and kept rows carrying an item only it holds are counted
+  (`labels.rows_carrying_items`), which are served to nobody once the retiring copy goes
+  and listed `label_item_gone`. Last, the decisions mined from its copies in its namespace
+  (`decision_lineage.source_decisions`): a mirror's documents are never mined.
 
 A label entry names a per-item copy by its mirror, whose list the item check reads, and a
 collection-wide copy has no list to name. So a per-item retiring copy whose survivor is
@@ -3956,9 +3958,10 @@ the public fallback. No reranking provider receives the provisional pools.
   `POST /v1/assistant/chat/completions`, which carries the flag in its stream's first
   event or its response's first field) is marked and flagged, since its answer is model
   text written from tool results and need not carry the field the tools answered. An
-  answer under a narrowed audience reads no mirror, so it is neither marked nor flagged.
-  A memory read that serves a kept or labelled row another principal drew from such
-  documents is marked and flagged as well, at the head of its answer only ([which
+  answer under a narrowed audience is marked and flagged too, and reads only the copies
+  an [audience admission](security.md#per-item-content-under-an-audience-bound-to-a-bot)
+  admits. A memory read that serves a kept or labelled row another principal drew from
+  such documents is marked and flagged as well, at the head of its answer only ([which
   reads](access-lists.md#which-reads-serve-per-item-content)).
   While the session refusal holds, from the first time
   `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until the latch is cleared, whether or
@@ -6624,10 +6627,16 @@ namespace only on a person's statement that its readers are the channels' audien
   and that size keeps the directory from being read again for `DIRECTORY_TTL_S`. The list holds the confirmed emails of human
   members (`slack.member_access`); a member whose identity is not read yet is left out,
   which narrows the list, and the turn notes it: a channel whose identities do not all
-  fit one turn is listed with those read, and wider at the next turn. A failed members
-  read marks the channel `unread`; a channel past `knowledge_source_acl_max_entries`
-  members is not read (`members_over_limit`) and admits nobody without holding the
-  listing back. Either fails that channel alone, a
+  fit one turn is listed with those read, and wider at the next turn. The channel's entry
+  stamps whether the read identified every human member (`members_identified_at`, the
+  read's `members_read_at` when it did, left out when it did not), once every stored
+  copy holds that read's list: the rewrite below wrote every changed list and no
+  publication was owed when the turn read the copies. An audience binding to the
+  conversation trusts its list only then
+  ([per-item content under an audience bound to a bot](security.md#per-item-content-under-an-audience-bound-to-a-bot)).
+  A failed members read marks the channel `unread`; a channel past
+  `knowledge_source_acl_max_entries` members is not read (`members_over_limit`) and admits
+  nobody without holding the listing back. Either fails that channel alone, a
   [failing container](#a-sources-containers) with the state as its code, and the turn
   only when every channel failed. Then every stored copy of the source,
   searchable or not, is compared with the list the storage authority holds and

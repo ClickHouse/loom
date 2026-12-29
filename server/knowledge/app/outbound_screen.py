@@ -43,6 +43,7 @@ from opentelemetry.instrumentation.utils import suppress_instrumentation
 
 from server.core import request_work
 from server.core.datetimes import utc_now
+from server.core.diagnostics import public_diagnostics
 from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.knowledge.domain.screen import (
     ADDRESS_DETECTORS,
@@ -268,9 +269,11 @@ def _unavailable(
 ) -> ScreenOutcome:
     """A screen that could not run: counted, kept for Health and logged by its org, its
     reason and the type of the error behind it, never the error's message, which could
-    quote what it read."""
+    quote what it read. A screen of private work (a mirrored answer's text) is none of
+    these: its reason can follow what the mirror holds (`too_long`)."""
     global _last_unavailable
-    _last_unavailable = (utc_now(), reason)
+    if public_diagnostics():
+        _last_unavailable = (utc_now(), reason)
     metrics.record_outbound_screen_unavailable(reason)
     request_work.note_screen("unavailable", "", revision)
     error = type(cause).__name__ if cause is not None else ""

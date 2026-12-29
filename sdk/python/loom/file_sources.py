@@ -25,6 +25,7 @@ from loom import (
     file_class_choices,
     file_class_handlers,
     file_class_operands,
+    file_converters,
     file_encoders,
     file_field_writes,
     file_generators,
@@ -808,6 +809,8 @@ def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes], bytes | Non
 
 
 def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if file_converters.request(catalog, query, _terms):
+        return all(p.endswith(".py") for p in paths) and bool(_locations(query, paths[:1]))
     if (forward := file_generators.request(query, _terms)) and all(
         p.endswith(".py") for p in paths
     ):
@@ -1236,6 +1239,7 @@ def source_catalog(
         _encoders=file_encoders.sites(catalog, python_files, trees),
         _cached_filters=file_cached_filters.sites(catalog, python_files, trees),
         _class_choices=file_class_choices.sites(catalog, python_files, trees),
+        _converters=file_converters.entries(catalog, python_files, trees, _terms),
         _generators=file_generators.sites(catalog, python_files, trees, _terms, local_calls),
         _hooks=MappingProxyType(hooks),
         _class_operands=file_class_operands.sites(catalog, python_files, trees, hooks),
@@ -1779,6 +1783,7 @@ class SourceCatalog:
     _sequences: Mapping[str, str] = field(repr=False)
     _encoders: tuple[file_encoders.Site, ...] = field(repr=False)
     _cached_filters: tuple[file_cached_filters.Site, ...] = field(repr=False)
+    _converters: tuple[file_converters.Entry, ...] = field(repr=False)
     _generators: tuple[file_generators.Site, ...] = field(repr=False)
     _hooks: Mapping[str, tuple[str, str]] = field(repr=False)
     _class_operands: frozenset[tuple[str, bytes]] = field(repr=False)
@@ -2244,6 +2249,8 @@ class SourceCatalog:
 
     def _specific_paths(self, query: str) -> tuple[str, ...] | None:
         """A recognized condition, writer flag or string request requires source evidence."""
+        if converter := file_converters.request(self.catalog, query, _terms):
+            return _locations(query, file_converters.locate(converter, self._converters))
         if self._generators and (forward := file_generators.request(query, _terms)):
             if (paths := forward.paths(self._generators)) is not None:
                 return _locations(query, paths)

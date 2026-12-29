@@ -494,6 +494,7 @@ async def test_write_memory_chunks_records_truncation(monkeypatch: pytest.Monkey
         namespace = "n"
         agent = "a"
         session_id = "s"
+        source_class = None
 
     body = ("x" * (CHUNK_SIZE - 1) + "\n") * (_MAX_CHUNKS_PER_CALL + 5)
     await write_memory_chunks(_Input(), [{"role": "user", "content": body}])

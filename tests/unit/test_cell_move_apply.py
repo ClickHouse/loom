@@ -482,7 +482,12 @@ async def test_a_lift_drops_the_constraints_before_c1_serves_the_org_again(
 
 class _Router:
     """The router for a run whose org a suspension stops: active before the drain, the
-    flip refused after the last pass."""
+    flip refused after the last pass. `configured` lists the org in C1's configuration from
+    that read of C1's row on, and the router refuses the reads from `refused` on (0 for
+    never)."""
+
+    def __init__(self, configured: int = 0, refused: int = 0) -> None:
+        self.configured, self.refused, self.reads = configured, refused, 0
 
     async def check(self, org: str, from_cell: str, to_cell: str) -> dict[str, Any]:
         move = {"move_id": MOVE.move_id, "from_cell": "eu-1", "to_cell": "eu-2", "state": "open"}
@@ -492,6 +497,18 @@ class _Router:
         if path.endswith("/flipping"):
             raise cell_move.Refused("org 'x' is suspended: only an active org flips")
         return {"org_row": {"state": "active"}}
+
+    async def cell(self, name: str) -> dict[str, Any]:
+        self.reads += 1
+        if 0 < self.refused <= self.reads:
+            # As `Directory.cell` passes on a router refusal; a 503 stays `cell_ch.Refused`.
+            raise cell_move.Refused(
+                f"cell control: router refused the read (404 NO_SUCH_CELL): cell {name!r} is not "
+                "in the directory"
+            )
+        listed = 0 < self.configured <= self.reads
+        fp = {"v": 1, "fields": {"configured_orgs": ["x"] if listed else []}}
+        return {"is_first": False, "current_fp": fp, "next_fp": None}
 
 
 def _steps_to_the_flip(
@@ -509,6 +526,7 @@ def _steps_to_the_flip(
     monkeypatch.setattr(cell_move, "blockers", _step(done, "blockers", answers.get("blockers", [])))
     monkeypatch.setattr(cell_move, "check_versions", _step(done, "check_versions", {}))
     monkeypatch.setattr(apply.fence, "side", _step(done, "side"))
+    monkeypatch.setattr(cell_move, "issuer_refusal", lambda _source, _org: "")
     monkeypatch.setattr(apply, "_prepare", _step(done, "prepare", run))
     monkeypatch.setattr(apply, "_row", _step(done, "row", {"state": "held"}))
     monkeypatch.setattr(apply, "_readers_refusal", _step(done, "readers", ""))
@@ -588,6 +606,54 @@ async def test_the_fences_last_try_lifts_without_another_drain(
     assert done.count("fence_clickhouse") == apply.FENCE_TRIES
     assert done.count("drain_loop") == apply.FENCE_TRIES - 1
     assert done[-2:] == ["fence_clickhouse", "lift"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cause", "from_check", "error"),
+    [
+        ("configured", 1, cell_move.Refused),
+        ("configured", 2, cell_move.Lifted),
+        ("unread", 2, cell_move.Lifted),
+        ("issuer", 1, cell_move.Refused),
+    ],
+)
+async def test_what_keeps_the_org_at_c1_refuses_the_drain_or_lifts_at_the_seal(
+    monkeypatch: pytest.MonkeyPatch, cause: str, from_check: int, error: type[Exception]
+) -> None:
+    """C1's configuration naming the org, or an end-user issuer C1 trusts for it that this
+    cell does not, refuses before the drain. An update pending at C1 found only after the
+    drain, or the router refusing that read of C1's row, lifts the run before the seal; the
+    issuers, read from this command's `--source-env` and settings, are checked once."""
+    done: list[str] = []
+    run = _run()
+    configured = from_check if cause == "configured" else 0
+    refused = from_check if cause == "unread" else 0
+    router = _Router(configured=configured, refused=refused)
+    run.directory = router  # type: ignore[assignment]
+    run.cells = _cells_of(source_pg=_Source([]), target_pg=None)
+    _steps_to_the_flip(monkeypatch, run, done)
+    checks: list[str] = []
+
+    def issuer_refusal(_source: Any, org: str) -> str:
+        checks.append(org)
+        if cause == "issuer":
+            return f"end-user issuer 'https://idp.example.test' signs for org {org!r}"
+        return ""
+
+    monkeypatch.setattr(cell_move, "issuer_refusal", issuer_refusal)
+    said = {
+        "configured": "run `loom cell update --cell eu-1 --config`",
+        "unread": "cell control: router refused the read",
+        "issuer": "end-user issuer",
+    }[cause]
+    if from_check == 2:
+        said = f"before the seal: {said}"
+    with pytest.raises(error, match=said):
+        await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
+    assert ("drain" in done) is (from_check == 2)
+    assert "seal" not in done and done[-1] == "lift"
+    assert checks == ["x"]
 
 
 @pytest.mark.asyncio
@@ -695,7 +761,7 @@ class _Flipped(_Router):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("state", "steps"), [("flipping", ["flipping", "flip"]), ("flipped", ["org", "_moved"])]
+    ("state", "steps"), [("flipping", ["flipping", "flip"]), ("flipped", ["org", "moved"])]
 )
 async def test_a_rerun_past_the_routers_flip_runs_none_of_the_copys_checks(
     monkeypatch: pytest.MonkeyPatch, state: str, steps: list[str]
@@ -709,7 +775,7 @@ async def test_a_rerun_past_the_routers_flip_runs_none_of_the_copys_checks(
     taken = {"move_id": MOVE.move_id, "state": state}
     monkeypatch.setattr(cell_move, "claim", _step(done, "claim", taken))
     monkeypatch.setattr(apply, "flip", _step(done, "flip", {"state": "flipped"}))
-    monkeypatch.setattr(apply, "_moved", _step(done, "_moved"))
+    monkeypatch.setattr(apply, "moved", _step(done, "moved"))
 
     answer = await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
     assert answer["state"] == "flipped"
@@ -728,7 +794,7 @@ async def test_a_refusal_after_the_routers_flip_exits_as_unfinished(
 
     run = _run()
     run.directory = _Earlier()  # type: ignore[assignment]
-    for name in ("require_sealed", "write_registry", "_raise_task_seq", "_move_in", "_moved"):
+    for name in ("require_sealed", "write_registry", "raise_task_seq", "move_in", "moved"):
         monkeypatch.setattr(apply, name, _step([], name))
     monkeypatch.setattr(apply, "switch", _step([], "switch", True))
     with pytest.raises(cell_move.Unfinished, match="no such path"):
@@ -770,8 +836,8 @@ async def test_a_database_name_that_is_no_plain_identifier_is_quoted(
         ),
     )
     await apply.open_work(run)
-    await apply._raise_task_seq(run)
-    await apply._move_in(run)
+    await apply.raise_task_seq(run.cells, run.org)
+    await apply.move_in(run.cells, run.ident)
     named = ["`loom-eu-1`.erasure_requests", "`loom-eu-2`.task_events", "`loom-eu-2`.audit_log"]
     assert [n in sql for n, sql in zip(named, log, strict=True)] == [True, True, True]
 
@@ -887,9 +953,9 @@ async def test_c1s_row_after_the_flip_is_moved_or_the_run_stops() -> None:
         run.cells = _cells_of(source_pg=_Rows(row, []))
         if stops:
             with pytest.raises(cell_move.Blocked, match="C1 may serve"):
-                await apply._moved(run, "x.eu-2.test")
+                await apply.moved(run.cells, run.ident, "x.eu-2.test")
         else:
-            await apply._moved(run, "x.eu-2.test")
+            await apply.moved(run.cells, run.ident, "x.eu-2.test")
 
 
 @pytest.mark.asyncio
@@ -898,7 +964,7 @@ async def test_the_registry_write_takes_the_seq_lock_before_c2s_row_lock() -> No
     run = _run()
     row = {"state": "held", "move_id": MOVE.move_id, "owner": MOVE.owner}
     run.cells = _cells_of(target_pg=_Rows(row, log))
-    await apply.write_registry(run, {})
+    await apply.write_registry(run.cells, run.ident, {})
     assert log == ["SELECT pg_advisory_xact_lock($1)", "SELECT state, move_id, owner"]
 
 
@@ -921,7 +987,7 @@ async def test_the_write_pause_stops_at_c2s_switch(monkeypatch: pytest.MonkeyPat
             return {"state": "flipped"}
 
     run.directory = _Directory()  # type: ignore[assignment]
-    for name in ("require_sealed", "write_registry", "_raise_task_seq", "_move_in", "_moved"):
+    for name in ("require_sealed", "write_registry", "raise_task_seq", "move_in", "moved"):
         monkeypatch.setattr(apply, name, _at(name))
     monkeypatch.setattr(apply, "switch", _at("switch", True))
     assert await apply.flip(run, {"org_row": {}, "peer_host": "h"}) == {
@@ -931,11 +997,11 @@ async def test_the_write_pause_stops_at_c2s_switch(monkeypatch: pytest.MonkeyPat
     assert seen == [
         ("require_sealed", False),
         ("write_registry", False),
-        ("_raise_task_seq", False),
+        ("raise_task_seq", False),
         ("switch", False),
-        ("_move_in", True),
+        ("move_in", True),
         ("flipped", True),
-        ("_moved", True),
+        ("moved", True),
     ]
 
 

@@ -1,7 +1,8 @@
 /** Explain access in a source's Access section: one call with the typed item and person, an
- *  answer read for its `reads` and `codes` alone, a result cleared by an edit and dropped
- *  when a second call overtakes it, a server that does not serve it said so, and the control
- *  shown only to the place's admin and a platform admin. */
+ *  answer read for its `reads` and `codes` alone, an audience the server ignored shown as not
+ *  applied, a result cleared by an edit and dropped when a second call overtakes it, a server
+ *  that does not serve it said so, and the control shown only to the place's admin and a
+ *  platform admin. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { KnowledgeSourceDetail, SourceCaller } from "../../lib/knowledgeSources";
@@ -18,6 +19,7 @@ import {
   READS,
   UNKNOWN_CODE,
 } from "../../lib/accessExplainWords";
+import { notAppliedLine } from "../../lib/notApplied";
 import { SourceDetailsDialog } from "../SourceDetailsDialog";
 import { ExplainAccess } from "./ExplainAccess";
 
@@ -110,6 +112,34 @@ describe("Explain access", () => {
     render(<ExplainAccess place={PLACE} caller={ADMIN} />);
     await ask();
     expect(sent()).toEqual([{ org: "dev", namespace: ROLE_NAMESPACE, item: ITEM, principal: PERSON }]);
+  });
+
+  // Fails when a typed group audience is not sent beside the bot, or an admission code is
+  // shown without its sentence.
+  it("sends a typed group audience with the bot, and words the admission codes", async () => {
+    answers = [{ reads: false, codes: ["namespace_grant", "audience_member_not_listed"] }];
+    render(<ExplainAccess place={PLACE} caller={ADMIN} />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Audience"), "group:eng");
+    await ask(ITEM, "sa:helper");
+    expect(sent()).toEqual([
+      { org: "dev", namespace: ROLE_NAMESPACE, item: ITEM, principal: "sa:helper", audience: "group:eng" },
+    ]);
+    const rows = reasons();
+    expect(rows[1]).toHaveTextContent(ACCESS_CODE_WORDS.audience_member_not_listed);
+  });
+
+  // Fails when a server a release behind, which ignored the audience and judged the bot as a
+  // person, has its codes shown as the audience's verdict.
+  it("shows an audience the server ignored as not applied, never that server's codes", async () => {
+    answers = [{ reads: false, codes: ["namespace_grant", "not_a_person"], ignored_args: ["audience"] }];
+    render(<ExplainAccess place={PLACE} caller={ADMIN} />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Audience"), "group:eng");
+    await ask(ITEM, "sa:helper");
+    expect(screen.getByLabelText("Audience")).toHaveAccessibleDescription(new RegExp(notAppliedLine(["audience"])));
+    expect(screen.queryByRole("list", { name: "Reasons" })).toBeNull();
+    expect(screen.queryByText(DOES_NOT_READ)).toBeNull();
   });
 
   // Fails when the panel shows any field of the answer but `reads` and `codes`, or loses

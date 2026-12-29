@@ -291,6 +291,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "no_content",
             "copies content shards' term counts into the cell's term statistics, no labelled table",
         ),
+        "content_recall": (
+            "no_content",
+            "writes a content slice's probes mark from its recall counts, no labelled table",
+        ),
         "knowledge_source_governance": (
             "carries",
             "retires documents past retention and retags copies in versions that keep their "

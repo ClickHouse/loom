@@ -18,6 +18,7 @@ import type { ContractView, SourceCardSummary } from "../api/catalog";
 import type { MailboxVerdict, SourceAssignment } from "../api/knowledgeSources";
 import type { AppliedOption } from "../api/knowledge";
 import type { SourceProfile } from "./sourceProfile";
+import type { AudienceEnrolment } from "./audienceAdmission";
 import type { SourceDerivation } from "./sourceDerivation";
 import type { KnowledgeSourceArchiveImport } from "./archiveImport";
 import type { KnowledgeSourceBoard, KnowledgeSourceProposedBoard } from "./sourceBoards";
@@ -988,8 +989,8 @@ export interface KnowledgeSource {
    *  absent otherwise. */
   exclude_authors?: string[] | null;
   /** Who may publish rows drawn from the source's items; `off` for a mirrored source whose
-   *  controls could not be read, which `degraded` names (`disclosure_unread`); absent from
-   *  an older server. */
+   *  controls could not be read or store a value this build does not write, which
+   *  `degraded` names (`disclosure_unread`); absent from an older server. */
   disclosure?: "declassify_role" | "off";
   created_by: string;
   created_at: string;
@@ -1716,6 +1717,9 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
   /** Where a mirrored source's group entries find their members; null for any other
    *  source, absent from an older server. */
   group_evidence?: SourceGroupEvidence | null;
+  /** To a namespace admin, for a source read per item: the bots enrolled on it and the team
+   *  each answers ([] for none); null to anyone else, absent from an older server. */
+  audience_admission?: AudienceEnrolment[] | null;
   /** Up to five of a chat source's archive import jobs, newest first: its open job, a
    *  preview waiting for its confirm and those that changed last. Answered to a namespace
    *  admin; [] for anyone else and for another kind; absent from an older server. */
