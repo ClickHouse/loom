@@ -153,8 +153,9 @@ A name whose check was refused, failed or could not run is never cut. A count th
 pool has no free slot for, that fails or that runs past `coverage_tally.COUNT_WAIT_S`
 counts nothing and marks nothing, and a document search with no vector leg
 (`search_mode: lexical`, `order: recent`) or a memory search under `entity_type` counts
-nothing of the cut. An answer whose cut ranked nothing onto a page answers as one with
-no cut.
+nothing of the cut. A read of the cut's live registrations that fails adds no live note.
+An answer whose cut ranked nothing onto a page, and holds no live source that marks the
+`live` leg, answers as one with no cut.
 
 The count of the cut is the one read an answer's tool calls make outside its set. It is
 bounded three ways: it returns counts only, and serves no row, title or name; it runs
