@@ -79,7 +79,8 @@ export const DOCS_TEXT = {
   "ui.memory.resting_more": "and {n} more",
   "ui.ignore.text": "Loom stops marking this section for these anchors until their declaration changes:",
   "ui.still_accurate.parts": "This confirms every open part of the mark:",
-  "ui.still_accurate.text": "Records that this section still holds after the change. It records no stewardship review.",
+  "ui.still_accurate.text":
+    "Records that this section still holds after the change. This does not count as a scheduled review.",
   "ui.still_accurate.note": "Why it still holds (required)",
   "ui.still_accurate.note_required": "Write why the section still holds.",
   "ui.still_accurate.done": "Marked as still accurate.",
@@ -90,7 +91,7 @@ export const DOCS_TEXT = {
   "ui.still_accurate.note_required_document": "Write why the document still holds.",
   // A decision mark's Still accurate.
   "ui.still_accurate.decision_body":
-    "Records that this document still holds after these decision changes. It records no stewardship review.",
+    "Records that this document still holds after these decision changes. This does not count as a scheduled review.",
   "ui.still_accurate.decision_parts_some": "This confirms these parts of the mark:",
   "ui.still_accurate.decision_keeps_superseded":
     'The document keeps resting on "{scenario}" ({key}), which was superseded. A later change to "{successor}" will not mark it.',

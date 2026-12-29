@@ -202,6 +202,57 @@ def test_an_assigned_source_s_switch_lives_in_its_controls(
     assert json.loads(governed.controls[src.name]["mining_json"]) == off
 
 
+def test_a_mirrored_assigned_source_under_a_window_is_never_mined(
+    fake: _Store, governed: _Governed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a per-item source a worker feeds, whose terms bound its copies, mines on
+    a switch an admin set or takes one turned on: its decisions live in the namespace's
+    mirror, where the window's purge removes none of them. Without a window it mines on
+    the admin's switch, and its mining view says why it is not mined under one."""
+    src = dataclasses.replace(_assigned(), access=domain.MIRRORED_ACCESS)
+    assert mining.mines_per_item(src)
+    fake.rows[(src.org, src.namespace, src.name)] = src
+    found: dict[str, rolling.Rolling | None] = {src.source_id: None}
+
+    async def windows(srcs: Any) -> dict[str, rolling.Rolling | None]:
+        return {s.source_id: found[s.source_id] for s in srcs}
+
+    monkeypatch.setattr(source_windows, "windows", windows)
+
+    def turn(on: bool) -> Any:
+        body = KnowledgeSourceUpdateInput(
+            org=src.org, namespace=src.namespace, name=src.name, mine_decisions=on
+        )
+        return asyncio.run(app.handle_knowledge_source_update(body))
+
+    turn(True)
+    raw = governed.controls[src.name]["mining_json"]
+    assert json.loads(raw) == {"default_reason": "set_by_admin", "mine_decisions": True}
+    assert mining.mines(src, raw)
+    found[src.source_id] = rolling.Rolling(30, True, worker_fed=True)
+    assert not mining.mines(src, raw, windowed=True)
+    written = governed.count_of("insert controls")
+    with pytest.raises(BadConfigError) as refused:
+        turn(True)
+    assert str(refused.value) == mining.WINDOWED_NOT_MINED
+    assert governed.count_of("insert controls") == written
+    turn(False)  # turning it off is never refused
+    assert json.loads(governed.controls[src.name]["mining_json"])["mine_decisions"] is False
+    view = asyncio.run(
+        mining_view.views(
+            src.org,
+            [(src, raw)],
+            {},
+            None,
+            None,
+            {},
+            windows={src.name: found[src.source_id]},
+            op="knowledge.source.list",
+        )
+    )
+    assert view[src.name].not_mined == mining.WINDOWED_NOT_MINED
+
+
 def test_a_mirrored_source_s_switch_lives_in_its_controls(
     fake: _Store, governed: _Governed
 ) -> None:

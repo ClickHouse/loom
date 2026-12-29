@@ -2268,6 +2268,35 @@ def test_a_worker_fed_source_under_bounded_terms_mines_its_recorded_copies(
     assert detail[rolling.MINED_KEY] == {"w1": [[1, 1, fresh.isoformat()]]}
 
 
+def test_a_mirrored_worker_fed_source_under_bounded_terms_mines_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a per-item source a worker feeds, whose terms in force bound its copies,
+    is mined on a switch an admin set: its decisions would live in the namespace's mirror,
+    which the window's purge does not reach. With no bound on its copies it mines."""
+    from server.memory.app import decision_gates
+
+    async def per_item_ready() -> bool:
+        return True
+
+    monkeypatch.setattr(decision_gates, "per_item_ready", per_item_ready)
+    src = dataclasses.replace(_assigned(), access=MIRRORED_ACCESS, mirror=MIRROR)
+    world.sources = [src]
+    terms = json.dumps({"storage": "bounded", "bounded_days": 7})
+    world.cards[(src.namespace, src.name, src.source_id)] = {"terms_override": terms}
+    world.write(
+        "w1",
+        src=dataclasses.replace(src, namespace=MIRROR),
+        derived_at=(NOW - timedelta(days=1)).isoformat(),
+    )
+    world.controls_of(src, json.dumps({"mine_decisions": True, "default_reason": "set_by_admin"}))
+    world.run()
+    assert world.mined == [] and world.table.rows == {}
+    del world.cards[(src.namespace, src.name, src.source_id)]
+    world.run()
+    assert world.uris_mined() == ["w1"]
+
+
 def test_a_rolling_copy_is_mined_only_while_its_decisions_can_live(world: _World) -> None:
     """Fails when the worker spends model calls on a rolling copy whose decisions the
     governance pass would stamp at once, or within `rolling.MINING_MARGIN`, before the

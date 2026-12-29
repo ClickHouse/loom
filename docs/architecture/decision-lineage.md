@@ -1692,6 +1692,132 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   disambiguated key and the reads all wait for every live server to run migration 519
   (rule 1059); before then a per-item document waits as `waiting/rollout`.
 
+## Path changes
+
+A worker source's switch from per item to collection-wide (`knowledge.source.worker_assign`
+with `access: namespace` on a mirrored source) moves its copies from the namespace's
+mirror into the namespace, and the decisions mined from them follow
+(`decision_moves.widen`). Every stored assignment of a collection-wide source whose
+namespace has a mirror runs it, so the widening moves them and a later assignment moves
+what an earlier one left.
+
+- **Which decisions.** A decision of the mirror counts when it holds a live or kept own
+  edge and every one of them comes from the source's documents there: one another source
+  also supports stays where it is. In the mirror a document is its source's by the
+  source's id, which ends its address (`mirror_uri_suffix`), never by its name, so the
+  decisions of an earlier source of the same name, removed before this one was assigned,
+  stay where they are. Each is judged by the frozen rule (`decision_frozen_reason`): one
+  a person confirmed, pinned or edited, one whose outcome is recorded, and one whose
+  author was not read move; the others retire. A decision that moves needs one of those
+  documents to have a copy now: live in the mirror, or at the address the switch sends it
+  to in the namespace (its mirror address without the source's suffix). One whose items
+  all left before the switch neither moves nor retires: no reader is admitted to it in
+  the mirror, and the switch, which carries none of its items to the namespace, must not
+  open it to every reader there. While the switch still sends the copies (the retirement
+  of the mirror's copies is queued, or the worker has not completed the full listing the
+  switch asks for), one with a copy in neither place may be one whose mirror copy the
+  retirement removed before its namespace copy arrived: it is named `later`, so the
+  assignment answers `decisions_left`, and an assignment made once the copies arrived
+  moves it, or leaves it out when its items left.
+- **Retire.** Under the decision's review lease, read again there, its live own edges are
+  dropped and its row withdrawn at the version read (`memory.delete_version` with
+  `withdraw_version`, so no refusal is recorded), then its pending proposals are
+  superseded. A delete that does not tombstone the row, or raises while the row is still
+  served, writes the edges back. A decision found no longer served, or supported by
+  another source too, is left where it is and not named. The full turn the switch asks
+  for sends every document to the namespace, whose mining states the decision again
+  under the namespace's key.
+- **Move.** A move is refused (`refused`) while the namespace holds another decision at
+  the key, or the namespace's blacklist refuses the decision's active record
+  (`check_version_blacklist`). Otherwise it holds the decision's review lease from its
+  first copy through the purge of the mirror (a widening takes the leases of up to 32
+  keys together, `MOVES_A_PURGE`, in memory id order, waiting a second for each and none
+  past its budget: a key whose lease another call holds is `busy`, one not tried in time
+  `later`), and judges the decision again there by the rule above: one placed onto by
+  another source's item, deleted by a person, no longer frozen or left with no copy of
+  its items since the widening's read stays in the mirror, where the cascade judges it as
+  the mirror's copies retire, and is not named, unless the switch still sends the copies:
+  one left with no copy then is named `later`. While the namespace holds no head of the
+  key but still a history of it, a history left by a removed copy whose delete still
+  runs, the key is `busy`: the version copy would take those versions for copied.
+  Otherwise it writes the target first: every extractor record of the key with its record
+  id, status, validity and field rows, the record's `scope` and `origin_item` emptied
+  (`records.copy_records`; under the Postgres authority the key's record lock is taken in
+  both namespaces, the head copied as the target's head and the copies sent through a
+  held `record.publish` job, and a key a job still owes ClickHouse a row of waits, a
+  history version the authority has not published yet included); every memory version as
+  stored, with its memory id, key, version, trace and expiry reason, through
+  `inserts.insert_memory_versions`, one at a time; the search documents and a long
+  value's chunks through the paths that write their index copies; the proposals, their
+  record JSON restamped as the records'; the review records, lexical statistics,
+  reinforcement row, pending re-derivations and reference rows; and last the edges, with
+  `scope` emptied and `doc_namespace` kept. Each of those last copies is an
+  `INSERT ... SELECT` that reads its rows in an inner query and is counted first: one
+  that writes fewer rows than the count stops the move (`failed`) before the edges. Then
+  the lineage link set is sent under the decision's owner in the namespace, with the
+  scope links it held. Only for a key whose set was sent (else `busy`) the decision purge
+  removes every row of the key from the mirror with cause `moved`, which also erases the
+  links the mirror's owner held. A decision's address names the namespace that stores it,
+  so it changes from `decision:<mirror>/<key>` to `decision:<namespace>/<key>`: the purge
+  sends the set of each decision linking to the mirror address once, that link naming the
+  namespace address by the same relation (`purge_keys`'s `moved_to`), under the review
+  lease the move holds when it is one of its own and under one it takes otherwise. So a
+  link between two decisions of one source holds whether the other one moves with it, in
+  a later purge or assignment, or stays in the mirror: one that moves later carries the
+  namespace address with it, and its own purge names it in the namespace in the set of
+  the one that moved first. The purge's names are pruned and its deletes run only while
+  the mirror's head stands at the newest version the copy read, checked before the prune
+  and again inside the fence that holds the key's writes back: a pin or an outcome, which
+  take no review lease, written since the copy leaves the key `busy`. The purge is called
+  again while its mutations run, for up to 30 seconds or the rest of the widening's
+  budget (else `purging`). A confirmed move leaves one hash-only `decision.version` audit
+  row in the namespace (action `moved`). A key left is named `decisions_left` in the
+  assignment's `degraded`.
+- **Copies left behind.** A move that stops after its copy began and before the mirror's
+  deletes ran removes, under the same leases, what it copied: the decision purge of the
+  namespace's rows of the key that carry a memory id or record id the mirror's rows of
+  the key hold, which no other decision's rows do, or a live or kept edge under the
+  mirror head's memory id, which a removal whose rows went leaves until its edges are
+  written `deleted`. A head in the namespace past the mirror's version, a write made
+  there since the copy, keeps its rows. A link another decision holds to the copy names
+  the decision at its mirror address again, where it stays. The removal is purged again
+  while it is not confirmed, as the mirror's purge is. A widening also looks for such a
+  copy of a decision that stays in the mirror (one about to retire, one a person deleted,
+  one another source also supports, one whose items all left) and removes it under the
+  decision's review lease, so no copy a move is still writing is taken for one. A
+  decision whose copy is not removed by the end of the widening (its removal unconfirmed,
+  or its lease busy) does not retire yet, since the retire drops the edges by which the
+  next widening finds the copy, and is named `purging`. A key with no row in the mirror
+  whose namespace edges have no head beside them is such a removal, finished there, never
+  a landed move.
+- **Budget.** A widening starts retires and moves for 20 seconds (`WIDEN_BUDGET_S`) and
+  names the rest `later` in its `left`, so an assignment's call does not wait for every
+  decision of a large source; the next assignment moves them.
+- **Repeats.** A repeat while the mirror's head stands runs every copy again. A memory
+  version the namespace holds is not copied again, a record only when the mirror wrote
+  it since its copy, and a review record only where the namespace holds none of its id;
+  the other copies land on the rows they wrote, as their tables keep one row a key and
+  version or drop an insert of a block they hold. Only a key whose mirror row is gone is
+  recognised by its edges, which are copied last, in one statement: a namespace that
+  holds its head and a live or kept edge of the key under a memory id the mirror's edges
+  of the key name holds the whole copy, so the key is only purged from the mirror
+  again.
+- **What each table becomes.** `decision_moves.MOVE_TABLES` classes every table the
+  decision purge deletes from as `copied`, `rederived` (the vector and chunk index copies,
+  written with the copied rows) or `dropped` (caches, conflict rows, the Postgres follower
+  rows the target's own writes make, and the graph rows of the mirror's entities, which
+  the decision's next write builds again; the moved rows keep their entity names);
+  `tests/unit/test_decision_move_tables.py` fails for a table the purge gains until it is
+  classed.
+- **Preview.** `knowledge.source.worker_assign_preview` answers
+  `decisions: {move, retire}` on either switch (`decision_moves.dry_run`), judged by the
+  same rule from the live and kept edges from the source's documents where they live now
+  and their copies there, outside `preview_sha256`: mining changes the counts while a
+  preview is open. A narrowing moves nothing yet; its counts say what a person stands
+  behind.
+- **Rollout.** Nothing moves before every live server runs migration 519 (rule 1059):
+  before then no decision is mined into a mirror.
+
 ## Retiring one source of a decision
 
 When the support check finds that a document no longer states one of the extractor's
@@ -2087,8 +2213,10 @@ the decision's next lineage event, which sends the whole set again.
   the decision's edges `deleted`, under the review lease of the row the key held before
   its deletes, and keeps a key whose delete failed (the lease busy, the key taken again,
   the write failed) for its next call. It then sends, with `erase`, the set of each
-  decision whose `restates` or `revises` link names a purged one, without that link; a
-  holder's set that is not sent is logged, and its link names a key no read resolves.
+  decision whose `restates` or `revises` link names a purged one, once for all its links
+  to the purged keys, without those links, or, for a decision a move took to another
+  namespace, with the link naming it there ([path changes](#path-changes)); a holder's
+  set that is not sent is logged, and its link names a key no read resolves.
 - **`decision.outcome` and a reviewer's correction or accept** send the set of a mined
   decision once they wrote its new version, after the review lease the review held is
   released, so the version's `supersedes` link is in place. The answer waits for no other

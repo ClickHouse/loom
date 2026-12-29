@@ -4252,9 +4252,10 @@ def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
     held, that and the people who then read its threads through grants on the namespace
     and the collections above it; for a switch of a held source, which way, the copies
     the source holds now, of a mirrored source's those whose list is past its bound, for
-    a widening those people, and for a narrowing the grant subjects who lose reach and
-    the decisions it keeps, each where the answer carries it (an older server's answers
-    neither). None for an answer with neither."""
+    a widening those people and the decisions mined from the copies that move or are
+    mined again (`_decision_lines`), and for a narrowing the grant subjects who lose reach
+    and the decisions it keeps, each where the answer carries it (an older server's
+    answers neither). No line for an answer with neither."""
     switch = out.get("switch")
     copies, stale = out.get("copies", 0), out.get("access_stale", 0)
     held = f"Copies now: {copies}" + (f", {stale} with a list past its bound." if stale else ".")
@@ -4275,6 +4276,7 @@ def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
             "you confirm.",
             held,
             reach,
+            *_decision_lines(out.get("decisions"), namespace),
         ]
     if switch == "narrow":
         lines = [
@@ -4293,6 +4295,29 @@ def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
             lines.append(f"Decisions kept: {decisions.get('move', 0)}.")
         return lines
     return []
+
+
+def _decision_lines(decisions: Mapping[str, Any] | None, namespace: str) -> list[str]:
+    """What a widening does with the decisions mined from the copies, as of the preview:
+    those people confirmed move with their ids, the unreviewed ones are mined again; a
+    count of 0 is left out. No line for an answer with no decisions to move or retire."""
+    move = int((decisions or {}).get("move") or 0)
+    retire = int((decisions or {}).get("retire") or 0)
+    parts: list[str] = []
+    if move:
+        parts.append(
+            f"1 decision a person confirmed moves into {namespace} with its id"
+            if move == 1
+            else f"{move} decisions people confirmed move into {namespace} with their ids"
+        )
+    if retire:
+        removed = (
+            "1 unreviewed decision is removed"
+            if retire == 1
+            else f"{retire} unreviewed decisions are removed"
+        )
+        parts.append(f"{removed} and mined again from the copies in {namespace}")
+    return [f"{'; '.join(parts)}."] if parts else []
 
 
 def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:

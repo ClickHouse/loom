@@ -6862,9 +6862,17 @@ async def merged_mining(
     either None for none; None when they hold both already. A switch on that the source
     holds on by a default is the admin's when a window then bounds its copies
     (`mining.window_holds`): read only then, by `window` for a call that changes it, else
-    as stored (`source_windows.windows`)."""
+    as stored (`source_windows.windows`). A switch on for a per-item assigned source is
+    refused (BAD_CONFIG, `mining.WINDOWED_NOT_MINED`) when a window bounds its copies,
+    read the same way."""
     from server.knowledge.app import source_controls  # it imports this module
 
+    async def read_window() -> rolling.Rolling | None:
+        return await (window() if window is not None else _stored_window(src))
+
+    if switch and domain.is_assigned(src) and mining.mines_per_item(src):
+        if await read_window() is not None:
+            mining.refuse(mining.WINDOWED_NOT_MINED, switch)
     stored = await source_controls.stored_controls(src)
     raw = stored.controls.mining_json
     before = controls_domain.mining_options(raw)
@@ -6875,7 +6883,7 @@ async def merged_mining(
         # A window bears only on a switch on that the source holds on by a default.
         held = switch and before.get("mine_decisions") is True and mining.window_holds(src, raw)
         if held:
-            held = await (window() if window is not None else _stored_window(src)) is not None
+            held = await read_window() is not None
         after = mining_defaults.set_switch(after, switch, held=held)
     return None if after == before else (stored, after)
 

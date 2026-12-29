@@ -26159,10 +26159,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       skill decision keep no stored answer** (no migration; wire change: `replays` of
       `skill.review` and `memory.change_request_decide` in `GET /v1/operations` and
       `ops.capabilities`). N declares `skill.review` and `memory.change_request_decide`
-      `replays=False`, as rule 1013 does for its two ops, and `skill.decide`
-      `dry_run_replays=False`; for `memory.set` and `memory.update_by_id` it declares
-      which calls keep an answer (`Operation.keeps_answer`), and a call that names
-      `disclosure`, a preview or a confirm, keeps none. For each of these calls N
+      `replays=False`, as rule 1013 does for its two ops; for `skill.decide`,
+      `memory.set` and `memory.update_by_id` it declares which calls keep an answer
+      (`Operation.keeps_answer`): a dry run of `skill.decide` and a call that names
+      `disclosure`, a preview or a confirm, keep none. For each of these calls N
       neither stores the answer of a keyed call nor reads one, an answer N-1 stored for
       the key included, so a repeat of the key runs the handler, which alone decides the
       call: a review, a decision on a change request and a disclosure are a person's own
@@ -26748,7 +26748,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_assistant_corpus_context.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1063. **A mail source is read per thread by its mailbox's delegates or members, and keeps
+1063. **Rejects of one change request sent together record one decision** (no migration,
+      no wire change). On N a reject of a change that waits takes a claim on the change
+      (`server.core.leases`, named by the org, the namespace, the memory's stored id and
+      the change's fingerprint, so each spelling of the id takes one claim), reads the
+      change again with sequential consistency ([what it
+      covers](clickhouse.md#read-your-writes)) and then writes its decision row. A
+      second reject of the change, sent with an `Idempotency-Key` or without one, reads
+      after the first one's row landed: it answers `decided: false` with `rejected` and
+      writes no decision row and no `memory.change_request` audit row, or answers 503
+      `OVERLOADED` with `reason: "change_request_busy"` when the claim stays held past
+      its five seconds of wait. N-1 takes no claim and reads none, so while both serve a
+      reject that reaches N-1 beside another reject of the change, on either build, can
+      write a second decision row and a second audit row. Both decision rows carry the
+      state `rejected` under one sorting key, so the table keeps the later one, and a
+      reject writes nothing to the memory. An accept takes no claim on either build: the
+      revision it writes is serialised by the key's write lock. An accept and a reject
+      in flight together can both record on either build, and on N only when the
+      reject's second read finds neither the accept's revision nor its decision row: the
+      memory then takes the accepted text, each call writes a `memory.change_request`
+      audit row, and the table keeps the decision row with the later `version`. A
+      rollback needs no step: N-1 reads no claim, and one left held expires within 30
+      seconds. `tests/unit/test_change_requests.py` checks N's side, and the
+      mixed-version gate does not check this rule.
+
+1064. **A mail source is read per thread by its mailbox's delegates or members, and keeps
       what its provider's terms allow** (`520_mail_terms_gate.sql`, no statement;
       `mail_guard.MAIL_TERMS_MIGRATION`). N lists `mail_terms` among a claim's
       `server_features` only once `instances.fleet_at_cached` says every live process runs
@@ -26796,12 +26820,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       deferred record from N's sweep, which N's release leg judges by the source's window
       and N-1's removes whatever the copy's age, since N-1 reads no window for a
       worker-fed source; the worker's next put writes it again. N mines a worker-fed
-      source under a window only on a switch an admin set; N-1 reads no window when it
+      source under a window only on a switch an admin set, and a mirrored one not at all,
+      refusing its switch on (`mining.WINDOWED_NOT_MINED`), since its decisions live in
+      the mirror, which the window's purge does not reach; N-1 reads no window when it
       mines, so during the roll it mines such a source on its origin's default and records
       no copy range for it, and N's next sweep stamps those decisions due at once, since
       no range keeps them: model calls spent on decisions N removes. A switch on that N-1
       takes over that default writes nothing, so N mines the source only once an admin
-      sends it to N. The answer fields `mail_terms_line`, `external_senders_effective`,
+      sends it to N. N-1 also mines a mirrored one on its switch, into the mirror, and N's
+      sweep stamps none of those decisions, since it reads no decision in a mirror. The
+      answer fields `mail_terms_line`, `external_senders_effective`,
       the `applied` of `knowledge.source.update`, which names the stamp of a card edit
       that adds a mailbox and which N-1 leaves out, and, on list and inspect, the stored
       sender fields, the commit counts and a thread part's `omitted_bodies`,

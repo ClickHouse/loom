@@ -29,7 +29,8 @@ from typing import Any, Final
 from uuid import UUID
 
 from server.core.vectors.prefix import parse_prefix_label
-from server.knowledge.domain.access_groups import Group, Member
+from server.erasure.domain import scopes
+from server.knowledge.domain.access_groups import GROUP_ZERO, Group, Member
 from server.knowledge.domain.content_postings import CORPUS_TERM
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.hidden_text import HiddenSpan
@@ -106,6 +107,7 @@ class Op(StrEnum):
     RESTORE = "restore"  # `live` again, with its postings and term counts
     TAKE_BACK = "take_back"  # a writer's take-back of its own version, `taken_back`
     ERASE = "erase"  # an erasure step's `erased` head, deletion evidence
+    SCRUB = "scrub"  # an erasure step's head row naming no erased person, its state kept
 
 
 # The head states an op writes for the version it acts on.
@@ -117,8 +119,14 @@ STATE_OF: Final = MappingProxyType(
         Op.RESTORE: "live",
         Op.TAKE_BACK: TAKEN_BACK,
         Op.ERASE: "erased",
+        Op.SCRUB: "",
     }
 )
+# The ops an erasure step sends, which the writer runs ahead of its queued batches.
+ERASURE_OPS: Final = frozenset({Op.ERASE, Op.SCRUB})
+# The head columns that name a person other than the version's writer: a user erasure's
+# scrub sets them, and only them.
+PERSON_COLUMNS: Final = tuple(scopes.PERSON_COLUMNS)
 
 # The head columns an entry may set. The writer sets the keys, `head_version`, `state`,
 # `writer_bucket`, `access_group` and the sealing columns; `ins_time` is the server's.
@@ -213,6 +221,27 @@ HEAD_KEYS: Final = (
     "access_group",
 )
 HEAD_ROW: Final = (*HEAD_KEYS, *HEAD_DEFAULTS)
+# What an `erased` head changes of its version's newest row. It keeps the version's keys,
+# address, revision and content hashes as deletion evidence, and holds no key, no sealed
+# metadata, no title, tag or link, and no person; it names group 0, not the version's
+# group, so no group is kept for it.
+ERASED_COLUMNS: Final[Mapping[str, Any]] = MappingProxyType(
+    {
+        "access_group": GROUP_ZERO,
+        "wrapped_key": b"",
+        "key_no": 0,
+        "enc": "",
+        "title": "",
+        "source_link": "",
+        "tags": [],
+        "user_id": "-",
+        "session_id": "-",
+        "actor": "",
+        "hidden_visible": [],
+        "hidden_reviewed": [],
+        **dict.fromkeys(PERSON_COLUMNS, ""),
+    }
+)
 
 # The per-document tables whose rows an entry carries from the parts of a write that make
 # them (a dataset's rows, a hold's kept key and wait, an upload's sealed original), each
@@ -250,8 +279,8 @@ class Entry:
     `content_version`, and a `METADATA` change may carry a new access group; a `RESTORE`
     carries its version's segments and contexts to index them again. `built_from` names the
     (doc_key, content_version) pairs it carries columns from, `rows` the rows of the
-    `CARRIED` tables it writes. `erasure`: a forwarded erasure step, which the writer runs
-    ahead of its queued batches."""
+    `CARRIED` tables it writes. `erasure`: an erasure step's entry (`ERASURE_OPS`), which
+    the writer runs ahead of its queued batches; a `SCRUB` sets person columns alone."""
 
     source_uri: str
     op: Op
@@ -289,8 +318,10 @@ class Entry:
             raise ValueError(f"a {self.op} names the content version it acts on")
         elif self.segments and self.op is not Op.RESTORE:
             raise ValueError("only a write, or a restore that re-indexes, carries segments")
-        if self.erasure != (self.op is Op.ERASE):
-            raise ValueError("an erasure step's entries erase, and only they")
+        if self.erasure != (self.op in ERASURE_OPS):
+            raise ValueError("an erasure step's entries erase or scrub, and only they")
+        if self.op is Op.SCRUB and (not self.head or set(self.head) - set(PERSON_COLUMNS)):
+            raise ValueError("a scrub sets person columns, and only them")
 
     @property
     def doc_key(self) -> bytes:
@@ -395,18 +426,20 @@ def by_document(heads: Iterable[StoredHead]) -> dict[bytes, list[StoredHead]]:
 
 
 def current(heads: Sequence[StoredHead]) -> StoredHead | None:
-    """A document's head: the row its newest batch wrote, of the newer version where a
-    batch wrote two (a new version's `live` row beside the old one's `superseded`). A
-    `withdrawn` row is skipped: it closes a batch that did not land, under a later head
-    version than the acknowledged head it leaves in place. None when there is no row, or
-    when the newest is `taken_back`: a take-back leaves its document with no head, and
-    the version it superseded stays superseded."""
+    """A document's head, as its readers take it: the newest row of its newest content
+    version. A head change acts on the head's version alone, so this is the row its newest
+    batch wrote, but for an erasure step's row of an older version, which leaves the head
+    in place. A `withdrawn` row is skipped: it closes a batch that did not land, under a
+    later head version than the acknowledged head it leaves in place. None when there is
+    no row, or when the newest is `erased` or `taken_back`, as no read serves either: a
+    take-back leaves its document with no head, and the version it superseded stays
+    superseded."""
     head = max(
         (h for h in heads if h.state != WITHDRAWN),
-        key=lambda h: (h.head_version, h.content_version),
+        key=lambda h: (h.content_version, h.head_version),
         default=None,
     )
-    return None if head is None or head.state == TAKEN_BACK else head
+    return None if head is None or head.state in ("erased", TAKEN_BACK) else head
 
 
 def live_revision(heads: Sequence[StoredHead]) -> int:
@@ -417,8 +450,8 @@ def live_revision(heads: Sequence[StoredHead]) -> int:
 
 def _erased(entry: Entry, docs: Mapping[bytes, Sequence[StoredHead]]) -> bool:
     """Whether an erasure removed what `entry` was built on: its own revision or content
-    hash has an erased head, or so does the version it read or one it carries columns
-    from."""
+    hash has an erased head, or so does the version it acts on, the version it read or one
+    it carries columns from."""
     own = docs.get(entry.doc_key, ())
     gone = [h for h in own if h.state == "erased"]
     if entry.revision and any(h.revision == entry.revision for h in gone):
@@ -427,6 +460,8 @@ def _erased(entry: Entry, docs: Mapping[bytes, Sequence[StoredHead]]) -> bool:
     if entry.content_sha256 and entry.content_sha256 in hashes:
         return True
     pairs = list(entry.built_from)
+    if entry.op is not Op.WRITE:
+        pairs.append((entry.doc_key, entry.content_version))
     if entry.over is not None:
         pairs.append((entry.doc_key, entry.over.content_version))
     erased = {
@@ -450,14 +485,12 @@ def check(entries: Sequence[Entry], heads: Iterable[StoredHead]) -> list[Refusal
         # A withdrawn version was never acknowledged, and a taken-back one has no head:
         # only an erasure step acts on either.
         versions = {
-            h.content_version
-            for h in own
-            if h.state not in (WITHDRAWN, TAKEN_BACK) or e.op is Op.ERASE
+            h.content_version for h in own if h.state not in (WITHDRAWN, TAKEN_BACK) or e.erasure
         }
         if e.op is not Op.WRITE and e.content_version not in versions:
             out.append(Refusal.ABSENT)
             continue
-        if e.op is Op.ERASE:
+        if e.op in ERASURE_OPS:
             out.append(None)
             continue
         if _erased(e, docs):
@@ -486,7 +519,7 @@ def held(entry: Entry, heads: Sequence[StoredHead], holds: HeldSet | None) -> Re
     names others. `holds` None: they could not be read, or more were active than a build
     takes, so every document is held. An erasure step and a take-back are not a caller's
     deletion: they are never refused here."""
-    if entry.op in (Op.ERASE, Op.TAKE_BACK, Op.RESTORE):
+    if entry.op in (*ERASURE_OPS, Op.TAKE_BACK, Op.RESTORE):
         return None
     head = current(heads)
     if head is None:

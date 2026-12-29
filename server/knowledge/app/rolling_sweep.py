@@ -616,8 +616,10 @@ async def _decisions(
     behind (`rolling.STAMP_WANTED_KEY`). Whether the step is done
     (docs/architecture/source-governance.md#rolling-sources)."""
     if ns != src.namespace:
-        # No extractor mines a mirrored source (`mining.refusal`): an edge citing its name
-        # in its namespace is another source's, under holds this sweep did not read.
+        # No extractor mines a mirrored source under a window: a per-item rolling one is
+        # refused (`mining.refusal`) and a worker-fed one is held off whatever its switch
+        # (`mining.window_holds`). An edge citing its name in its namespace is another
+        # source's, under holds this sweep did not read.
         if detail.get(rolling.DECISIONS_DONE_KEY) is not True:
             changes[rolling.DECISIONS_DONE_KEY] = True
         return True

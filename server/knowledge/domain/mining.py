@@ -100,6 +100,10 @@ ROLLING_NOT_MINED: Final = (
     "window and a decision in its namespace's mirror would outlive them, so its documents "
     "are not mined."
 )
+WINDOWED_NOT_MINED: Final = (
+    "A per-item source whose terms bound how long its copies are kept would leave "
+    "decisions in its namespace's mirror that outlive them, so its documents are not mined."
+)
 # A document that waits at its revision (its chunks are not searchable yet, its channel's
 # notice is pending, or its own label cannot be stored or read yet) is chosen again after
 # a wait that doubles from the first to the last.
@@ -189,11 +193,15 @@ def switch_of(src: KnowledgeSource, mining_json: str, *, windowed: bool = False)
 def window_holds(src: KnowledgeSource, mining_json: str) -> bool:
     """Whether a window over the copies of `src` holds its switch off: an assigned source
     whose stored switch no admin set (`mining_defaults.SET_BY_ADMIN`), its origin's
-    default included, since the decisions it mines are removed with the window. A native
+    default included, since the decisions it mines are removed with the window; and a
+    per-item assigned source whatever its switch, since its decisions live in the mirror,
+    where the window's purge removes none of them (`WINDOWED_NOT_MINED`). A native
     rolling source mines only once an admin turned mining on for it (`switch_of`). Its
     window, from its terms in force, is the caller's read (`source_windows.window`)."""
+    if not is_assigned(src):
+        return False
     reason = mining_defaults.stored_reason(mining_options(mining_json))
-    return is_assigned(src) and reason != mining_defaults.SET_BY_ADMIN
+    return mines_per_item(src) or reason != mining_defaults.SET_BY_ADMIN
 
 
 def mines(src: KnowledgeSource, mining_json: str, *, windowed: bool = False) -> bool:
