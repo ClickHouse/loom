@@ -5873,9 +5873,9 @@ admin, and one equal to it as the default, which is what the add that confirms a
 notice sends. A source whose documents are never mined (a mirrored one) takes no default,
 stores off and refuses `true` (`BAD_CONFIG`). A rolling Drive source defaults off
 whatever its origin, with reason `rolling`: its decisions are removed with its window, so
-turning it on is an admin's act. The setting is live (`loom settings
-set knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no
-stored source.
+turning it on is an admin's act. The setting is live (`loom settings set
+knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no stored
+source.
 
 A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
 the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the
@@ -6022,9 +6022,10 @@ loom call collection.settings_set org=acme namespace=col-meetings mine_uploads=t
 whose sync block the caller is shown, and null to every other caller: its switch, its
 `origin`, why the switch holds (`default_reason`: `origin_listed`, `origin_not_listed`,
 `rolling`, `set_by_admin`, or empty for a source added before the reason was kept),
-whether it is rolling (`rolling`, left out when it is not), the containers it mines (`select`, each value with the name the source's items show for it), its
-exclusions, its daily budget and whether that is the deployment's, its quiet period and,
-while its switch is on, what it spent in the current UTC day, the documents queued for
+whether it is rolling (`rolling`, left out when it is not), the containers it mines
+(`select`, each value with the name the source's items show for it), its exclusions, its
+daily budget and whether that is the deployment's, its quiet period and, while its switch
+is on, what it spent in the current UTC day, the documents queued for
 the next day's budget and pending, and whether its stored documents are still being
 found (`discovering`); a source whose switch is off answers 0 and false for them, and
 costs no read. A Slack source that mines also answers `pending_notice` while some of its
@@ -6413,13 +6414,14 @@ least 4 days; an add that sends none stores it off with reason `rolling`, whatev
 default the deployment lists, and the entry's `mine_decisions` reads false until an admin
 turns it on. A switch stored true with no such turn, one an attested source took from its
 origin before its terms were withdrawn, mines nothing and reads off with reason
-`rolling`, so the card and the CLI ask before they turn it on. Its decisions, confirmed, pinned or restored ones included, and the rows derived from
-them are then purged with the window: each decision before its copy is a day short of the
-window's end, and one mined before mining was turned on early in the window. A decision
-mined from a copy carries in a tag, `window-expires:<UTC time>`, the earliest end of the
-windows of the copies it rests on, which the next mining of a newer revision moves on.
-Only the extractor writes the tag, a caller's write keeps the stored one, and the row
-takes no expiry from it: the purge goes by the copy's edges.
+`rolling`, so the card and the CLI ask before they turn it on. Its decisions, confirmed,
+pinned or restored ones included, and the rows derived from them are then purged with the
+window: each decision before its copy is a day short of the window's end, and one mined
+before mining was turned on early in the window. A decision mined from a copy carries in a
+tag, `window-expires:<UTC time>`, the earliest end of the windows of the copies it rests
+on, which the next mining of a newer revision moves on. Only the extractor writes the
+tag, a caller's write keeps the stored one, and the row takes no expiry from it: the
+purge goes by the copy's edges.
 `loom decisions extract` refuses a copy of one: only the decision mining worker mines it,
 after it records the copy's revision. A `memory.ask` over a Drive passage is never
 answered from the response cache and stores no precedent, and the curator drafts no
@@ -6431,18 +6433,18 @@ source rolling before the update and not mined yet, an update that also attests 
 included, prints "Decisions from this source are deleted when its window ends, confirmed
 or not, unless an org admin attests the terms." before it sends; at a terminal it then
 asks "Turn on decision mining? [y/N]" and sends nothing on any answer but yes, and off a
-terminal it sends. `list` says so per source, and the window is
-`loom knowledge source update --rolling-days N` and
+terminal it sends. `loom knowledge source list` prints
+`<name>: mining on: decisions purged with the N-day window` for a source mining is on
+for, and the window is `loom knowledge source update --rolling-days N` and
 `--kind-option rolling_rederive=false`; the dashboard's Edit items has **Rolling window
 (days)** and **Re-derive copies within the window** for a shared Drive source, its mining
 switch on a rolling source says that the decisions are purged with the window and asks
-the same before it turns mining on, and a
-source's details show the window, the re-derived count and the copy age. During a
-rolling upgrade a call that sends either option answers 503 `OVERLOADED` until every Loom
-process runs the build that keeps the window, and the clock and the removal start then
-(rules 610 and 616), and turning mining on for a rolling source answers the same until
-every Loom process runs the build that keeps none of its decisions past the window (rule
-1049). How the clock works:
+the same before it turns mining on, and a source's details show the window, the
+re-derived count and the copy age. During a rolling upgrade a call that sends either
+option answers 503 `OVERLOADED` until every Loom process runs the build that keeps the
+window, and the clock and the removal start then (rules 610 and 616), and turning mining
+on for a rolling source answers the same until every Loom process runs the build that
+keeps none of its decisions past the window (rule 1049). How the clock works:
 [rolling sources](../architecture/source-governance.md#rolling-sources).
 
 **Terms attestation.** An org admin who holds the content owner's written permission

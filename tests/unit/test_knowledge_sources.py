@@ -1059,7 +1059,8 @@ def test_an_acknowledged_add_answers_the_acknowledgement_it_stored(
     added = asyncio.run(app.handle_knowledge_source_add(_add(collection_wide_ack=probed.ack_hash)))
     stored = fake.rows[(ORG, NS, "design-decks")].collection_wide_ack
     rule = added.access_rule
-    assert rule is not None and added.applied == []
+    # The rolling Drive source's mining default is the only option it took.
+    assert rule is not None and [a.field for a in added.applied] == ["mine_decisions"]
     assert (rule.acknowledgement, rule.reader_count) == ("ok", 0)
     assert rule.acknowledged_at == datetime.fromisoformat(stored["at"])
 

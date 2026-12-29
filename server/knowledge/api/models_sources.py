@@ -4033,11 +4033,11 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     mine_decisions: bool | None = Field(
         None,
         description="Shared credential only: whether decisions are mined from the source's "
-        "documents; null takes the origin's default (reported in `applied`). A rolling "
-        "gdrive source defaults off whatever its origin, reported in `applied` with reason "
-        "rolling and no setting, and, mined only when sent true with a rolling_days window "
-        "of at least 4 days, has its decisions, confirmed or not, and the rows derived from "
-        "them purged with that window.",
+        "documents; null takes the origin's default (reported in `applied`), off for a "
+        "rolling gdrive source whatever its origin (reason rolling, no setting), and a "
+        "rolling gdrive source, mined only when sent true with a rolling_days window of at "
+        "least 4 days, has its decisions, confirmed or not, and the rows derived from them "
+        "purged with that window.",
     )
     mining: KnowledgeSourceMiningOptions | None = Field(
         None,
