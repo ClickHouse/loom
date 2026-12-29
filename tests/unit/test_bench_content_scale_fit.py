@@ -1,6 +1,7 @@
 """bench/content_scale_fit.py: the shared-slope fit and its bootstrap over queries, a
 figure's interval at one size, the pooling rule for the generator, the planning line's
-raise and the generator's checks. Pure: no server."""
+raise, the generator's checks and the check that two sources share one slope. Pure: no
+server."""
 
 from __future__ import annotations
 
@@ -200,3 +201,14 @@ def test_a_figures_interval_brackets_it_and_leaves_undefined_resamples_out() -> 
     assert fits.interval(one, fits.rows_for_recall(0.5), resamples=200) == (10.0, 10.0)
     with pytest.raises(ValueError, match="undefined in every resample"):
         fits.interval(np.zeros((3, 2, 1)), fits.rows_for_recall(0.5), resamples=20)
+
+
+def _slope(b: float | None, sizes: tuple[float, ...] = SIZES) -> fits.SlopeFit:
+    return fits.SlopeFit("rows", "fit", b=b, points=tuple(("x", n, 1.0) for n in sizes))
+
+
+def test_same_slope_within_the_tolerance_over_the_same_sizes() -> None:
+    assert fits.same_slope(_slope(0.50), _slope(0.54)).verdict == "pass"
+    assert fits.same_slope(_slope(0.50), _slope(0.56)).verdict == "fail"
+    assert fits.same_slope(_slope(0.50), _slope(0.50, sizes=SIZES[:3])).verdict == "fail"
+    assert fits.same_slope(_slope(0.50), _slope(None)).detail == "a source is not fit"
