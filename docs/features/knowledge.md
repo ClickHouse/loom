@@ -781,22 +781,24 @@ sources that use that connection and retire their imported copies, so add the so
 again after reconnecting. A connection that is stored but cannot be used now shows as
 Not usable and offers Disconnect, and Reconnect where the provider is configured, since
 connecting again replaces it the same way. When the provider refuses the consent (you or
-an admin declined, the app is not allowed in your workspace, or the provider does not
-allow the access Loom asks for), the page returns to that provider's row and says
+an admin declined, the app is not allowed in your workspace, or the provider did not
+accept the access Loom asks for), the page returns to that provider's row and says
 `<Provider> refused the connection: <reason>`: the provider's own description, when it
-gave one, with its OAuth error code when it is a registered one, and a short hint for
-the common codes. The reason shows once, on that return, until you leave the page or a
-refresh finds the provider newly connected (a refused reconnect keeps it beside the
-Connected status): Loom does not store it, so a reload no longer shows it. Connections
-belong to your signed-in account in the current organization, independently of the
-namespace selected in the dashboard. The deployment must have that provider's OAuth
-application configured. Connecting an account needs your own sign-in session, since a
-connection holds a credential to another service: signing in to the dashboard starts
-one, with a password or with [single sign-on](../operations/sso.md), and so does
-`loom login`. A minted token, a token opened from a link and a sign-in a proxy supplies
-hold none; with one of those, the page says to sign out and sign in again. An org that
-signs in through its identity provider refuses a password sign-in, so its people connect
-from their single sign-on session.
+gave one, with its OAuth error code when it is a registered one, and a short hint for the
+common codes. When the provider failed (`server_error` or `temporarily_unavailable`), the
+row says `<Provider> could not finish the sign-in: <reason>` and to try again later. The
+reason shows once, on that return, until you leave the page or a refresh finds the
+provider newly connected (a refused reconnect keeps it beside the Connected status): Loom
+does not store it, so a reload no longer shows it. Connections belong to your signed-in
+account in the current organization, independently of the namespace selected in the
+dashboard. The deployment must have that provider's OAuth application configured.
+Connecting an account needs your own sign-in session, since a connection holds a
+credential to another service: signing in to the dashboard starts one, with a password
+or with [single sign-on](../operations/sso.md), and so does `loom login`. A minted
+token, a token opened from a link and a sign-in a proxy supplies hold none; with one of
+those, the page says to sign out and sign in again. An org that signs in through its
+identity provider refuses a password sign-in, so its people connect from their single
+sign-on session.
 
 [`connection.list`](../reference/operations/connection.md#connectionlist) returns a
 `connect_url` that opens this page on the named provider. Browser consent returns to the

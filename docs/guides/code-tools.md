@@ -103,6 +103,54 @@ service (1, `unavailable`), fix invalid input (2, `usage`) or check access
 (3, `refused`). For exit 4 (`unresolved`), leave the question with the host
 for its usual investigation.
 
+## Suggest files for several questions at once
+
+In a trusted Git checkout, `loom lookup batch` can answer several file
+questions from one catalog. It reads regular Git blobs at the commit
+checked out when the command starts. Local edits and untracked files
+are outside that snapshot.
+
+```bash
+loom lookup batch --namespace code-repo --extension .py --json \
+  'Where is parse_record defined?' \
+  'Where is format_record defined?'
+```
+
+Pass up to 32 questions of 1 to 256 printable characters each. Omit
+`--namespace` to use the indexed repository for the checkout's origin.
+Choose a scope small enough for the [source limits](#use-local-source-with-a-file-catalog).
+The command requests declarations and links once. It reads the listed
+sources locally. If the catalog is incomplete, its commit differs from
+HEAD or the sources cannot be checked, the command stops before search.
+
+By default, the questions stay local. Add `--search-misses` to send a
+multiword question to search if the catalog has no suggestion. The search
+can embed the question. It covers the repository even when `--extension`
+limits the catalog and the files the command can print. Repeated
+identical questions share one lookup. A single word or identifier such
+as `parse_record` uses only the catalog in either mode. An unchanged
+file can still carry an older indexed revision. A preview that names a
+different revision can leave the question open.
+
+Each result names the evidence behind the suggestion. Inspect the files
+before drawing a conclusion.
+
+| Basis                         | What to inspect                                                                          |
+| ----------------------------- | ---------------------------------------------------------------------------------------- |
+| `catalog`                     | A local shortlist at the printed commit                                                  |
+| `preview`                     | A shortlist from the live preview                                                        |
+| `indexed_call`, `unique_name` | A possible caller and target in that order. A unique spelling alone cannot prove a call. |
+| `compare`                     | Alternative files with suggested line numbers                                            |
+| `hits`                        | Search hits in rank order when no file stands out                                        |
+| `open`                        | No suggestion. Continue with a separate lookup.                                          |
+
+With `--json`, `results` follows question order. `searched` indicates use of
+live search. For `compare`, each array in `lines` gives one-based line
+numbers for the corresponding path in `files`. The command prints neither
+the question nor source text. Exit 4 means the catalog was unavailable or
+at least one question stayed open. A batch with suggestions can still
+miss relevant files.
+
 ## Find files with the Python code tool
 
 The Python code tool requests one file preview for a question such as

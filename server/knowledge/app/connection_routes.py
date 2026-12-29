@@ -28,7 +28,7 @@ router = APIRouter()
 
 # The dashboard's Connected accounts page, where a browser's callback returns.
 _PAGE = "/settings/connected-accounts"
-# Read and cleared by that page's first load: a refusal shown once, on its provider's row.
+# Read by that page's list and cleared once it mounts: a refusal shown once, on its provider's row.
 REFUSAL_COOKIE = "loom_connection_refusal"
 _REFUSAL_COOKIE_TTL = 120  # not a setting: the redirect it rides is followed at once
 
