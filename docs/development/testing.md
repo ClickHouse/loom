@@ -168,9 +168,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   through httpx declares itself. In a process a test starts, a plain httpx client sends
   `DECLARED` as its headers, and an SDK client binds a session protection family and
   declares through the SDK's option (`declare_session_protection`,
-  `declareSessionProtection`). A call of a transport's function with no request around it
-  runs inside `declared_request()`. Once a mirror exists the deployment refuses every
-  undeclared session-content call ([the session
+  `declareSessionProtection`, `DeclareSessionProtection`). A call of a server function
+  that reads the request's declaration, with no request around it, runs inside
+  `declared_request()`. Once a mirror exists the deployment refuses every undeclared
+  session-content call ([the session
   rule](../architecture/document-sources.md#the-session-rule)), and any test may run after
   one made a mirror. A test of an undeclared client says so: the `undeclared` mark for a
   whole case or file, which also drops `LOOM_SESSION_PROTECTION` from a command's

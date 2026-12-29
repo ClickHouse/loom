@@ -1031,7 +1031,14 @@ flowchart TD
   both kinds of row and reads the `args` and the identity columns of every row of the
   org, and the step's `rows_affected` counts both. The count before the mutation reads
   them too, so it runs under the DDL statement deadline, `LOOM_CH_TIMEOUT_DDL_S`, and
-  under the read deadline when that is 0.
+  under the read deadline when that is 0. A user erasure also deletes rows of
+  `loom.subject_last_seen`, which holds the time of the newest call of each subject of
+  the org: the row whose `subject` is `user:<id>` and each row whose `subject` does not
+  start with `user:` and is, in any letter case, a spelling that names the user and
+  nobody else (the list above). Its step, `subject_last_seen.delete`, runs before the
+  user's aliases are deleted, while the list still holds them, and its `rows_affected`
+  counts the rows it deletes. A call made after the step by the user, or for them,
+  writes a new row.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for at most
   `LOOM_MENTOR_TTL_SECONDS`, built from the deployment's read of the agent

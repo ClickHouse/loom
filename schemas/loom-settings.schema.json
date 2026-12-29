@@ -3328,6 +3328,13 @@
           "type": "integer",
           "description": "Seconds one compaction pass of content shards may run (docs/architecture/content-shards.md#the-compaction-pass); a shard it leaves midway is compacted again by the next pass."
         },
+        "content_embed_backlog_pause_hours": {
+          "default": 6.0,
+          "exclusiveMinimum": 0,
+          "maximum": 168,
+          "type": "number",
+          "description": "Hours of its drain share an org's queued chunks may hold before a sync turn of its sources in content namespaces pauses (docs/architecture/content-shards.md#backpressure)."
+        },
         "content_embed_budget_read_seconds": {
           "default": 60.0,
           "exclusiveMinimum": 0,
@@ -3361,7 +3368,7 @@
           "maximum": 3600,
           "minimum": 30,
           "type": "integer",
-          "description": "Seconds one embedding drain pass may run: each shard's turn takes an even share of what is left."
+          "description": "Seconds one embedding drain pass may run: each shard's turn takes an even share of what is left. A sync turn's backpressure leaves out an org's backlog on a shard read over less (docs/architecture/content-shards.md#backpressure)."
         },
         "content_embed_drain_quantum_tokens": {
           "default": 8192,
@@ -3422,6 +3429,13 @@
           "minimum": 0,
           "type": "integer",
           "description": "Code rows a namespace's slice of a shard holds under a model before it is trained into IVF lists, read at each batch; a search scans every code row of a slice at or below it and probes the lists of a larger one, read at each search (docs/architecture/content-shards.md#training). Its rule: the largest count whose exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at least 0.995. The default is an estimate of it."
+        },
+        "content_extract_backlog_pause_hours": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "maximum": 168,
+          "type": "number",
+          "description": "Hours an org's oldest open extraction job (an upload or a transcription) may wait before a sync turn of its sources in content namespaces pauses."
         },
         "content_glossary_names_max": {
           "default": 8,
@@ -3600,12 +3614,31 @@
           "type": "number",
           "description": "How many of its class's budgets old a plan or term statistics read another content search started may be for a search to join it; an older one may have stalled, so the search sends its own (docs/architecture/content-shards.md#a-content-search)."
         },
+        "content_source_feed_changes_per_turn": {
+          "default": 10000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Changes one turn of a Drive source in a content namespace reads from its change list, up to the page that passes it; the next turn reads on from where it stopped."
+        },
+        "content_source_reconcile_query_files": {
+          "default": 5000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Files past which one query of a reconciliation turn of a Drive source in a content namespace is cut, at the first page whose files then hold more than one stamp; the next turn lists on from where it stopped (docs/architecture/content-shards.md#change-feeds)."
+        },
         "content_stage_floor_share": {
           "default": 0.5,
           "exclusiveMinimum": 0,
           "maximum": 1,
           "type": "number",
           "description": "The least share of the time left that a content search's stage keeps once it starts, whatever the later stages' p99s set aside: those come only from stages that ran, so without it a slow spell would leave a stage no time and its times would never fall (docs/architecture/content-shards.md#a-content-search). A stage keeps this share alone while a later stage is not timed yet, so it is above 0. An estimate until each stage's share of the deadline is measured."
+        },
+        "content_sync_org_turns": {
+          "default": 4,
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Sync turns of one org's sources in content namespaces that the cell runs at once; `knowledge_source_sync_concurrency` stays the cap of one process."
         },
         "content_training_check_seconds": {
           "default": 600.0,

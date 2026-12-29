@@ -362,7 +362,7 @@ describe("the Catalogue tab", () => {
 
   // Fails when an admin whose answer came without lint, on a tab whose only card is a
   // composite read, is not told why the composite reads' changes are hidden, is told about
-  // lint findings, or is offered those changes.
+  // lint findings, or is offered those changes, or a viewer is shown either notice.
   it.each(["namespace", "collection"] as const)(
     "says the admin actions are hidden on a composite-only tab (%s)",
     async (noun) => {
@@ -373,6 +373,12 @@ describe("the Catalogue tab", () => {
       expect(screen.queryByText(lintAdminOnly(noun))).toBeNull();
       expect(within(section).queryByRole("button", { name: "Add from file" })).toBeNull();
       expect(await axeViolations(baseElement)).toEqual([]);
+      cleanup();
+      answers = [page({ ...COMPOSITE_ONLY, ignored_args: ["lint"] })];
+      show(false, null, noun);
+      expect(await screen.findByRole("region", { name: "Composite reads" }, WAIT)).toBeInTheDocument();
+      expect(screen.queryByText(actionsAdminOnly(noun))).toBeNull();
+      expect(screen.queryByText(lintAdminOnly(noun))).toBeNull();
     },
   );
 

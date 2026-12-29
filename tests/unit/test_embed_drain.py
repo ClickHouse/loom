@@ -10,11 +10,13 @@ each chunk is sent once and lands under every model in one call, and its namespa
 are settled before the next namespace's call; each call's tokens are metered as it returns;
 an input refused as too long is that chunk's alone; a dropped vector takes its count back; a
 chunk queued under a model or an id its cached row does not name is decided on a fresh read,
-and one of an id a namespace erasure retired is deleted unsent; a model this process cannot
-embed with, a writer's batch still landing, an org whose model calls are held and an org
-past its daily budget or whose spend cannot be read hold no other chunk back; an embedder
-that fails leaves every unsent row queued.
-tests/integration/test_embed_drain_pg.py runs the statements on a shard and Postgres."""
+and one of an id a namespace erasure retired is deleted unsent; the settled rows metered are
+the org's backlog, the writer's rows under the serving model or, while this process cannot
+embed that model, under the model a switch moves to; a model this process cannot embed with,
+a writer's batch still landing, an org whose model calls are held and an org past its daily
+budget or whose spend cannot be read hold no other chunk back; an embedder that fails leaves
+every unsent row queued. tests/integration/test_embed_drain_pg.py runs the statements on a
+shard and Postgres."""
 
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ import itertools
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Collection, Iterable, Iterator, Mapping, Sequence
+from datetime import datetime, tzinfo
 from typing import Any
 
 import pytest
@@ -379,6 +382,16 @@ class _World:
             key = (org_id, at, ns_id, doc_key, content_version, chunk, model)
             self.queue[(org_id, 0, *key[2:])] = self.queue.pop(key)
 
+    async def count_beside(
+        self,
+        _client: Any,
+        org_id: int,
+        ns_id: int,
+        rows: Sequence[tuple[int, bytes, int, int, str]],
+        model: str,
+    ) -> int:
+        return len({r[:4] for r in rows if (org_id, r[0], ns_id, *r[1:4], model) in self.queue})
+
     def parked(self) -> list[QueueRow]:
         return [r for r in self.queue if r[1] == 0]
 
@@ -451,8 +464,14 @@ def failures(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch, base: _Base) -> Iterator[_World]:
     w = _World()
-    for name in ("next_org", "segments", "settle", "park", "meter", "spent"):
+    for name in ("next_org", "segments", "settle", "park", "meter", "spent", "count_beside"):
         monkeypatch.setattr(store, name, getattr(w, name))
+    # The served model is `_Base`'s, so the settings refuse CANNOT alone, as `embedder`
+    # does.
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    monkeypatch.setattr(settings, "embedding_model", "m")
+    monkeypatch.setattr(settings, "embedding_dim", 8)
+    monkeypatch.setattr(settings, "content_embedding_provider", "")
     monkeypatch.setattr(source_keys, "read_org_keys", w.read_org_keys)
     monkeypatch.setattr(content_directory, "resolve", w.resolve)
     monkeypatch.setattr(content_directory, "forget", w.forget)
@@ -493,9 +512,18 @@ def world(monkeypatch: pytest.MonkeyPatch, base: _Base) -> Iterator[_World]:
         embed_controls.clear_controls(org)
 
 
+class _At(datetime):
+    """A clock that reads 10:17:42 UTC."""
+
+    @classmethod
+    def now(cls, tz: tzinfo | None = None) -> _At:
+        return cls(2026, 1, 2, 10, 17, 42, 123456, tzinfo=tz)
+
+
 async def test_each_chunk_is_sent_once_and_lands_under_both_models_of_a_switch_in_one_call(
-    world: _World, base: _Base
+    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(content_metering, "datetime", _At)
     world.place(ACME, "team", 11, SERVING, NEW)
     version = world.write("acme", "team", "doc://a", ["one two three", "four five"])
     result = await embed_drain.drain([1])
@@ -515,16 +543,39 @@ async def test_each_chunk_is_sent_once_and_lands_under_both_models_of_a_switch_i
         assert v.input_hmac == cs.input_digest(world.documents[version], text)
         assert len(v.values) == (4 if v.model == SERVING else 2)
     assert world.queue == {}
-    # The tokens it sent, by namespace and provider model, in the hour it sent them; a
-    # landed vector's count is the writer's.
-    [tokens] = world.metering
+    # The tokens it sent, by namespace and provider model, in the hour it sent them, and the
+    # queue rows it settled under the serving model, its org's share of the drain, in the
+    # minute it settled them; a landed vector's count is the writer's.
+    tokens, settled = world.metering
     assert (tokens["metric"], tokens["value"], tokens["ns_id"], tokens["namespace"]) == (
         store.tokens_metric("m"),
         9,
         11,
         "team",
     )
-    assert tokens["hour"] != content_metering.COUNT_HOUR
+    assert (settled["metric"], settled["value"], settled["ns_id"], settled["org"]) == (
+        store.SETTLED_METRIC,
+        2,
+        11,
+        "acme",
+    )
+    assert tokens["hour"] == datetime(2026, 1, 2, 10)
+    assert settled["hour"] == datetime(2026, 1, 2, 10, 17)
+
+
+async def test_a_switchs_backfill_lands_and_meters_no_settled_row(
+    world: _World, base: _Base
+) -> None:
+    """A chunk queued under the new model alone, as a switch's backfill queues one, is
+    embedded and lands, and the org's backlog share counts only the writer's row under the
+    serving model."""
+    world.place(ACME, "team", 11, SERVING, NEW)
+    world.write("acme", "team", "doc://old", ["served before the switch"], models=[NEW])
+    world.write("acme", "team", "doc://new", ["written during it"])
+    result = await embed_drain.drain([1])
+    assert result.landed == 3 and world.queue == {}
+    settled = [r["value"] for r in world.metering if r["metric"] == store.SETTLED_METRIC]
+    assert settled == [1]
 
 
 async def test_a_version_that_ended_after_it_was_queued_is_neither_opened_nor_sent(
@@ -896,7 +947,9 @@ async def test_each_calls_tokens_are_metered_and_charged_as_it_returns(
     tokens = len(world.texts[acme][0].split())
     assert (result.landed, result.tokens) == (1, tokens)
     assert [k[0] for k in world.queue] == [8]
-    assert [(r["org_id"], r["value"]) for r in world.metering] == [(7, tokens)]
+    # Acme's tokens, then its one settled queue row; globex's queued chunk meters neither.
+    assert [(r["org_id"], r["value"]) for r in world.metering] == [(7, tokens), (7, 1)]
+    assert world.metering[1]["metric"] == store.SETTLED_METRIC
     spend = embed_drain._spend.get(("acme", embed_drain._today()))
     assert spend is not None and spend.sent == tokens
     assert failures == ["content embedder"]
@@ -917,6 +970,23 @@ async def test_a_model_this_process_cannot_embed_with_holds_no_other_chunk_back(
     assert len(world.submitted) == 1
 
 
+async def test_a_switch_from_a_model_this_process_cannot_embed_meters_the_writes_it_lands(
+    world: _World, base: _Base
+) -> None:
+    """The serving model's rows wait for the switch's flip. The writer's rows under the new
+    model, each beside one under the serving model, are the org's backlog, so the settled
+    rows metered are theirs; a backfill row under the new model alone is not."""
+    world.place(ACME, "team", 11, CANNOT, NEW)
+    world.write("acme", "team", "doc://old", ["served before the switch"], models=[NEW])
+    world.write("acme", "team", "doc://new", ["written during it", "and after"])
+    result = await embed_drain.drain([1])
+    assert result.landed == 3
+    assert [v.model for _, vs in world.submitted for v in vs] == [NEW] * 3
+    assert sorted(k[6] for k in world.queue) == [CANNOT, CANNOT]
+    settled = [r["value"] for r in world.metering if r["metric"] == store.SETTLED_METRIC]
+    assert settled == [2]
+
+
 async def test_a_queued_model_the_namespace_no_longer_embeds_with_is_deleted_unsent(
     world: _World, base: _Base
 ) -> None:
@@ -924,6 +994,8 @@ async def test_a_queued_model_the_namespace_no_longer_embeds_with_is_deleted_uns
     world.write("acme", "team", "doc://a", ["words"], models=["prefix:4:retired"])
     result = await embed_drain.drain([1])
     assert result.embedded == 0 and base.calls == [] and world.queue == {}
+    # No tokens, and no settled row: a row under a model the namespace does not serve is no
+    # backlog's.
     assert world.metering == []
     # Decided on the org's rows read again, not on this process's cache.
     assert world.forgotten == ["acme"]
