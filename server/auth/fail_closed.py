@@ -15,12 +15,10 @@ from typing import Any
 
 from server.core import request_work
 from server.core.background import bounded_gather, close_unstarted
-from server.core.request_work import note_unreadable as note_unreadable
 
-# One note for every layer: `note_unreadable` and its flag, `request_work.unreadable_read`,
-# live in `request_work`, so a read below the auth layer notes a failure too
-# (`public_grants.serves`). The auth layer's checks call it from here and read the flag
-# through `request_work` at each call, so a replaced flag is the one every layer reads.
+# `note_unreadable` and its flag live in `request_work`, so a read below the auth layer notes a
+# failure too (`public_grants.serves`); the flag is read there at each call, never by a second name.
+from server.core.request_work import note_unreadable as note_unreadable
 
 
 class _Heard:
