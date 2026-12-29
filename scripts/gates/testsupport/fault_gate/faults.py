@@ -58,6 +58,8 @@ class Runner:
             "unproven": [],
         }
         self.marks: list[tuple[str, str, float]] = []
+        # When a fault's outage ended, where that is before its heal (Step.restores).
+        self.restored: dict[str, float] = {}
         self.deleted: set[str] = set()
         self.background: list[asyncio.Task[Any]] = []
         self.bursts = 0
@@ -121,6 +123,8 @@ class Runner:
             if step.opens:
                 self.marks.append((step.opens, "open", time.time()))
                 await self.opened(step.opens)
+            if step.restores:
+                self.restored[step.restores] = time.time()
             await getattr(self, step.name)(**step.args)
             if step.closes:
                 self.marks.append((step.closes, "heal", time.time()))
@@ -131,10 +135,14 @@ class Runner:
         if phase.budget_min and took > phase.budget_min:
             self.report["overruns"].append(f"{phase.name}: {took:.1f} min of {phase.budget_min}")
 
+    def judge_faults(self) -> None:
+        """Once the run ended: what its faults did not test goes in the report."""
+        found = unproven(self.marks, self.restored, self.wl.ledger.writes, self.wl.judged)
+        self.report["unproven"] += found
+
     def exit_code(self) -> int:
         """The finished run's exit code: 1 for a violation, a phase past its budget or a fault
-        that proved nothing."""
-        self.report["unproven"] += unproven(stop_times_of(self), len(self.wl.judged))
+        that proved nothing (`judge_faults`)."""
         violations = any(o["violations"] for o in self.report["oracles"])
         return int(bool(violations or self.report["overruns"] or self.report["unproven"]))
 
@@ -905,23 +913,34 @@ def stop_times(
     return out
 
 
-def stop_times_of(runner: Runner) -> dict[str, Any]:
-    ledger = runner.wl.ledger
-    return stop_times(runner.marks, ledger.writes, ledger.erasures, runner.wl.judged)
-
-
-def unproven(met: Mapping[str, Mapping[str, Any]], judged: int) -> list[str]:
-    """What a run without a violation still did not test: a fault (`stop_times`) every write
-    of which was refused or that met none, and a run that judged no read of a key for its
+def unproven(
+    marks: Sequence[tuple[str, str, float]],
+    restored: Mapping[str, float],
+    writes: Sequence[oracle.Write],
+    judged: Sequence[float],
+) -> list[str]:
+    """What a run without a violation still did not test: a fault that met no write before its
+    outage ended (`restored`, or its heal), and a run that judged no read of a key for its
     version (`judged`). F2.drop is left out: `wait_dropped` reports one no insert met, and it
     heals at that insert, so few writes fall in it. Reads are counted over the run, since a
     fault can refuse every read."""
-    out = [
-        f"{fault}: no write was acknowledged or left unknown while it held"
-        for fault, m in met.items()
-        if fault != "F2.drop" and not m["acknowledged"] + m["unknown_outcome"]
-    ]
+    opened = {f: t for f, kind, t in marks if kind == "open"}
+    out = []
+    for fault, kind, healed in marks:
+        if kind != "heal" or fault not in opened or fault == "F2.drop":
+            continue
+        start, end = opened[fault], restored.get(fault, healed)
+        if not any(_met(w, start, end) for w in writes):
+            out.append(f"{fault}: every write was refused while it held, or none was sent")
     return out if judged else [*out, "no read of a key owed an acknowledged version"]
+
+
+def _met(w: oracle.Write, start: float, end: float) -> bool:
+    """Whether a fault that held from `start` to `end` met `w` in progress: a server took it,
+    or it was open as the fault began and failed. One sent later and refused met nothing."""
+    if w.sent > end or w.answered < start:
+        return False
+    return w.acknowledged() or w.lost or (w.sent <= start and w.status >= 500)
 
 
 def write_artifact(path: Path, runner: Runner) -> None:
@@ -930,10 +949,11 @@ def write_artifact(path: Path, runner: Runner) -> None:
     would show it."""
     import json
 
-    failed = [a for a in runner.wl.ledger.other if a.get("failed")]
+    ledger = runner.wl.ledger
+    failed = [a for a in ledger.other if a.get("failed")]
     report = {
         **runner.report,
-        "stop_times": stop_times_of(runner),
+        "stop_times": stop_times(runner.marks, ledger.writes, ledger.erasures, runner.wl.judged),
         "erasure_requests_failed": failed,
     }
     path.write_text(json.dumps(report, indent=2, default=str))

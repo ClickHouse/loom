@@ -162,12 +162,15 @@ def gate_env(profile: str) -> dict[str, str]:
 class Step:
     """One step of a phase, run in order at `at_s` seconds from the phase's start or later
     (0: as soon as the step before it ends). `opens` names the fault it starts, `closes` the
-    fault it heals; `after` names an event the step waits for first."""
+    fault it heals. `restores` names the fault whose outage this step ends, where its heal
+    is a later step that waits for the recovery; `after` names an event the step waits for
+    first."""
 
     name: str
     at_s: float = 0.0
     opens: str = ""
     closes: str = ""
+    restores: str = ""
     after: str = ""
     args: Mapping[str, Any] = field(default_factory=dict)
 
@@ -217,7 +220,7 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
                 Step("kill_primary", 16, opens="F1a"),
                 Step("promote"),
                 Step("switch_pg"),
-                Step("rebuild_standby", closes="F1a"),
+                Step("rebuild_standby", restores="F1a", closes="F1a"),
             ),
         ),
         Phase(
@@ -341,7 +344,7 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
                 Step("wait_caught_up", closes="F8a", args={"fault": "F8a"}),
                 _burst(150),
                 Step("kill_both_replicas", 150, opens="F8b"),
-                Step("start_both_replicas", 180),
+                Step("start_both_replicas", 180, restores="F8b"),
                 Step("wait_caught_up", closes="F8b", args={"fault": "F8b"}),
             ),
         ),

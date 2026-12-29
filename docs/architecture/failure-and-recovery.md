@@ -1802,15 +1802,15 @@ The gate passes on zero violations of these checks:
 - **No lost acknowledged write.** A write answered 2xx, or 503 `PUBLICATION_PENDING` with
   `committed: true`, reads back after the writers stop, unless a later acknowledged write, a
   covering erasure or the org's deletion removed it. A write of unknown outcome is wholly
-  present or wholly absent, and one its client gave up on may land after a later one for as
-  long as a server may still start it (600 s) and its insert's bound; the last of a
-  document's revisions is not told apart from such a one. During a fault a read of a key
-  returns the version acknowledged before it began or a later one, or reports the shortfall
-  in its `coverage` or `degraded`. After the writers stop a keyed `memory.search` finds each
-  of a sample of the keys, and of the writes answered within 60 s of a fault, within 60 s of
-  the first search answered; searches refused for 120 s on end fail the check too. A write
-  answered `pending` has 120 s more: a fault can lose the step that stores its search
-  document ([a verdict reached after the
+  present or wholly absent, and one whose client or proxy stopped waiting may land after a
+  later one for as long as a server may still start it (600 s) and its insert's bound; the
+  last of a document's revisions is not told apart from such a one. During a fault a read of
+  a key returns the version acknowledged before it began or a later one, or reports the
+  shortfall in its `coverage` or `degraded`. After the writers stop a keyed `memory.search`
+  finds each of a sample of the keys, and of the writes answered within 60 s of a fault,
+  within 60 s of the first search answered; searches refused for 120 s on end fail the check
+  too. A write answered `pending` has 120 s more: a fault can lose the step that stores its
+  search document ([a verdict reached after the
   answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)),
   and the embedding worker takes its row (by its orphan scan, or by filling a revision's
   stub once its hold ends) once it is 90 s old, the grace the gate's servers run with, on a
@@ -1857,11 +1857,12 @@ for it that a server took only after its heal or never, each contended erasure's
 status at the kill and the writes that saga met, the failover rebuild and reconcile times,
 and the copies of an erased write found outside the erasure's scope.
 
-A run that tested too little fails too (`unproven` in the report): a fault during which no
-write was acknowledged or left with an unknown outcome, or a run in which no read of a key
-owed an acknowledged version. F2's dropped answer is judged by whether an insert met it
-instead. A fault can refuse every read, so the reads judged during each fault are
-reported, not gated.
+A run that tested too little fails too (`unproven` in the report): a fault that met no
+write in progress, or a run in which no read of a key owed an acknowledged version. A
+fault met a write that was open as it began, or that was acknowledged or left with an
+unknown outcome before its outage ended; a later one it only refused does not count. F2's
+dropped answer is judged by whether an insert met it instead. A fault can refuse every
+read, so the reads judged during each fault are reported, not gated.
 
 `census.py` holds one row per mechanism: what it protects, its code anchors, the tests that
 already cover it and the gate's cases in each profile that covers it.

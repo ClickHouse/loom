@@ -66,7 +66,9 @@ def test_the_first_request_gets_a_token_on_a_host_booted_minutes_ago(
     assert len(writers | {tokens.get("fg-a"), token}) == 4
 
 
-@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.PoolTimeout, httpx.ReadError])
+@pytest.mark.parametrize(
+    "error", [httpx.ConnectError, httpx.PoolTimeout, httpx.ReadError, httpx.ReadTimeout]
+)
 async def test_an_answer_that_never_came_names_the_client_exception(
     error: type[httpx.TransportError],
 ) -> None:
@@ -77,7 +79,9 @@ async def test_an_answer_that_never_came_names_the_client_exception(
     client.http = httpx.AsyncClient(transport=httpx.MockTransport(refuse))
     answer = await client.call("http://cell", "memory.set", {}, org="fg-a")
     await client.close()
-    assert answer.unknown and answer.unsent == (error is not httpx.ReadError)
+    assert answer.unknown
+    assert answer.unsent == (error in (httpx.ConnectError, httpx.PoolTimeout))
+    assert answer.timed_out == (error is httpx.ReadTimeout)
     assert str(answer) == f"0 CONNECTION ({error.__name__}: refused)"
     assert str(Answer(503, None, "BACKEND_UNAVAILABLE")) == "503 BACKEND_UNAVAILABLE"
 
@@ -85,9 +89,12 @@ async def test_an_answer_that_never_came_names_the_client_exception(
 @pytest.mark.parametrize(
     ("a", "given_up", "lost", "for_good"),
     [
-        (Answer(0, None, unknown=True), True, True, False),
+        (Answer(0, None, unknown=True, timed_out=True), True, True, False),
+        # A connection a kill cut: no process is left to land it.
+        (Answer(0, None, unknown=True), False, True, False),
         (Answer(0, None, unknown=True, unsent=True), False, False, False),
         (Answer(504, None), True, True, False),
+        (Answer(504, None, "REQUEST_DEADLINE"), False, True, False),
         (Answer(500, None), False, True, False),
         (Answer(503, None), False, False, False),
         (Answer(503, None, unknown=True), False, True, False),
@@ -215,6 +222,24 @@ async def test_a_quiet_erasure_stops_a_write_when_it_holds_what_the_write_stores
         erasure = Erasure(1, scope, "fg-a", value, math.inf)
         load.ledger.erasures[:] = [erasure]
         assert {erasure.holds(w) for w in stored} == {load.blocked(op)}, scope
+
+
+async def test_the_ledger_keeps_what_an_answer_leaves_open(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    answers = [Answer(0, None, unknown=True, timed_out=True), Answer(0, None, unknown=True)]
+    answers += [Answer(503, None, "OVERLOADED"), Answer(200, {})]
+
+    async def answer(*_: Any, **__: Any) -> Answer:
+        return answers[len(load.ledger.writes)]
+
+    monkeypatch.setattr(load.client, "call", answer)
+    for _ in answers:
+        await load.write(Op("knowledge.upsert", "fg-a", "ns-1", "u-1", "s-1", "k-1"))
+    await load.client.close()
+    kept = [(w.given_up, w.lost) for w in load.ledger.writes]
+    assert kept == [(True, True), (False, True), (False, False), (False, False)]
 
 
 @pytest.mark.parametrize("name", ["memory.set", "memory.bulk_set", "knowledge.upsert"])

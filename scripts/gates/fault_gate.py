@@ -103,6 +103,7 @@ async def _hosted(out: Path, run_id: str, seed: int, rung: rungs.Rung) -> int:
             if not limit.expired():
                 raise
             runner.report["overruns"].append(f"the run passed its {rung.job_timeout_min.value} min")
+        runner.judge_faults()
         code = runner.exit_code()
         runner.report["elapsed_min"] = round((time.monotonic() - start) / 60, 1)
     except (GateError, subprocess.TimeoutExpired) as e:
@@ -333,6 +334,7 @@ async def _main(
             code = 1 if problems else 0
         else:
             await _run(runner, phases)
+            runner.judge_faults()
             code = runner.exit_code()
         runner.report["elapsed_min"] = round((time.monotonic() - start) / 60, 1)
     except (GateError, subprocess.TimeoutExpired) as e:

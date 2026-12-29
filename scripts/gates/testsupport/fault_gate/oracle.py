@@ -429,7 +429,7 @@ def invariant_1(
     heads = snapshot.pg_heads if two_stores else snapshot.ch_heads[0]
     for ident, ws in by_ident.items():
         _memory_key(ident, ws, readback, heads.get(ident), erasures, deleted, report)
-    _elsewhere(writes, readback, erasures, deleted, report)
+    _elsewhere(writes, readback, by_ident, erasures, deleted, report)
     _unknown_requests(writes, readback, by_ident, erasures, deleted, report)
     _documents(writes, docs, erasures, deleted, report)
     for w in writes:
@@ -502,6 +502,7 @@ def _overwritten(ident: Ident, w: Write, writes: Sequence[Write]) -> bool:
 def _elsewhere(
     writes: Sequence[Write],
     readback: Mapping[Ident, ReadBack],
+    by_ident: Mapping[Ident, list[Write]],
     erasures: Sequence[Erasure],
     deleted: set[str],
     report: Report,
@@ -523,6 +524,13 @@ def _elsewhere(
         report.notes.append(f"{request_ref(w)} kept at {candidates}")
         idents = [w.ident(k) for k in candidates]
         if any(_overwritten(i, w, writes) for i in idents):
+            continue
+        # A write to that key still open when `w` was sent may have landed on it since.
+        if any(
+            u.sentinel in readback.get(i, ReadBack(False)).sentinels
+            for i in idents
+            for u in open_after(by_ident.get(i, ()), w)
+        ):
             continue
         if not any(w.sentinel in readback.get(i, ReadBack(False)).sentinels for i in idents):
             report.add(

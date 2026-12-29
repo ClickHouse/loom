@@ -301,6 +301,14 @@ def test_a_document_holds_any_revision_still_open_when_the_last_was_sent() -> No
     _passes(world)
     world.writes.append(doc(32, 80.0, 80.3))
     _fails(world, "I1", "request 32")
+    # One whose client gave up may commit until a server's deadline; one a kill cut may not.
+    cut = doc(33, 70.0, 70.5)
+    cut.status = 0
+    world.writes.append(cut)
+    world.docs[(A, NS, uri)] = ReadBack(True, sentinels=(cut.sentinel,))
+    _fails(world, "I1", "request 32")
+    cut.given_up = True
+    _passes(world)
 
 
 def test_a_turn_that_stored_nothing_is_no_write() -> None:
@@ -328,6 +336,17 @@ def test_a_merge_whose_content_is_not_at_its_key_fails_and_one_found_there_passe
     world.readback[_ident("k-2")] = replace(
         world.readback[_ident("k-2")], sentinels=("fg:fg-a:2", merge.sentinel)
     )
+    _passes(world)
+
+
+def test_a_write_given_up_on_may_land_over_a_merge() -> None:
+    world = _world()
+    merge = _set(4, "k-9", at=80.0, verdict="merge", merged_into="k-3", version=0, memory_id="")
+    slow = _set(3, "k-3", at=0.0, answered=60.0, status=0, version=0, memory_id="")
+    world.writes += [slow, merge]
+    world.stored(slow, version=90_000_000_000)
+    _fails(world, "I1", "request 4")
+    slow.given_up = True
     _passes(world)
 
 

@@ -35,9 +35,8 @@ AGENT = "fg"
 PERSON = ("Ana Ruiz", "ana.ruiz@example.com")
 OTHER = ("Ben Ortiz", "ben.ortiz@example.com")
 REQUESTER = "fault-gate"
-# Over every org. At 20 of each a runner's four CPUs were overloaded: the servers refused
-# nearly every request, so the run acknowledged fewer writes, not more. One of each leaves
-# room for a fault's catch-up and the searches `Workload._probe` adds once erasures complete.
+# Over every org: what a runner's four CPUs answer with room for a fault's catch-up and the
+# searches `Workload._probe` adds once erasures complete. Past it the servers refuse writes.
 WRITES_PER_S = 1.0
 READS_PER_S = 1.0
 # Requests one org may have in flight, so a stalled store does not pile up thousands.
@@ -93,6 +92,8 @@ class Answer:
     error: str = ""
     # The request never left the client, so no server has it.
     unsent: bool = False
+    # The client stopped waiting for an answer to a request it had sent.
+    timed_out: bool = False
     # The server says the same request can succeed later, whatever the status.
     retryable: bool = False
 
@@ -103,8 +104,10 @@ class Answer:
 
     @property
     def given_up(self) -> bool:
-        """Whether the client or a proxy stopped waiting, so a server may still run the call."""
-        return self.status in (0, 504) and not self.unsent
+        """Whether the client or a proxy stopped waiting, so a server may still run the call. A
+        504 of Loom's own has a code: its handler has ended. So has the process behind a cut
+        connection, which the gate's kills are."""
+        return self.timed_out or (self.status == 504 and not self.code)
 
     @property
     def lost(self) -> bool:
@@ -195,6 +198,7 @@ class Client:
                 unknown=True,
                 error=f"{type(e).__name__}: {e}",
                 unsent=isinstance(e, _NEVER_SENT),
+                timed_out=isinstance(e, httpx.TimeoutException) and not isinstance(e, _NEVER_SENT),
             )
         try:
             data = r.json()

@@ -118,34 +118,40 @@ def test_a_replica_short_of_the_only_entry_of_a_log_is_behind() -> None:
 
 
 def test_a_run_fails_on_a_fault_no_write_met_and_on_no_judged_read() -> None:
-    marks = [
-        ("F1a", "open", 10.0),
-        ("F1a", "heal", 20.0),
-        ("F3", "open", 30.0),
-        ("F3", "heal", 40.0),
-    ]
-    marks += [("F2.drop", "open", 50.0), ("F2.drop", "heal", 50.1)]
-    # An answer of unknown outcome is a write the fault met; a refusal is none, nor is a
-    # request no server received.
+    marks = [("F1a", "open", 10.0), ("F1a", "heal", 20.0), ("F3", "open", 30.0)]
+    marks += [("F3", "heal", 40.0), ("F2.drop", "open", 50.0), ("F2.drop", "heal", 50.1)]
+    # An answer that never came is a write the fault met; a refusal is none, nor is a request
+    # no server received.
     writes = [_write(1, 12.0, 0), _write(2, 32.0, 429), _write(4, 33.0, 503)]
     writes.append(_write(5, 34.0, 0, lost=False))
-    met = stop_times(marks, writes, [], [])
-    assert (met["F3"]["unknown_outcome"], met["F3"]["refused"]) == (0, 3)
-    unmet = "F3: no write was acknowledged or left unknown while it held"
-    assert unproven(met, 1) == [unmet]
-    assert unproven(met, 0) == [unmet, "no read of a key owed an acknowledged version"]
+    met = stop_times(marks, writes, [], [])["F3"]
+    assert (met["unknown_outcome"], met["refused"]) == (0, 3)
+    unmet = "F3: every write was refused while it held, or none was sent"
+    unread = "no read of a key owed an acknowledged version"
+    assert unproven(marks, {}, writes, [1.0]) == [unmet]
+    assert unproven(marks, {}, writes, []) == [unmet, unread]
+    served = [*writes, _write(3, 38.0, 200)]
+    assert unproven(marks, {}, served, [1.0]) == []
+    # One acknowledged after the outage, while the fault's heal waits for the recovery.
+    assert unproven(marks, {"F3": 35.0}, served, [1.0]) == [unmet]
+    # One the fault cut: open as it began, then failed.
+    cut = _write(6, 29.8, 503)
+    assert unproven(marks, {"F3": 35.0}, [*writes, cut], [1.0]) == []
 
-    def code(writes: list[Write], **report: Any) -> int:
-        ledger = SimpleNamespace(writes=writes, erasures=[])
-        runner = Runner(cast(Any, None), cast(Any, SimpleNamespace(ledger=ledger, judged=[1.0])), 1)
-        runner.marks = marks
-        runner.report |= report
-        return runner.exit_code()
 
-    served = [*writes, _write(3, 33.0, 200)]
-    assert code(writes) == 1 and code(served) == 0
-    assert code(served, overruns=["F3"]) == 1
-    assert code(served, oracles=[{"violations": ["I1"]}]) == 1
+@pytest.mark.parametrize(
+    ("report", "code"),
+    [
+        ({}, 0),
+        ({"overruns": ["F3"]}, 1),
+        ({"oracles": [{"violations": ["I1"]}]}, 1),
+        ({"unproven": ["F3"]}, 1),
+    ],
+)
+def test_the_exit_code_is_read_from_the_report(report: dict[str, Any], code: int) -> None:
+    runner = Runner(cast(Any, None), cast(Any, None), 1)
+    runner.report |= report
+    assert runner.exit_code() == code == runner.exit_code()
 
 
 async def test_a_drop_that_met_no_insert_is_unproven(monkeypatch: pytest.MonkeyPatch) -> None:
