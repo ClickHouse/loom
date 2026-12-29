@@ -97,7 +97,7 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, c
     monkeypatch.setattr(namespaces, "account_change", lock)
     monkeypatch.setattr(namespaces, "get_client", lambda: ch)
     monkeypatch.setattr(ch_module, "get_client", lambda: ch)
-    monkeypatch.setattr(namespaces._registry, "resolve_subject", lambda: "owner")
+    monkeypatch.setattr(namespaces._registry, "resolve_subject", lambda _org: "owner")
     monkeypatch.setattr(
         namespaces._registry.registration, "refused_as_in_use", AsyncMock(return_value=False)
     )

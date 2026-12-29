@@ -369,10 +369,12 @@ async def test_a_refused_subject_or_a_reserved_name_gets_no_note(
         )
         assert screened["result"] == gate
         assert gate["structuredContent"]["error"].endswith(str(refused))
-    # Recorded in the org the call acts in, which an org-wide token names.
+    # Recorded in the org the call acts in, which an org-wide token acting for a subject
+    # names.
     args = {"org": "acme", "namespace": "team-x"}
     call = {"id": 1, "params": {"name": "loom_memory_get", "arguments": args}}
-    assert await mcp_auth._screen_tool_call(call, replace(session, org="*")) is not None
+    acting = replace(session, org="*", impersonated_by="sa:gateway")
+    assert await mcp_auth._screen_tool_call(call, acting) is not None
     assert ledgered == ["clickhouse", "clickhouse", "acme"]
     # A tool that is no op has no op to name: the gate's words alone.
     call = {"id": 1, "params": {"name": "loom_activate", "arguments": {"namespace": "team-x"}}}

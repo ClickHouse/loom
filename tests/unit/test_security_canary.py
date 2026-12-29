@@ -1463,6 +1463,47 @@ async def test_the_routes_on_a_cell_without_the_org_answer_409(monkeypatch) -> N
         assert "this cell (eu-1)" in refused.value.message
 
 
+async def test_an_operator_from_another_org_is_named_in_the_canary_org_as_itself(
+    monkeypatch,
+) -> None:
+    """The canary's rows are its org's: an operator from another org starts and removes it
+    as `platform:<subject>`, never the member of the canary org who shares its handle."""
+    from server.insights.app import admin_routes
+    from server.insights.app.admin_models import CanaryRemoveOutput
+    from tests.unit.principals import acting_as, principal
+
+    operator = principal("platform_admin", org="ops", namespaces=("*",), subject="kim@example.com")
+    named: list[tuple[str, str, str]] = []
+
+    async def admin(request):
+        return operator
+
+    async def start(org):
+        return ROUND, True
+
+    async def remove(org, actor):
+        named.append(("remove", org, actor))
+        return CanaryRemoveOutput(principal_disabled=True, namespaces_removed=[])
+
+    async def emit(op, **kw):
+        named.append((op, kw["org"], kw["actor"]))
+
+    monkeypatch.setattr(admin_routes, "require_admin", admin)
+    monkeypatch.setattr(app, "start_or_attach", start)
+    monkeypatch.setattr(app, "remove", remove)
+    monkeypatch.setattr(admin_routes.audit, "emit", emit)
+    monkeypatch.setattr(settings, "security_canary_org", ORG)
+    with acting_as(None):  # the removal binds the caller for its erasures
+        await admin_routes.admin_security_canary_run(object())  # type: ignore[arg-type]
+        await admin_routes.admin_security_canary_remove(object())  # type: ignore[arg-type]
+    away = "platform:kim@example.com"
+    assert named == [
+        ("security_canary.run", ORG, away),
+        ("remove", ORG, away),
+        ("security_canary.removed", ORG, away),
+    ]
+
+
 # ---------------------------------------------------------------- the evidence pack
 
 

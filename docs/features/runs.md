@@ -1408,6 +1408,22 @@ nothing. A record, grant or item that cannot be read refuses the write 503
 
 ## What a run read
 
+In **Audit log → Exposure**, a namespace admin can compare recorded reads across
+readers and agents. One reader using two agents has two rows. Read the distinct
+key count beside the number of calls. The percentage compares keys read in the
+selected window with the number of live memories now. Removing a key can push
+the percentage above 100%. If the namespace is empty, there is no percentage.
+The last read hour marks the start of the UTC hour containing the most recent
+recorded read. The server updates the summary every minute. If the list is empty
+after a recent read, wait a minute and select **Refresh summary** to check the same
+time window again.
+
+To check one run, open **Reads** if you have access. Filter by namespace, reader
+and run ID. In **Runs → History**, open the run to compare what it received with
+what the agent reported using. If the list hides the run, select **Show runs with no
+reported memory use or writes**. On a phone, choose **View → Show hidden runs**.
+An empty list with runs to reveal also offers **Show hidden runs**.
+
 `run.reliance` lists the items one run read, the revisions it was served, and what its
 client reported using. The answer joins two sources and keeps them apart:
 
@@ -1697,8 +1713,8 @@ answers without the session's reads while a rolling upgrade lasts
   its run over HTTP, so the run's row names no session's run, and the run lists the
   items of the context packs the hooks requested under its id. The reads the agent makes
   over MCP are filed under the session's run, a second row of the Runs list, which the
-  list shows while that run is open, and after its close with "Show runs with no memory
-  activity" when it saved and reported nothing. A run the agent opens itself with `run.begin` over MCP lists them
+  list shows while that run is open. After it closes, select **Show runs with no reported memory use or writes**
+  to see it when it saved and reported nothing. A run the agent opens itself with `run.begin` over MCP lists them
   ([a run opened in an MCP session](#a-run-opened-in-an-mcp-session)).
 
 ### What it was served, as it was then
@@ -1807,7 +1823,7 @@ page = await agent.run.list(served_key="<memory_key>")
 
 In the dashboard, **Runs that read this** in a memory's More menu opens the Runs page on
 `/runs?namespace=<namespace>&served_key=<memory_key>`. The page then lists the runs that
-were served the memory, shows runs with no memory activity too, and names the key in a
+were served the memory, even if they reported no use or writes, and names the key in a
 chip that removes the filter. **Runs that were served this**, under a document's preview
 on the Documents page and on a skill's **Fetches** tab, opens the page the same way, with
 `served_kind=document` or `served_kind=skill` beside the key.
@@ -2691,10 +2707,9 @@ over a namespace, so the ledger shows when the curator looked and how the pass e
 `run_id` has the reserved shape.
 
 In the dashboard, `/runs?namespace=<namespace>&agent=loom-curator` lists a namespace's
-passes: the Runs page starts its agent filter from `agent`, and then shows runs with no
-memory activity as well, since a pass has none. The page's default list hides such runs
-once they close, so it leaves finished passes out. A pass is drawn with its run id where another run with no memory
-activity says so, and its replay has no note about memory activity and no grade.
+passes. The link sets the agent filter and includes runs with no reported memory use or
+writes. History otherwise hides finished passes by default. Each pass shows its run id
+and its replay omits the grade and the note about memory use.
 
 The worker also writes one row for each
 [request for opinions](../architecture/curator.md#a-request-for-opinions) on chosen
@@ -2790,9 +2805,12 @@ ungraded, graded, passed or failed runs (`run.list(grade=...)`). The **Used** an
 wrote once its close names and counts them, and the run's replay reads its writes live. A
 session heading's sums count its closed runs only.
 
-An address that names an agent opens the page on that agent's runs, with the runs that have
-no memory activity shown. Picking a status shows them as well, a failed or cancelled run
-included, and **Clear filters** shows every run. The page does not write its agent filter to
+By default, History hides closed runs with no reported memory use or writes, except
+runs marked **Off the record**. A hidden run may have received a memory without
+reporting that it used it. Select **Show runs with no reported memory use or writes**
+to include these runs, then open a run to check what it received. A link
+that names an agent includes these runs too. Picking a status shows them as well,
+and **Clear filters** shows every run. The page does not write its agent filter to
 the address: picking an agent, **Every agent** and **Clear filters** remove `agent`, and so
 does switching namespace.
 

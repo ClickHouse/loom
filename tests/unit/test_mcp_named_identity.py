@@ -25,11 +25,12 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import mcp_call
 from server.transport.mcp_outcome import _span_identity
 from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, _Out, serve_probe
+from tests.unit.principals import principal
 
 READER = ("agent", "user_id", "session_id")
 NAMED = {"agent": "planner", "user_id": "dana", "session_id": "conv-1"}
 AS_NAMED = ("planner", "dana", "conv-1")
-TOKEN = SimpleNamespace(subject="svc-reader")
+TOKEN = principal("viewer", subject="svc-reader")
 
 
 def _document_read() -> tuple[Any, Any]:

@@ -401,17 +401,19 @@ def _restore(monkeypatch, grants: list[dict]) -> tuple[list[dict], list[dict], A
     return inserted, recorded, out
 
 
-def test_a_restore_leaves_out_a_grant_to_the_reserved_subject_public(monkeypatch) -> None:
+def test_a_restore_leaves_out_a_grant_to_public_or_to_an_operator(monkeypatch) -> None:
     """Fails when a snapshot an older build took restores a grant under `public`, a row a
-    later build would read as the public principal, or when the restore does not say it
-    left one out."""
+    later build would read as the public principal, or a platform grant, which the org's
+    admins give again themselves, or when the restore does not say it left each out."""
     grants = [
         {"subject": "Public", "role": "writer", "granted_by": "op"},
         {"subject": "x@example.com", "role": "viewer", "granted_by": "op"},
+        {"subject": "platform:sa:operator", "role": "viewer", "granted_by": "op"},
     ]
     inserted, _, out = _restore(monkeypatch, grants)
     assert [(r["subject"], r["role"]) for r in inserted] == [("x@example.com", "viewer")]
-    assert out.counts["grants_public_reserved"] == 1 and out.counts["grants"] == 2
+    assert out.counts["grants_public_reserved"] == 1 and out.counts["grants"] == 3
+    assert out.counts["grants_platform_dropped"] == 1
     assert "grants_expired" not in out.counts
 
 

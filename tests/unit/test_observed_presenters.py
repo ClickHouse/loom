@@ -102,7 +102,7 @@ class World:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World()
-    auth = SimpleNamespace(org=ORG, subject=PERSON)
+    auth = SimpleNamespace(org=ORG, subject=PERSON, wields_platform_admin=False)
     monkeypatch.setattr(app, "current_auth", lambda: auth)
     monkeypatch.setattr(app, "is_primary_session", lambda _auth: w.person_session)
     monkeypatch.setattr(app, "reader_subject", lambda _auth: w.reads_as)

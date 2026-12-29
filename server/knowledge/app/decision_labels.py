@@ -116,7 +116,7 @@ async def labeller_of(org: str) -> str:
     accounts refuses it (403), and one that cannot be read answers 503, as a knowledge
     report's writer is resolved: a label is never stored under a spelling that stops
     matching once it folds."""
-    subject = person_behind(current_auth())
+    subject = person_behind(current_auth(), org)
     try:
         person = await folded_person(org, subject) if subject else ""
     except PersonUnresolved as e:

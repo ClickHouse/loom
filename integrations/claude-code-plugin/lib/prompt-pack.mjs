@@ -164,6 +164,29 @@ const IDENTIFIER = /^[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*$/;
 const validName = (name, token) =>
   typeof name === "string" && name.length <= 256 && IDENTIFIER.test(name) && redactSecrets(name, token) === name;
 
+// A path can name many definitions. Only treat a second sentence as
+// part of this lookup if it describes which steps to include.
+const DEFINITION_PATH =
+  /^(?:what(?:'s| is) (?:the |a )?|(?:which|what) files? (?:define|contain) (?:the )?(?:functions|methods) (?:on|in) (?:the |a )?|(?:(?:what|which) (?:functions|methods) are|(?:list|show)(?: me)? (?:the )?(?:functions|methods)) (?:on|in) (?:the |a )?)call (?:chain|path) from (\S+) to (\S+?)$/i;
+const PATH_DETAIL =
+  /^(?:include|show|list) (?:both endpoints(?: and )?)?(?:(?:all|every|each) (?:intermediate )?(?:functions?|methods?|steps?|calls?|hops?))?(?:,? (?:in (?:call )?order|starting (?:with|from) the entry point))?[.!]?$/i;
+
+function definitionPath(query, token) {
+  if (query.length > 768) return undefined;
+  const [head, detail, extra] = query.split(/(?<=[.?!]) /u);
+  if (extra || (detail && !PATH_DETAIL.test(detail))) return undefined;
+  const q = head.replace(/[.?!]$/, "");
+  const route = DEFINITION_PATH.exec(q);
+  const match = route ?? /^how does (\S+) (?:reach|call) (\S+)$/i.exec(q);
+  if (!match) return undefined;
+  const clean = (text) => text.replace(/^`(.+)`$/, "$1");
+  const name = clean(match[1]);
+  const flowTo = clean(match[2]);
+  if (!route && ![match[1], match[2]].every((word) => CODE_SHAPE.test(word) || word.startsWith("`"))) return undefined;
+  if (name === flowTo || !validName(name, token) || !validName(flowTo, token)) return null;
+  return { op: "code.edit_context", name, flowTo, compact: true, definitions: true };
+}
+
 export const bareEdit = (text) => /^(fix|edit|change|update) [\w./-]+:\d+[.!]?$/i.test(text);
 
 // Rechecks keep the ordinary ranking even when the question doesn't name a file.
@@ -180,6 +203,11 @@ const TEST_REQUEST =
 
 function compactLookup(prompt, query, token) {
   if (/```|~~~/u.test(prompt) || historyCue(prompt) || memoryRequested(query)) return null;
+  // Answer instructions can reverse the requested order or limit the files.
+  const whole = oneLine(prompt);
+  const wrapper = /^<(question|task|issue|request|problem)> *([^<>]+?) *<\/\1>$/iu.exec(whole);
+  const chain = definitionPath(wrapper?.[2] ?? whole, token);
+  if (chain !== undefined) return chain;
   const flow = FLOW.exec(query);
   if (flow) {
     const [, name, flowTo] = flow;
@@ -287,7 +315,13 @@ export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
   };
   if (localRead) return { ...body, source_mode: "local_read", token_budget: 600, include_related_source: false };
   if (lookup.op === "code.edit_context" && lookup.compact && validName(lookup.flowTo, token))
-    return { ...body, flow_to: lookup.flowTo, token_budget: 900, include_related_source: false };
+    return {
+      ...body,
+      flow_to: lookup.flowTo,
+      token_budget: 900,
+      include_related_source: false,
+      ...(lookup.definitions ? { source_mode: "local_read" } : {}),
+    };
   if (lookup.op === "code.symbol")
     return {
       ...body,
@@ -1025,6 +1059,96 @@ export function checkPointer(pointers, prompt) {
   const named = (pointers || []).find((unit) => namesDefinition(text, unit));
   const path = String(named?.path || "");
   return /\.py$/.test(path) && !TEST_PATH_RE.test(path) ? path : "";
+}
+
+function flowNames(symbol, token) {
+  const { name, path } = symbol;
+  if (typeof name !== "string" || name.length > 512) return [];
+  const parts = name.split("::");
+  if (parts[0].startsWith("/")) {
+    if (parts[0] !== "/" + path || path.includes("/") || !path.endsWith(".py")) return [];
+    parts[0] = path.slice(0, -3);
+  }
+  if (!parts.every((p) => validName(p, token))) return [];
+  const forms = [parts.join("::")];
+  if (path.endsWith(".py") && parts.length > 1) {
+    forms.push(parts.join("."));
+    // The package initializer is implicit only at module scope.
+    if (path.endsWith("/__init__.py") && parts[0].endsWith(".__init__")) {
+      forms.push([parts[0].slice(0, -9), ...parts.slice(1)].join("."));
+    }
+  }
+  return forms;
+}
+
+// A single call site does not identify all definitions. Check the
+// entire chain before copying any location into the prompt.
+export function definitionPathPointer(lookup, response, token) {
+  const { flow } = response;
+  if (
+    !flow ||
+    flow.status !== "found" ||
+    flow.stop ||
+    response.ambiguous ||
+    response.abstain ||
+    response.partial ||
+    response.epistemic === "partial" ||
+    response.as_of?.stale
+  )
+    return "";
+  const { symbols, hops } = flow;
+  if (
+    !Array.isArray(symbols) ||
+    !Array.isArray(hops) ||
+    !hops.length ||
+    symbols.length !== hops.length + 1 ||
+    symbols.length > 32
+  )
+    return "";
+  const locations = [];
+  const ids = new Set();
+  for (const [i, s] of symbols.entries()) {
+    if (
+      typeof s?.id !== "string" ||
+      !s.id ||
+      ids.has(s.id) ||
+      typeof s.path !== "string" ||
+      s.path.length > 480 ||
+      !Number.isSafeInteger(s.start_line) ||
+      !Number.isSafeInteger(s.end_line) ||
+      s.end_line < s.start_line ||
+      !LOCATION.test(s.path + ":" + s.start_line) ||
+      redactSecrets(s.path, token) !== s.path ||
+      typeof s.indexed_commit !== "string" ||
+      !/^[a-f0-9]{40}$/u.test(s.indexed_commit)
+    )
+      return "";
+    ids.add(s.id);
+    const endpoint = i === 0 ? lookup.name : i === hops.length ? lookup.flowTo : "";
+    const names = flowNames(s, token);
+    if (
+      !names.length ||
+      (endpoint &&
+        !names.some((name) => name === endpoint || name.endsWith("." + endpoint) || name.endsWith("::" + endpoint)))
+    )
+      return "";
+    const label = names[0].split(/::|\./u).at(-1);
+    if (i < hops.length) {
+      const step = hops[i];
+      if (
+        step?.caller !== s.id ||
+        step.callee !== symbols[i + 1]?.id ||
+        step.path !== s.path ||
+        !Number.isSafeInteger(step.line) ||
+        step.line < s.start_line ||
+        step.line > s.end_line
+      )
+        return "";
+    }
+    const site = i < hops.length ? " (calls at " + hops[i].line + ")" : "";
+    locations.push(label + " " + s.path + ":" + s.start_line + site);
+  }
+  return "Loom static call path in order. Each location is a candidate definition.\n- " + locations.join(" -> ");
 }
 
 // Only a local-read card can supply a range. An older server might

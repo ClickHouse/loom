@@ -139,7 +139,7 @@ async def test_list_mine_rows_carry_the_collection_title_and_kind(
         is_service_account=False,
     )
     monkeypatch.setattr(aliases, "subject_aliases", _aliases)
-    monkeypatch.setattr(registry, "resolve_subject", lambda s: s or "kim")
+    monkeypatch.setattr(registry, "resolve_subject", lambda _org, s=None: s or "kim")
     monkeypatch.setattr(ctx, "current_auth", lambda: auth)
     monkeypatch.setattr(ns_mod, "get_client", lambda: _Grants())
     out = await ns_mod.handle_namespace_list_mine(NamespaceListMineInput(org="acme", subject="kim"))

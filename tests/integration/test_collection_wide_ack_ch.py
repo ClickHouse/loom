@@ -1,10 +1,12 @@
 """Who reads a collection-wide source, against a real store: the people a grant to
-everyone counts, an acknowledgement a worker source keeps through its row, and the grant
-that would add a reader past the count it names."""
+everyone counts (no operator of the deployment among them), an acknowledgement a worker
+source keeps through its row, and the grant that would add a reader past the count it
+names."""
 
 from __future__ import annotations
 
 import os
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -75,10 +77,11 @@ def _source(org: str, readers: int) -> Any:
 async def test_an_acknowledgement_reads_back_and_a_new_reader_makes_it_stale(
     worker_source_org: Any,
 ) -> None:
-    """Fails when a grant to everyone counts anyone but the people of live grants, a
-    worker source's acknowledgement does not read back from its row, or a grant that adds a
-    person past its count does not name it while one that adds no person, or a person who
-    already reads, does."""
+    """Fails when a grant to everyone counts anyone but the people of live grants (an
+    operator's platform grant names no person of the org), a worker source's
+    acknowledgement does not read back from its row, or a grant that adds a person past its
+    count does not name it while one that adds no person, or a person who already reads,
+    does."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     from server.core.ch import get_client
     from server.identity.store import grants as grants_repo
@@ -92,8 +95,15 @@ async def test_an_acknowledgement_reads_back_and_a_new_reader_makes_it_stale(
     await grants_repo.insert_row(_grant(org, "elsewhere", "bo@example.com"))
     await grants_repo.insert_row(_grant(org, "elsewhere", "public"))
     await grants_repo.insert_row(_grant(org, "elsewhere", "cy@example.com", revoked=True))
-    asked = ["ada@example.com", "cy@example.com", "dee@example.com"]
+    operator = _grant(org, HOME, "platform:ops@vendor.example")
+    operator["expires_at"] = operator["granted_at"] + timedelta(days=1)
+    operator["reason"] = "support case"
+    await grants_repo.insert_row(operator)
+    asked = ["ada@example.com", "cy@example.com", "dee@example.com", operator["subject"]]
     assert await grants_repo.org_people_among(org, asked) == (2, frozenset({"ada@example.com"}))
+    # The members list and the readers a user erasure's status reads leave it out too.
+    assert await grants_repo.member_count(org, [HOME], held={}) == (1, 2)
+    assert await grants_repo.reader_counts(org, [HOME]) == {HOME: 3}
 
     await sources.insert_assigned_source(_source(org, readers=1))
     got = await sources.get_source(org, HOME, "notes")
@@ -109,6 +119,6 @@ async def test_an_acknowledgement_reads_back_and_a_new_reader_makes_it_stale(
     assert await stale("agent:other") == []
     [new] = await stale("dee@example.com")
     assert (new.src.name, new.reader_count, new.reader_count_after) == ("notes", 1, 2)
-    # A grant to everyone counts every person granted anywhere in the org.
+    # A grant to everyone counts every person granted anywhere in the org, and no operator.
     [wide] = await stale("everyone")
     assert wide.reader_count_after == 2

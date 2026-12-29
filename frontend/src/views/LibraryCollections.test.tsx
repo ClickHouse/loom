@@ -171,6 +171,15 @@ describe("LibraryCollections", () => {
     expect(screen.getByRole("button", { name: "Actions for col-q3" })).toBeInTheDocument();
   });
 
+  it("keeps New collection in the collection menu on a phone", async () => {
+    matchOnly(PHONE_QUERY);
+    render(<Picker org="acme" namespace="team" collections={read(ROWS)} current={ROWS[1]} onPick={() => undefined} />);
+    expect(screen.queryByRole("button", { name: "New collection" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for col-q3" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "New collection" }));
+    expect(await screen.findByRole("dialog", { name: /New collection/ })).toBeVisible();
+  });
+
   it("gives a viewer the unavailable Budget action without Move or Delete", async () => {
     render(<Picker org="acme" namespace="team" collections={read(ROWS)} current={ROWS[0]} onPick={() => undefined} />);
     await userEvent.click(screen.getByRole("button", { name: "Actions for col-plans" }));

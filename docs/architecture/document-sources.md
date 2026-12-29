@@ -3392,9 +3392,12 @@ offers, and reads the item names, labelled rows and decisions only once its hash
 - the grants it offers: each subject the caller may list granted read on a retiring
   copy's lineage whose people include someone losing reach, offered at viewer on the
   survivor's own namespace, a group's or `everyone`'s only when that is a collection,
-  with the other active sources at and under it that the consolidation does not retire
-  and their item counts, and the renewal dry run `grants.create` takes for it
-  (`collection_wide_ack.renew_for_grant`), read side by side. The grants are separate
+  with the other active sources at and under it that every reader of their namespace
+  reads (`source_passes.counts_shown`) and the consolidation does not retire, in the
+  namespaces the caller reads (`authz.readable_among`), and their item counts, and the
+  renewal dry run `grants.create` takes for it (`collection_wide_ack.renew_for_grant`),
+  read side by side. A source read per item or by its owner alone is not listed: a
+  grant opens of its copies only those an item's list admits. The grants are separate
   widenings, confirmed through `grants.create`: each keeps its own acknowledgement
   renewal, person check and audit row, and changes the grants the consolidation's hash
   covers, so the dialog runs the dry run again after it. A public grant is not offered;

@@ -20,6 +20,7 @@ from loom.file_options import (
     _text,
     go_package,
 )
+from loom.file_passages import actions
 from loom.file_selection import (
     _OTHER_INTENT,
     _locations,
@@ -62,6 +63,26 @@ def _request_side(prose: str) -> bool:
     )
 
 
+def _mentions_write(query: str) -> bool:
+    prose = _NAME.sub("field", query)
+    if not _WRITE.search(prose):
+        return False
+    # A hyphenated adjective and an unrelated write in a report can look
+    # like a request for a literal header. Keep explicit header names.
+    if pair := actions(query):
+        report, first, second = pair
+        names = _NAME.findall(report)
+        if (
+            names
+            and all(name.islower() for name in names)
+            and not re.search(
+                r"\b(?:field (?:response )?header|header field)\b", _NAME.sub("field", report), re.I
+            )
+        ):
+            return bool(_WRITE.search(first + " " + second) or _NAME.search(first + " " + second))
+    return True
+
+
 def response_header(query: str, catalog: FileCatalog) -> bool:
     """A filename cannot establish which handler sets a literal header."""
     return bool(
@@ -70,8 +91,8 @@ def response_header(query: str, catalog: FileCatalog) -> bool:
         and re.search(r"\bheader\b", query, re.I)
         and (name := _NAME.search(query))
         and (not name[0].islower() or re.search(r"\b(?:http|responses?)\b", query, re.I))
-        and _WRITE.search(prose := _NAME.sub("field", query))
-        and not _request_side(prose)
+        and _mentions_write(query)
+        and not _request_side(_NAME.sub("field", query))
         and go_package(catalog)
     )
 

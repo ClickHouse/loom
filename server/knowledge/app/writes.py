@@ -47,6 +47,7 @@ from server.core.hashing import sha256_document_text as _content_sha256
 from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
 from server.core.pg_lease import PublicationPending
+from server.core.principals import PROCESS_PREFIX
 from server.core.token_counter import TokenCounter
 from server.core.vectors import codes_state
 from server.embedding import EmbedderInputTooLarge, get_embedder, length_refusal
@@ -535,17 +536,19 @@ def actor_author_kind(actor: str, *, person: bool = False) -> str:
     identity's subject (`machines.is_machine_subject`) and any token that stands for no
     person (`process:<subject>`); '' for an actor that names no subject (a pipeline's)."""
     subject = trust.subject_of(actor)
-    machine = not person and (is_machine_subject(subject) or actor.startswith(trust.PROCESS_PREFIX))
+    machine = not person and (is_machine_subject(subject) or actor.startswith(PROCESS_PREFIX))
     return provenance.writer_kind(machine_principal=machine, known=bool(subject))
 
 
 def _person_behind(actor: str) -> bool:
     """Whether `actor` is the request's writer and a person stands behind its credential
     (`own_namespace.person_behind`: a sign-in, a personal token's creator)."""
+    from server.auth import reach
     from server.auth.context import current_auth
     from server.auth.own_namespace import person_behind
 
-    return actor == writer_actor() and bool(person_behind(current_auth()))
+    auth = current_auth()
+    return actor == writer_actor() and bool(person_behind(auth, reach.org_of(auth)))
 
 
 async def writer_author_kind(stamp: Mapping[str, str], stated: str | None = None) -> str | None:
