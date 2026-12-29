@@ -16,7 +16,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -173,7 +173,7 @@ class Runner:
         while True:
             erasures = self.wl.ledger.erasures[self.erasures_from :]
             sent = [e for e in erasures if e.state != "refused"]
-            states = [await self.wl.registered(e) or "" for e in sent]
+            states = [await self.wl.saga_status(e) or "" for e in sent]
             if erasures and all(states):
                 return {e.scope_type: s for e, s in zip(sent, states, strict=True)}
             if time.monotonic() > end:
@@ -413,22 +413,32 @@ class Runner:
         """SIGKILL `name`'s process group, which ends the sagas it runs: a contended scope's
         writers stop now."""
         self.killed = name
-        await self.stop_contended()
+        self.stop_contended()
         await self.blocking(self.d.kill_server, name)
         self.fact("killed", name)
+        await self.report_contended()
 
-    async def stop_contended(self) -> None:
-        """The writers of each contended scope stop now. The report gives its saga's status
-        then (empty when it had none, `unknown` when the list did not answer) and counts the
-        writes that saga met."""
-        contended = [e for e in self.wl.ledger.erasures if e.contended]
-        listed = [(e.scope_type, await self.wl.registered(e)) for e in contended]
-        states = {scope: "unknown" if state is None else state for scope, state in listed}
-        for e in contended:
-            # One that ended before the kill stopped its writers then.
-            e.t_stop = e.t_stop or time.time()
+    def stop_contended(self) -> None:
+        """The writers of each contended scope stop now, if its saga's end has not stopped
+        them."""
+        for e in self.wl.ledger.erasures:
+            if e.contended:
+                e.t_stop = e.t_stop or time.time()
+
+    async def report_contended(self) -> None:
+        """The status the kill left each contended scope's saga in (empty when it had none,
+        `unknown` when no server listed it), and the writes that saga met. Read once the
+        kill is done, so it waits for no answer: the saga's row outlives its process, and
+        another server takes the saga up only once its lease has expired."""
+        states: dict[str, str] = {}
+        for e in [e for e in self.wl.ledger.erasures if e.contended]:
+            for _ in range(20):  # the list goes to any server, the killed one too
+                if (state := await self.wl.saga_status(e)) is not None:
+                    break
+                await asyncio.sleep(0.2)
+            states[e.scope_type] = "unknown" if state is None else state
             self.fact(f"contended_{e.scope_type}_writes", self.wl.met(e))
-        if contended:
+        if states:
             self.fact("contended_sagas_at_kill", states)
 
     async def restart_killed(self) -> None:
@@ -874,12 +884,12 @@ def stop_times(
     marks: list[tuple[str, str, float]],
     writes: list[oracle.Write],
     erasures: Sequence[oracle.Erasure],
-    judged: Mapping[int, int],
+    judged: Sequence[float],
 ) -> dict[str, Any]:
     """Per fault: the stop time (the first write refused while it held to the first one
     acknowledged after its heal, before the next fault opened), the 5xx answers by code
-    while it held, the writes open at some moment of it by outcome, the reads of a key that had
-    an acknowledged version to answer (`judged`, by second), and the scopes of the erasures
+    while it held, the writes open at some moment of it by outcome, the reads of a key that owed
+    an acknowledged version (`judged`, when each was sent), and the scopes of the erasures
     first sent for it (since the heal before it) that a server took only after its heal, or
     never."""
     out: dict[str, Any] = {}
@@ -899,18 +909,18 @@ def stop_times(
         stop = max(0.0, min(resumed) - min(refused)) if refused and resumed else 0.0
         met = [w for w in writes if w.sent <= healed and w.answered >= start]
         before = max((t for _, k, t in marks if k == "heal" and t < healed), default=0.0)
-        sent = [e for e in erasures if e.asked and before < e.asked <= healed]
+        asked = [e for e in erasures if e.asked and before < e.asked <= healed]
         out[fault] = {
             "stop_s": round(stop, 1),
             "5xx": codes,
             "acknowledged": sum(w.acknowledged() for w in met),
             "unknown_outcome": sum(w.unknown() for w in met),
             "refused": sum(not (w.acknowledged() or w.unknown()) for w in met),
-            "key_reads_judged": sum(n for s, n in judged.items() if start <= s <= healed),
+            "key_reads_judged": sum(start <= at <= healed for at in judged),
             "erasures_taken_after_heal": [
-                e.scope_type for e in sent if e.accepted and e.accepted > healed
+                e.scope_type for e in asked if e.accepted and e.accepted > healed
             ],
-            "erasures_never_taken": [e.scope_type for e in sent if not e.accepted],
+            "erasures_never_taken": [e.scope_type for e in asked if not e.accepted],
         }
     return out
 

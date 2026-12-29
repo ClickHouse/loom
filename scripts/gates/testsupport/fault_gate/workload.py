@@ -16,6 +16,7 @@ import json
 import math
 import random
 import time
+from array import array
 from collections import Counter, defaultdict, deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -322,12 +323,14 @@ class Workload:
         self._acked: dict[str, list[Write]] = defaultdict(list)
         # Erasure id -> the writes it covers that a search can return, found once.
         self._covered: dict[int, list[Write]] = {}
-        # Each memory key's highest version an acknowledged write stored.
+        # With `bounded`: each memory key's highest version an acknowledged write stored.
         self._newest: dict[Ident, int] = {}
-        # Each org's latest acknowledged memory writes, whose keys the readers read back.
+        # Each memory key's writes.
+        self._of_key: dict[Ident, list[Write]] = defaultdict(list)
+        # Each org's latest writes that stored a version, whose keys the readers read back.
         self._latest: dict[str, deque[Write]] = defaultdict(lambda: deque(maxlen=20))
-        # Second -> the reads of a key sent in it that had an acknowledged version to answer.
-        self.judged: Counter[int] = Counter()
+        # When each read of a key that owed a version (oracle.owed_version) was sent.
+        self.judged = array("d")
         # The ledger's writes `_check_preload` has passed.
         self._checked = 0
 
@@ -366,10 +369,13 @@ class Workload:
         w.status, w.code, w.committed, w.unknown_outcome = a.status, a.code, a.committed, a.unknown
         w.retryable = a.retryable
         self.ledger.writes.append(w)
+        if w.op in oracle.MEMORY_WRITES:
+            self._of_key[w.ident()].append(w)
         if w.acknowledged():
             self._acked[w.org].append(w)
             if w.op in oracle.MEMORY_WRITES and w.stored_at_key():
-                self._newest[w.ident()] = max(w.version, self._newest.get(w.ident(), 0))
+                if self.bounded:
+                    self._newest[w.ident()] = max(w.version, self._newest.get(w.ident(), 0))
                 if w.version and w.op != "memory.delete":
                     self._latest[w.org].append(w)
 
@@ -548,13 +554,13 @@ class Workload:
         else:
             body |= {"query": query, "top_k": 10}
         r = Read(rid, op.op, op.org, time.time(), 0.0, asked=asked)
-        due = asked is not None and self._newest.get(asked, 0) > 0
         a = await self.client.call(self.url(server), op.op, body, org=op.org)
         r.answered, r.status, r.code = time.time(), a.status, a.code
         self._count_unanswered(op.op, a)
         if 200 <= a.status < 300:
             r.hits, r.found, r.short = self._hits(op, a.body)
-            self.judged[int(r.sent)] += due
+            if self._owes(r):
+                self.judged.append(r.sent)
         if not self.bounded or self._judgeable(r):
             self.ledger.reads.append(r)
         else:
@@ -563,15 +569,23 @@ class Workload:
     async def _read_drawn(self, op: schedule.Op) -> None:
         await self.read(self._aimed(op))
 
+    def _owes(self, r: Read) -> bool:
+        ws = self._of_key.get(r.asked, []) if r.asked is not None else []
+        return oracle.owed_version(ws, r, self.ledger.erasures) is not None
+
     def _aimed(self, op: schedule.Op) -> schedule.Op:
         """Half of the reads of a key ask for one of its org's latest acknowledged writes, so a
         lost or a stale version shows: a key drawn apart from the writers' has seldom been
         written. The other half may find another org's row under a name the orgs share."""
-        latest = self._latest.get(op.org)
-        if op.op not in oracle.KEY_READS or not latest or self.rng.random() < 0.5:
+        if op.op not in oracle.KEY_READS or self.rng.random() < 0.5:
             return op
-        w = self.rng.choice(latest)
-        return schedule.Op(op.op, op.org, w.namespace, w.user_id, w.session_id, w.key)
+        now = time.time()
+        # Not one deleted or erased since: a read of its key owes no version.
+        latest = self._latest[op.org]
+        for w in self.rng.sample(latest, len(latest)):
+            if self._owes(Read(0, op.op, op.org, now, now, asked=w.ident())):
+                return schedule.Op(op.op, op.org, w.namespace, w.user_id, w.session_id, w.key)
+        return op
 
     def _count_unanswered(self, op: str, a: Answer) -> None:
         if a.status == 0:
@@ -787,7 +801,7 @@ class Workload:
                 await asyncio.sleep(2.0)
                 row = await self.listed(e, server)
                 if row:
-                    self._registered(e, row)
+                    self._note_saga(e, row)
                     self._cut(e, sent)
                     return
             if final or time.monotonic() > end:
@@ -805,20 +819,17 @@ class Workload:
     async def _speaker_body(self, org: str, e: Erasure) -> dict[str, Any]:
         namespace = schedule.NAMESPACES[0]
         request = {"org": org, "namespaces": [namespace], "identifiers": {"emails": [PERSON[1]]}}
-        end = time.monotonic() + RESEND_S
-        while True:
-            a = await self.client.call(self.url(), "erasure.speaker_preview", request, org=org)
-            if 200 <= a.status < 300:
-                break
-            if not a.refused_for_now or time.monotonic() > end:
-                raise RuntimeError(f"erasure.speaker_preview answered {a}")
-            await asyncio.sleep(2.0)
+        a = await self._retry(
+            lambda: self.client.call(self.url(), "erasure.speaker_preview", request, org=org)
+        )
+        if a.status >= 400:
+            raise RuntimeError(f"erasure.speaker_preview answered {a}")
         body = speaker_request_from_preview(
             {"request": request, "answer": a.body}, requester=REQUESTER, reference=f"fg-{e.id}"
         )
         return {"org": org, **body}
 
-    def _registered(self, e: Erasure, row: Mapping[str, Any]) -> None:
+    def _note_saga(self, e: Erasure, row: Mapping[str, Any]) -> None:
         """What names `e`'s saga and says when a server registered it: most scopes' requests
         answer once the saga ended, and a kill cuts that answer."""
         e.ref = str(row.get("erasure_id") or e.ref)
@@ -831,7 +842,7 @@ class Workload:
     def _seen(self, e: Erasure, body: Any) -> None:
         if not isinstance(body, dict):
             return
-        self._registered(e, body)
+        self._note_saga(e, body)
         state = str(body.get("status") or e.state)
         if state != "in_progress" and e.t_stop is None:
             e.t_stop = time.time()
@@ -851,14 +862,14 @@ class Workload:
             return None
         return next((r for r in _results(a.body) if r.get("reference") == f"fg-{e.id}"), {})
 
-    async def registered(self, e: Erasure) -> str | None:
+    async def saga_status(self, e: Erasure) -> str | None:
         """The status of `e`'s saga in erasure.list, noting when a server registered it, which
         the request's own answer says only once the saga ended; empty when the list does not
         name it, None when it was refused."""
         row = await self.listed(e)
         if not row:
             return None if row is None else ""
-        self._registered(e, row)
+        self._note_saga(e, row)
         return str(row.get("status") or "")
 
     async def follow(self, e: Erasure, server: str | None = None, until: float = 3600.0) -> None:
@@ -1295,16 +1306,16 @@ class Workload:
         return memory, documents
 
     async def _retry(self, call: Callable[[], Awaitable[Answer]]) -> Answer:
-        """A read after the quiesce, sent again for RESEND_S while the servers refuse it for
-        now, such as for its rate; the last answer. One whose caller is refused says nothing
-        of the row, so it fails the run."""
+        """A read the run cannot go on without, sent again for RESEND_S while the servers refuse
+        it for now, such as for its rate; the last answer. One whose caller is refused says
+        nothing of what it asked for, so it raises."""
         end = time.monotonic() + RESEND_S
         a = await call()
         while a.refused_for_now and time.monotonic() <= end:
             await asyncio.sleep(2.0)
             a = await call()
         if a.refused_for_now or a.status in (401, 403) or a.status >= 500:
-            raise RuntimeError(f"a read after the quiesce was not answered: {a}")
+            raise RuntimeError(f"a read was not answered: {a}")
         return a
 
     async def visibility(self, faults: Iterable[float], deleted: set[str]) -> list[str]:

@@ -692,10 +692,37 @@ async def test_the_report_tells_a_list_that_did_not_answer_from_no_saga(
         return None if e.scope_type == "user_id" else {}
 
     monkeypatch.setattr(load, "listed", listed)
-    await runner.stop_contended()
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        await runner.report_contended()
     await load.client.close()
     facts = runner.report["faults"][runner.phase]
     assert facts["contended_sagas_at_kill"] == {"user_id": "unknown", "namespace": ""}
+
+
+async def test_the_kill_waits_for_no_answer_and_the_sagas_status_is_read_after_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A list awaited before the kill gives a cut saga the time to finish. The dead server may
+    get the list first, and then another one does."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    steps: list[str] = []
+    deployment = SimpleNamespace(kill_server=lambda name: steps.append(f"kill {name}"))
+    runner = Runner(cast("Any", deployment), load, 7)
+    erasure = Erasure(1, "user_id", "fg-a", "x", 1.0, contended=True)
+    load.ledger.erasures.append(erasure)
+
+    async def listed(_: Erasure) -> dict[str, Any] | None:
+        assert erasure.t_stop is not None
+        steps.append("list")
+        return None if steps.count("list") == 1 else {"status": "in_progress"}
+
+    monkeypatch.setattr(load, "listed", listed)
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        await runner.kill_server("B")
+    await load.client.close()
+    assert steps == ["kill B", "list", "list"]
+    facts = runner.report["faults"][runner.phase]
+    assert facts["contended_sagas_at_kill"] == {"user_id": "in_progress"}
 
 
 async def test_a_contended_scopes_bulk_writes_stop_with_its_writers(
@@ -711,7 +738,7 @@ async def test_a_contended_scopes_bulk_writes_stop_with_its_writers(
         nonlocal sent
         sent += 1
         if sent == 2:
-            await runner.stop_contended()
+            runner.stop_contended()
 
     async def listed(_: Erasure) -> dict[str, Any]:
         return {"status": "in_progress", "requested_at": "2026-01-01T00:00:09Z"}
@@ -721,7 +748,7 @@ async def test_a_contended_scopes_bulk_writes_stop_with_its_writers(
     with idle_time(asyncio.get_running_loop(), ManualClock()):
         await runner._contend("namespace", "fg-a", "ns-1")
     await load.client.close()
-    assert sent == 2 and erasure.t_stop is not None and erasure.accepted is not None
+    assert sent == 2 and erasure.t_stop is not None
 
 
 @pytest.mark.parametrize("calls", [schedule.PRELOAD, schedule.PRELOAD_PG])
@@ -831,6 +858,14 @@ async def test_half_of_the_key_reads_ask_for_a_latest_acknowledged_write(
         w = load._write("memory.set", "fg-a", "ns-1", f"w-{n}", user_id="u-1", session_id="s-1")
         w.version, w.sent = 1, time.time()
         load._record(w, Answer(200, {}))
+    # Neither a key deleted since nor one of an erased scope owes a version.
+    removed = load._write("memory.delete", "fg-a", "ns-1", "w-99", user_id="u-1", session_id="s-1")
+    removed.version, removed.sent = 2, time.time()
+    load._record(removed, Answer(200, {}))
+    erased = load._write("memory.set", "fg-a", "ns-1", "w-e", user_id="u-9", session_id="s-1")
+    erased.version, erased.sent = 1, time.time()
+    load._record(erased, Answer(200, {}))
+    load.ledger.erasures.append(Erasure(1, "user_id", "fg-a", "u-9", time.time() + 1))
     asked: list[str] = []
 
     async def call(_url: str, _op: str, body: dict[str, Any], **_: Any) -> Answer:
@@ -842,10 +877,13 @@ async def test_half_of_the_key_reads_ask_for_a_latest_acknowledged_write(
         await load._read_drawn(schedule.Op(name, "fg-a", "ns-2", "u-2", "s-2", "s-2:k-1"))
     search = schedule.Op("memory.search", "fg-a", "ns-2", "u-2", "s-2", "s-2:k-1")
     assert load._aimed(search) is search
-    await load.client.close()
     written = [k for k in asked if k.startswith("w-")]
-    assert 70 <= len(written) <= 130 and set(written) == {f"w-{n}" for n in range(80, 100)}
-    assert sum(load.judged.values()) == len(written)
+    assert 70 <= len(written) <= 130 and set(written) == {f"w-{n}" for n in range(81, 99)}
+    assert len(load.judged) == len(written)
+    for key, user in (("w-99", "u-1"), ("w-e", "u-9")):
+        await load.read(schedule.Op("memory.get", "fg-a", "ns-1", user, "s-1", key))
+    assert len(load.judged) == len(written)
+    await load.client.close()
 
 
 async def test_documents_stored_but_not_yet_published_count_their_chunks(
