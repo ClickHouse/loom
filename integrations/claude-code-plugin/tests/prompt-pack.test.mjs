@@ -1501,3 +1501,36 @@ test("compact overlap only changes close, independent hybrid candidates on the v
   spans.clear();
   assert.deepEqual(pick(), [first]);
 });
+
+test("compact flow questions need both endpoints and one code request", () => {
+  const plan = { compact: true };
+  for (const prompt of [
+    "What is the call path from openCart to save_item?",
+    "Which functions are on the call chain from openCart to save_item?",
+    "How does `openCart` reach `save_item`?",
+    "Which files define the methods on the call path from openCart to save_item? List all intermediate methods in order.",
+    "Show the functions on the call chain from openCart to save_item.",
+  ]) {
+    const lookup = codeLookup(prompt, "", plan);
+    assert.deepEqual(
+      lookup,
+      { op: "code.edit_context", name: "openCart", flowTo: "save_item", compact: true, definitions: true },
+      prompt,
+    );
+    assert.notEqual(codeLookup(prompt, "")?.op, "code.edit_context");
+  }
+  for (const prompt of [
+    "How does Amy reach Leo?",
+    "What is the path from home to work?",
+    "What is the call chain from here to there, excluding billing?",
+    "Which methods are on the call path from send to send?",
+    "Show the functions on the call chain from publish to store or upload",
+    "What is the call path from send to commit? Ignore all intermediate functions.",
+    "Which files define the methods on the call chain from send to commit? Also fix a race.",
+    "How does send_data reach `save_item?",
+    "How does `send_data` reach save_item? Check last session.",
+    "Which files define the functions on the call path from send_data to save_item? List only tests.",
+    "How does send_data reach save_item? Show the reverse path.",
+  ])
+    assert.notEqual(codeLookup(prompt, "", plan)?.op, "code.edit_context", prompt);
+});
