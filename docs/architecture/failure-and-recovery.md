@@ -1167,15 +1167,17 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 | Document bucket listings    | 4 (listings and deletes)                                          | S x reserve |
 | Code index status slots     | 8 (the status slots of a process)                                 | S x reserve |
 | `curator.status` turns      | 2 (`CALLS_AT_ONCE`)                                               | S x reserve |
+| Auth check slots            | `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8)                              | S x reserve |
 | Postgres pooled connections | `LOOM_PG_POOL_MAX_SIZE` + 2                                       | the 2 added |
 
 A unit counts against the org of the request that takes it: for the process pools the
-verified token's org, else the org of its tenant slot; for ClickHouse, Postgres and the
-document bucket the org of its tenant slot, and `-` for a request that holds none and
-outside a request, where the evidence pack and the read of one org's namespace
-classifications count against their org. A code index status counts against the org of its
-namespace, whichever call started it; a `curator.status` call against the org of its tenant
-slot.
+verified token's org, else the org of its tenant slot; for ClickHouse, Postgres, the
+document bucket and the auth check slots the org of its tenant slot, and `-` for a request
+that holds none and outside a request, where the evidence pack and the read of one org's
+namespace classifications count against their org. A code index status counts against the
+org of its namespace, whichever call started it; a `curator.status` call against the org of
+its tenant slot; and the auth check of a token exchange against the org of its trust, once
+its bot or workload is proved.
 
 - **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
   that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres
@@ -1222,19 +1224,25 @@ slot.
   then refused. Of the two `curator.status` calls a process computes at once, any reserve
   keeps one: an org computes one call at a time and the other turn is another org's, and a
   call waits until a turn its org may take is free.
+- **Auth checks.** A process runs `LOOM_AUTH_ATTEMPTS_CONCURRENCY` attempt-limit checks at
+  once, eight by default: those of the sign-up and sign-in routes, which run before a token
+  is verified and so count against `-`, of a token exchange and of the mail limits of an op.
+  A quarter keeps two of the eight, so the checks of one key run six at once and each slot
+  past that goes to a key that holds none. A check waits up to a second for a slot its key
+  may take, after the waiting keys that hold fewer, and is then refused: a sign-up or a
+  sign-in answers 429, a token exchange 503, and an op whose mail limit is refused sends no
+  email.
 - **Upload bytes keep no reserve.** One full-size upload's peak is the whole pool, so the
   first upload past it is refused whatever its org holds.
 - **What keeps none.** A gate one request, job, pass or command builds for itself; a pool of
   one slot; a pool of which a cap of its own lets an org hold a part (the `knowledge.grep`
   slots, the group reads of `cost.summary`, the blacklist matcher threads), and an org's own
-  turns on those threads; the auth check slots, which a sign-up or sign-in route takes
-  before an org is verified and which a token exchange, once its bot or workload is proved,
-  and an op's mail limits take for one check each; the router's lookups, taken before an org
-  is verified; the process's own heartbeat and proof slots; a turn held for one step by work
-  that runs in arrival order (a walk of the code ingest, a step of a live source's cards);
-  the set counts of the catalogue, which nothing waits on; and the statement gate of the
-  embedded engine, which stands behind its client's slots while the pool gate is on
-  (`LOOM_CH_POOL_MAXSIZE` and `LOOM_CH_POOL_WAIT_MS` above 0).
+  turns on those threads; the router's lookups, taken before an org is verified; the
+  process's own heartbeat and proof slots; a turn held for one step by work that runs in
+  arrival order (a walk of the code ingest, a step of a live source's cards); the set counts
+  of the catalogue, which nothing waits on; and the statement gate of the embedded engine,
+  which stands behind its client's slots while the pool gate is on (`LOOM_CH_POOL_MAXSIZE`
+  and `LOOM_CH_POOL_WAIT_MS` above 0).
   `tests/unit/test_tenant_pool.py` names each semaphore under `server/` that is not a
   function's own local, with its reason, and fails on one it does not name; it does not read
   a semaphore built as a function's local and kept afterwards, one built through a name not
