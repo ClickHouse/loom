@@ -253,7 +253,7 @@ The decisions of `namespace` that wait for a reviewer, newest first; with marked
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document'] \| None` | `None` | Only decisions mined from that kind of source: meeting, chat, email, issue or document. |
-| `kind` | `Literal['proposed_revision', 'unconfirmed', 'people_lead', 'owner_inactive'] \| None` | `None` | Only decisions that wait for this: proposed_revision (a change a later statement made to a confirmed decision), unconfirmed (a mined decision no person confirmed), people_lead (an owner or decision maker no person confirmed) or… |
+| `kind` | `Literal['proposed_revision', 'returned', 'unconfirmed', 'people_lead', 'owner_inactive'] \| None` | `None` | Only decisions that wait for this: proposed_revision (a change a later statement made to a confirmed decision), returned (a kept version the collection's other sources stated again when its source stopped being read by the whole collection… |
 | `source` | `str` | `''` | Only decisions mined from this source's documents (its name); '' lists every source. |
 | `has_check_flags` | `bool \| None` | `None` | true: only decisions with check flags not yet checked; false: only those with none. |
 | `needs_evidence` | `bool \| None` | `None` | true: only decisions a steward asked evidence for; false: only those without. |

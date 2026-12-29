@@ -1,4 +1,4 @@
-"""Preview a team's nightly review. A person selects exact rows to change."""
+"""Preview a team's nightly review. Select exact changes by hand or with scoped rules."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import httpx
 
 from loom.cli_memory_import import RESERVED_TRACES
 from loom.cli_skill import DECLARED_SOURCE_CLASSES
+from loom.curator_rules import Rules, rule_prefix
 from loom.errors import LoomError
 
 Row = dict[str, Any]
@@ -102,7 +103,7 @@ def gotcha(content: str, line: str) -> str:
     return prefix + "- " + line + newline + "".join(lines[end:])
 
 
-def gaps(result: Row, show: bool) -> Row:
+def gaps(result: Row, show: bool, minimum: int = 2) -> Row:
     counts: Counter[str] = Counter()
     withheld = 0
     for row in result["rows"]:
@@ -120,7 +121,7 @@ def gaps(result: Row, show: bool) -> Row:
         "repeated": [
             {"count": n, **({"question": text} if show else {})}
             for text, n in counts.most_common()
-            if n > 1
+            if n >= minimum
         ],
     }
 
@@ -129,7 +130,8 @@ async def _pages(agent: Any, /, op: str, field: str, **filters: Any) -> list[Row
     rows: list[Row] = []
     incomplete = (
         f"Incomplete {op} scan. Use --prefix with a narrower key prefix "
-        "for proposals and expiry, or --merges-only AGENT for duplicate groups."
+        "for proposals and expiry, narrow key_prefix in the rules file, "
+        "or use --merges-only AGENT for duplicate groups."
     )
     cursor = ""
     offset = 0
@@ -158,7 +160,7 @@ async def _pages(agent: Any, /, op: str, field: str, **filters: Any) -> list[Row
         cursor = after
 
 
-async def _usage(agent: Any, key: str, now: datetime) -> tuple[int, int] | None:
+async def _usage(agent: Any, key: str, now: datetime, days: int = 7) -> tuple[int, int] | None:
     """Count identified sessions and runs served this key, never lifetime recalls."""
     sessions: set[str] = set()
     runs: set[str] = set()
@@ -182,7 +184,7 @@ async def _usage(agent: Any, key: str, now: datetime) -> tuple[int, int] | None:
             if age > timedelta(days=30):
                 return len(sessions), len(runs)
             runs.add(run["run_id"])
-            if age <= timedelta(days=7) and run["session_id"] not in ("", "-"):
+            if timedelta(0) <= age <= timedelta(days=days) and run["session_id"] not in ("", "-"):
                 sessions.add(run["session_id"])
         offset += len(result["runs"])
         # A full page after the first omits the total.
@@ -240,7 +242,7 @@ async def _expire(agent: Any, item: Row, preview: bool) -> Row | None:
             "target": {"rows": [{"memory_key": item["memory_key"], "version": item["version"]}]},
             "reason": EXPIRY + " - " + item["reason"],
             "dry_run": preview,
-            "expire": {"ttl_seconds": int(GRACE.total_seconds()), "on_expire": "demote"},
+            "expire": {"ttl_seconds": item.get("expiry_days", 14) * 86400, "on_expire": "demote"},
         },
     )
     if len(data["rows"]) != 1:
@@ -304,7 +306,16 @@ async def _proposals(
             )
         elif now - _time(p["created_at"]) >= GRACE:
             reason = "Waiting at least two weeks. Review the evidence"
-        items.append(_item(row, action, reason, passes=p["graded_passes"], fails=p["graded_fails"]))
+        items.append(
+            _item(
+                row,
+                action,
+                reason,
+                passes=p["graded_passes"],
+                fails=p["graded_fails"],
+                **({"preference": True} if p["memory_type"] == "preference" else {}),
+            )
+        )
     if missing_versions:
         notes.append(
             f"Skipped {missing_versions} proposals without versions. "
@@ -348,8 +359,14 @@ async def _skip_expiry(agent: Any, row: Row, history: list[Row] | None = None) -
     return str(head.get("expire_reason") or "").startswith(f"demoted on expiry: {EXPIRY} - ")
 
 
-async def _sweep(agent: Any, row: Row) -> Row | None:
-    if row["verified_by"] or row["pinned"] or row["verification"] != "none":
+async def _sweep(agent: Any, row: Row, rules: Rules | None = None) -> Row | None:
+    if (
+        row["verified_by"]
+        or row["pinned"]
+        or row["verification"] != "none"
+        or row.get("files")
+        or row.get("has_files")
+    ):
         return None
     reason = row["memory_type"]
     history = None
@@ -363,18 +380,24 @@ async def _sweep(agent: Any, row: Row) -> Row | None:
     if await _skip_expiry(agent, row, history):
         return None
     item = _item(row, "expire", reason)
+    if rules:
+        item["expiry_days"] = rules.expiry_days
     return item if await _expire(agent, item, True) else None
 
 
-async def _pin_candidates(agent: Any, row: Row, now: datetime) -> Row | None:
-    if not row["pinned"] and not row["verified_by"]:
+async def _pin_candidates(
+    agent: Any, row: Row, now: datetime, rules: Rules | None = None
+) -> Row | None:
+    if not row["pinned"] and (
+        not row["verified_by"] or row.get("verification") not in ("human", "process")
+    ):
         return None
     history = await _history(agent, row)
     if not history:
         return None
     if not row["pinned"] and not any(v["status"] == "proposed" for v in history):
         return None
-    usage = await _usage(agent, row["memory_key"], now)
+    usage = await _usage(agent, row["memory_key"], now, rules.pin_days if rules else 7)
     if usage is None:
         return None
     sessions, monthly = usage
@@ -384,35 +407,37 @@ async def _pin_candidates(agent: Any, row: Row, now: datetime) -> Row | None:
             if not old["pinned"]:
                 break
             since = old["written_at"]
-        if monthly and now - _time(since) >= timedelta(days=30):
+        if monthly and now - _time(since) >= timedelta(days=rules.convert_days if rules else 30):
             return _item(
-                row, "convert", "Pinned for a month and still served", runs=monthly, destination={}
+                row, "convert", "Reached the pin age and still served", runs=monthly, destination={}
             )
         return _item(row, "keep", "Current pin", runs=monthly)
-    if sessions >= 3:
+    if sessions >= (rules.pin_sessions if rules else 3):
         return _item(
             row,
             "pin",
-            "Served to three or more sessions this week",
+            f"Served to {sessions} sessions in {rules.pin_days} days"
+            if rules
+            else "Served to three or more sessions this week",
             sessions=sessions,
             runs=monthly,
         )
     return None
 
 
-def _rotation(pins: list[Row], count: int) -> list[Row]:
+def _rotation(pins: list[Row], count: int, cap: int = CAP) -> list[Row]:
     current = sorted(
         (r for r in pins if r["action"] != "pin"), key=lambda r: (r["runs"], r["memory_id"])
     )
-    if count != len(current) or count > CAP:
+    if count != len(current) or count > cap:
         return []
     choices = sorted(
         (r for r in pins if r["action"] == "pin"), key=lambda r: (-r["sessions"], r["memory_id"])
     )
     result = [r for r in current if r["action"] == "convert"]
-    for index, item in enumerate(choices[:CAP]):
-        if index >= CAP - count:
-            old = current[index - (CAP - count)]
+    for index, item in enumerate(choices[:cap]):
+        if index >= cap - count:
+            old = current[index - (cap - count)]
             if old["action"] == "convert" or old["runs"] >= item["runs"]:
                 break
             item["replace"] = old
@@ -420,9 +445,18 @@ def _rotation(pins: list[Row], count: int) -> list[Row]:
     return result
 
 
-async def _memories(agent: Any, now: datetime, report: Row) -> list[Row]:
+async def _memories(
+    agent: Any, now: datetime, report: Row, rules: Rules | None = None
+) -> list[Row]:
     prefix = report.get("prefix")
-    rows = await _pages(agent, "memory.list", "entries", **SHARED, prefix=prefix or "")
+    rows = await _pages(
+        agent,
+        "memory.list",
+        "entries",
+        **SHARED,
+        prefix=rules.key_prefix if rules else prefix or "",
+    )
+    cap = rules.pin_cap if rules else CAP
     count = sum(1 for r in rows if r["pinned"])
     keys = Counter(r["memory_key"] for r in rows)
     pins = []
@@ -439,7 +473,7 @@ async def _memories(agent: Any, now: datetime, report: Row) -> list[Row]:
         if keys[key] != 1:
             continue
         item = (
-            await _sweep(agent, row)
+            await _sweep(agent, row, rules)
             if row["memory_type"] in ("episodic", "preference", "semantic", "fact")
             else None
         )
@@ -450,9 +484,12 @@ async def _memories(agent: Any, now: datetime, report: Row) -> list[Row]:
             and row["memory_type"] in ("semantic", "fact")
             and (row["pinned"] or row["verified_by"])
         ):
-            pin = await _pin_candidates(agent, row, now)
+            pin = await _pin_candidates(agent, row, now, rules)
             if pin:
-                pins.append(pin)
+                if rules and pin["action"] == "pin" and rules.select(pin):
+                    items.append(pin)
+                else:
+                    pins.append(pin)
     if by_id:
         report["notes"].append(
             "Skipped memories with no key or a passage key. Check each ID with memory.get_by_id "
@@ -460,16 +497,21 @@ async def _memories(agent: Any, now: datetime, report: Row) -> list[Row]:
         )
     if prefix:
         return items
+    primer = report["primer"]
+    total = primer.get("pinned", 0)
+    outside = total - count if rules else 0
     if (
-        report["primer"]["unavailable"]
-        or count != report["primer"]["pinned"]
+        primer["unavailable"]
+        or outside < 0
+        or count + outside != total
         or count != sum(r["action"] != "pin" for r in pins)
     ):
         report["notes"].append("Pin evidence incomplete. Review pins manually.")
-    elif count > CAP:
-        report["notes"].append("More than five pins. Choose which to keep before rotating.")
+    elif total > cap:
+        report["notes"].append(f"More than {cap} pins. Choose which to keep before rotating.")
     else:
-        items.extend(_rotation(pins, count))
+        # Pins elsewhere consume capacity but can never be replaced by this rule.
+        items.extend(_rotation(pins, count, cap - outside))
     return items
 
 
@@ -566,15 +608,15 @@ async def _unpin(agent: Any, item: Row) -> None:
         raise ValueError("Unpin refused")
 
 
-async def _pin(agent: Any, item: Row) -> None:
+async def _pin(agent: Any, item: Row, cap: int = CAP) -> None:
     head = await _check(agent, item)
     await _set_pin(agent, item, head, preview=True)
     old = item.get("replace")
     status = await agent.call("curator.status", {"sections": ["primer"]})
     primer = status["primer"]
-    if primer["unavailable"] or primer["pinned"] >= CAP + (1 if old else 0):
+    if primer["unavailable"] or primer["pinned"] >= cap + (1 if old else 0):
         raise ValueError("The pin budget changed")
-    if old and primer["pinned"] == CAP:
+    if old and primer["pinned"] == cap:
         previous = await _check(agent, old)
         await _unpin(agent, old)
     else:
@@ -676,6 +718,7 @@ async def _preview(
     questions: bool,
     prefix: str | None = None,
     merges_only: str | None = None,
+    rules: Rules | None = None,
 ) -> Row:
     status = await agent.call("curator.status", {"sections": ["primer"]})
     guide = await agent.call("namespace.guide_get")
@@ -693,6 +736,7 @@ async def _preview(
                 {"since_hours": 168, "limit": 1000, "agent": "", "run_id": ""},
             ),
             questions,
+            rules.gap_count if rules else 2,
         ),
     }
     if prefix:
@@ -709,10 +753,10 @@ async def _preview(
             "Primer, review dates and gaps cover the namespace."
         )
     else:
-        items = await _proposals(agent, now, report["notes"], prefix)
+        items = await _proposals(agent, now, report["notes"], rules.key_prefix if rules else prefix)
         await _opinions(agent, items, report["notes"])
         report["trials_at_preview"] = sum(i["action"] == "trial" for i in items)
-        items.extend(await _memories(agent, now, report))
+        items.extend(await _memories(agent, now, report, rules))
     if weekly is not None:
         if weekly.strip() in ("", "*", "-"):
             raise ValueError("Give --weekly a single agent name")
@@ -1071,7 +1115,7 @@ async def _check_recovery(agent: Any, item: Row) -> None:
         )
 
 
-async def _change(agent: Any, item: Row, revision: int) -> int:
+async def _change(agent: Any, item: Row, revision: int, cap: int = CAP) -> int:
     action = item["action"]
     if action in ("accept", "reject", "reopen"):
         saved = await _decision(agent, item)
@@ -1107,7 +1151,7 @@ async def _change(agent: Any, item: Row, revision: int) -> int:
         if not result["touched"] or result.get("expires_at"):
             raise ValueError("Could not clear expiry")
     elif action == "pin":
-        await _pin(agent, item)
+        await _pin(agent, item, cap)
     elif action == "convert":
         return await _convert(agent, item, revision)
     elif action == "merge":
@@ -1117,7 +1161,7 @@ async def _change(agent: Any, item: Row, revision: int) -> int:
     return revision
 
 
-async def _apply(agent: Any, report: Row, choices: list[Row]) -> None:
+async def _apply(agent: Any, report: Row, choices: list[Row], cap: int = CAP) -> None:
     if not choices:
         report["items"] = []
         report["notes"].append("No changes selected.")
@@ -1126,7 +1170,7 @@ async def _apply(agent: Any, report: Row, choices: list[Row]) -> None:
     report["items"] = choices
     for item in choices:
         try:
-            revision = await _change(agent, item, revision)
+            revision = await _change(agent, item, revision, cap)
             item["result"] = "applied"
         except (KeyError, IndexError, TypeError, AttributeError):
             item["result"] = "check"
@@ -1144,6 +1188,11 @@ async def _apply(agent: Any, report: Row, choices: list[Row]) -> None:
 def _review_prefix(prefix: str | None, plan: Row | None, weekly: str | None) -> str | None:
     if plan is not None:
         saved = plan.get("prefix")
+        if "rule_prefix" in plan:
+            scope = rule_prefix(plan["rule_prefix"])
+            if saved is not None and saved != scope:
+                raise ValueError("The receipt names two different prefixes")
+            saved = scope
         if prefix is not None and prefix != saved:
             raise ValueError("Use the prefix from the saved review")
         prefix = saved
@@ -1154,10 +1203,15 @@ def _review_prefix(prefix: str | None, plan: Row | None, weekly: str | None) -> 
     if weekly is not None:
         raise ValueError("Run --weekly separately. Merge groups can span several prefixes.")
     if plan is not None:
+        allowed = ("trial", "accept", "reject", "expire")
+        if "rule_prefix" in plan:
+            allowed = ("pin", "convert", "reject", "expire")
         for item in plan["items"]:
-            if item.get("action") not in ("trial", "accept", "reject", "expire") or not item[
-                "memory_key"
-            ].startswith(prefix):
+            if (
+                item.get("action") not in allowed
+                or not item["memory_key"].startswith(prefix)
+                or (item.get("replace") and not item["replace"]["memory_key"].startswith(prefix))
+            ):
                 raise ValueError("The saved review includes a change outside its prefix")
     return prefix
 
@@ -1185,6 +1239,17 @@ def _merge_scope(
     return agent
 
 
+async def _run_rules(agent: Any, report: Row, rules: Rules, apply: bool) -> Row:
+    report["rule_prefix"] = rules.key_prefix
+    report["pin_cap"] = rules.pin_cap
+    choices = rules.choices(report)
+    _validate_choices(choices)
+    if apply:
+        report["review"] = [i for i in report["items"] if not i["selected"]]
+        await _apply(agent, report, choices, rules.pin_cap)
+    return report
+
+
 async def run(
     agent: Any,
     *,
@@ -1196,6 +1261,7 @@ async def run(
     plan: Row | None = None,
     recover: bool = False,
     apply: bool = False,
+    rules: Rules | None = None,
 ) -> Row:
     if (
         re.fullmatch(r"u-.{1,40}-[0-9a-f]{8}(-[2-6]|-[0-9a-f]{8})?", agent.namespace)
@@ -1208,6 +1274,13 @@ async def run(
         )
     ):
         raise ValueError("Choose a shared memory namespace")
+    if rules:
+        if (rules.org, rules.namespace) != (agent.org, agent.namespace):
+            raise ValueError("These rules belong to another org or namespace")
+        if prefix or merges_only or plan is not None or recover:
+            raise ValueError("Run --rules separately from a saved review or a narrower scope")
+        for change in rules.conversions.values():
+            _validate_dest(change["destination"])
     ns = await agent.call("namespace.get")
     if (
         not ns.get("found")
@@ -1218,18 +1291,22 @@ async def run(
         or ns["namespace"] != agent.namespace
     ):
         raise ValueError("Choose an active shared memory namespace")
-    if (apply or recover) and plan is None:
+    if (apply or recover) and plan is None and not rules:
         raise ValueError("Review a --plan or --recover file first")
     if plan is not None and not isinstance(plan, dict):
         raise ValueError("Give a JSON file from curator run")
+    if plan is not None and "rule_prefix" in plan and not recover:
+        raise ValueError("Use --rules with --apply to recheck a maintenance preview")
     if weekly and plan is not None:
         raise ValueError("Run --weekly only when preparing a preview")
     prefix = _review_prefix(prefix, plan, weekly)
     merges_only = _merge_scope(merges_only, plan, weekly, prefix, recover)
     # A saved plan already names the groups to recheck. It never needs another model call.
     scan = (merges_only or weekly) if plan is None else None
-    report = await _preview(agent, now, scan, questions, prefix, merges_only)
+    report = await _preview(agent, now, scan, questions, prefix, merges_only, rules)
     report["mode"] = "apply" if apply else "preview"
+    if rules:
+        return await _run_rules(agent, report, rules, apply)
     if plan is not None:
         _validate(plan, report, recover)
         if recover:
@@ -1279,6 +1356,26 @@ def _failed_previews(report: Row) -> int:
     return int(report.get("weekly", {}).get("clusters_failed", 0))
 
 
+def _follow_up(report: Row, failed: int, counts: Counter[str]) -> list[str]:
+    """Give a reader a next step without disclosing a namespace, key or question."""
+    follow = []
+    if failed:
+        follow.append("Check failed items in the local receipt before retrying.")
+    if counts["merge"]:
+        follow.append("Compare duplicate groups with the originals before merging.")
+    if report.get("held") or counts["trial"]:
+        follow.append(
+            "Open the review queue for held proposals. Check the local report for other holds."
+        )
+    if report["gaps"]["repeated"] and not report["gaps"]["reason"]:
+        follow.append("Review repeated gaps in Curator and propose a sourced answer.")
+    if report["mode"] == "apply" and (counts["reject"] or counts["expire"]):
+        follow.append(
+            "Review rejections and timers within 14 days. Preview recovery with --recover."
+        )
+    return follow
+
+
 def summary(report: Row) -> str:
     """Only fixed labels and counts cross the webhook boundary."""
     primer = report["primer"]
@@ -1286,7 +1383,7 @@ def summary(report: Row) -> str:
         "Primer unavailable"
         if primer["unavailable"]
         else f"Guide {primer['guide_tokens']}/{primer['guide_budget_tokens']} tokens, "
-        f"{primer['pinned']}/{CAP} pins "
+        f"{primer['pinned']}/{report.get('pin_cap', CAP)} pins "
         f"({primer['pinned_tokens']}/{primer['pinned_budget_tokens']} tokens)"
     )
     counted = [i for i in report["items"] if i.get("result") != "check"]
@@ -1294,6 +1391,8 @@ def summary(report: Row) -> str:
     previews = _failed_previews(report)
     failed = len(report["items"]) - len(counted) + previews
     details = []
+    if "selected" in report:
+        details.append(f"Rules selected {report['selected']}, held {report['held']} for review")
     if previews:
         details.append(f"Failed merge previews {previews}. Review the originals before retrying.")
     if counts["expire"]:
@@ -1333,12 +1432,19 @@ def summary(report: Row) -> str:
             if gap["reason"]
             else f"Repeated gaps {len(gap['repeated'])}, withheld {gap['withheld']}",
             f"Review notes {len(report['notes'])}",
+            *_follow_up(report, failed, counts),
         ]
     )
 
 
 async def command(agent: Any, args: Any) -> int:
     path = args.plan or args.recover
+    rules_path = getattr(args, "rules", None)
+    rules = (
+        Rules.read(await asyncio.to_thread(Path(rules_path).read_text, encoding="utf-8"))
+        if rules_path
+        else None
+    )
     if args.choose and not sys.stdin.isatty():
         raise ValueError("--choose needs a terminal")
     if args.choose:
@@ -1374,6 +1480,7 @@ async def command(agent: Any, args: Any) -> int:
         plan=plan,
         recover=bool(args.recover),
         apply=not args.dry_run,
+        rules=rules,
     )
     # --choose checks the selection without running the model a second time.
     # Only carry counts from this command's preview. A saved file is user input.
@@ -1401,12 +1508,19 @@ async def command(agent: Any, args: Any) -> int:
         for row in report["items"]:
             label = json.dumps(row["memory_key"])
             print(
-                row.get("result", ""), row["action"], label, "—", row.get("detail", row["reason"])
+                row.get("result", ""),
+                row["action"],
+                label,
+                "—",
+                row.get("detail", row["reason"]),
+                row.get("rule_reason", ""),
             )
         for note in report["notes"]:
             print(note)
         if args.dry_run and not failed:
-            if not path:
+            if rules:
+                print("Add --apply to run only selected rules on a fresh preview.")
+            elif not path:
                 print("Use --choose --apply to read each change and select which to make.")
             else:
                 print("Add --apply to make these changes.")

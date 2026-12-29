@@ -1960,6 +1960,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.admin.remove", true, false, &["org"], &[]),
     ("org.set_model_calls", true, false, &["org"], &[]),
     ("org.model_calls", true, false, &["org"], &[]),
+    ("org.set_public_grants", true, false, &["org"], &[]),
+    ("org.public_grants", true, false, &["org"], &[]),
     ("org.register_ontology", true, false, &["org"], &[]),
     ("org.list_ontology", true, false, &["org"], &[]),
     ("org.set_inherited_ontology", true, false, &["org"], &[]),
@@ -3628,7 +3630,13 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "knowledge.ingest",
-        &[("recheck_hidden", ""), ("transcription", "")],
+        &[
+            ("mail_source", ""),
+            ("mailbox", ""),
+            ("own_mail", ""),
+            ("recheck_hidden", ""),
+            ("transcription", ""),
+        ],
     ),
     (
         "knowledge.outline",
@@ -4764,9 +4772,11 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("org.model_calls", &[("audience", "audience")]),
     ("org.plan_ontology", &[("audience", "audience")]),
+    ("org.public_grants", &[("audience", "audience")]),
     ("org.register_ontology", &[("audience", "audience")]),
     ("org.set_inherited_ontology", &[("audience", "audience")]),
     ("org.set_model_calls", &[("audience", "audience")]),
+    ("org.set_public_grants", &[("audience", "audience")]),
     ("policy.check", &[("reply_offset", "")]),
     ("policy.decisions", &[("reply_offset", "")]),
     (
@@ -51111,6 +51121,15 @@ pub enum QueueRowCallerReview {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ReturnedOut {
+    #[serde(default = "default_returned_out_confirmed_by")]
+    pub confirmed_by: String,
+    #[serde(default = "default_returned_out_by_you")]
+    pub by_you: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct QueueRow {
     #[serde(default = "default_queue_row_decision_maker")]
     pub decision_maker: String,
@@ -51171,6 +51190,8 @@ pub struct QueueRow {
     pub kinds: Vec<String>,
     #[serde(default = "default_queue_row_proposed_revision")]
     pub proposed_revision: Option<ProposedRevisionOut>,
+    #[serde(default = "default_queue_row_returned")]
+    pub returned: Option<ReturnedOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51209,6 +51230,8 @@ pub enum DecisionReviewQueueInputOrigin {
 pub enum DecisionReviewQueueInputKind {
     #[serde(rename = "proposed_revision")]
     ProposedRevision,
+    #[serde(rename = "returned")]
+    Returned,
     #[serde(rename = "unconfirmed")]
     Unconfirmed,
     #[serde(rename = "people_lead")]
@@ -68731,6 +68754,24 @@ pub struct KnowledgeIngestInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub mailbox: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mail_source: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub own_mail: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub recheck_hidden: Option<bool>,
 }
 impl KnowledgeIngestInput {
@@ -68753,6 +68794,9 @@ impl KnowledgeIngestInput {
             agent: None,
             session_id: None,
             source_class: None,
+            mailbox: None,
+            mail_source: None,
+            own_mail: None,
             recheck_hidden: None,
         }
     }
@@ -68838,6 +68882,18 @@ impl KnowledgeIngestInput {
     }
     pub fn source_class_null(mut self) -> Self {
         self.source_class = Some(None);
+        self
+    }
+    pub fn mailbox(mut self, mailbox: impl Into<String>) -> Self {
+        self.mailbox = Some(mailbox.into());
+        self
+    }
+    pub fn mail_source(mut self, mail_source: impl Into<String>) -> Self {
+        self.mail_source = Some(mail_source.into());
+        self
+    }
+    pub fn own_mail(mut self, own_mail: bool) -> Self {
+        self.own_mail = Some(own_mail);
         self
     }
     pub fn recheck_hidden(mut self, recheck_hidden: bool) -> Self {
@@ -76659,6 +76715,31 @@ pub enum KnowledgeSourceTranscriptionRoute {
     Unread,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceUntranscribedKind {
+    #[serde(rename = "audio")]
+    Audio,
+    #[serde(rename = "video")]
+    Video,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceUntranscribedReason {
+    #[serde(rename = "no_route")]
+    NoRoute,
+    #[serde(rename = "unpriced")]
+    Unpriced,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceUntranscribed {
+    pub kind: KnowledgeSourceUntranscribedKind,
+    pub reason: KnowledgeSourceUntranscribedReason,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceTranscription {
@@ -76684,6 +76765,8 @@ pub struct KnowledgeSourceTranscription {
     #[serde(default = "default_knowledge_source_transcription_backfill_cost_usd")]
     pub backfill_cost_usd: Option<f64>,
     pub route: KnowledgeSourceTranscriptionRoute,
+    #[serde(default = "default_knowledge_source_transcription_untranscribed")]
+    pub untranscribed: Vec<KnowledgeSourceUntranscribed>,
     #[serde(default = "default_knowledge_source_transcription_meeting_transcripts")]
     pub meeting_transcripts: bool,
 }
@@ -92842,11 +92925,29 @@ pub enum KnowledgeSourceWorkerAssignPreviewOutputSwitch {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct AffectedDecision {
+    pub memory_key: String,
+    #[serde(default = "default_affected_decision_scenario")]
+    pub scenario: String,
+    #[serde(default = "default_affected_decision_moving")]
+    pub moving: Vec<String>,
+    #[serde(default = "default_affected_decision_staying")]
+    pub staying: Vec<String>,
+    #[serde(default = "default_affected_decision_rederive")]
+    pub rederive: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DecisionSwitchPreview {
     #[serde(rename = "move", default = "default_decision_switch_preview_move")]
     pub r#move: Integer,
     #[serde(default = "default_decision_switch_preview_retire")]
     pub retire: Integer,
+    #[serde(default = "default_decision_switch_preview_affected")]
+    pub affected: Vec<AffectedDecision>,
+    #[serde(default = "default_decision_switch_preview_affected_total")]
+    pub affected_total: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95512,6 +95613,8 @@ pub struct DecisionSampleOutput {
     pub below_gate: Vec<String>,
     #[serde(default = "default_decision_sample_output_reported_at")]
     pub reported_at: Option<String>,
+    #[serde(default = "default_decision_sample_output_per_item_counted")]
+    pub per_item_counted: Integer,
     #[serde(default = "default_decision_sample_output_public_default_origins")]
     pub public_default_origins: Vec<String>,
 }
@@ -121881,6 +121984,17 @@ pub enum ProposalPolicyMode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct TeamPromotion {
+    pub key_prefix: String,
+    pub topic: String,
+    #[serde(default = "default_team_promotion_min_passes")]
+    pub min_passes: Integer,
+    #[serde(default = "default_team_promotion_min_contributors")]
+    pub min_contributors: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ProposalPolicy {
     #[serde(default = "default_proposal_policy_mode")]
     pub mode: ProposalPolicyMode,
@@ -121890,6 +122004,8 @@ pub struct ProposalPolicy {
     pub max_fails: Integer,
     #[serde(default = "default_proposal_policy_reject_after_fails")]
     pub reject_after_fails: Integer,
+    #[serde(default = "default_proposal_policy_promotion")]
+    pub promotion: Option<TeamPromotion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -137512,6 +137628,43 @@ pub enum NamespaceRegisterInputProposalPolicyMode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct NamespaceRegisterInputTeamPromotion {
+    pub key_prefix: String,
+    pub topic: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub min_passes: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub min_contributors: Option<Integer>,
+}
+impl NamespaceRegisterInputTeamPromotion {
+    pub fn new(key_prefix: impl Into<String>, topic: impl Into<String>) -> Self {
+        Self {
+            key_prefix: key_prefix.into(),
+            topic: topic.into(),
+            min_passes: None,
+            min_contributors: None,
+        }
+    }
+    pub fn min_passes(mut self, min_passes: impl Into<Integer>) -> Self {
+        self.min_passes = Some(min_passes.into());
+        self
+    }
+    pub fn min_contributors(mut self, min_contributors: impl Into<Integer>) -> Self {
+        self.min_contributors = Some(min_contributors.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct NamespaceRegisterInputProposalPolicy {
     #[serde(
         default,
@@ -137537,6 +137690,12 @@ pub struct NamespaceRegisterInputProposalPolicy {
         deserialize_with = "present_value"
     )]
     pub reject_after_fails: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub promotion: Option<Option<NamespaceRegisterInputTeamPromotion>>,
 }
 impl Default for NamespaceRegisterInputProposalPolicy {
     fn default() -> Self {
@@ -137550,6 +137709,7 @@ impl NamespaceRegisterInputProposalPolicy {
             min_passes: None,
             max_fails: None,
             reject_after_fails: None,
+            promotion: None,
         }
     }
     pub fn mode(mut self, mode: NamespaceRegisterInputProposalPolicyMode) -> Self {
@@ -137566,6 +137726,14 @@ impl NamespaceRegisterInputProposalPolicy {
     }
     pub fn reject_after_fails(mut self, reject_after_fails: impl Into<Integer>) -> Self {
         self.reject_after_fails = Some(reject_after_fails.into());
+        self
+    }
+    pub fn promotion(mut self, promotion: NamespaceRegisterInputTeamPromotion) -> Self {
+        self.promotion = Some(Some(promotion));
+        self
+    }
+    pub fn promotion_null(mut self) -> Self {
+        self.promotion = Some(None);
         self
     }
 }
@@ -148047,6 +148215,89 @@ impl OrgPlatformGrantsInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgPublicGrantsOutput {
+    #[serde(default = "default_org_public_grants_output_audience")]
+    pub audience: Option<String>,
+    pub org: String,
+    pub enabled: bool,
+    #[serde(default = "default_org_public_grants_output_reason")]
+    pub reason: String,
+    #[serde(default = "default_org_public_grants_output_updated_by")]
+    pub updated_by: String,
+    #[serde(default = "default_org_public_grants_output_updated_at")]
+    pub updated_at: Option<String>,
+    #[serde(default = "default_org_public_grants_output_collections")]
+    pub collections: Option<Integer>,
+    #[serde(default = "default_org_public_grants_output_repositories")]
+    pub repositories: Option<Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgPublicGrantsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl Default for OrgPublicGrantsInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgPublicGrantsInput {
+    pub fn new() -> Self {
+        Self {
+            audience: None,
+            org: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgPublicGrantsOutput>, crate::CallFailure> {
+        client.call("org.public_grants", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum OrgRegisterOntologyOutputLayerEffect {
@@ -149104,6 +149355,78 @@ impl OrgSetModelCallsInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<OrgModelCallsOutput>, crate::CallFailure> {
         client.call("org.set_model_calls", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgSetPublicGrantsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub enabled: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl OrgSetPublicGrantsInput {
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            audience: None,
+            org: None,
+            enabled,
+            reason: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgPublicGrantsOutput>, crate::CallFailure> {
+        client.call("org.set_public_grants", &self, options).await
     }
 }
 

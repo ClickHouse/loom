@@ -12,9 +12,12 @@ from typing import TYPE_CHECKING
 
 from loom import file_passage_links as connections
 from loom import file_passages as passages
+from loom.file_behaviors import _parser
 from loom.file_intent import coordinated_actions
 
 if TYPE_CHECKING:
+    from tree_sitter import Node, Parser
+
     from loom.file_catalog import FileCatalog
 
 _STOP = frozenset(
@@ -41,6 +44,7 @@ _RUST = _COMMON | {"match", "while", "await"}
 _BRACES = _COMMON | {"while", "switch", "case", "throw", "try", "catch"}
 _JAVA = _BRACES | {"assert"}
 _ACTIVE = {".py": _PYTHON, ".go": _GO, ".rs": _RUST, ".java": _JAVA}
+_TYPESCRIPT = (".ts", ".mts", ".cts")
 
 
 _TRANSFER = 2
@@ -115,6 +119,7 @@ class Document:
     positions: Mapping[bytes, tuple[int, ...]]
     content_digest: bytes
     active: bytes  # per section, 0 for none, 1 for control, 2 for return or yield
+    type_only: bool = False
 
 
 def build(
@@ -154,6 +159,43 @@ def _control(line: str, match: re.Match[str], reserved: frozenset[str]) -> bool:
     return word in {"try", "else"} and after.startswith("{")
 
 
+def _local_type_export(item: Node) -> bool:
+    # A module specifier can survive as an empty import or re-export
+    # under verbatimModuleSyntax. Only local exports are inert here.
+    if item.type != "export_statement" or item.child_by_field_name("source"):
+        return False
+    clause = next((n for n in item.named_children if n.type == "export_clause"), None)
+    return clause is not None and all(
+        n.type == "export_specifier" and any(c.type == "type" for c in n.children)
+        for n in clause.named_children
+        if not n.is_extra
+    )
+
+
+def _type_only(parser: Parser, source: bytes) -> bool:
+    """A function type can look like a callback implementation in the lexical index."""
+    try:
+        root = parser.parse(source).root_node
+    except (ValueError, OverflowError):
+        return False
+    if root.has_error or root.descendant_count > 30_000:
+        return False
+    for item in root.named_children:
+        if item.is_extra or item.type == "empty_statement":
+            continue
+        if item.type in ("import_statement", "export_statement"):
+            if any(child.type == "type" for child in item.children) or _local_type_export(item):
+                continue
+            item = item.child_by_field_name("declaration") or item
+        if item.type not in (
+            "type_alias_declaration",
+            "interface_declaration",
+            "ambient_declaration",
+        ):
+            return False
+    return True
+
+
 def _build(
     verified: Mapping[str, str], masks: dict[str, bytearray], digest: _Digest
 ) -> tuple[Document, ...]:
@@ -162,6 +204,7 @@ def _build(
     memo: dict[str, _Spelling] = {}
     lexicon: dict[str, bytes] = {}
     docs = []
+    parser = _parser(".ts") if any(p.endswith(_TYPESCRIPT) for p in masks) else None
     for path, text in verified.items():
         if path not in masks:
             continue
@@ -209,7 +252,17 @@ def _build(
             tuple(ends), bytes(code), frozenset(terms(title, digest)), 90, 0.35 + 0.65 * control / 3
         )
         postings = MappingProxyType({k: tuple(v) for k, v in positions.items()})
-        docs.append(Document(path, layout, postings, sha256(text.encode()).digest(), bytes(active)))
+        source = text.encode()
+        type_only = (
+            parser is not None
+            and path.endswith(_TYPESCRIPT)
+            and not any(active)
+            and any(word in text for word in ("type", "interface", "declare"))
+            and _type_only(parser, source)
+        )
+        docs.append(
+            Document(path, layout, postings, sha256(source).digest(), bytes(active), type_only)
+        )
     return tuple(docs)
 
 

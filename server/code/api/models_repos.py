@@ -301,9 +301,10 @@ class CodeRepoSummary(ProjectedRow):
     # False on every other row: a standard repository's branch admin turns it on from
     # `my_role`.
     may_turn_on_inheritance: bool = False
-    # The groups (`group:<id>`), or `public`, that read the repository under an audience
-    # besides every org audience of org-readable code: its trunk's on a branch that takes
-    # the trunk's readers; [] when none, and on a row the caller may not read.
+    # The groups (`group:<id>`), or `public`, which reads only while the org's public
+    # grants are on, that read the repository under an audience besides every org audience
+    # of org-readable code: its trunk's on a branch that takes the trunk's readers; [] when
+    # none, and on a row the caller may not read.
     audience_grants: list[str] = Field(default_factory=list)
     # Who set them: `op` its maintainers, `config` the deployment configuration, '' never
     # set (and on a row the caller may not read).
@@ -674,7 +675,8 @@ class CodeRepoSetAccessInput(BaseModel):
     # The groups (`group:<id>`), or `public`, that read the repository under an audience,
     # in a call of its own: null keeps the stored list, [] clears it. Set on the trunk, or
     # on a branch that keeps its own readers; adding `public` is an org admin's, sent first
-    # as a dry run, then with its `preview_sha256`.
+    # as a dry run, then with its `preview_sha256`, and refused with 403
+    # `public_grants_off` while the org's public grants are off.
     audience_grants: list[AudienceGrant] | None = Field(
         default=None, max_length=AUDIENCE_GRANTS_MAX
     )

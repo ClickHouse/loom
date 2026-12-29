@@ -815,8 +815,8 @@ class AuthSettings(BaseModel):
     # agents has only `workload_exchanges_per_trust`.
     workload_exchanges_per_agent: int = Field(default=300, ge=1)
 
-    # Browser self-signup: "off" (endpoint 404s) or "open"
-    # (/v1/auth/self-signup mints JWTs scoped to the requested namespace).
+    # Browser self-signup: "off" (endpoint 404s) or "open" (/v1/auth/self-signup claims
+    # the requested namespace as a password account and starts its sign-in session).
     # A non-loopback bind refuses "open" unless identity_provider is "trust-network",
     # allow_insecure is set, or oauth_login_provider is "oidc" (which closes sign-up).
     self_signup: Literal["off", "open"] = "off"
@@ -4120,6 +4120,23 @@ class KnowledgeSettings(BaseModel):
     # whose due backup waits or starts more than two hours after it fell due is reported.
     # Read at each look; the default is an estimate.
     content_backup_concurrency: Annotated[int, LIVE] = Field(default=2, ge=1, le=64)
+    # Batch log rows a content shard's restore reads at once while it replays a namespace
+    # (docs/architecture/content-shards.md#restore), shared by its writer buckets as
+    # content_restore_page_bytes is: each bucket holds the rows it read until their batches
+    # are decided. One row is one batch, whose size no setting bounds. Read at each
+    # namespace; the default is an estimate.
+    content_restore_page_rows: Annotated[int, LIVE] = Field(default=100, ge=1, le=100_000)
+    # Logged payload bytes a content shard's restore reads at once while it replays a
+    # namespace, shared by its writer buckets, and holds of the batches it decided before it
+    # inserts what the shard lacks of them; a read or a page passes this by at most one
+    # batch. Beside these it holds one parsed batch a writer bucket waiting for its turn and
+    # the heads of the batches whose outcome no record names; a parsed batch takes several
+    # times its payload. Read at each namespace; the default is an estimate.
+    content_restore_page_bytes: Annotated[int, LIVE] = Field(default=64 * 1024 * 1024, ge=1)
+    # Queue rows a content shard's restore reads at once, with their heads, vectors and
+    # parked rows, while it deletes the rows of a namespace the drain has nothing to send
+    # for. Read at each namespace; the default is an estimate.
+    content_restore_queue_page_rows: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=100_000)
     # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
     # Cloud service is read from.
     content_cloud_api_url: str = "https://api.clickhouse.cloud"
@@ -11975,6 +11992,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.owner.set": 400,
     "org.update": 300,
     "org.model_calls": 50,
+    # A keyed read of the switch; the counts come from the grant cache.
+    "org.public_grants": 100,
+    # The switch's journalled insert, the watermark row and the counts.
+    "org.set_public_grants": 200,
     # The org layer's vocabulary: the namespace ops' cores over `_org`. A dry run, a plan
     # and the list's with_reach add the reach reads over the whole org's vocabulary.
     "org.apply_ontology": 4000,

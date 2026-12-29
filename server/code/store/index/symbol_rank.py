@@ -9,7 +9,11 @@ from __future__ import annotations
 import re
 from typing import Any, NamedTuple
 
-from server.code.domain.index.test_conventions import TS_TEST_VARIANT
+from server.code.domain.index.test_conventions import (
+    TS_TEST_DIR_PATTERN,
+    TS_TEST_VARIANT,
+    in_type_test_dir,
+)
 
 _SIG_RETURN_RE = re.compile(r"\)\s*:\s*(?:Promise<)?\s*([A-Za-z_$][\w$]*)")
 
@@ -126,7 +130,7 @@ def prefer_scip_edges(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # `x.clienttest.tsx`, `__tests__/`, `.stories.tsx`) and a TypeScript
 # declaration file (`next-auth.d.ts` augments a library's `Session`; the
 # repository's `Session` is the Prisma model) are noise paths too.
-SYMBOL_NOISE_PATH_RE = (
+_SYMBOL_NOISE_PATH = re.compile(
     r"(^|/)(tests?|examples?|fuzzers|benchmarks|ci|contrib|third[_-]party|vendor|__tests__|__mocks__)(/|$)"
     r"|(^|/)(test_[^/]+|[^/]+_(test|fuzz))\.(h|hpp|cpp|cc|cxx|py|go|rs|ts|js)$"
     r"|\.(test|spec|servertest|clienttest|stories)\.(ts|tsx|js|jsx|mjs)$"
@@ -136,11 +140,11 @@ SYMBOL_NOISE_PATH_RE = (
 )
 
 
-_SYMBOL_NOISE_PATH = re.compile(SYMBOL_NOISE_PATH_RE)
+SYMBOL_NOISE_PATH_RE = f"{_SYMBOL_NOISE_PATH.pattern}|{TS_TEST_DIR_PATTERN}"
 
 
 def is_noise_path(path: str) -> bool:
-    return bool(_SYMBOL_NOISE_PATH.search(path or ""))
+    return bool(_SYMBOL_NOISE_PATH.search(path or "")) or in_type_test_dir(path or "")
 
 
 def demote_noise_paths(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

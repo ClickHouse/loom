@@ -426,7 +426,7 @@ requires-dist = [
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'aws'", specifier = ">=2.8" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'machine'", specifier = ">=2.8" },
     { name = "semantic-kernel", marker = "extra == 'semantic-kernel'", specifier = ">=1.48,<1.49" },
-    { name = "tree-sitter", marker = "extra == 'scip'", specifier = ">=0.25" },
+    { name = "tree-sitter", marker = "extra == 'scip'", specifier = ">=0.25,!=0.26.0" },
     { name = "tree-sitter-cpp", marker = "extra == 'scip'", specifier = ">=0.23" },
     { name = "tree-sitter-go", marker = "extra == 'scip'", specifier = ">=0.23" },
     { name = "tree-sitter-java", marker = "extra == 'scip'", specifier = ">=0.23" },

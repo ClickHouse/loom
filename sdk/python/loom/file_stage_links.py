@@ -303,7 +303,7 @@ def _conditional(root: Node) -> bool:
     pending = [n for n in root.named_children if n.type == "inner_attribute_item"]
     while pending:
         node = pending.pop()
-        if node.type == "identifier" and _text(node) == "cfg":
+        if node.type == "identifier" and _text(node).removeprefix("r#") == "cfg":
             return True
         if node.type in {"inner_attribute_item", "attribute", "token_tree"}:
             pending.extend(n for n in node.named_children if not n.is_extra)

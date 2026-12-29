@@ -183,6 +183,7 @@ are on `agent.account` and `agent.deployment`.
 | Settings: never save (remove)           | `loom guardrails never-save remove <pattern_id> --namespace <ns>`, `loom guardrails never-save sweep <pattern_id> --namespace <ns>`, both dry runs until `--apply`; `blacklist.remove`, `blacklist.sweep`                                                                                                                                                                                                                                                       | `agent.blacklist.remove(...)`, `agent.client.blacklist.sweep(...)`                                                                                                 |
 | Settings: structure, ontology terms     | `loom ontology list --namespace <ns>` (`--kind`, `--status`), `loom ontology show <name>`, `loom ontology set <name> --usage-notes "<text>"`, `loom ontology retire <name>`, `loom ontology restore <name>` (`set`, `retire` and `restore` are dry runs until `--apply`), `loom ontology try "<prompt>" [--file PATH]`; `namespace.list_ontology`, `namespace.register_ontology`, `namespace.try_ontology` ([team vocabulary](../features/team-vocabulary.md))  | `agent.client.namespace.list_ontology(...)`, `.register_ontology(...)`, `.try_ontology(...)`                                                                       |
 | Guardrails: model calls of an org       | `loom call org.model_calls`, `loom call org.set_model_calls enabled=false reason="<why>"`, as an org admin                                                                                                                                                                                                                                                                                                                                                      | `agent.client.org.model_calls()`, `.set_model_calls(...)`                                                                                                          |
+| Guardrails: public grants of an org     | `loom call org.public_grants`, `loom call org.set_public_grants enabled=true reason="<why>"`, as an org admin                                                                                                                                                                                                                                                                                                                                                   | `agent.client.org.public_grants()`, `.set_public_grants(...)`                                                                                                      |
 | Join a namespace                        | `loom namespace join <ns>` (viewer unless `--role` names another); `namespace.browse`, `namespace.join`, `namespace.leave`                                                                                                                                                                                                                                                                                                                                      | `agent.client.namespace.join(...)`                                                                                                                                 |
 | Approve join requests                   | `loom namespace requests`, then `loom namespace approve <ns> <subject>` (`--role` gives another role) or `loom namespace deny <ns> <subject>`; `grants.pending_for_me`, `grants.approve`                                                                                                                                                                                                                                                                        | `agent.client.grants.pending_for_me()`, `agent.client.grants.approve(...)`                                                                                         |
 | Members and grants                      | `grants.list`, `grants.resolve` (the live grant each spelling of a person folds onto), `grants.invite` (a person), `grants.create` (anyone else; a grant of a collection to `public` takes `dry_run:=true`, then `preview_sha256=<hash>`, each a person's act that asks at a terminal before it sends ([public grants](../features/namespaces-and-sharing.md#public-grants))), `grants.revoke`                                                                  | `agent.grants.*`, `agent.client.grants.invite(...)`                                                                                                                |
@@ -704,7 +705,8 @@ each candidate and the reason for the change in the terminal. Enter skips a
 change. Answer yes only after reading it. Check for secrets and personal data
 before accepting a fact. The command checks your choices again, then writes a
 receipt to the file. Keep plans and receipts private. The server still checks
-your role, review policy and required tests. No pass accepts a proposal on its own.
+your role, review policy and required tests. The CLI accepts only proposals
+you choose. The server can separately [publish team copies by rule](#publish-by-rule).
 
 For a large team, use `loom curator run --namespace support --prefix billing/`
 to review proposals and expiry candidates whose keys start with `billing/`.
@@ -795,6 +797,150 @@ to Gotchas. Items marked `check` do not count as successful actions. A confirmed
 guide edit counts even if the following unpin needs attention. No question text,
 memory keys or values leave through that report. A failed delivery returns a nonzero
 exit code and leaves the receipt available.
+
+### Route lessons into a team
+
+Keep your personal namespace as the default for capture. Each member can
+opt their own memory namespace into a copy rule or use a separate contribution
+namespace to keep their home out of scheduled reads. Curator only reads the team
+copies. Keep transcripts,
+preferences, names, credentials, customer information and temporary observations in
+the private workflow. Grant each contributor read access to their own source and
+write access to the team. The team reviewer only needs access to the team.
+
+1. Open **Memories → Copy rules → Share team lessons** in the
+   team namespace. Choose your source and a topic. The presets cover investigations,
+   decisions, limits and runbooks. Use **Custom topic** for a different key path and tag.
+2. **Save paused and preview** lists matching keys and explains refusals. Review who
+   can read the destination. Team readers can inspect proposals even though ordinary
+   search omits them. **Enable and schedule** consents to that revision. Each member
+   repeats this step under their own identity.
+3. Use **Copy agent instructions** for a task prompt or **Copy rule JSON** for the scoped settings. At task close, have the agent record
+   each durable lesson once under a stable key. Keep the conclusion, evidence and
+   conditions that change the answer. For an investigation include the first check,
+   where the evidence led and what ruled out another cause. Leave a pointer to longer
+   material in Documents. Before writing, look up the key and correct an existing
+   fact through review. Never make another key to evade a rejection.
+4. Before a similar task, search the team for the symptom and the affected system.
+   Use `memory.for_file` for the paths being changed. During a trial, explicitly read
+   proposals, record relied-on keys with `run.complete` and grade the run from a
+   known outcome. Normal recall keeps proposals out.
+
+For example, save the following as `investigation.json`. The agent writes a semantic
+fact in `contributions` with a key such as `alerts/howto/replica-delay` and both tags.
+The rule copies the whole fact. It grants the team no access to the source.
+
+```json
+{
+  "rule_id": "investigations",
+  "from_namespace": "contributions",
+  "enabled": false,
+  "conditions": {
+    "memory_type": "semantic",
+    "key_prefix": "alerts/howto/",
+    "tags_all": ["share-with-team", "investigation"]
+  }
+}
+```
+
+An agent can inspect the team's rules with `memory.copy_rule.list` and preview a
+saved rule with `memory.copy_rule.run` and `dry_run: true`. A matching contribution
+must be a current, non-sensitive shared text fact, at most 2,000 characters. The
+screen checks contact and credential patterns and private tags. It cannot recognize
+every name or infer whether a claim is true. Inspect what the agent will share.
+
+### Publish by rule
+
+The default is review by a person. On a deployment requiring sign-in, a team admin
+can choose **Team settings → General**, set Curator to **Findings only** or
+**Assist**, then open **Automatic publication**. Use this only where you trust the
+writers and the process that grades runs. Grades describe outcomes supplied to Loom.
+They do not prove that separate people reviewed a fact.
+
+The administrator chooses a prefix, a topic, the passing grade threshold and the
+number of contributors. **Copy policy JSON** gives the complete `proposal_policy`
+for `namespace.register`. For example, this policy requires two contributors.
+
+```json
+{
+  "mode": "manual",
+  "min_passes": 2,
+  "max_fails": 0,
+  "reject_after_fails": 0,
+  "promotion": {
+    "key_prefix": "alerts/howto/",
+    "topic": "investigation",
+    "min_passes": 2,
+    "min_contributors": 2
+  }
+}
+```
+
+Each participating member must choose **Only contribute lessons marked for
+automatic publication**. This adds `auto-publish` to `conditions.tags_all`. The
+source fact must also carry that tag. Use different member keys for independent
+contributions. A key collision leaves the existing proposal intact. Curator groups
+identical text and publishes only the first key in sorted order. That key needs
+the higher of the two pass thresholds and zero failures. See
+[the publication checks](../architecture/curator.md#publication-of-team-copies).
+
+Pause a copy rule to withdraw that member's consent for future decisions. Use
+**Turn off publication** to stop automatic acceptance for the team. Existing facts
+stay live. The separate rejection rule uses `mode` and `reject_after_fails`.
+
+### Schedule maintenance
+
+**Build maintenance rules for a scheduled job** on the Curator tab produces a
+file for the CLI. Save it as `curator.json` and replace the example org and team.
+A job uses its caller's permissions. Give it access only to the team.
+
+```json
+{
+  "org": "example",
+  "namespace": "support",
+  "key_prefix": "alerts/",
+  "actions": ["episodic", "preference", "direct", "pin", "rotate", "reject_preferences"],
+  "max_changes": 10,
+  "pin_sessions": 3,
+  "pin_days": 7,
+  "pin_cap": 5,
+  "convert_days": 30,
+  "expiry_days": 14,
+  "gap_count": 2
+}
+```
+
+```sh
+umask 077
+loom curator run --org example --namespace support --rules curator.json --json > preview.json
+loom curator run --org example --namespace support --rules curator.json --apply --json > receipt.json
+loom curator run --org example --namespace support --recover receipt.json
+```
+
+Read `selected` and `rule_reason` on each item first. Schedule the second command
+with your job runner, saving a separate private receipt each night. Each invocation
+rebuilds the preview. An empty action list with no conversions only reports. An
+apply receipt lists selected results under `items` and held changes under `review`.
+Add `--post` to send counts to the configured webhook. Keep the questions from
+`--questions` in the local report. Once a week add `--weekly AGENT` to preview
+duplicate groups for one agent. A rule never selects a merge or approves a proposal.
+
+| Rule                               | Effect                                                                                                                                                                      |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `episodic`, `preference`, `direct` | Schedule demotion of telemetry, preferences or direct writes with complete history and no proposal. Protect pinned, verified and file-bound rows. The delay is 14–365 days. |
+| `reject_preferences`               | Reject preference proposals with a reason. Recovery of rejections and pending timers lasts 14 days.                                                                         |
+| `pin`, `rotate`                    | Count distinct sessions over 1–30 days. At the team limit of 1–5 pins, rotation may replace a less-used pin under the same prefix. Incomplete evidence holds rotation.      |
+| `convert_days`                     | Review still-used pins after 30–365 days. A conversion needs a destination approved for its exact content.                                                                  |
+| `gap_count`                        | Count a question as a gap after this many weak or empty searches in the week's sample.                                                                                      |
+| `max_changes`                      | Select up to 1–100 actions per run. A rotation is one action.                                                                                                               |
+
+For a conversion, add a `conversions` object keyed by memory key. Each entry
+holds the preview's `content_sha256` and one `destination`, for example
+`{"files":["src/queue.py"]}`, `{"repo":"repo:0123456789"}` or
+`{"gotcha":"Check queue lag before restarting a replica."}`. Other content
+stays pinned. The guide edit checks the revision, preserves other sections and
+stops at ten Gotchas or 39 guide lines. Review destinations and merge candidates
+when their meaning depends on context.
 
 ## What a namespace needs from a person
 
@@ -1103,7 +1249,7 @@ review: 2 waiting, settled by writer (stewardship.review)
   An admin scheduled a check of this memory or document. The review owner follows up. Any signed-in writer or admin with access can record a review. A service account cannot. Open Owners & review dates to see why a review is due. The item may be new, changed, overdue or unavailable. A previous reviewer may have requested a correction or evidence. An admin can stop the schedule if the item is gone.
   read one with `loom stewardship show --kind KIND REF --namespace support` (REF: a row's first cell, listed with `--kind review`; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`, the agent in its brackets)
 discussion_decision: 2 waiting, settled by writer (decision.review)
-  A decision of the last 30 days waits for a person: a later statement proposed a revision of it, it was mined from a source and no person confirmed it (readers are served it as unconfirmed), or no person confirmed its owner or decision maker. A writer of the namespace confirms it, corrects it, marks it wrong or accepts or declines its revision, and a person who took part in the item it was mined from confirms it with read access. The count can hold a decision a review settled moments ago.
+  A decision of the last 30 days waits for a person: a later statement proposed a revision of it, it was mined from a source and no person confirmed it (readers are served it as unconfirmed), or no person confirmed its owner or decision maker. So does one of any date whose confirmed version was stated again from the collection's other sources when its source stopped being read by the whole collection. A writer of the namespace confirms it, corrects it, marks it wrong or accepts or declines its revision, and a person who took part in the item it was mined from confirms it with read access. The count can hold a decision a review settled moments ago.
   read one with `loom review show REF --namespace support` (REF: a row's first cell, listed with `--kind discussion_decision`)
 proposal: 3 waiting, settled by admin (memory.proposal_decide)
   The row was written as a proposal and waits for a person to accept or reject it. A signed-in admin of the namespace who did not propose it accepts it, and an admin rejects it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Outside the caller's own namespace a session memory another writer captured waits unseen for its writer and is not counted, as memory.proposals leaves it out. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
@@ -1182,8 +1328,9 @@ said first, from `decision.review_queue`. Each decision takes a block. The first
 holds seven fields separated by two spaces: the `memory_id`, the confirmation state, the
 origin, the item's title and date, who said the quote and where in the recording, the
 open check flags, and what the decision waits for; an empty field prints `-`. What it
-waits for is one or more of `proposed revision`, `unconfirmed`, `people lead` and
-`owner left`. The second line is the outcome, indented four spaces. A decision whose owner
+waits for is one or more of `proposed revision`, `returned`, `unconfirmed`, `people lead`
+and `owner left`. The second line is the outcome, indented four spaces. A returned
+decision adds a line saying whose kept version was re-derived. A decision whose owner
 or decision maker waits adds a line with its people and how each is known; a proposed
 revision adds its id, the title of the item that stated it and its date, then one line
 per field it changes, and for a revision proposed before the decision changed again, what
@@ -1210,9 +1357,9 @@ Next page: loom review list --namespace eng --cursor eyJ0Ijo
 ```
 
 The list prints no hash: a review names the hash `loom review show --save` writes, or the
-`content_sha256` of `--json`. `--kind` keeps one of `proposed_revision`, `unconfirmed`
-and `people_lead`, or lists the open decisions whose owner left (`owner_inactive`, at
-every date). `--mine` keeps the decisions from items you took part in, those whose owner
+`content_sha256` of `--json`. `--kind` keeps one of `proposed_revision`, `returned` (at
+every date), `unconfirmed` and `people_lead`, or lists the open decisions whose owner left
+(`owner_inactive`, at every date). `--mine` keeps the decisions from items you took part in, those whose owner
 or decision maker is linked to you, and those you confirmed; `--origin` (`meeting`, `chat`, `email`, `issue` or `document`), `--source`,
 `--with-check-flags` and `--needs-evidence` narrow the list, and `--quotes` adds each
 decision's other quotes to `--json`. Without `--origin`, `--source` or `--source-uri`

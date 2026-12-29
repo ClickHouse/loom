@@ -695,10 +695,19 @@ def _coverage(
 
 
 async def audit_high_reads(
-    org: str, namespace: str, agent: str, served: Sequence[tuple[str, MemoryRow]]
+    org: str,
+    namespace: str,
+    agent: str,
+    served: Sequence[tuple[str, MemoryRow]],
+    *,
+    mirror: str = "",
+    governed_by: str = "",
 ) -> None:
     """One `memory.sensitive_read` audit row per served value of a key that is `high`
-    in any version: `served` holds each such key with the version served. Never raises."""
+    in any version: `served` holds each such key with the version served. `governed_by`:
+    the item of `mirror`, `namespace`'s, that a per-item decision served is read through,
+    which each row names so only a reader that item's list admits is served it
+    (`audit_label.per_item_field`). Never raises."""
     if not served:
         return
     from server.memory.app.provenance import writer_actor
@@ -716,7 +725,7 @@ async def audit_high_reads(
                 "memory_key": key,
                 "memory_id": str(row.memory_id),
                 "version": row.version,
-                **audit_label.subject_field(row),
+                **audit_label.per_item_field(row, namespace, mirror, governed_by),
             }
             for key, row in served
         ],

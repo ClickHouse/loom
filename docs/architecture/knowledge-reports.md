@@ -895,20 +895,24 @@ writer waits for one bounded page. A user's pages, and the residue census and
 through the GIN index on `person_keys`: `<org>/<name>` for the reporter, the user id, the
 assignee, `reason_by` and `written_by`, lower-cased, which every write of a row sets. The
 read stays on that index whatever share of the table names the user. A report whose keys
-name the user while none of its names does would match every page of the user: the page that
-reads one deletes and clears its other reports, and then the step fails. The erasure's
-`failure_reason` counts such reports of the page and names none, and the server log names
-each by its namespace and id, as many as one line holds, with a count of the rest. Every
-later run fails the same way after its page: the erasure completes only after an operator
-has repaired the report, so that its keys name the people its names do. A user erasure
-clears names in place and keeps the version, so a writer builds its change from a head it
-read after it started: the version of an earlier read cannot show that it is stale. The
-ClickHouse steps take no write fence under that authority: no build writes the ClickHouse
-table there, so the rows they reach are the frozen ones the first boot copied. Deleting a
-memory, a document or a source deletes no report: a report copies nothing from its target,
-which then reads as gone, so only the reporter reads the report's words. A reference to the
-deleted item stays too: its kind, key, agent and revision are served as stored, since
-nothing reads the item again.
+name the user while none of its names does (a newer build's, under a name this build does
+not read, or a corrupt one) would match every page of the user: the page that reads one
+deletes and clears its other reports, and then the step fails. The erasure's
+`failure_reason`, its `erasure.failed` audit row and, once the saga is abandoned, the
+`last_error` of its `erasure.abandoned` audit row count such reports of the page and name
+none, and the server log names each by its namespace and id, as many as one line holds, with
+a count of the rest. A run on a build that reads a newer build's report reaches it. A
+corrupt one fails every later run the same way after its page, until an operator sets its
+`person_keys` to the keys of the people its names name. Either way the erasure completes
+when the recovery worker runs it again, or `loom erasure-re-verify --id <id> --resume` does
+once recovery has stopped retrying it. A user erasure clears names in place and keeps the
+version, so a writer builds its change from a head it read after it started: the version of
+an earlier read cannot show that it is stale. The ClickHouse steps take no write fence under
+that authority: no build writes the ClickHouse table there, so the rows they reach are the
+frozen ones the first boot copied. Deleting a memory, a document or a source deletes no
+report: a report copies nothing from its target, which then reads as gone, so only the
+reporter reads the report's words. A reference to the deleted item stays too: its kind, key,
+agent and revision are served as stored, since nothing reads the item again.
 
 Each write takes the org's durable write fence (`writer_lease_name` in
 `server/knowledge/domain/reports.py`), which both report erasure steps take too. Inside it,

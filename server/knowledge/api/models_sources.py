@@ -1352,14 +1352,26 @@ class KnowledgeSourceCheck(BaseModel):
     detail: str = Field("", max_length=CHECK_DETAIL_MAX)
 
 
+class KnowledgeSourceUntranscribed(BaseModel):
+    """A media kind a source includes no file of which is transcribed, and why."""
+
+    kind: Literal["audio", "video"] = Field(description="The media kind: audio or video.")
+    reason: Literal["no_route", "unpriced"] = Field(
+        description="Why: no_route when no transcriber on this deployment takes the kind, so "
+        "each item is counted no_extractor; unpriced when a remote one without "
+        "knowledge_stt_price_per_minute_usd takes it, so each job ends stt_unpriced."
+    )
+
+
 class KnowledgeSourceTranscription(BaseModel):
     """What transcribing a source's audio and video would take, projected from a listing
     bounded by the probe's time: hours of audio, the namespace's daily quota, and the
     first sync's or backfill's hours, days and cost. A floor when `cut` is set, an
     estimate when `estimated` is set without `cut`, and a ceiling when
     `meeting_transcripts` alone is; it never blocks an add. A connected source's projection
-    counts nothing: it names only a route of none (no transcriber takes its media) or
-    unpriced (a remote one with no price takes some of them, which are not transcribed)."""
+    counts nothing: it names only its route and `untranscribed`, when some of its media is
+    not transcribed (a kind is named, or the route is none or unpriced) or at a daily quota
+    of 0, which transcribes none of them."""
 
     audio_hours_per_window: float | None = Field(
         default=None,
@@ -1384,8 +1396,9 @@ class KnowledgeSourceTranscription(BaseModel):
     )
     files_counted: int = Field(
         default=0,
-        description="The media files or meetings the projection counted; a Drive source "
-        "counts no file its retention or exclusion rules keep out.",
+        description="The media files or meetings the projection counted: none that no "
+        "transcriber or an unpriced remote one takes, and for a Drive source none its "
+        "retention or exclusion rules keep out.",
     )
     estimated: bool = Field(
         default=False,
@@ -1425,10 +1438,19 @@ class KnowledgeSourceTranscription(BaseModel):
     )
     route: Literal["local", "remote", "none", "unpriced", "unread"] = Field(
         description="The transcriber the source's audio and video would go to: local or "
-        "remote; none when this deployment has no transcriber for them, so each item is "
-        "counted no_extractor and nothing is transcribed; unpriced for a remote one without "
-        "knowledge_stt_price_per_minute_usd, so each job ends stt_unpriced; unread when its "
-        "capabilities, or the deployment's processes, could not be read."
+        "remote; none when nothing is transcribed, as this deployment has no transcriber for "
+        "them, so each item is counted no_extractor, or not every process transcribes a "
+        "source's media yet, so each is counted skipped; unpriced when a remote one without "
+        "knowledge_stt_price_per_minute_usd takes some of them, whose jobs end stt_unpriced, "
+        "so those files are neither transcribed nor counted; unread when its capabilities, "
+        "or the deployment's processes, could not be read."
+    )
+    untranscribed: list[KnowledgeSourceUntranscribed] = Field(
+        default_factory=list,
+        description="Each media kind the source includes no file of which is transcribed, "
+        "with why; a kind some of whose files a transcriber takes is not named. Empty when "
+        "every kind is transcribed, when the routes could not be read, and on route none "
+        "before every process transcribes a source's media.",
     )
     meeting_transcripts: bool = Field(
         default=False,
@@ -1444,8 +1466,9 @@ _TRANSCRIPTION = (
     "including audio or video or a recording source with transcribe: the hours a window "
     "transcribes, the daily quota and what the first sync or backfill takes; null for any "
     "other source and when transcription_unread is set. For a connected source, set only on "
-    "its owner's dry run or check when the route is none or unpriced, with nothing counted; "
-    "null otherwise."
+    "its owner's dry run or check when some of its media is not transcribed (untranscribed "
+    "names a kind, or the route is none or unpriced) or the daily quota is 0, with nothing "
+    "counted; null otherwise."
 )
 _TRANSCRIPTION_UNREAD = (
     "the source transcribes audio or video but its projection could not be read (a listing "
@@ -6078,6 +6101,11 @@ class KnowledgeSourceAssignedItem(BaseModel):
     id: str = Field(..., max_length=MAX_ITEM_ID_BYTES)
 
 
+# not a setting: the wire bound on the kept decisions a narrowing's preview lists, which
+# clients validate against
+AFFECTED_DECISIONS_MAX = 100
+
+
 class WorkerAssignFields(BaseModel):
     """What knowledge.source.worker_assign and its preview send."""
 
@@ -6248,15 +6276,44 @@ AccessSwitch = Literal["", "narrow", "widen"]
 LOSING_REACH_MAX = 200  # not a setting: a wire bound clients validate against
 
 
+class AffectedDecision(BaseModel):
+    """A kept decision with a version a narrowing moves or states again, with its versions."""
+
+    memory_key: str
+    scenario: Annotated[str, CONTENT] = Field(
+        "",
+        description="'' for a sensitive decision, and for one whose row the caller does not read.",
+    )
+    moving: list[str] = Field(
+        default_factory=list,
+        description="Versions only the source's documents support: they move to decisions "
+        "only each document's readers see.",
+    )
+    staying: list[str] = Field(
+        default_factory=list,
+        description="Versions another of the collection's sources supports, or no document "
+        "of this one: they stay readable to every reader.",
+    )
+    rederive: list[str] = Field(
+        default_factory=list,
+        description="Of `staying`, those whose text a document of this source gave: their "
+        "text is stated again from the collection's other sources, and moves when it cannot "
+        "be.",
+    )
+
+
 class DecisionSwitchPreview(BaseModel):
     """The decisions mined from a source's copies that a switch of its access concerns.
 
     Counted from their lineage: only decisions the source's copies alone support, and one
     a person stands behind only while one of those copies is held. A widening moves the
     `move` decisions into the namespace with their ids and keys and removes the `retire`
-    ones, which the namespace's copies are mined for again; a narrowing keeps the `move`
-    decisions in the namespace and retires the `retire` ones with the namespace's copies,
-    and the mirror's copies are mined again."""
+    ones, which the namespace's copies are mined for again; a narrowing retires the
+    `retire` ones, which the mirror's copies are mined for again, and splits by version
+    every kept decision the source's copies support, the `move` ones among them. On a
+    narrowing, `retire` also counts the unreviewed decisions another source supports that
+    it retires, and `affected` lists the kept decisions with a version that moves or is
+    stated again."""
 
     move: int = Field(
         0,
@@ -6268,6 +6325,18 @@ class DecisionSwitchPreview(BaseModel):
         0,
         ge=0,
         description="Decisions mined from the source's copies that nobody reviewed.",
+    )
+    affected: list[AffectedDecision] = Field(
+        default_factory=list,
+        max_length=AFFECTED_DECISIONS_MAX,
+        description="With a narrowing: the kept decisions with a version that moves or is "
+        "stated again, by key, at most 100.",
+    )
+    affected_total: int = Field(
+        0,
+        ge=0,
+        description="With a narrowing: how many kept decisions have a version that moves or "
+        "is stated again, `affected` listing at most 100.",
     )
 
 
@@ -6284,9 +6353,11 @@ class KnowledgeSourceWorkerAssignInput(PerItemInput, WorkerAssignFields, Audienc
     a switch to `namespace` does, and so does a held namespace source the call makes a
     mail source. Another `access` switches a held source: its copies at
     the previous home are retired and its next turn, once they are gone, sends every
-    document again to the new one. A switch to `mirrored` applies at once; a switch to
-    `namespace` widens who reads the copies, so it needs the `preview_sha256` of
-    knowledge.source.worker_assign_preview for the switch (409 PRECONDITION_FAILED,
+    document again to the new one. A switch to `mirrored` applies at once: the decisions
+    mined from the copies that nobody reviewed are removed, and each version of a kept
+    decision only the copies support moves to a decision only each document's readers see.
+    A switch to `namespace` widens who reads the copies, so it needs the `preview_sha256`
+    of knowledge.source.worker_assign_preview for the switch (409 PRECONDITION_FAILED,
     `reason` `preview_required` without it, `preview_changed` when the preview no longer
     holds), and then moves the decisions people confirmed, pinned or edited into the
     namespace and removes the unreviewed ones (any later assignment moves those it left,
@@ -6380,8 +6451,8 @@ class KnowledgeSourceWorkerAssignPreviewInput(PerItemInput, WorkerAssignFields, 
     switch to `namespace`, the `preview_sha256` the assignment confirms it with, and for
     either way the people who read the copies and the decisions mined from them that move
     with them or retire; a switch to `mirrored` also names the grant subjects who lose
-    reach. It takes no lease, so it describes the moment it read: the assignment makes
-    every check again."""
+    reach and the kept decisions whose versions move or are stated again. It takes no
+    lease, so it describes the moment it read: the assignment makes every check again."""
 
 
 class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
@@ -6449,7 +6520,8 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
     decisions: DecisionSwitchPreview | None = Field(
         None,
         description="With a switch: the decisions mined from the source's copies that move "
-        "and those that retire, as of this preview and outside `preview_sha256`; null "
+        "and those that retire and, with a narrowing, the kept decisions with a version that "
+        "moves or is stated again, as of this preview and outside `preview_sha256`; null "
         "otherwise.",
     )
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(

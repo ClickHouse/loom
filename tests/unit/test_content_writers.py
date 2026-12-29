@@ -3596,7 +3596,9 @@ async def test_a_bucket_change_stops_every_writer_then_writes_the_count_then_rel
     async def read_for_write(_org: str, _ns: str) -> Directory:
         return TWO
 
-    async def take_for_operation(_org: str, _ns: str, bucket: int) -> leases.RowLease:
+    async def take_for_operation(
+        _org: str, _ns: str, bucket: int, *, entry: object = None
+    ) -> leases.RowLease:
         steps.append(("take", bucket))
         if len([s for s in steps if s[0] == "take"]) % 2 == 0:
             both.set()
@@ -3698,7 +3700,9 @@ async def test_a_bucket_changes_close_that_fails_unanswered_ends_before_any_rele
     async def read_for_write(_org: str, _ns: str) -> Directory:
         return DIRECTORY
 
-    async def take_for_operation(_org: str, _ns: str, bucket: int) -> leases.RowLease:
+    async def take_for_operation(
+        _org: str, _ns: str, bucket: int, *, entry: object = None
+    ) -> leases.RowLease:
         return leases.RowLease(cw.lease_name(7, NS_ID, bucket), ttl_s=30)
 
     async def open_epoch(b: cw.Bucket, _shard: Any) -> None:

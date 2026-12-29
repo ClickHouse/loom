@@ -316,13 +316,14 @@ async def test_a_per_item_quote_is_served_only_when_said_in_the_governing_item(
 
 
 @pytest.mark.asyncio
-async def test_no_exposure_row_names_a_per_item_decision_the_caller_is_refused(
+async def test_no_exposure_row_names_a_per_item_decision(
     searched: list[str], per_item: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the mirror's search runs as a read of its own, which records a trace and
     an exposure row under the mirror naming every decision it ranked, the refused P
-    included, or when the per-item precedents served are not recorded as exposed under the
-    call's namespace."""
+    included, or when a per-item precedent served (Q) is recorded as exposed under the
+    call's namespace, whose admins read the ledger's counts and whom Q's item list may
+    leave out."""
     import server.memory.app.search as msearch
     from server.memory.app import exposure_ledger
 
@@ -340,9 +341,10 @@ async def test_no_exposure_row_names_a_per_item_decision_the_caller_is_refused(
         return await search(inp)
 
     monkeypatch.setattr(msearch, "handle_memory_search", recorded)
-    await _precedents(top_k=2)
+    out = await _precedents(top_k=2)
+    assert Q in [row.memory_key for row in out.precedents]
     assert merged == {"n": False, MIRROR: True}
-    assert exposed == [("n", [Q])]
+    assert exposed == []
 
 
 @pytest.mark.asyncio

@@ -6,7 +6,8 @@ person to it renews the acknowledgement first (`server.knowledge.app.collection_
 Only people count: an agent, a service account and a token's own claims read no
 acknowledgement. A grant counts as `sharing.reach_map` reads it: one whose role ranks no
 read admits no one, and a `public` grant opens only the collection it names, past any
-count, which the answer says apart. A grant to `everyone` counts every person who holds a
+count, which the answer says apart, and opens nothing while the org's public grants are
+off (`server.core.public_grants`). A grant to `everyone` counts every person who holds a
 live grant anywhere in the org, read as their number and as which of the people the
 grants name are among them, never as the org's list.
 """
@@ -19,6 +20,7 @@ from dataclasses import dataclass
 from server.auth import sharing
 from server.auth.bot_flags import is_person_subject
 from server.auth.context import current_auth
+from server.core import public_grants
 from server.core.principals import EVERYONE, ORG_WIDE, PUBLIC, is_public
 from server.identity.store import grants as grants_repo
 from server.operations.base import Role
@@ -32,7 +34,8 @@ class Readers:
     """The people a place's grants admit, lower-cased: those the grants name, a person or
     a group's member (`people`), and while `everyone` is granted on its lineage
     (`org_wide`) every other person granted in the org, whom `others` counts; and whether
-    a `public` grant on the place itself opens it past them."""
+    a `public` grant on the place itself opens it past them, which none does while the
+    org's public grants are off."""
 
     people: frozenset[str]
     public: bool = False
@@ -109,6 +112,8 @@ async def widened_in(
         ns: {s.strip().lower() for s in sharing.reach_map(ns, [g for g in grants if g[0] in line])}
         for ns, line in lines.items()
     }
+    # Read only where a lineage holds `public`, so the switch costs a place without one no read.
+    public_serves = any(PUBLIC in s for s in held.values()) and await public_grants.serves(org)
     added = {s.strip().lower() for s in adding}
     subjects_named = added.union(*held.values())
     members = await sharing.members_by_group(org, subjects_named)
@@ -135,7 +140,7 @@ async def widened_in(
 
     widened = {}
     for ns, (subjects, people_before, people_after) in places.items():
-        public = PUBLIC in subjects
+        public = PUBLIC in subjects and public_serves
         before = admitted(subjects, people_before, public)
         after = admitted(subjects | added, people_after, public) if added else before
         new = after.people - before.people
@@ -165,9 +170,12 @@ async def listed_to_caller(org: str, collections: Collection[str]) -> set[str]:
 
 async def opened_publicly(org: str, namespace: str) -> bool:
     """Whether a live `public` grant on `namespace` itself opens it past any count of its
-    readers: one on a collection above it opens only that collection."""
+    readers: one on a collection above it opens only that collection, and none opens
+    anything while the org's public grants are off (`public_grants.serves`)."""
     granted = await grants_repo.lineage_grants(org, [namespace])
-    return any(is_public(s) for s in sharing.reach_map(namespace, granted))
+    return any(
+        is_public(s) for s in sharing.reach_map(namespace, granted)
+    ) and await public_grants.serves(org)
 
 
 __all__ = [

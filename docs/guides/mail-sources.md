@@ -393,6 +393,118 @@ the address, with the attestation's purpose and owner in clear, and names the ad
 acted only as its actor, which the journal seals. The card keeps each attestation's
 purpose, owner and time, never who gave it.
 
+## Uploading mail
+
+An exported `.eml` or `.mbox` file becomes one document per thread in two steps:
+`POST /v1/knowledge.upload`, or the SDK's `knowledge.upload`, stores the file, and
+`knowledge.ingest` with its `upload_id` threads it ([mail
+uploads](../features/knowledge.md#mail-uploads)). For a mailbox of a mail source, a
+namespace admin sends the mailbox and the source's name:
+
+```bash
+loom call knowledge.ingest --namespace support upload_id=<upload_id> \
+  source_uri=mail/help-2026.mbox mailbox=help@example.com mail_source=help-desk
+```
+
+- `source_uri` names the upload: each thread's address is under it, so uploading the file
+  again under the same `source_uri` rewrites the same threads, and a thread that did not
+  change answers `unchanged`. A thread is composed before its write says so: a job that
+  waits for its source or is tried again composes the threads it already wrote again when
+  it resumes, and reads their bodies sent only as HTML through the extractor again.
+- An upload for a mailbox writes the threads as the source's own copies, under the
+  mailbox's rules ([The rules](#the-rules), [Senders](#senders), [Terms](#terms)), so
+  only a namespace admin sends one: anyone else is refused 403. On a mirrored source each
+  thread takes the list of the mailbox's newest copy, so the upload waits for the
+  source's next sync of the mailbox when its members changed or nothing of it is synced
+  yet, and for a worker that reports members (`mail_members`): the job fails
+  `mailbox_members_unknown` and writes nothing. The end of each turn of the source sends
+  an uploaded copy the list its worker read for the mailbox when the copy's list names
+  other members or is older than half the source's `permission_lag_bound_s`, as the
+  worker sends its own threads: those off the members first, then the oldest, a page at
+  a turn. A mailbox whose members are unchanged and whose uploaded lists are not yet due
+  is not read. Once the card stops naming a mailbox, its uploaded copies keep the list
+  they hold, so past the bound a read leaves them out (`acl_stale`) and the source's
+  `access_stale` counts them. While the source is withheld for an acknowledgement it
+  lacks ([the acknowledgement](#attestations-and-the-acknowledgement)), including once its
+  deadline passes while the job runs, the job waits and writes nothing more. A mailbox
+  the guard no longer admits fails it `mailbox_refused`. A
+  thread the source's exclusion list names is not written (`excluded` in the job's
+  coverage), nor one its retention or first-run window keeps out (`retention`), and one a
+  write refuses is named by the refusal's code, such as `source_address_taken` for a
+  member's document at its address. Each copy carries the
+  source's actor, as the threads its worker sends do; the audit log names the admin who
+  uploaded it, one row for each part, written as soon as the part is stored.
+- With `own_mail=true` in place of them, the file is the uploader's own: each thread
+  keeps the messages one of their verified addresses sent or received, and it is read
+  only by its uploader. A file with no thread of theirs fails `mail_not_own`, and a token
+  that acts for no person, such as a service account's, is refused 403 `person_required`.
+  A mail file sent with neither, or with both, is refused 422 `mail_owner_needed`.
+- A server a release behind does not thread mail: it stores the file as one text document
+  every reader of the namespace reads and names `mailbox`, `mail_source` or `own_mail` in
+  the answer's `ignored_args`. The SDKs raise their not-applied error for it; cancel that
+  job with `knowledge.ingest_cancel`, as the dashboard does.
+
+In the dashboard, **Add document** shows **Who the threads are for** when the file, or a
+file of a folder or batch, is mail: **For mailbox**, with a mailbox of the namespace's
+mail sources, or **Your own thread**. Only a namespace admin uploads for a mailbox and
+is offered the mailboxes, so every other writer uploads their own threads and is told
+so; an admin with no mail source is told to add one first. A mailbox applies only to the
+mail files added to the namespace itself: when picked folders become collections and hold
+mail files, the upload waits until **Your own thread** is picked. A mail file asks for no
+title, description or partial box: each thread takes its subject. In **Add a source**,
+**Mailbox or list archive** offers **Upload .eml or .mbox files**, which opens
+**Add document** on the namespace's first mailbox. The job's coverage counts the threads
+written, the threads with no message of the uploader's (`not_own`), those whose every
+message is automated mail or from a sender left out (`skipped_automated`), and the
+messages sent only as HTML that no extractor read, kept with no body (`html_unread`).
+A form that writes one document at one address refuses a mail file before sending it,
+and names no mail among the formats it reads: **Replace content** points to
+**Add document**, and a repository's **Add a document** to the Library's.
+
+## Your own mail, live
+
+A person's own mailbox is never a source: the guard refuses it. Each person reads their
+own mail live instead, through a mapped registration whose search operation reads as
+`connected` ([mapped live operations](live-mapped-operations.md)):
+
+```json
+{
+  "live_ops": [
+    {
+      "name": "search_mail",
+      "description": "The caller's own mail whose text holds the words, newest first.",
+      "kind": "search",
+      "credential_mode": "connected",
+      "call": { "tool": "search_mail", "arguments": { "query": { "$param": "query" } } },
+      "result_path": "$.messages",
+      "parameters": {
+        "type": "object",
+        "properties": { "query": { "type": "string", "maxLength": 200 } },
+        "required": ["query"],
+        "additionalProperties": false
+      },
+      "golden": { "query": "launch" },
+      "columns": [
+        { "name": "sender", "path": "$.from" },
+        { "name": "subject", "path": "$.subject" },
+        { "name": "link", "path": "$.link" }
+      ],
+      "item": { "id": "link", "title": "subject", "url": "link" }
+    }
+  ]
+}
+```
+
+The registration may sit in a person's own collection or be shared with a team: each
+caller reads only their own mail, with their own account on the source worker. A call
+runs only in the person's own sign-in session or under their personal agent token with
+`live_accounts`; another token of theirs, a bot reading for them and a trusted caller
+acting for them read `skipped: owner`, and a bot's own token or a person with no account
+reads `skipped: identity`, sending nothing
+([credential modes](live-mapped-operations.md#credential-modes)). Nothing of an answer is
+stored: an answer cut to the reply keeps its rows only for its handle, read back by the
+same caller alone, until it expires or the caller is erased.
+
 ## What is kept
 
 `loom.person_address_history` keeps the org-salted hash
