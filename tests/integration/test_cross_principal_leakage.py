@@ -2346,6 +2346,8 @@ async def test_an_observed_copy_reaches_no_reader_its_presenter_set_leaves_out(
             read = await read_by(token, copy.public_uri)
             absent = await read_by(token, f"{copy.public_uri}-absent")
             assert read.status_code == absent.status_code, (who, read.text[:300])
+            assert read.status_code in (200, 404), (who, read.text[:300])
+            assert not [s for s in hidden if s != copy.public_uri and s in read.text], (who, read)
             assert read.json() == {**absent.json(), "source_uri": copy.public_uri}, (who, read.text)
             for r in (*searched, *told):
                 leaked = [s for s in hidden if s in r.text]
