@@ -9,7 +9,8 @@ a status that asks the caller to retry, or what only a person's own call is answ
 and the admin reads and the audited viewer read that are idempotent but keep no replay
 for the same reasons. An op whose answer is such a read only when it is sent with
 `dry_run` declares `dry_run_replays=False`: its dry run runs again and its other calls
-keep their replay.
+keep their replay. An op whose handler alone decides the calls that name one of its fields
+declares which calls keep a replay (`keeps_answer`): a call it does not keep runs again.
 """
 
 from __future__ import annotations
@@ -66,8 +67,11 @@ NO_REPLAY_WRITES = {
     "knowledge.source.worker_preview": "a status that asks for a retry",
     "knowledge.source.worker_register": "a status that asks for a retry",
     "knowledge.source.presenter_set": "what only its person's own call is answered",
+    "knowledge.source.consolidate": "a read under the caller's access now",
     "memory.publish_request": "what only its person's own call is answered",
     "memory.publish_decline": "what only a holder's own call is answered",
+    "memory.change_request_decide": "what only a person's own call is answered",
+    "skill.review": "what only a person's own call is answered",
 }
 
 
@@ -121,6 +125,7 @@ def test_an_audited_read_whose_answer_must_not_be_stored_is_safe_to_resend(name:
 # run answers.
 NO_REPLAY_DRY_RUNS = {
     "knowledge.source.update": "a read under the caller's access now",
+    "skill.decide": "what its handler alone judges of its caller",
 }
 
 
@@ -136,6 +141,33 @@ def test_a_dry_run_whose_answer_must_not_be_stored_runs_again(name: str) -> None
 
 def test_every_other_dry_run_replays() -> None:
     assert {op.name for op in ALL_OPERATIONS if not op.dry_run_replays} == set(NO_REPLAY_DRY_RUNS)
+
+
+# Each op whose calls that name `disclosure` keep no replay while its other calls keep
+# one, and what such a call is answered.
+NO_REPLAY_DISCLOSURES = {
+    "memory.set": "what only a person's own disclosure is answered",
+    "memory.update_by_id": "what only a person's own disclosure is answered",
+}
+
+
+@pytest.mark.parametrize("name", sorted(NO_REPLAY_DISCLOSURES))
+def test_a_call_whose_answer_must_not_be_stored_runs_again(name: str) -> None:
+    """The rule reads the validated input, which the gate hands it, on an op whose other
+    calls keep a replay: one that keeps none, or is read-only, needs no rule."""
+    from server.memory.api.models_labels import Disclosure
+
+    op = OPERATIONS_BY_NAME[name]
+    assert op.replays and op.dry_run_replays and not op.read_only
+    assert op.keeps_answer is not None
+    named = op.input_model.model_construct(disclosure=Disclosure(target="n"))
+    assert not op.keeps_answer(named), f"{name} answers {NO_REPLAY_DISCLOSURES[name]}"
+    assert op.keeps_answer(op.input_model.model_construct(disclosure=None))
+
+
+def test_every_other_op_keeps_a_replay_of_each_call() -> None:
+    named = {op.name for op in ALL_OPERATIONS if op.keeps_answer is not None}
+    assert named == set(NO_REPLAY_DISCLOSURES)
 
 
 def test_every_other_write_that_is_not_idempotent_replays() -> None:

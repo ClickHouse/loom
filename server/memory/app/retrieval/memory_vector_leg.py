@@ -41,11 +41,11 @@ The scan serves, and the leg is named with why, when:
   value rows in the index, the rows its graph proposes from (`vector_index.scope_rows`),
   and the share is a count of the heads the removals keep, sent beside the base's, then
   one of those every term keeps (`vector_index.kept_count`), each kept
-  `FILTER_SHARE_SECONDS` and sent once at a time. A count that fails, or a scope with
-  no index row, gives no share (`filtered`, or `permission` under removals alone). A
-  count that cannot read its rows in `FILTER_COUNT_SECONDS` leaves its share unknown:
-  the graph serves with the larger candidate count, and a page left short falls to the
-  scan;
+  `FILTER_SHARE_SECONDS` and sent once at a time for the reads of one scan slot account
+  (`scan_slots.current_account`). A count that fails, or a scope with no index row, gives
+  no share (`filtered`, or `permission` under removals alone). A count that cannot read
+  its rows in `FILTER_COUNT_SECONDS` leaves its share unknown: the graph serves with the
+  larger candidate count, and a page left short falls to the scan;
 - the ranked page is shorter than the statement's limit while the graph had more
   candidates to give (`permission` under removals alone, else `filtered`).
 
@@ -106,7 +106,7 @@ import re
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any, Final, NamedTuple, Protocol
 
-from server.core import instances, label_scope, request_work
+from server.core import instances, label_scope, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE
 from server.core.ch_errors import error_code as ch_error_code
@@ -303,9 +303,13 @@ _kept: TtlCache[_CountKey, int | None] = TtlCache(
 _writer_rows: TtlCache[_CountKey, int | None] = TtlCache(
     vi.FILTER_SHARE_SECONDS, name="memory.index_writer_rows", maxsize=10_000
 )
-# The counts running, by the cache they fill and their key: searches that miss a count
-# while it runs wait for it rather than send it again.
-_running: SingleFlight[tuple[str, _CountKey], int | None] = SingleFlight()
+# The counts running, by the scan slot account their reads count on, the cache they fill
+# and their key: reads of one account that miss a count while it runs wait for it rather
+# than send it again. A search's count counts on its own account, so no search waits for
+# another's claim or takes its refusal; reads on no account share one.
+_running: SingleFlight[tuple[scan_slots.Account | None, str, _CountKey], int | None] = (
+    SingleFlight()
+)
 
 
 def reset_caches() -> None:
@@ -779,7 +783,8 @@ async def _writer_candidates(
     key narrows to the writer's own rows, below `vector_filter_postfilter_min_share`,
     when a count failed, or when the index holds no row of the scope. Both counts read
     the index's own value rows (`scope_rows`), each kept `FILTER_SHARE_SECONDS` and sent
-    once at a time; the scope's total is a search's base count too."""
+    once at a time for the reads of one scan slot account; the scope's total is a
+    search's base count too."""
     if not read_scope.narrowed:
         return count
     params: dict[str, Any] = {}
@@ -959,9 +964,10 @@ async def _counted(
 ) -> int | None:
     """`count`'s answer for the scope `of` names under `terms`, which it takes with the
     values of `params` they name, kept in `cache` under the terms and those values, and
-    sent once at a time for them. None when it passed its time limit, which is kept as
-    an answer is, so a scope too large to count costs one count a period. Raises
-    `CountFailed` on any other failure, which is kept for no later read."""
+    sent once at a time for them and the scan slot account its reads count on. None when
+    it passed its time limit, which is kept as an answer is, so a scope too large to
+    count costs one count a period. Raises `CountFailed` on any other failure, which is
+    kept for no later read."""
     bound = _bound(terms, params)
     # `since` and `until` are the request's own instants, the same at each request that
     # sends them: the key takes their values as they are.
@@ -985,7 +991,7 @@ async def _counted(
         cache.put(key, answer)
         return answer
 
-    return await _running.run((cache.name, key), once)
+    return await _running.run((scan_slots.current_account(), cache.name, key), once)
 
 
 async def fact_rows(

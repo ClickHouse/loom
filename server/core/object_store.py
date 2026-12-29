@@ -57,7 +57,8 @@ from urllib.parse import quote, unquote
 
 from server.core import hosts, pg
 from server.core.errors import BackendUnavailableError, ValidationError
-from server.core.slots import acquire_slot, loop_semaphore
+from server.core.slots import enter_slot, loop_value
+from server.core.tenant_pool import TenantPool, current_key
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -275,25 +276,21 @@ _THREADS = 16  # not a setting: a bound on blocked threads, not a throughput kno
 _EXECUTOR = ThreadPoolExecutor(max_workers=_THREADS, thread_name_prefix="loom-object-store")
 # The bucket threads are split into slots per event loop, so no class of call takes
 # a thread another was promised; every slot is held until the threads it started are
-# done (`Lease`).
+# done (`Lease`). Each pool keeps the tenant reserve (`server.core.tenant_pool`), and a
+# slot counts under the tenant key of the call that takes it.
+_Slots = weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, TenantPool]
 # - Streams: a fixed share, so a burst of large downloads holds a bounded number of
 #   connections and threads.
 STREAM_SLOTS = 4  # not a setting: a share of the thread bound
-_STREAMS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-    weakref.WeakKeyDictionary()
-)
+_STREAMS: _Slots = weakref.WeakKeyDictionary()
 # - Listings and deletes (erasure and its census, the sweep): a fixed share. Background
 #   work waits for one rather than failing.
 LISTING_SLOTS = 4  # not a setting: a share of the thread bound
-_LISTINGS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-    weakref.WeakKeyDictionary()
-)
+_LISTINGS: _Slots = weakref.WeakKeyDictionary()
 # - Whole-object transfers (an upload, a download up to its 4 MB buffer): the rest, so
 #   a stalled bucket answers a burst of them 503 while erasure and the sweep still run.
 _TRANSFER_SLOTS = _THREADS - STREAM_SLOTS - LISTING_SLOTS  # not a setting: the rest
-_TRANSFERS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-    weakref.WeakKeyDictionary()
-)
+_TRANSFERS: _Slots = weakref.WeakKeyDictionary()
 
 
 @functools.lru_cache(maxsize=4)
@@ -343,10 +340,12 @@ def _client() -> Any:
 class Lease:
     """A slot held for a block and for every bucket thread the block started: a
     cancelled caller cannot stop a thread, so its slot comes back only when the
-    block has ended and each of its threads is done."""
+    block has ended and each of its threads is done, under the tenant key `key`
+    that took it."""
 
-    def __init__(self, slots: asyncio.Semaphore) -> None:
+    def __init__(self, slots: TenantPool, key: str) -> None:
         self._slots = slots
+        self._key = key
         self._jobs = 0  # threads started under it and not yet done
         self._open = True  # its block has not ended
         self._released = False
@@ -374,7 +373,7 @@ class Lease:
     def _release_when_idle(self) -> None:
         if not self._open and self._jobs == 0 and not self._released:
             self._released = True
-            self._slots.release()
+            self._slots.give(self._key)
 
 
 def _submit[T](fn: Callable[[], T], lease: Lease) -> Future[T]:
@@ -656,25 +655,30 @@ def client_missing(e: BaseException) -> bool:
 @asynccontextmanager
 async def transfer() -> AsyncIterator[Lease]:
     """One of the loop's transfer slots, held for the block and for the bucket
-    threads started under it, or 503 OVERLOADED after `ch_pool_wait_ms`."""
-    lease = Lease(
-        await _acquire_or_overload(_TRANSFERS, _TRANSFER_SLOTS, "document bucket transfer")
-    )
+    threads started under it, or 503 OVERLOADED after `ch_pool_wait_ms`. The slot
+    counts under the caller's tenant key."""
+    lease = await _lease(_TRANSFERS, _TRANSFER_SLOTS, "document bucket transfer")
     try:
         yield lease
     finally:
         lease.close()
 
 
-async def _acquire_or_overload(
-    registry: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore],
-    size: int,
-    what: str,
-) -> asyncio.Semaphore:
-    """One of the loop's slots in `registry`, held until the caller releases it."""
-    slots = loop_semaphore(registry, size)
-    await acquire_slot(slots, what)
-    return slots
+def _slots(registry: _Slots, size: int) -> TenantPool:
+    """The running loop's `size` slots in `registry`, which keep the tenant reserve."""
+    return loop_value(registry, lambda: TenantPool(lambda: size))
+
+
+async def _lease(registry: _Slots, size: int, what: str | None = None) -> Lease:
+    """One of the loop's slots in `registry`, counted under the caller's tenant key
+    until the lease's block and threads are done. Named `what`, the wait is
+    `ch_pool_wait_ms` and then 503 OVERLOADED; unnamed, it lasts until a slot is free."""
+    slots, key = _slots(registry, size), current_key()
+    if what is None:
+        await slots.enter(None, key)
+    else:
+        await enter_slot(slots, key, what)
+    return Lease(slots, key)
 
 
 async def _listing_or_delete(method: str, **kwargs: Any) -> Any:
@@ -685,10 +689,9 @@ async def _listing_or_delete(method: str, **kwargs: Any) -> Any:
 
 @asynccontextmanager
 async def _listing_slot() -> AsyncIterator[Lease]:
-    """One of the loop's listing and delete slots, waited for."""
-    slots = loop_semaphore(_LISTINGS, LISTING_SLOTS)
-    await slots.acquire()
-    lease = Lease(slots)
+    """One of the loop's listing and delete slots, waited for however long it takes.
+    The slot counts under the caller's tenant key."""
+    lease = await _lease(_LISTINGS, LISTING_SLOTS)
     try:
         yield lease
     finally:
@@ -699,7 +702,7 @@ async def read(loc: Location) -> bytes | None:
     """The object's bytes, or None when it is gone, under one of the loop's
     transfer slots: a stalled bucket answers a burst of downloads 503 OVERLOADED after
     `ch_pool_wait_ms`, as ClickHouse's own reads do, rather than queueing them
-    on the bucket threads."""
+    on the bucket threads. The slot counts under the caller's tenant key."""
 
     def fetch() -> bytes:
         # One thread from request to close: a cancelled caller leaves no second
@@ -739,9 +742,10 @@ def readable(loc: Location) -> bool:
 
 
 async def stream(loc: Location) -> AsyncGenerator[bytes, None]:
-    """The object's bytes as chunks, under one of the stream slots; none when it
-    is gone. A store that fails partway raises, as a failed read does."""
-    lease = Lease(await _acquire_or_overload(_STREAMS, STREAM_SLOTS, "document bucket stream"))
+    """The object's bytes as chunks, under one of the stream slots, which counts
+    under the caller's tenant key; none when it is gone. A store that fails partway
+    raises, as a failed read does."""
+    lease = await _lease(_STREAMS, STREAM_SLOTS, "document bucket stream")
     job: Future[Any] = _submit(
         lambda: _client().get_object(Bucket=loc.bucket, Key=loc.key)["Body"], lease
     )

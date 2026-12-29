@@ -827,7 +827,8 @@ _ADMITS = {
 # one org. Every other caller asks the token's own org.
 _PASSES_AN_ORG = {("server/auth/jwt.py", "authenticate_token")}
 # The functions that ask it for a subject (`refuses_subject`) outside the decision's own
-# modules: each asks the account's own org, with the address the caller verified.
+# modules: each asks the account's own org, with the address the caller verified, those the
+# directory holds verified for the person, or the name alone.
 _ASKS_FOR_A_SUBJECT = {
     ("server/auth/oauth.py", "_redirect_with_code"),
     ("server/auth/oauth.py", "_account_for"),
@@ -837,6 +838,8 @@ _ASKS_FOR_A_SUBJECT = {
     ("server/auth/device.py", "device_approve"),
     ("server/auth/org_claims.py", "_redeem_for_email"),
     ("server/knowledge/app/connected_accounts.py", "_standing"),
+    # The listing pass's check of a presenter, in the observed source's own org.
+    ("server/knowledge/app/presenters.py", "still_presents"),
     # The consent page's password sign-in, in the account's own org
     # (`login.password_org(link.org)`, the org host's on one).
     ("server/auth/delegation_page.py", "delegate_password"),

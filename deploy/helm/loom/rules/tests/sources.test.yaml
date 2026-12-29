@@ -159,7 +159,7 @@ tests:
               kind: gdrive
             exp_annotations:
               summary: 2 gdrive source(s) have not synced within their freshness bound
-              description: "Their last successful turn, or the read of one of their channels, projects or repositories, is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error, admin action and the container it lags in; knowledge.source.list shows the same within one namespace."
+              description: "Their last successful turn, or the read of one of their channels, projects, repositories or boards, is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error, admin action and the container it lags in; knowledge.source.list shows the same within one namespace."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsourcesyncbehind
   - name: an observed source with a third of its presenters stale for an hour
     interval: 1m
@@ -216,7 +216,7 @@ tests:
               kind: gdrive
             exp_annotations:
               summary: 3 gdrive source(s) have not synced within their freshness bound
-              description: "Their last successful turn, or the read of one of their channels, projects or repositories, is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error, admin action and the container it lags in; knowledge.source.list shows the same within one namespace."
+              description: "Their last successful turn, or the read of one of their channels, projects, repositories or boards, is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error, admin action and the container it lags in; knowledge.source.list shows the same within one namespace."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsourcesyncbehind
   # A source whose turns end ok while one of its projects lags is counted in its kind's
   # series like any other late source: the alert names its kind, and no source or project.
@@ -238,7 +238,7 @@ tests:
               kind: linear
             exp_annotations:
               summary: 1 linear source(s) have not synced within their freshness bound
-              description: "Their last successful turn, or the read of one of their channels, projects or repositories, is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error, admin action and the container it lags in; knowledge.source.list shows the same within one namespace."
+              description: "Their last successful turn, or the read of one of their channels, projects, repositories or boards, is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error, admin action and the container it lags in; knowledge.source.list shows the same within one namespace."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsourcesyncbehind
   - name: the old lease holder stops exporting, the new holder reads every source in time
     interval: 1m

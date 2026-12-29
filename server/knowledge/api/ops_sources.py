@@ -21,6 +21,8 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceAddOutput,
     KnowledgeSourceCheckInput,
     KnowledgeSourceCheckOutput,
+    KnowledgeSourceConsolidateInput,
+    KnowledgeSourceConsolidateOutput,
     KnowledgeSourceExcludeInput,
     KnowledgeSourceExcludeOutput,
     KnowledgeSourceInspectInput,
@@ -51,6 +53,11 @@ from server.knowledge.app.assigned_sources import (
     handle_knowledge_source_worker_assign,
     handle_knowledge_source_worker_assign_preview,
     worker_assign_audit_subject,
+)
+from server.knowledge.app.consolidate import (
+    consolidate_audit_namespace,
+    consolidate_audit_subject,
+    handle_knowledge_source_consolidate,
 )
 from server.knowledge.app.presenters import (
     handle_knowledge_source_presenter_set,
@@ -344,6 +351,27 @@ knowledge_source_presenter_set = Operation(
     replays=False,
 )
 
+# An org admin's own act over HTTP, hidden from MCP: the handler admits an org admin who
+# administers every namespace named, so the gate checks the org role alone. Not
+# idempotent: a confirm retires registrations. No stored answer: a dry run reads who
+# loses reach under the grants now, and a confirm sent again repeats no finished step.
+knowledge_source_consolidate = Operation(
+    name="knowledge.source.consolidate",
+    maturity="experimental",
+    input_model=KnowledgeSourceConsolidateInput,
+    output_model=KnowledgeSourceConsolidateOutput,
+    handler=handle_knowledge_source_consolidate,
+    idempotent=False,
+    required_role=Role.ORG_ADMIN,
+    skip_namespace_authz=True,
+    destructive=True,
+    audit=True,
+    audit_subject=consolidate_audit_subject,
+    audit_namespace=consolidate_audit_namespace,
+    replays=False,
+    client_timeout_s=300,
+)
+
 OPERATIONS: list[Operation] = [
     knowledge_source_list,
     knowledge_source_inspect,
@@ -361,4 +389,5 @@ OPERATIONS: list[Operation] = [
     knowledge_source_set_retention,
     knowledge_source_set_rules,
     knowledge_source_presenter_set,
+    knowledge_source_consolidate,
 ]

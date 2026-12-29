@@ -34,16 +34,39 @@ _NONE = "none"  # it sends nothing that draws
 
 # Each importer, how its calls are accounted for, and where.
 _SCOPED: dict[str, tuple[str, str]] = {
+    "server.cli.instance_import": (
+        _NONE,
+        "collection_wide_ack's grant stamps, which read no upstream",
+    ),
     "server.clients.connected_oauth": (_NONE, "constants and a scope parser; token endpoints"),
     "server.clients.linear_feed": (_NONE, "the operator's feed: linear.graphql_undrawn"),
+    "server.code.app.index.maintainers": (
+        _NONE,
+        "collection_wide_ack's grant stamps, which read no upstream",
+    ),
+    "server.identity.app.grants": (_NONE, "collection_wide_ack's grant renewal and stamps"),
+    "server.identity.app.invites": (_NONE, "collection_wide_ack's grant renewal"),
+    "server.identity.app.namespace_membership": (
+        _NONE,
+        "collection_wide_ack's grant stamps, which read no upstream",
+    ),
+    "server.identity.app.namespace_snapshot": (
+        _NONE,
+        "collection_wide_ack's grant stamps, which read no upstream",
+    ),
     "server.insights.app.compliance_sections": (_NONE, "each client's ORIGIN, a host a pack names"),
     "server.knowledge.app.archive_leg": (_NONE, "the turn's error classes; its judge's turn"),
+    "server.knowledge.app.assigned_sources": (
+        _NONE,
+        "collection_wide_ack's acknowledgement of a worker source, read from its own rows",
+    ),
     "server.knowledge.app.boilerplate": (
         _NONE,
         "dependency_checks.down on a re-strip's failure: it fetches nothing, so none names the "
         "upstream",
     ),
     "server.knowledge.app.catalog_stats": (_NONE, "a notice's digest: namespace title, controls"),
+    "server.knowledge.app.collection_wide_ack": (_UNDER, "exposure_of: sources' add and update"),
     "server.knowledge.app.connected_accounts": (_NONE, "account sign-in: connected_oauth"),
     "server.knowledge.app.connected_sources": (_OPENS, "_add; check, rotate, update: sources'"),
     "server.knowledge.app.connection_routes": (_NONE, "account sign-in: connected_oauth"),
@@ -94,6 +117,10 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.source_gate": (_NONE, "a constant of source_sync_recording"),
     "server.knowledge.app.source_gates": (_NONE, "a credential's form: client_credentials"),
     "server.knowledge.app.source_gdrive_items": (_UNDER, "source_sync._sync_turn"),
+    "server.knowledge.app.source_paths": (
+        _NONE,
+        "the path offers of an add, from its kind's spec and the fleet marks",
+    ),
     "server.knowledge.app.source_probes": (_UNDER, "sources' and connected_sources' op scopes"),
     "server.knowledge.app.source_push": (_OPENS, "handle_configure live, renew_drive sync"),
     "server.knowledge.app.source_rules": (_NONE, "constants and a token exchange"),

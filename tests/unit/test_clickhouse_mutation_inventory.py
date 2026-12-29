@@ -356,6 +356,11 @@ _UNREAD_MUTATIONS = Counter(
         # A corpus-statistics rebuild's aggregate table of one namespace (`_REBUILD_SQL`,
         # `spelling_rollup_sql.TABLE`), emptied before it is written again.
         ("server/memory/store/term_freq.py", "_delete", "DELETE"): 1,
+        # A cell move at its target (`server/cli/cell_move_copy.py`): the run's own staging
+        # table's partition emptied before a staged unit's insert, and the org's rows
+        # deleted from a table of the move's inventory that carries a projection.
+        ("server/cli/cell_move_copy.py", "_write", "DROP PARTITION"): 1,
+        ("server/cli/cell_move_copy.py", "clear_ch", "DELETE"): 1,
     }
 )
 
@@ -1141,6 +1146,17 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # `delete_space` sends: its vectors, queued chunks, centres and codes, tables of the
         # shard's database, none of which carries a projection.
         ("server/knowledge/store/content_vectors.py", ""): 4,
+        # The bitmap rows a deleted access group's index left, a statement
+        # `rebuild_bitmaps` builds for its holders, on `access_principal_groups`, a table
+        # of the shard's database, which carries no projection.
+        ("server/knowledge/store/vector_codes.py", "rebuild_bitmaps"): 1,
+        # Module constants of a content slice's training, on tables of the shard's
+        # database, none of which carries a projection: a training's deletes of every
+        # generation but the one it keeps (`delete_centres_but`, `delete_codes_but`, on
+        # `vector_centres` and `vector_codes`), and the centre rows a recompute replaced
+        # (`replace_centres`, on `vector_centres`). Outside the masking pass's hourly
+        # mutations: one pair a training, one a recompute.
+        ("server/knowledge/store/vector_codes.py", ""): 3,
         # The deployment move and instance absorb commands' own records, in the database
         # the store is configured with: rows of `deployment_moves` and `move_partitions`,
         # neither of which carries a projection.
@@ -1149,6 +1165,12 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         ("server/cli/consolidate_ch.py", "forget_absorb"): 1,
         ("server/cli/deployment_move.py", "forget_moves"): 1,
         ("server/cli/instance_absorb.py", "_forget_move"): 1,
+        # A cell move's deletes at its target, from a table the move's inventory names: the
+        # org's rows of a unit or of the whole table, by lightweight delete only on a table
+        # that carries no projection (one that does takes `ALTER TABLE ... DELETE`), and the
+        # Postgres unit's delete inside its copy transaction.
+        ("server/cli/cell_move_copy.py", "clear_ch"): 1,
+        ("server/cli/cell_move_copy.py", "copy_pg_unit"): 1,
     }
 )
 

@@ -529,7 +529,7 @@ async def _issue_stage(
         if not st.number:
             st.number = _pick_fix(st.fixes)
         if not st.number:
-            st.fix_candidate = await lk.fix_candidate(org, tracker_ns, issue_number)
+            st.fix_candidate = await lk.fix_candidate(source, org, tracker_ns, issue_number)
             st.number = int(st.fix_candidate["pr_number"]) if st.fix_candidate else 0
     except TrackerUnavailable as e:
         logger.info("backport_gap: issue read unavailable (%s)", e)

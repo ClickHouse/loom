@@ -18,7 +18,7 @@ from starlette.testclient import TestClient
 from server.cli import router as router_cli
 from server.core import cell
 from server.router import app as router_app
-from server.router import directory
+from server.router import bodies, directory
 from server.router.limits import MAX_KEYS, Limiter
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
@@ -325,7 +325,7 @@ async def test_a_content_length_that_is_no_size_is_past_the_bound(size: str) -> 
 
     headers = [(b"content-length", size.encode("latin-1"))]
     request = Request({"type": "http", "method": "POST", "path": "/", "headers": headers}, receive)
-    assert await router_app._bounded(request) is None
+    assert await bodies.bounded(request) is None
 
 
 @pytest.mark.parametrize(

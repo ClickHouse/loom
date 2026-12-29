@@ -3986,6 +3986,33 @@ class KnowledgeSettings(BaseModel):
     # forwarded write and handover request; a request without it is refused. Required with
     # content_writer_port.
     content_writer_secret: str = ""
+    # Code rows a namespace's slice of a shard holds under a model before it is trained into
+    # IVF lists; at or below it the slice keeps one list
+    # (docs/architecture/content-shards.md#training). Its rule: the largest count whose
+    # exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at least
+    # 0.995. The default is an estimate of it.
+    content_exhaustive_rows: Annotated[int, LIVE] = Field(default=1_100_000, ge=0)
+    # Code rows a slice's IVF list holds at its training: a training gives the slice its rows
+    # over this many lists, fewer when its sample cannot hold them.
+    content_list_rows: Annotated[int, LIVE] = Field(default=355, ge=1)
+    # Fewest sample vectors a trained list keeps: a training merges a smaller list into its
+    # nearest, so no centre is one chunk's vector.
+    content_list_min_rows: Annotated[int, LIVE] = Field(default=32, ge=1)
+    # How many times its rows at training a trained slice holds before it is trained again,
+    # which bounds the rows a search scans to that many times the trained size.
+    content_retrain_growth: Annotated[float, LIVE] = Field(default=2.0, gt=1)
+    # Seconds between a slice's training checks, each started by a batch of its namespace's
+    # lowest writer bucket on the shard, or at the end of this window for a batch inside it:
+    # a check counts the slice's code rows.
+    content_training_check_seconds: Annotated[float, LIVE] = Field(default=600.0, gt=0)
+    # Most vectors a training's sample holds, as int8 values in memory: 1 GiB at 1,024
+    # dimensions. A training gives a slice at most one list per 76 of them. A server's
+    # processes run one sample and k-means at a time, which hold the sample and about half
+    # as much again: keep that within the memory a pod spares beside its web processes.
+    content_training_sample_rows: Annotated[int, LIVE] = Field(default=1_048_576, ge=1)
+    # Code rows a training's re-list, a centre recompute and a coverage check read at a time,
+    # with their int8 vectors.
+    content_relist_page_rows: Annotated[int, LIVE] = Field(default=10_000, ge=1)
 
     # ---- outbound screen (answers bound for an audience wider than the asker) ----
     # Screen assistant answers bound for an audience wider than the asker, with the email,
@@ -4431,7 +4458,10 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_push_max_pass_seconds: float = Field(default=120.0, gt=0)
     # Seconds between sync passes while there are sources. Also the hold: a turn a sync
     # request started that wrote and retired nothing keeps a change notification from
-    # starting the source's next turn for this long.
+    # starting the source's next turn for this long. A github source lists each selected
+    # board at every turn of a pass, and at a turn a hint or a sync request starts once the
+    # board's last listing is this old; board listings share the installation's GraphQL
+    # budget with its comment and pull request reads.
     knowledge_source_sync_interval_seconds: int = Field(default=900, ge=60)
     # A source is behind once its last sync is older than its sync interval times this
     # factor: a read's coverage, the catalogue card's state and its content clock all read
@@ -4448,10 +4478,10 @@ class KnowledgeSettings(BaseModel):
     # pass's scans may take half of it, which leaves 60 of read time for one document's
     # extraction and 30 for its writes before the deadline.
     knowledge_source_sync_max_pass_seconds: int = Field(default=600, ge=180)
-    # The smallest page a source's listing asks for after a page failed with a server error
-    # or no answer, or, in a GitHub listing, with a body that is not JSON, or, in a source
-    # worker's mapped listing, with an answer too large to read; at this size a failing page
-    # is asked again at the same size.
+    # The smallest page a source's listing asks for after a page failed (a server error or
+    # no answer; in a GitHub listing also a body that is not JSON; in a source worker's
+    # mapped listing also an answer too large to read); at this size a failing page is
+    # asked again at the same size.
     knowledge_page_size_floor: Annotated[int, LIVE] = Field(default=1, ge=1, le=100)
     # Times one failing listing page is asked again, each at half the size before and never
     # below knowledge_page_size_floor, before the listing is stuck there, a source worker's
@@ -8951,8 +8981,10 @@ class RateLimitSettings(BaseModel):
     # gets 429 (RATE_LIMITED, or JSON-RPC -32000 on a listen stream). 0 = no cap.
     tenant_max_concurrent_held: Annotated[int, LIVE] = Field(default=256, ge=0)
     # Share of each per-process pool (request and held slots, body bytes, uploads,
-    # ClickHouse slots) that only orgs holding at most an eighth of that share may take;
-    # a Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none.
+    # ClickHouse and document bucket slots, and the pools listed with them in
+    # docs/architecture/failure-and-recovery.md) that only orgs holding at most an eighth
+    # of that share may take; a Postgres web process adds 2 such connections beside
+    # pg_pool_max_size. 0 = none.
     tenant_pool_reserve: Annotated[float, LIVE] = Field(default=0.0, ge=0.0, le=0.5)
     # The rate of an upstream budget with no declared, header or learned limit, requests
     # a second, shared by every process (docs/architecture/upstream-budgets.md).
@@ -11024,6 +11056,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # person's standing and their own row, then under the lease the source again
     # (sequential), their row again, and one insert. Not measured.
     "knowledge.source.presenter_set": 6000,
+    # A dry run: the registrations and the mirrors they read; the survivor's readiness: one
+    # count per other registration of the tenant kept without a reason, every one, eight at
+    # a time until the ratio passes the bound, and its newest clocks row; per retiring
+    # registration two counts over its copies and the survivor's, the first 2,000 of its
+    # copies split by whether the survivor holds them, the item check of those only it
+    # holds and the label sets carrying them (or, into a collection-wide survivor, the
+    # shared ones), and its decision tally; the readers of every namespace named in one
+    # read, the lineage grants, the group members, and per offered grant (at most 50) its
+    # renewal's dry run. Not measured.
+    "knowledge.source.consolidate": 10000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a
     # thread; a confirm adds up to 10 keyed statements under the sources lease, the
@@ -12070,6 +12112,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # copies for good before it answers: up to 20 s of pages of privacy removals, then the
     # page in hand, one count and the namespace administrators' notice. Not measured.
     "knowledge.source.remove": {"assigned": 25000, "for_good": 26000},
+    # "confirm": a dry run's reads under the tenant's lease, then per retiring registration
+    # (at most 10) its re-point in pages of 1,000 shared items (their edges, document
+    # heads and label sets) and a removal with its documents, each up to the 26 s of
+    # knowledge.source.remove's "for_good". Not measured.
+    "knowledge.source.consolidate": {"confirm": 300000},
     # "revoked": a last commit that reports revoked access, which retires the source's
     # copies before it answers: the commit itself, one count more, up to 10 s of pages
     # of knowledge.bulk_delete, then the page in hand and one count. Not measured.

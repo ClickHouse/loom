@@ -641,6 +641,8 @@ def test_the_journal_files() -> None:
         "510_terms_attestation_gate.sql",
         "511_content_term_stats.sql",
         "512_observed_listing.sql",
+        "513_shadow_clusters_gate.sql",
+        "514_collection_wide_ack_gate.sql",
     ]
 
 

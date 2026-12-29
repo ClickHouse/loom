@@ -8,7 +8,7 @@ the next."""
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -39,6 +39,7 @@ from server.memory.domain.memory_types import PROVEN_QUERY
 from server.memory.domain.trust import ACTOR_SUBJECT
 from server.settings import settings
 from server.workers import pass_context
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.test_live_sources import Store
 
 SHAPE = "0a1b2c3d4e5f"
@@ -365,7 +366,11 @@ class _Recording:
         return self.rows
 
 
-async def test_shapes_are_counted_by_their_writers_as_an_erasure_finds_them() -> None:
+async def test_shapes_are_counted_by_the_people_whose_answers_kept_their_records() -> None:
+    """Fails when a record counts for the writer of its newest version, which a pin or a
+    revision that keeps the text writes under another person's name, when the read of the
+    history is not held to the source's records in the window, or when a record with no
+    history is not counted."""
     ch = _Recording([{"shape12": SHAPE, "runs": 12, "principals": 4}])
     found = await store.shapes_past(
         "acme",
@@ -380,22 +385,45 @@ async def test_shapes_are_counted_by_their_writers_as_an_erasure_finds_them() ->
     )
     assert found == [ShapeCount(SHAPE, 12, 4)]
     sql, params = ch.sent[0]
-    assert f"uniqExact({ACTOR_SUBJECT}) AS principals" in sql
-    assert "FROM loom.memory FINAL" in sql
-    assert "agent = '-' AND user_id = '-' AND session_id = '-'" in sql
-    # A live source of the same name that was removed leaves its records out.
-    assert "JSONExtractString(value, 'source_id') = {source_id:String}" in sql
-    # The shapes left out are filtered before the groups are cut to the most runs.
-    where, after = sql.split("GROUP BY shape12", 1)
-    assert "AND shape12 NOT IN {skip:Array(String)}" in where
+    assert sql.count("LEFT JOIN") == 1
+    heads, history = sql.split("LEFT JOIN")
+    history, after = history.split("GROUP BY shape12")
+    # A record counts for the person its earliest version under the live plane's trace
+    # names, as a user erasure names a writer, and with no such version in the history,
+    # for the person its newest version names.
+    assert f"argMin({ACTOR_SUBJECT}, version) AS subject, count() AS versions" in history
+    assert "FROM loom.memory_versions\n" in history
+    assert "GROUP BY memory_key\n) AS kept USING (memory_key)" in history
+    assert f"SELECT memory_key, {ACTOR_SUBJECT} AS subject" in heads
+    assert "uniqExact(if(kept.versions > 0, kept.subject, head.subject)) AS principals" in heads
+    assert "count() AS runs" in heads
+    assert "FROM loom.memory FINAL" in heads
+    # Each read takes the source's key range, the live plane's versions and the window,
+    # less the shapes left out, which are filtered before the groups are cut to the most
+    # runs.
+    for read in (heads, history):
+        assert "org = {org:String} AND namespace = {ns:String}" in read
+        assert "agent = '-' AND user_id = '-' AND session_id = '-'" in read
+        assert "AND startsWith(memory_key, {prefix:String})" in read
+        assert "AND memory_type = {type:String}" in read
+        assert "AND startsWith(source_trace, {trace:String})" in read
+        assert "AND created_at >= now() - toIntervalDay({days:UInt16})" in read
+        assert "AND splitByChar(':', memory_key)[3] NOT IN {skip:Array(String)}" in read
+    # A live source of the same name that was removed leaves its records out, and so does
+    # a record that was deleted or retired.
+    assert "JSONExtractString(value, 'source_id') = {source_id:String}" in heads
+    assert "AND tombstoned_at IS NULL AND status = 'active'" in heads
     assert "HAVING runs >= {min_runs:UInt32} AND principals >= {min_principals:UInt32}" in after
     # A shape none of whose records a spec may copy is not counted: no approval could take
     # golden parameters from it, and it would keep a new shape's place.
     assert (
-        "AND countIf(sensitivity != 'high' AND label_set_id = 0 AND empty(reach_removed)) > 0"
-        in after
+        "(sensitivity != 'high' AND label_set_id = 0 AND empty(reach_removed)) AS copyable" in heads
     )
-    assert after.rstrip().endswith(f"LIMIT {store.SHAPES_MAX}")
+    assert "AND countIf(copyable) > 0" in after
+    assert f"LIMIT {store.SHAPES_MAX}\n" in after
+    # A record with no version in the history reads zero versions under any session
+    # default, and counts for its newest version's writer.
+    assert after.rstrip().endswith("SETTINGS join_use_nulls = 0")
     assert params == {
         "org": "acme",
         "ns": "team",
@@ -408,6 +436,221 @@ async def test_shapes_are_counted_by_their_writers_as_an_erasure_finds_them() ->
         "min_runs": 10,
         "min_principals": 3,
     }
+
+
+ANA, BEN, CY, DEE = (f"human:{name}@example.com" for name in ("ana", "ben", "cy", "dee"))
+# Nine more shapes, counted after `SHAPE` at equal runs.
+PINNED, LOST, CASED, ERASED = "1b2c3d4e5f6a", "2c3d4e5f6a7b", "3d4e5f6a7b8c", "4e5f6a7b8c9d"
+GRADED, FOLDED, MIXED = "5f6a7b8c9d0e", "6a7b8c9d0e1f", "7b8c9d0e1f2a"
+LABELLED, ONCE = "8c9d0e1f2a3b", "9d0e1f2a3b4c"
+_COLUMNS = (
+    "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version, "
+    "actor, source_trace"
+)
+# The columns of a head that the count leaves out, or whose record no spec may copy.
+_HEAD_COLUMNS = (
+    f"{_COLUMNS}, tombstoned_at, status, created_at, sensitivity, label_set_id, reach_removed"
+)
+
+
+def _version(
+    shape12: str,
+    run: int,
+    version: int,
+    actor: str,
+    *,
+    trace: str | None = None,
+    source_id: str = "src-events",
+    org: str = "acme",
+    namespace: str = "team",
+    agent: str = "-",
+    user_id: str = "-",
+    session_id: str = "-",
+    name: str = "events",
+    memory_type: str = "proven_query",
+) -> tuple[str, ...]:
+    """The values of `_COLUMNS`: a version that `actor` wrote of the record the answer
+    `run` kept of the shape `shape12`, under the live plane's trace, as the version the
+    answer kept, a pin that restates the record and a revision that keeps its text carry
+    it. `trace` is another trace the version carries, and `source_id` another live source
+    its value names; `org`, `namespace`, `agent`, `user_id`, `session_id` and
+    `memory_type` place a row of the same key outside what the pass counts, and `name`
+    keys it under another live source's name."""
+    tag = f"{run:012x}"
+    value = json.dumps({"source_id": source_id})
+    carried = f"live.proven:{tag}" if trace is None else trace
+    return (
+        f"'{org}'",
+        f"'{namespace}'",
+        f"'{agent}'",
+        f"'{user_id}'",
+        f"'{session_id}'",
+        f"'proven_query:{name}:{shape12}:{tag}'",
+        f"'{memory_type}'",
+        f"'{value}'",
+        str(version),
+        f"'{actor}'",
+        f"'{carried}'",
+    )
+
+
+def _head(
+    shape12: str,
+    run: int,
+    actor: str,
+    *,
+    tombstoned: bool = False,
+    status: str = "active",
+    age_days: int = 0,
+    sensitivity: str = "",
+    label_set_id: int = 0,
+    reach_removed: str = "",
+) -> tuple[str, ...]:
+    """The values of `_HEAD_COLUMNS`: the record `_version` writes at version 10,
+    deleted, in another status, created `age_days` ago, classed `sensitivity`, under the
+    label set `label_set_id` or with the removal `reach_removed`."""
+    return (
+        *_version(shape12, run, 10, actor),
+        "now()" if tombstoned else "NULL",
+        f"'{status}'",
+        f"now() - toIntervalDay({age_days})",
+        f"'{sensitivity}'",
+        str(label_set_id),
+        f"['{reach_removed}']" if reach_removed else "[]",
+    )
+
+
+def _stored(table: str, *rows: tuple[str, ...], columns: str = _COLUMNS) -> str:
+    values = ", ".join(f"({', '.join(row)})" for row in rows)
+    return f"INSERT INTO loom.{table} ({columns}) VALUES {values}"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_shape_counts_each_record_for_the_person_whose_answer_kept_it() -> None:
+    """The statement run over ten shapes, nine of two counted records each. `SHAPE`:
+    Ana's answers kept both, and Cy pinned one since. `PINNED`: Ana's and Ben's answers
+    kept one each, and Cy pinned both since. `LOST`: Dee's and Ana's answers kept one
+    each, Ben revised Ana's since without changing its text, and the history holds no
+    version of Dee's. `CASED`: two answers of Ana's kept one each, under two cases of her
+    name. `ERASED`: the answers of an erased person and of an erased service account kept
+    one each, Cy and Ben pinned them since, and the two count as one person. `GRADED`:
+    Ana's and Ben's answers kept one each, both classed `high`, so no spec may copy
+    either and the shape is not answered. `LABELLED`: one record under a label set and
+    one carrying a removal, not answered either. `MIXED`: two answers of Ana's kept one
+    each, one classed `high`, and the shape is answered, since a spec may copy the other.
+    `ONCE`: one record, under the run threshold. `FOLDED`: two answers of Dee's kept one
+    each, and the one with no version in the history names her in another case. Fails
+    when a record counts for the writer of its newest version: `SHAPE` and `ERASED` would
+    count two people and be proposed at two, and `PINNED` one and not be. Fails too when
+    a version under another trace, or a version of the same key in another org,
+    namespace, agent, user or session or of another type, names the person, or when a
+    record of Ben's that the heads leave out is counted (of another live source of the
+    same name, keyed under another source's name, under another trace, deleted,
+    superseded, older than the window, of another type, or of another org, namespace,
+    agent, user or session): each gives `SHAPE` a second person."""
+    # A record of a removed live source of the same name, which Ben's answer kept.
+    removed = _version(SHAPE, 9, 10, BEN, source_id="src-old")
+    kept = [
+        # An earlier version of a record under no trace of the live plane names nobody,
+        # and neither does one of the same key that another tenant, agent, user or session
+        # holds, or one of another type.
+        _version(SHAPE, 1, 5, DEE, trace="import:batch"),
+        _version(SHAPE, 1, 4, DEE, org="other"),
+        _version(SHAPE, 1, 4, DEE, namespace="other"),
+        _version(SHAPE, 1, 4, DEE, agent="bot"),
+        _version(SHAPE, 1, 4, DEE, user_id="u1"),
+        _version(SHAPE, 1, 4, DEE, session_id="s1"),
+        _version(SHAPE, 1, 4, DEE, memory_type="fact"),
+        _version(SHAPE, 1, 10, ANA),
+        _version(SHAPE, 2, 10, ANA),
+        removed,
+        _version(PINNED, 3, 10, ANA),
+        _version(PINNED, 4, 10, BEN),
+        _version(LOST, 6, 10, ANA),
+        _version(CASED, 7, 10, ANA),
+        _version(ERASED, 10, 10, "human:<erased>"),
+        _version(ERASED, 11, 10, "process:<erased>"),
+        _version(GRADED, 12, 10, ANA),
+        _version(GRADED, 13, 10, BEN),
+        _version(FOLDED, 15, 10, DEE),
+        _version(MIXED, 17, 10, ANA),
+        _version(ONCE, 20, 10, ANA),
+    ]
+    since = [
+        _version(SHAPE, 2, 20, CY),
+        _version(PINNED, 3, 20, CY),
+        _version(PINNED, 4, 20, CY),
+        _version(LOST, 6, 20, BEN),
+        _version(ERASED, 10, 20, CY),
+        _version(ERASED, 11, 20, BEN),
+    ]
+    heads = [
+        _version(SHAPE, 1, 10, ANA),
+        *since,
+        removed,
+        _version(SHAPE, 23, 10, BEN, memory_type="fact"),
+        _version(SHAPE, 24, 10, BEN, org="other"),
+        _version(SHAPE, 25, 10, BEN, namespace="other"),
+        _version(SHAPE, 26, 10, BEN, agent="bot"),
+        _version(SHAPE, 27, 10, BEN, user_id="u1"),
+        _version(SHAPE, 28, 10, BEN, session_id="s1"),
+        # A record keyed under another live source's name, and one under no trace of the
+        # live plane.
+        _version(SHAPE, 29, 10, BEN, name="orders"),
+        _version(SHAPE, 30, 10, BEN, trace="import:batch"),
+        _version(LOST, 5, 10, DEE),
+        _version(CASED, 7, 10, ANA),
+        _version(CASED, 8, 10, "human:Ana@Example.com"),
+        _version(FOLDED, 14, 10, "human:Dee@Example.com"),
+        _version(FOLDED, 15, 10, DEE),
+        _version(MIXED, 17, 10, ANA),
+        _version(ONCE, 20, 10, ANA),
+    ]
+    odd_heads = [
+        _head(SHAPE, 20, BEN, tombstoned=True),
+        _head(SHAPE, 21, BEN, status="superseded"),
+        _head(SHAPE, 22, BEN, age_days=30),
+        _head(GRADED, 12, ANA, sensitivity="high"),
+        _head(GRADED, 13, BEN, sensitivity="high"),
+        _head(MIXED, 16, ANA, sensitivity="high"),
+        _head(LABELLED, 18, ANA, label_set_id=7),
+        _head(LABELLED, 19, BEN, reach_removed="group:left"),
+    ]
+    history = [*kept, *since, _version(CASED, 8, 10, "human:Ana@Example.com")]
+    local = LocalCH(
+        ddl("memory"),
+        ddl("memory_versions"),
+        _stored("memory", *heads),
+        _stored("memory", *odd_heads, columns=_HEAD_COLUMNS),
+        _stored("memory_versions", *history),
+    )
+
+    async def past(min_principals: int, skip: Sequence[str] = ()) -> list[ShapeCount]:
+        return await store.shapes_past(
+            "acme",
+            "team",
+            "events",
+            "src-events",
+            min_runs=2,
+            min_principals=min_principals,
+            days=14,
+            skip=list(skip),
+            ch=local,  # type: ignore[arg-type]
+        )
+
+    assert await past(1) == [
+        ShapeCount(SHAPE, 2, 1),
+        ShapeCount(PINNED, 2, 2),
+        ShapeCount(LOST, 2, 2),
+        ShapeCount(CASED, 2, 1),
+        ShapeCount(ERASED, 2, 1),
+        ShapeCount(FOLDED, 2, 1),
+        ShapeCount(MIXED, 2, 1),
+    ]
+    assert await past(2) == [ShapeCount(PINNED, 2, 2), ShapeCount(LOST, 2, 2)]
+    # A shape left out is not answered, and the heads of `LOST` name two people.
+    assert await past(2, skip=[PINNED]) == [ShapeCount(LOST, 2, 2)]
+    assert await past(2, skip=[LOST]) == [ShapeCount(PINNED, 2, 2)]
 
 
 async def test_the_newest_keys_of_each_shape_are_read_in_one_statement() -> None:

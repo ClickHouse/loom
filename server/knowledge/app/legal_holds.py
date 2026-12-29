@@ -30,7 +30,7 @@ from server.auth.fail_closed import note_answered_unverified
 from server.auth.grant_claims import account_change
 from server.code.domain.index.repo_documents import rid_of
 from server.core import ch, label_scope, leases
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.datetimes import naive_utc_now_ms
 from server.core.error_summary import error_summary
@@ -1317,7 +1317,8 @@ async def would_run(
     in the (source, cause) groups the release leg has an evaluator for: counted exactly,
     with each group's XOR of record hashes, whatever their number. The decision counts
     and `still_held` read the first MAX_PREVIEW_ADDRESSES addresses (`truncated` past
-    them). About ten statements however many records wait."""
+    them). The groups, their sources' rows and the erasures are read by decision
+    statements. About ten statements however many records wait."""
     keys = [target_key(t) for t in removed]
     if not keys:
         return WouldRun(), ""
@@ -1387,7 +1388,8 @@ async def _runnable(
 ) -> list[tuple[str, str, str, int, int]]:
     """The groups whose cause the release leg can judge for their source: one with no
     evaluator on this build stays deferred, so the change does not let it run. One
-    source read per name."""
+    source read per name, sent as a decision statement: the groups left say whether the
+    change needs its confirm."""
     # Imported here: the leg deletes through the write path, which imports the document
     # reads, which import this module.
     from server.knowledge.app import hold_release
@@ -1397,9 +1399,10 @@ async def _runnable(
     for g in groups:
         name, cause = g[0], g[1]
         if name not in sources:
-            sources[name] = (
-                await sources_store.latest_source(org, namespace, name) if name else None
-            )
+            with decision_reads():
+                sources[name] = (
+                    await sources_store.latest_source(org, namespace, name) if name else None
+                )
         if hold_release.evaluator_for(sources[name], cause) is not None:
             out.append(g)
     return out

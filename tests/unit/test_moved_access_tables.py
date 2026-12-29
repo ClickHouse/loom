@@ -455,6 +455,7 @@ GRANT_SITES = {
     "server/identity/store/grants.py::live_rows_of": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::member_count": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::newest_row": "ch_only: the head under Postgres",
+    "server/identity/store/grants.py::org_people_among": "pg: the head, an org's people with a live grant",
     "server/identity/store/grants.py::pending_to_decide": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::people_page": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::ranked_live_grants": "ch_only: the head under Postgres",

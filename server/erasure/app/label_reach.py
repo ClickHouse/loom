@@ -45,7 +45,7 @@ from typing import Any, Final
 from server.auth import machines
 from server.core import instances, label_scope, pg
 from server.core.ch import decision_reads
-from server.core.naming import is_reserved_name, is_shadow
+from server.core.naming import is_reserved_name
 from server.core.vectors.index import state as index_state
 from server.erasure.app import hold_waits
 from server.erasure.domain.scopes import ERASURE_ACTOR
@@ -322,8 +322,8 @@ async def _erase_copies(
     `n` moves to the mean of its rows left under the namespace's clusters lease, and the
     rows go (`vector_ivf_maintenance.recentre_and_delete`). Every cluster moves: the copy's
     retention may have taken a row of a taken version that a centroid was computed from.
-    A derived shadow's copy rows go as any other's, and it keeps no clusters, so none of
-    its moves."""
+    A derived shadow's clusters, trained within its label sets, are dropped before its
+    rows go (`vector_ivf_maintenance.drop_shadow_clusters`)."""
     from server.erasure.app import saga_steps  # it imports this module
 
     await saga_steps.wait_out_copy_fill(org, [n], sleep)
@@ -333,7 +333,7 @@ async def _erase_copies(
         org,
         copies,
         lambda ns, model: steps_memory.delete_chunk_ivf(org, ns, model, copies),
-        whole=() if is_shadow(n) else [n],
+        whole=[n],
         namespaces=[n],
         erasure=erasure_id,
     )

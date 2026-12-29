@@ -790,9 +790,10 @@ recorded once as a rejected candidate that holds no value, with the reason, coun
 only while one of its records in the window may be copied into a spec, one not classed
 `high` and with no label of its own, since an approval takes its golden parameters from
 such a record. Only records still present count: a deleted or erased record stops counting
-at once, and so does a record of a removed source of the same name. A worker pass proposes
-nothing until every live process runs the migration that indexes the records' writers for
-erasure.
+at once, and so does a record of a removed source of the same name. Each record counts for
+the person whose answer kept it: someone else who pins it, or revises it without changing
+its text, adds no one to the count. A worker pass proposes nothing until every live
+process runs the migration that indexes the records' writers for erasure.
 
 Only the namespace's admins see a draft or decide it. They review it in Review queue →
 Definitions, under **Proposed operations**, or list it with `loom definitions list`

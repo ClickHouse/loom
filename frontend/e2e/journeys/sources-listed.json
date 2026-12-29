@@ -143,7 +143,10 @@
           "reason": "",
           "stores_copy": true,
           "later_matches": true,
-          "limits": []
+          "limits": [],
+          "acknowledged_at": "2026-12-01T08:00:00Z",
+          "reader_count": 12,
+          "acknowledgement": "ok"
         }
       },
       {

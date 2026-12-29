@@ -42,12 +42,12 @@ LAST_BATCH: Final = (1 << EPOCH_SHIFT) - 1
 LAST_EPOCH: Final = (1 << 32) - 1
 
 # The tables a batch inserts before its heads, in the order it sends them; they go out
-# concurrently, and every one is acknowledged before the head insert starts. `vector_codes`
-# and `access_principal_groups` rows are added to the batch by the vector search's writer
-# side; the batch log leaves `vector_codes` out, which a restore recomputes.
+# concurrently, and every one is acknowledged before the head insert starts. The batch log
+# leaves `vector_codes` out, which a restore's replay codes again.
 BEFORE_HEADS: Final = (
     "segments",
     "vectors",
+    "vector_codes",
     "chunk_terms",
     "postings",
     "term_df",
@@ -55,6 +55,7 @@ BEFORE_HEADS: Final = (
     "embed_queue",
     "access_groups",
     "access_members",
+    "access_principal_groups",
     "held_keys",
     "hold_waits",
     "document_blobs",
@@ -88,10 +89,11 @@ def batch_of(version: int) -> int:
     return version & LAST_BATCH
 
 
-def version_past(over: int, now_ns: int | None = None) -> int:
-    """A new version's `content_version`: the writer's clock in nanoseconds, past `over`,
-    the version its entry read, as main's commit makes a document version."""
-    return max(time.time_ns() if now_ns is None else now_ns, over + 1)
+def version_past(past: int, now_ns: int | None = None) -> int:
+    """A new version's `content_version`: the writer's clock in nanoseconds, above `past`,
+    the largest content version among its document's head rows, as main's commit makes a
+    document version."""
+    return max(time.time_ns() if now_ns is None else now_ns, past + 1)
 
 
 class Op(StrEnum):
@@ -99,7 +101,7 @@ class Op(StrEnum):
 
     WRITE = "write"  # a new content version, live; the one it replaces superseded
     METADATA = "metadata"  # a new head row for the same content version
-    DELETE = "delete"  # `deleted`, which a restore takes back
+    DELETE = "delete"  # `deleted`, which a restore undoes
     RESTORE = "restore"  # `live` again, with its postings and term counts
     TAKE_BACK = "take_back"  # a writer's take-back of its own version, `taken_back`
     ERASE = "erase"  # an erasure step's `erased` head, deletion evidence

@@ -7,6 +7,8 @@ import userEvent from "@testing-library/user-event";
 import { cleanup, render, screen, waitFor } from "../test/rtl";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { toast } from "../components/Toast";
+import { confirmAction } from "../components/ConfirmDialog";
+import { ApiError } from "../lib/errors";
 import * as api from "../api";
 import * as invites from "../api/invites";
 import { useStore } from "../lib/state";
@@ -25,6 +27,7 @@ vi.mock("../api/invites", async (importOriginal) => ({
   listInvites: vi.fn(async () => ({ rows: [], truncated: false })),
   cancelInvite: vi.fn(async () => ({ cancelled: true })),
 }));
+vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/Toast")>()),
   toast: vi.fn(),
@@ -54,7 +57,7 @@ it("names the handle the server granted, not what was typed", async () => {
   await waitFor(() => expect(field).toBeEnabled());
   await user.type(field, "Robin{Enter}");
   await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^robin is now a /), "ok"));
-  expect(invites.invite).toHaveBeenCalledWith({ org: "dev", namespace: "code-app" }, "Robin", expect.any(String));
+  expect(invites.invite).toHaveBeenCalledWith({ org: "dev", namespace: "code-app" }, "Robin", expect.any(String), {});
 });
 
 it("says a person granted by email was emailed", async () => {
@@ -85,7 +88,12 @@ it("adds a service account through grants.create, not grants.invite", async () =
   await waitFor(() => expect(field).toBeEnabled());
   await user.type(field, "sa:ci-bot{Enter}");
   await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^sa:ci-bot is now a /), "ok"));
-  expect(api.createGrant).toHaveBeenCalledWith({ org: "dev", namespace: "code-app" }, "sa:ci-bot", expect.any(String));
+  expect(api.createGrant).toHaveBeenCalledWith(
+    { org: "dev", namespace: "code-app" },
+    "sa:ci-bot",
+    expect.any(String),
+    {},
+  );
   expect(invites.invite).not.toHaveBeenCalled();
 });
 
@@ -162,4 +170,45 @@ it("keeps an earlier link on screen through another invitation and a grant", asy
   await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^robin is now a /), "ok"));
   expect(region).toHaveTextContent(/verified pat@example\.com/);
   expect(region).toHaveTextContent(/verified sam@example\.com/);
+});
+
+// Fails when an add past a repository source's acknowledgement is not renewed in its own
+// confirm, or the confirm sends no hash.
+it("renews a source's acknowledgement in the add's confirm, and Renew and add sends the hash", async () => {
+  const hash = "b".repeat(64);
+  const granted = {
+    outcome: "granted" as const,
+    role: "viewer" as const,
+    subject: "robin",
+    invite_id: "",
+    link_path: "",
+    url: "",
+    expires_at: null,
+    emailed: false,
+  };
+  vi.mocked(invites.invite).mockImplementation(async (_id, _s, _r, opts = {}) => {
+    if (opts.dryRun)
+      return {
+        ...granted,
+        renewal: {
+          renewals: [{ namespace: "code-app", name: "handbook", reader_count: 3, reader_count_after: 4 }],
+          renewals_truncated: false,
+          preview_sha256: hash,
+        },
+      };
+    if (opts.previewSha256 === hash) return granted;
+    throw new ApiError({ status: 409, code: "CONFLICT", detail: { reason: "acknowledgement_stale" } });
+  });
+  const user = userEvent.setup();
+  render(<AccessTab id={{ org: "dev", namespace: "code-app" }} />);
+  const field = await screen.findByRole("textbox", { name: "Login handle or email of the reader to add" });
+  await waitFor(() => expect(field).toBeEnabled());
+  await user.type(field, "Robin{Enter}");
+  await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^robin is now a /), "ok"));
+  const calls = vi.mocked(invites.invite).mock.calls.map((c) => c[3]);
+  expect(calls).toEqual([{}, { dryRun: true }, { previewSha256: hash }]);
+  expect(vi.mocked(confirmAction).mock.calls.at(-1)?.[0]).toMatchObject({
+    confirmLabel: "Renew and add",
+    message: expect.stringContaining("code-app/handbook: 3 → 4 readers"),
+  });
 });

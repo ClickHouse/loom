@@ -31,6 +31,7 @@ from server.core.label_scope import GrantChange, Withheld
 from server.identity.api.models_grants import (
     FEEDING_SOURCES_MAX,
     GrantsCreateInput,
+    GrantsCreateOutput,
     PublicGrantOpened,
 )
 from server.identity.api.ops_grants import _public_person_fields
@@ -511,23 +512,37 @@ async def test_a_grant_to_public_by_another_path_is_still_refused(world: World) 
     assert world.stored == []
 
 
-@pytest.mark.parametrize("fields", [{"dry_run": True}, {"preview_sha256": "a" * 64}])
-async def test_a_grant_to_another_subject_has_nothing_to_preview(
-    world: World, monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+async def test_a_grant_to_another_subject_previews_only_its_renewal(
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a grant to a subject other than public, sent with `dry_run` or
-    `preview_sha256`, writes the grant instead of refusing the preview it has none of."""
+    """Fails when a dry run of a grant to a subject other than public writes the grant or
+    answers a public preview, or when a hash sent with a grant that renews nothing (another
+    renewal landed since its dry run) refuses the grant."""
+    from server.knowledge.app import collection_wide_ack
+
     written: list[GrantsCreateInput] = []
 
-    async def create_grant(input: GrantsCreateInput, *_: Any) -> None:
+    async def create_grant(input: GrantsCreateInput, *_: Any, **__: Any) -> GrantsCreateOutput:
         written.append(input)
+        return GrantsCreateOutput(
+            org=input.org, namespace=input.namespace, subject=input.subject, role=input.role
+        )
+
+    async def keeping() -> bool:
+        return True
+
+    async def widened_by(org: str, namespace: str, *_: Any) -> Any:
+        return collection_wide_ack.Widening.inert(namespace)
 
     monkeypatch.setattr(grants, "create_grant", create_grant)
-    with pytest.raises(ValidationError) as e:
-        await grants.handle_grants_create(_ask("group:eng", **fields))
-    assert (e.value.status_code, _reason(e)) == (422, "nothing_to_preview")
+    monkeypatch.setattr(collection_wide_ack, "keeping", keeping)
+    monkeypatch.setattr(collection_wide_ack, "widened_by", widened_by)
+    out = await grants.handle_grants_create(_ask("group:eng", dry_run=True))
+    assert (out.granted, out.preview) == (False, None)
+    assert out.renewal is not None and out.renewal.renewals == []
     assert (written, world.audit, world.stored) == ([], [], [])
-    await grants.handle_grants_create(_ask("group:eng"))
+    out = await grants.handle_grants_create(_ask("group:eng", preview_sha256="a" * 64))
+    assert out.granted and out.renewal is None
     assert [w.subject for w in written] == ["group:eng"]
 
 

@@ -4128,7 +4128,13 @@ which its handler alone checks, so a call sent again with its idempotency key is
 again. A request sent again answers the request its first call opened, with
 `requested: false`, while that request is open and names the same holders; once it is closed
 or its holders changed the call opens a request, and once the row is gone it answers
-`found: false`. A decline sent again answers `declined: false`, as for any closed request.
+`found: false`. A decline sent again answers `declined: false`, as for any closed request. A
+`memory.set` or `memory.update_by_id` that names `disclosure` keeps no stored answer either,
+a preview or a confirm (`Operation.keeps_answer`): its handler alone checks the person's
+dashboard session and their rights over each item and the target, so a call sent again with
+its idempotency key is checked again on the row as it is then, and the two ops' other calls
+keep their answer. A confirm sent again after it landed runs as the same call sent with no
+key does and writes what that call writes.
 
 A disclosure of a kept row is bound to the target of an open request naming the caller that
 the call names, else to the row's own target, else to the newest such request's: a holder
@@ -4170,13 +4176,14 @@ the caller.
 An item leaves Loom when its document is deleted from its mirror, when its source or its
 mirror is removed, or when an erasure or a privacy removal takes it. `item_check.gone`
 reads which items have: an item whose mirror no live registration names, whose document no
-longer serves it, or whose source is no longer an active mirrored registration of the
-namespace its mirror copies, and the retired marker a label set carries once it loads short
-of the items it counts (`namespace_labels.as_counted`). It reads these from the same facts
-a check for readers reads (`item_check._facts`). A stale listing, a list that admits nobody
-and a source under another credential than a shared one are not an item that left, though
-a check for readers refuses each: a later sync may admit readers again, and a read admits
-the copies of such a source to some readers (their owner, a worker's readers). The read
+longer serves it, or whose source is no longer an active mirrored or observed registration
+of the namespace its mirror copies, and the retired marker a label set carries once it loads
+short of the items it counts (`namespace_labels.as_counted`). It reads these from the same
+facts a check for readers reads (`item_check._facts`). A stale listing, a list that admits
+nobody, a source under another credential than a shared one and an observed source are not
+an item that left, though a check for readers refuses each: a later sync may admit readers
+again, and a read admits the copies of such a source to some readers (their owner, a
+worker's readers, the presenters a copy's set names). The read
 check needs nothing more: no list admits an item that left, so a row whose label carries
 one reads for nobody, the person a kept row is kept for and every reader of its target
 included, and a disclosure preview, a share and a publication request of it answer as for

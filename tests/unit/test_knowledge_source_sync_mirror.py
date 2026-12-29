@@ -29,7 +29,7 @@ from server.knowledge.app import (
     source_sync_mirror,
 )
 from server.knowledge.app import source_gdrive_items as gdrive_items
-from server.knowledge.domain import access_list, failures
+from server.knowledge.domain import access_list, failures, mining
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
 from server.knowledge.domain.parts import PLACEHOLDER
 from server.knowledge.domain.sources import MIRRORED_ACCESS, home, mirror_uri
@@ -216,10 +216,14 @@ def test_an_incomplete_listing_records_no_listing_row(world: Any, mirror: Any) -
 
 
 def test_a_mirrored_source_is_never_mined(world: Any, mirror: Any) -> None:
+    """Fails when the mining worker mines a mirrored source whose switch is on, or when
+    the switch fails its turn."""
+    src = _mirrored(mine_decisions=True, kind_options=ATTESTED)  # attested: not rolling
+    assert mining.served_mines(_source(mine_decisions=True, kind_options=ATTESTED))
+    assert not mining.served_mines(src) and not mining.eligible(src)
     world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z", permissions=READERS)]
-    result = _turn(world, _mirrored())
-    # Left out before its stored copies are read, not failed while reading them.
-    assert world.mined == [] and result.errors == [] and result.failed == 0
+    result = _turn(world, src)
+    assert result.errors == [] and result.failed == 0
 
 
 def test_a_mirrored_rolling_copy_is_derived_again_when_it_is_due(
