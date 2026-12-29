@@ -600,11 +600,8 @@ def test_a_dry_run_past_the_judgements_it_makes_counts_no_copy(
 _INSPECT = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
 
 
-def _enrolled_and_signed_in(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The source holds one binding, and the call carries a principal on a deployment that
-    requires sign-in."""
-    held = (Enrolment(BOT, (ENG,)),)
-    world.store.rows[KEY] = dataclasses.replace(world.store.rows[KEY], audience_admission=held)
+def _signed_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The call carries a principal on a deployment that requires sign-in."""
     monkeypatch.setattr(settings, "auth_required", True)
     auth = AuthInfo(
         subject="ann@example.com",
@@ -614,6 +611,13 @@ def _enrolled_and_signed_in(world: _World, monkeypatch: pytest.MonkeyPatch) -> N
         is_service_account=False,
     )
     monkeypatch.setattr(app, "current_auth", lambda: auth)
+
+
+def _enrolled_and_signed_in(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_signed_in`, and the source holds one binding."""
+    held = (Enrolment(BOT, (ENG,)),)
+    world.store.rows[KEY] = dataclasses.replace(world.store.rows[KEY], audience_admission=held)
+    _signed_in(monkeypatch)
 
 
 def test_inspect_shows_the_enrolments_to_a_namespace_admin_alone(
@@ -626,7 +630,7 @@ def test_inspect_shows_the_enrolments_to_a_namespace_admin_alone(
     assert [e.model_dump() for e in seen.audience_admission or []] == [
         {"bot": BOT, "bindings": [ENG.stored()]}
     ]
-    assert bag.mirror_marked  # the answer names a person: its stored copy is masked
+    assert bag.mirror_marked  # the answer names a person: the ledger row is masked
 
     async def reader(org: str, namespace: str, role: Any = None, **_: Any) -> bool:
         return role != Role.ADMIN
@@ -663,15 +667,19 @@ def test_inspect_shows_no_enrolment_where_no_admin_is_known(
     ],
 )
 def test_inspect_offers_no_enrolment_on_a_source_that_takes_none(
-    world: _World, changes: dict[str, Any]
+    world: _World, monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any]
 ) -> None:
     """Fails when an admin is shown Answer in team channels on a source whose every check
     is refused: one read collection-wide, through its owner or by a source worker's own
     registration."""
-    world.store.rows[KEY] = dataclasses.replace(world.store.rows[KEY], **changes)
-    assert not admission_app.admits(world.store.rows[KEY])
-    inspect = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
-    assert asyncio.run(app.handle_knowledge_source_inspect(inspect)).audience_admission is None
+    _signed_in(monkeypatch)
+    with request_work.bind(request_work.RequestWork()):
+        seen = asyncio.run(app.handle_knowledge_source_inspect(_INSPECT))
+        assert seen.audience_admission == []  # the same caller, on a source that takes one
+        world.store.rows[KEY] = dataclasses.replace(world.store.rows[KEY], **changes)
+        assert not admission_app.admits(world.store.rows[KEY])
+        seen = asyncio.run(app.handle_knowledge_source_inspect(_INSPECT))
+    assert seen.audience_admission is None
 
 
 def test_the_audit_row_counts_the_bindings_and_names_no_person(world: _World) -> None:

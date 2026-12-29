@@ -279,7 +279,8 @@ _CACHED = """<clickhouse><storage_configuration>
 <disks>
 <blob><type>object_storage</type><object_storage_type>local_blob_storage</object_storage_type>
 <metadata_type>local</metadata_type><path>{blob}/</path></blob>
-<cached><type>cache</type><disk>blob</disk><path>fs_cache</path><max_size>64Mi</max_size></cached>
+<cached><type>cache</type><disk>blob</disk><path>fs_cache</path><max_size>64Mi</max_size>
+<max_file_segment_size>16Mi</max_file_segment_size></cached>
 </disks>
 <policies><cached><volumes><main><disk>cached</disk></main></volumes></cached></policies>
 </storage_configuration></clickhouse>
@@ -821,6 +822,23 @@ async def test_the_daily_pass_raises_each_slice_below_the_floor_and_no_other(
         3: [],
     }
     assert daily == ["ConnectionError"]
+
+
+@pytest.mark.parametrize(("floor", "raised"), [(0.9, 0), (0.95, 1)])
+async def test_a_slice_is_raised_only_below_the_recall_floor(
+    monkeypatch: pytest.MonkeyPatch, daily: list[str], floor: float, raised: int
+) -> None:
+    """Fails when a pass judges a slice by another floor than `content_recall_floor`: one
+    whose samples found 92% is raised below 0.95 and left at 0.9."""
+    monkeypatch.setattr(settings, "content_recall_floor", floor)
+    shards = _Shards({1: [RecallWindow(ORG, 2, "acme", "ns2", "m", 30, 300, 276, 300, 1000)]})
+    monkeypatch.setattr(store, "recall_windows", shards.recall_windows)
+
+    async def writer(shard: int) -> _Client:
+        return shards.clients[shard]
+
+    monkeypatch.setattr(content_directory, "writer_client", writer)
+    assert (await recall_check.adjust([1])).raised == raised
 
 
 async def test_a_pass_that_raises_nothing_is_idle_and_a_shut_cell_gate_reads_nothing(

@@ -1478,6 +1478,8 @@ def recall_rows(
     ]
 
 
+# The kind a recall metric names (`recall_metric`).
+_METRIC_KIND = "substring(metric, 1, position(metric, ':') - 1)"
 # Each active slice's recall counts under each model over the last `days` days, those since
 # that model's newest complete generation's complete row and its probes mark were last
 # written, with the model's newest complete generation's lists and the slice's names from
@@ -1491,9 +1493,10 @@ _RECALL_WINDOWS = (
     "sumIf(m.value, m.kind = {hits:String}) AS hits, "
     "sumIf(m.value, m.kind = {probes:String}) AS probes, any(c.lists) AS lists "
     "FROM (SELECT org_id, ns_id, hour, value, "
-    "substring(metric, 1, position(metric, ':') - 1) AS kind, "
+    f"{_METRIC_KIND} AS kind, "
     "substring(metric, position(metric, ':') + 1) AS model FROM metering "
-    "WHERE kind IN ({samples:String}, {wanted:String}, {hits:String}, {probes:String}) "
+    f"WHERE {_METRIC_KIND} "
+    "IN ({samples:String}, {wanted:String}, {hits:String}, {probes:String}) "
     "AND hour >= now() - toIntervalDay({days:UInt32})) AS m "
     "INNER JOIN (SELECT org_id, ns_id, org, namespace FROM placement FINAL "
     "WHERE state = 'active') AS n ON m.org_id = n.org_id AND m.ns_id = n.ns_id "

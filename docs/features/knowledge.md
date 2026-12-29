@@ -4525,7 +4525,8 @@ each bot's write cost after an admitted read and what lowers it, and `preview_sh
 what the confirm sends. Counts read the lists the source holds; `items` and its kin are null
 when a source holds more distinct lists, or its mirror more rows
 (`LOOM_KNOWLEDGE_SOURCE_READS_AS_COUNT_MAX_ROWS_TO_READ`), than one dry run judges.
-`knowledge.source.inspect` shows the stored enrolments to the namespace's admins. A user
+`knowledge.source.inspect` shows the stored enrolments to the namespace's admins, and to
+nobody while sign-in is off, when the dashboard shows no **Answer in team channels**. A user
 erasure writes `<erased>` in place of the accountable person it erases, on every source of
 the org, and deletes the older versions of the registry's rows that still name them: the
 binding stays and admits nothing (`accountable_erased` in its dry run), and naming
