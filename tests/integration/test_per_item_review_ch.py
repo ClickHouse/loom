@@ -71,13 +71,12 @@ def test_the_kind_is_listed_to_a_reader_and_names_no_one(control_plane_url: str)
     collection with no per-item decisions answers no entry."""
     org, ns = _world(control_plane_url)
     viewer = person(org, [ns], "viewer", "viewer")
-    listed = ok(
-        control_plane_url,
-        viewer,
-        "namespace.worklist",
-        {"org": org, "namespace": ns, "kinds": [KIND]},
-    )
-    assert [n["kind"] for n in listed["not_listed"]] == []
+    request = {"org": org, "namespace": ns, "kinds": [KIND]}
+    badge = ok(control_plane_url, viewer, "namespace.worklist", {**request, "count_only": True})
+    assert badge["not_listed"] == []
+    assert [(k["kind"], k["total"]) for k in badge["kinds"]] == [(KIND, 0)]
+    listed = ok(control_plane_url, viewer, "namespace.worklist", request)
+    assert KIND not in [n["kind"] for n in listed["not_listed"]]
     assert [e for e in listed["entries"] if e["kind"] == KIND] == []
     (kind,) = [k for k in listed["kinds"] if k["kind"] == KIND]
     assert (kind["total"], kind["settle_op"], kind["settle_role"]) == (

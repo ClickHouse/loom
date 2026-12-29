@@ -4907,10 +4907,10 @@ ClickHouse Cloud replicas may lag and the HTTP pool spreads requests over replic
 adds `select_sequential_consistency = 1` where it matters:
 
 - **Point reads after the caller's own write** (working memory, a document, a memory by
-  key, a profile section, a namespace's settings through `namespace.get`) run inside
-  `own_write_reads()`. A document read that takes
-  `own_write` (`knowledge.citations.check`) does so only under the ClickHouse authority:
-  under the Postgres authority the head answers for the write
+  key, a profile section, a namespace's settings through `namespace.get`, the ids of a
+  source's datasets before a delete of its snapshots) run inside `own_write_reads()`. A
+  document read that takes `own_write` (`knowledge.citations.check`) does so only under
+  the ClickHouse authority: under the Postgres authority the head answers for the write
   ([storage authority](storage-authority.md#knowledge-documents)).
 - **A read of a namespace setting** that `namespace.register` drops from a process's
   cache (the capture switches, the capture consent, the coverage sweep switch, the proposal

@@ -4807,6 +4807,15 @@ class KnowledgeSettings(BaseModel):
     # Mirrored reads require a complete listing and group observation within this
     # many seconds; missing or older evidence admits nobody.
     knowledge_source_acl_stale_seconds: int = Field(default=3600, ge=1)
+    # A mirrored source in a content namespace whose upstream keeps a permission feed holds
+    # evidence while its last complete permissions listing started within this many seconds
+    # and its feed is drained to within knowledge_source_acl_stale_seconds, with no gap.
+    knowledge_source_feed_listing_max_age_seconds: Annotated[int, LIVE] = Field(
+        default=604_800, ge=3600
+    )
+    # Changes one read of such a source's permission feed takes before their copies' lists
+    # are written and the feed moves past them; a turn reads on while its time lasts.
+    knowledge_source_feed_changes_per_page: Annotated[int, LIVE] = Field(default=1000, ge=10)
     # Most seconds a source assigned to a worker with mirrored access may trust a copy's
     # access list after the worker read it. A larger permission_lag_bound_s is refused,
     # and one stored above this is read as this value until it is raised again. Below

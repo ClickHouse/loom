@@ -14,6 +14,8 @@ from typing import Any
 
 import pytest
 
+from server.core import request_work
+from server.core.diagnostics import private_work
 from server.memory.app import decision_mirror
 from server.memory.app.decision_mirror import fold
 
@@ -223,3 +225,40 @@ def test_a_page_reads_on_three_times_at_most_and_only_under_a_plan() -> None:
         decision_mirror.Leg(refused[:2], True, frozenset(), _PLAN), page
     )
     assert not decision_mirror.reads_on(decision_mirror.Leg(refused[:2], True, frozenset()), page)
+
+
+@pytest.mark.parametrize("mirror", ["", "acl-0123456789abcdef01234567"])
+async def test_a_read_that_finds_a_mirror_holds_its_store_parts_back(
+    monkeypatch: pytest.MonkeyPatch, mirror: str
+) -> None:
+    """Fails when a read that looks for per-item decisions in a live mirror leaves its
+    store parts in the answer, or when one of a collection with no mirror loses them."""
+
+    async def ready() -> bool:
+        return True
+
+    async def one(org: str, collection: str) -> str:
+        return mirror
+
+    async def several(org: str, collections: list[str]) -> dict[str, str]:
+        return dict.fromkeys(collections, mirror) if mirror else {}
+
+    monkeypatch.setattr(decision_mirror.decision_gates, "per_item_ready", ready)
+    monkeypatch.setattr(decision_mirror.mirrors, "single_live_mirror", one)
+    monkeypatch.setattr(decision_mirror.mirrors, "single_live_mirrors", several)
+    try:
+        request_work.begin()
+        with private_work():
+            await decision_mirror.item_mirror("o", "eng")
+            await decision_mirror.item_mirrors("o", ["eng"])
+        assert not request_work.store_parts_withheld()
+        request_work.begin()
+        assert await decision_mirror.item_mirror("o", "eng") == mirror
+        assert request_work.store_parts_withheld() == bool(mirror)
+        request_work.begin()
+        assert await decision_mirror.item_mirrors("o", ["eng"]) == (
+            {"eng": mirror} if mirror else {}
+        )
+        assert request_work.store_parts_withheld() == bool(mirror)
+    finally:
+        request_work._current.set(None)

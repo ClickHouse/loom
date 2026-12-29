@@ -115,6 +115,14 @@ async def _keys(admin: Any, org: str, report_id: str) -> list[str]:
     )
 
 
+async def _stored(admin: Any, org: str) -> list[dict[str, Any]]:
+    """Every report of an org as the table holds it, each with its keys."""
+    rows = await admin.fetch(
+        "SELECT * FROM loom.knowledge_reports WHERE org = $1 ORDER BY namespace, report_id", org
+    )
+    return [dict(row) for row in rows]
+
+
 async def test_a_row_reads_back_as_written_through_an_insert_an_update_and_a_copy(
     admin: Any,
 ) -> None:
@@ -471,8 +479,8 @@ async def test_a_page_commits_its_other_reports_before_keys_that_alone_name_the_
     """A report whose keys name the user while none of its names does stays as it is. The
     page that reads it deletes the report the user filed and clears the one the user took,
     in a transaction that commits, and then the step fails with a reason that counts the
-    report and names none. A run again reads that report alone and fails the same way.
-    Once its keys are the keys of its names, the step ends."""
+    report and names none. A run again reads that report alone, fails the same way and
+    changes no row of the org. Once its keys are the keys of its names, the step ends."""
     org = unique_org("pg-reports")
     taken = _row(org, "a", "taken", state="taken", assignee="U-1", reporter="kim")
     stale = _row(org, "b", "stale", reporter="zed", written_by="zed", actor="human:zed")
@@ -488,21 +496,20 @@ async def test_a_page_commits_its_other_reports_before_keys_that_alone_name_the_
         await steps_pg.delete_pg_reports_by_user(org, ["u-1"])
     assert failed.value.message == reason
     # `admin` is a session of its own: it reads what the page committed.
-    left = await admin.fetch(
-        "SELECT report_id FROM loom.knowledge_reports WHERE org = $1 ORDER BY report_id", org
-    )
-    assert [r["report_id"] for r in left] == ["other", "stale", "taken"]
+    committed = await _stored(admin, org)
+    assert [(row["report_id"], row["person_keys"]) for row in committed] == [
+        ("taken", [f"{org}/kim", f"{org}/someone"]),
+        ("other", [f"{org}/someone", f"{org}/zed"]),
+        ("stale", [f"{org}/zed", f"{org}/u-1"]),
+    ]
     assert await pg_reports.latest(org, "a", "taken") == {**taken, "assignee": ""}
-    assert await _keys(admin, org, "taken") == [f"{org}/kim", f"{org}/someone"]
     assert await pg_reports.latest(org, "b", "stale") == stale
-    assert await _keys(admin, org, "stale") == [f"{org}/zed", f"{org}/u-1"]
     assert await pg_reports.latest(org, "b", "other") == other
 
     with pytest.raises(BackendUnavailableError) as again:
         await steps_pg.delete_pg_reports_by_user(org, ["u-1"])
     assert again.value.message == reason
-    assert await pg_reports.latest(org, "a", "taken") == {**taken, "assignee": ""}
-    assert await _keys(admin, org, "stale") == [f"{org}/zed", f"{org}/u-1"]
+    assert await _stored(admin, org) == committed
 
     await admin.execute(_SET_KEYS, org, "stale", names)
     assert await steps_pg.delete_pg_reports_by_user(org, ["u-1"]) == 0

@@ -144,6 +144,26 @@ def test_a_request_whose_http_owner_is_marked_has_no_store_part() -> None:
         assert server_timing_header(5, narrowed=False) == "app;dur=5"
 
 
+@pytest.mark.parametrize("in_a_leg", [False, True])
+def test_a_request_that_holds_its_store_parts_back_has_none(in_a_leg: bool) -> None:
+    """Fails when an answer names what its statements read after the request looked for
+    per-item decisions, in the call itself or in a leg with a bag of its own, or after it
+    answered an id as missing: the bytes read tell a refused row from no row."""
+    for hold in (request_work.withhold_store_parts, request_work.drop_row_namespace):
+        with request_work.http_owner({}):
+            request_work.begin()
+            request_work.note_ch_summary(dict(_SUMMARY))
+            request_work.note_pg_statement(_PG_MS)
+            assert "ch;dur" in server_timing_header(5, narrowed=False)
+            hold()
+            if in_a_leg:
+                request_work.begin()
+                request_work.note_ch_summary(dict(_SUMMARY))
+            assert server_timing_header(5, narrowed=False) == "app;dur=5"
+            assert not request_work.mirror_marked()
+        request_work._current.set(None)
+
+
 def test_the_stamp_of_a_request_that_touched_a_mirror_sets_no_store_part() -> None:
     """The stamp both routes call (`POST /v1/{op}` and `/v1/me/*`) sets no store part on
     the answer of a marked request. A stamp that builds its header past the mark fails

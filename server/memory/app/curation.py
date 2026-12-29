@@ -99,12 +99,7 @@ from server.memory.app.read_coverage import present_read_coverage
 from server.memory.app.read_receipts import note_selected
 from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain import protection, trust
-from server.memory.domain.decision_schema import (
-    SCHEMA_NAME,
-    is_decision,
-    is_decision_key,
-    is_item_key,
-)
+from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
@@ -729,21 +724,23 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     it keeps its key and id there, and its copy in the mirror waits for its purge. A
     per-item decision's key the namespace holds no revision of (`_holds_revision`), on
     any page and in any period, is then read in the namespace's mirror once the list of
-    the item it governs from admits the caller now (`decision_mirror.by_key`), its cursor
+    the item it governs from admits the caller (`decision_mirror.admitted_item`), its cursor
     bound to the call as sent, audited under the namespace naming that item, with
     `access: per_item`, and its sources named by that item alone
-    (`decision_history.versions`); a refused one answers as the namespace's answer. The
-    namespace's revision is read before the mirror is asked, since admitting the mirror's
-    copy marks the answer `mirrored` and notes its item as served: a key the namespace
-    holds does neither.
+    (`decision_history.versions`). Check for a live mirror first so the database
+    counts cannot distinguish a hidden revision from a missing key. Only admit a
+    mirror copy after ruling out a revision in the collection. Admission marks the
+    answer `mirrored` and notes the item as served.
     """
     out = await _memory_history(input)
-    if out.rows or not is_item_key(input.memory_key) or await _holds_revision(input):
+    if out.rows:
         return out
-    found = await decision_mirror.by_key(input.org, input.namespace, input.memory_key)
-    if found is None:
+    mirror = await decision_mirror.mirror_for_key(input.org, input.namespace, input.memory_key)
+    if not mirror or await _holds_revision(input):
         return out
-    mirror, item = found
+    item = await decision_mirror.admitted_item(input.org, input.namespace, mirror, input.memory_key)
+    if not item:
+        return out
     in_mirror = input.model_copy(update={"namespace": mirror})
     out = await _memory_history(in_mirror, sent=input, governed_by=item)
     out.access = decision_mirror.PER_ITEM
