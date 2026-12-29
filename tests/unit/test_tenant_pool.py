@@ -12,7 +12,7 @@ import random
 import threading
 import time
 import weakref
-from collections.abc import AsyncGenerator, Callable, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterable, Iterator
 from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
@@ -1033,8 +1033,8 @@ async def test_a_status_a_ttl_old_takes_a_free_slot_and_is_refused_where_its_org
 # ---------------------------------------------------------------- census
 
 # The per-process gates outside the reserve, and why each stays outside it: a file and
-# words that stand on the semaphore's line, then what the gate bounds and why it keeps no
-# reserve.
+# words that stand on that semaphore's line alone among the kept lines of the file, then
+# what the gate bounds and why it keeps no reserve.
 OUTSIDE_RESERVE = {
     ("server/code/app/index_status.py", "_status_turns"): "one key's turn to compute its "
     "status: a permit a key, shared by no org",
@@ -1056,17 +1056,20 @@ OUTSIDE_RESERVE = {
     "proxy (`EgressProxy`): one job's own gate",
     ("server/code/app/index/egress_relay.py", "MAX_BRIDGES"): "the bridges of the relay "
     "process inside one job's sandbox: one job's own gate, in a process of its own",
-    ("server/knowledge/app/decision_mining.py", "PASS_CONCURRENCY"): "the places of one "
-    "mining pass: one worker pass's own gate, which no request waits on",
+    ("server/knowledge/app/decision_mining.py", "gate = gate or"): "the places of a "
+    "`mine_batch` call handed no gate; the pass hands its own, a local of `_mine_orgs`, and "
+    "no request waits on either",
     ("server/memory/workers/conflict_resolver.py", "self.slots"): "the rows one resolver "
     "pass judges at once (`_Pass`): one worker pass's own gate",
-    ("server/cli/code_backfill.py", "args.concurrency"): "the files one backfill command "
-    "embeds at once: one command's own gate",
-    # Taken before an org is verified, or held for one check.
-    ("server/auth/attempts.py", "_sem = (loop,"): "the auth checks a process runs at once "
-    "(`auth_attempts_concurrency`): an auth route takes one before a token is verified, so "
-    "there is no org to count under, and a mail limit (`invites._may_mail`) holds one for a "
-    "single check; its own limits are a key's attempts",
+    ("server/cli/code_backfill.py", "args.concurrency"): "the files one process of a "
+    "backfill command ingests at once: one command's own gate",
+    # Taken with or without a verified org, for one check.
+    ("server/auth/attempts.py", "_sem = (loop,"): "the attempt checks a process runs at once "
+    "(`auth_attempts_concurrency`): a sign-up or sign-in route takes one before a token is "
+    "verified, with no org to count under; a token exchange, once its bot or workload is "
+    "proved (`oauth._admit_exchange`), and an op's mail limits (`invites._may_mail`) take "
+    "the same slots, one for each check; its own limits are a key's attempts",
+    # Taken before an org is verified.
     ("server/router/directory.py", "_lookups"): "the directory lookups a router replica runs "
     "at once (LOOKUP_SLOTS): a lookup carries no verified org",
     # Held to a part by an org's own cap.
@@ -1100,7 +1103,7 @@ OUTSIDE_RESERVE = {
     # Behind its client's slots.
     ("server/core/chdb.py", "self._gate"): "the statements the embedded engine runs at once: "
     "as many as the slots of the client that owns it, which admit a statement first, while "
-    "the pool has a size",
+    "the pool gate is on (`LOOM_CH_POOL_MAXSIZE` and `LOOM_CH_POOL_WAIT_MS` above 0)",
     # The builder of the semaphores a loop keeps.
     ("server/core/slots.py", "loop_value(registry"): "nothing by itself: the builder "
     "`loop_semaphore`, each call of which is named at its own line",
@@ -1159,7 +1162,7 @@ def _kept_semaphores(root: Path = ROOT / "server") -> list[tuple[str, int, str]]
         text = path.read_text(encoding="utf-8")
         if "emaphore" not in text:
             continue  # only a file that holds the word is parsed
-        tree = ast.parse(text)
+        tree = ast.parse(text, filename=str(path))
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         calls = [
             node
@@ -1172,6 +1175,32 @@ def _kept_semaphores(root: Path = ROOT / "server") -> list[tuple[str, int, str]]
             for call in sorted(calls, key=lambda call: (call.lineno, call.col_offset))
         ]
     return found
+
+
+def _misnamed(found: list[tuple[str, int, str]], entries: Iterable[tuple[str, str]]) -> list[str]:
+    """What is wrong between the kept lines `found` and the `entries` that name them, one
+    message each: a line no entry names or more than one names, the entries that name no
+    line, and an entry that names more than one. Empty when they pair one to one."""
+    wrong, lines = [], {entry: [] for entry in entries}
+    for path, lineno, line in found:
+        named = [entry for entry in lines if entry[0] == path and entry[1] in line]
+        for entry in named:
+            lines[entry].append(f"{path}:{lineno}")
+        if not named:
+            wrong.append(
+                f"{path}:{lineno} keeps a semaphore past one call: make it a TenantPool, or name "
+                f"it in OUTSIDE_RESERVE with what it bounds and why it keeps no reserve: {line}"
+            )
+        elif len(named) > 1:
+            wrong.append(f"{path}:{lineno} is named by more than one entry, {named}: {line}")
+    if stale := {entry for entry, at in lines.items() if not at}:
+        wrong.append(f"stale entries: {stale}")
+    wrong += [
+        f"{entry} names more than one kept line: give each line words of its own: {at}"
+        for entry, at in lines.items()
+        if len(at) > 1
+    ]
+    return wrong
 
 
 def _own_connections() -> list[str]:
@@ -1194,13 +1223,13 @@ def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatc
     the ClickHouse slots, their share or the stream slots, the Postgres places, the
     document bucket's transfer, stream or listing slots, the code index status slots or
     the turns of `curator.status`; on a semaphore kept past one call anywhere under
-    `server/` that OUTSIDE_RESERVE does not name with its reason, and on an entry no such
-    line matches; and on a connection beside the Postgres pool that OWN_CONNECTIONS does
-    not name with its reason. The finder does not see a semaphore built as a function's
-    plain local and stored or returned afterwards, one built from the class handed
-    uncalled as a factory (`defaultdict(asyncio.Semaphore)`) or called under another
-    name, nor a bound that is not a semaphore (a counter, a lock, a queue, a thread
-    pool)."""
+    `server/` that OUTSIDE_RESERVE does not name with its reason, on an entry that names
+    no such line or more than one, and on a line two entries name; and on a connection
+    beside the Postgres pool that OWN_CONNECTIONS does not name with its reason. The
+    finder does not see a semaphore built as a function's plain local and stored or
+    returned afterwards, one built from the class handed uncalled as a factory
+    (`defaultdict(asyncio.Semaphore)`) or called under another name, nor a bound that is
+    not a semaphore (a counter, a lock, a queue, a thread pool)."""
     monkeypatch.setattr(settings, "ch_pool_maxsize", 8)
     client = ch.CHClient()
     pools: dict[str, Any] = {name: admission._POOLS[name] for name in admission.POOLS}
@@ -1224,15 +1253,8 @@ def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatc
     asyncio.run(of_a_loop())
     for name, pool in pools.items():
         assert isinstance(pool, TenantPool), name
-    seen = set()
-    for path, lineno, line in _kept_semaphores():
-        named = [key for key in OUTSIDE_RESERVE if key[0] == path and key[1] in line]
-        assert named, (
-            f"{path}:{lineno} keeps a semaphore past one call: make it a TenantPool, or name "
-            f"it in OUTSIDE_RESERVE with what it bounds and why it keeps no reserve: {line}"
-        )
-        seen.update(named)
-    assert seen == set(OUTSIDE_RESERVE), f"stale entries: {set(OUTSIDE_RESERVE) - seen}"
+    wrong = _misnamed(_kept_semaphores(), OUTSIDE_RESERVE)
+    assert not wrong, "\n".join(wrong)
     owned = _own_connections()
     assert sorted(owned) == sorted(OWN_CONNECTIONS), f"connections beside the pool: {owned}"
     # `_acquire` takes no request place only for those in `pg._OWN_CONNECTIONS`.
@@ -1287,7 +1309,9 @@ def of_the_loop():
 async def fan_out(work):
     gate = asyncio.Semaphore(2)  # local
     turns: threading.Semaphore = threading.Semaphore(2)  # local
-    return gate, turns
+    async with gate:
+        with turns:
+            await work()
 """
 
 
@@ -1304,6 +1328,27 @@ def test_the_census_finds_a_semaphore_kept_past_one_call(tmp_path: Path) -> None
     kept = [(n, line) for n, line in enumerate(lines, 1) if "# kept" in line]
     assert len(kept) == 12 and sum("# local" in line for line in lines) == 2
     assert _kept_semaphores(root) == [("pkg/sub/forms.py", n, line) for n, line in kept]
+
+
+def test_an_entry_of_the_census_names_one_kept_line() -> None:
+    """`_misnamed` answers nothing when each kept line has one entry and each entry one
+    line, and one message for a line no entry names, a line two entries name, an entry
+    that names no line and an entry that names two lines."""
+    slots, gate = ("pkg/a.py", "SLOTS"), ("pkg/a.py", "_gate")
+    first = ("pkg/a.py", 3, "SLOTS = asyncio.Semaphore(2)")
+    second = ("pkg/a.py", 7, "_gate = asyncio.Semaphore(2)")
+    assert _misnamed([first, second], [slots, gate]) == []
+    [unnamed] = _misnamed([first, second], [slots])
+    assert unnamed.startswith("pkg/a.py:7 keeps a semaphore past one call")
+    assert unnamed.endswith(second[2])
+    both = ("pkg/a.py", 9, "_gate = SLOTS.setdefault(key, asyncio.Semaphore(2))")
+    [twice] = _misnamed([both], [slots, gate])
+    assert twice == f"pkg/a.py:9 is named by more than one entry, {[slots, gate]}: {both[2]}"
+    assert _misnamed([first], [slots, gate]) == ["stale entries: " + str({gate})]
+    more = ("pkg/a.py", 5, "MORE_SLOTS = asyncio.Semaphore(2)")
+    [wide] = _misnamed([first, more], [slots])
+    assert wide.startswith(f"{slots} names more than one kept line: give each line words")
+    assert wide.endswith(str(["pkg/a.py:3", "pkg/a.py:5"]))
 
 
 @pytest.mark.usefixtures("reserve")
