@@ -227,6 +227,7 @@ _CH_FENCED = (
     "code_backport_gaps",
     "code_call_sites_unresolved",
     "code_caller_guards",
+    "code_chunk_members",
     "code_chunks_prefix",
     "code_context_packs",
     "code_contract_facets",
