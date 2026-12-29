@@ -47,7 +47,8 @@ async def scopes(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[str, 
     v.open_gates(monkeypatch)
     tag = uuid.uuid4().hex[:6]
     org, first, second = unique_org("dscopes"), f"col-eng-{tag}", f"ops-{tag}"
-    # The second's decisions are shown the first's only where each of their readers reads it.
+    # A decision of the second is compared with the first's only when every reader of the
+    # second also reads the first.
     await v.granted_to_everyone(org, first)
 
     async def opened() -> bool:
