@@ -50,6 +50,7 @@ export function whoCanSee({
   org,
   titleOf,
   above = null,
+  inheritedOnly = false,
   empty = false,
 }: {
   grants: ReadAt[];
@@ -57,6 +58,7 @@ export function whoCanSee({
   org: string;
   titleOf: (namespace: string) => string;
   above?: string | null;
+  inheritedOnly?: boolean;
   empty?: boolean;
 }): WhoCanSee {
   // Each person once, under any of their spellings, by where their access is given nearest
@@ -96,7 +98,7 @@ export function whoCanSee({
   ];
   const ownNs = grants[0]?.namespace ?? "";
   // A grant to the public opens its own collection alone, never one under it.
-  if (from.get(PUBLIC_SUBJECT) !== ownNs) from.delete(PUBLIC_SUBJECT);
+  if (inheritedOnly || from.get(PUBLIC_SUBJECT) !== ownNs) from.delete(PUBLIC_SUBJECT);
   const fromTitles = [...new Set([...from.values()].filter((ns) => ns !== ownNs))].map(titleOf);
   const subjects = [...from.keys()];
   const others = subjects.filter((s) => s !== "");
@@ -208,6 +210,7 @@ export function useAudience({
   byName,
   repeated,
   truncated = false,
+  inheritedOnly = false,
   empty = false,
   retryFocus = focusViewHeading,
 }: {
@@ -221,6 +224,8 @@ export function useAudience({
   repeated: Set<string>;
   /** The list of collections was cut short: a parent missing from it may be past its end. */
   truncated?: boolean;
+  /** Preview the grants a new child would inherit. */
+  inheritedOnly?: boolean;
   /** It holds no documents yet. */
   empty?: boolean;
   /** Where Retry sends the focus: the page's heading, as a list's Retry does. */
@@ -290,7 +295,7 @@ export function useAudience({
   const hiddenWords = above ? hiddenWhat(truncated) : null;
   const words =
     collection && !readsNoGrants && read
-      ? whoCanSee({ grants: read, me: whoami?.subject ?? "", org, titleOf, above: hiddenWords, empty })
+      ? whoCanSee({ grants: read, me: whoami?.subject ?? "", org, titleOf, above: hiddenWords, inheritedOnly, empty })
       : null;
 
   let line: ReactNode = null;

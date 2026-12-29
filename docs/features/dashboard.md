@@ -2430,7 +2430,8 @@ the one shown and its parents open by themselves), and **Shared with you**
 (`collection.list`); **New collection** at its foot turns into a title field that says
 where the collection goes. A nested collection inherits access from its parent for
 people and groups. A public grant stays on the parent. With sign-in enabled, only the creator can read a
-new top-level collection until they share it. With sign-in off, anyone who can reach
+new top-level collection until they share it. Reusing a collection for a folder
+keeps its existing readers. With sign-in off, anyone who can reach
 the server can read it. In a narrower window a select above the list shows **All
 documents**, the namespace or one of the collections, as a tree with each one's title
 and description (use **About this place** and **Copy namespace** to get its
@@ -2521,8 +2522,8 @@ you type.
 #### Document sources
 
 Open **Documents**, select the namespace or collection, then choose **Sources**.
-The count is the number of connections. Sources import documents or make them
-available for live search. The button opens and closes the panel in place. Back
+The count covers sources that import documents. The **Live** tab lists connections
+that answer searches without importing files. The button opens and closes the panel in place. Back
 closes a panel opened with the button. A link can open it directly
 (`/documents?namespace=<namespace>&sources=open`). Choosing **Documents** in
 the sidebar closes the panel and keeps the current place and document.

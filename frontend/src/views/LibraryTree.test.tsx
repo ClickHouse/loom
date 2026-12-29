@@ -252,7 +252,7 @@ describe("LibraryTree", () => {
     fireEvent.change(field, { target: { value: "a".repeat(201) } });
     expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
     expect(field).toHaveAccessibleDescription(
-      "At most 200 characters. Only you can read it until you share it. Access to bench stays separate.",
+      "At most 200 characters. Only you can read a new top-level collection until you share it. Existing collections keep their readers. Access to bench stays separate.",
     );
   });
 
@@ -263,13 +263,13 @@ describe("LibraryTree", () => {
     tree();
     await userEvent.click(screen.getByRole("button", { name: "New collection" }));
     expect(screen.getByRole("textbox", { name: "New collection at the top level" })).toHaveAccessibleDescription(
-      "Only you can read it until you share it. Access to bench stays separate.",
+      "Only you can read a new top-level collection until you share it. Existing collections keep their readers. Access to bench stays separate.",
     );
     cleanup();
     tree({ current: "col-legal" });
     await userEvent.click(screen.getByRole("button", { name: "New collection" }));
     expect(screen.getByRole("textbox", { name: "New collection at the top level" })).toHaveAccessibleDescription(
-      "Only you can read it until you share it.",
+      "Only you can read a new top-level collection until you share it. Existing collections keep their readers.",
     );
     cleanup();
     tree({ current: "col-eng" });

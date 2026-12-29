@@ -1182,7 +1182,7 @@ function ScopedSourcesList({
 
   // Live sources, the catalogue and worker accounts are independent of the import count.
   const phone = useMedia(PHONE_QUERY);
-  const hidden = !!section && !open && (state.kind === "loading" || (state.kind !== "ready" && !canAdd));
+  const hidden = !!section && !open && (state.kind === "loading" || (expired && state.kind !== "ready"));
   // Asked once, when the Library's section is open on its Sources tab and its list is read:
   // a Library load with the section closed or on another tab reads nothing more, a
   // repository card's list (no section) never asks, and a link that opens the section

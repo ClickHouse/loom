@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
+import { EMPTY as LIVE_EMPTY } from "../lib/liveSources";
 import { PHONE_QUERY } from "../lib/useMedia";
 import { Documents } from "./Documents";
 import { ConfirmViewport } from "../components/ConfirmDialog";
@@ -26,6 +27,11 @@ const sources = vi.hoisted(() => ({
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
   ...sources,
+}));
+
+vi.mock("../api/live", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/live")>()),
+  listLiveSources: vi.fn(async () => ({ sources: [] })),
 }));
 
 vi.mock("../api/queryHistory", () => ({
@@ -257,14 +263,17 @@ describe("Library sources", () => {
     expect(screen.getByRole("heading", { name: "Sources" })).toBeInTheDocument();
   });
 
-  it("shows a viewer no Sources section when the list cannot be read", async () => {
-    sources.listKnowledgeSources.mockRejectedValue(new Error("boom"));
+  it("keeps Live and Retry reachable when a viewer cannot load the imported sources", async () => {
+    sources.listKnowledgeSources.mockRejectedValueOnce(new Error("boom")).mockResolvedValue(LISTED);
     show("viewer");
-    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalled());
-    await act(async () => {
-      await sources.listKnowledgeSources.mock.results[0]?.value.catch(() => {});
-    });
-    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+    await openSources();
+    expect(await screen.findByText("Couldn't load document sources")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Live" }));
+    expect(await screen.findByText(LIVE_EMPTY)).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Sources" }));
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("team-notes")).toBeInTheDocument();
   });
 
   it.each([

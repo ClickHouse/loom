@@ -107,7 +107,7 @@ describe("CreateCollectionDialog", () => {
     // No namespace in the header: the org alone.
     mount(vi.fn(), [parent("col-team", "Team")]);
     expect(document.getElementById("create-collection-parent-hint")?.textContent).toContain(
-      "Only you can read it until you share it.",
+      "Only you can read a new top-level collection until you share it. Existing collections keep their readers.",
     );
     cleanup();
     mount(vi.fn(), [parent("col-team", "Team")], "col-team");

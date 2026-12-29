@@ -162,7 +162,7 @@ export function newCollectionReaders(inside: boolean, shown: string, signInOff: 
   if (signInOff) return OPEN_SERVER_READERS;
   return inside
     ? "People and groups with access to the parent collection get the same access here."
-    : `Only you can read it until you share it.${shown ? ` Access to ${shown} stays separate.` : ""}`;
+    : `Only you can read a new top-level collection until you share it. Existing collections keep their readers.${shown ? ` Access to ${shown} stays separate.` : ""}`;
 }
 
 /** Whether a new collection can go inside `c`: one the person writes, not their own files. */

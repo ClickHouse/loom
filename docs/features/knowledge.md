@@ -16,12 +16,15 @@ collection. It can import documents or answer live searches. Start in
 its connections. **About this place** gives you the namespace to use in code.
 Titles can repeat, so use the namespace from the result.
 
-| Task                              | CLI                                                    | Python SDK on `agent.knowledge`             | HTTP operation under `POST /v1/` |
-| --------------------------------- | ------------------------------------------------------ | ------------------------------------------- | -------------------------------- |
-| Find readable collections         | `loom docs collections`                                | `collections()`                             | `collection.list`                |
-| Browse stored documents           | `loom docs ls --namespace col-handbook --order recent` | `list(namespace="col-handbook")`            | `knowledge.list`                 |
-| Open a document                   | `loom docs cat --namespace col-handbook guide.md`      | `get("guide.md", namespace="col-handbook")` | `knowledge.get`                  |
-| Check connections and sync status | `loom docs sources --namespace col-handbook`           | `sources(namespace="col-handbook")`         | `knowledge.source.list`          |
+| Task                      | CLI                                                    | Python SDK on `agent.knowledge`             | HTTP operation under `POST /v1/` |
+| ------------------------- | ------------------------------------------------------ | ------------------------------------------- | -------------------------------- |
+| Find readable collections | `loom docs collections`                                | `collections()`                             | `collection.list`                |
+| Browse stored documents   | `loom docs ls --namespace col-handbook --order recent` | `list(namespace="col-handbook")`            | `knowledge.list`                 |
+| Open a document           | `loom docs cat --namespace col-handbook guide.md`      | `get("guide.md", namespace="col-handbook")` | `knowledge.get`                  |
+| Check synced imports      | `loom docs sources --namespace col-handbook`           | `sources(namespace="col-handbook")`         | `knowledge.source.list`          |
+
+The **Sources** count and `loom docs sources` cover imports. Use the **Live** tab
+or `live.source.list` for live connections.
 
 Pass `--json` for structured CLI results. A collection count covers the documents in
 that collection. Its children have their own counts. Pass the returned `next_cursor`

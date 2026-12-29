@@ -1136,21 +1136,24 @@ describe("the add-source dialog from a person's own My files", () => {
     expect(toast).not.toHaveBeenCalled();
   });
 
-  it("shows the parent's readers before Create", async () => {
+  it("previews inherited readers without the parent's public grant", async () => {
+    grantsAt["col-research"].push(grant("public"));
     await openOwn();
     const dialog = await typeCollection("Plans");
     const inside = within(dialog).getByRole("button", { name: /Inside/ });
     const hint = () => document.getElementById("create-collection-parent-hint");
     const line = () => document.getElementById("create-collection-parent-audience");
     // The top level has no parent: the hint says who reads it, and no grants are read.
-    expect(hint()).toHaveTextContent("Only you can read it until you share it");
+    expect(hint()).toHaveTextContent(
+      "Only you can read a new top-level collection until you share it. Existing collections keep their readers",
+    );
     expect(line()).toBeNull();
     expect(api.listGrants).not.toHaveBeenCalled();
     await userEvent.click(inside);
     await waitFor(() => expect(items().map((i) => i.textContent)).toContain("Research"));
     await userEvent.click(items().find((i) => i.textContent === "Research") as HTMLElement);
     await waitFor(() => expect(line()).toHaveTextContent("You and bob"));
-    expect(line()).toHaveTextContent("Everyone who can see Research will see it.");
+    expect(line()).toHaveTextContent("Access inherited from Research. Public access stays on the parent.");
     expect(hint()).toHaveTextContent(
       "People and groups with access to the parent collection get the same access here.",
     );

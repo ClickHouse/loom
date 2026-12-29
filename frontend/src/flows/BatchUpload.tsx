@@ -696,7 +696,7 @@ export function BatchUpload({
               hint: newCollectionReaders(false, tree?.shown ? "" : place, isAuthDisabled()),
               label:
                 topPlans.length !== 1
-                  ? "Make each dropped folder a top-level collection, its folders inside it"
+                  ? "Use one top-level collection per folder and nest its subfolders"
                   : topPlans[0].existing
                     ? `Add the files to ${folderLabel(topPlans[0], treeRows, repeated)}, its folders inside it`
                     : `Make ${topPlans[0].title} a top-level collection`,

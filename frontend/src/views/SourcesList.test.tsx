@@ -277,7 +277,7 @@ describe("SourcesList", () => {
     for (const line of [waiting, reason]) expect(line.textContent).not.toMatch(/\d/);
   });
 
-  it("shows a reader no section when the read fails", async () => {
+  it("keeps the section available to a reader when imports fail", async () => {
     sources.listKnowledgeSources.mockRejectedValue(failure());
     const panel = document.createElement("div");
     document.body.append(panel);
@@ -288,7 +288,7 @@ describe("SourcesList", () => {
     await act(async () => {
       await sources.listKnowledgeSources.mock.results[0]?.value.catch(() => {});
     });
-    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Sources/ })).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("alert")).toBeNull();
     panel.remove();
   });
@@ -1690,14 +1690,14 @@ describe("SourcesList", () => {
     panel.remove();
     cleanup();
 
-    // Closed, the failed read shows nothing at all.
+    // The closed section still lets a reader retry or switch to Live.
     history.replaceState(null, "", "/documents");
     panel = section();
     await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(4));
     await act(async () => {
       await sources.listKnowledgeSources.mock.results[3]?.value.catch(() => {});
     });
-    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Sources/ })).toHaveAttribute("aria-expanded", "false");
     expect(panel).toBeEmptyDOMElement();
     panel.remove();
   });

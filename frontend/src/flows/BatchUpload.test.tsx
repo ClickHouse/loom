@@ -709,6 +709,24 @@ describe("BatchUpload", () => {
       expect(screen.getByRole("button", { name: "Upload 2 files into Q3" })).toBeInTheDocument();
     });
 
+    it("explains access when matching one folder and creating another", async () => {
+      const docs = { namespace: "col-docs", parent: "", personal: false, role: "admin", title: "Docs" } as const;
+      render(
+        <BatchUpload
+          identity={{ org: "o", namespace: "col-me-1" }}
+          place="My files"
+          entries={folderEntries(["Docs/a.md", "New/b.md"])}
+          formats={FORMATS}
+          formatsRead
+          onAdded={() => {}}
+          onClose={() => {}}
+          tree={{ rows: [mine, docs], shown: mine }}
+        />,
+      );
+      const choice = await screen.findByRole("radio", { name: /Use one top-level collection per folder/ });
+      expect(choice).toHaveAccessibleDescription(/Existing collections keep their readers/);
+    });
+
     it("says only the new collections inside a top-level one already there, on My files", async () => {
       const docs = { namespace: "col-docs", parent: "", personal: false, role: "admin", title: "Docs" } as const;
       render(
@@ -724,6 +742,8 @@ describe("BatchUpload", () => {
         />,
       );
       expect(await screen.findByText("Creates 2 collections:")).toBeInTheDocument();
+      const choice = screen.getByRole("radio", { name: /Add the files to Docs/ });
+      expect(choice).toHaveAccessibleDescription(/Existing collections keep their readers/);
     });
 
     it("names the collection that folders differing only in case become on the Upload button", async () => {
@@ -1673,7 +1693,9 @@ describe("BatchUpload", () => {
         />,
       );
       const nest = await screen.findByRole("radio", { name: "Make Q3 a top-level collection" });
-      expect(nest).toHaveAccessibleDescription("Only you can read it until you share it.");
+      expect(nest).toHaveAccessibleDescription(
+        "Only you can read a new top-level collection until you share it. Existing collections keep their readers.",
+      );
       expect(screen.getByRole("button", { name: "Upload 3 files into Q3 and My files" })).toBeInTheDocument();
     });
 
