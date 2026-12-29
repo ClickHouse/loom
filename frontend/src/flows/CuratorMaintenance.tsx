@@ -34,6 +34,7 @@ export function CuratorMaintenance({ org, namespace, command }: { org: string; n
   const valid =
     prefix.endsWith("/") &&
     prefix.length > 1 &&
+    Array.from(prefix).length <= 256 &&
     prefix.trim() === prefix &&
     !prefix.includes("*") &&
     limits.every(
@@ -84,7 +85,7 @@ export function CuratorMaintenance({ org, namespace, command }: { org: string; n
             ? actions.length
               ? `At most ${params.max_changes} changes per run under ${prefix}. Unselected actions stay in the report.`
               : "Report only. Choose an action to let the job change memories."
-            : "Use a key prefix ending in / without wildcards and whole numbers within the limits."}
+            : "Use a key prefix of 2–256 characters ending in / without wildcards and whole numbers within the limits."}
         </div>
         {valid && (
           <div className="space-y-2">

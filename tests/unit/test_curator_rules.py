@@ -25,6 +25,7 @@ def rules(**fields: Any) -> Rules:
     [
         {"key_prefix": ""},
         {"key_prefix": "*"},
+        {"key_prefix": "x" * 256 + "/"},
         {"unknown": True},
         {"actions": ["accept"]},
         {"actions": ["merge"]},
@@ -101,6 +102,9 @@ async def test_scoped_sweep_previews_each_change_and_saves_receipts(apply: bool)
                     }
                 ]
             }
+        if op == "memory.list":
+            assert body and body["prefix"] == "alerts/"
+            return {"entries": [r for r in rows if r["memory_key"].startswith(body["prefix"])]}
         if op == "memory.proposals":
             assert body and body["prefix"] == "alerts/"
             return {"proposals": []}
@@ -110,7 +114,6 @@ async def test_scoped_sweep_previews_each_change_and_saves_receipts(apply: bool)
             "namespace.guide_get": {"revision": 4},
             "stewardship.list": {"counts": {}},
             "memory.search_trace_log": {"rows": []},
-            "memory.list": {"entries": rows},
             "memory.history": {"rows": []},
             "memory.get": {"found": True, **rows[0]},
         }[op]
@@ -151,7 +154,12 @@ def test_only_explicit_destinations_follow_a_pin_and_rotation_respects_scope() -
     assert not policy.select(item)
     assert item["destination"] == change["destination"]
     assert policy.select(
-        {"action": "pin", "memory_key": key, "replace": {"memory_key": "team/other"}}
+        {
+            "action": "pin",
+            "memory_key": key,
+            "content_sha256": "b" * 64,
+            "replace": {"memory_key": "team/other"},
+        }
     )
     for action in ("accept", "merge", "trial", "reject"):
         assert policy.select({"action": action, "memory_key": key})
@@ -161,3 +169,70 @@ def test_rotation_respects_a_smaller_pin_budget() -> None:
     pins = [{"memory_id": "a", "action": "keep", "runs": 1}]
     target = {"memory_id": "b", "action": "pin", "sessions": 4, "runs": 5}
     assert review._rotation([*pins, target], 1, 1) == [{**target, "replace": pins[0]}]
+
+
+def test_an_approved_conversion_is_not_pinned_again() -> None:
+    key = "alerts/db"
+    mapping = {"content_sha256": "a" * 64, "destination": {"gotcha": "Check the queue."}}
+    policy = rules(actions=["pin"], conversions={key: mapping})
+    item = {"memory_key": key, "action": "pin", "content_sha256": "a" * 64}
+    assert policy.select(item)
+    assert not policy.select({**item, "content_sha256": "b" * 64})
+
+
+def test_recovery_preserves_the_saved_rule_scope() -> None:
+    plan = {"rule_prefix": "alerts/", "items": [{"action": "expire", "memory_key": "alerts/db"}]}
+    assert review._review_prefix(None, plan, None) == "alerts/"
+    for change in (
+        {"action": "expire", "memory_key": "other/key"},
+        {"action": "accept", "memory_key": "alerts/db"},
+        {"action": "pin", "memory_key": "alerts/db", "replace": {"memory_key": "other/key"}},
+    ):
+        with pytest.raises(ValueError, match="outside its prefix"):
+            review._review_prefix(None, {**plan, "items": [change]}, None)
+
+
+async def test_stale_verification_never_qualifies_a_new_pin() -> None:
+    agent = SimpleNamespace(call=AsyncMock())
+    row = {"pinned": False, "verified_by": "human:reviewer", "verification": "stale"}
+    assert await review._pin_candidates(agent, row, _NOW, rules(actions=["pin"])) is None
+    agent.call.assert_not_called()
+
+
+async def test_outside_pins_reduce_capacity_but_never_block_an_in_scope_rotation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def listed(op: str, body: dict[str, Any]) -> Any:
+        assert op == "memory.list" and body["prefix"] == "alerts/"
+        return {
+            "entries": [
+                {
+                    **review.SHARED,
+                    "agent": "worker",
+                    "memory_key": "alerts/" + key,
+                    "memory_id": key,
+                    "memory_type": "semantic",
+                    "status": "active",
+                    "expires_at": None,
+                    "sensitivity": "",
+                    "pinned": old,
+                    "verified_by": "human:reader",
+                    "verification": "human",
+                }
+                for key, old in [("low", True), ("high", False)]
+            ]
+        }
+
+    old = {"action": "keep", "memory_id": "low", "memory_key": "alerts/low", "runs": 2}
+    new = {
+        "action": "pin",
+        "memory_id": "high",
+        "memory_key": "alerts/high",
+        "runs": 10,
+        "sessions": 3,
+    }
+    monkeypatch.setattr(review, "_pin_candidates", AsyncMock(side_effect=[old, new]))
+    report = {"notes": [], "primer": {"unavailable": False, "pinned": 2}}
+    policy = rules(actions=["pin", "rotate"], pin_cap=2)
+    items = await review._memories(SimpleNamespace(call=listed), _NOW, report, policy)
+    assert len(items) == 1 and items[0]["replace"] == old and not policy.select(items[0])

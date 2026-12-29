@@ -1060,6 +1060,9 @@ async def test_graded_copy_is_published_once_across_member_keys(
     monkeypatch.setattr(p, "policy_for", AsyncMock(return_value=policy))
     monkeypatch.setattr(p, "graded_counts", AsyncMock(return_value=grades))
     monkeypatch.setattr(team, "permitted", AsyncMock(return_value=True))
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(team.leases, "holding", lambda *a, **kw: nullcontext(True))
     monkeypatch.setattr(team, "_consents", AsyncMock(return_value=consent))
     monkeypatch.setattr(team.usage, "usage_totals", AsyncMock(return_value={}))
     assert await p.apply_policy("o", "n", keys, ch=bench.ch) == [

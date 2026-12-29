@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from server.core.input_bounds import ClosedModel
 
@@ -49,8 +49,7 @@ class ProposalPolicy(BaseModel):
 
 
 def parse_policy(raw: Any) -> ProposalPolicy:
-    """The stored policy; the defaults for '' or anything unparseable (a
-    malformed row never turns auto on)."""
+    """Read stored rejection thresholds independently of an unknown publication rule."""
     if isinstance(raw, ProposalPolicy):
         return raw
     if isinstance(raw, dict):
@@ -63,9 +62,15 @@ def parse_policy(raw: Any) -> ProposalPolicy:
             data = json.loads(text)
         except ValueError:
             return ProposalPolicy()
+    if isinstance(data, dict) and data.get("promotion") is not None:
+        try:
+            rule: TeamPromotion | None = TeamPromotion.model_validate(data["promotion"])
+        except ValidationError:
+            rule = None
+        data = {**data, "promotion": rule}
     try:
         return ProposalPolicy.model_validate(data or {})
-    except Exception:  # noqa: BLE001 — a bad row reads as manual
+    except ValidationError:
         return ProposalPolicy()
 
 

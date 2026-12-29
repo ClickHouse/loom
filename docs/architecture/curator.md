@@ -505,11 +505,11 @@ A failed statement fails the call, which gives its turn back while the statement
 
 A namespace's registry row holds `curator_mode`: whether a scheduled curator pass may read the namespace. It is the namespace's choice, made by one of its admins, and it is `off` on every namespace until an admin sets it.
 
-| Mode       | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `off`      | No pass reads the namespace. A row that never set a mode stores an empty string, which reads as `off`.                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `findings` | A pass may compute what `curator.status` reports for the namespace. It calls no model. Publication needs a separate rule.                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `assist`   | A pass does the same, then asks a model whether each pending proposal fits the namespace's guide ([the model step](#the-model-step)), and drafts an answer to a question people keep asking, or to an open missing-knowledge report, from a shared document that answers it, as a candidate an administrator reviews ([the draft step](#the-draft-step)), and prepares a correction plan for a reported fact that a shared document contradicts, for a person to accept or reject ([prepared corrections](#prepared-corrections)). It changes no fact. |
+| Mode       | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `off`      | No pass reads the namespace. A row that never set a mode stores an empty string, which reads as `off`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `findings` | A pass may compute what `curator.status` reports for the namespace. It calls no model. Publication needs a separate rule.                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `assist`   | A pass does the same, then asks a model whether each pending proposal fits the namespace's guide ([the model step](#the-model-step)), and drafts an answer to a question people keep asking, or to an open missing-knowledge report, from a shared document that answers it, as a candidate an administrator reviews ([the draft step](#the-draft-step)), and prepares a correction plan for a reported fact that a shared document contradicts, for a person to accept or reject ([prepared corrections](#prepared-corrections)). Only a separate publication rule can make a matching copy live. |
 
 In `assist` mode the curator sends content of this namespace to the deployment's model provider:
 
@@ -560,8 +560,8 @@ The refusal judges the row the call writes, with no further read. A first row th
 An administrator can opt the team into [publishing by rule](../guides/without-the-dashboard.md#publish-by-rule).
 The stored `proposal_policy.promotion` is optional. A signed-in administrator
 acting in person on an existing team can set it. The check also covers resuming
-Curator with an existing rule. An unknown or malformed promotion never grants a
-decision. A replica without the field cannot publish. An older writer replacing
+Curator with an existing rule. An unknown or malformed promotion leaves publication
+off and preserves valid rejection thresholds. A replica without the field cannot publish. An older writer replacing
 the policy may clear the field, so read the policy back after saving it.
 
 `run.grade` evaluates the keys used. A scheduled pass with pending proposals
@@ -575,14 +575,18 @@ the namespace mode to `off` also stops grade-triggered publication.
    exact revision, and both sharing tags in the rule and the copy.
 2. `promotion_groups` groups up to 100 shared proposals by identical content
    hash. Another live status holds the group. Each key must be unambiguous.
-   The group needs the configured number of different owners and different
-   sources. The first key in sorted order needs at least two passing runs
-   started in or after the second of the current copy version, the namespace and promotion thresholds, and no failures.
+   Each counted contributor needs a distinct source. A contributor with several
+   sources counts once. The first key in sorted order needs at least two passing
+   runs started in or after the second of the current copy version. The runs
+   must meet both pass thresholds and include no failures.
 3. `team_contribution.safe_lesson` screens the source and the copy. A conflict,
    harm report, sensitive value, failed required check, missing current revision
    or unreadable evidence leaves the decision for a person.
-4. `proposals.decide` rechecks the exact head, hash and current policy. An
-   automatic write uses the ordinary proposal version, deletion fence, suite
+4. `proposals.decide` rechecks the policy and every member's consent under the
+   claim that serializes rule changes. It checks all supporting heads at commit.
+   It flushes this replica's usage labels before reading harm counts. Reports
+   buffered on another replica become visible after that replica flushes them.
+   An automatic write uses the ordinary proposal version, deletion fence, suite
    checks, audit and embedding mirror. Independent review, required writer
    proposals, protection or a restricted team hold publication. The commit
    checks the review rules without the grader's privileges.

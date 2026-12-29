@@ -21,8 +21,8 @@ const FAILS = "Failed graded runs allowed";
 // The third count's label follows the mode: it rejects only when rejecting is automatic.
 const REJECT_AFTER = "Failed graded runs that reject";
 const MARK_AFTER = "Failed graded runs that mark ready to reject";
-const NEVER_ACCEPTS =
-  "Loom never accepts a proposal. An admin of this namespace accepts it: one who did not propose it while independent review is on.";
+const MANUAL_REVIEW =
+  "An admin reviews proposals here. Independent review requires a different person from the proposer.";
 const REVIEW = "Independent review";
 
 const base: NamespaceInfo = {
@@ -255,15 +255,27 @@ describe("NamespaceSettingsDialog proposal policy", () => {
     );
   });
 
-  it("says that Loom never accepts a proposal", async () => {
+  it("explains manual review when the server omits automatic publication", async () => {
     await open({ proposal_policy: { mode: "auto", min_passes: 3, max_fails: 1, reject_after_fails: 4 } });
     const group = screen.getByRole("group", { name: "Proposals" });
-    expect(within(group).getByText(NEVER_ACCEPTS)).toBeInTheDocument();
+    expect(within(group).getByText(MANUAL_REVIEW)).toBeInTheDocument();
     expect(group).toHaveTextContent("A proposal is marked ready to accept after");
-    // No wording under which the policy, or Loom, accepts or decides: the lines that say
-    // who accepts name an admin.
-    const text = (group.textContent ?? "").replace(NEVER_ACCEPTS, "").replace(COVERS, "");
+    expect(screen.queryByRole("button", { name: "Set up publication" })).toBeNull();
+    const text = (group.textContent ?? "").replace(MANUAL_REVIEW, "").replace(COVERS, "");
     expect(text).not.toMatch(/accepts|accepted|accepting|decide/i);
+  });
+
+  it("offers setup when an eligible team has no publication rule yet", async () => {
+    await open({
+      kind: "memory",
+      own: false,
+      classification: "standard",
+      curator_mode: "findings",
+      memory_protection: "off",
+      proposal_policy: { mode: "manual", min_passes: 2, max_fails: 0, reject_after_fails: 0, promotion: null },
+    });
+    expect(screen.getByRole("button", { name: "Set up publication" })).toBeEnabled();
+    expect(screen.queryByText(MANUAL_REVIEW)).toBeNull();
   });
 
   it("a refused save shows the server's message and returns to the stored value", async () => {
@@ -414,7 +426,7 @@ describe("NamespaceSettingsDialog policy and sweep, by caller and kind", () => {
     }
     // The stored values stay in view.
     expect(field(PASSES)).toHaveValue(3);
-    expect(screen.getByText(NEVER_ACCEPTS)).toBeInTheDocument();
+    expect(screen.getByText(MANUAL_REVIEW)).toBeInTheDocument();
   });
 
   it("shows neither control on a repository", async () => {
@@ -424,7 +436,7 @@ describe("NamespaceSettingsDialog policy and sweep, by caller and kind", () => {
     expect(screen.queryByLabelText(PASSES)).toBeNull();
     expect(screen.queryByLabelText("Coverage sweep")).toBeNull();
     expect(screen.queryByLabelText(REVIEW)).toBeNull();
-    expect(screen.queryByText(NEVER_ACCEPTS)).toBeNull();
+    expect(screen.queryByText(MANUAL_REVIEW)).toBeNull();
   });
 });
 

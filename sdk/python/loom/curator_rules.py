@@ -20,6 +20,18 @@ LIMITS = {
 }
 
 
+def rule_prefix(value: Any) -> str:
+    if (
+        not isinstance(value, str)
+        or not 2 <= len(value) <= 256
+        or value.strip() != value
+        or "*" in value
+        or not value.endswith("/")
+    ):
+        raise ValueError("Give a scoped key_prefix ending in / with at most 256 characters")
+    return value
+
+
 def _unique(fields: list[tuple[str, Any]]) -> Row:
     result: Row = {}
     for name, value in fields:
@@ -49,12 +61,11 @@ class Rules:
         data = json.loads(text, object_pairs_hook=_unique)
         if not isinstance(data, dict) or data.keys() - cls.__dataclass_fields__.keys():
             raise ValueError("Expected one Curator rules object. Remove unknown fields.")
-        for key in ("org", "namespace", "key_prefix"):
+        for key in ("org", "namespace"):
             word = data.get(key)
             if not isinstance(word, str) or not word.strip() or word != word.strip() or "*" in word:
                 raise ValueError(f"Give a specific {key} for this team")
-        if not data["key_prefix"].endswith("/") or data["key_prefix"] == "/":
-            raise ValueError("Give a scoped key_prefix ending in /")
+        rule_prefix(data.get("key_prefix"))
         actions = data.get("actions")
         if not isinstance(actions, list) or any(
             not isinstance(a, str) or a not in ACTIONS for a in actions
@@ -90,6 +101,9 @@ class Rules:
         if action == "expire":
             name = "direct" if item["reason"] == "bypassed proposal" else item["reason"]
         elif action == "pin":
+            mapping = self.conversions.get(item["memory_key"])
+            if mapping and mapping["content_sha256"] == item["content_sha256"]:
+                return "Keep this version at its approved destination"
             old = item.get("replace")
             if old and not old["memory_key"].startswith(self.key_prefix):
                 return "Rotation would remove a pin outside the rule"

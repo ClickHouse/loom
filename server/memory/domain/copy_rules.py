@@ -367,3 +367,8 @@ def matches(conditions: CopyRuleConditions, row: Any, now: datetime) -> bool:
         and (since is None or to_naive_utc_second(row.updated_at) >= since)
         and (c.agent is None or row.agent == c.agent)
     )
+
+
+def rules_claim(org: str, namespace: str) -> str:
+    """Serialize publication consent checks with changes to the team's rules."""
+    return "copy-rules:" + json.dumps([org, namespace])

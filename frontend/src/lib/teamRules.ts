@@ -9,6 +9,7 @@ export const LESSONS = [
 
 export function promotionHold(ns: NamespaceInfo): string | null {
   if (ns.own || ns.kind !== "memory" || !ns.active) return "Choose an active shared memory namespace.";
+  if (ns.classification === "restricted") return "Restricted namespaces require manual review.";
   if (ns.review_policy !== "off" || ns.writer_proposals !== "off" || ns.memory_protection !== "off")
     return "The team’s review or protection settings require a person. Copies will stay in the queue.";
   return null;

@@ -53,7 +53,6 @@ from server.knowledge.app import suite_checks
 from server.knowledge.domain import citation_pointer
 from server.memory.app import graph_write_marks, team_promotion, webhooks
 from server.memory.app.provenance import hold_mark
-from server.memory.domain import proposal_review
 from server.memory.domain import proposal_triage as triage
 from server.memory.domain.capture_review import is_capture, live_peers, split_peers
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
@@ -390,6 +389,7 @@ async def decide(
     policy: ProposalPolicy | None = None,
     approved_sha256: dict[str, str] | None = None,
     reviewed_heads: dict[str, tuple[str, int]] | None = None,
+    contributors: dict[str, list[Any]] | None = None,
     ch: Any = None,
 ) -> list[DecideResult]:
     """Accept (→ `active`) or reject (→ `rejected`) one pending proposal under each of
@@ -416,7 +416,11 @@ async def decide(
 
         ch = get_client()
     if decider is _PROMOTION and (
-        not policy or not policy.promotion or actor != _CURATOR or not reviewed_heads
+        not policy
+        or not policy.promotion
+        or actor != _CURATOR
+        or not reviewed_heads
+        or not contributors
     ):
         raise ValueError("A team promotion needs an explicit rule and exact copies")
     wanted = list(dict.fromkeys(k for k in keys if k))
@@ -488,13 +492,16 @@ async def decide(
                 version_text=str(to_write[-1]["version"]),
             )
         )
-    if decider is _PROMOTION and (
-        await policy_for(org, namespace, ch=ch, fresh=True) != policy
-        or not await team_promotion.permitted(org, namespace, ch)
-    ):
-        return []
-    with proposal_review.automatic() if decider is _PROMOTION else nullcontext():
-        to_write, decided = await _write_unrefused(to_write, decided, decision, out, ch=ch)
+    async with team_promotion.publication(
+        org, namespace, contributors if decider is _PROMOTION else None, ch
+    ) as guards:
+        if guards is None or (
+            decider is _PROMOTION and await policy_for(org, namespace, ch=ch, fresh=True) != policy
+        ):
+            return []
+        to_write, decided = await _write_unrefused(
+            to_write, decided, decision, out, ch=ch, guards=guards
+        )
     if not to_write:
         return out
     await _publish_decision(org, namespace, decision, to_write, ch)
@@ -616,6 +623,7 @@ async def _write_unrefused(
     out: list[DecideResult],
     *,
     ch: Any,
+    guards: dict[Any, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[Any]]:
     """Insert the decided versions and answer the ones written, beside their rows.
 
@@ -636,7 +644,9 @@ async def _write_unrefused(
         if not rows:
             return
         with reviewed_changes(heads, rows) if decision == "accept" else nullcontext():
-            await memory_repo.insert_versions_over_heads(rows, heads, ch=ch, exact=True)
+            await memory_repo.insert_versions_over_heads(
+                rows, heads, ch=ch, exact=True, guard_heads=guards
+            )
         if decision == "accept":
             graph_write_marks.note_rows(rows)  # an accepted row holds its pairs
 
@@ -1220,8 +1230,11 @@ async def apply_policy(
                 actor=_CURATOR,
                 decider=_PROMOTION,
                 policy=policy,
-                approved_sha256={k: r.content_sha256 for k, r in copies.items()},
-                reviewed_heads={k: (r.memory_id, r.version) for k, r in copies.items()},
+                contributors=copies,
+                approved_sha256={k: group[0].content_sha256 for k, group in copies.items()},
+                reviewed_heads={
+                    k: (group[0].memory_id, group[0].version) for k, group in copies.items()
+                },
                 ch=ch,
             )
             decisions.extend(

@@ -527,7 +527,7 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
               : "A proposal is marked ready to reject after this many failed graded runs. 0 never marks one."}
           </p>
         </div>
-        {namespace.kind === "memory" && !namespace.own && policy.promotion !== undefined && (
+        {namespace.kind === "memory" && !namespace.own && policy.promotion !== undefined ? (
           <TeamPromotionEditor
             key={JSON.stringify(policy)}
             ns={namespace}
@@ -537,6 +537,10 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
               await save({ proposal_policy: { ...policy, promotion } });
             }}
           />
+        ) : (
+          <p className="text-xs text-text-muted">
+            An admin reviews proposals here. Independent review requires a different person from the proposer.
+          </p>
         )}
         <NotServed info={namespace} field="proposal_policy" />
         <div>

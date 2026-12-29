@@ -1,7 +1,7 @@
 """Proposals are served only when asked, never retire or flag
 an established fact, are rejected on failed graded runs only under an
-owner-set `auto` policy, and are accepted only by a human administrator
-who is not the proposer."""
+owner-set `auto` policy, and need a reviewer unless a team rule
+authorizes publication of an eligible copy."""
 
 from __future__ import annotations
 
@@ -969,16 +969,27 @@ async def test_usage_counts_fall_back_when_the_totals_read_fails(monkeypatch):
         "missing source",
         "unrelated topic",
         "old rule",
+        "support rejected",
+        "support paused",
+        "busy",
+        "flush failed",
     ],
 )
 async def test_publish_identical_contributions_only_under_both_rules(
     case: str, repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from contextlib import nullcontext
     from unittest.mock import AsyncMock
 
+    from server.memory.app import run_feedback
     from server.memory.app import team_promotion as team
     from server.memory.domain.delete_marks import copy_rule_trace
+    from server.memory.store.pg_memory import AdmissionContendedError
 
+    monkeypatch.setattr(team.leases, "holding", lambda *a, **kw: nullcontext(case != "busy"))
+    monkeypatch.setattr(
+        run_feedback, "labels_landed", AsyncMock(return_value=case != "flush failed")
+    )
     keys = ["tips/a", "tips/b"]
     rule = pp.TeamPromotion(topic="lesson", key_prefix="tips/", min_contributors=2)
     policy = pp.ProposalPolicy(promotion=rule)
@@ -1036,6 +1047,12 @@ async def test_publish_identical_contributions_only_under_both_rules(
     async def heads(org: str, namespace: str, names: list[str], **kw: Any) -> list[Any]:
         nonlocal reads
         reads += 1
+        if reads == 3 and case == "support rejected":
+            repo["rows"][keys[1]] = repo["rows"][keys[1]].model_copy(
+                update={"version": 2, "status": "rejected"}
+            )
+        if reads == 3 and case == "support paused":
+            rules[1]["enabled"] = False
         if reads == 3 and case == "stale":
             repo["rows"][keys[0]] = first.model_copy(update={"version": 2})
         return [
@@ -1061,6 +1078,11 @@ async def test_publish_identical_contributions_only_under_both_rules(
         AsyncMock(return_value={first.memory_id: (0, int(case == "harm"), 0)}),
     )
     ch = _CH()
+    if case == "support rejected":
+        with pytest.raises(AdmissionContendedError):
+            await p.apply_policy("o", "n", keys[:1], ch=ch)
+        assert not ch.inserts and not repo["audit"]
+        return
     result = await p.apply_policy("o", "n", keys[:1], ch=ch)
     assert counted.call_args.kwargs["floors"] == {keys[0]: 1_800_000_000}
     if case != "publish":
@@ -1086,6 +1108,10 @@ def test_publication_needs_an_explicit_complete_rule() -> None:
         {"key_prefix": "tips/", "topic": "lesson", "min_members": 2},
     ):
         assert pp.parse_policy({"promotion": bad}) == pp.ProposalPolicy()
+        stored = {"mode": "auto", "reject_after_fails": 2, "promotion": bad}
+        assert pp.parse_policy(stored) == pp.ProposalPolicy(mode="auto", reject_after_fails=2)
+        with pytest.raises(ValidationError):
+            pp.ProposalPolicy.model_validate(stored)
 
 
 @pytest.mark.parametrize("guard", ["review", "writer_proposals", "protection", "open"])
@@ -1103,3 +1129,12 @@ async def test_team_promotion_respects_registry_guards(
     rules = NamespaceRules(**({guard: "on"} if guard != "open" else {}))
     monkeypatch.setattr(team.review_gate, "read", AsyncMock(return_value={"n": rules}))
     assert await team.permitted("o", "n", object()) == (guard == "open")
+
+
+def test_contributors_need_a_distinct_source_each() -> None:
+    from server.memory.domain.team_contribution import enough_contributors
+
+    pairs = [("a", "one"), ("a", "two"), ("b", "three"), ("c", "three")]
+    assert enough_contributors(pairs, 2)
+    assert not enough_contributors(pairs, 3)
+    assert enough_contributors([*pairs, ("b", "one")], 3)

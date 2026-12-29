@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from server.memory.domain import lock, sensitivity, trust
@@ -63,3 +64,27 @@ def qualifies(row: Any, rule: TeamPromotion) -> bool:
         and not lock.effective_mode(row)
         and safe_lesson(row)
     )
+
+
+def enough_contributors(pairs: Iterable[tuple[str, str]], minimum: int) -> bool:
+    """Match each counted contributor to a different source."""
+    sources: dict[str, set[str]] = {}
+    for owner, source in pairs:
+        sources.setdefault(owner, set()).add(source)
+    matched: dict[str, str] = {}
+
+    def assign(owner: str, seen: set[str]) -> bool:
+        for source in sources[owner]:
+            if source in seen:
+                continue
+            seen.add(source)
+            # A contributor who used two sources can give one up to another.
+            if source not in matched or assign(matched[source], seen):
+                matched[source] = owner
+                return True
+        return False
+
+    for owner in sources:
+        if assign(owner, set()) and len(matched) >= minimum:
+            return True
+    return False

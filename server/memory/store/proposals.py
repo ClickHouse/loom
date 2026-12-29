@@ -385,7 +385,7 @@ async def same_text(
     rows = await query_all_sliced(
         ch,
         f"""
-        SELECT hash, count() AS n, groupArraySorted(100)(memory_key) AS first_keys
+        SELECT hash, count() AS n, groupArraySorted(6)(memory_key) AS first_keys
         FROM (
             SELECT content_sha256 AS hash, memory_key
             FROM loom.memory FINAL

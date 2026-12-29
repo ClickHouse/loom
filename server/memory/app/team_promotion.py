@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import server.memory.store as memory
+from server.core import leases
 from server.core.ch import decision_reads, sequential_reads
 from server.core.hashing import sha256_value
 from server.memory.app import curator_gates
 from server.memory.app.search import pg_validation
-from server.memory.domain import copy_rules, team_contribution, trust
+from server.memory.domain import copy_rules, proposal_review, team_contribution, trust
 from server.memory.domain.delete_marks import copy_rule_trace
 from server.memory.domain.proposal_policy import TeamPromotion
 from server.memory.store import copy_rules as stored_rules
@@ -59,7 +62,7 @@ async def candidates(
     heads: list[dict[str, Any]],
     ready: set[str],
     ch: Any,
-) -> dict[str, Any]:
+) -> dict[str, list[Any]]:
     """One canonical key per identical fact. Every supporting copy must qualify.
 
     Bind the grade to the version that supplied its text floor. A second copy
@@ -86,12 +89,11 @@ async def candidates(
                 return {}
             counts = Counter(h["memory_key"] for h in current)
             whole = await memory.whole_rows(org, namespace, current, ch=ch)
-            used = await usage.usage_totals(org, namespace, list(whole), ch=ch)
+
     valid = {
         row.memory_key: row
         for row in whole.values()
         if counts[row.memory_key] == 1
-        and not used.get(row.memory_id, (0, 0, 0))[1]
         and team_contribution.qualifies(row, rule)
         and (row.source_trace, row.cross_promoted_from_namespace, trust.subject_of(row.actor))
         in consent
@@ -108,8 +110,41 @@ async def candidates(
         rows = [valid[k] for k in members]
         if any(r.content_sha256 != digest or sha256_value(r.value) != digest for r in rows):
             continue
-        authors = {trust.fold_principal(r.actor) for r in rows}
-        sources = {r.cross_promoted_from_namespace for r in rows}
-        if min(len(authors), len(sources)) >= rule.min_contributors:
-            selected[key] = first
+        pairs = ((trust.fold_principal(r.actor), r.cross_promoted_from_namespace) for r in rows)
+        if team_contribution.enough_contributors(pairs, rule.min_contributors):
+            selected[key] = rows
     return selected
+
+
+@asynccontextmanager
+async def publication(
+    org: str, namespace: str, groups: dict[str, list[Any]] | None, ch: Any
+) -> AsyncIterator[dict[Any, Any] | None]:
+    """Keep all supporting heads and member consents valid through the write."""
+    if groups is None:
+        yield {}
+        return
+
+    from server.memory.app import run_feedback
+
+    if not await run_feedback.labels_landed("run.grade"):
+        yield None
+        return
+    async with leases.holding(copy_rules.rules_claim(org, namespace), ttl_s=60) as held:
+        if not held or not await permitted(org, namespace, ch):
+            yield None
+            return
+        with decision_reads(), sequential_reads():
+            consent = await _consents(org, namespace, ch)
+            rows = [r for group in groups.values() for r in group]
+            used = await usage.usage_totals(org, namespace, [r.memory_id for r in rows], ch=ch)
+        if any(
+            (r.source_trace, r.cross_promoted_from_namespace, trust.subject_of(r.actor))
+            not in consent
+            or used.get(r.memory_id, (0, 0, 0))[1]
+            for r in rows
+        ):
+            yield None
+            return
+        with proposal_review.automatic():
+            yield {memory.identity_key(r): r for group in groups.values() for r in group[1:]}

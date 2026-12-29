@@ -68,3 +68,21 @@ it("starts maintenance in report-only mode and exports a bounded preview", async
     max_changes: 10,
   });
 });
+
+it("holds automatic publication on restricted namespaces", () => {
+  render(
+    <TeamPromotionEditor ns={{ ...ns, classification: "restricted" }} policy={policy} save={vi.fn()} locked={false} />,
+  );
+  expect(screen.getByText(/Restricted namespaces require manual review/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Set up publication" })).toBeDisabled();
+});
+it("withholds invalid rule exports until the prefix fits", async () => {
+  const user = userEvent.setup();
+  render(<CuratorMaintenance org="o" namespace="team" command="loom curator run" />);
+  await user.click(screen.getByText(/Build maintenance rules/));
+  const field = screen.getByLabelText("Only change keys starting with");
+  await user.clear(field);
+  await user.paste("x".repeat(256) + "/");
+  expect(screen.getByText(/2–256 characters/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Copy maintenance rules" })).toBeNull();
+});

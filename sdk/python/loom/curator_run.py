@@ -16,7 +16,7 @@ import httpx
 
 from loom.cli_memory_import import RESERVED_TRACES
 from loom.cli_skill import DECLARED_SOURCE_CLASSES
-from loom.curator_rules import Rules
+from loom.curator_rules import Rules, rule_prefix
 from loom.errors import LoomError
 
 Row = dict[str, Any]
@@ -130,7 +130,8 @@ async def _pages(agent: Any, /, op: str, field: str, **filters: Any) -> list[Row
     rows: list[Row] = []
     incomplete = (
         f"Incomplete {op} scan. Use --prefix with a narrower key prefix "
-        "for proposals and expiry, or --merges-only AGENT for duplicate groups."
+        "for proposals and expiry, narrow key_prefix in the rules file, "
+        "or use --merges-only AGENT for duplicate groups."
     )
     cursor = ""
     offset = 0
@@ -387,7 +388,9 @@ async def _sweep(agent: Any, row: Row, rules: Rules | None = None) -> Row | None
 async def _pin_candidates(
     agent: Any, row: Row, now: datetime, rules: Rules | None = None
 ) -> Row | None:
-    if not row["pinned"] and not row["verified_by"]:
+    if not row["pinned"] and (
+        not row["verified_by"] or row.get("verification") not in ("human", "process")
+    ):
         return None
     history = await _history(agent, row)
     if not history:
@@ -446,7 +449,13 @@ async def _memories(
     agent: Any, now: datetime, report: Row, rules: Rules | None = None
 ) -> list[Row]:
     prefix = report.get("prefix")
-    rows = await _pages(agent, "memory.list", "entries", **SHARED, prefix=prefix or "")
+    rows = await _pages(
+        agent,
+        "memory.list",
+        "entries",
+        **SHARED,
+        prefix=rules.key_prefix if rules else prefix or "",
+    )
     cap = rules.pin_cap if rules else CAP
     count = sum(1 for r in rows if r["pinned"])
     keys = Counter(r["memory_key"] for r in rows)
@@ -463,8 +472,6 @@ async def _memories(
             continue
         if keys[key] != 1:
             continue
-        if rules and not key.startswith(rules.key_prefix) and not row["pinned"]:
-            continue
         item = (
             await _sweep(agent, row, rules)
             if row["memory_type"] in ("episodic", "preference", "semantic", "fact")
@@ -479,7 +486,10 @@ async def _memories(
         ):
             pin = await _pin_candidates(agent, row, now, rules)
             if pin:
-                pins.append(pin)
+                if rules and pin["action"] == "pin" and rules.select(pin):
+                    items.append(pin)
+                else:
+                    pins.append(pin)
     if by_id:
         report["notes"].append(
             "Skipped memories with no key or a passage key. Check each ID with memory.get_by_id "
@@ -487,16 +497,21 @@ async def _memories(
         )
     if prefix:
         return items
+    primer = report["primer"]
+    total = primer.get("pinned", 0)
+    outside = total - count if rules else 0
     if (
-        report["primer"]["unavailable"]
-        or count != report["primer"]["pinned"]
+        primer["unavailable"]
+        or outside < 0
+        or count + outside != total
         or count != sum(r["action"] != "pin" for r in pins)
     ):
         report["notes"].append("Pin evidence incomplete. Review pins manually.")
-    elif count > cap:
+    elif total > cap:
         report["notes"].append(f"More than {cap} pins. Choose which to keep before rotating.")
     else:
-        items.extend(_rotation(pins, count, cap))
+        # Pins elsewhere consume capacity but can never be replaced by this rule.
+        items.extend(_rotation(pins, count, cap - outside))
     return items
 
 
@@ -1173,6 +1188,11 @@ async def _apply(agent: Any, report: Row, choices: list[Row], cap: int = CAP) ->
 def _review_prefix(prefix: str | None, plan: Row | None, weekly: str | None) -> str | None:
     if plan is not None:
         saved = plan.get("prefix")
+        if "rule_prefix" in plan:
+            scope = rule_prefix(plan["rule_prefix"])
+            if saved is not None and saved != scope:
+                raise ValueError("The receipt names two different prefixes")
+            saved = scope
         if prefix is not None and prefix != saved:
             raise ValueError("Use the prefix from the saved review")
         prefix = saved
@@ -1183,10 +1203,15 @@ def _review_prefix(prefix: str | None, plan: Row | None, weekly: str | None) -> 
     if weekly is not None:
         raise ValueError("Run --weekly separately. Merge groups can span several prefixes.")
     if plan is not None:
+        allowed = ("trial", "accept", "reject", "expire")
+        if "rule_prefix" in plan:
+            allowed = ("pin", "convert", "reject", "expire")
         for item in plan["items"]:
-            if item.get("action") not in ("trial", "accept", "reject", "expire") or not item[
-                "memory_key"
-            ].startswith(prefix):
+            if (
+                item.get("action") not in allowed
+                or not item["memory_key"].startswith(prefix)
+                or (item.get("replace") and not item["replace"]["memory_key"].startswith(prefix))
+            ):
                 raise ValueError("The saved review includes a change outside its prefix")
     return prefix
 
