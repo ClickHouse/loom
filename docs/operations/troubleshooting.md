@@ -133,12 +133,13 @@ each field means is in [monitoring](./monitoring.md#health-checks).
            insert_deduplicate = 0;
   ```
 
-  Then run `loom migrate`, or the next delete can bring the error back: a boot with no pending
-  migration file does not set `remove_empty_parts`. A boot that applied its
-  files and stopped at a table setting (`setting:<name>` in its error) has none pending when
-  it starts again, so it needs `loom migrate` too. `loom migrate` leaves a `loom.namespaces`
-  partitioned by org as it is, so the deletion of an org can bring the error back there:
-  repeat the repair then.
+  Then run `loom migrate` and start the servers and workers again. Without it the next
+  delete can bring the error back: a boot with no pending migration file does not set
+  `remove_empty_parts`. A boot that applied its files and stopped at a table setting
+  (`setting:<name>` in its error) has none pending when it starts again, so it needs
+  `loom migrate` too. `loom doctor` names each table that `loom migrate` has still to set
+  on its `remove_empty_parts` line. Neither covers a `loom.namespaces` partitioned by org,
+  so the deletion of an org can bring the error back there: repeat the repair then.
 
 ### Writes take seconds after a ClickHouse Cloud replica restart
 

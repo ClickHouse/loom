@@ -96,19 +96,11 @@ def _parts(client: Any, table: str) -> list[int]:
 
 def _keep_empty_parts(stack: ReplicaStack) -> list[list[str]]:
     """The tables that keep their empty parts, on each replica."""
-    found = []
-    for replica in (0, 1):
-        client = stack.client(replica)
-        try:
-            rows = client.query(
-                "SELECT name FROM system.tables WHERE database = {db:String} "
-                "AND engine_full LIKE '%remove_empty_parts = 0%' ORDER BY name",
-                parameters={"db": stack.database},
-            ).result_rows
-        finally:
-            client.close()
-        found.append([str(r[0]) for r in rows])
-    return found
+    sql = (
+        "SELECT name FROM system.tables WHERE database = {db:String} "
+        "AND engine_full LIKE '%remove_empty_parts = 0%' ORDER BY name"
+    )
+    return [[str(name) for (name,) in stack.query(i, sql, db=stack.database)] for i in (0, 1)]
 
 
 def test_the_migrated_tables_keep_their_empty_parts_unless_partitioned_by_org(

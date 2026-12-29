@@ -135,7 +135,7 @@ async def _counted(
         list_tag_filter(input.tags, every=input.tags_every),
         served_flags(input),
         scope,
-        "4200",
+        query._Watermark(4200, 4200),
         id_filter,
         decision_filter=None,
     )
@@ -337,10 +337,11 @@ async def test_a_key_names_its_org_and_namespace_as_text(
 ) -> None:
     await _counted(_list(**_LIST_BASE))
     (count_key,) = query._list_counts_cache._items
-    # beside the digest: the org, the namespace, the namespace version, its shadow's
-    # version (0 for a list that reads no row of the shadow) and the UTC day
-    org, namespace, digest, version, shadow_version, day = count_key
-    assert (org, namespace, version, shadow_version) == ("acme", "team", "4200", 0)
+    # beside the digest: the org, the namespace, the change watermark, the namespace's
+    # newest version, its shadow's (0 for a list that reads no row of the shadow) and the
+    # UTC day
+    org, namespace, digest, *versions, day = count_key
+    assert (org, namespace, versions) == ("acme", "team", [4200, 4200, 0])
     assert len(digest) == 32 and date.fromisoformat(day)
     walk_key = facts._traverse_key(_walk(), follow=None, rmap=IDENTITY)
     assert walk_key[:2] == ("acme", "team")

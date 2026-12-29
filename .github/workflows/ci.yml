@@ -3667,3 +3667,59 @@ jobs:
             "$GITHUB_WORKSPACE" "$RUNNER_TEMP/langflow-extension-dist" \
             "$RUNNER_TEMP/langflow-rebuilt-dist" \
             "$RUNNER_TEMP/langflow-sdk-dist" "$LFX_VERSION"
+
+  pipecat-clickhouse-loom:
+    needs: validate-ref
+    name: Pipecat package wheel (py ${{ matrix.python }}, ${{ matrix.pipecat }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The two published pipecat-ai releases the SDK extra admits: 1.16.0 and 1.19.0.
+    # 1.17 and 1.18 are excluded by clickhouse-loom's pipecat extra.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.11"
+            pipecat: "pipecat-ai==1.16.0"
+          - python: "3.12"
+            pipecat: "pipecat-ai==1.19.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Build the SDK wheel and the Pipecat package
+        run: |
+          uv build sdk/python --out-dir "$RUNNER_TEMP/pipecat-sdk-dist"
+          uv build integrations/pipecat-clickhouse-loom --out-dir "$RUNNER_TEMP/pipecat-dist"
+          mkdir "$RUNNER_TEMP/pipecat-sdist"
+          tar -xzf "$RUNNER_TEMP"/pipecat-dist/*.tar.gz -C "$RUNNER_TEMP/pipecat-sdist"
+          uv build --wheel "$RUNNER_TEMP"/pipecat-sdist/* --out-dir "$RUNNER_TEMP/pipecat-rebuilt-dist"
+      - name: Install the rebuilt wheel outside the checkout
+        env:
+          PIPECAT: ${{ matrix.pipecat }}
+        run: |
+          uv venv --python "$(command -v python)" "$RUNNER_TEMP/pipecat-venv"
+          uv pip install --python "$RUNNER_TEMP/pipecat-venv/bin/python" \
+            "$RUNNER_TEMP"/pipecat-sdk-dist/*.whl \
+            "$RUNNER_TEMP"/pipecat-rebuilt-dist/*.whl \
+            "$PIPECAT" \
+            "pytest>=8.0" \
+            "mypy==2.3.1" \
+            "ruff==0.16.9"
+          uv pip check --python "$RUNNER_TEMP/pipecat-venv/bin/python"
+      - name: Test, typecheck and lint the installed package
+        run: |
+          cd "$RUNNER_TEMP"
+          env -u PYTHONPATH "$RUNNER_TEMP/pipecat-venv/bin/python" -I -m pytest -q \
+            "$GITHUB_WORKSPACE/integrations/pipecat-clickhouse-loom/tests"
+          env -u PYTHONPATH "$RUNNER_TEMP/pipecat-venv/bin/python" -I -m mypy --strict \
+            --python-version "${{ matrix.python }}" \
+            "$GITHUB_WORKSPACE/integrations/pipecat-clickhouse-loom/src/pipecat_clickhouse_loom"
+          env -u PYTHONPATH "$RUNNER_TEMP/pipecat-venv/bin/python" -I -m ruff check \
+            "$GITHUB_WORKSPACE/integrations/pipecat-clickhouse-loom"

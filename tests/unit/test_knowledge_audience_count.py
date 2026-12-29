@@ -11,7 +11,13 @@ together; a statement that does not rank (`search._where`) never reads them; and
 that fails, runs past the wait once the page is read or is not sent for want of a free
 pool slot, cut namespaces past the cap or in a named set, or an active mirrored or
 observed source in the namespaces a search reads for an audience, whose copies no count
-covers, mark the tally.
+covers, mark the tally. Under an assistant answer's token the answer's cut is ranked the
+same way beside the page and counted into the answer alone, by a request of the answer's
+org and token alone; a count of it that is not sent, fails or runs past the wait counts
+and marks nothing, and a search with no vector leg reads none of it. That count runs
+apart from the request: a cut whose label set carries items leaves the op's reply, its
+coverage block and per-item entry, and what the request noted as they were without it,
+and one whose check could not verify counts nothing and leaves the answer verified.
 
 A defect these fail on: a row of a cut namespace served, a cut namespace bound in an
 unranked read or a postings ranking, a postings ranking that takes a key set for them, a
@@ -35,11 +41,13 @@ from typing import Any
 
 import pytest
 
-from server.auth import fanout
+from server.auth import context, fail_closed, fanout, namespace_labels, reach
 from server.auth.fanout import AudienceCut
-from server.core import label_scope, per_item_scope
+from server.auth.jwt import AuthInfo
+from server.core import label_scope, per_item_scope, request_work
 from server.core.ch import current_query_tag, query_tag
 from server.core.label_scope import LabelScope
+from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import (
     copy_freshness,
@@ -52,6 +60,7 @@ from server.knowledge.app import (
 from server.knowledge.app.copy_freshness import Withheld, count_held
 from server.knowledge.domain.assigned_source import assigned_uri, counted_columns, stale_column
 from server.observability import degradations
+from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.fusion_fake import DEFAULT_FUSION
 
@@ -1139,3 +1148,421 @@ async def test_the_fan_out_names_the_cut_namespaces_of_its_kinds_up_to_its_cap(
     directory.asked.clear()
     assert await fanout._audience_cut("acme", ["k"], "collection", 10) == AudienceCut()
     assert directory.asked == []
+
+
+@pytest.fixture
+def answer_cut() -> coverage_tally.AnswerCut:
+    """An assistant answer's cut, `s` and `j`, which a search of the answer's token reads
+    (`HybridSearchQuery.answer_cut`)."""
+    return coverage_tally.AnswerCut("acme", "ans-1", ("s", "j"))
+
+
+def _carrying(cut: coverage_tally.AnswerCut, **kw: Any) -> search.HybridSearchQuery:
+    """The query of a search knowledge.search makes with the answer's token: its legs
+    count the answer's cut (`knowledge_search._namespaces_search`)."""
+    return _query(answer_cut=cut.names, **kw)
+
+
+async def test_the_answers_cut_is_ranked_beside_the_page_and_counted_into_the_answer_alone(
+    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut
+) -> None:
+    """A search an answer's tool call makes reads only the answer's set: the answer's cut
+    is ranked in a read of its own beside the page, and the documents at or nearer than
+    the page's last hit are counted into the answer's cut, never into the search's tally
+    or notes; a short page counts every one it ranked. Fails when a chunk of the cut is
+    served or counted where the search's reply would show it."""
+    _nothing_withheld(monkeypatch)
+    rows = (
+        _row("k", "a", 0.1),
+        _row("k", "b", 0.3),
+        _row("s", "doc/1", 0.2),
+        _row("s", "doc/2", 0.3),
+        _row("j", "doc/9", 0.5),
+    )
+    degradations.begin()
+    with coverage_tally.carrying(answer_cut), coverage_tally.collect() as tally:
+        page = await search.hybrid_search(_carrying(answer_cut), ch=_Scans(*rows))
+    assert [(h.namespace, h.source_uri) for h in page] == [("k", "a"), ("k", "b")]
+    # The page's last hit is b (0.3): doc/1 and doc/2 are at or nearer, doc/9 past it.
+    assert answer_cut.found == {("s", "doc/1"), ("s", "doc/2")}
+    assert tally.counts() == {} and not tally.audience_uncounted
+    assert degradations.current() == []
+    # A page of a alone is short: doc/9 counts too, ranked among the cut's nearest two.
+    short = coverage_tally.AnswerCut("acme", "ans-1", ("s", "j"))
+    with coverage_tally.carrying(short), coverage_tally.collect():
+        await search.hybrid_search(_carrying(short), ch=_Scans(rows[0], rows[2], rows[4]))
+    assert short.found == {("s", "doc/1"), ("j", "doc/9")}
+
+
+def test_a_shadow_chunk_of_the_answers_cut_counts_for_its_target() -> None:
+    """A cut namespace's readable shadow is ranked with it (`_shadow_scan`), its chunks
+    named by the shadow: each counts for the namespace the cut names, and a shadow of a
+    namespace outside the cut counts for none."""
+    cut = coverage_tally.AnswerCut("acme", "ans-1", ("s",))
+    held = [(("s~derived", "doc/3"), -0.1), (("p~derived", "doc/4"), -0.1)]
+    with coverage_tally.carrying(cut):
+        coverage_tally.rank_withheld("semantic", ("k",), held, [], 2, carried=True)
+    assert cut.found == {("s~derived", "doc/3")}
+
+
+async def test_a_search_of_two_passes_counts_the_answers_cut_against_their_merged_page(
+    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut
+) -> None:
+    """The private pass's page of one is short, so on its own every chunk of the cut it
+    ranked would count; the public pass fills the page, and only the chunk at or nearer
+    than the merged page's last hit is counted, once both end."""
+    _nothing_withheld(monkeypatch)
+    ch = _Scans(
+        _row("k", "a", 0.1),
+        _row("p", "b", 0.2),
+        _row("p", "c", 0.4),
+        _row("s", "doc/1", 0.15),
+        _row("s", "doc/2", 0.3),
+    )
+    q = _carrying(answer_cut)
+    with coverage_tally.carrying(answer_cut), coverage_tally.collect() as tally:
+        with coverage_tally.passes():
+            await search.hybrid_search(q, ch=ch)
+            await search.hybrid_search(dataclasses.replace(q, namespaces=("p",)), ch=ch)
+            assert answer_cut.found == set(), "nothing is counted before the passes end"
+    assert answer_cut.found == {("s", "doc/1")} and tally.counts() == {}
+
+
+async def test_the_rewrite_leg_reads_none_of_the_answers_cut(
+    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut
+) -> None:
+    """The rewrite leg runs beside the vector leg, which counts the answer's cut: its own
+    statements bind none of it, so the cut is counted once, against the vector leg's
+    page. Fails when the rewrite leg ranks the cut too, whose ranking would replace the
+    vector leg's in a search of several passes."""
+    _nothing_withheld(monkeypatch)
+    read: list[list[str]] = []
+
+    class Scans(_Scans):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+            read.append(sorted(params["nss"]))
+            return await super().query_all(sql, params, **kw)
+
+    q = _carrying(answer_cut, rewrite_vec=[1.0, 0.0])
+    assert search.rewrite_query(q).answer_cut == ()
+    ch = Scans(_row("k", "a", 0.1), _row("s", "doc/1", 0.2))
+    with coverage_tally.carrying(answer_cut), coverage_tally.collect():
+        rewritten = await search.rewrite_search(q, ch=ch)
+    assert [(h.namespace, h.source_uri) for h in rewritten] == [("k", "a")]
+    assert answer_cut.found == set() and all("s" not in nss for nss in read)
+
+
+@pytest.mark.parametrize("broken", ["no_room", "fails", "slow", "unplanned"])
+async def test_a_count_of_the_answers_cut_not_sent_or_not_finished_counts_and_marks_nothing(
+    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut, broken: str
+) -> None:
+    """A count of the answer's cut sent into a full pool is not sent, and one that fails,
+    whose statements cannot be planned, or that is still running after the wait is
+    stopped: the page is served, nothing is counted, and neither the tally nor the
+    request's notes say anything of it."""
+
+    async def unplanned(q: search.HybridSearchQuery) -> int:
+        raise ConnectionError("the label scope cannot be read")
+
+    _nothing_withheld(monkeypatch)
+    monkeypatch.setattr(search, "pool_has_room", lambda slots: broken != "no_room")
+    monkeypatch.setattr(coverage_tally, "COUNT_WAIT_S", 0.01)
+    if broken == "unplanned":
+        monkeypatch.setattr(search, "_cut_slots", unplanned)
+    ch = _CutFails(slow=broken == "slow")
+    degradations.begin()
+    with coverage_tally.carrying(answer_cut), coverage_tally.collect() as tally:
+        page = await search.hybrid_search(_carrying(answer_cut), ch=ch)
+    assert [(h.namespace, h.source_uri) for h in page] == [("k", "a")]
+    assert answer_cut.found == set() and tally.counts() == {}
+    assert not tally.audience_uncounted and degradations.current() == []
+    assert ch.stopped is (broken == "slow")
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        coverage_tally.AnswerCut("acme", "another-token", ("s",)),
+        coverage_tally.AnswerCut("other-org", "ans-1", ("s",)),
+    ],
+    ids=["another token", "another org"],
+)
+async def test_a_request_of_another_token_or_org_reads_none_of_the_answers_cut(
+    monkeypatch: pytest.MonkeyPatch, other: coverage_tally.AnswerCut
+) -> None:
+    """A cut held for the answer's token in its org is read by no request made with another
+    token, nor by one of another org made with that token's id: the reply is the one
+    without the cut, and no statement binds the cut."""
+    ItemSets(monkeypatch)
+    plain = await _replied(monkeypatch, None)
+    read: list[list[str]] = []
+    assert await _replied(monkeypatch, other, read=read) == plain
+    assert other.found == set() and read and all("s" not in nss for nss in read)
+
+
+# ---- a count of the answer's cut runs apart from its request
+
+# The shadow of a namespace of the answer's cut whose label set 9 carries items, and the
+# document of that set the caller's per-item check admits.
+CUT_SHADOW = "s~derived"
+CUT_DOC = per_item_scope.left_out_key("acl-" + "a" * 24, "https://docs.example.com/p")
+# The caller, an answer's token, whose tool call reads for a group.
+ANSWER_TOKEN = AuthInfo(
+    subject="alice",
+    org="acme",
+    namespaces=("k",),
+    roles=(Role.VIEWER,),
+    is_service_account=False,
+    token_id="ans-1",
+)
+GROUP = reach.Reach(org="acme", audience=reach.Audience("group", "g", "group:g"))
+
+
+class ItemSets:
+    """The request's label scope loader (`namespace_labels.request_scope`) over stores
+    faked here. The namespaces of the answer's cut hold a shadow with a label set that
+    carries items, which the caller's per-item check admits and the scope leaves out of
+    reads of the caller's rows: loading it spends every item row a memo may load, checks
+    its items through a mirror, which marks the request a mirrored read unless the check
+    serves none of its rows (`source_access.prepare`), checks a label namespace the
+    audience does not read, which the gate notes withheld, and, with `unverified`, one
+    whose grant could not be read. The page's namespaces hold none, and each scope of them
+    records how many item rows its memo had loaded."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, unverified: bool = False) -> None:
+        self.unverified = unverified
+        self.loaded_before: list[int] = []
+        monkeypatch.setattr(namespace_labels, "_removals", self._removals)
+        monkeypatch.setattr(namespace_labels, "_scope", self._scope)
+        monkeypatch.setattr(namespace_labels, "_with_shadows", self._with_shadows)
+        monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+
+    async def _removals(self, org: str) -> tuple[Any, ...]:
+        return ()
+
+    async def _scope(self, auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
+        return LabelScope(targets=targets, org=org)
+
+    async def _with_shadows(self, org: str, found: LabelScope, **_: Any) -> LabelScope:
+        memo = namespace_labels._memo()
+        if "s" not in (found.targets or ()):
+            self.loaded_before.append(memo.loaded)
+            return found
+        memo.loaded = label_scope.LABEL_ITEM_ROWS_LOADED_MAX
+        if not per_item_scope.current().checks_rows:
+            request_work.mark_mirrored()
+        reach.note_withheld("hr", "labelled_namespace")
+        if self.unverified:
+            fail_closed.note_answered_unverified()
+        return dataclasses.replace(
+            found,
+            shadows={CUT_SHADOW: (9,)},
+            per_item={CUT_SHADOW: frozenset({9})},
+            left_out=frozenset({CUT_DOC}),
+            withhold={CUT_SHADOW: (9,)},
+        )
+
+
+@pytest.fixture
+def item_sets(monkeypatch: pytest.MonkeyPatch) -> ItemSets:
+    return ItemSets(monkeypatch)
+
+
+async def _replied(
+    monkeypatch: pytest.MonkeyPatch,
+    cut: coverage_tally.AnswerCut | None,
+    *,
+    read: list[list[str]] | None = None,
+    bound: list[Any] | None = None,
+    **sent: Any,
+) -> tuple[Any, ...]:
+    """knowledge.search's reply to the answer's token for the group, which reads `k`, sent
+    `include_per_item: true` and `sent`, with `cut` held around it as the answer's tool
+    call holds it: the reply whole, coverage block included, the per-item entry the
+    transport adds to it, and what the request noted beside: whether its answer is
+    verified, the label sets its reads let in, the namespaces its audience cut, and the
+    item rows its memo loaded, and whether it read a mirror. `read`: the namespaces each
+    vector statement binds, appended; `bound`: the parameters of every statement."""
+    from server.core import ch as ch_mod
+
+    class Embedder:
+        model_name = "m"
+
+        async def embed(self, text: str) -> list[float]:
+            return [0.0, 1.0]
+
+    async def named(org: str, namespace: str, names: list[str]) -> list[str]:
+        return names
+
+    async def one_pass(input: Any, namespaces: list[str], search: Any, **_kw: Any) -> Any:
+        return await search(namespaces)
+
+    class Store(_Scans):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+            if bound is not None:
+                bound.append(params)
+            if params and "nss" in params and ("n" in params or "keys" in params):
+                if read is not None:
+                    read.append(sorted(params["nss"]))
+                return await super().query_all(sql, params, **kw)
+            return []
+
+    async def nothing_withheld(org: str, namespaces: Any, **_: Any) -> Withheld:
+        return Withheld()
+
+    async def group_reads(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({"k"})
+
+    async def no_mirrors(org: str, namespaces: list[str]) -> None:
+        return None
+
+    store = Store(_row("k", "a", 0.1), _row("k", "b", 0.3), _row("s", "doc/1", 0.2))
+    monkeypatch.setattr(copy_freshness, "withheld", nothing_withheld)
+    monkeypatch.setattr(reach, "_namespaces", group_reads)
+    monkeypatch.setattr(knowledge_search, "get_embedder", Embedder)
+    monkeypatch.setattr(knowledge_search, "readable_namespaces", named)
+    monkeypatch.setattr(knowledge_search, "_search_private_first", one_pass)
+    monkeypatch.setattr(knowledge_search, "audience_mirrors_unasked", list)
+    monkeypatch.setattr(knowledge_search, "note_audience_mirrors", no_mirrors)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: store)
+    context.set_current_auth(ANSWER_TOKEN)
+    request_work.begin()
+    degradations.begin()
+    per_item_scope.bind(PerItemScope(Items.ADMITTED, Rows.ADMITTED, counts=True))
+    with (
+        reach.bound(GROUP),
+        request_work.collect_served() as served,
+        coverage_tally.carrying(cut),
+        per_item_scope.counting(),
+    ):
+        out = await knowledge_search.handle_knowledge_search(
+            KnowledgeSearchInput(
+                **{
+                    "org": "acme",
+                    "namespace": "k",
+                    "query": "renewal",
+                    "search_mode": "semantic",
+                    "coverage": "full",
+                    "include_per_item": True,
+                    **sent,
+                }
+            )
+        )
+        noted = (reach.withheld_namespaces(), served.admitted)
+    return (
+        out.model_dump(mode="json"),
+        per_item_scope.applied_entry(),
+        fail_closed.answered_unverified(),
+        noted,
+        namespace_labels._memo().loaded,
+        request_work.mirror_marked(),
+    )
+
+
+async def test_a_count_of_the_answers_cut_leaves_the_knowledge_search_reply_as_it_was(
+    monkeypatch: pytest.MonkeyPatch, item_sets: ItemSets
+) -> None:
+    """The answer's cut holds a label set that carries items: its count loads the set's
+    scope, spends every item row a memo may load, checks the set's items, checks a label
+    namespace the group does not read and leaves the set's document out. None of it
+    reaches the reply, its coverage block or per-item entry, the request's record of what
+    it let in, cut or read through a mirror, or the item rows the request's own reads may
+    load; the candidate ranked onto the page is counted into the answer's cut alone. Fails
+    when the count shares the request's label scopes, item memo, reach or per-item scope."""
+    plain = await _replied(monkeypatch, None)
+    cut = coverage_tally.AnswerCut("acme", "ans-1", ("s",))
+    held = await _replied(monkeypatch, cut)
+    assert cut.found == {("s", "doc/1")}, "the count ran"
+    assert held == plain
+    reply, entry, unverified, (withheld, admitted), loaded, mirrored = held
+    assert [hit["namespace"] for hit in reply["results"]] == ["k", "k"]
+    [leg] = reply["coverage"]["legs"]
+    assert leg["state"] == "searched" and reply["coverage"]["withheld"] == {}
+    assert entry is not None and entry.left_out == 0 and not unverified
+    assert withheld == frozenset() and CUT_SHADOW not in admitted and loaded == 0
+    assert not mirrored
+    assert item_sets.loaded_before and set(item_sets.loaded_before) == {0}
+
+
+async def test_a_count_apart_keeps_its_degradation_notes_to_itself() -> None:
+    """A note the count takes, an unread mirror for one, stays inside it: the request's
+    `degraded` names nothing of a read its reply does not carry. Fails when the
+    count notes into the request's degradations."""
+    degradations.begin()
+
+    async def read() -> int:
+        degradations.partial("knowledge", "mirror_unread")
+        return 1
+
+    assert await coverage_tally.apart(read()) == 1
+    assert degradations.current() == []
+
+
+def _binds(params: Any, name: str) -> bool:
+    """Whether a statement's parameters bind the namespace `name`, alone or in a list."""
+    values = params.values() if isinstance(params, dict) else ()
+    return any(
+        v == name or (isinstance(v, (list, tuple, set, frozenset)) and name in v) for v in values
+    )
+
+
+@pytest.mark.parametrize(
+    "sent", [{"search_mode": "lexical"}, {"order": "recent"}], ids=["lexical", "recent"]
+)
+async def test_a_document_search_with_no_vector_leg_reads_none_of_the_answers_cut(
+    monkeypatch: pytest.MonkeyPatch, item_sets: ItemSets, sent: dict[str, str]
+) -> None:
+    """Only the vector leg counts an answer's cut: a search by words alone
+    (`search_mode: lexical`, or `order: recent`, which serves it as lexical) sends no
+    statement that binds a namespace of the cut, counts nothing into it, and replies as
+    it does with no cut. Fails when a lexical or recent read ranks the cut."""
+    plain = await _replied(monkeypatch, None, **sent)
+    cut = coverage_tally.AnswerCut("acme", "ans-1", ("s",))
+    bound: list[Any] = []
+    held = await _replied(monkeypatch, cut, bound=bound, **sent)
+    assert any(_binds(params, "k") for params in bound), "the search read its namespace"
+    assert not any(_binds(params, "s") for params in bound)
+    assert cut.found == set() and held == plain
+
+
+@pytest.mark.parametrize(
+    ("sent", "automatic"),
+    [(True, False), ("own", False), (False, False), (True, True)],
+    ids=["true", "own", "false", "true, clamped"],
+)
+async def test_a_count_apart_reads_the_per_item_rows_its_request_serves(
+    sent: per_item_scope.Sent, automatic: bool
+) -> None:
+    """The count reads under the scope the request's `include_per_item` resolves to, its
+    items, rows and limits, so it reads no per-item row the request leaves out; it checks
+    items as a read that serves none, which marks no mirrored read
+    (`PerItemScope.checks_rows`), and runs no item check only to count what it leaves out,
+    which no answer carries (`namespace_labels._counts_items`). Fails when the count reads
+    every row the item check admits whatever the request serves, or checks items to count
+    for a request that serves none."""
+    facts = per_item_scope.RequestFacts(
+        op="knowledge.search", transport="http", automatic=automatic
+    )
+    request = per_item_scope.resolve(per_item_scope.CensusClass.READ, sent, facts)
+    assert bool(request.clamp) is automatic
+
+    async def read() -> tuple[PerItemScope, bool]:
+        return per_item_scope.current(), namespace_labels._counts_items(Rows.OWN)
+
+    per_item_scope.bind(request)
+    seen = await coverage_tally.apart(read())
+    assert seen == (dataclasses.replace(request, counts=False, checks_rows=True), False)
+    assert per_item_scope.current() is request
+    assert namespace_labels._counts_items(Rows.OWN) is (sent is not True)
+
+
+async def test_a_count_of_the_answers_cut_that_could_not_verify_counts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A gate check of the count that could not verify leaves the request's answer
+    verified, and the count, which may have missed rows, counts nothing."""
+    ItemSets(monkeypatch, unverified=True)
+    plain = await _replied(monkeypatch, None)
+    cut = coverage_tally.AnswerCut("acme", "ans-1", ("s",))
+    assert await _replied(monkeypatch, cut) == plain
+    assert cut.found == set() and plain[2] is False

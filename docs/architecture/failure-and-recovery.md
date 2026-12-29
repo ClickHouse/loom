@@ -1186,7 +1186,7 @@ slot.
   `tenant_reserve` when the pool had room; a pool that waits (ClickHouse, Postgres, the
   document bucket, the code index status slots) hands a freed unit to the waiting org that
   holds the fewest, the oldest waiter among equals, and answers 503 `OVERLOADED` past its
-  wait.
+  wait; the bucket's listings and deletes wait until a slot is free.
 - **Before the org is known.** A request takes its slot on arrival, and `POST /mcp` reads
   its body, before a token is verified: those units count in the pool's total alone, and the
   request claims them for its org once the token is verified or its tenant slot is held,
@@ -1239,9 +1239,12 @@ slot.
   function's own local, with its reason, and fails on one it does not name; it does not read
   a semaphore built as a function's local and kept afterwards, one built through a name not
   called on its line, nor a bound that is not a semaphore.
-- **Where it is kept.** Only a process that serves requests keeps the reserve; the workers
-  child and a command run no request. At 0 every pool admits as before, room only and first
-  come first served, and nothing in the reserve sends a statement or waits on a store.
+- **Where it is kept.** Only a server process that serves traffic keeps the reserve. The
+  workers child and a command run no request. A process with `LOOM_SERVES_TRAFFIC` false (a
+  workers pod) keeps none either: each of its pools admits on room alone, a request sent to
+  its own port included, within its org's shares and caps. At 0 every pool admits as before,
+  room only and first come first served, and nothing in the reserve sends a statement or
+  waits on a store.
 
 ### Batch sizes and queues
 

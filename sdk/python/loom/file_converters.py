@@ -121,6 +121,24 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Request | None:
     return Request(owner, literal, required, frozenset(words), guard, scale)
 
 
+# "Before converting the cart to an order" changes an object, not the unit of a value.
+_SCALED = re.compile(
+    r"\b(?:before|after) (?:rescaling|scaling|conversion|converting)"
+    r"(?:(?: (?:the |its )?(?:inputs?|values?|arguments?|it))?(?: (?:to|into) [a-z]+)?|"
+    r" (?:the |its )?[a-z]+ (?:to|into) (?:kilo|milli|micro|nano|centi)?"
+    r"(?:grams?|meters?|seconds?))(?= *(?:[,;?.]|and\b|$))",
+    re.I,
+)
+
+
+def requested(query: str) -> bool:
+    """A question about a guard around a conversion, in any order or unit.
+
+    A symptom can state both without asking for either.
+    """
+    return any(_REJECT.search(c) and _SCALED.search(c) for c in _ASK.split(query)[1:])
+
+
 class Entry(NamedTuple):
     owner: str
     key: bytes

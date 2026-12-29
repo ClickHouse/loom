@@ -1,9 +1,10 @@
 """bench/content_scale_rig.py: the exact top 10 and the sign codes as the server scores
 them, the lists and their coarse level as the training and its recompute leave them, the IVF
-records probing only under a query's best coarse lists, the code records, the term counts
-and weights as the writer's postings hold them, and the streamed exact hybrid truth against
-a direct score of every row, namespace-wide chunks read by every reader and counted alone,
-equal scores at the fusion depth's cut kept by key. Pure: no server."""
+records probing only under a query's best coarse lists, each query's probe order and the
+records made from it with or without a reach, the code records, the term counts and weights
+as the writer's postings hold them, and the streamed exact hybrid truth against a direct
+score of every row, namespace-wide chunks read by every reader and counted alone, equal
+scores at the fusion depth's cut kept by key. Pure: no server."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from server.knowledge.app.search_legs import read_fusion
 from server.knowledge.domain import content_postings, content_vectors, vector_lists
 from server.knowledge.domain import content_search as search_domain
 from server.settings import settings
+from server.settings.catalog import parse_probe_table
 
 SPEC = corpus.Spec(seed=3, dims=32, topics=16, words=20)
 
@@ -158,6 +160,48 @@ def test_ivf_records_read_the_readable_rows_truth_and_scan_every_row() -> None:
     assert np.all(records[:, 1, -1] == len(values))
     with pytest.raises(ValueError, match="reads no row"):
         rig.ivf_records(values, scales, lists, queries, np.zeros(len(values), dtype=bool))
+
+
+def test_probe_orders_rank_the_lists_under_the_best_coarse_lists_equal_scores_by_position() -> None:
+    centres = np.asarray([[1.0, 0.0], [0.0, 1.0], [0.0, 1.0], [1.0, 0.0]], dtype=np.float32)
+    parents = np.asarray([0, 0, 0, 1])
+    coarse = np.asarray([[0.0, 1.0], [1.0, 0.0]], dtype=np.float32)
+    query = np.asarray([[0.0, 1.0]])
+    sizes = np.asarray([5.0, 7.0, 11.0, 13.0])
+    truth = [np.asarray([2, 2, 0, 1, 3])]
+
+    [order] = rig.probe_orders(centres, query, parents, coarse, 1)
+    records = rig.probe_records([order], sizes, truth)
+
+    # Lists 1 and 2 tie on the query, so list 1 comes first, then list 2, then list 0;
+    # list 3 is under the other coarse list, so its row is never found and its rows never
+    # scanned.
+    assert order.tolist() == [1, 2, 0]
+    assert records[0, 0].tolist() == pytest.approx([0.2, 0.6, 0.8, 0.8])
+    assert records[0, 1].tolist() == [7.0, 18.0, 23.0, 23.0]
+    both = rig.probe_records(rig.probe_orders(centres, query, parents, coarse, 2), sizes, truth)
+    assert both[0, 0].tolist() == pytest.approx([0.2, 0.6, 0.8, 1.0])
+    assert both[0, 1].tolist() == [7.0, 18.0, 23.0, 36.0]
+
+
+def test_probe_records_stop_where_the_mean_recall_reaches_the_reach() -> None:
+    values, scales, queries = _corpus(3000)
+    lists = rig.train_lists(values, seed=2)
+    whole = rig.ivf_records(values, scales, lists, queries)
+    truth = rig.top_k(values, scales, queries)
+    position = np.searchsorted(lists.ids, lists.rows)
+    sizes = np.bincount(position, minlength=len(lists.ids)).astype(np.float64)
+    found = [position[t] for t in truth]
+    coarse = parse_probe_table(settings.content_probe_table).coarse
+    orders = rig.probe_orders(lists.centres, queries, lists.parents, lists.coarse, coarse)
+
+    cut = rig.probe_records(orders, sizes, found, reach=0.9)
+
+    probes = int(np.flatnonzero(whole[:, 0, :].mean(axis=0) >= 0.9)[0]) + 1
+    assert np.array_equal(cut, whole[:, :, :probes])
+    assert fits.rows_for_recall(0.9)(cut) == fits.rows_for_recall(0.9)(whole)
+    never = rig.probe_records(orders, sizes, found, reach=1.5)
+    assert np.array_equal(never, whole)
 
 
 def test_term_counts_and_weights_are_the_writers_postings() -> None:

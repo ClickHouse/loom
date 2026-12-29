@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.cli import doctor
 from server.core.hashing import sha256_text
 from server.core.schema import migrate as _migrate
 from server.core.schema import quorum_parts as step
@@ -135,6 +136,40 @@ def test_the_statement_leaves_the_setting_last_and_a_rerun_sends_nothing() -> No
     (row,) = run([*before, sent], read)
     assert row["engine_full"].endswith("min_bytes_for_wide_part = 0, remove_empty_parts = 0")
     assert step.pending(_CH({"audit_keys": row["engine_full"]})) == []
+
+
+def test_the_doctor_names_each_table_the_migrate_has_still_to_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[tuple[str, dict[str, Any]]] = []
+    rows = [{"name": "code_repos", "engine_full": ENGINE_KEPT_LAST}]
+
+    def read(_settings: Any, sql: str, params: dict[str, Any]) -> list[dict[str, str]]:
+        asked.append((sql, params))
+        return rows
+
+    monkeypatch.setattr(doctor, "_doctor_ch_query", read)
+    assert doctor._doctor_empty_parts_check(None)[:2] == ("remove_empty_parts", doctor.PASS)
+    sql = step.KEEPING_SQL + " FORMAT JSONEachRow"
+    assert asked == [(sql, {"db": "loom", "tables": list(step.TABLES)})]
+    rows += [
+        {"name": "label_sets", "engine_full": ENGINE_KEPT_FIRST},
+        {"name": "namespaces", "engine_full": ENGINE_BARE},
+    ]
+    _name, grade, detail = doctor._doctor_empty_parts_check(None)
+    assert grade == doctor.WARN and detail.startswith("loom.label_sets, loom.namespaces: ")
+    assert "`loom migrate`" in detail
+
+
+def test_the_doctor_line_warns_on_an_unreadable_catalog_and_is_skipped_offline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def boom(*_: object) -> list[dict[str, str]]:
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(doctor, "_doctor_ch_query", boom)
+    assert doctor._doctor_empty_parts_check(None)[1] == doctor.WARN
+    assert "remove_empty_parts" in [n for n, _, _ in doctor._doctor_ch_read_checks(None)]
 
 
 def test_a_server_with_no_replicated_table_gets_no_statement() -> None:

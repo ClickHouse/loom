@@ -103,22 +103,28 @@ _COMPACT_REMEDY: Final = (
 log = logging.getLogger(__name__)
 
 
-def _trim_to_limit(content: str, char_limit: int, *, remedy: str = "") -> None:
-    """Refuse `content` longer than `char_limit` with 422 `WORKING_MEMORY_LIMIT_EXCEEDED`;
-    `remedy` ends the message with what the caller can send instead."""
+def _over_limit(value_length: int, char_limit: int, *, remedy: str = "") -> HTTPException:
+    """The 422 `WORKING_MEMORY_LIMIT_EXCEEDED` of content of `value_length` characters in
+    a block of `char_limit`; `remedy` ends the message with what the caller can send
+    instead."""
+    return HTTPException(
+        status_code=422,
+        detail={
+            "code": "WORKING_MEMORY_LIMIT_EXCEEDED",
+            "message": (
+                f"working-memory content length {value_length} exceeds char_limit "
+                f"{char_limit}{remedy}"
+            ),
+            "value_length": value_length,
+            "char_limit": char_limit,
+        },
+    )
+
+
+def _trim_to_limit(content: str, char_limit: int) -> None:
+    """Refuse `content` longer than `char_limit` (`_over_limit`)."""
     if len(content) > char_limit:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "WORKING_MEMORY_LIMIT_EXCEEDED",
-                "message": (
-                    f"working-memory content length {len(content)} exceeds char_limit "
-                    f"{char_limit}{remedy}"
-                ),
-                "value_length": len(content),
-                "char_limit": char_limit,
-            },
-        )
+        raise _over_limit(len(content), char_limit)
 
 
 def fill_ratio(value_length: int, char_limit: int) -> float:
@@ -922,18 +928,37 @@ def _refuse_labelled_compaction(stored: LabelSet) -> None:
         )
 
 
-def _compact_remedy(planned: Callable[[], object]) -> str:
-    """`_COMPACT_REMEDY` for an overflowing append whose plan `on_overflow="compact"`
-    accepts, else '': a token that reads below the namespace is refused the archive
-    (`_offload_slice`), and `planned`, the plan that append makes, raises the refusal of
-    a labelled block or of an addition with no room beside the pointer. A refusal of the
-    offload's own (a slice over `context_offload_max_bytes`, a summary Postgres cannot
-    store) is not read here."""
+def _archive_request(
+    input: Any, archived_slice: str, summary: str, ttl_seconds: int
+) -> tuple[ContextOffloadInput, str]:
+    """The offload that archives `archived_slice` of the caller's block and the key it
+    stores the slice under, decided with no I/O. Raises each refusal an archive meets
+    before its lease: 403 for a token that reads below the namespace, which could not
+    read the text back with `context.fetch`, and the offload's own
+    (`context_offload.parked`)."""
     if request_narrowed():
-        return ""
+        raise AuthInsufficientError(
+            "Working memory compaction requires a namespace-scoped token to recover "
+            "archived text with context.fetch."
+        )
+    offload = ContextOffloadInput(
+        **_row_identity(input), content=archived_slice, summary=summary, ttl_seconds=ttl_seconds
+    )
+    return offload, context_offload.parked(offload, archive=True).blob_key
+
+
+def _compact_remedy(input: Any, planned: Callable[[], tuple[str, str, str]]) -> str:
+    """`_COMPACT_REMEDY` for an overflowing append that `on_overflow="compact"` archives,
+    else ''. It reads each refusal that append meets before a write from the code that
+    makes it: `planned`, the plan that append makes, raises the refusal of a labelled
+    block or of an addition with no room beside the pointer, and `_archive_request`
+    those of the archive the plan asks for: a token that reads below the namespace, a
+    slice over `context_offload_max_bytes` and, under the Postgres authority, a summary
+    Postgres cannot store."""
     try:
-        planned()
-    except HTTPException:
+        archived_slice, _tail, summary = planned()
+        _archive_request(input, archived_slice, summary, input.ttl_seconds)
+    except (HTTPException, AuthInsufficientError, ValidationError):
         return ""
     return _COMPACT_REMEDY
 
@@ -955,18 +980,13 @@ async def _offload_slice(
     """Serialize the expiry decision and write across blocks sharing an archive.
 
     The block lease or row transaction is already released. This separate lease uses
-    KeeperMap or Postgres rows and covers only the content key in this namespace.
+    KeeperMap or Postgres rows and covers only the content key in this namespace. An
+    archive refused before any write (`_archive_request`) takes no lease.
     """
-    if request_narrowed():
-        raise AuthInsufficientError(
-            "Working memory compaction requires a namespace-scoped token to recover "
-            "archived text with context.fetch."
-        )
-    _, blob_key = context_offload.content_key(archived_slice, archive_user=input.user_id)
+    offload, blob_key = _archive_request(input, archived_slice, summary, ttl_seconds)
     key = json.dumps([input.org, input.namespace, blob_key], separators=(",", ":")).encode()
     name = "working_memory_archive/" + hashlib.sha256(key).hexdigest() + "/0"
-    identity = _row_identity(input)
-    request = ContextFetchInput(**identity, blob_key=blob_key)
+    request = ContextFetchInput(**_row_identity(input), blob_key=blob_key)
     ch = None if pg.enabled() else _lease_client(get_client())
     async with lease_writes.fenced_many([name], ch=ch, wait_s=_admission_wait_s()) as uncertain:
         with own_write_reads():
@@ -984,9 +1004,6 @@ async def _offload_slice(
                 response_pointer=_metadata_pointer(archived_slice, blob_key),
             )
 
-        offload = ContextOffloadInput(
-            **identity, content=archived_slice, summary=summary, ttl_seconds=ttl_seconds
-        )
         offload_out = await context_offload._write_offload(
             offload,
             archive=True,
@@ -1178,8 +1195,7 @@ async def handle_working_memory_append(
             )
 
         if input.on_overflow != "compact":
-            _trim_to_limit(content, char_limit, remedy=_compact_remedy(planned))
-            return content, char_limit
+            raise _over_limit(len(content), char_limit, remedy=_compact_remedy(input, planned))
         archived_slice, tail, eff_summary = planned()
 
         def rebuild(ptr: str) -> str:
