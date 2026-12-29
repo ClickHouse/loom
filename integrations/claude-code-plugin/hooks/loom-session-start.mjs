@@ -156,7 +156,7 @@ import {
   startPackBody,
   unfitBundleLine,
 } from "../lib/session-start.mjs";
-import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, writeCache } from "../lib/repo-scope.mjs";
+import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, missKey, writeCache } from "../lib/repo-scope.mjs";
 import { promptsGetPointers, setupNotice } from "../lib/agent-instructions.mjs";
 import {
   namespaceNotices,
@@ -967,7 +967,10 @@ async function savedBriefsLine(scope, token) {
  *  cache the shunt and the MCP headers helper read. A fork resolves to its
  *  upstream's index. Without a remote nothing is asked: `entry` is null. */
 async function lookupCheckout(token, root) {
-  const remotes = checkoutRemotes(root);
+  // A git call that failed or timed out names no remote either: one more read tells it from a
+  // checkout that has none.
+  let remotes = checkoutRemotes(root);
+  if (root && !remotes.length) remotes = checkoutRemotes(root);
   if (!remotes.length) return { root, remotes, entry: null, status: null };
   const serverUrl = resolveServerUrl();
   const post = (op, body, o) => postBounded(op, body, { ...o, serverUrl });
@@ -991,8 +994,9 @@ async function buildCodeBlock(scope, token, lookup, endpoint, project) {
   const { root, remotes, entry, status } = await lookup;
   if (!entry) {
     // No index can hold a checkout without a remote: the entry every other
-    // hook's lookup would write, so setup writes no block here either.
-    if (root) writeCache(root, { ts: Date.now(), indexed: false });
+    // hook's lookup would write, so setup writes no block here either. Its key is that of no
+    // remotes: a hook that reads one asks for itself.
+    if (root) writeCache(root, { ts: Date.now(), indexed: false, missKey: missKey(remotes) });
     const text = root
       ? "# Loom code index: this checkout has no git remote that names a repository, so no index was looked up.\n\n"
       : "# Loom code index: not inside a git checkout; set LOOM_CODE_REPO=<owner>/<name> " +

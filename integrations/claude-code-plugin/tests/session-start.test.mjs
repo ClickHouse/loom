@@ -77,6 +77,7 @@ import {
   headerCarries,
   lookupIndexedRepo,
   noteHeaderScope,
+  resolveIndexedRepo,
   writeCache,
 } from "../lib/repo-scope.mjs";
 import { readCache } from "../lib/repo-due.mjs";
@@ -1256,6 +1257,41 @@ for (const toolset of ["all", "core", "tracker"]) {
     assert.equal(/the Stop hook records this conversation/.test(out), toolset === "all");
   });
 }
+
+/** The environment of a hook whose first `times` reads of the remotes fail, as a git call that timed out does. */
+function failedRemoteReads(home, times) {
+  const preload = path.join(home, "remotes.cjs");
+  fs.writeFileSync(
+    preload,
+    `const cp = require("node:child_process");
+let left = ${times};
+const { execFileSync } = cp;
+cp.execFileSync = (file, args, options) => {
+  if (args.join(" ") === "remote -v" && left-- > 0) throw new Error("ETIMEDOUT");
+  return execFileSync(file, args, options);
+};
+require("node:module").syncBuiltinESMExports();
+`,
+  );
+  return { NODE_OPTIONS: `--require ${preload}` };
+}
+
+test("a failed read of the remotes is no checkout without one: the start reads them again, and no hook trusts its miss", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url) };
+  const once = checkout(t);
+  const out = await startSession(loom.url, once.dir, once.home, {
+    env: { ...env, ...failedRemoteReads(once.home, 1) },
+  });
+  assert.match(out, new RegExp(SCOPE_OWN));
+  // Both reads failed: the next hook reads the remote and asks for the checkout itself.
+  const twice = checkout(t);
+  await startSession(loom.url, twice.dir, twice.home, { env: { ...env, ...failedRemoteReads(twice.home, 2) } });
+  const post = async (op) => (op === "code.repos" ? REPOS : {});
+  const asked = { env: {}, tmp: twice.home, serverUrl: loom.url, token: TOKEN, post };
+  assert.equal((await resolveIndexedRepo(twice.dir, asked)).indexed, true);
+});
 
 test("explicit endpoints without known plugin-profile coding instructions keep the routing", async (t) => {
   const { home, dir } = checkout(t);
