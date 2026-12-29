@@ -107,6 +107,7 @@ from tests.integration._resources import (
     past_rate_limit,
     past_rate_limit_sync,
     protect_from_agents,
+    public_grants_on,
     register_rows,
     seed_grants,
     unique_org,
@@ -18949,8 +18950,9 @@ def test_delegated_reach_of_a_public_grant_stops_at_its_collection(
         assert r.status_code == 200, r.text[:300]
 
     async def opened() -> None:
-        # The row a confirmed public share writes, and the watermark move that drops every
-        # process's cached grants of the org.
+        # The org's public grants on, the row a confirmed public share writes, and the
+        # watermark move that drops every process's cached grants of the org.
+        await public_grants_on(get_client(), org)
         await grant_rows(get_client(), [_grant_row(org, top, "public", "viewer", by=maker)])
         await grant_cache.changed(org)
 

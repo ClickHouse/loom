@@ -1815,10 +1815,44 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   not listed. `losing_reach_truncated` is true past 200, or when a collection above that
   you cannot see grants someone not listed. `decisions` counts the decisions mined from
   the copies that only they support: `move` those a person confirmed, pinned or edited,
-  or whose outcome was recorded, which the switch keeps, and `retire` the unreviewed
-  ones. `loom knowledge source assign --dry-run` prints who loses reach and the `move`
-  count as `Loses reach:` and `Decisions kept:` lines, and the dashboard's review shows
-  them before the save.
+  or whose outcome was recorded, and `retire` the unreviewed ones.
+  `loom knowledge source assign --dry-run` prints who loses reach and the `move` count as
+  `Loses reach:` and `Decisions kept:` lines, and the dashboard's review shows them before
+  the save. Once the switch is stored, the unreviewed ones are removed and mined again
+  from the mirror's copies. An unreviewed decision another source also supports is
+  removed too when it holds words only this source's documents gave (a version no other
+  source supports, or one this source's document wrote), and the other source's
+  documents are mined again, within its budget, to state it from their own words; the
+  answer's `degraded` counts those the switch could not ask (`documents_unasked`), whose
+  decision comes back at their next change. Each kept
+  decision is split by version: a version only the source's documents support moves to
+  a decision only each document's readers see, and one another source
+  also supports stays, stated again from that source's words when the source's document
+  gave its text; a version that cannot be stated again (no person of that source was told
+  a model reads it, or the switch reached its cap) moves too. `decisions.affected` lists
+  at most 100 of the kept decisions with a version that moves or is stated again, each
+  with the record ids of its versions that move (`moving`), stay (`staying`) and are
+  stated again (`rederive`), and `affected_total` counts them all. A decision the split
+  leaves because it changed while its copies were made or the store was busy is split
+  again before the copies the switch retires are removed; meanwhile the source sends
+  nothing to the mirror and another switch of it answers `SOURCE_RETIRING`. One a rerun
+  cannot split, because a writer's own edit through `memory.update_by_id` would be lost,
+  its copy's key holds another decision or the extractor holds no record of its
+  versions, does not hold the copies: the answer's `decisions_left` note names it, by
+  reason (`edited: <key>; refused: <key>; unread: <key>`). Once nothing a rerun may
+  split is left, or after a day, the copies go. A split still owed
+  then is run again by the worker that retires copies until it leaves nothing, once an
+  hour while all it leaves waits for a person, and a decision left for a person stays
+  readable to the whole collection until a run splits it: that worker's status counts
+  those its passes leave (`narrowed_for_a_person` in the `counts` of
+  `GET /v1/admin/workers.status`, which `loom workers status` and the
+  dashboard's Health page show). The Review queue lists a decision whose
+  kept version was stated again as `returned` until a person confirms it, naming who had
+  confirmed that version
+  ([narrowing a source](../architecture/decision-lineage.md#narrowing-a-source)).
+  `loom knowledge source assign --access mirrored` previews first: when the switch would
+  move or state again versions of kept decisions it lists them, changes nothing and exits
+  2, and `--move-decisions` applies it.
 - **To `namespace` (widening)** lets every reader of the namespace read the copies, so
   it needs a confirmed preview. The preview answers `switch: widen`, the `copies` the
   source holds, of those the `access_stale` ones, the people who then read them through
@@ -4253,6 +4287,15 @@ store, can still be read by every reader of its collection. A person adds it tha
 after confirming what it exposes and how many people read it, and a grant that adds
 readers later renews that confirmation.
 
+Read collection-wide, these sources take the acknowledgement: a shared drive or page
+store, a code host source that reads private repositories
+(`private_repositories_attested`), a mail source on any engine, a worker source that runs
+a mapped spec, and a worker, push or table source that declares `upstream_rights:
+per_item` or whose table profile reads none of the table's access columns (`acl_columns:
+ignore`). A chat source of public channels, a sitemap, a code host source of public
+repositories alone, and a worker, push or table source that declares `upstream_rights:
+none` take none.
+
 A dry run of `knowledge.source.add` (the dashboard's **Check**) answers `paths`, the Who
 reads offers the add takes as `access`, each with `needs_ack`: `namespace` (the column's
 "Collection-wide"), `mirrored` ("Per item") where the kind keeps each item's permission
@@ -4274,19 +4317,71 @@ dry run's `ack_hash`; without it the add is refused 422 `acknowledgement_require
 (`knowledge.source.worker_assign`), and a push or table source, declares its
 upstream's rights in `upstream_rights`: `per_item`, which then needs the acknowledgement
 too, or `none`. One that reads mail needs it whatever it declares, from the assignment
-that adds the mailboxes. A person's assignment without a declaration is refused 422
-`upstream_rights_missing`. An agent's, a service account's or a bot's add or assignment is
-stored due and withheld at once, until a person acknowledges or declares it (`applied`
-names `collection_wide_ack` with `acknowledgement_due`, or `upstream_rights` with
-`declaration_due`), though a shared `notion` add from any caller still names its path
-([a shared page store's paths](#a-shared-page-stores-paths)). Until every live process
-runs the build that keeps acknowledgements, an add or assignment without a valid hash or
-declaration is stored due with no deadline ([the grace
-period](#the-grace-period-of-a-due-source)), and refused for nobody, except that a shared
-`notion` add that names no path is still refused 422 `permission_path_missing`. While the
-versions the live processes run cannot be read, an add or assignment without them, from
-any caller, is refused with a retryable 503 `BACKEND_UNAVAILABLE` (`fleet_unread`), and
-nothing is written; a person's with the valid hash and the declaration it needs is not.
+that adds the mailboxes. A worker source that runs a mapped spec (reader `mcp_mapped` or
+`http_mapped`) needs it whatever its upstream keeps and declares nothing: an assignment
+that sends `upstream_rights` stores none and names it in `applied` with reason
+`mapped_spec`, and an update that sends it is refused 422 `upstream_rights`. A person's
+assignment without a declaration is refused 422 `upstream_rights_missing`. An agent's, a
+service account's or a bot's add or assignment is stored due and withheld at once,
+until a person acknowledges or declares it (`applied` names `collection_wide_ack` with
+`acknowledgement_due`, or `upstream_rights` with `declaration_due`), though a shared
+`notion` add from any caller still names its path ([a shared page store's
+paths](#a-shared-page-stores-paths)). Until every live process runs the build that keeps
+acknowledgements, an add or assignment without a valid hash or declaration is stored due
+with no deadline ([the grace period](#the-grace-period-of-a-due-source)), and refused for
+nobody, except that a shared `notion` add that names no path is still refused 422
+`permission_path_missing`. While the versions the live processes run cannot be read, an
+add or assignment without them, from any caller, is refused with a retryable 503
+`BACKEND_UNAVAILABLE` (`fleet_unread`), and nothing is written; a person's with the valid
+hash and the declaration it needs is not.
+
+A table source's worker reports with each commit of a turn what its profile does with the
+table's access columns ([the table
+profile](../guides/document-worker-as-a-service.md#the-table-profile)), and the server
+keeps it on the source's card. A turn whose profile reads none of them says so in a commit
+before its first upload, and from that commit a collection-wide source no person
+acknowledged is withheld, with no grace period, whatever it declared, until a person
+acknowledges it, so none of the turn's copies reaches every reader first; a value the
+server does not know counts as reading none, and an empty one reports nothing. A later
+turn whose profile reads them again leaves the source withheld until a person acknowledges
+it or, where it declares `none` and reads no mail, declares `none` again. Until every live
+process runs the build that keeps acknowledgements, the source is due with no deadline
+instead; after that the stamp pass gives it the grace period's deadline from its card, and
+its worker's next such commit withholds it. While the versions the live processes run
+cannot be read, that commit is refused with a retryable 503 `BACKEND_UNAVAILABLE`
+(`fleet_unread`) and nothing is written. A card that cannot be read refuses the commit
+that would record it, and the registrations and declarations that read it, so no decision
+is made without it. A turn from a worker that reports nothing, such as one of an older
+build, leaves the card as it is: the card keeps what a worker last recorded there, and a
+source whose card records nothing is decided by its declaration. A source withheld for
+ignored access columns that declares `none` and reads no mail takes no acknowledgement
+once a later turn reads them again: its `access_rule.acknowledgement_needed` is false, and
+its update's dry run, and so its card's **Renew**, answers 422 `nothing_to_preview`, which
+the card words as nothing to acknowledge. Only a person ends that withhold: a person with
+the admin role declares `none` again, as the card's banner then says,
+`loom knowledge source update --namespace <ns> --name <source> --upstream-rights none`, or
+the person who assigned it sends its assignment again over HTTP (anyone else's assignment
+is refused 403 `SOURCE_MANAGED_BY_REGISTRANT`). The same assignment sent again by a bot, a
+service account or an agent over MCP is applied and leaves the source withheld.
+
+No acknowledgement can be given ahead of that first report to a table source that declares
+`none`, since until then it takes none: its update's dry run answers 422
+`nothing_to_preview`, a hash sent answers 422 `nothing_to_acknowledge`, and its card
+offers no **Renew**. So once its worker runs a build that reports the access columns, such
+a source whose profile reads none of them is withheld from that worker's first commit
+until a person with the admin role acknowledges it with **Renew** on its card.
+`loom worklist --namespace <ns> --kind acknowledgement_due` lists it, as does the
+dashboard's Worklist card, and its card's banner says it is withheld. A source whose table
+holds access columns can instead be declared `per_item` beforehand, which stores the
+acknowledgement with the declaration, so the first report withholds nothing: a person with
+the admin role runs
+`loom knowledge source update --namespace <ns> --name <source> --upstream-rights per_item --dry-run`,
+then the same command without `--dry-run` and with `--collection-wide-ack` and the printed
+hash (a service account's token is refused 403 `person_only`). A person who assigned the
+source can instead declare it in its **Edit assignment**, whose review asks for the
+acknowledgement and whose save stores it; an assignment by a bot or a service account
+stores none, so one that declares `per_item` leaves the source withheld until a person
+acknowledges it.
 
 `access_rule` of a collection-wide source a person acknowledged carries `acknowledged_at`
 and `reader_count`, and the Library's Who reads column reads "Collection-wide · 12 readers
@@ -4295,31 +4390,49 @@ collection-wide source takes an acknowledgement and where it stands: `ok`, `ack_
 held, or a grant widened it since), `declaration_due` (a worker source without
 `upstream_rights`) or `withheld` (past the deadline of either); it is absent for a source
 that takes none. `acknowledgement_due_at` carries the deadline of a source that is not
-`ok`, and for a worker source `upstream_rights` and `upstream_rights_at` carry its
-declaration and when it was made. List and inspect also say who made it, in
-`upstream_rights_by`, as the audit row of the update or assignment that stored it names
-the caller (absent when that row cannot be read, as after `LOOM_RETENTION_AUDIT_LOG_DAYS`
-ages it out; a read of the audit log that fails also names `declarers_unread` in
-`degraded`), and the card shows the declaration with who made it and when. They say,
-in `public_grant`, whether a `public` grant on the source's own collection opens it, and
-the column and the card then name that grant in place of the count. A `public` grant on a
-collection above opens only that collection, so it changes nothing here. The source card's
-Access section shows the row for a source that takes an acknowledgement and, to an admin,
-**Renew**: a dry run of `knowledge.source.update` answers the source's `exposure`,
-`reader_count` and `ack_hash` now, and an update that sends `collection_wide_ack` stores
-the acknowledgement at that count. Only a person over HTTP acknowledges (403 `person_only`
-otherwise). An update takes no `access`, so it never widens a source. The hash binds the
-roots the source exposes, so an assignment that adds an item to an acknowledged source asks
-again, as the first one did (a person's call without the preview's `ack_hash` is refused
-422 `acknowledgement_required`, a bot's is stored withheld), and an update that adds an
-item naming a new root withholds the source until the card's Renew. Until every live
-process runs the build that keeps acknowledgements, both store the source due with no
-deadline instead and drop the acknowledgement it outgrew ([the grace
-period](#the-grace-period-of-a-due-source)). Removing items keeps the
-acknowledgement. `upstream_rights`
-sent to a source not assigned to a worker is refused 422 `upstream_rights`, a dry run's
-too. A declaration of `none` that leaves the source needing no acknowledgement drops the
-one it held, and so does an assignment that removes its mail or narrows it to `mirrored`.
+`ok`, `acknowledgement_needed` whether it needs the acknowledgement as it stands (false
+only for a worker source that needs it for none of its declaration, a mapped spec or its
+card's mail or ignored access columns: one that lacks nothing but a declaration, and one
+whose due stamp nothing needs now, which only a declaration of `none` or a person's
+assignment ends; absent for a worker source whose card could not be read, with
+`cards_unread` in `degraded`), and for a worker source `upstream_rights` and
+`upstream_rights_at` carry its declaration and when it was made.
+List and inspect also say who made it, in `upstream_rights_by`, as the audit row of the
+update or assignment that stored it names the caller (absent when that row cannot be read,
+as after `LOOM_RETENTION_AUDIT_LOG_DAYS` ages it out; a read of the audit log that fails
+also names `declarers_unread` in `degraded`), and the card shows the declaration with who
+made it and when. They say, in `public_grant`, whether a `public` grant on the source's
+own collection opens it, and the column and the card then name that grant in place of the
+count. A `public` grant on a collection above opens only that collection, so it changes
+nothing here. The source card's Access section shows the row for a source that takes an
+acknowledgement and, to an admin, **Renew**: a dry run of `knowledge.source.update`
+answers the source's `exposure`, `reader_count` and `ack_hash` now, and an update that
+sends `collection_wide_ack` stores the acknowledgement at that count. Only a person over
+HTTP acknowledges (403 `person_only` otherwise). An update takes no `access`, so it never
+widens a source. The hash binds the roots the source exposes, so an assignment that adds
+an item to an acknowledged source asks again, as the first one did (a person's call
+without the preview's `ack_hash` is refused 422 `acknowledgement_required`, a bot's is
+stored withheld), and an update that adds an item naming a new root withholds the source
+until the card's Renew. An update of a code host source that stores
+`private_repositories_attested` takes the acknowledgement too, since every reader of the
+collection then reads the private repositories: its dry run, sent with the attestation and
+the items, answers `exposure`, `reader_count` and `ack_hash`, and the update that sends
+them with `collection_wide_ack` stores both. Such a call changes nothing but the source's
+items and kind options (422 `collection_wide_ack_alone` otherwise). A person's update
+without the hash is refused 422 `acknowledgement_required`, and one from a bot or a
+service token is stored withheld at once, with no grace period, its `applied` naming
+`collection_wide_ack` with `acknowledgement_due`. A hash sent with an update that makes no
+such change is refused 422 `nothing_to_acknowledge`. Until every live process runs the
+build that keeps acknowledgements, both store the source due with no deadline instead and
+drop the acknowledgement it outgrew ([the grace
+period](#the-grace-period-of-a-due-source)). Removing items keeps the acknowledgement.
+`upstream_rights` sent to a source not assigned to a worker is refused 422
+`upstream_rights`, a dry run's too. A declaration of `none` that leaves the source needing
+no acknowledgement drops the one it held and its due stamp, a person's act; an assignment
+that removes its mail, or narrows it to `mirrored`, drops both on a person's call, and the
+acknowledgement alone on a bot's, a service account's or an agent's, which keeps the due
+stamp. The stamp withholds nothing while the source is mirrored, and a later switch back
+to `namespace` finds it, so the source is withheld again until a person acts.
 
 A grant that adds a reader to a source and would raise its readers past the count its
 acknowledgement names renews it in the same call. The readers of an `everyone` grant and
@@ -4352,15 +4465,20 @@ In the CLI, `loom knowledge source add --dry-run` and `assign --dry-run` print t
 and the hash, and `--collection-wide-ack <hash>` sends it. `assign --upstream-rights`
 declares the upstream (`per_item` or `none`). On a stored source,
 `loom knowledge source update --namespace <ns> --name <source> --dry-run` prints the hash
-and `--collection-wide-ack <hash>` renews it. In the dashboard, Add a source shows Who
-reads after **Check**, with the acknowledgement for a pick that needs it. Its
-worker-subject form, and Edit the assignment on a switch to everyone in the namespace, ask
-for the upstream's rights, and after the review for the acknowledgement when the
-declaration or the source's mail needs one. A member add, a grant or an approval that
-needs a renewal asks for it in its own confirm (**Renew and add**, **Renew and grant**,
-**Renew and approve**). A recording source's Who reads is in its form and sets its
-audience: Per item reads "Only attendees" and sets `participants`, Collection-wide sets
-`namespace`.
+and `--collection-wide-ack <hash>` renews it; beside `--private-repositories-attested` and
+the items, the two flags preview and send the acknowledgement that statement takes. In
+the dashboard, Add a source shows Who reads after **Check**, with the acknowledgement for
+a pick that needs it, a code host source's when its check found private repositories.
+Its worker-subject form, and Edit the assignment on a switch to everyone in the
+namespace, ask for the upstream's rights, except of a source that runs a mapped spec,
+and after the review for the acknowledgement when the declaration, the source's mail or
+its mapped spec needs one. The source card offers **Renew** to a withheld source that
+runs a mapped spec, which declares nothing. Edit items of a code host source asks, after
+the statement for private repositories, for the acknowledgement they take (**Acknowledge
+and save**). A member add, a grant or an approval that needs a renewal asks for it in its
+own confirm (**Renew and add**, **Renew and grant**, **Renew and approve**). A recording
+source's Who reads is in its form and sets its audience: Per item reads "Only attendees"
+and sets `participants`, Collection-wide sets `namespace`.
 
 #### The grace period of a due source
 
@@ -5296,7 +5414,11 @@ periodic one, or `sync_now` with `full`). The count is of the new files the turn
 try, so it includes any that might never be written (a format no extractor reads), and
 only a turn that lists them notes it, so a clean status between full listings does not
 mean every file is in. The turn reads the stored copies in pages by address, so a source
-over the bound (a lowered setting) still compares every file and retires as usual.
+over the bound (a lowered setting) still compares every file and retires as usual. In a
+content namespace a source's documents have no such bound, its org's quotas holding them
+([content shards](../architecture/content-shards.md#quotas)), though a Notion workspace
+source still records at most that many page ids in its sync state, and a Slack source keeps
+at most that many of the bot threads it left out.
 
 Trouble with one file is that file's:
 
@@ -7303,23 +7425,25 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   a quota of 0), and on a priced remote route their cost at
   `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`, which only the hours that route takes incur:
   a source whose audio goes to a local route and whose video to a priced remote one pays
-  for its video alone. `route` says where the media goes: `local`, `remote`, `unpriced`
-  (a remote route with no price takes some of it, and the files it takes are not
-  transcribed: their jobs end `stt_unpriced`), `none` (no route takes it, or not every
-  Loom process transcribes a source's media yet) or `unread` (the route's capabilities,
-  or the deployment's processes, could not be read). The count runs within what is left
-  of the probe's time bound and starts from what the probe read. Only the media a local
-  or priced remote route takes counts: a file or meeting no route takes, or that goes to
-  a remote route with no price, counts nothing, so a source whose audio goes to a local
-  route and whose video to an unpriced remote one answers `unpriced` and counts its audio
-  alone (every file counts when the route was not read). `untranscribed` names each media
-  kind the source includes no file of which is transcribed, with why: `no_route` (no
-  route takes it; a turn counts each item `no_extractor`) or `unpriced` (a remote route
-  with no price takes it). A source whose audio goes to a local route and whose video to
-  none answers `local` and names `video`; a kind some of whose media types a route
-  transcribes is not named, and no kind is named when the route was not read, nor on
-  `none` before every Loom process transcribes a source's media, when a turn counts each
-  item `skipped`. A source none of whose files is transcribed reads no listing. A Drive
+  for its video alone, and answers `partly_local: true`, so the cost line says it covers
+  the hours the remote transcriber takes. `route` says where the media goes: `local`,
+  `remote`, `unpriced` (a remote route with no price takes some of it, and the files it
+  takes are not transcribed: their jobs end `stt_unpriced`), `none` (no route takes it, or
+  not every Loom process transcribes a source's media yet) or `unread` (the route's
+  capabilities, or the deployment's processes, could not be read). The count runs within
+  what is left of the probe's time bound and starts from what the probe read. Only the
+  media a local or priced remote route takes counts: a file or meeting no route takes, or
+  that goes to a remote route with no price, counts nothing, so a source whose audio goes
+  to a local route and whose video to an unpriced remote one answers `unpriced` and counts
+  its audio alone (every file counts when the route was not read). `untranscribed` names
+  each media kind the source includes no file of which is transcribed, with why:
+  `no_route` (no route takes it; a turn counts each item `no_extractor`) or `unpriced` (a
+  remote route with no price takes it). A source whose audio goes to a local route and
+  whose video to none answers `local` and names `video`; a kind some of whose media types
+  a route transcribes is not named, and no kind is named when the route was not read, nor
+  on `none` before every Loom process transcribes a source's media, when no route is read:
+  a turn then counts an item a route takes `skipped`, and one no route takes
+  `no_extractor`. A source none of whose files is transcribed reads no listing. A Drive
   file counts its video length, else its size at 128 kbit/s (`estimated`); a file the
   source's retention or an exclusion rule keeps out of its turns counts nothing (a dry
   run of the add judges by the retention and rules it sets), and so does a file or
@@ -7371,13 +7495,14 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   the answer, `loom knowledge source check` after its text, and the dashboard under the
   check's result, a quota of 0 or a quota the window passes as a warning. On `none` a
   warning stands in place of the hours: that no transcriber serves audio or video or,
-  when no kind is named, that not every Loom process transcribes a source's media yet. Otherwise there is one
-  warning for each reason `untranscribed` gives ("Video files are not transcribed: no
-  transcriber on this deployment takes them, ..."), and on `unpriced` with no kind named
-  `unpriced` one that the files the remote route takes are not transcribed; these come
-  before the hours of the rest, or stand alone when no file was counted. With no file
-  counted at a daily quota of 0, a warning that the namespace transcribes nothing until
-  the quota is raised stands in place of the hours.
+  when no kind is named, that not every Loom process transcribes a source's media yet, so
+  nothing is transcribed for now and a later dry run or check names any kind no
+  transcriber takes. Otherwise there is one warning for each reason `untranscribed` gives
+  ("Video files are not transcribed: no transcriber on this deployment takes them, ..."),
+  and on `unpriced` with no kind named `unpriced` one that the files the remote route
+  takes are not transcribed; these come before the hours of the rest, or stand alone when
+  no file was counted. With no file counted at a daily quota of 0, a warning that the
+  namespace transcribes nothing until the quota is raised stands in place of the hours.
 
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
 recording files, and with `include_turns: true` a page of at most 200 turns and a
@@ -7445,11 +7570,11 @@ asks Zoom about each stored transcript and removes those Zoom deleted
 ([below](#following-zooms-deletions)). Zoom lists only recent meetings, so absence from a
 listing is not deletion. Without it, a recording's document goes with
 `remove(delete_documents=true)` or `knowledge.delete`; while the store still lists it, a
-full listing writes it again. At `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` a source holds
-back every new recording until the setting is raised or some of its documents are
-deleted. A recording source's [retention](#retention-of-a-source) counts from each
-meeting's start: a transcript past it is deleted for good, and a listing that still has
-the recording never fetches it again.
+full listing writes it again. Outside a content namespace, at
+`LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` a source holds back every new recording until the
+setting is raised or some of its documents are deleted. A recording source's
+[retention](#retention-of-a-source) counts from each meeting's start: a transcript past it
+is deleted for good, and a listing that still has the recording never fetches it again.
 
 Speaker names are text of the transcript like any other, under the same rules as every
 document: the document is written as the sync worker with `user_id` `-`, so a

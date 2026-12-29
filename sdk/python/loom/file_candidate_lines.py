@@ -17,12 +17,30 @@ from loom.file_selection import (
     _ONE_LOCATION,
     _OTHER_INTENT,
     _OTHER_OWNER,
+    LinkedPair,
     _file_match,
     _locations,
     _requested_count,
 )
 from loom.file_sources import _FILE_BYTES, _claimed, _digest
 from loom.pointers import _TEST_PATH
+
+
+def verified_pair(
+    paths: tuple[str, str],
+    docs: tuple[terms.Document, ...],
+    texts: Mapping[str, str],
+    openings: dict[str, dict[str, Any]],
+) -> dict[str, str]:
+    """Keep a two-file parse inside one source budget and one line numbering scheme."""
+    checked = _verified(paths, docs, texts, openings)
+    if (
+        len(checked) != 2
+        or sum(len(s.encode()) for s in checked.values()) > _FILE_BYTES
+        or any("\r" in s.replace("\r\n", "") for s in checked.values())
+    ):
+        return {}
+    return checked
 
 
 def _test_candidates(
@@ -143,11 +161,35 @@ def _lines(
     return tuple(sorted(chosen))
 
 
+def _vector_head(openings: dict[str, dict[str, Any]]) -> tuple[str, int]:
+    # Use the first search result, before filtering out tests and documents.
+    path = next(iter(openings), "")
+    row = openings.get(path, {})
+    if (
+        row.get("via") != "both"
+        or type(row.get("lexical_rank")) is not int
+        or row["lexical_rank"] < 1
+        or type(row.get("vector_rank")) is not int
+        or row["vector_rank"] != 1
+        or any(r.get("vector_rank") == 1 for p, r in openings.items() if p != path)
+    ):
+        return "", 0
+    # Require a visible line before taking a slot. The full text must
+    # still agree with the opening before this number can be returned.
+    for row_text in row["body"].removesuffix("\n").split("\n"):
+        n, _, raw = row_text.partition("\t")
+        line = raw.strip()
+        if line.replace("\t", " ").isprintable() and 3 <= len(line.encode()) <= 124:
+            return path, int(n)
+    return "", 0
+
+
 def _compare(
     request: file_linked_preview.Assessment,
     matches: list[passages.Match],
     *,
     compound: bool,
+    vector_head: str = "",
 ) -> tuple[list[passages.Match], str]:
     query, sources, preview = request.query, request.sources, request.preview
     if all(_TEST_PATH.search(p) for p in preview):
@@ -167,6 +209,18 @@ def _compare(
         or not lead.literals
         or lead.score == matches[1].score
     ):
+        # Local words can miss the operation that led both search and the vector leg.
+        # Keep it for inspection without breaking a tie at the new cutoff.
+        if (
+            not compound
+            and len(selected) == 3
+            and vector_head in preview
+            and all(m.path != vector_head for m in selected)
+            and (head := next((m for m in matches if m.path == vector_head), None))
+            and head.windows
+            and (retained := _candidates(matches, preview, limit=2))
+        ):
+            return [*retained, head], ""
         return selected, ""
 
     # A quoted diagnostic can outrank the operation that raised it.
@@ -218,7 +272,9 @@ def suggest(
     request: file_linked_preview.Assessment,
     texts: Mapping[str, str],
     openings: dict[str, dict[str, Any]],
-) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    *,
+    pair_first: bool = False,
+) -> LinkedPair | tuple[tuple[str, tuple[int, ...]], ...]:
     query, sources, preview = request.query, request.sources, request.preview
     context, _, question = query.rpartition(". ")
     compound = len(list(passages._ASK.finditer(query))) > 1
@@ -259,7 +315,8 @@ def suggest(
     matches = request.matches
     if not matches:
         return ()
-    selected, code_path = _compare(request, matches, compound=compound)
+    leader, opening_line = _vector_head(openings) if not compound else ("", 0)
+    selected, code_path = _compare(request, matches, compound=compound, vector_head=leader)
     if questions and not selected and len(preview) == 1:
         from loom import file_field_comparison
 
@@ -274,7 +331,18 @@ def suggest(
         if not _supports_both(questions, documents):
             return ()
         verified = _verified(field.paths, docs, texts, openings)
-        return file_field_comparison.suggest(sources, field, verified)
+        evidence = file_field_comparison.suggest(sources, field, verified)
+        if (
+            pair_first
+            and evidence
+            and (
+                pair := file_field_comparison.method_pair(
+                    sources.catalog, field, verified, visible["kind"], visible["body"]
+                )
+            )
+        ):
+            return pair
+        return evidence
     paths = tuple(m.path for m in selected)
     if len(paths) < 2 or not _locations(query, paths):
         return ()
@@ -289,12 +357,14 @@ def suggest(
     checked = _verified(paths, docs, texts, openings)
     if not checked:
         return ()
-    result = []
+    result: list[tuple[str, tuple[int, ...]]] = []
     for match in selected:
         lines = checked[match.path].split("\n")
         numbers = _lines(
             match, lines, weights, by_path[match.path] if match.path == code_path else None
         )
+        if not numbers and len(result) == 2 and not code_path and match.path == leader:
+            numbers = (opening_line,)
         if not numbers:
             return ()
         result.append((match.path, numbers))

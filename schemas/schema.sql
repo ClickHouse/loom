@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 372 tables + 8 views + 29 materialized views.
+-- Counts: 373 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (372)
+-- Tables (373)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -4925,7 +4925,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
     `deletion_lag_action` LowCardinality(String) DEFAULT 'flag',
     `owner_webhook` String DEFAULT '',
     `derived` Bool DEFAULT false,
-    `mail` String DEFAULT ''
+    `mail` String DEFAULT '',
+    `acl_columns` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, card_key, source_id)
@@ -7773,6 +7774,20 @@ CREATE TABLE IF NOT EXISTS loom.org_model_calls
     `updated_at` DateTime64(3, 'UTC'),
     `locked` UInt8,
     `locked_by` String,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY org
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.org_public_grants
+CREATE TABLE IF NOT EXISTS loom.org_public_grants
+(
+    `org` String,
+    `enabled` UInt8,
+    `reason` String,
+    `updated_by` String,
+    `updated_at` DateTime64(3, 'UTC'),
     `version` UInt64
 )
 ENGINE = ReplacingMergeTree(version)

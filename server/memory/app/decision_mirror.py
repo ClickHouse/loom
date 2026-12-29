@@ -32,12 +32,15 @@ quadrupling it each time up to `MIRROR_FETCH_MAX` rows a page, in three reads on
 never a scan. A caller whose read plan binds no source reads no leg, and a leg under a
 plan whose read failed raises (`read_leg`) rather than answer an empty one, as does a
 check that counts (`admit` with `counting`, `counting_plan`, `counted_copies`,
-`counted_records`).
+`counted_records`). A list that reads the mirror only to admit its rows reads nothing for
+a request no per-item decision can be served to (`serves_items`), and its check raises
+the same way (`admit`'s `listing`).
 
 A per-item decision is served with the words of its governing item alone, the one document
 its check admitted: its outcome quote and check flags only when the quote was read said
 there, and a source's title, speaker, link and place in a recording only for a source
-there (`said_in_item`, `withhold_words`).
+there (`said_in_item`, `withhold_words`; `decision_trust.keep_item_words` for a read that
+serves its quote and its proposed revision).
 
 Every read made for that check runs as private work (`diagnostics.private_work`), its
 statements counted nowhere, so an answer that serves no per-item decision, its
@@ -52,6 +55,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Protocol
 
+from server.auth import namespace_labels, reach
 from server.core import per_item_scope, request_work
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
@@ -109,6 +113,18 @@ async def item_mirror(org: str, collection: str) -> str:
     return await mirrors.single_live_mirror(org, collection)
 
 
+async def collection_of(org: str, mirror: str) -> str:
+    """The collection `mirror` mirrors (`mirrors.home_of`; `mirror` itself for a namespace
+    that is no mirror), read once per request as private work: the review rights, the
+    trust fields and a read by id each judge a mirror's decisions by it."""
+    memo = request_work.memo("decision_mirror.collection_of")
+    if (org, mirror) not in memo:
+        with private_work():
+            memo[(org, mirror)] = await mirrors.home_of(org, mirror)
+    collection: str = memo[(org, mirror)]
+    return collection
+
+
 def governing_item(record: Mapping[str, Any]) -> str:
     """The address in the mirror of the item a per-item decision is read through: its
     record's `origin_item`. '' for a decision of the whole namespace and for an orphaned
@@ -143,11 +159,13 @@ def said_in_item(address: tuple[str, str] | None, mirror: str, item: str) -> boo
 
 
 def withhold_words(model: Any) -> None:
-    """Clear the outcome quote and the check flags `model` serves for a per-item decision
-    whose quote was not read said in its governing item (`said_in_item`), as a listing's
-    row, whose read reads no quoted document."""
+    """Clear the outcome quote, the other quotes beside it and the check flags `model`
+    serves for a per-item decision whose quote was not read said in its governing item
+    (`said_in_item`), as a listing's row, whose read reads no quoted document."""
     if getattr(model, "quote", None) is not None:
         model.quote = None
+    if getattr(model, "more_quotes_count", 0):
+        model.more_quotes_count, model.more_quotes = 0, []
     if getattr(model, "check_flags", None):
         model.check_flags = []
 
@@ -283,34 +301,70 @@ async def admit(
     records: Mapping[str, Mapping[str, Any]],
     *,
     counting: bool = False,
+    listing: bool = False,
 ) -> set[str]:
     """The keys of `records` (key -> its active record in `mirror`, the live mirror of
     `collection`) whose governing item's copy the caller's access list admits now, for the
     request's audience, from metadata alone: no text is read. None for a request the plan
     serves no copy (an audience, a request of no per-item scope), and none when the plan's
-    read failed, as every mirror read fails closed.
+    read failed, as every mirror read fails closed; the check of a list (`listing`) then
+    raises BackendUnavailableError instead, as `read_leg` does, so no list that left out
+    the decisions it could not check reads as one that holds none. Each item is checked
+    once per principal of the request (`namespace_labels.principal_memo`), under its
+    per-item scope and audience: the worklist's listers and a request's other reads judge
+    the same items, and a failed check is made again.
 
     The check itself marks nothing (`PerItemScope.checks_rows`) and its reads are counted
     nowhere (`_plan`): the request is marked as one that read a mirror
     (`request_work.mark_mirrored`) only once a key is admitted, so a refused or orphaned
     decision leaves the answer as a key nobody holds leaves it.
     `counting`: the check of a read that serves none of them and counts those admitted,
-    made whatever the request's per-item scope serves and marking nothing
+    made whatever the request's per-item scope serves, marking nothing and kept nowhere
     (`per_item_scope.checking_rows`). It raises BackendUnavailableError when the plan's
     read failed, before the check or during it: a count under it was never taken, so no
     caller may read it as a refusal."""
     items = _items(records)
     if not items:
         return set()
-    plan = await _plan(org, collection, counting=counting)
-    if plan is not None and _unread(plan) and counting:
-        raise _unchecked()
-    if plan is None or _unread(plan) or not plan.sources:
-        return set()
-    admitted = await _admitted(plan, collection, mirror, items, counting=counting)
-    if admitted is None and counting:
-        raise _unchecked()
-    return admitted or set()
+    if counting:
+        plan = await _plan(org, collection, counting=True)
+        if plan is not None and _unread(plan):
+            raise _unchecked()
+        if plan is None or not plan.sources:
+            return set()
+        admitted = await _admitted(plan, collection, mirror, items, counting=True)
+        if admitted is None:
+            raise _unchecked()
+        return admitted
+    known: dict[str, bool] = namespace_labels.principal_memo("decision_mirror.admit").setdefault(
+        (org, collection, mirror, namespace_labels.item_view(), reach.narrowed()), {}
+    )
+    asked = {key: item for key, item in items.items() if item not in known}
+    opened: set[str] = set()
+    if asked:
+        plan = await _plan(org, collection, counting=False)
+        if listing and plan is not None and _unread(plan):
+            raise _unchecked()
+        if plan is None or _unread(plan) or not plan.sources:
+            return set()
+        if (found := await _admitted(plan, collection, mirror, asked, counting=False)) is None:
+            if listing:
+                raise _unchecked()
+            return set()
+        known.update({item: key in found for key, item in asked.items()})
+        opened = found
+    judged = {key: item for key, item in items.items() if key not in asked and known[item]}
+    return opened | _marked(mirror, judged)
+
+
+def serves_items(collection: str) -> bool:
+    """Whether the request's own read may be admitted to any per-item decision of
+    `collection`, decided before any read as `admit` decides it (`_plan`,
+    `source_access.serves_copies`): a reader that reads the mirror only to admit its rows
+    reads nothing of it while this is false, so its answer is the same whatever the mirror
+    holds. False under an audience, under a scope that serves no per-item content and
+    outside a request."""
+    return source_access.serves_copies([collection])
 
 
 def _items(records: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
@@ -359,13 +413,18 @@ async def _admitted(
     keys = await _open_keys(plan, collection, mirror, items)
     if _unread(plan):
         return None
-    if counting:
-        return keys
-    if not (keys and request_work.mark_mirrored()):
+    return keys if counting else _marked(mirror, {key: items[key] for key in keys})
+
+
+def _marked(mirror: str, admitted: Mapping[str, str]) -> set[str]:
+    """The keys of `admitted` (key -> its governing item in `mirror`), each admitted by a
+    check that serves them: the request is marked once one is, and none is served outside
+    a request, where no answer can be marked."""
+    if not (admitted and request_work.mark_mirrored()):
         return set()
-    for key in keys:
-        request_work.note_served_item(mirror, items[key])
-    return keys
+    for item in admitted.values():
+        request_work.note_served_item(mirror, item)
+    return set(admitted)
 
 
 def leg_size(limit: int) -> int:
@@ -463,12 +522,16 @@ async def _records(org: str, mirror: str, keys: Sequence[str]) -> dict[str, dict
 class Leg[R]:
     """A bounded read of a collection's mirror in a listing's order (`read_leg`): its rows,
     whether more follow them, the keys of the per-item decisions among them the caller is
-    admitted to, and the plan that checked them, which a read past them reuses (`read_on`)."""
+    admitted to, the active record of each of those, and the plan that checked them, which
+    a read past them reuses (`read_on`)."""
 
     rows: Sequence[R] = ()
     full: bool = False
     admitted: frozenset[str] = frozenset()
     plan: ReadPlan | None = field(default=None, repr=False, compare=False)
+    records: Mapping[str, Mapping[str, Any]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
 
 def _unchecked() -> BackendUnavailableError:
@@ -543,13 +606,15 @@ async def _read_past[R](
     with private_work():
         rows = await read(size + 1)
     full, rows = len(rows) > size, rows[:size]
-    items = _items(await _records(org, mirror, [k for r in rows if (k := key_of(r))]))
+    records = await _records(org, mirror, [k for r in rows if (k := key_of(r))])
+    items = _items(records)
     admitted = (
         await _admitted(plan, collection, mirror, items, counting=counting) if items else set()
     )
     if admitted is None:
         raise _unchecked()
-    return Leg([*leg.rows, *rows], full, leg.admitted | admitted, plan)
+    held = {**leg.records, **{key: records[key] for key in admitted}}
+    return Leg([*leg.rows, *rows], full, leg.admitted | admitted, plan, held)
 
 
 async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] | None:
@@ -595,7 +660,7 @@ async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
 
     with private_work():
         for mirror in [n for n in await read_holders(org, memory_id) if is_mirror_name(n)]:
-            collection = await mirrors.home_of(org, mirror)
+            collection = await collection_of(org, mirror)
             if collection == mirror or await item_mirror(org, collection) != mirror:
                 continue
             if await one_reached_holder(org, [collection], Role.VIEWER):
@@ -716,5 +781,6 @@ __all__ = [
     "said_in_item",
     "served_address",
     "served_citation",
+    "serves_items",
     "withhold_words",
 ]

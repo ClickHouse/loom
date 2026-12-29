@@ -83,6 +83,7 @@ async def test_a_grant_whose_people_no_list_names_leaves_them_uncounted(
     assert await readers.people_reading(ORG, "team") is None
 
 
+@pytest.mark.usefixtures("public_grants_on")
 async def test_a_public_grant_counts_on_its_own_collection_alone(world: Grants) -> None:
     """The public reads the collection granted to it, never one under it
     (`sharing.reach_map`): its grant on the namespace leaves the readers uncounted, its

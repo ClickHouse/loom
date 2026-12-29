@@ -3,7 +3,11 @@ the other (`server/memory/app/decision_moves.py`): the read of the decisions a s
 documents hold edges to, the read of the keys whose copy already landed, the reads of what
 a move copies through a writer's own path (versions, embeddings, chunks, proposals), and
 the copies no other writer owns, each an `INSERT ... SELECT` of the source namespace's rows
-with the namespace replaced and every other column kept, the memory id among them.
+with the namespace replaced and every other column kept, the memory id among them; and,
+for a narrowing's copy of some versions into a new decision of the mirror, its review
+records under the copy's id and key, the reason and note kept only on a record about the
+copy's own versions, and the read of the key's versions that, with its records, tells a
+writer's own edit apart.
 
 Each copy reads its rows in an inner query, so the replaced namespace never stands in for
 the stored one in its filter, and is counted first: a copy whose insert wrote fewer rows
@@ -17,11 +21,12 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_rederive import PENDING as REDERIVE_PENDING
 from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_ROWS_SQL, SUPPORTING_STATES
+from server.memory.domain.redaction_lineage import REDACTED_VALUE, Version
 from server.memory.domain.set_chunk_session import set_chunk_session_id
 
 # not a setting: the decisions one source's documents hold edges to in one store; a store
@@ -47,6 +52,15 @@ ORDER BY memory_key
 LIMIT {{lim:UInt32}}"""
 _VERSIONS: Final = f"""
 SELECT version
+FROM loom.memory_versions FINAL
+WHERE {_OWN_KEY}
+ORDER BY version
+LIMIT {{lim:UInt32}}"""
+# Each of them with its content hash, whether a redaction replaced its text and the memory
+# id it is held under.
+_HISTORY: Final = f"""
+SELECT version, toStringCutToZero(content_sha256) AS sha, value = {{mark:String}} AS redacted,
+  toString(memory_id) AS mid
 FROM loom.memory_versions FINAL
 WHERE {_OWN_KEY}
 ORDER BY version
@@ -130,6 +144,26 @@ _REVIEWS: Final = _Copy(
     " WHERE org = {org:String} AND namespace = {to:String} AND memory_id IN {ids:Array(UUID)})",
     final=False,
 )
+# The reviewed content a review record's free text may speak of is the copy's own.
+_ABOUT_COPY: Final = (
+    "has({hashes:Array(String)}, sha256_before) AND has({hashes:Array(String)}, sha256_after)"
+)
+# Review records copied onto another decision of the target, one a narrowing wrote with a
+# copy of some of the reviewed versions: only those the copy holds no record of, each
+# whole, so withdraws and clears fold on the copy as on the decision, but with its reason
+# and note kept only on a record whose content before and after is the copy's, so text a
+# person wrote about another version never reaches the copy's readers.
+_REVIEWS_ONTO: Final = _Copy(
+    "loom.decision_reviews",
+    "org = {org:String} AND namespace = {ns:String} AND memory_id = toUUID({id:String})"
+    " AND review_id NOT IN (SELECT review_id FROM loom.decision_reviews"
+    " WHERE org = {org:String} AND namespace = {to:String}"
+    " AND memory_id = toUUID({to_id:String}))",
+    replace="{to:String} AS namespace, toUUID({to_id:String}) AS memory_id,"
+    f" {{to_key:String}} AS memory_key, if({_ABOUT_COPY}, reason, '') AS reason,"
+    f" if({_ABOUT_COPY}, note, '') AS note",
+    final=False,
+)
 # The edges, last, with the scope the moved records name.
 _EDGES: Final = _Copy(
     "loom.decision_sources",
@@ -161,11 +195,13 @@ async def source_keys(
     states: Collection[str],
     *,
     uri_suffix: str = "",
+    limit: int = SOURCE_KEYS_MAX,
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The keys of the extractor's decisions of `namespace` with an edge in one of `states`
     from a document of `source_name` in that namespace whose address ends in `uri_suffix`
-    (a mirrored source's id, by which a mirror's documents are its own)."""
+    (a mirrored source's id, by which a mirror's documents are its own), the first `limit`
+    by key."""
     rows = await (ch or _default_client()).query_all(
         _SOURCE_KEYS,
         {
@@ -174,7 +210,7 @@ async def source_keys(
             "name": source_name,
             "suffix": uri_suffix,
             "states": sorted(states),
-            "lim": SOURCE_KEYS_MAX,
+            "lim": limit,
         },
     )
     return [str(r["memory_key"]) for r in rows]
@@ -188,6 +224,35 @@ async def memory_versions(
         _VERSIONS, _params(org, namespace, memory_key) | {"lim": KEY_VERSIONS_MAX}
     )
     return [int(r["version"]) for r in rows]
+
+
+class KeyHistory(NamedTuple):
+    """Every version of a decision key ClickHouse holds, with its content hash, oldest
+    first; the versions whose text a redaction replaced; the memory ids they are held
+    under."""
+
+    versions: list[Version]
+    redacted: frozenset[int]
+    memory_ids: frozenset[str]
+
+
+async def key_history(
+    org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
+) -> KeyHistory:
+    """Every version of the extractor's key in `namespace` (`KeyHistory`). A key holding
+    more than `KEY_VERSIONS_MAX` versions raises: a version left out would go unjudged."""
+    params = _params(org, namespace, memory_key) | {
+        "mark": REDACTED_VALUE,
+        "lim": KEY_VERSIONS_MAX + 1,
+    }
+    rows = await (ch or _default_client()).query_all(_HISTORY, params)
+    if len(rows) > KEY_VERSIONS_MAX:
+        raise RuntimeError(f"decision {memory_key!r} holds more than {KEY_VERSIONS_MAX} versions")
+    return KeyHistory(
+        [Version(int(r["version"]), str(r["sha"])) for r in rows],
+        frozenset(int(r["version"]) for r in rows if r["redacted"]),
+        frozenset(str(r["mid"]) for r in rows),
+    )
 
 
 async def copied_keys(
@@ -289,15 +354,47 @@ async def copy_edges(
     return await _whole(ch or _default_client(), _EDGES, params)
 
 
+async def copy_reviews(
+    org: str,
+    memory_id: str,
+    *,
+    from_namespace: str,
+    to_namespace: str,
+    to_memory_id: str,
+    to_key: str,
+    hashes: Collection[str],
+    ch: _CHClient | None = None,
+) -> bool:
+    """The review records of the decision `memory_id` of `from_namespace`, again on the
+    decision `to_memory_id` at `to_key` of `to_namespace`, each review id once: a copy of
+    reviewed versions reads as the reviews left it. A record keeps its reason and note
+    only when the content it was made on and the content it left are both of `hashes`,
+    the copy's versions. Whether the insert wrote at least the records its count read,
+    True with none to copy."""
+    params = {
+        "org": org,
+        "ns": from_namespace,
+        "id": memory_id,
+        "to": to_namespace,
+        "to_id": to_memory_id,
+        "to_key": to_key,
+        "hashes": sorted(hashes),
+    }
+    return await _whole(ch or _default_client(), _REVIEWS_ONTO, params)
+
+
 __all__ = [
     "KEY_VERSIONS_MAX",
     "SOURCE_KEYS_MAX",
+    "KeyHistory",
     "chunk_rows",
     "copied_keys",
     "copy_edges",
+    "copy_reviews",
     "copy_rows",
     "embedding_rows",
     "insert_proposals",
+    "key_history",
     "memory_versions",
     "proposal_rows",
     "source_keys",

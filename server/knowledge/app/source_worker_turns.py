@@ -1603,10 +1603,11 @@ def _contract_report(
 ) -> dict[str, Any]:
     """The table contract a turn's last commit reports, stored with the profile it ran on
     and when, which the source shows while it stays assigned on that profile
-    (`sources._table_contract`); {} keeps what the last turn sent."""
+    (`sources._table_contract`); {} keeps what the last turn sent. Its `acl_columns` goes
+    to the source's card (`_acl_reported`)."""
     if not input.done or input.table_contract is None:
         return {}
-    reported = input.table_contract.model_dump()
+    reported = input.table_contract.model_dump(exclude={"acl_columns"})
     at = now.replace(microsecond=0).isoformat()
     return {"table_contract": {**reported, "profile_digest": profile_digest, "at": at}}
 
@@ -1722,9 +1723,10 @@ async def _commit(
         _refuse_absence_cut(
             turn, input, full=full, absent_before=state.absent_seen if same_turn else 0
         )
-        # Before anything is written: a card a later build wrote refuses the commit. A
-        # revoked one stores no evidence, so no mail read keeps its copies served.
-        mail_state = {} if revoked else await _mailboxes_reported(src, detail, input)
+        # Before anything is written: a card a later build wrote, or one that cannot be
+        # read, refuses the commit. A revoked one stores no evidence, so no mail read keeps
+        # its copies served.
+        mail_state = {} if revoked else await _card_reports(src, detail, input)
         whole = _whole_listing(turn, input, full=full)
         # Whether every copy the listing did not name was judged: a listing whose
         # absence check did not run, as one resumed from a checkpoint, judged none.
@@ -2106,6 +2108,29 @@ async def _mailboxes_reported(
         return {}
     entries = await mail_guard.reported(src, detail, input.mailbox_evidence, input.mailbox_members)
     return {} if entries is None else {mail_guard.STATE_KEY: entries}
+
+
+async def _card_reports(
+    src: KnowledgeSource, detail: Mapping[str, Any], input: KnowledgeSourceWorkerCommitInput
+) -> dict[str, Any]:
+    """What an unrevoked commit reports that the source's card decides, before any other
+    write: the mailbox entries of a mail source (`_mailboxes_reported`), which it answers,
+    then the table's access columns (`_acl_reported`), where a table that ignores them
+    withholds a source no person acknowledged."""
+    entries = await _mailboxes_reported(src, detail, input)
+    await _acl_reported(src, input)
+    return entries
+
+
+async def _acl_reported(src: KnowledgeSource, input: KnowledgeSourceWorkerCommitInput) -> None:
+    """What the commit's table contract says of the profile's access columns, recorded on
+    the source's card and stamping a source no person acknowledged due
+    (`collection_wide_ack.table_reported`); nothing for a commit that reports none, as an
+    older worker's or a reader without a table contract."""
+    contract = input.table_contract
+    if contract is None or contract.acl_columns is None:
+        return
+    await collection_wide_ack.table_reported(src, contract.acl_columns, done=input.done)
 
 
 def _unread(

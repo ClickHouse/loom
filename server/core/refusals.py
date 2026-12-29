@@ -252,6 +252,12 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         next_step="An admin of the collection who is also an org admin grants `public`.",
     ),
     *_rows(
+        "public_grants_off",
+        status=403,
+        code="AUTH_INSUFFICIENT",
+        next_step="An org admin turns the org's public grants on (`org.set_public_grants`).",
+    ),
+    *_rows(
         "alias_taken",
         status=409,
         code="PRECONDITION_FAILED",

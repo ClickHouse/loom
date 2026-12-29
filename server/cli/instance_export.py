@@ -13,6 +13,7 @@ the accounts table: it is written with owner-only permissions.
 
 from __future__ import annotations
 
+import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -713,17 +714,27 @@ async def _memories(
             for ns, stored in ((n, s) for n in names for s in (n, shadow_of(n))):
                 plain = await _plain_label_sets(ch, org, stored) if stored != ns else None
                 behind = 0
-                async for r in memory_heads(ch, org, stored):
+                history = w.with_memory_history and ns == stored
+                async for r in memory_heads(ch, org, stored, history=history):
                     if plain is not None and int(r.get("label_set_id") or 0) not in plain:
                         behind += 1
                         continue
-                    sink.write({"org": org, "namespace": ns, **snap.snapshot_fields(r, keep)})
+                    record = {"org": org, "namespace": ns, **snap.snapshot_fields(r, keep)}
+                    revisions = []
+                    if w.with_memory_history:
+                        if history and r["revised"]:
+                            revisions = await _revisions(ch, org, ns, r)
+                        record["revisions"] = revisions
+                    sink.write(record)
                     _count(counts, org, ns, "memories")
                     if not is_anonymous_user(user := str(r.get("user_id") or "")):
                         users.add((org, user))
-                    for col in ("verified_by", "locked_by"):
-                        if who := subject_of(str(r.get(col) or "")):
-                            actors.add((org, who))
+                    for entry in [r, *revisions]:
+                        for col in ("verified_by", "locked_by"):
+                            if who := subject_of(str(entry.get(col) or "")):
+                                actors.add((org, who))
+                    for _ in revisions:
+                        _count(counts, org, ns, "memory_revisions")
                     for name in _named(r):
                         named.setdefault(org, {}).setdefault(name, set()).add(ns)
                 if behind:
@@ -786,7 +797,9 @@ async def _labels(w: BundleWriter, named: Mapping[str, Mapping[str, set[str]]]) 
                 )
 
 
-async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, Any]]:
+async def memory_heads(
+    ch: Any, org: str, ns: str, *, history: bool = False
+) -> AsyncIterator[dict[str, Any]]:
     """A namespace's live heads: from the authority under Postgres (ClickHouse may lag a
     committed delete), one streamed read of ClickHouse otherwise."""
     from server.core import pg
@@ -804,14 +817,85 @@ async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, An
             if len(page) < PG_PAGE:
                 return
             after = identity_key(page[-1])
+    # A namespace scan identifies revised keys once. A key written just once needs
+    # neither a history read nor a refusal probe.
+    revised = ""
+    if history:
+        revised = (
+            "(agent, user_id, session_id, memory_key) IN ("
+            "SELECT agent, user_id, session_id, memory_key FROM loom.memory_versions "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "GROUP BY agent, user_id, session_id, memory_key HAVING count() > 1) AS revised, "
+        )
     async for r in stream_rows(
         ch,
-        f"SELECT toString(memory_id) AS memory_id, {SNAPSHOT_SELECT} FROM loom.memory FINAL "
+        f"SELECT {revised}toString(memory_id) AS memory_id, {SNAPSHOT_SELECT} "
+        "FROM loom.memory FINAL "
         f"{usage_join('namespace')} "
         "WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
         {"org": org, "ns": ns},
     ):
         yield r
+
+
+async def _revisions(ch: Any, org: str, ns: str, head: dict[str, Any]) -> list[dict[str, Any]]:
+    """The readable revisions of the current life of one unlabelled key, newest first.
+    Stop at a gap so a read at a withheld version cannot fall through to an older value."""
+    from server.core.datetimes import as_aware_utc
+    from server.identity.api.models import _SnapshotMemoryRow
+    from server.memory.app import past_time, snapshot_rows
+    from server.memory.store.history import HistoryVersion
+    from server.memory.store.rows import key_in_namespace
+
+    if label_scope.is_labelled(head) or head.get("redacted_at"):
+        return []
+    started = int(time.time())
+    fields = ("agent", "user_id", "session_id", "memory_key")
+    rows = await ch.query_all(
+        "SELECT * REPLACE (toString(value_json) AS value_json) FROM loom.memory_versions FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
+        "AND user_id = {user_id:String} AND session_id = {session_id:String} "
+        "AND memory_key = {memory_key:String} ORDER BY version DESC LIMIT {limit:UInt32}",
+        {
+            "org": org,
+            "ns": ns,
+            **{c: head[c] for c in fields},
+            "limit": settings.ch_restore_batch_rows + 1,
+        },
+        settings=decision_settings(),
+    )
+    versions = [HistoryVersion.from_row(r) for r in rows]
+    if not versions or (versions[0].memory_id, versions[0].version) != (
+        str(head["memory_id"]),
+        int(head["version"]),
+    ):
+        raise TransferRefused(
+            f"{org}/{ns}: a memory changed during export. Stop writes and export again"
+        )
+    guard = await past_time.history_guard(org, ns, head["memory_key"], versions, started)
+    kept: list[dict[str, Any]] = []
+    began = guard.life_began.get(key_in_namespace(head))
+    for i, (version, row) in enumerate(zip(versions, rows, strict=True)):
+        if (
+            version.memory_id != versions[0].memory_id
+            or version.created_at != versions[0].created_at
+            or began != as_aware_utc(version.created_at)
+            or version.tombstoned_at is not None
+            or version.redacted_at is not None
+            or label_scope.is_labelled(row)
+            or guard.hides(version)
+            or guard.withholds(version)
+        ):
+            break
+        if i == 0:
+            continue
+        if len(kept) + 1 >= settings.ch_restore_batch_rows:
+            raise TransferRefused(
+                f"{org}/{ns}: a memory's history exceeds one restore batch. "
+                "Use a whole-org absorb or export without --with-memory-history"
+            )
+        kept.append(snapshot_rows.snapshot_fields(row, _SnapshotMemoryRow.model_fields))
+    return kept
 
 
 async def _documents(
@@ -1204,12 +1288,19 @@ _LEFT_BEHIND = (
         "WHERE org IN {orgs:Array(String)})",
         "active",
     ),
-    # The org's own governance: its model-call switch while off, and its default retention.
+    # The org's own governance: its model-call switch while off, its public grants switch
+    # while on (no grant to `public` travels either), and its default retention.
     (
         "model_calls_off",
         "(SELECT org, '' AS namespace, enabled FROM loom.org_model_calls FINAL "
         "WHERE org IN {orgs:Array(String)})",
         "enabled = 0",
+    ),
+    (
+        "public_grants_on",
+        "(SELECT org, '' AS namespace, enabled FROM loom.org_public_grants FINAL "
+        "WHERE org IN {orgs:Array(String)})",
+        "enabled = 1",
     ),
     (
         "org_retention",
@@ -1418,19 +1509,33 @@ async def _pg_counts(table: str, orgs: list[str], keys: list[str] | None) -> lis
 
 
 async def export(
-    ch: Any, *, orgs: list[str], namespaces: list[str] | None, out: Path
+    ch: Any,
+    *,
+    orgs: list[str],
+    namespaces: list[str] | None,
+    out: Path,
+    with_memory_history: bool = False,
 ) -> dict[str, Any]:
     """Write the bundle; return its manifest. Every read sees the source's latest writes,
     on whichever replica it lands: an erasure's, and the deletions of one that completed."""
     for org in orgs:  # a bundle naming one is refused by every import
         if reason := org_refusal(org):
             raise TransferRefused(f"{quoted(org)}: {reason}")
+    if with_memory_history and (pg.enabled() or settings.storage != "clickhouse"):
+        raise TransferRefused("--with-memory-history requires ClickHouse alone")
     with sequential_reads():
-        return await _export(ch, orgs=orgs, namespaces=namespaces, out=out)
+        return await _export(
+            ch, orgs=orgs, namespaces=namespaces, out=out, with_memory_history=with_memory_history
+        )
 
 
 async def _export(
-    ch: Any, *, orgs: list[str], namespaces: list[str] | None, out: Path
+    ch: Any,
+    *,
+    orgs: list[str],
+    namespaces: list[str] | None,
+    out: Path,
+    with_memory_history: bool = False,
 ) -> dict[str, Any]:
     from server.core import pg
 
@@ -1473,7 +1578,7 @@ async def _export(
     await refuse_shadow_refusals(ch, content)
     await refuse_unpublished_documents(content)
     await _refuse_owed_deletions(ch, content)
-    async with BundleWriter(out) as w:
+    async with BundleWriter(out, with_memory_history=with_memory_history) as w:
         rows = [r for r in rows if r["namespace"] in selected.get(r["org"], ())]
         grants = [g for g in grants if g["namespace"] in content.get(g["org"], ())]
         _write(w, "namespaces", rows)
