@@ -3,8 +3,9 @@
 once and each reader is judged in Python, so the statements do not grow with the people;
 an item no shared-credential source currently lists admits nobody, and a failed read
 answers None. Which items left Loom (`item_check.gone`) is read from the same facts: an
-item whose document, mirror or source left is gone, and one whose listing is stale or whose
-source reads under another credential than a shared one, which a check refuses, is not."""
+item whose document, mirror or source left is gone, and one whose listing is stale, whose
+source reads under another credential than a shared one or is observed, which a check
+refuses, is not."""
 
 from __future__ import annotations
 
@@ -47,6 +48,8 @@ class Store:
         self.fail = False
         self.mirror_live = True
         self.source_active = True
+        # Whether the source is observed: its presenters list it, so no listing row names it.
+        self.observed = False
         self.superseded: set[str] = set()
 
 
@@ -64,13 +67,20 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
         note("owners_of")
         return {(ORG, MIRROR): "drive"} if s.mirror_live else {}
 
-    async def active_sources(org: str, namespaces: list[str], **_: Any) -> list[dict[str, Any]]:
+    async def active_sources(
+        org: str, namespaces: list[str], *, observed: bool = False, **_: Any
+    ) -> list[dict[str, Any]]:
         note("active_sources")
+        access = "observed" if s.observed else "mirrored"
         row = {"namespace": "drive", "source_id": SID, "credential_mode": s.credential}
-        return [row] if s.source_active else []
+        return (
+            [{**row, "access": access}] if s.source_active and (observed or not s.observed) else []
+        )
 
     async def listings(org: str, pairs: Any) -> list[dict[str, Any]]:
         note("listings")
+        if s.observed:
+            return []
         return [{"namespace": m, "source_id": sid, "started_at": s.listed_at} for m, sid in pairs]
 
     async def metadata(org: str, pairs: Any) -> list[dict[str, Any]]:
@@ -329,3 +339,20 @@ async def test_an_item_that_left_is_gone_and_one_a_check_refuses_for_now_is_not(
     store.statements.clear()
     assert await item_check.gone(ORG, [RETIRED_ITEM]) == {RETIRED_ITEM}
     assert store.statements == []
+
+
+async def test_an_item_of_an_observed_source_is_not_gone_and_a_check_for_readers_admits_nobody(
+    store: Store,
+) -> None:
+    """Fails when `gone` lists an item of an active observed source, which a read admits to
+    its presenters (`source_access.prepare` binds observed sources), so the label upkeep
+    would offer to delete rows its presenters still read; or when a check for readers
+    admits anyone to such an item, which no source listing vouches for."""
+    store.observed = True
+    assert await item_check.gone(ORG, ITEMS) == frozenset()
+    assert await item_check.check_for_readers(ORG, ITEMS, ["ada@example.com"]) == frozenset()
+    store.superseded = {_uri(2)}
+    assert await item_check.gone(ORG, ITEMS) == {ITEMS[1]}
+    store.superseded = set()
+    store.source_active = False
+    assert await item_check.gone(ORG, ITEMS) == set(ITEMS)

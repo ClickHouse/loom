@@ -216,13 +216,14 @@ async def served(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> Async
     async def fleet_state(_ch: Any, migration: int) -> bool | None:
         return at(migration)
 
-    async def fleet_at_cached(migration: int) -> bool:
+    async def fleet_state_cached(migration: int) -> bool | None:
         return at(migration)
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
+    # Under `machines.fleet_at` and the cached gates alike.
     monkeypatch.setattr(instances, "fleet_state", fleet_state)
-    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state_cached)
 
     async def gate() -> str:
         return "closed"

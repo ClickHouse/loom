@@ -30,7 +30,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
-from server.core import admission, ttl_cache
+from server.core import admission
 from server.core.ch import sequential_reads_active
 from server.core.document_formats import format_of
 from server.core.errors import (
@@ -270,7 +270,6 @@ def test_the_status_list_names_every_status_a_put_answers() -> None:
 
 def _open(world: ops._World, *migrations: int) -> None:
     world.fleet.update({WORKER_ORIGINALS_MIGRATION, *migrations})
-    ttl_cache.clear_all()  # the fleet answer a process keeps
 
 
 def test_the_claim_lists_originals_once_every_process_takes_them(world: ops._World) -> None:

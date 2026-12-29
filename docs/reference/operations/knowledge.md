@@ -1878,7 +1878,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `config` | `dict[str, Any] \| None` | `None` | What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video] (default docs, slides… |
 | `include` | `list[str] \| None` | `None` | gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html, audio and video (transcribed by the deployment's speech-to-text service) (default docs… |
 | `credential_mode` | `Literal['shared', 'connected', 'crawl']` | `'shared'` | Use shared credentials, your connected account, or approved Workspace delegation. |
-| `access` | `Literal['namespace', 'mirrored', 'observed'] \| None` | `None` | Who reads the copies, fixed at add: `namespace`, every reader of the namespace; `mirrored`, each copy only the readers its upstream permission list admits (with a shared credential, gdrive only); or `observed`, each copy only the… |
+| `access` | `Literal['namespace', 'mirrored', 'observed'] \| None` | `None` | Who reads the copies, fixed at add: `namespace`, every reader of the namespace; `mirrored`, each copy only the readers its upstream permission list admits (with a shared credential, gdrive and recording only); or `observed`, each copy only… |
 | `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: delegation identity and explicit people or groups; default none. |
 | `credential` | `str` | `''` | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only, or as Editor for `access: mirrored`, which reads who each file is shared with; github: a GitHub App's {app_id… |
 | `mine_decisions` | `bool \| None` | `None` | Shared credential only: whether decisions are mined from the source's documents; null takes the origin's default (reported in `applied`), and a rolling gdrive source, mined only when sent true with a rolling_days window of at least 4 days… |
@@ -1976,6 +1976,34 @@ Probe a registered document source with its stored credential or its owner's con
 | `checks` | `list[KnowledgeSourceCheck]` | The check's lines, in order, those it reached when it failed included; [] for a kind that states none (every kind but github). |
 | `transcription` | `KnowledgeSourceTranscription \| None` | The projection of what transcribing the source's audio and video takes, for a Drive source including audio or video or a recording source with transcribe: the hours a window transcribes, the daily quota and what the first sync or backfill… |
 | `transcription_unread` | `bool` | True when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget, the source's retention controls or its exclusion rules that could not be read), so transcription is… |
+
+## `knowledge.source.consolidate`
+
+Consolidate registrations of one upstream tenant into one: `survivor` stays and each of `retiring` is retired once the survivor holds what it holds.
+
+`POST /v1/knowledge.source.consolidate` · not served over MCP · role `org_admin` · write, no replay · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `survivor` | `KnowledgeSourceRegistration` | required | The registration that stays: an active central source of the tenant. |
+| `retiring` | `list[KnowledgeSourceRegistration]` | required | The registrations of the same tenant to retire, at most 10. |
+| `dry_run` | `bool` | `True` | Answer what the confirm would do; change nothing. |
+| `preview_sha256` | `str` | `''` | The confirm: the dry run's preview_sha256 for the same values. |
+| `extend` | `bool` | `False` | Add the entries of each retiring registration's item list that the survivor's lacks, for each that holds items the survivor does not, and leave it in place; 422 not_extendable where none can be added. |
+| `keep_reason` | `str` | `''` | Keep each retiring registration that holds items the survivor does not, with this reason as its duplicate_reason; it stays in Duplicates. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org. |
+| `survivor` | `KnowledgeSourceRegistration` | The registration that stays. |
+| `dry_run` | `bool` | Whether this answers a dry run, which changed nothing. |
+| `retiring` | `list[ConsolidateRetiring]` | Each registration named to retire: what it holds against the survivor and what the confirm does with it, in the order sent. |
+| `losing_reach` | `list[str]` | A dry run: people who read a copy the confirm retires, not one it keeps or extends, through grants and would not read the survivor, each named only where you may list a grant that admits them, sorted, at most 200; `everyone` stands for the… |
+| `losing_reach_truncated` | `bool` | More lose reach than `losing_reach` names: past 200, or admitted only by a grant on a collection above a retiring one that you may not list. |
+| `losing_reach_count` | `int` | A dry run: how many people lose reach, named or not; with `everyone` in `losing_reach`, the org's people who would not read the survivor. |
+| `offers` | `list[ConsolidateGrantOffer]` | A dry run: the grants that keep `losing_reach` reading, at most 50. |
+| `preview_sha256` | `str` | A dry run: send it back to confirm. |
 
 ## `knowledge.source.exclude`
 
@@ -2228,7 +2256,7 @@ Every source of the org, a page at a time, for an org admin.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `rows` | `Literal['synced', 'live']` | `'synced'` | synced: the document sources; live: the live registrations with a leg in the last 24 hours or a breaker change in the last 7 days. |
+| `rows` | `Literal['synced', 'live', 'duplicates']` | `'synced'` | synced: the document sources; live: the live registrations with a leg in the last 24 hours or a breaker change in the last 7 days; duplicates: the registrations of an upstream tenant that another registration also reads, which… |
 | `page_size` | `int` | `50` | Rows a page holds, at most 200. |
 | `cursor` | `str \| None` | `None` | The cursor of the answer's `next`; it reads back only for the same org, rows and filters. |
 | `states` | `list[Literal['current', 'behind', 'not_syncing', 'paused', 'unknown']] \| None` | `None` | Synced rows only: list the sources in these states; a page may then hold fewer rows than page_size, or none, and still carry `next`. |
@@ -2245,6 +2273,7 @@ Every source of the org, a page at a time, for an org admin.
 | `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
 | `sources` | `list[OrgSourceRow]` | The document sources, by namespace and name (rows=synced). |
 | `live` | `list[OrgLiveRow]` | The live registrations, by namespace and name (rows=live). |
+| `duplicates` | `list[OrgDuplicateRow]` | The registrations an upstream tenant has more than one of, by namespace and name (rows=duplicates). |
 | `next` | `NextCall \| None` | The call that reads the next page; null on the last. |
 | `totals` | `OrgSourceTotals \| None` | On the first page of synced rows (no cursor): the sources of every page together; null on any other page, and when they could not be read (noted totals_unread). |
 | `sync_concurrency` | `int \| None` | Sync turns run at once on each pod that runs sync turns (knowledge_source_sync_concurrency); null when this server does not report it. |
@@ -3028,6 +3057,7 @@ Preview an assignment of a document source to a worker subject and write nothing
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the copies live in: the agent's own, or a shared one for a subject that is no agent's. |
 | `name` | `str` | required | The source name, unique in the namespace. |
@@ -3064,6 +3094,7 @@ Preview an assignment of a document source to a worker subject and write nothing
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `name` | `str` | The source's name as the assignment would store it. |
 | `source_id` | `str` | The stored source's id when the assignment would change it or leave it as it is; '' when it would make the source, whose id the assignment makes. |
 | `created` | `bool` | Whether the assignment would make the source. |
@@ -3078,7 +3109,10 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `switch` | `Literal['', 'narrow', 'widen']` | How the assignment switches a held source's access: `narrow` (namespace to mirrored: the copies stop being shown to every reader at once, and each document is sent again with its list), `widen` (mirrored to namespace: every reader of the… |
 | `copies` | `int` | With a switch: the source's live copies now, where they live now. |
 | `access_stale` | `int` | With a switch of a mirrored source: of `copies`, those whose access list is past the source's bound now; 0 otherwise. |
-| `readers` | `int` | With a widening: the live grants made on the namespace itself, whose holders then read the copies; 0 otherwise. |
+| `readers` | `int` | With a switch: the people who read the copies now (narrow) or will (widen), through grants on the namespace and its ancestors, each group expanded through its members, the count a collection-wide source's acknowledgement records; 0 with no… |
+| `losing_reach` | `list[str]` | With a narrowing: every reader of the collection: the subjects of live grants on it and on each parent above it you can see. |
+| `losing_reach_truncated` | `bool` | More readers than listed: over 200, or a parent you cannot see grants someone not listed. |
+| `decisions` | `DecisionSwitchPreview \| None` | With a narrowing: the decisions mined from the source's copies that people stand behind; null otherwise. |
 | `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. |
 | `preview_sha256` | `str` | With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. |
 | `paths` | `list[KnowledgeSourcePathOffer]` | The Who reads offers, each an `access` value the assignment takes, offered once every live process stores it. |

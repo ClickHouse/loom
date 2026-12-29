@@ -720,6 +720,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.schema_checks.set",
             "knowledge.source.add",
             "knowledge.source.check",
+            "knowledge.source.consolidate",
             "knowledge.source.exclude",
             "knowledge.source.held",
             "knowledge.source.import_archive",

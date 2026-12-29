@@ -292,8 +292,8 @@ export interface KnowledgeSourceSync {
   /** The links its last turn's writes unfurled, by outcome (`fetched`, `capability_url`,
    *  `not_allowlisted`, `over_limit`, `failed`); absent when that turn unfurled none. */
   unfurl?: Record<string, number>;
-  /** Slack, Linear projects and GitHub only: the source's channels, projects or repositories,
-   *  failing and behind first, at most 50. Absent from an older server. */
+  /** Slack, Linear projects and GitHub only: the source's channels, projects or repositories
+   *  and boards, failing and behind first, at most 50. Absent from an older server. */
   containers?: KnowledgeSourceContainer[];
   /** How many containers the source has, those not listed included. */
   containers_total?: number;
@@ -324,11 +324,12 @@ export interface KnowledgeSourceRevalidation {
   last_held: number;
 }
 
-/** One container of a source: a Slack channel, a Linear project or a GitHub repository, with
- *  its own health. */
+/** One container of a source: a Slack channel, a Linear project, or a GitHub repository or
+ *  board, with its own health. */
 export interface KnowledgeSourceContainer {
   id: string;
-  /** A channel's name or a repository's owner/name; a Linear project's id. */
+  /** A channel's name, a repository's owner/name or a board's <owner>/projects/<number>
+   *  (its id until a turn first records it); a Linear project's id. */
   name: string;
   /** ok · failing · rate_limited · no_access · stopped; a later server may send another. */
   health: string;
@@ -2469,6 +2470,14 @@ const LIMIT_WORDS = new Map([
   ["groups_not_expanded", "A file shared only with a group is shown to no one through that group."],
   ["selected_groups_only", "Only the groups this source selects, and the groups inside them, count."],
   ["link_shares_not_read", "A file shared only by link is shown to no one through the link."],
+  [
+    "single_presenter_items_held",
+    "An item only one presenter's account lists is kept only once that person opts in, and only they read it.",
+  ],
+  [
+    "enumeration_incomplete",
+    "A presenter's listing may not name every item their account opens, so an item leaves their list only once their account is refused it.",
+  ],
 ]);
 
 /** The policies under which the provider's permissions decide who reads a copy. */
@@ -3532,8 +3541,8 @@ export function absentHeldLine(sync: Pick<KnowledgeSourceSync, "absent_held" | "
 }
 
 /** The name a surface shows for a container of a source of `kind`: a Linear project by its
- *  id, which is all its turn reads, and any other container (a channel, a repository) by its
- *  name. */
+ *  id, which is all its turn reads, and any other container (a channel, a repository, a
+ *  board) by its name. */
 export function containerLabel(kind: string, name: string): string {
   return kind === "linear" ? `project ${name}` : name;
 }
@@ -5077,14 +5086,21 @@ export const SUMMARIES_LABEL = "Copy the meeting store's summary of each meeting
 export const TRANSCRIBE_LABEL = "Transcribe meetings that have no transcript from their audio";
 export const TRANSCRIBE_NOTICE =
   "A meeting with no transcript is transcribed from its audio by a speech-to-text service this deployment runs or calls.";
-export const AUDIENCE_OPTIONS: readonly { value: RecordingAudience; label: string }[] = [
-  { value: "namespace", label: "Everyone in the namespace" },
-  { value: "participants", label: "Only attendees" },
+/** What Per item means for a recording source, whose meetings have no sharing list. */
+export const RECORDING_PER_ITEM_LINE =
+  "Only attendees: each meeting's host, its participants with an email, and the groups you name";
+/** A recording audience as Who reads names it: its path in the Library column's word. */
+export function recordingPathWord(audience: RecordingAudience): string {
+  return pathWord({ access: audience === "participants" ? "mirrored" : "namespace" });
+}
+/** A recording add's Who reads choice, which is its `config.audience`: Per item with what
+ *  it means for a meeting. */
+export const RECORDING_WHO_READS: readonly { value: RecordingAudience; label: string; hint?: string }[] = [
+  { value: "namespace", label: recordingPathWord("namespace") },
+  { value: "participants", label: recordingPathWord("participants"), hint: RECORDING_PER_ITEM_LINE },
 ];
-/** The audience select before a choice: a scope other than listed meetings needs one. */
-export const AUDIENCE_PLACEHOLDER = "Who reads the copies";
 /** The server's `recording_scope.ATTENDEES_ONLY_TEXT`, word for word: the form shows it under
- *  Only attendees, and a refused control on such a source answers it. */
+ *  Per item, and a refused control on such a source answers it. */
 export const ATTENDEES_ONLY_TEXT =
   "Only attendees: this source keeps each copy where only that meeting's attendees read it, so retention, following the meeting store's deletions and recording links do not apply to it (exclusion rules and legal holds do), and its audience cannot change once it is added.";
 /** The server's wire bounds of `config.users`, `config.exclude_users` and
@@ -5094,9 +5110,9 @@ export const MAX_AUDIENCE_GROUPS = 20;
 
 /** Who reads a source only attendees read: in the review, and under the destination select. */
 export const ATTENDEES_READ = "Each meeting's attendees read its copy.";
-/** Why a group on an attendees-only source's lists admits nobody. */
+/** When a group on an attendees-only source's lists admits its members. */
 export const AUDIENCE_GROUPS_HELP =
-  "Each group goes on every copy's list, but the meeting store does not report who is in a group and Loom reads no group's members for this source, so a group admits nobody.";
+  "Each group goes on every copy's list, but the meeting store does not report who is in a group: a group admits its members only once the source takes its group evidence from the org's identity source, and nobody until then.";
 
 /** Why the retention switch is off for a source only attendees read. */
 export const ATTENDEES_NO_RETENTION = "Retention does not apply to a source only attendees read.";
@@ -5215,7 +5231,7 @@ export function recordingRefusalText(
     return line ? `People, line ${line}: not a user of this account` : null;
   }
   if (detail.reason === "mirrored_sources_off" && attendeesOnly(f))
-    return "Only attendees needs mirrored sources, which are off or not ready yet on this deployment";
+    return "Per item (only attendees) needs mirrored sources, which are off or not ready yet on this deployment";
   if (detail.reason === "not_governable" && attendeesOnly(f)) return ATTENDEES_ONLY_TEXT;
   if (detail.reason === "too_many_users" && typeof detail.message === "string") return detail.message;
   return null;
@@ -5293,11 +5309,8 @@ export function recordingReadsRows(config: Record<string, unknown>): { label: st
     label: "No transcript",
     value: config.transcribe === true ? "Transcribed from the audio" : "Waits for one",
   });
-  const attendees = recordingAudienceOf(config) === "participants";
-  rows.push({
-    label: "Who reads the copies",
-    value: attendees ? "Only attendees" : "Everyone in the namespace",
-  });
+  // Not "Who reads", which labels the Access section's rule in the same dialog.
+  rows.push({ label: "Who reads the copies", value: recordingPathWord(recordingAudienceOf(config)) });
   const groups = Array.isArray(config.audience_groups) ? config.audience_groups.map(String) : [];
   if (groups.length) rows.push({ label: "Groups", value: groups.join(", ") });
   return rows;
@@ -5311,11 +5324,11 @@ export function recordingAudienceOf(config: Record<string, unknown> | null | und
 /** The row menu's item that edits a recording source's meetings, people and window. */
 export const EDIT_RECORDING_LABEL = "Edit settings";
 
-/** Why the edit shows who reads the copies and does not change it: the server's
- *  `recording_scope.AUDIENCE_CHANGE_TEXT` word for word, with the field named as the form
- *  names it. */
+/** Why the edit shows Who reads and does not change it: the server's
+ *  `recording_scope.AUDIENCE_CHANGE_TEXT` word for word, with the audience named as Add a
+ *  source's Who reads control names it. */
 export const AUDIENCE_FIXED_TEXT =
-  "Who reads the copies cannot change on a source: remove the source and add it again with the other audience. The new source writes every meeting again where that audience reads it, and the removed source's copies retire with it.";
+  "Who reads cannot change on a recording source: remove the source and add it again with the other Who reads choice. The new source writes again only the meetings within its backfill_days that the meeting store still holds, and the removed source's copies retire with it. Decisions a person confirmed, pinned or edited from those copies stay where they are, so after a narrowing the namespace still reads them until a writer deletes them.";
 
 /** The add form's recording fields as a source's stored config fills them, for its edit. */
 export function recordingFormOf(config: Record<string, unknown> | null | undefined): SourceForm {
@@ -5912,8 +5925,9 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           ...(retention ? { retention } : {}),
           ...duplicateReason(f),
           // Namespace is the add's default, so it is never sent: an older server would name
-          // the key in `ignored_args` of an add it stored as asked.
-          ...(f.access && f.access !== "namespace" ? { access: f.access } : {}),
+          // the key in `ignored_args` of an add it stored as asked. A recording source's
+          // readers follow its audience, which the server reads `access` from.
+          ...(f.kind !== "recording" && f.access && f.access !== "namespace" ? { access: f.access } : {}),
         }),
     ...(f.kind === "recording" && !attendeesOnly(f) ? { recording_links: f.recordingLinks } : {}),
     ...tierFields(f),
@@ -7561,9 +7575,13 @@ export const ASSIGN_WORDS = {
   replaced: `A source of this name was replaced while you edited. Review again. ${NOTHING_SAVED}`,
   retiring: `A source of this name is being retired. Try again when it is gone. ${NOTHING_SAVED}`,
   upgrading: `The server is upgrading and cannot take an assignment yet. Try again in a few minutes. ${NOTHING_SAVED}`,
-  widens: (copies: number, grants: number, noun: PlaceNoun) =>
-    `${copies.toLocaleString("en-US")} ${copies === 1 ? "copy becomes" : "copies become"} readable by every reader of this ${noun} (${grants.toLocaleString("en-US")} ${grants === 1 ? "grant" : "grants"}).`,
+  widens: (copies: number, readers: number, noun: PlaceNoun) =>
+    `${copies.toLocaleString("en-US")} ${copies === 1 ? "copy becomes" : "copies become"} readable by every reader of this ${noun}: ${readers.toLocaleString("en-US")} ${readers === 1 ? "person" : "people"} through grants on it${noun === "collection" ? " and the collections above it" : ""}.`,
   narrows: "Copies stop being shown to every reader now; each document is sent again with its list.",
+  losesReach: (subjects: readonly string[], more: boolean) =>
+    `Loses reach: ${subjects.length ? subjects.join(", ") : "no grant subject you can see"}${more ? " and others you cannot see" : ""}. Each then reads only the items whose list names them.`,
+  decisionsKept: (n: number) =>
+    `${n.toLocaleString("en-US")} ${n === 1 ? "decision" : "decisions"} that people confirmed, pinned or recorded an outcome for ${n === 1 ? "is" : "are"} kept.`,
   reviewChanged: "What the change does has changed since its review. Check this review, then confirm again.",
 } as const;
 

@@ -183,10 +183,14 @@ def test_the_form_shows_the_refusal_s_sentence_word_for_word() -> None:
 
 
 def test_the_edit_shows_the_audience_change_refusal_s_sentence_word_for_word() -> None:
-    """The edit names the field as the form does, the refusal as the wire does."""
-    field, sentence = recording_scope.AUDIENCE_CHANGE_TEXT.split(" ", 1)
-    assert field == "config.audience"
-    assert f'"Who reads the copies {sentence}"' in FORM.read_text()
+    """The edit names the audience as Add a source's Who reads control does, the rest of
+    the refusal as the wire does."""
+    text = recording_scope.AUDIENCE_CHANGE_TEXT
+    named = {"config.audience": "Who reads", "the other audience": "the other Who reads choice"}
+    for wire, form in named.items():
+        assert text.count(wire) == 1, wire
+        text = text.replace(wire, form)
+    assert f'"{text}"' in FORM.read_text()
 
 
 def test_a_reader_of_the_namespace_sees_the_walk_s_progress_and_never_its_cursor() -> None:

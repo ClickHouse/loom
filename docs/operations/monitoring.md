@@ -392,9 +392,9 @@ built class with its target and its mark:
 the check's detail names the class runs, one per memory authority, of the first class
 whose bounds the deployment does not exceed: `100m` for a deployment of 80,000,000
 vectors. A `warn` check's `repair` names the class runs the next class needs, one per
-memory authority. The next class is the first larger
-class whose bounds the deployment does not exceed, and past 80% of the bound used it
-must also raise that bound. A bound a class leaves undefined is the last an earlier
+memory authority. Either line names the class run of a class that is not built, `1b` or
+larger, as not built yet. The next class is the first larger class whose bounds the
+deployment does not exceed, and past 80% of the bound used it must also raise that bound. A bound a class leaves undefined is the last an earlier
 class defines, since no class run admits a deployment past it. So the 10,000-namespace
 bound of `10m` holds at every class, and a deployment past it, or near it with a class
 declared, is not sent to a class run that would not help. With no next class, the line
@@ -403,10 +403,10 @@ vectors and its namespaces bounds is told it needs a class that admits more name
 and that none is defined, though vectors are its bound used, since `100m` admits more
 vectors. A bound past 80% that the next class keeps is named with it: a `10m`
 deployment past its vectors bound at 85% of its namespaces is sent to the `100m` class
-run, which does not raise the namespaces bound. Deployment settings in the dashboard
-shows the class, its state and the marks; Health shows a warning row while the
-`capacity_class` readiness check fails, which lags by up to the five minutes that check
-caches its answer for (below).
+runs and told that `100m` does not raise the namespaces bound. Deployment settings in
+the dashboard shows the class, its state and the marks; Health shows a warning row while
+the `capacity_class` readiness check fails, which lags by up to the five minutes that
+check caches its answer for (below).
 
 Past 80% of the bound, the non-required readiness check `capacity_class` fails, and
 [`ops.incidents`](#opsincidents) lists it as a `readiness` incident of severity `warn`
@@ -431,8 +431,8 @@ vectors bound. `ops.health` warns, every `10m` SLO reads `admitted` and every `1
 ```
 
 With `--check` the line is `FAIL` and the command exits 1. Past 10,000,000 vectors the
-state is `above_class` and every SLO reads `not_admitted` until the `100m` class run
-passes and the setting is raised.
+state is `above_class` and every SLO reads `not_admitted` until the `100m` class runs
+pass and the setting is raised.
 
 ### ops.incidents
 

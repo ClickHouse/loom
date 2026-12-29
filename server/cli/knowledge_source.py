@@ -491,10 +491,12 @@ def _register_add(ssub: Any) -> None:
         default=None,
         help="Who reads the copies, chosen here and kept by every update: namespace, every "
         "reader of the namespace; mirrored, only the readers each copy's upstream permission "
-        "list admits, for a kind whose release proves it keeps them (gdrive); observed, only "
-        "the readers who presented their own account and whose last listing held the item, "
-        "for a kind whose release proves it lists per person. Left out: namespace, or what "
-        "the kind's private options set",
+        "list admits, for a kind whose release proves it keeps them (gdrive, and recording "
+        "with config.audience participants); observed, only the readers who presented their "
+        "own account and whose last listing held the item, for a kind whose release proves "
+        "it lists per person. Left out: namespace, or what the kind's private options set. "
+        "A recording source's access follows its config.audience: leave it out or send the "
+        "matching one (another is refused access_audience_mismatch)",
     )
     _items(p_add)
     _include(p_add, "default docs, slides, pdf, pptx")
@@ -4116,24 +4118,38 @@ def _rule_line(out: Mapping[str, Any]) -> str:
 def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
     """What a previewed switch of a held source's access does, as of the preview: which
     way, the copies the source holds now, of a mirrored source's those whose list is past
-    its bound, and for a widening the live grants whose holders then read them. None for
-    an answer with no switch."""
+    its bound; for a widening the people who then read them through grants on the
+    namespace and the collections above it, and for a narrowing the grant subjects who
+    lose reach and the decisions it keeps, each where the answer carries it (an older
+    server's answers neither). None for an answer with no switch."""
     switch = out.get("switch")
     copies, stale = out.get("copies", 0), out.get("access_stale", 0)
     held = f"Copies now: {copies}" + (f", {stale} with a list past its bound." if stale else ".")
     if switch == "widen":
+        readers = out.get("readers", 0)
         return [
             f"This widens who reads the copies: every reader of {namespace} reads them once "
             "you confirm.",
             held,
-            f"Live grants on the namespace: {out.get('readers', 0)}.",
+            f"Readers then: {readers} {'person' if readers == 1 else 'people'}, through grants "
+            "on the namespace and the collections above it.",
         ]
     if switch == "narrow":
-        return [
+        lines = [
             f"This narrows who reads the copies: they stop being shown to every reader of "
             f"{namespace} at once, and each document is sent again with its list.",
             held,
         ]
+        if "losing_reach" in out:
+            losing = ", ".join(out["losing_reach"] or []) or "no grant subject you can see"
+            more = " and others you cannot see" if out.get("losing_reach_truncated") else ""
+            lines.append(
+                f"Loses reach: {losing}{more}. Each then reads only the items whose list "
+                "names them."
+            )
+        if (decisions := out.get("decisions")) is not None:
+            lines.append(f"Decisions kept: {decisions.get('move', 0)}.")
+        return lines
     return []
 
 

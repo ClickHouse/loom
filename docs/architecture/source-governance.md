@@ -438,7 +438,7 @@ mines a mirrored source, so its step is done at once: the edges citing its name 
 namespace are another source's.
 
 Until no process of a build that keeps a decision under the terms may still write (rule
-1047), the step stamps every edge once a window (`rolling_decisions_done`): an older
+1049), the step stamps every edge once a window (`rolling_decisions_done`): an older
 build's cascade keeps a decision a person stood behind and releases it once its documents
 are live, so a stamp at every sweep would keep it again each time. It does not stamp a
 source that mines, holds a mined range or was stamped by revision in its window, since

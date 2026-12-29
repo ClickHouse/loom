@@ -116,13 +116,16 @@ async def recent(
     return [dict(r) for r in rows]
 
 
-async def below(migration: int, later: int, *, live_s: float) -> tuple[int, int, int | None]:
+async def below(
+    migration: int, later: int, *, live_s: float, conn: Any = None
+) -> tuple[int, int, int | None]:
     """The milliseconds since the newest beat of a process below `migration`, and below
     `later`, a migration no earlier than `migration`, stopped ones included, and the
     lowest schema version of a process below `later` that beats inside `live_s` and is
     not stopped, None with none: the read keeps only the processes below `later`, and
-    `instances.read_below_both`, its caller, refuses a `later` before `migration`."""
-    row = await pg.fetchrow(_BELOW, live_s, migration, later)
+    `instances.read_below_both`, its caller, refuses a `later` before `migration`. Read on
+    `conn` (another cell's Postgres) when given."""
+    row = await (conn or pg).fetchrow(_BELOW, live_s, migration, later)
     lowest = row["lowest_live"]
     return (
         int(row["newest_age_ms"]),
