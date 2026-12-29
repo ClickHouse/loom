@@ -18,7 +18,8 @@ import pytest
 from pydantic import ValidationError as InputError
 
 from server.auth import machines
-from server.core import label_scope
+from server.auth.context import set_current_auth
+from server.core import label_scope, per_item_scope, request_work
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     BackendUnavailableError,
@@ -28,6 +29,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.paths import MIGRATIONS_DIR
+from server.core.per_item_scope import Items, Rows
 from server.erasure.store import census, mutations, predicates
 from server.knowledge.api.models_decision_strata import DecisionSampleInput, SampleRuleIn
 from server.knowledge.app import decision_strata as app
@@ -37,18 +39,28 @@ from server.knowledge.domain import decision_strata as ds
 from server.knowledge.domain import rolling
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store.documents import RevisionHead
+from server.memory.api.models_decision import DecisionReviewInput
 from server.memory.app import decision_mirror, decision_sample
+from server.memory.app import decision_review as dr
 from server.memory.app.decision_sample import Review
+from server.memory.app.decision_trust import ActiveRecord
+from server.memory.domain.decision_people import People
 from server.memory.domain.lineage import EXTRACTOR_AGENT, ITEM_TYPES, origin_of
 from server.memory.store import decision_sample as sample_store
 from server.memory.store import reads
 from server.memory.store.records import DecisionRecord
+from tests.unit.test_decision_review import MID, SHA, _World
+from tests.unit.test_decision_review import _decision as review_decision
+from tests.unit.test_decision_review_op import BEN, _Op
+from tests.unit.test_decision_review_op import _as as review_as
 
 TABLE = "loom.decision_strata"
 # The namespace's live mirror: its per-item documents and the decisions mined from them.
 MIRROR = "policies-mirror"
 SINCE = datetime(2027, 1, 1, tzinfo=UTC)
 UNTIL = datetime(2027, 3, 31, tzinfo=UTC)
+# The answer a report gives, which the `drawn` fixture replaces for the draw's own answer.
+STRATA_GET = app.get
 
 
 def _rule(**changes: Any) -> ds.SampleRule:
@@ -555,7 +567,12 @@ def item_lists(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def prepare(org: str, namespaces: list[str], **_: Any) -> Any:
         world["prepared"].append(list(namespaces))
-        return SimpleNamespace(marked=world["marked"], failed=False, unread=world["unread"])
+        return SimpleNamespace(
+            marked=world["marked"],
+            failed=False,
+            unread=world["unread"],
+            sources={("wiki", MIRROR): "policies"},
+        )
 
     async def admitted_copies(plan: Any, namespace: str, copies: list[tuple[str, str]]) -> list:
         if world["check_fails"]:
@@ -1048,6 +1065,91 @@ async def test_a_mirror_that_is_not_the_one_live_mirror_is_not_read_for_decision
     assert drawn["mined"][1]["item_mirror"] == ""
     assert [r["memory_key"] for r in _items(drawn["rows"], "precision")] == ["decision:adopt"]
     assert (item_lists["prepared"], item_lists["records"]) == ([], [])
+
+
+async def test_a_drawn_per_item_decision_reviewed_counts_only_for_a_caller_its_list_admits(
+    drawn: dict[str, Any], item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A per-item decision drawn into the precision sample is reviewed through
+    `decision.review`, which finds it in the mirror for a writer of the collection the
+    item's list admits and stores the review there. Fails when the review cannot reach the
+    drawn decision, is stored anywhere but the mirror, counts in the stored report, or
+    counts in no report's answer to a caller the item's list admits, or in the answer to a
+    caller the list refuses."""
+    drawn_by_stub = app.decision_sample.mined_candidates
+
+    async def mined_candidates(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        # The review store keys records by a UUID: the per-item decision carries one.
+        found = await drawn_by_stub(*args, **kw)
+        return [r | {"memory_id": MID} if r["namespace"] == MIRROR else r for r in found]
+
+    monkeypatch.setattr(app.decision_sample, "mined_candidates", mined_candidates)
+    await app.draw(_input("draw", rule=SampleRuleIn(documents_per_origin=0, seed=3)))
+    (task,) = [r for r in drawn["rows"] if r["row_kind"] == "task"]
+    (item,) = [r for r in _items(drawn["rows"], "precision") if r["per_item"]]
+    assert (item["memory_id"], item["memory_key"], item["item_namespace"]) == (
+        MID,
+        "decision:drop",
+        MIRROR,
+    )
+
+    # decision.review, its store reads and writes held by the review tests' fakes: the
+    # decision is the mirror's row, which no token reads, and the collection holds no row
+    # at its id, so the review finds it through the collection's live mirror.
+    op = _Op(_World(monkeypatch), monkeypatch)
+    op.held.clear()
+    op.world.heads[MID] = review_decision(org="acme", namespace=MIRROR, memory_key="decision:drop")
+
+    async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
+        return ("policies", MIRROR) if memory_id == MID else None
+
+    async def active_record(head: Any) -> ActiveRecord:
+        record = {"scope": "C1", "origin_item": "doc://p1#src"}
+        return ActiveRecord("r1", record, People(), head.agent, 1, "")
+
+    monkeypatch.setattr(dr.decision_mirror, "collection_of_id", collection_of_id)
+    monkeypatch.setattr(dr, "_active_record", active_record)
+    review = DecisionReviewInput(
+        org="acme", namespace="policies", memory_id=MID, action="confirm", if_match_sha256=SHA
+    )
+    try:
+        review_as(BEN)
+        with (
+            request_work.bind(request_work.RequestWork()),
+            per_item_scope.bound(per_item_scope.PerItemScope(Items.ADMITTED, Rows.ADMITTED)),
+        ):
+            out = await dr.handle_decision_review(review)
+    finally:
+        set_current_auth(None)
+    assert (out.namespace, out.review_rule, out.changed) == ("policies", "writer", True)
+    assert [(r.memory_id, r.action, r.actor) for r in op.world.records] == [(MID, "confirm", BEN)]
+
+    # The report: the review is read where the decision is stored, the mirror.
+    async def task_sets(org: str, namespace: str, task_id: str) -> list[dict[str, Any]]:
+        return [r for r in drawn["rows"] if r["row_kind"] == "item"]
+
+    async def heads_by_ids(org: str, namespace: str, ids: Sequence[str]) -> dict[str, Any]:
+        heads = op.world.heads
+        return {i: heads[i] for i in ids if i in heads and heads[i].namespace == namespace}
+
+    async def no_mined_on(org: str, namespace: str, items: Any) -> list[Any]:
+        return []  # no labelled document
+
+    monkeypatch.setattr(app.store, "task_sets", task_sets)
+    monkeypatch.setattr(app.decision_sample, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(app.decision_sample, "mined_on_items", no_mined_on)
+    monkeypatch.setattr(app, "get", STRATA_GET)
+
+    admitted = await app.report(_input("report"), task)
+    precision = admitted.figures["meeting"].decision_precision
+    assert (precision.hits, precision.n, admitted.per_item_counted) == (1, 1, 1)
+    assert admitted.origins["meeting"].precision_reviewed == 1
+    item_lists["open"] = set()  # the item's list refuses the next caller
+    refused = await app.report(_input("report"), task)
+    assert refused.figures["meeting"].decision_precision.n == 0
+    assert (refused.by_source, refused.per_item_counted) == ({}, 0)
+    stored = [json.loads(r["body"]) for r in drawn["rows"] if r["row_kind"] == "report"]
+    assert [body["figures"]["meeting"]["decision_precision"]["n"] for body in stored] == [0, 0]
 
 
 async def test_the_candidate_read_takes_the_live_mirror_beside_the_namespace() -> None:

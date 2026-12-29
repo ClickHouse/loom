@@ -58,12 +58,15 @@ which its one live mirror holds
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)): one is
 drawn only when the current access list of the item it governs from admits the caller,
 and one the list refuses is left out after its share is taken. A drawn per-item decision
-counts in no precision figure until a person's review of it stands, which
-`decision.review` does not write for a decision stored in a mirror, and then only in a
-report's answer to a caller its item's list admits: the stored report counts no per-item
-item ([per-item items](#per-item-items)). A decision moved from the mirror into the
-namespace ([path changes](../../architecture/decision-lineage.md#path-changes)) is drawn
-and reviewed as the namespace's, and a standing review of it counts in
+is reviewed with `decision.review`, which stores the review in the mirror beside the
+decision, by a person its item's list admits who writes the namespace or took part in
+that item
+([reviewing per-item decisions](../tasks-and-decisions.md#reviewing-per-item-decisions)).
+Its standing review counts only in a report's answer to a caller its item's list admits:
+the stored report counts no per-item item ([per-item items](#per-item-items)). A decision
+moved from the mirror into the namespace
+([path changes](../../architecture/decision-lineage.md#path-changes)) is drawn and
+reviewed as the namespace's, and a standing review of it counts in
 `precision_reviewed`; while the move holds it in both, it is drawn once, as the
 namespace's. Its item still names the per-item copy it was first said in, which no reader
 is admitted to once its source is collection-wide, so it is listed to no one, counted in
