@@ -449,6 +449,15 @@ def test_options_for_another_format_are_named_ignored(world: World, stt: Transcr
     assert _job(world, out.ingestion_id)["media"] == ""
 
 
+def test_the_mailbox_fields_sent_with_a_recording_are_named_ignored(
+    world: World,  # noqa: F811
+    stt: Transcriber,
+) -> None:
+    out = _ingest(world, _media_upload(world), mailbox="help@example.com", mail_source="help")
+    assert (out.state, out.ignored_args) == ("pending", ["mailbox", "mail_source"])
+    assert "mail" not in json.loads(_job(world, out.ingestion_id)["options"])
+
+
 def test_until_every_replica_transcribes_an_audio_ingest_writes_no_job(
     world: World,  # noqa: F811
     stt: Transcriber,

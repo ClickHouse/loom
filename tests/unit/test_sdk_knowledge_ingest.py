@@ -331,6 +331,38 @@ async def test_ingest_file_leaves_a_json_transcripts_title_to_the_file_unless_gi
     assert [json.loads(r.content)["title"] for r in ingests] == ["", "Q4 pricing"]
 
 
+async def test_ingest_file_sends_no_title_for_a_mail_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    server = _Server(monkeypatch)
+    async with _agent() as a:
+        for name in ("help.mbox", "Note.EML"):
+            doc = tmp_path / name
+            doc.write_bytes(b"From: ana@example.com\n\nHello.\n")
+            await a.knowledge.ingest_file(doc, wait=False)
+    ingests = [r for r in server.requests if r.url.path == "/v1/knowledge.ingest"]
+    # Each thread takes its subject, so a title would only be named in ignored_args.
+    assert [json.loads(r.content)["title"] for r in ingests] == ["", ""]
+
+
+async def test_ingest_file_raises_when_a_server_stored_own_mail_as_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a server that does not thread mail, and so stores the file as one text
+    document every reader of the namespace reads, is followed as the uploader's own
+    threads: `own_mail` goes on the wire, and its name in `ignored_args` raises."""
+    from loom.errors import NotAppliedError
+
+    mail = tmp_path / "mine.eml"
+    mail.write_bytes(b"From: ana@example.com\n\nHello.\n")
+    server = _Server(monkeypatch, ignored=["own_mail"])
+    async with _agent() as a:
+        with pytest.raises(NotAppliedError) as raised:
+            await a.knowledge.ingest_file(mail, own_mail=True)
+    assert raised.value.stored is True
+    assert server.body("knowledge.ingest")["own_mail"] is True
+
+
 async def test_ingest_file_sends_the_transcription_options_of_an_audio_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

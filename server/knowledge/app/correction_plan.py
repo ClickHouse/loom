@@ -218,7 +218,8 @@ def own_write(correction_id: str, item: Mapping[str, Any], head: Any) -> bool:
     stored, is none a row serves. The plan read and the accept's resume read (`own_row`)
     both ask it, so the row an interrupted accept wrote reads as no change to the
     reviewer and is recorded as published when the accept goes on; the accept's read of
-    a row it wrote asks it too (`own_head`)."""
+    a row it wrote and the report phase's read of a published row ask it too
+    (`own_head`)."""
     if item["value"] is None:
         return False
     if item["action"] == rules.PROCEDURE:

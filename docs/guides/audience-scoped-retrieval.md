@@ -58,7 +58,11 @@ audiences answer 400 `audience_conflict`.
 | A reply to one other person of the org | `user:<handle or email>` | What both people read                                                                                                                                                                        |
 | A conversation of one group's members  | `group:<id>`             | What the person reads of the collections the group, `everyone` and `public` read, of the org-readable repositories, and of the repositories whose audience grants name the group or `public` |
 | A conversation open to the whole org   | `everyone`               | What the person reads of the collections `everyone` and `public` read, of the org-readable repositories, and of the repositories whose audience grants name `public`                         |
-| A reply anyone may read                | `public`                 | What the person reads of the collections `public` reads, and of the repositories whose audience grants name `public`                                                                         |
+| A reply anyone may read                | `public`                 | What the person reads of the collections `public` reads, and of the repositories whose audience grants name `public`, while the org's public grants are on; nothing while they are off       |
+
+Every row counts a grant to `public` only while the org's public grants are on, which they
+are not until an org admin turns them on
+([public grants](../features/namespaces-and-sharing.md#public-grants)).
 
 ```http
 POST /v1/knowledge.search

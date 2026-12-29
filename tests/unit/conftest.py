@@ -2335,6 +2335,19 @@ def _no_extractor_ontology_read(request: pytest.FixtureRequest) -> Iterator[None
     entity_extractor._snapshot = read  # type: ignore[assignment]
 
 
+@pytest.fixture
+def public_grants_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The org's public grants on (`org.set_public_grants`), for a test of what a grant to
+    `public` serves or how one is made. A fake answers the switch's read with no row, or
+    refuses it, and either is off."""
+    from server.core import public_grants
+
+    async def _on(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(public_grants, "_enabled", _on)
+
+
 @pytest.fixture(autouse=True)
 def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     """The namespace gate caps a token's claim at the grant its subject holds

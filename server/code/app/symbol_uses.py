@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -37,7 +36,7 @@ from server.code.app.candidates import (
 )
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.epistemic import scip_coverage_from_rows
-from server.code.store.index import SYMBOL_NOISE_PATH_RE, prefer_scip_edges
+from server.code.store.index import is_noise_path, prefer_scip_edges
 from server.observability import degradations
 from server.settings import settings
 
@@ -50,7 +49,6 @@ PER_FILE = 2
 # rows per keyed read; a read that fills it is a hub and the block says so
 READ_CAP = 500
 TIER_RANK = {"scip": 0, "treesitter": 1, "candidate": 2, "mention": 3}
-_NOISE = re.compile(SYMBOL_NOISE_PATH_RE)
 # A type has no `calls` edges into it: its uses are the lines that name it,
 # read the way the `uses: true` list is (the chunk index, definition spans dropped)
 # and served as `tier: mention` — a lower bound by construction. A Swift extension is
@@ -108,7 +106,7 @@ def _site(path: str, line: int, caller: str, tier: str, confidence: float) -> di
 def _order(s: dict[str, Any]) -> tuple[int, int, float, str, int]:
     return (
         TIER_RANK.get(str(s["tier"]), 3),
-        1 if _NOISE.search(str(s["path"])) else 0,
+        1 if is_noise_path(str(s["path"])) else 0,
         -float(s["confidence"]),
         str(s["path"]),
         int(s["line"]),

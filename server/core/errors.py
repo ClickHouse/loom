@@ -1141,6 +1141,8 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     may run, and `no_read` for a caller that cannot read the namespace.
     `grants.create` of `public` answers it with `reason: public_grant_admin` to an admin of
     the collection who is not an org admin: only an org admin opens a collection to anyone.
+    It and `code.repo.set_access` adding `public` answer it with `reason: public_grants_off`
+    while the org's public grants are off (`org.set_public_grants`).
     `delegation.consent_link` and `delegation.grant` answer it with `reason:
     delegation_disabled` where bots may not read as people (`auth_delegation_enabled`),
     and with `reason: delegation_not_registered` for a bot that is gone, disabled, not

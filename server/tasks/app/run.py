@@ -1913,8 +1913,9 @@ async def _runs_to_grade(ch: Any, input: RunGradeInput) -> list[RunLedgerRow]:
 
 
 async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
-    """Write a verdict onto closed runs, then let the namespace owner's proposal policy
-    (auto mode only) act on the proposals those runs used.
+    """Grade closed runs and apply the namespace's rules to proposals those runs used.
+    Automatic rejection needs auto mode. A separate publication rule can accept
+    eligible team copies in either mode.
 
     The grade is a new version of each run row carrying every column, so a
     regrade replaces the verdict and the per-memory counts (derived from the
@@ -1963,8 +1964,7 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
     if to_write:
         await runs_store.insert_runs(ch, to_write)
     decided: list[Any] = []
-    # Every grade call re-applies the policy: an owner who turned `auto` on
-    # after the runs were graded gets the decision on the next grade.
+    # Reapply the policy even on an unchanged grade so a newly enabled rule can act.
     if counted:
         try:
             decided = await _proposals.apply_policy(

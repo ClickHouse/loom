@@ -60,7 +60,7 @@ const TAB = "Copy rules";
 /** What a copy rule is and is not, beside Copy live to namespace… which writes at once:
  *  under the tabs, or in the empty state. */
 const description = (namespace: string) =>
-  `A copy rule proposes each new memory it selects in another namespace to ${namespace} for review: nothing lands until a reviewer approves it, and nobody gets access to the source. To write one memory's live copy here now, use Copy live to namespace… on the memory. To limit what agents may write here, use a guardrail policy.`;
+  `A copy rule proposes each new memory it selects in another namespace to ${namespace} for review. Team members get no new access to the source. Only eligible contributions can be published by a team rule. To write one memory's live copy here now, use Copy live to namespace… on the memory. To limit what agents may write here, use a guardrail policy.`;
 
 const HEADERS = [
   { label: "Rule" },
@@ -113,7 +113,7 @@ interface PastRead {
 }
 
 /** What the open dialog edits: a new rule, or the one to revise. */
-type Editing = { rule: CopyRule | null };
+type Editing = { rule: CopyRule | null; guided?: boolean };
 
 const byId = (a: CopyRule, b: CopyRule) => (a.rule_id < b.rule_id ? -1 : a.rule_id > b.rule_id ? 1 : 0);
 
@@ -231,11 +231,23 @@ function RuleList() {
   };
 
   const add = (
-    <Unavailable reason={saveReason}>
-      <Button type="primary" htmlType="button" iconLeft="plus" onClick={() => setEditing({ rule: null })}>
-        Add copy rule
-      </Button>
-    </Unavailable>
+    <div className="flex flex-wrap gap-2">
+      <Unavailable reason={saveReason}>
+        <Button
+          type="primary"
+          htmlType="button"
+          iconLeft="plus"
+          onClick={() => setEditing({ rule: null, guided: true })}
+        >
+          Share team lessons
+        </Button>
+      </Unavailable>
+      <Unavailable reason={saveReason}>
+        <Button type="secondary" htmlType="button" onClick={() => setEditing({ rule: null })}>
+          Add copy rule
+        </Button>
+      </Unavailable>
+    </div>
   );
   const absent = read?.error != null && isOpAbsent(read.error);
   const empty = read !== null && read.error == null && read.rules.length === 0;
@@ -254,10 +266,12 @@ function RuleList() {
       {editing && (
         <CopyRuleDialog
           rule={editing.rule}
+          guided={editing.guided}
           rules={read?.rules ?? []}
           onClose={() => setEditing(null)}
           onSaved={(rule) => {
             put(rule);
+            if (editing.guided) setPreviewing({ rule, consent: true });
             setEditing(null);
           }}
         />

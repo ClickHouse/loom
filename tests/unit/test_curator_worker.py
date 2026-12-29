@@ -2202,3 +2202,74 @@ async def test_the_pass_row_counts_the_correction_step_in_codes_only(
         {"code": "waiting", "title": codes.CORRECTION_TITLES["waiting"], "count": 3},
         {"code": "target_changed", "title": "target_changed", "count": 1},
     ]
+
+
+async def test_scheduled_publication_resumes_from_the_last_pass(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, call
+
+    world.modes = {"team": "findings"}
+    publish = AsyncMock(side_effect=[(0, 7), (1, 0), (0, 0)])
+    monkeypatch.setattr(worker, "_publish", publish)
+    for _ in range(3):
+        assert (await worker.run_pass())["passes"] == 1
+        world.clock.advance(DAY + 1)
+    assert publish.await_args_list == [call(ORG, "team", i) for i in (0, 7, 0)]
+
+
+async def test_later_member_contribution_gets_another_publication_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.memory.domain.proposal_policy import ProposalPolicy, TeamPromotion
+
+    policy = ProposalPolicy(promotion=TeamPromotion(topic="lesson", key_prefix="tips/"))
+    monkeypatch.setattr(worker.proposals, "policy_for", AsyncMock(return_value=policy))
+    monkeypatch.setattr(gates, "mode_on", AsyncMock(return_value=True))
+    scan = AsyncMock(return_value=({"tips/runbook": 1}, 8))
+    monkeypatch.setattr(store, "publication_keys", scan)
+    decide = AsyncMock(return_value=[("tips/runbook", "accept", {})])
+    monkeypatch.setattr(worker.proposals, "apply_policy", decide)
+    assert await worker._publish("o", "team", 7) == (1, 8)
+    scan.assert_awaited_once_with(
+        "o",
+        "team",
+        prefix="tips/",
+        tags=["share-with-team", "auto-publish", "lesson"],
+        limit=settings.memory_proposals_scan_cap,
+        offset=7,
+    )
+    decide.assert_awaited_once_with("o", "team", publication_page={"tips/runbook": 1})
+
+
+@needs_clickhouse
+async def test_publication_filters_before_the_scan_cap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Unrelated proposals must not crowd the graded key out of the scheduled pass."""
+    from unittest.mock import AsyncMock
+
+    from server.memory.domain.proposal_policy import ProposalPolicy, TeamPromotion
+
+    ch = KeptCH(tmp_path, ddl("memory"))
+    await ch.execute(
+        """
+        INSERT INTO loom.memory
+            (org, namespace, agent, user_id, session_id, memory_key, status, tags, created_at, version, content_sha256)
+        SELECT 'o', 'team', '-', '-', '-', key, 'proposed',
+               ['share-with-team', 'auto-publish', if(key = 'tips/x', 'other', 'lesson')],
+               now(), n, lower(hex(SHA256(key)))
+        FROM values('key String, n UInt64', ('tips/a', 1), ('other/x', 2), ('tips/x', 3), ('tips/b', 4))
+        """
+    )
+    policy = ProposalPolicy(promotion=TeamPromotion(topic="lesson", key_prefix="tips/"))
+    monkeypatch.setattr(worker.proposals, "policy_for", AsyncMock(return_value=policy))
+    monkeypatch.setattr(gates, "mode_on", AsyncMock(return_value=True))
+    monkeypatch.setattr(settings, "memory_proposals_scan_cap", 2)
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+    decide = AsyncMock(return_value=[("tips/a", "accept", {})])
+    monkeypatch.setattr(worker.proposals, "apply_policy", decide)
+    assert await worker._publish("o", "team", 0) == (1, 0)
+    decide.assert_awaited_once_with("o", "team", publication_page={"tips/a": 1, "tips/b": 1})
