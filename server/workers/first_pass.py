@@ -1,8 +1,8 @@
 """A worker whose table is empty runs at boot.
 
 `WorkerSpec.first_pass_due` lets a worker say its output is missing so it
-runs at boot instead of after the boot wait: until its last pass's interval
-ends, or `crc32(name) % interval` with no pass recorded, up to a day for a
+runs at boot instead of after the boot wait: until the due time its last pass
+sets, or `crc32(name) % interval` with no pass recorded, up to a day for a
 daily worker.
 
 The rule here is the generic form of that hook: a worker declares the tables it

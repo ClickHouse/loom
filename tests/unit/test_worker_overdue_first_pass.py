@@ -1,9 +1,9 @@
 """A restart does not move a worker's next pass.
 
 A worker whose last pass in this deployment family (on this pod, for a workers pod's
-sharded worker) is known runs its first pass when that pass's interval ends, plus a phase
-its name picks within DUE_SPREAD_SECONDS; an unknown last pass keeps the crc32 stagger
-(fail-quiet)."""
+sharded worker) is known runs its first pass when that pass's interval ends, or at once
+when a stop cut it and it was no rerun, plus a phase its name picks within
+DUE_SPREAD_SECONDS; an unknown last pass keeps the crc32 stagger (fail-quiet)."""
 
 from __future__ import annotations
 
