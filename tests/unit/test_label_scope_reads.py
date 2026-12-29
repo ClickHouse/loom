@@ -103,8 +103,10 @@ _BACKGROUND = (
     "called only by a background job, which serves no caller: the loader gives it the plain filter"
 )
 _USAGE_LEDGER = (
-    "picks the row a usage ledger write credits for keys already served: it returns ids, "
-    "never row content"
+    "picks the row a usage ledger write credits for keys already served, for a read with no "
+    "caller (a worker, auth off), which has no reader to hide a row from; a read with a "
+    "caller picks under its own condition (`_newest_admitted_ids`). It returns ids, never "
+    "row content"
 )
 _SERVED_HEADS = (
     "reads the heads of rows a serving read already admitted, to check the revision that "
@@ -935,7 +937,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _BACKGROUND,
     ),
-    "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
+    "server.memory.store.usage:_newest_ids": _USAGE_LEDGER,
     "server.core.label_scope:_own_sql": (
         "the label condition's own-row term of a table of search documents: it names the "
         "memory rows the reader wrote under the term's own sets, by key, and serves no row"
@@ -1115,7 +1117,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
-    "server.memory.store.pg_memory:newest_live_ids": _USAGE_LEDGER,
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,

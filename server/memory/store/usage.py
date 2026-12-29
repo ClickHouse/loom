@@ -21,6 +21,7 @@ from server.core import label_scope, pg
 from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.key_range import key_range_where
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.shielded import to_its_end
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
@@ -474,27 +475,47 @@ async def newest_key_ids(
     ns_keys: Mapping[str, Iterable[str]],
     *,
     scope: ReadFilters = WHOLE_NAMESPACE,
+    label: LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The newest live row of each (namespace, memory_key) pair: `memory_id`, `namespace`,
-    `memory_key`. A key is shared by every session's copy of the same fact (hundreds of
-    rows for a generic key); usage on each copy would turn one read into hundreds of
-    events, so the newest live row carries it. `scope` keeps the pick inside a narrowed
-    reader's rows, the ones it could have been served. Under Postgres, from the
-    authority's heads by key; ClickHouse sorts `loom.memory` by key last, so its read
-    scans the namespace."""
+    `memory_key`. The served-keys interface names a key, not the row an answer carried, and
+    a key is shared by every session's copy of the same fact (hundreds of rows for a generic
+    key); usage on each copy would turn one read into hundreds of events, so the newest live
+    row carries it, resolved when the credit is written so that it lands on a row the key
+    still holds live (a revision keeps the row's id; a key deleted and set again takes a
+    new one). `scope` keeps the pick inside a narrowed reader's rows, the ones it could have
+    been served. `label`, the reader's label condition over the pairs' targets, keeps it
+    inside the rows that reader's labels admit, as its point lookup renders them
+    (`loom.memory`), so a read of a copy another reader may not see never lands on one that
+    reader sees; None for a reader with no caller, which picks among every live row. Under
+    Postgres, from the authority's heads by key; ClickHouse sorts `loom.memory` by key last,
+    so its read scans the namespace."""
     pairs = {(ns, k) for ns, keys in ns_keys.items() for k in keys if ns and k}
     if not pairs:
         return []
     if pg.enabled():
-        return await pg_memory.newest_live_ids(org, pairs, scope=scope)
+        return await pg_memory.newest_live_ids(org, pairs, scope=scope, label=label)
     ch = ch or _default_client()
+    if label is None:
+        rows = await _newest_ids(ch, org, pairs, scope)
+    else:
+        rows = await _newest_admitted_ids(ch, org, pairs, scope, label)
+    # the same key in another namespace is not what was read
+    return [r for r in rows if (str(r["namespace"]), str(r["memory_key"])) in pairs]
+
+
+async def _newest_ids(
+    ch: _CHClient, org: str, pairs: set[tuple[str, str]], scope: ReadFilters
+) -> list[dict[str, Any]]:
+    """`newest_key_ids` for a read with no caller: the newest live row of each key in the
+    names asked."""
     params: dict[str, Any] = {
         "org": org,
         "namespaces": sorted({ns for ns, _k in pairs}),
         "keys": sorted({k for _ns, k in pairs}),
     }
-    rows = await ch.query_all(
+    return await ch.query_all(
         """
         SELECT argMax(toString(memory_id), updated_at) AS memory_id, namespace, memory_key
         FROM loom.memory FINAL
@@ -508,8 +529,31 @@ async def newest_key_ids(
         """,
         params=params,
     )
-    # the same key in another namespace is not what was read
-    return [r for r in rows if (str(r["namespace"]), str(r["memory_key"])) in pairs]
+
+
+async def _newest_admitted_ids(
+    ch: _CHClient,
+    org: str,
+    pairs: set[tuple[str, str]],
+    scope: ReadFilters,
+    label: LabelScope,
+) -> list[dict[str, Any]]:
+    """`newest_key_ids` under the reader's label condition `label`, rendered as its point
+    lookup renders it: the newest live row of each key, in each name the condition reads,
+    among the rows it admits; the caller keeps the names asked."""
+    params: dict[str, Any] = {"org": org, "keys": sorted({k for _ns, k in pairs})}
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    return await ch.query_all(
+        f"""
+        SELECT argMax(toString(memory_id), updated_at) AS memory_id, namespace, memory_key
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND {names}
+          AND memory_key IN {{keys:Array(String)}}
+          AND tombstoned_at IS NULL{scope_and(scope, params)}
+        GROUP BY namespace, memory_key
+        """,
+        params=params,
+    )
 
 
 async def live_memories_by_key(

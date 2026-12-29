@@ -1,12 +1,12 @@
 """loom.memory_served_daily: how often an agent read returned a memory.
 
 One row per key an agent read op returned, on the newest live row of the key inside
-the reader's scope (`usage.newest_key_ids`); the SummingMergeTree folds them into one
-row per (memory, agent, day). Apart from `loom.memory_usage_events`, whose recall credits
-rank: no retrieval ranks on this table and the usage fold never reads it. The namespace
-worklist orders the rows that wait for a decision by it (`by_key_sql`). A read of the
-table counts the rows of the memory heads the request's label condition admits, after
-FINAL.
+the reader's scope and label condition (`usage.newest_key_ids`); the SummingMergeTree
+folds them into one row per (memory, agent, day). Apart from `loom.memory_usage_events`,
+whose recall credits rank: no retrieval ranks on this table and the usage fold never
+reads it. The namespace worklist orders the rows that wait for a decision by it
+(`by_key_sql`). A read of the table counts the rows of the memory heads the request's
+label condition admits, after FINAL.
 """
 
 from __future__ import annotations
@@ -31,14 +31,17 @@ async def record_served(
     *,
     agent: str,
     scope: ReadFilters = WHOLE_NAMESPACE,
+    label: LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     """One served row per (namespace, memory_key) that resolves to a live row inside
-    `scope`; a tombstoned or unknown key is skipped. Returns the rows written."""
+    `scope` and, when given, inside `label`, the reader's label condition
+    (`newest_key_ids`); a tombstoned or unknown key is skipped. Returns the rows
+    written."""
     from server.core.repo_base import _default_client
 
     ch = ch or _default_client()
-    rows = await newest_key_ids(org, ns_keys, scope=scope, ch=ch)
+    rows = await newest_key_ids(org, ns_keys, scope=scope, label=label, ch=ch)
     if not rows:
         return 0
     now = naive_utc_now().replace(microsecond=0)

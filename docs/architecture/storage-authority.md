@@ -1992,8 +1992,9 @@ ClickHouse retrieves and ranks; Postgres says what is current
 - **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
   each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
   `memory_current_by_key`: the live head with the newest `updated_at`, the later commit on
-  a tie. A served row is picked inside the reader's scope; the recall, cited-used,
-  contradicted and acted credits are picked namespace-wide. A pick reads every head of the
+  a tie. A served row is picked inside the reader's scope and, for a read with a caller,
+  among the heads its label condition admits; the recall, cited-used, contradicted and
+  acted credits are picked namespace-wide. A pick reads every head of the
   key, so its cost grows with the key's copies. A failed pick raises as any Postgres
   read does, and the request's credit is not written. The pick can name a head whose
   delivery is still owed. The usage fold raises the counters in

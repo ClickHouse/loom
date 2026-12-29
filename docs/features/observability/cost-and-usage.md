@@ -835,10 +835,13 @@ lesson notes on code results). The table is a `SummingMergeTree` per memory, age
 no retrieval ranks on it and `usage_fold` never reads it.
 
 A read lands on the newest live row of the key inside the reading request's scope: for a
-namespace-wide reader, whichever user or session wrote it; for a token narrowed to one user
-or session, a row of its own. Under the Postgres authority the row is picked through an
-index of the live heads, so a namespace-wide read costs one head per asked key, not the
-namespace ([storage authority](../../architecture/storage-authority.md#search)).
+namespace-wide reader, whichever user or session wrote it; for a token narrowed to one
+user or session, a row of its own. A read with a caller picks among the rows its labels
+admit, so a read of a labelled copy never lands on a copy only other readers' labels
+admit; a reader that holds the label sets of several copies of the key in one namespace
+may have its read land on any of them. Under the Postgres authority the row is picked
+through an index of the live heads, so a namespace-wide read costs one head per asked key,
+not the namespace ([storage authority](../../architecture/storage-authority.md#search)).
 `memory.get` with `include_recall_breakdown` reads the key's live rows inside the same
 scope, those the caller's labels admit, a copy in the derived shadow included ([reading
 labelled rows](../../architecture/labels.md#reading-labelled-rows)), and answers

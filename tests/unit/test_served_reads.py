@@ -80,8 +80,35 @@ def test_a_search_records_what_it_returned_credited_or_not(
             "ns_keys": {"n": ["a"], "m": ["b"]},
             "agent": "codex",
             "scope": WHOLE_NAMESPACE,
+            # No caller: the pick takes no label condition.
+            "label": None,
         }
     ]
+
+
+def test_the_pick_takes_the_callers_label_condition_over_the_names_targets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read with a caller records its served row without the caller's label
+    condition, or takes it over a shadow's name, whose condition holds none of the
+    shadow's label sets; a read with no caller takes none."""
+    from server.auth import context
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    asked: list[tuple[str, tuple[str, ...] | None]] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        asked.append((org, targets))
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    names = ["n~derived", "n", "m"]
+    assert asyncio.run(served_reads.reader_label("o", names)) is None
+    assert asked == []
+    monkeypatch.setattr(context, "current_auth", lambda: SimpleNamespace(subject="reader"))
+    label = asyncio.run(served_reads.reader_label("o", names))
+    assert asked == [("o", ("m", "n"))] and label == LabelScope(targets=("m", "n"))
 
 
 def test_a_search_without_usage_records_nothing(written: list[dict[str, Any]]) -> None:

@@ -222,6 +222,50 @@ def test_the_breakdown_counts_the_rows_the_point_lookup_serves(
     assert _labelled_by_agent(labelled, "n") == expected
 
 
+@pytest.mark.parametrize(
+    ("label", "credited"),
+    [
+        # A reader of the hidden set alone: its read lands on the copy its labels admit.
+        (LabelScope(targets=("n",), shadows={shadow_of("n"): (HIDDEN_SET,)}), S2),
+        # A reader of both sets: on the newest copy it may read, as before.
+        (LabelScope(targets=("n",), shadows={shadow_of("n"): (READ_SET, HIDDEN_SET)}), S1),
+        # A read with no caller picks among every live copy, as before.
+        (None, S1),
+    ],
+)
+def test_a_read_lands_on_a_copy_its_readers_labels_admit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, label: LabelScope | None, credited: str
+) -> None:
+    """Fails when the read of a copy whose label set another reader does not read is
+    recorded on the newest live copy of the key in the shadow, one of a set that other
+    reader reads: that reader's breakdown would name the first reader's agent. The shadow
+    holds S1, of a set the second reader reads and newer, and S2, of one it does not."""
+    db = KeptCH(tmp_path, ddl("memory"), ddl("memory_served_daily"))
+    shadow = shadow_of("n")
+
+    def memory(agent: str, mid: str, label_set_id: int, updated: str) -> str:
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+            " memory_id, value, version, updated_at, label_set_id) VALUES"
+            f" ('o', '{shadow}', '{agent}', '-', '-', 'k', '{mid}', 'v', 1,"
+            f" '{updated}', {label_set_id})"
+        )
+
+    db.create(
+        memory("a", S1, READ_SET, "2026-02-01 00:00:00"),
+        memory("b", S2, HIDDEN_SET, "2026-01-01 00:00:00"),
+    )
+    record = served.record_served("o", {shadow: ["k"]}, agent="p", label=label, ch=db)  # type: ignore[arg-type]
+    asyncio.run(record)
+    rows = asyncio.run(
+        db.query_all("SELECT toString(memory_id) AS m, agent FROM loom.memory_served_daily")
+    )
+    assert [(r["m"], r["agent"]) for r in rows] == [(credited, "p")]
+    _reading(monkeypatch, READ_SET)
+    expected = [] if credited == S2 else [("p", 1)]
+    assert _labelled_by_agent(db, "n") == expected
+
+
 def _health_rows(db: KeptCH, since: date, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """memory.health's live rows of namespace `n`, served since `since`, read by its scan
     (`health._live_rows`) from `db`."""
