@@ -1221,6 +1221,16 @@ slot.
   call waits until a turn its org may take is free.
 - **Upload bytes keep no reserve.** One full-size upload's peak is the whole pool, so the
   first upload past it is refused whatever its org holds.
+- **What keeps none.** A gate one request, job, pass or command builds for itself; a pool of
+  one slot; a pool of which a cap of its own lets an org hold a part (the `knowledge.grep`
+  slots, the group reads of `cost.summary`, the blacklist matcher threads), and an org's own
+  turns on those threads; the sign-in check slots and the router's lookups, taken before an
+  org is verified; the process's own heartbeat and proof slots; a turn held for one step by
+  work that runs in arrival order (a walk of the code ingest, a step of a live source's
+  cards); the set counts of the catalogue, which nothing waits on; and the statement gate of
+  the embedded engine, which stands behind its client's slots while the pool has a size.
+  `tests/unit/test_tenant_pool.py` names each semaphore under `server/` that is not a
+  function's own local, with its reason, and fails on one it does not name.
 - **Where it is kept.** Only a process that serves requests keeps the reserve; the workers
   child and a command run no request. At 0 every pool admits as before, room only and first
   come first served, and nothing in the reserve sends a statement or waits on a store.
