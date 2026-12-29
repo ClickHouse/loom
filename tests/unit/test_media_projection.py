@@ -537,6 +537,21 @@ def test_only_the_hours_a_priced_remote_route_takes_cost(
     assert got.partly_local is partly_local
 
 
+# Fails when `partly_local` follows the routes set up rather than the hours counted: with
+# audio on a local route but only video listed, the priced remote route takes every hour
+# counted, so the cost covers them all.
+def test_a_local_route_that_takes_no_counted_hour_leaves_the_cost_whole(
+    drive: Drive, routed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    routed["backend"] = {"audio": "local", "video": "openai_compatible"}
+    monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", 0.006)
+    drive.files = [_video(f"v{n}", HOUR_MS) for n in range(10)]
+    got = _project(_drive())
+    assert got is not None and (got.route, got.files_counted) == ("remote", 10)
+    assert (got.cost_usd_per_window, got.backfill_cost_usd) == (3.89, 3.6)
+    assert got.partly_local is False
+
+
 # Fails when a source none of whose files is transcribed opens its gate, asks for a token
 # or lists: each read spends the caller's upstream budget and the probe's time to count
 # none. No route takes its media, not every replica transcribes a source's media yet, or
