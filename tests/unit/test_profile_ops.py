@@ -366,7 +366,7 @@ def test_profile_set_refuses_the_delete_version_marker() -> None:
 
 def test_profile_render_takes_format_as_xml_or_markdown() -> None:
     """Fails when `profile.render` takes another `format` than `xml` or `markdown`, when a
-    call that names none renders another form than `xml`, when the refusal of another
+    call that names none is read as another format than `xml`, when the refusal of another
     format is not the one error of the input model at `format`, or when the op's JSON
     schema does not list the two words."""
     import pydantic
