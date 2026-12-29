@@ -113,8 +113,8 @@ async def drain(
     if row is None or not row.cursor or row.gap_at is not None:
         return Drained(unlisted=True)
     # A page waits for a list read answered with a 5xx only while the feed is drained to
-    # within half the bound, so a file whose read keeps failing cannot hold the feed back
-    # until the source's evidence lapses.
+    # within half the bound, so a file whose read keeps answering a 5xx cannot hold the feed
+    # back until the source's evidence lapses.
     bound_s = int(settings.knowledge_source_acl_stale_seconds)
     may_wait = fresh(row.drained_to, datetime.now(UTC), bound_s // 2)
     out = Drained()
