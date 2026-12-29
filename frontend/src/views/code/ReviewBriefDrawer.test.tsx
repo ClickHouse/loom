@@ -123,7 +123,12 @@ describe("the review brief drawer", () => {
       repo_key: "github.com/me/app",
       documents: { repo_id: "bbb" } as CodeRepoSummary["documents"],
     });
-    const original = repo({ namespace: "code-app", readable: false, repo_key: "github.com/acme/app", documents: undefined });
+    const original = repo({
+      namespace: "code-app",
+      readable: false,
+      repo_key: "github.com/acme/app",
+      documents: undefined,
+    });
     sharedCodeRepos.mockResolvedValue([fork, original]);
     show({ repo: "acme/app", repoId: "aaa" }, 7);
     await screen.findByText(NOT_INDEXED);
