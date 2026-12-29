@@ -1880,11 +1880,11 @@ queues chunks while another's backlog drains joins the window at the next batch.
 costs a statement for each org with queued chunks, and one more for each org the turn
 drained that still has rows queued, which is read from its newest row down to the newest the
 turn found of it: a chunk it queued since is picked in the same turn, and a chunk the turn
-picked, one that waits for its writer's batch say, is never picked twice. Once the window's
-orgs were picked `content_embed_drain_read_chunks` chunks, or the window emptied, the next
-window opens. The reads leave out the models the process cannot embed with and the rows
-parked at queued time zero (below). Every statement of the drain runs on the shard's writer
-service, sent as a decision under sequential consistency.
+picked, one that waits for its writer's batch say, is never picked twice. Once the window
+has handed out `content_embed_drain_read_chunks` chunks, or emptied, the next one opens. The
+reads leave out the models the process cannot embed with and the rows parked at queued time
+zero (below). Every statement of the drain runs on the shard's writer service, sent as a
+decision under sequential consistency.
 
 The writer sets a queue row's `ins_time`, one time for each model's row of a chunk, so a
 chunk's rows sit side by side and a retried or replayed insert names the same rows. A

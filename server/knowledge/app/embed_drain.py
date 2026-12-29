@@ -16,10 +16,10 @@ a share of that setting at a time, and reads more as soon as they run out, each 
 starting below the org's last pick (`embed_queue.queued`). An org the turn drained, or that
 passed its budget, leaves the window, and the next org with queued chunks takes its place.
 While the window has room for more orgs, each pick looks over the shard's orgs again once
-the last look went round, so an org that queued chunks since joins it at the next batch.
-An org the turn drained is read again only above the newest row the turn found of it. Once
-the window has handed out `content_embed_drain_read_chunks` chunks, or emptied, the next
-one opens. Each batch picks up to `content_embed_drain_batch_chunks` and:
+the last look went round, so an org that queued chunks since joins it at the next batch. An
+org the turn drained is read again only above the newest row the turn found of it. Once the
+window has handed out `content_embed_drain_read_chunks` chunks, or emptied, the next one
+opens. Each batch picks up to `content_embed_drain_batch_chunks` and:
 
 1. reads the heads of its versions beside the segments their windows reach, then unwraps the
    live versions' document keys in one key statement: a version whose head is no longer
