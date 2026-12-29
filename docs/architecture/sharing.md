@@ -255,13 +255,13 @@ off, is not kept, and is noted as a failed read of the access check running
 (`request_work.note_unreadable`, which `fail_closed` reads), as a grant that cannot be read
 is, so a refusal it causes is the server's rather than a verified one. The gate reads each
 principal's grant map in a task of its own and carries such a note back to the check
-(`fail_closed.gather_noted`). A label removal rule that acts on what lapsed, or stores it,
-decides nothing on it: the org facts it reads refuse with `LabelStateUnavailable`
-(`namespace_labels._grant_primitives`), so a write's label answers 503 and a declassify or
-a revoke's dry run refuses, rather than lapse every removal entry under `public` while the
-stored grants may still serve. A read's label scope takes the switch as off instead: the
-entries under `public` lapse, which hides the rows that carry them, the narrower answer,
-and a row hidden so marks the request answered unverified.
+(`fail_closed.gather_noted`). A label removal rule decides nothing on it: the org facts it
+reads refuse with `LabelStateUnavailable` (`namespace_labels._grant_primitives`), so a read
+whose label scope holds removal entries, a write's label, a label listing and a dry run
+answer 503. Taken as off, the switch would lapse every removal entry under `public` while
+the stored grants may still serve, and keep an `everyone` or `org_readable` entry on a
+place those grants reach, which is not the narrower answer for a read the gate admitted
+while the switch read as on.
 
 The switch stays a ClickHouse table under the Postgres authority, as the repositories'
 audience grants do. `grant_map` reads it only once the public principal holds a live grant

@@ -568,8 +568,10 @@ holds, on a collection or in a repository's audience grants, stays stored and op
 nothing: no caller reads through it and a read for the audience `public` serves none of
 it. Turning them on serves those grants again, and turning them off withholds them again
 on every replica within `LOOM_ACL_WATERMARK_POLL_SECONDS`. A switch that cannot be read
-counts as off for reads, and a grant asked while it cannot be read is refused with 503, as
-is a write whose label reads it.
+counts as off for the grants a caller reads through, and a grant asked while it cannot be
+read is refused with 503. In an org where the public holds a live grant, a read whose label
+scope holds removal entries, a write whose label reads them, a label listing and a dry run
+of a grant or a label setting answer 503 too: no removal entry is decided on a guess.
 `org.public_grants` answers the switch (`enabled`, with `reason`, `updated_by` and
 `updated_at`) and how many collections and repositories hold a grant to `public`
 (`collections`, `repositories`, null when not counted), whether the switch serves them or

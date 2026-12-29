@@ -883,14 +883,14 @@ async def member_count(
 
 
 async def reader_counts(
-    org: str, namespaces: list[str], *, public: bool = True, ch: _CHClient | None = None
+    org: str, namespaces: list[str], *, public: bool, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """For each of `namespaces` that holds one, its live, active grants whose subject is not
-    a service account: a person, everyone, a group or an agent, and the public unless
-    `public` is false, as while the org's public grants are off. A namespace with none has
-    no entry. With `public`, the sum over a lineage is zero exactly when `member_count`
-    answers (0, 0). One statement for the names one parameter carries (`ch_params`), and
-    one more for each further such list."""
+    a service account: a person, everyone, a group or an agent, and the public when
+    `public` holds, which the caller sets from the org's public grants switch. A namespace
+    with none has no entry. With `public`, the sum over a lineage is zero exactly when
+    `member_count` answers (0, 0). One statement for the names one parameter carries
+    (`ch_params`), and one more for each further such list."""
     if pg.enabled():
         found = await pg.fetch_rows(
             "SELECT namespace, count(*) AS readers FROM loom.namespace_grants"

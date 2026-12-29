@@ -19,7 +19,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.code.app import repo_audience
 from server.code.domain.audience import Stored
-from server.core import ch, grant_cache, public_grants, request_work
+from server.core import ch, grant_cache, label_scope, public_grants, request_work
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.core.principals import PUBLIC
 from server.identity.api import ops_public_grants
@@ -305,11 +305,10 @@ async def test_a_collection_only_the_public_reads_counts_as_unread_while_off(
 async def test_a_label_rule_decides_no_removal_on_an_unread_switch(
     switches: _Switches, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the org facts a label removal rule reads take an unread switch as off
-    for a caller that acts on them: every removal entry under `public` would lapse while
-    the grants may still serve, and a declassify or a write's label would act on it. A read
-    that hides the rows of a lapsed entry takes it as off, the narrower answer, and keeps
-    the failure noted."""
+    """Fails when the org facts a label removal rule reads take an unread switch as off:
+    every removal entry under `public` would lapse while the grants may still serve, an
+    `everyone` entry on a place they reach would hold, and a read's label scope, a
+    declassify or a write's label would act on it."""
     await _set(True)
     _tree(monkeypatch, {"col-docs": ""})
     _public_holds(monkeypatch, {"col-docs": grant_rank("viewer")})
@@ -331,10 +330,19 @@ async def test_a_label_rule_decides_no_removal_on_an_unread_switch(
     monkeypatch.setattr(namespace_labels, "_incarnations", incarnations)
     with pytest.raises(namespace_labels.LabelStateUnavailable):
         await namespace_labels.primitives(ORG, ["col-docs"])
-    read, noted = await fail_closed.noting_failures(
-        namespace_labels.primitives(ORG, ["col-docs"], unread_refuses=False)
+    # A read's label scope over a removal entry refuses as well, rather than lapse it.
+    reader = AuthInfo(
+        subject="human:ana",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
     )
-    assert (read.public_direct, noted) == (frozenset(), True)
+    removal = label_scope.Removal(
+        target="col-docs", namespace="col-hr", incarnation=0, rule="public"
+    )
+    with pytest.raises(namespace_labels.LabelStateUnavailable, match="public grants are on"):
+        await namespace_labels._scope(reader, ORG, None, (removal,))
 
 
 async def test_a_gather_closes_the_reads_it_never_started() -> None:

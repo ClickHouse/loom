@@ -796,8 +796,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     (`_with_shadows`). A request with no caller (a worker, auth off) has no reader to hide
     a row from and reads the plain filter. A read of the removals that fails hides every
     row that carries one (`_removals`); a grant that cannot be read raises, and the request
-    fails. An org's public grants switch that cannot be read counts as off: its entries
-    under `public` lapse, and a row they hide marks the request answered unverified. Each
+    fails, as when the org's public grants switch cannot be read (`primitives`). Each
     read that takes the scope notes the shadows it lets in on the running read
     (`request_work.note_admitted`), whose reply names their targets, and on the open count
     the labelled rows the audience cut (`_note_taken`)."""
@@ -941,14 +940,7 @@ async def _scope(
             of_target.setdefault(r.target, []).append(r)
     if not of_target:
         return LabelScope(targets=targets)
-    # A read narrows on an unread public-grant switch: its entries under `public` lapse.
-    p, unread = await fail_closed.noting_failures(
-        primitives(
-            org,
-            {*of_target, *(r.namespace for e in of_target.values() for r in e)},
-            unread_refuses=False,
-        )
-    )
+    p = await primitives(org, {*of_target, *(r.namespace for e in of_target.values() for r in e)})
     readable: dict[str, bool] = {}
     unheld: dict[str, tuple[str, ...]] = {}
     for target, entries in of_target.items():
@@ -970,9 +962,6 @@ async def _scope(
             left_out.add(r.entry)
         if left_out:
             unheld[target] = tuple(sorted(left_out))
-    if unread and unheld:
-        # A row hidden because a read the lapse rule needed failed is the server's.
-        note_answered_unverified()
     return LabelScope(targets=targets, unheld=unheld)
 
 
@@ -2540,41 +2529,36 @@ async def target_grants(org: str, target: str, names: Iterable[str]) -> TargetGr
     return label_scope.target_grants(target, wanted, p)
 
 
-async def primitives(org: str, names: Iterable[str], *, unread_refuses: bool = True) -> Primitives:
+async def primitives(org: str, names: Iterable[str]) -> Primitives:
     """The org facts the lapse rule reads for `names`: what the grants and label settings
-    hold (`_grant_primitives`, which `unread_refuses` goes to), and the incarnation of each
-    of `names`, read by key beside them. Raises as `_grant_primitives` does, and
-    `LabelStateUnavailable` when the incarnations cannot be read. A failure a read notes is
-    noted here too (`fail_closed.gather_noted`)."""
+    hold (`_grant_primitives`), and the incarnation of each of `names`, read by key beside
+    them. Raises as `_grant_primitives` does, and `LabelStateUnavailable` when the
+    incarnations cannot be read."""
     wanted = sorted(set(names))
     reads: tuple[Coroutine[Any, Any, Any], ...] = (
-        _grant_primitives(org, wanted, unread_refuses=unread_refuses),
+        _grant_primitives(org, wanted),
         _incarnations(org, wanted),
     )
     p: Primitives
     incarnations: dict[str, int]
-    p, incarnations = await fail_closed.gather_noted(len(reads), reads)
+    p, incarnations = await gather_or_cancel(*reads)
     return replace(p, incarnations=MappingProxyType(incarnations))
 
 
-async def _grant_primitives(
-    org: str, names: Iterable[str], *, unread_refuses: bool = True
-) -> Primitives:
+async def _grant_primitives(org: str, names: Iterable[str]) -> Primitives:
     """The org facts a removal rule reads for `names` but the incarnations, from values
     cached until a change moves their watermark: the label state (default labels, working
     namespaces), the collection tree, the grants to everyone and to the public and, when
     a name is code, the repositories' audience grants. A collection's grant counts once it
     is in the tree. Raises `LabelStateUnavailable` when the label state or the audience
-    grants cannot be read, or, with `unread_refuses`, when a read noted a failure, as the
-    org's public grants switch does (`public_grants.serves`): an unread switch decides no
-    removal a caller acts on or stores. Without it, for a read that hides the rows of a
-    lapsed entry, the switch counts as off and the failure stays noted. Raises the grant
-    cache's error when a grant cannot be read."""
+    grants cannot be read, or a read noted a failure, as the org's public grants switch
+    does (`public_grants.serves`): taken as off, it would lapse every removal entry under
+    `public` while the stored grants may still serve, and keep an `everyone` or
+    `org_readable` entry on a place they reach. Raises the grant cache's error when a grant
+    cannot be read."""
     found, unread = await fail_closed.noting_failures(_read_primitives(org, names))
     if unread:
-        if unread_refuses:
-            raise LabelStateUnavailable("Whether the org's public grants are on could not be read.")
-        fail_closed.note_unreadable()
+        raise LabelStateUnavailable("Whether the org's public grants are on could not be read.")
     return found
 
 
