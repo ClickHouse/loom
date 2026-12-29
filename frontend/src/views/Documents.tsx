@@ -668,11 +668,13 @@ export function Documents() {
     setDatesSeen({ then: !!then, ranged });
     if ((!!then && !datesSeen.then) || (ranged && !datesSeen.ranged)) setDatesOpen(true);
   }
+  const datesLabel = datesInForce ? "Dates, some in force" : "Dates";
   const datesButton = phone ? (
     <Button
       type={datesInForce ? "secondary" : "empty"}
       htmlType="button"
       className="px-2"
+      aria-label={datesLabel}
       aria-expanded={datesOpen}
       aria-controls={datesOpen ? DATES_PANEL_ID : undefined}
       onClick={() => setDatesOpen((v) => !v)}
@@ -683,7 +685,7 @@ export function Documents() {
     <IconButton
       icon="calendar-with-time"
       type={datesInForce ? "secondary" : "ghost"}
-      label={datesInForce ? "Dates, some in force" : "Dates"}
+      label={datesLabel}
       tooltip="Document dates, and the documents as recorded at another time"
       className="shrink-0"
       aria-expanded={datesOpen}
@@ -2470,6 +2472,7 @@ export function Documents() {
   const hasTools = showChecks || showHistory;
   const [toolsOpen, setToolsOpen] = useState(checksOpen || datesOpen);
   const toolsId = useId();
+  const toolsLabel = ranged ? "Tools, date filter active" : then ? "Tools, past time selected" : "Tools";
   const checksButton = showChecks && (
     <Button
       type="empty"
@@ -2795,6 +2798,7 @@ export function Documents() {
                 className="px-2"
                 htmlType="button"
                 iconRight={toolsOpen ? "chevron-up" : "chevron-down"}
+                aria-label={toolsOpen ? undefined : toolsLabel}
                 aria-expanded={toolsOpen}
                 aria-controls={toolsId}
                 onClick={() => setToolsOpen((v) => !v)}

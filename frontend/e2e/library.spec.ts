@@ -184,6 +184,31 @@ test.describe("phone header", () => {
 test.describe("375 px", () => {
   test.use({ viewport: { width: 375, height: 812 } });
 
+  test("a date filter stays in the accessible names of collapsed Dates and Tools", async ({ page }) => {
+    await open(page, "/documents");
+    const tools = page.getByRole("button", { name: /^Tools\b/ });
+    const dates = page.getByRole("button", { name: /^Dates\b/ });
+    await tools.click();
+    await dates.click();
+    const from = page.getByRole("group", { name: "Document dates" }).getByLabel("From", { exact: true });
+    await from.fill("2020-01-01");
+    await expect(page).toHaveURL(/from=2020-01-01/);
+    await dates.click();
+    await expect(dates).toHaveAttribute("aria-expanded", "false");
+    await expect(dates).toHaveAccessibleName("Dates, some in force");
+    await tools.click();
+    await expect(tools).toHaveAttribute("aria-expanded", "false");
+    await expect(tools).toHaveAccessibleName("Tools, date filter active");
+    await expect(page.locator("main [data-doc-row]").first()).toBeVisible();
+
+    await tools.click();
+    await dates.click();
+    await from.clear();
+    await expect(dates).toHaveAccessibleName("Dates");
+    await tools.click();
+    await expect(tools).toHaveAccessibleName("Tools");
+  });
+
   test("a library card keeps its metadata and tags inside the card", async ({ page }) => {
     await open(page, "/documents");
     const cards = page.locator("main [data-doc-row]");
