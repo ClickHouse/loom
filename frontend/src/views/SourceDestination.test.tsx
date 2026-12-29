@@ -1145,7 +1145,7 @@ describe("the add-source dialog from a person's own My files", () => {
     const line = () => document.getElementById("create-collection-parent-audience");
     // The top level has no parent: the hint says who reads it, and no grants are read.
     expect(hint()).toHaveTextContent(
-      "Only you can read a new top-level collection until you share it. Existing collections keep their readers",
+      "A new top-level collection starts with one admin grant for you. Existing collections keep their readers",
     );
     expect(line()).toBeNull();
     expect(api.listGrants).not.toHaveBeenCalled();
@@ -1154,10 +1154,10 @@ describe("the add-source dialog from a person's own My files", () => {
     await userEvent.click(items().find((i) => i.textContent === "Research") as HTMLElement);
     await waitFor(() => expect(line()).toHaveTextContent("You and bob"));
     expect(line()).toHaveTextContent("Access inherited from Research.");
-    expect(line()).not.toHaveTextContent("Public access stays on the parent.");
+    expect(line()).not.toHaveTextContent("inherit all grants");
     expect(line()).toHaveTextContent("2 people granted here");
     expect(hint()).toHaveTextContent(
-      "Nested collections inherit grants to people, groups or the whole org. Public access stays on the parent. Existing collections may have additional readers.",
+      "Nested collections inherit all grants except public access. Existing collections may have additional readers.",
     );
     expect(inside.getAttribute("aria-describedby")?.split(" ")).toEqual([hint()?.id, line()?.id]);
     expect(await axeViolations(dialog)).toEqual([]);

@@ -215,7 +215,7 @@ test("from a person's own My files, New collection, Check and Add end on the col
   // The top level: only the members the person adds read it.
   await expect(
     create.getByText(
-      /Only you can read a new top-level collection until you share it. Existing collections keep their readers/,
+      /A new top-level collection starts with one admin grant for you. Existing collections keep their readers/,
     ),
   ).toBeVisible();
   expect(state.creates).toEqual([]);

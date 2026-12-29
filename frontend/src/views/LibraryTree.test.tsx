@@ -252,7 +252,7 @@ describe("LibraryTree", () => {
     fireEvent.change(field, { target: { value: "a".repeat(201) } });
     expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
     expect(field).toHaveAccessibleDescription(
-      "At most 200 characters. Only you can read a new top-level collection until you share it. Existing collections keep their readers. Access to bench stays separate.",
+      "At most 200 characters. A new top-level collection starts with one admin grant for you. Existing collections keep their readers. Access to bench stays separate.",
     );
   });
 
@@ -263,19 +263,19 @@ describe("LibraryTree", () => {
     tree();
     await userEvent.click(screen.getByRole("button", { name: "New collection" }));
     expect(screen.getByRole("textbox", { name: "New collection at the top level" })).toHaveAccessibleDescription(
-      "Only you can read a new top-level collection until you share it. Existing collections keep their readers. Access to bench stays separate.",
+      "A new top-level collection starts with one admin grant for you. Existing collections keep their readers. Access to bench stays separate.",
     );
     cleanup();
     tree({ current: "col-legal" });
     await userEvent.click(screen.getByRole("button", { name: "New collection" }));
     expect(screen.getByRole("textbox", { name: "New collection at the top level" })).toHaveAccessibleDescription(
-      "Only you can read a new top-level collection until you share it. Existing collections keep their readers.",
+      "A new top-level collection starts with one admin grant for you. Existing collections keep their readers.",
     );
     cleanup();
     tree({ current: "col-eng" });
     await userEvent.click(screen.getByRole("button", { name: "New collection" }));
     expect(screen.getByRole("textbox", { name: "New collection in Engineering" })).toHaveAccessibleDescription(
-      "Nested collections inherit grants to people, groups or the whole org. Public access stays on the parent. Existing collections may have additional readers.",
+      "Nested collections inherit all grants except public access. Existing collections may have additional readers.",
     );
   });
 

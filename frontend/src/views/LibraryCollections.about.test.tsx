@@ -18,7 +18,7 @@ describe("About this place", () => {
     await user.click(screen.getByRole("button", { name: "About this place" }));
     expect(await screen.findByRole("button", { name: "Copy namespace" })).toBeVisible();
     expect(
-      await screen.findByText(/Your role is Viewer.*people and groups on col-q3 carries over/),
+      await screen.findByText(/Your role is Viewer.*All grants on col-q3 carry over here except public access/),
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Copy namespace" }));
     expect(await navigator.clipboard.readText()).toBe("col-plans");

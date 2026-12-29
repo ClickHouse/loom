@@ -641,7 +641,7 @@ describe("BatchUpload", () => {
         expect(made).toHaveAccessibleDescription(/Everyone who can reach this server/);
       } else {
         expect(made).toHaveAccessibleDescription(
-          /Public access stays on the parent.*Existing collections may have additional readers/,
+          /inherit all grants except public access.*Existing collections may have additional readers/,
         );
       }
       // The path's steps split by a chevron, heard as a slash.
@@ -1704,7 +1704,7 @@ describe("BatchUpload", () => {
       );
       const nest = await screen.findByRole("radio", { name: "Make Q3 a top-level collection" });
       expect(nest).toHaveAccessibleDescription(
-        "Only you can read a new top-level collection until you share it. Existing collections keep their readers.",
+        "A new top-level collection starts with one admin grant for you. Existing collections keep their readers.",
       );
       expect(screen.getByRole("button", { name: "Upload 3 files into Q3 and My files" })).toBeInTheDocument();
     });

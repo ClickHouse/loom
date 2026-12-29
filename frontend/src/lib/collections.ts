@@ -161,8 +161,8 @@ export const OPEN_SERVER_READERS = "Everyone who can reach this server can read 
 export function newCollectionReaders(inside: boolean, shown: string, signInOff: boolean): string {
   if (signInOff) return OPEN_SERVER_READERS;
   return inside
-    ? "Nested collections inherit grants to people, groups or the whole org. Public access stays on the parent. Existing collections may have additional readers."
-    : `Only you can read a new top-level collection until you share it. Existing collections keep their readers.${shown ? ` Access to ${shown} stays separate.` : ""}`;
+    ? "Nested collections inherit all grants except public access. Existing collections may have additional readers."
+    : `A new top-level collection starts with one admin grant for you. Existing collections keep their readers.${shown ? ` Access to ${shown} stays separate.` : ""}`;
 }
 
 /** Whether a new collection can go inside `c`: one the person writes, not their own files. */

@@ -62,7 +62,7 @@ describe("CreateCollectionDialog", () => {
     vi.mocked(isAuthDisabled).mockReturnValue(true);
     mount(vi.fn(), [parent("col-team", "Team")], parentId);
     expect(screen.getByText(/Everyone who can reach this server/)).toBeVisible();
-    expect(screen.queryByText(/Only you can read/)).toBeNull();
+    expect(screen.queryByText(/starts with one admin grant|inherit all grants/)).toBeNull();
   });
 
   it("creates from a title, saying the address it derives", async () => {
@@ -107,12 +107,12 @@ describe("CreateCollectionDialog", () => {
     // No namespace in the header: the org alone.
     mount(vi.fn(), [parent("col-team", "Team")]);
     expect(document.getElementById("create-collection-parent-hint")?.textContent).toContain(
-      "Only you can read a new top-level collection until you share it. Existing collections keep their readers.",
+      "A new top-level collection starts with one admin grant for you. Existing collections keep their readers.",
     );
     cleanup();
     mount(vi.fn(), [parent("col-team", "Team")], "col-team");
     expect(document.getElementById("create-collection-parent-hint")?.textContent).toContain(
-      "Nested collections inherit grants to people, groups or the whole org. Public access stays on the parent. Existing collections may have additional readers.",
+      "Nested collections inherit all grants except public access. Existing collections may have additional readers.",
     );
   });
 

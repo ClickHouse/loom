@@ -381,7 +381,7 @@ export function LibraryCollections({
       : current
         ? current.personal
           ? "My files is your private collection. To share a document, move it to a shared collection."
-          : `Your role is ${roleLabel(current.role)}. Members can read this collection.${current.parent ? ` Access granted to people and groups on ${parentShown(current.parent)} carries over here.` : ""}`
+          : `Your role is ${roleLabel(current.role)}. Members can read this collection.${current.parent ? ` All grants on ${parentShown(current.parent)} carry over here except public access.` : ""}`
         : "A collection groups documents for people who need the same access. Create one to share a set of documents separately.";
   const shownRef = useRef<string | null>(null);
   shownRef.current = current?.namespace ?? null;
