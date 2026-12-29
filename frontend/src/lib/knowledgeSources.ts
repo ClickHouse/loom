@@ -4291,14 +4291,9 @@ export function parseFileTypes(text: string): ParsedFileTypes {
 /** The kinds of `include` that take every file of their media type, each transcribed. */
 const MEDIA_KINDS = ["audio", "video"] as const;
 
-/** What the File types field says once it names audio or video: any one of a kind's
- *  extensions takes every file of the kind, and each file is transcribed where the
- *  deployment has a transcriber it can run or pay for and a daily allowance for it (a
- *  namespace whose daily quota is 0 transcribes nothing). Check's transcription lines warn
- *  when it has no transcriber (`route` none or unpriced), for a shared source and a
- *  connected one alike, and, for a shared one, when the namespace's daily quota is 0; a
- *  connected one's Check counts nothing, so it shows no estimate. "" when the field names
- *  neither kind. */
+/** What the File types field says once it names audio or video: every file of the kind
+ *  is pulled and transcribed where the deployment can, and Check warns where it cannot.
+ *  "" when the field names neither kind. */
 export function mediaKindsNotice(include: readonly string[]): string {
   const kinds = MEDIA_KINDS.filter((k) => include.includes(k));
   if (!kinds.length) return "";
