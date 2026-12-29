@@ -601,6 +601,11 @@ SHORT_LIVED: dict[str, str] = {
         "stored to reseal, and a cursor sealed under a root no longer configured is refused "
         "with VALIDATION_FAILED, so the list is started again"
     ),
+    "memory.list mirror position": (
+        "the position inside a memory.list mirror cursor, which only the caller holds: nothing "
+        "is stored to reseal, and a cursor sealed under a root no longer configured is refused "
+        "with VALIDATION_FAILED, so the list is started again"
+    ),
     "memory.changes position": (
         "the position inside a memory.changes cursor, which only the caller holds: nothing "
         "is stored to reseal, and a cursor sealed under a root no longer configured is "

@@ -474,6 +474,12 @@ ROUTES: tuple[Route, ...] = (
     ),
     Route(
         ADDS_NOTHING,
+        ("decision.purge_orphaned",),
+        "marks per-item decisions no one can read, which the decision cascade then deletes: "
+        "allowed",
+    ),
+    Route(
+        ADDS_NOTHING,
         ("decision.review",),
         "a writer who is not a person may only confirm, which writes the attestation of the "
         "content the decision serves; a correction, a mark and a withdraw are a person's: "
