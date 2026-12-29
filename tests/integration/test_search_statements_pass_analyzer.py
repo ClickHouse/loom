@@ -1691,8 +1691,13 @@ async def test_cache_key_axis_and_credential_ledger_statements_pass_the_analyzer
             parameters=params,
         )
     # the user erasure's scrub of the ledger, as `scrub_events_by_user` sends it
-    scrub = {"org": params["org"], "uid": params["uid"], "p": "user:nobody"}
-    scrub |= {"spellings": ["nobody"], "naming": ["nobody"]}
+    scrub = {
+        "org": params["org"],
+        "uid": params["uid"],
+        "p": "user:nobody",
+        "spellings": ["nobody"],
+        "naming": ["nobody"],
+    }
     ch_client.command(
         f"ALTER TABLE loom.agent_events {memory_steps._USER_EVENTS_SCRUB} "
         f"WHERE {memory_steps._USER_EVENTS} SETTINGS mutations_sync = 2",

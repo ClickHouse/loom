@@ -132,6 +132,14 @@ def test_a_set_row_holds_each_key_as_the_set_id_of_that_key_alone() -> None:
     assert sets.key_hashes([]) == []
 
 
+def test_an_observed_copy_is_in_set_0_which_every_readers_ranges_hold() -> None:
+    """Fails when a list that names only a presenter set takes a set of its own: it has no
+    access key a reader's keys could match, so no ranged search would find the copy."""
+    stored = access_list.to_json(access_list.AccessList(presenters="a" * 32))
+    assert app.set_of(stored) == (0, [])
+    assert sets.set_ranges([], 1, 1, cut=1.0).set_ids == (0,)
+
+
 def test_a_copy_row_with_no_access_set_carries_its_label_set_in_a_shadow_alone() -> None:
     """A mirror's row takes the access set its write gives it, else set 0 until an audit
     stamps it; a shadow's row its label set; any other row set 0."""

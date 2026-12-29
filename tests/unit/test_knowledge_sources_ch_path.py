@@ -169,6 +169,9 @@ CALLS: dict[str, Call] = {
     "active_sources_workers": lambda ch: source_access.active_sources(
         ORG, [NS], workers=True, ch=ch
     ),
+    "active_sources_observed": lambda ch: source_access.active_sources(
+        ORG, [NS], observed=True, ch=ch
+    ),
     "connected_source_residue": lambda ch: census.connected_source_residue(
         ORG, NS, "sub", "gdrive", ch=ch
     ),

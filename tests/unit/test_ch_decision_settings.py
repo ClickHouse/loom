@@ -131,6 +131,7 @@ from server.erasure.store import (
     speaker_suppressions,
     steps_held,
     steps_index_vectors,
+    steps_knowledge_sources,
     steps_living_documents,
     steps_memory,
     steps_pg,
@@ -195,6 +196,7 @@ from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import decision_address
+from server.knowledge.domain.audience_admission import Binding, Enrolment
 from server.knowledge.domain.discussion import Turn, section_map
 from server.knowledge.domain.item_links import ItemRef, Writer
 from server.knowledge.domain.legal_holds import EMPTY, HeldSet, held_params
@@ -2919,6 +2921,28 @@ async def _record_writers(client: _SettingsRecorder) -> None:
         )
 
 
+async def _accountable_reread(client: _SettingsRecorder) -> None:
+    """A user erasure's read again, under a namespace's sources lease, of the rows whose
+    bindings name the person: the live rows it writes `<erased>` on. It reads at
+    sequential consistency too, so a row another replica just wrote is not missed."""
+    named = Binding("group:eng", "C0ENG", False, "ada")
+    held = KnowledgeSource(
+        "acme", "docs", "notes", "mcp", "s1", audience_admission=(Enrolment("bot", (named,)),)
+    )
+
+    @asynccontextmanager
+    async def lease(org: str, namespace: str) -> AsyncIterator[None]:
+        yield
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pg, "enabled", lambda: False)
+        patch.setattr(source_ops, "sources_lease", lease)
+        patch.setattr(source_ops.store, "admission_holders", AsyncMock(return_value=[held]))
+        assert await source_ops.forget_accountable("acme", {"ada"}) == (0, [])
+    assert len(client.sent) == 1
+    assert client.sent[0][1].get("select_sequential_consistency") == 1
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
@@ -3019,6 +3043,22 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["set-1"],
         ["ada"],
         ch=c,  # type: ignore[arg-type]
+    ),
+    # The registry rows whose audience bindings may name an erased user as accountable,
+    # those rows read again under their namespace's lease, and the older versions of the
+    # registry's rows the step deletes when they name them.
+    "audience admission holders": lambda c: source_store.admission_holders(
+        "acme",
+        frozen=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "audience admission rows under the lease": _accountable_reread,
+    "replaced audience admission versions": lambda c: (
+        steps_knowledge_sources.delete_replaced_accountable(
+            "acme",
+            {"ada@example.com"},
+            ch=c,  # type: ignore[arg-type]
+        )
     ),
     # The shared proven-query records a user erasure purges by their writer.
     "proven query rows": lambda c: steps_proven.proven_query_rows(

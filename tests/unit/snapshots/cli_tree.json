@@ -60094,6 +60094,11 @@
                 "recheck_after_s",
                 "collection_wide_ack",
                 "upstream_rights",
+                "audience_admission",
+                "no_audience_admission",
+                "accountable",
+                "host_enforced",
+                "preview_sha256",
                 "profile_file",
                 "dry_run",
                 "apply",
@@ -61005,6 +61010,81 @@
                "required": false,
                "help": "Of a worker, push or table source read by every reader of the namespace: whether its upstream restricts items per reader (per_item, which then needs --collection-wide-ack) or not (none)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--audience-admission"
+               ],
+               "dest": "audience_admission",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A source read per item: enrol bot BOT and bind it to group audience GROUP (group:<id>) in the private conversation CONVERSATION a chat source of the collection holds; BOT=GROUP with --host-enforced. Repeatable: the flags name every binding the source keeps, and replace the stored ones. A namespace admin's, on their own sign-in; --dry-run prints what each binding admits and the hash --preview-sha256 confirms",
+               "metavar": "BOT=GROUP@CONVERSATION"
+              },
+              {
+               "option_strings": [
+                "--no-audience-admission"
+               ],
+               "dest": "no_audience_admission",
+               "action": "_StoreConstAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Clear every bot enrolled on the source",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--accountable"
+               ],
+               "dest": "accountable",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "With --audience-admission: the active person accountable for every binding the run names; by default you. Bindings that name different people are set on the source card's Answer in team channels",
+               "metavar": "EMAIL"
+              },
+              {
+               "option_strings": [
+                "--host-enforced"
+               ],
+               "dest": "host_enforced",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "With --audience-admission: the bot's host keeps its answers to each group, so every binding the run names is BOT=GROUP, with no conversation. Host-enforced bindings beside ones in a conversation are set on the source card",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--preview-sha256"
+               ],
+               "dest": "preview_sha256",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "With --audience-admission: the preview_sha256 its --dry-run printed, which a binding the source does not hold needs",
+               "metavar": "HASH"
               },
               {
                "option_strings": [

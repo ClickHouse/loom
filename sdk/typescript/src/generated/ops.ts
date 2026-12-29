@@ -15752,6 +15752,18 @@ export interface KnowledgeSourceGroupEvidenceShown {
   identity_read_at?: string;
 }
 
+export interface KnowledgeSourceAudienceEnrolmentStored {
+  bot: string;
+  bindings: KnowledgeSourceAudienceBindingStored[];
+}
+
+export interface KnowledgeSourceAudienceBindingStored {
+  group: string;
+  conversation: string;
+  host_enforced: boolean;
+  accountable: string;
+}
+
 export interface KnowledgeSourceWorker {
   mode: WorkerMode;
   interval_seconds?: number | null;
@@ -16136,6 +16148,8 @@ export interface KnowledgeSourceInspectOutput {
   reads_as_unchecked?: string[] | null;
   /** Where the source's group entries find their members, with the org's identity source and its freshness when they read its; null for a source whose copies carry n */
   group_evidence?: KnowledgeSourceGroupEvidenceShown | null;
+  /** To a namespace admin: the bots enrolled on the source and the group audiences each reads its per-item copies under, [] for none; null to anyone else, and on a s */
+  audience_admission?: KnowledgeSourceAudienceEnrolmentStored[] | null;
   identity_stream?: boolean;
   identity_kind?: string;
   repo?: string;
@@ -17145,6 +17159,24 @@ export interface KnowledgeSourceGroupEvidence {
   authoritative_directory?: boolean;
 }
 
+export interface KnowledgeSourceAudienceEnrolment {
+  /** The bot, by name. */
+  bot: string;
+  /** Its audiences. */
+  bindings: KnowledgeSourceAudienceBinding[];
+}
+
+export interface KnowledgeSourceAudienceBinding {
+  /** The audience, `group:<id>`, as the bot's requests name it; the id is a group entry of the source's access lists, whose members its group evidence holds. */
+  group: string;
+  /** The private conversation the bot answers the group's members in, by the id a chat source of the same collection holds it under; '' with host_enforced. */
+  conversation?: string;
+  /** The bot's host keeps its answers to the group's members, so the binding names no conversation. */
+  host_enforced?: boolean;
+  /** The active person accountable for the binding, by login handle or verified address; null for the caller. Every item the bot reads under the audience must admit  */
+  accountable?: string | null;
+}
+
 export interface KnowledgeSourceMailboxAttestation {
   /** The mailbox's address. */
   address: string;
@@ -17268,6 +17300,8 @@ export interface KnowledgeSourceUpdateInput {
   group_evidence?: KnowledgeSourceGroupEvidence | null;
   /** With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged.  */
   preview_sha256?: string;
+  /** Namespace admins only, by their own act over HTTP, on a source whose copies are read per item; sent with no other change but dry_run and preview_sha256: the bot */
+  audience_admission?: KnowledgeSourceAudienceEnrolment[] | null;
   /** Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read pa */
   recheck_after_s?: number | null;
   /** Namespace admins only, sent with no other change, on a source holding its own credential: why the source is kept beside another registration of the same upstrea */
@@ -17412,6 +17446,40 @@ export interface KnowledgeSourceEvidenceGroup {
   added: number;
 }
 
+export interface KnowledgeSourceAudienceAdmission {
+  enrolments?: KnowledgeSourceAudienceEnrolmentStored[];
+  min_members: number;
+  max_members: number;
+  bindings?: KnowledgeSourceAudienceBindingPreview[];
+  bots?: KnowledgeSourceAudienceBotPreview[];
+  preview_sha256?: string;
+}
+
+export interface KnowledgeSourceAudienceBindingPreview {
+  bot: string;
+  group: string;
+  conversation: string;
+  host_enforced: boolean;
+  accountable: string;
+  conversation_state?: "" | "private" | "not_read_yet" | "members_unread" | "members_over_limit" | "not_readable";
+  members?: number | null;
+  members_within_bounds?: boolean;
+  members_presenting?: number | null;
+  accountable_presenting?: boolean | null;
+  items?: number | null;
+  items_admitted?: number | null;
+  items_members?: number | null;
+  items_accountable?: number | null;
+  warnings?: Array<"group_unresolved" | "group_too_small" | "group_too_large" | "accountable_reads_fewer" | "accountable_erased" | "accountable_not_presenting" | "members_not_presenting" | "conversation_not_read_yet" | "conversation_unreadable" | "items_uncounted">;
+}
+
+export interface KnowledgeSourceAudienceBotPreview {
+  bot: string;
+  isolates_contexts: boolean;
+  write_cost: string;
+  remedy?: string;
+}
+
 export interface KnowledgeSourceUpdateOutput {
   audience?: string | null;
   crawl_proof?: KnowledgeSourceCrawlProof | null;
@@ -17467,6 +17535,8 @@ export interface KnowledgeSourceUpdateOutput {
   preview?: ProfilePreview | null;
   /** With group_evidence and dry_run: what the change admits; left out otherwise. */
   group_evidence?: KnowledgeSourceGroupEvidencePreview | null;
+  /** With audience_admission: the enrolments as stored after the call, or with dry_run as it would store them, with what each binding admits; left out otherwise. */
+  audience_admission?: KnowledgeSourceAudienceAdmission | null;
   /** The re-derivation after a call that sent derivation, or after an applied profile change that started one; left out otherwise. */
   derivation?: KnowledgeSourceDerivation | null;
   /** The source's tier against this deployment's after the call: unchecked, inherited, match, override or mismatch (the source does not sync until resolved); null wh */

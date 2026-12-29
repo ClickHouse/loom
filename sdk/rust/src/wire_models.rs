@@ -81546,6 +81546,22 @@ pub struct KnowledgeSourceGroupEvidenceShown {
     pub identity_read_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceAudienceBindingStored {
+    pub group: String,
+    pub conversation: String,
+    pub host_enforced: bool,
+    pub accountable: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceAudienceEnrolmentStored {
+    pub bot: String,
+    pub bindings: Vec<KnowledgeSourceAudienceBindingStored>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum WorkerMode {
@@ -83032,6 +83048,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub reads_as_unchecked: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_inspect_output_group_evidence")]
     pub group_evidence: Option<KnowledgeSourceGroupEvidenceShown>,
+    #[serde(default = "default_knowledge_source_inspect_output_audience_admission")]
+    pub audience_admission: Option<Vec<KnowledgeSourceAudienceEnrolmentStored>>,
     #[serde(default = "default_knowledge_source_inspect_output_identity_stream")]
     pub identity_stream: bool,
     #[serde(default = "default_knowledge_source_inspect_output_identity_kind")]
@@ -86079,6 +86097,103 @@ pub struct KnowledgeSourceGroupEvidencePreview {
     pub preview_sha256: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceAudienceBindingPreviewConversationState {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "private")]
+    Private,
+    #[serde(rename = "not_read_yet")]
+    NotReadYet,
+    #[serde(rename = "members_unread")]
+    MembersUnread,
+    #[serde(rename = "members_over_limit")]
+    MembersOverLimit,
+    #[serde(rename = "not_readable")]
+    NotReadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceAudienceBindingPreviewWarningsItem {
+    #[serde(rename = "group_unresolved")]
+    GroupUnresolved,
+    #[serde(rename = "group_too_small")]
+    GroupTooSmall,
+    #[serde(rename = "group_too_large")]
+    GroupTooLarge,
+    #[serde(rename = "accountable_reads_fewer")]
+    AccountableReadsFewer,
+    #[serde(rename = "accountable_erased")]
+    AccountableErased,
+    #[serde(rename = "accountable_not_presenting")]
+    AccountableNotPresenting,
+    #[serde(rename = "members_not_presenting")]
+    MembersNotPresenting,
+    #[serde(rename = "conversation_not_read_yet")]
+    ConversationNotReadYet,
+    #[serde(rename = "conversation_unreadable")]
+    ConversationUnreadable,
+    #[serde(rename = "items_uncounted")]
+    ItemsUncounted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceAudienceBindingPreview {
+    pub bot: String,
+    pub group: String,
+    pub conversation: String,
+    pub host_enforced: bool,
+    pub accountable: String,
+    #[serde(default = "default_knowledge_source_audience_binding_preview_conversation_state")]
+    pub conversation_state: KnowledgeSourceAudienceBindingPreviewConversationState,
+    #[serde(default = "default_knowledge_source_audience_binding_preview_members")]
+    pub members: Option<Integer>,
+    #[serde(default = "default_knowledge_source_audience_binding_preview_members_within_bounds")]
+    pub members_within_bounds: bool,
+    #[serde(default = "default_knowledge_source_audience_binding_preview_members_presenting")]
+    pub members_presenting: Option<Integer>,
+    #[serde(default = "default_knowledge_source_audience_binding_preview_accountable_presenting")]
+    pub accountable_presenting: Option<bool>,
+    #[serde(default = "default_knowledge_source_audience_binding_preview_items")]
+    pub items: Option<Integer>,
+    #[serde(default = "default_knowledge_source_audience_binding_preview_items_admitted")]
+    pub items_admitted: Option<Integer>,
+    #[serde(default = "default_knowledge_source_audience_binding_preview_items_members")]
+    pub items_members: Option<Integer>,
+    #[serde(default = "default_knowledge_source_audience_binding_preview_items_accountable")]
+    pub items_accountable: Option<Integer>,
+    #[serde(default = "default_knowledge_source_audience_binding_preview_warnings")]
+    pub warnings: Vec<KnowledgeSourceAudienceBindingPreviewWarningsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceAudienceBotPreview {
+    pub bot: String,
+    pub isolates_contexts: bool,
+    pub write_cost: String,
+    #[serde(default = "default_knowledge_source_audience_bot_preview_remedy")]
+    pub remedy: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceAudienceAdmission {
+    #[serde(default = "default_knowledge_source_audience_admission_enrolments")]
+    pub enrolments: Vec<KnowledgeSourceAudienceEnrolmentStored>,
+    pub min_members: Integer,
+    pub max_members: Integer,
+    #[serde(default = "default_knowledge_source_audience_admission_bindings")]
+    pub bindings: Vec<KnowledgeSourceAudienceBindingPreview>,
+    #[serde(default = "default_knowledge_source_audience_admission_bots")]
+    pub bots: Vec<KnowledgeSourceAudienceBotPreview>,
+    #[serde(default = "default_knowledge_source_audience_admission_preview_sha256")]
+    pub preview_sha256: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceUpdateOutput {
@@ -86155,6 +86270,8 @@ pub struct KnowledgeSourceUpdateOutput {
     pub preview: Option<ProfilePreview>,
     #[serde(default = "default_knowledge_source_update_output_group_evidence")]
     pub group_evidence: Option<KnowledgeSourceGroupEvidencePreview>,
+    #[serde(default = "default_knowledge_source_update_output_audience_admission")]
+    pub audience_admission: Option<KnowledgeSourceAudienceAdmission>,
     #[serde(default = "default_knowledge_source_update_output_derivation")]
     pub derivation: Option<KnowledgeSourceDerivation>,
     #[serde(default = "default_knowledge_source_update_output_tier_check")]
@@ -86990,6 +87107,71 @@ impl KnowledgeSourceGroupEvidence {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceAudienceBinding {
+    pub group: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub conversation: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub host_enforced: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub accountable: Option<Option<String>>,
+}
+impl KnowledgeSourceAudienceBinding {
+    pub fn new(group: impl Into<String>) -> Self {
+        Self {
+            group: group.into(),
+            conversation: None,
+            host_enforced: None,
+            accountable: None,
+        }
+    }
+    pub fn conversation(mut self, conversation: impl Into<String>) -> Self {
+        self.conversation = Some(conversation.into());
+        self
+    }
+    pub fn host_enforced(mut self, host_enforced: bool) -> Self {
+        self.host_enforced = Some(host_enforced);
+        self
+    }
+    pub fn accountable(mut self, accountable: impl Into<String>) -> Self {
+        self.accountable = Some(Some(accountable.into()));
+        self
+    }
+    pub fn accountable_null(mut self) -> Self {
+        self.accountable = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceAudienceEnrolment {
+    pub bot: String,
+    pub bindings: Vec<KnowledgeSourceAudienceBinding>,
+}
+impl KnowledgeSourceAudienceEnrolment {
+    pub fn new(bot: impl Into<String>, bindings: Vec<KnowledgeSourceAudienceBinding>) -> Self {
+        Self {
+            bot: bot.into(),
+            bindings,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceMailboxAttestation {
     pub address: String,
     #[serde(
@@ -87434,6 +87616,12 @@ pub struct KnowledgeSourceUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub audience_admission: Option<Option<Vec<KnowledgeSourceAudienceEnrolment>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub recheck_after_s: Option<Option<Integer>>,
     #[serde(
         default,
@@ -87548,6 +87736,7 @@ impl KnowledgeSourceUpdateInput {
             upstream_rights: None,
             group_evidence: None,
             preview_sha256: None,
+            audience_admission: None,
             recheck_after_s: None,
             duplicate_reason: None,
             mailboxes: None,
@@ -87932,6 +88121,17 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
         self.preview_sha256 = Some(preview_sha256.into());
+        self
+    }
+    pub fn audience_admission(
+        mut self,
+        audience_admission: Vec<KnowledgeSourceAudienceEnrolment>,
+    ) -> Self {
+        self.audience_admission = Some(Some(audience_admission));
+        self
+    }
+    pub fn audience_admission_null(mut self) -> Self {
+        self.audience_admission = Some(None);
         self
     }
     pub fn recheck_after_s(mut self, recheck_after_s: impl Into<Integer>) -> Self {
