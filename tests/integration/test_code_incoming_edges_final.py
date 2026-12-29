@@ -179,6 +179,7 @@ async def test_the_newest_version_of_each_site_answers_the_incoming_read() -> No
         row = await client.query_one(
             "SELECT count() AS n FROM loom.code_edges WHERE org = {org:String}", {"org": org}
         )
-        left = int(row["n"]) if row else 0
+        assert row is not None  # an aggregate with no GROUP BY answers one row
+        left = int(row["n"])
         if left < ROWS_WRITTEN:
             pytest.skip(f"a merge left {left} of {ROWS_WRITTEN} rows before the reads ended")
