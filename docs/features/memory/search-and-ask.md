@@ -571,9 +571,10 @@ serve the live fact at the end of each one's chain, up to four links on. Such a 
 replaced key in `matched_via_superseded`, and its `similarity` is at least that of the
 replaced text. The replaced fact itself is not served. At most three facts join a page this
 way, in its free places or else its last ones, up to half of `top_k`; a memory the query
-names itself keeps its place. Both facts pass the caller's read scope, labels and filters,
-the date window and `reviewed_only` included. A later page checks the replaced fact again for
-the caller who reads it: one who may not read it gets the live fact without
+names itself keeps its place. Both facts must pass the caller's read scope, label checks,
+date window and `reviewed_only` requirement. The result filters `exclude_keys` and
+`min_body_chars` apply to the live fact. A later page checks the replaced fact again.
+A caller who may no longer read it gets the live fact without
 `matched_via_superseded` and without the similarity the replaced text gave it.
 `recipe: "fast"` leaves the step out, and `loom_search` does not take it for the decisions
 it adds from the scoped repository's namespace.

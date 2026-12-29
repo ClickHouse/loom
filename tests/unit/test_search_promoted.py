@@ -244,6 +244,40 @@ async def test_a_live_fact_pooled_twice_keeps_its_place(
     assert [h.matched_via_superseded for h in ctx.all_hits if h.memory_key == "new"] == ["old"]
 
 
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_promoted_facts_stay_behind_chunks_under_the_quality_filter(
+    store: _Store, limit: int
+) -> None:
+    pool = [_hit(f"chunk:s:{n}", 1.0 - n / 10, source="chunk", similarity=0.65) for n in range(3)]
+    ctx = _search(*pool, top_k=limit, quality_filter=True)
+    assert await _served(ctx) == ["chunk:s:0", "new"][:limit]
+
+
+async def test_an_existing_fact_is_lifted_only_once(store: _Store) -> None:
+    fact = _hit("x", 0.1, similarity=0.63)
+    chunk = _hit("chunk:s:0", 0.9, source="chunk", similarity=0.65)
+    ctx = _search(fact, chunk, top_k=3, quality_filter=True)
+    assert await _served(ctx) == ["x", "chunk:s:0", "new"]
+    assert ctx.actual_work["quality_dropped"]["fact_first_lift"] == 1
+
+
+async def test_a_discarded_session_hint_cannot_answer_for_the_name(store: _Store) -> None:
+    best = _hit("hint:best", 0.8, similarity=0.8)
+    other = _hit("hint:other", 0.65, similarity=0.65).model_copy(
+        update={"content_excerpt": "export REDIS_URL from profile"}
+    )
+    ctx = _search(best, other, top_k=3, quality_filter=True)
+    assert await _served(ctx) == ["hint:best", "new"]
+    assert ctx.actual_work["quality_dropped"]["hint"] == 1
+
+
+async def test_a_promoted_fact_cannot_restate_a_pooled_fact(store: _Store) -> None:
+    fact = _hit("other", 0.8).model_copy(update={"content_excerpt": "Sessions live in Valkey"})
+    ctx = _search(fact, top_k=3, quality_filter=True)
+    assert await _served(ctx) == ["other"]
+    assert ctx.actual_work["quality_dropped"]["restatement"] == 1
+
+
 async def test_a_named_answer_keeps_its_place(store: _Store) -> None:
     named = [_hit("x", 0.9), _hit("y", 0.8)]
     for h in named:

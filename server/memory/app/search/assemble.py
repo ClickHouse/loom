@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -91,22 +92,25 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     through the same filters."""
     brought = await bring_replaced(ctx)
     await _trim_pool(ctx, brought)
+    quality = getattr(ctx.input, "quality_filter", False)
+    if quality:
+        ctx.all_hits = keep_one_hint(ctx.all_hits, ctx.actual_work)
     added = await promote_successors(ctx)
     if added:
         # Share the work counters, but do not read the original rows a second time.
         extra = replace(ctx, all_hits=added)
         await _trim_pool(extra, [], prior=ctx.all_hits)
         ctx.all_hits = collapse_rows(ctx.all_hits + extra.all_hits, ctx.input.namespace)
-    if getattr(ctx.input, "quality_filter", False):
-        ctx.all_hits = keep_one_hint(ctx.all_hits, ctx.actual_work)
-    cap_promoted(ctx, added)
+        if quality:
+            ctx.all_hits = keep_one_hint(ctx.all_hits, ctx.actual_work)
+        cap_promoted(ctx, added)
 
 
 async def _trim_pool(
     ctx: SearchContext,
     brought: list[_MemorySearchHit],
     *,
-    prior: list[_MemorySearchHit] | None = None,
+    prior: Sequence[_MemorySearchHit] = (),
 ) -> None:
     _drop_excluded_keys(ctx)
     pooled = len(ctx.all_hits)
@@ -116,13 +120,9 @@ async def _trim_pool(
     if getattr(ctx.input, "quality_filter", False):
         from server.memory.domain.fact_quality import drop_junk_and_restatements
 
-        kept, dropped = drop_junk_and_restatements(
-            (prior or []) + ctx.all_hits, settled_only=ctx.input._serve_line is not None
+        ctx.all_hits, dropped = drop_junk_and_restatements(
+            ctx.all_hits, settled_only=ctx.input._serve_line is not None, prior=prior
         )
-        if prior:
-            earlier = {id(h) for h in prior}
-            kept = [h for h in kept if id(h) not in earlier]
-        ctx.all_hits = kept
         if dropped:
             counts = ctx.actual_work.setdefault("quality_dropped", {})
             for reason, count in dropped.items():
