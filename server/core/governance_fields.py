@@ -183,6 +183,8 @@ _SOURCE_ACK_SINCE: Final = 514
 # schemas/migrations/517_audience_admission_gate.sql, from which a source's audience
 # admission is stored.
 _SOURCE_ADMISSION_SINCE: Final = 517
+# schemas/migrations/527_org_public_grants.sql, which creates the org's public-grant switch.
+_PUBLIC_GRANTS_SINCE: Final = 527
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -599,6 +601,14 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.org_admins", "revoked_at"): FieldRule("presence", "org", "org.admin.add"),
     ("loom.org_retention", "retention_days"): FieldRule(
         "limit", "org", "org.set_retention", unlimited=_UNSET, default=0
+    ),
+    # On, the org's grants to public open what they name to anyone a reply goes to.
+    ("loom.org_public_grants", "enabled"): FieldRule(
+        "flag_off_restrictive",
+        "org",
+        "org.set_public_grants",
+        default=False,
+        since=_PUBLIC_GRANTS_SINCE,
     ),
     # -- invitations
     ("loom.namespace_invites", ""): FieldRule(
@@ -1109,6 +1119,9 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.org_admins", _KEY, "org", "subject"),
     **_ordinary("loom.org_admins", _BOOK, "granted_at", "version"),
     **_ordinary("loom.org_retention", _KEY, "org"),
+    **_ordinary("loom.org_public_grants", _KEY, "org"),
+    **_ordinary("loom.org_public_grants", _LABEL, "reason"),
+    **_ordinary("loom.org_public_grants", _BOOK, "updated_by", "updated_at", "version"),
     **_ordinary(
         "loom.org_retention",
         _BOOK,
@@ -1259,6 +1272,7 @@ TABLE_KEYS: Final[Mapping[str, TableKey]] = {
     "loom.code_repo_groups": TableKey((("org", "String"), ("repo_group", "String"))),
     "loom.org_admins": TableKey((("org", "String"), ("subject", "String")), in_postgres=True),
     "loom.org_retention": TableKey((("org", "String"),), in_postgres=True),
+    "loom.org_public_grants": TableKey((("org", "String"),)),
     "loom.namespace_invites": TableKey(
         (("org", "String"), ("namespace", "String"), ("invite_id", "String")),
         in_postgres=True,
@@ -1432,6 +1446,11 @@ REDO: Final[Mapping[str, Redo]] = {
         "org retention lengthened",
         NO_CONTROL,
         "an org admin sets it again (`org.set_retention`)",
+    ),
+    "org_public_grants": Redo(
+        "org public grants turned on",
+        "Guardrails",
+        "an org admin turns them on again (`org.set_public_grants`)",
     ),
     "machine_identities": Redo(
         "bot widened",

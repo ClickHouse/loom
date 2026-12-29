@@ -97,6 +97,7 @@ async def test_a_repository_is_served_its_grants(
         ("group:other", set()),
     ],
 )
+@pytest.mark.usefixtures("public_grants_on")
 async def test_a_grant_names_the_repositories_that_serve_it(
     world: dict[str, Any], grant: str, namespaces: set[str]
 ) -> None:
@@ -104,6 +105,7 @@ async def test_a_grant_names_the_repositories_that_serve_it(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("public_grants_on")
 async def test_several_grants_name_the_repositories_that_serve_any_of_them(
     world: dict[str, Any],
 ) -> None:

@@ -92,6 +92,7 @@ from server.core import (
     org_admins,
     per_item_scope,
     pg,
+    public_grants,
 )
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
@@ -204,6 +205,7 @@ from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_governance import PassReads
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import decision_address
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.audience_admission import Binding, Enrolment
 from server.knowledge.domain.discussion import Turn, section_map
 from server.knowledge.domain.item_links import ItemRef, Writer
@@ -4472,6 +4474,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # replaces, and whether a configuration change is audited already.
     "repository audience grants": lambda c: code_repo_audience.load_org("acme"),
     "repository audience rows": lambda c: code_repo_audience.read_many("acme", ["code-app"]),
+    # Whether the org's grants to `public` serve: every public grant's reach, a grant to it
+    # and the switch's own answer read it.
+    "public grants switch": lambda c: public_grants.row("acme"),
     "repository audience change audited": lambda c: code_repo_audience.change_audited(
         "acme", "code-app", "code.repo.audience_grants", "c" * 64
     ),
@@ -4943,6 +4948,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         lambda c: source_windows.fed_windows("acme", [(_ASSIGNED, {})])
     ),
     "sources' windows": _sequential(lambda c: source_windows.windows([_ASSIGNED])),
+    # The active source a copy's address or name names, whose window decides the copy: a
+    # removal's blanked card is never missed on a lagging replica.
+    "copies' writers": _sequential(
+        lambda c: source_windows.resolve_rolling(
+            "acme",
+            {
+                "copy": ("docs", assigned_uri("00000000-0000-4000-8000-000000000001", "c1"), {}),
+                "drive": ("docs", "gdrive://f1", {"source_kind": "gdrive", "source_name": "notes"}),
+            },
+        )
+    ),
     # The governance pass's active sources, read once for its legs: a source it misses is
     # neither governed nor swept in the pass, and the rolling leg does not count it overdue.
     "governance pass's active sources": _sequential(lambda c: PassReads().active_sources()),

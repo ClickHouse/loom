@@ -10964,7 +10964,7 @@ export interface CorrectionReportLine {
   report_id: string;
   /** resolved: the report is resolved on `resolution_revision`. dismissed: someone dismissed it. open: `reason` holds it; a repeat of the accept tries again. */
   state: "resolved" | "dismissed" | "open";
-  /** resolved: the revision the report is resolved on, as decimal text. */
+  /** resolved: the revision the report is resolved on, as decimal text: the item's published version, or the version of a later copy of the published row. */
   resolution_revision?: string;
   /** open: item_refused (an item that lists the report is not applied), under_test (the procedure revision is not accepted yet), revision_replaced (the procedure… */
   reason?: string;
@@ -19118,6 +19118,7 @@ export interface KnowledgeSuitesDecisionSampleOutput {
   by_source?: Record<string, SourceFigures>;
   below_gate?: string[];
   reported_at?: string | null;
+  per_item_counted?: number;
   public_default_origins?: string[];
 }
 
@@ -24192,6 +24193,15 @@ export interface ProposalPolicy {
   min_passes?: number;
   max_fails?: number;
   reject_after_fails?: number;
+  /** An administrator's opt-in to publish eligible tagged copies on a grade, off by default. */
+  promotion?: TeamPromotion | null;
+}
+
+export interface TeamPromotion {
+  key_prefix: string;
+  topic: string;
+  min_passes?: number;
+  min_contributors?: number;
 }
 
 export interface MemoryProposalsOutput {
@@ -28746,6 +28756,24 @@ export interface OrgPlatformGrantsOutput {
   truncated?: boolean;
 }
 
+export interface OrgPublicGrantsInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface OrgPublicGrantsOutput {
+  audience?: string | null;
+  org: string;
+  enabled: boolean;
+  reason?: string;
+  updated_by?: string;
+  updated_at?: string | null;
+  collections?: number | null;
+  repositories?: number | null;
+}
+
 export interface OrgRegisterOntologyInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -28885,6 +28913,15 @@ export interface OrgSetModelCallsInput {
   enabled: boolean;
   reason?: string;
   locked?: boolean | null;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface OrgSetPublicGrantsInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  enabled: boolean;
+  reason?: string;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -33811,6 +33848,7 @@ export type OpName =
   | "org.owner.set"
   | "org.plan_ontology"
   | "org.platform_grants"
+  | "org.public_grants"
   | "org.register_ontology"
   | "org.retention"
   | "org.scim.issue"
@@ -33818,6 +33856,7 @@ export type OpName =
   | "org.set_identity_source"
   | "org.set_inherited_ontology"
   | "org.set_model_calls"
+  | "org.set_public_grants"
   | "org.set_retention"
   | "org.sso.delete"
   | "org.sso.get"
@@ -34459,6 +34498,7 @@ export interface OpMap {
   "org.owner.set": { input: OrgOwnerSetInput; output: OrgOwnerSetOutput };
   "org.plan_ontology": { input: OrgPlanOntologyInput; output: OrgPlanOntologyOutput };
   "org.platform_grants": { input: OrgPlatformGrantsInput; output: OrgPlatformGrantsOutput };
+  "org.public_grants": { input: OrgPublicGrantsInput; output: OrgPublicGrantsOutput };
   "org.register_ontology": { input: OrgRegisterOntologyInput; output: OrgRegisterOntologyOutput };
   "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
   "org.scim.issue": { input: OrgScimIssueInput; output: OrgScimIssueOutput };
@@ -34466,6 +34506,7 @@ export interface OpMap {
   "org.set_identity_source": { input: OrgSetIdentitySourceInput; output: OrgIdentitySourceOutput };
   "org.set_inherited_ontology": { input: OrgSetInheritedOntologyInput; output: OrgSetInheritedOntologyOutput };
   "org.set_model_calls": { input: OrgSetModelCallsInput; output: OrgModelCallsOutput };
+  "org.set_public_grants": { input: OrgSetPublicGrantsInput; output: OrgPublicGrantsOutput };
   "org.set_retention": { input: OrgSetRetentionInput; output: OrgRetentionOutput };
   "org.sso.delete": { input: OrgSsoDeleteInput; output: OrgSsoDeleteOutput };
   "org.sso.get": { input: OrgSsoGetInput; output: OrgSsoGetOutput };
@@ -35107,6 +35148,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.owner.set", group: "org", method: "ownerSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.plan_ontology", group: "org", method: "planOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.platform_grants", group: "org", method: "platformGrants", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "org.public_grants", group: "org", method: "publicGrants", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.register_ontology", group: "org", method: "registerOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.scim.issue", group: "org", method: "scimIssue", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
@@ -35114,6 +35156,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.set_identity_source", group: "org", method: "setIdentitySource", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "org.set_inherited_ontology", group: "org", method: "setInheritedOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.set_model_calls", group: "org", method: "setModelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "org.set_public_grants", group: "org", method: "setPublicGrants", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.set_retention", group: "org", method: "setRetention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.sso.delete", group: "org", method: "ssoDelete", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "org.sso.get", group: "org", method: "ssoGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
@@ -35613,6 +35656,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_org_list_ontology": "org.list_ontology",
   "loom_org_model_calls": "org.model_calls",
   "loom_org_plan_ontology": "org.plan_ontology",
+  "loom_org_public_grants": "org.public_grants",
   "loom_org_register_ontology": "org.register_ontology",
   "loom_org_retention": "org.retention",
   "loom_org_set_inherited_ontology": "org.set_inherited_ontology",

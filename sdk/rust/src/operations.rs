@@ -7152,6 +7152,42 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::OrgModelCallsOutput>, crate::CallFailure> {
         self.call("org.model_calls", &request, options).await
     }
+    /// Call `org.set_public_grants`.
+    pub async fn org_set_public_grants(
+        &self,
+        request: crate::OrgSetPublicGrantsInput,
+    ) -> Result<crate::OrgPublicGrantsOutput, crate::Error> {
+        self.org_set_public_grants_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.set_public_grants` with per-request options and metadata.
+    pub async fn org_set_public_grants_with_options(
+        &self,
+        request: crate::OrgSetPublicGrantsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgPublicGrantsOutput>, crate::CallFailure> {
+        self.call("org.set_public_grants", &request, options).await
+    }
+    /// Call `org.public_grants`.
+    pub async fn org_public_grants(
+        &self,
+        request: crate::OrgPublicGrantsInput,
+    ) -> Result<crate::OrgPublicGrantsOutput, crate::Error> {
+        self.org_public_grants_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.public_grants` with per-request options and metadata.
+    pub async fn org_public_grants_with_options(
+        &self,
+        request: crate::OrgPublicGrantsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgPublicGrantsOutput>, crate::CallFailure> {
+        self.call("org.public_grants", &request, options).await
+    }
     /// Call `org.register_ontology`.
     pub async fn org_register_ontology(
         &self,

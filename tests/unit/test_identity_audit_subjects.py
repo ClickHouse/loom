@@ -95,6 +95,7 @@ NO_OUTCOME = {
     "org.scim.issue",
     "org.set_inherited_ontology",
     "org.set_model_calls",
+    "org.set_public_grants",
     "org.update",
 }
 

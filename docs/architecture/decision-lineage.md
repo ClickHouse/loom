@@ -1727,7 +1727,7 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   per-item check; and it names no `memory.get` call, which reads no mirror. The mirror's
   search runs merged into the read, so it writes no trace or exposure row of its own,
   which would name the decisions it ranked that the caller may not read; the decisions
-  served are recorded as exposed under the namespace, and credited no recall. The
+  served are credited no recall and recorded in no exposure row (see Counts below). The
   `search.query` fold runs beside the home search and reads the addressed namespace's
   mirror alone, on a first page. It takes the mirror's decisions whatever that search's
   own verdict, which weighs refused decisions too, and admitted decisions answer a
@@ -1872,6 +1872,47 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   there (`decision:<collection>/<key>`) with `access: per_item`, never the mirror's; a
   walk reads the decision's own links at its stored address. A chain does not walk past
   such a decision, and serves no outcome of its versions.
+- **The request ledger.** A per-item key carries its list origin's digest, and a call's
+  row in `loom.agent_events` is read by every reader of the collection it is filed in,
+  admitted to the item or not. So the row of a call whose arguments, at any depth, the
+  answer fields the row copies or its error message hold a per-item key, alone or within
+  a text, keeps no argument of the call, as the row of a call that touched a labelled row
+  keeps none (`decision_schema.names_item_key`, `_common.ledger_withholds_arguments`). A
+  text holds the key in a decision's address (`decision:<collection>/decision%3A…`, by
+  which a links graph names a per-item decision and its `cut.next` sends it as
+  `source_uri`), in a citation (`memory:<collection>/<key>`) or in a sentence. The row's
+  `memory_key` is empty, its `args` hold no argument entry, digest, answer field or error
+  message, and they say `args_withheld = "true"`, so a history policy leaf that compares
+  arguments counts the row as a call it may ask about
+  ([the request ledger of labelled rows](labels.md#the-request-ledger-of-labelled-rows)).
+  The answer fields a row copies are the strings of its top-level identifier fields, such
+  as `memory_key` and `source_uri`, a list's among them, and a numeric map's keys
+  (`event_args.result_identifier_texts`), and an answer the check cannot read withholds
+  the arguments. A key elsewhere in the answer, such as among the keys a `memory.ask`
+  answer cites, leaves the row a count at most and withholds nothing.
+  The key's form decides, so a served call, a refused one and a call of a kept decision a
+  widening moved into the collection with its key are filed alike, over HTTP and MCP.
+- **Counts.** No figure counts a per-item decision for a reader of the namespace its
+  item's list leaves out, an admin included. No read names one it serves in an exposure
+  row (`memory.get`, `memory.list`, `decision.precedents`, `search.query`): the call files
+  its row of the other keys it served, so `memory.exposure_summary` and a
+  `breadth_within` leaf, `policy.check`'s included, count none. A call that serves one is
+  marked as one that read a mirror, and a breadth rule reads it as it reads every marked
+  call, as history it cannot count: an enforcing rule refuses while one is in its window.
+  A decision stratum report stores figures that count no per-item decision and no
+  per-item item, the items drawn from a mirror's documents, so `get`, the gauge and the
+  alert read the same figures for every admin. Its answer adds, for its caller alone, the
+  per-item items whose copy the caller's list admits now (`decision_mirror.counted_copies`)
+  and the per-item decisions of the namespace's one live mirror that quote them and that
+  their item's list admits the caller to (`decision_sample.per_item_on_items`, through
+  `decision_mirror.counted_records`), both checked under one read plan prepared once
+  (`decision_mirror.counting_plan`), and says in `per_item_counted` how many of them enter
+  a figure. Those checks serve and mark nothing, and every read of the mirror they make
+  is private work: the edges in a statement of their own, then, once, the records the
+  check and the people fields read. A check whose read failed refuses the report (503)
+  before it stores anything. No progress count tells whether a per-item item's document
+  was removed: `left` counts the namespace's own items alone
+  ([decision strata](../features/memory/decision-strata.md#per-item-items)).
 - **Item gone.** When the item a decision governs from leaves every read (its head in the
   mirror is deleted, a worker's copy included), the cascade hands the decision to the
   newest live item of its lineage with the same list origin, by said time, and rewrites

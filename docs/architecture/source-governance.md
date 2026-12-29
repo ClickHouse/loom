@@ -225,7 +225,21 @@ rolling source's does; one that changes only its revision, list or bytes keeps t
 source's window (the sweep, the release of a copy a legal hold kept, a suite pin, a
 decision sample's draw, a removal's purge and the revocation purge) reads a worker-fed
 source's from its terms (`source_windows.window`), and tells the two kinds of source apart
-the same way.
+the same way. A suite pin, `loom decisions extract` and the decision mining worker judge a
+copy by the window of the active source that wrote it whatever the copy's stamp
+(`rolling.document_rolling`): a copy stamped while its source's terms bound its copies is
+not rolling once they bind none, and a copy at a worker-fed source's addresses written
+before the terms bound its copies, or by an earlier build, carries no stamp and is rolling
+while they bind them. For a copy at an assigned source's addresses that source is the one
+its address names, registered in the copy's namespace (for a mirrored copy, the namespace
+the mirror serves); for any other copy it is the source of its name, of the copy's kind. A
+copy whose source is not found, such as a copy at an assigned source's addresses whose
+source's name another source took since, or one of a removed source, whose removal
+blanked its card and so the terms that bound its copies, is under the default window of
+28 days until it is purged. The ask, the curator
+and the restatement check below keep the stamp only as a mark: they count a stamped copy,
+and any copy of a rolling kind, as rolling with no source read, even once its source's
+terms bind none.
 
 **The clock.** A copy is stamped `source_terms: rolling` and `derived_at`, the second it
 was derived, and its age counts from then. Its expire age is N days less 24 hours, the
@@ -363,22 +377,32 @@ no admin set, its origin's default included, mines nothing and reads off with re
 its copies are stamped there by the step below and purged with the window
 ([a new source's mining default](../features/knowledge.md#a-new-sources-mining-default)).
 `loom decisions extract` still refuses a copy of a rolling source before any model call:
-only the decision mining worker, which records each mined revision, mines one. Nothing
-else is kept apart from a copy:
-a `memory.ask` whose knowledge passages may be a rolling copy (any Drive copy, stamped
-or not, or one whose row was not read) skips the LLM response cache and stores no
-precedent, and the curator drafts no answer from such a copy (`rolling_source`). A query
-Loom composed from records can hold a rolling copy's words, which the search trace log
-would keep to its 180-day TTL and the query nodes with no TTL, so neither stores one
-unless its composer read those records as no copy that may be rolling. The restatement
-check of a mined decision reads the mined document by the response cache's test, so the
-statement of a decision mined from a Drive copy is not stored. The name an entity
-`memory.ask` follows, and the query the judge of a `quality` search writes from its hits'
-excerpts for its retry, are drawn from memories, and no read tells whether a memory
-holds a rolling copy's words, so neither is ever stored. A search that records itself
-still writes its trace row, with its keys, scores and class and an empty query, as for a
-query not captured, and no query node. Any
-query is stored only where its store is on (`search_trace_log_enabled`,
+only the decision mining worker, which records each mined revision, mines one, and it
+judges each copy by the window its turn read, with no read of its own. Nothing else is
+kept apart from a copy:
+a `memory.ask` whose knowledge passages may be a rolling copy (any stamped copy and any
+Drive copy, a copy at a worker-fed source's addresses while its source's terms bound its
+copies or once its source is removed, or one whose row was not read) skips the LLM
+response cache and stores no precedent, and the curator drafts no answer from such a copy
+(`rolling_source`). A search marks each hit from its row alone and reads no source; a copy
+at a worker-fed source's addresses that carries no stamp (`rolling.unresolved_at`) is
+judged by its source's window only where text derived from it would be kept, once per ask
+and once per curator draft step: one registry read for the sources the copies' addresses
+name, then for the active ones a worker feeds one read of their sync states for each
+namespace on ClickHouse and one of their cards (`source_windows.resolve_rolling`). A
+source or window that cannot be read keeps nothing: the ask counts the copy as rolling,
+and the curator drafts nothing from it in that pass (`store_busy`). A query Loom composed
+from records can hold a rolling copy's words, which the search trace log would keep to its
+180-day TTL and the query nodes with no TTL, so neither stores one unless its composer
+read those records as no rolling source's copy. The restatement check of a mined decision
+reads the mined document by the response cache's test, with the window its run already
+read, so the statement of a decision mined from a Drive copy, or from a worker-fed copy
+under its source's window, is not stored. The name an entity `memory.ask` follows, and the
+query the judge of a `quality` search writes from its hits' excerpts for its retry, are
+drawn from memories, and no read tells whether a memory holds a rolling copy's words, so
+neither is ever stored. A search that records itself still writes its trace row, with its
+keys, scores and class and an empty query, as for a query not captured, and no query node.
+Any query is stored only where its store is on (`search_trace_log_enabled`,
 `memory_query_nodes_enabled`, both off by default) and query capture is on, which a
 namespace's `capture_generation_io` sets, else `langfuse_capture_io_level` (off by
 default). Rows an earlier build wrote, before an upgrade or from a replica still serving

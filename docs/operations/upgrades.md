@@ -1924,6 +1924,42 @@ build. The new build's dashboard and `loom copy-rule run` no longer word the rul
 `labelled` and `labelled_copy_refused`: a run that replica answered lists such a memory as
 held back for a reason the dashboard does not know, and the CLI prints the code.
 
+## The org's public grants switch
+
+From this release a grant to `public` serves only while its org's public grants are on
+([public grants](../features/namespaces-and-sharing.md#public-grants)), and every org
+starts off: migration 527 adds `loom.org_public_grants`, and an org with no row is off.
+After the upgrade, each grant to `public`, on a collection or in a repository's audience
+grants, stays stored but opens nothing on this build until an org admin turns the switch
+on. Meanwhile a new one sent through an op is refused 403 `public_grants_off`, and one a
+repository's operator entry sets is stored and opens nothing either. A replica of the
+previous build reads no switch: it serves every public grant, and accepts a new one, which
+opens nothing on this build while the switch is off. The switch takes effect everywhere
+once no such replica serves. Before upgrading, the second statement in [the reserved
+subject `public`](#the-reserved-subject-public) lists the collections granted to `public`;
+this statement, run in ClickHouse under either memory authority, lists the repositories
+whose stored audience grants name it:
+
+```sql
+SELECT org, namespace, audience_grants
+FROM loom.code_repo_audience FINAL
+WHERE has(audience_grants, 'public');
+```
+
+Once the new build serves, an org that relies on its public grants reads how many of its
+collections still in the collection tree hold a live grant to `public`, and how many
+repositories' stored audience grants name it, whether or not they would serve, and turns
+the switch on. The collection count leaves out an expired grant and a grant on a namespace
+no longer in the tree, both of which the collections statement above still lists:
+
+```bash
+loom call org.public_grants org=<org>
+loom call org.set_public_grants org=<org> enabled=true reason="<why>"
+```
+
+Turning the switch on takes an org admin signed in themselves, or a platform admin; any
+org admin turns it off. A rollback leaves the table, which the previous build ignores.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
