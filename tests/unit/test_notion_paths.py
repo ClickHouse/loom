@@ -10,7 +10,7 @@ from __future__ import annotations
 import inspect
 import json
 import typing
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -31,11 +31,20 @@ from server.knowledge.domain.kinds import (
     NativeDocument,
 )
 from server.knowledge.domain.kinds import notion as kind
+from server.knowledge.domain.observed import Fetched, FetchFailure
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import sources as store
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
-from tests.unit.notion_fake import EDITED, TOKEN, PageStore, oid, under_block, under_page
+from tests.unit.notion_fake import (
+    EDITED,
+    TOKEN,
+    PageStore,
+    oid,
+    paragraph,
+    under_block,
+    under_page,
+)
 
 X, Y = "person-x-own-token", "person-y-own-token"
 
@@ -432,6 +441,20 @@ async def test_a_person_s_listing_holds_exactly_the_pages_their_account_opens(
 
 
 @pytest.mark.asyncio
+async def test_a_listing_keeps_only_the_pages_its_source_reads(fake: PageStore) -> None:
+    """Fails when a page the source's scope leaves out is listed, so its copy would be
+    stored for every presenter who opens it."""
+    _people(fake)
+    kept = {P, ROW}
+    listed = [
+        item.address
+        async for item in notion_paths.list_for(X, keep=lambda page: page.get("id") in kept)
+    ]
+    assert sorted(listed) == sorted([_url(P), _url(ROW, "Row")])
+    assert notion_paths.page_id_of(_url(ROW, "Row")) == ROW
+
+
+@pytest.mark.asyncio
 async def test_a_page_edited_while_the_listing_reads_is_listed_once(
     fake: PageStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -527,9 +550,83 @@ async def test_a_fetch_composes_the_page_as_the_sync_writes_it_and_writes_nothin
         _source([{"type": "workspace"}]), turn, item, uri, read, datetime.now(UTC)
     )
     fetched = await notion_paths.fetch(X, _bare(P))
-    assert written == [fetched] and fetched.source_uri == _url(P)
+    assert written == [fetched.doc] and fetched.doc.source_uri == _url(P)
+    assert fetched.left_out == read.skipped
     with pytest.raises(notion.NotFound):
         await notion_paths.fetch(Y, _url(P))
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_leaves_out_a_synced_copy_whose_content_is_another_page_s(
+    fake: PageStore,
+) -> None:
+    """Fails when an observed copy holds the text of a block synced from another page,
+    which only the fetching person may open while every presenter of this page reads the
+    copy, or when the fetch reads that block at all. The sync under the integration's
+    credential reads it as before."""
+    _people(fake)
+    copy, original = oid(7, "5"), oid(8, "5")
+    fake.blocks[P] = [
+        paragraph("Own text."),
+        {
+            "type": "synced_block",
+            "id": copy,
+            "has_children": True,
+            "synced_block": {"synced_from": {"type": "block_id", "block_id": original}},
+        },
+    ]
+    fake.blocks[original] = [paragraph("Text only the original's page holds.")]
+    fetched = await notion_paths.fetch(X, _url(P))
+    assert "Own text." in fetched.doc.text and "original's page" not in fetched.doc.text
+    assert fetched.left_out == {"synced_block": 1}
+    assert f"/blocks/{original}/children" not in fake.paths()
+    read = await pages.read_blocks(TOKEN, P)
+    assert "original's page" in read.markdown
+
+
+def _mention(target: str, title: str) -> dict[str, Any]:
+    """A rich-text run mentioning a page or database: its text is the target's title as
+    the store answers it to the reading account."""
+    return {
+        "type": "mention",
+        "mention": {"type": target, target: {"id": oid(9, "6")}},
+        "plain_text": title,
+        "annotations": {},
+        "href": f"https://www.notion.so/{oid(9, '6').replace('-', '')}",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_leaves_out_the_title_of_a_page_its_mention_names(fake: PageStore) -> None:
+    """Fails when an observed copy holds the title a page or database mention reads with:
+    the store answers it only to an account that opens the mentioned page, and the copy
+    is stored for every presenter of this one. Each mention reads with no title, in the
+    blocks and the properties alike, and is counted with the blocks left out; a mention of
+    a person keeps its text, and the sync under the integration's credential keeps every
+    title."""
+    _people(fake)
+    run = paragraph("See ")
+    run["paragraph"]["rich_text"] += [
+        _mention("page", "Acquisition plan"),
+        {**_mention("user", "Ada"), "mention": {"type": "user", "user": {"id": "u1"}}},
+    ]
+    fake.blocks[P] = [run]
+    fake.pages[P]["properties"]["Related"] = {
+        "type": "rich_text",
+        "rich_text": [_mention("database", "Board minutes")],
+    }
+    fetched = await notion_paths.fetch(X, _url(P))
+    text = fetched.doc.text
+    assert "Acquisition plan" not in text and "Board minutes" not in text
+    assert f"See {kind.MENTION_LEFT_OUT}Ada" in text
+    assert f"Related: {kind.MENTION_LEFT_OUT}" in text
+    assert "notion.so" not in text
+    # The mention in the blocks and the one in the properties.
+    assert fetched.left_out == {pages.MENTION_SKIPPED: 2}
+    read = await pages.read_blocks(X, P, other_pages=False)
+    assert read.skipped == {pages.MENTION_SKIPPED: 1}
+    read = await pages.read_blocks(TOKEN, P)
+    assert "Acquisition plan" in read.markdown and read.skipped == {}
 
 
 @pytest.mark.asyncio
@@ -567,6 +664,54 @@ def test_a_listed_item_s_sharing_cannot_be_told() -> None:
     assert notion_paths.private_to_one(ListedItem(_url(P), None)) is None
 
 
+@pytest.mark.parametrize(
+    ("error", "failed"),
+    [
+        (notion_paths.NoText("no_text"), FetchFailure("no_text", final=True)),
+        (notion.TooLarge("too_large"), FetchFailure("too_large", final=True)),
+        (
+            notion.RateLimited("slow down", status=429),
+            FetchFailure("http_429", account_done=True, error="slow down"),
+        ),
+        (
+            notion.CredentialRefused("revoked", status=401),
+            FetchFailure("http_401", account_done=True, error="revoked"),
+        ),
+        (
+            notion.CredentialRefused("not shared", status=403),
+            FetchFailure("http_403", final=True, error="not shared"),
+        ),
+        (notion.VendorError("down", status=503), FetchFailure("http_503", error="down")),
+        (ValueError("a time that does not parse"), None),
+    ],
+)
+def test_a_failed_fetch_reads_as_the_listing_pass_takes_it(
+    error: Exception, failed: FetchFailure | None
+) -> None:
+    """Fails when a page the store refused waits on, a rate limit or a refused credential
+    leaves the account in use for the pass, or an error not the store's reads as one."""
+    assert notion_paths.PageStoreListing.failure_of(error) == failed
+
+
+@pytest.mark.asyncio
+async def test_the_listing_adapter_binds_the_source_s_scope_and_the_store_s_rate(
+    fake: PageStore,
+) -> None:
+    _people(fake)
+    src = KnowledgeSource(
+        org="acme",
+        namespace="docs",
+        name="wiki",
+        kind="notion",
+        source_id="5d1b7c1e-8f0a-4d63-9a51-0d1f2b3c4d5e",
+        items=[{"type": "page", "id": P}],
+    )
+    adapter = notion_paths.listing(src, complete_enumeration=True)
+    assert adapter.complete_enumeration and adapter.documented == notion.DOCUMENTED
+    assert [i.address async for i in adapter.list_for(X)] == [_url(P)]
+    assert adapter.item_id(_url(P)) == P and adapter.item_id("https://example.com/x") is None
+
+
 def test_the_listing_functions_keep_their_signatures() -> None:
     hints = {
         f.__name__: typing.get_type_hints(f)
@@ -578,10 +723,14 @@ def test_the_listing_functions_keep_their_signatures() -> None:
         )
     }
     assert hints == {
-        "list_for": {"presenter_conn": Credential, "return": AsyncIterator[ListedItem]},
+        "list_for": {
+            "presenter_conn": Credential,
+            "keep": Callable[[Mapping[str, Any]], bool] | None,
+            "return": AsyncIterator[ListedItem],
+        },
         "lookup": {"presenter_conn": Credential, "address": str, "return": bool},
         "private_to_one": {"item": ListedItem, "return": bool | None},
-        "fetch": {"presenter_conn": Credential, "address": str, "return": NativeDocument},
+        "fetch": {"presenter_conn": Credential, "address": str, "return": Fetched},
     }
     assert inspect.isasyncgenfunction(notion_paths.list_for)
 

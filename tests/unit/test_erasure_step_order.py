@@ -166,7 +166,8 @@ _MEMORY_CHUNK_VECTORS_USER = (
 )
 _MEMORY_CHUNK_VECTORS_NS = ("memory_chunk_vectors.drop", _MEMORY_CHUNK_DROP)
 # The memory coded copies and memory centroids, by lightweight delete: a user erasure
-# writes a reset request before the deletes and after them.
+# writes a reset request before the deletes and after them, and before the second deletes
+# its targets' derived shadow build rows, whose recall reference holds the shadows' keys.
 _MEMORY_COPIES = (
     (L, "loom.memory_ivf"),
     (L, "loom.memory_chunk_ivf"),
@@ -174,7 +175,12 @@ _MEMORY_COPIES = (
 )
 _MEMORY_COPIES_USER = (
     "memory_copies.delete",
-    (("OTHER", "INSERT"), *_MEMORY_COPIES, ("OTHER", "INSERT")),
+    (
+        ("OTHER", "INSERT"),
+        *_MEMORY_COPIES,
+        (L, "loom.memory_vector_state"),
+        ("OTHER", "INSERT"),
+    ),
 )
 _MEMORY_COPIES_NS = ("memory_copies.delete", _MEMORY_COPIES)
 # The spelling counts: once a refresh pass that may have read the erased rows has ended,
@@ -632,6 +638,8 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("knowledge_source_passes.delete", ((D, "loom.knowledge_source_passes"),)),
     ("knowledge_group_members.delete", ((L, "loom.knowledge_group_members"),)),
     ("knowledge_source_presenters.delete", ((D, "loom.knowledge_source_presenters"),)),
+    ("knowledge_presenter_listing.delete", ((L, "loom.knowledge_presenter_listing"),)),
+    ("knowledge_presenter_sets.delete", ((L, "loom.knowledge_presenter_sets"),)),
     ("knowledge_mirrors.forget", ()),
     (
         "copy_rules.delete",
@@ -825,6 +833,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     # The user's name blanked on the evidence pack exports they made: no live row names
     # them here, so no older version is deleted.
     ("compliance_exports.scrub", (("OTHER", "INSERT"),)),
+    # The user as a binding's accountable person: the stub holds no source with a binding.
+    ("knowledge_sources.forget_accountable", ()),
     # The user's addresses held out of the org identity source's turns, then the org's
     # memberships that name them rewritten without them and the older versions deleted.
     ("org_identity_members.rewrite", ((L, "loom.knowledge_group_members"),)),
@@ -842,6 +852,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     _CONSENTS,
     ("knowledge_source_presenters.delete", ((D, "loom.knowledge_source_presenters"),)),
+    ("knowledge_presenter_listing.delete", ((L, "loom.knowledge_presenter_listing"),)),
+    ("knowledge_presenter_sets.delete", ((L, "loom.knowledge_presenter_sets"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
     # The checks and locks naming the user on any memory, then the versions they wrote of

@@ -101,6 +101,10 @@ spec:
               mountPath: /tmp
             - name: status
               mountPath: /run/chat-app
+            # The session protection capsule (loom.session_protection_dir's default), on a
+            # volume of its own so its state never fills the one the probes read.
+            - name: session-protection
+              mountPath: /run/chat-app/session-protection
             {{- if $embedded }}
             - name: store
               mountPath: /var/lib/chat-app
@@ -157,6 +161,8 @@ spec:
         - name: tmp
           emptyDir: {medium: Memory, sizeLimit: 16Mi}
         - name: status
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: session-protection
           emptyDir: {medium: Memory, sizeLimit: 1Mi}
         {{- if $embedded }}
         - name: store

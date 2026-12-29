@@ -579,7 +579,7 @@ The rows a memory rests on and the evidence about it, or the rows resting on it.
 
 Accept or reject what an agent asked for.
 
-`POST /v1/memory.change_request_decide` · not served over MCP · role `writer` · idempotent · audited · experimental
+`POST /v1/memory.change_request_decide` · not served over MCP · role `writer` · idempotent, no replay · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1500,7 +1500,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `temporal_confidence` | `float` | How precisely the source pinned `temporal_anchor`, 0..1; 0 = unscored. |
 | `pinned` | `bool` | True when the row was saved pinned (`pinned=true` or `memory.pin`): a write that does not pin never replaces it (409 PINNED_CONFLICT). |
 | `actor` | `str` | Who wrote the live version (`human:<subject>` / `process:<subject>`) and how the content entered memory (asserted \| extracted \| observed \| derived \| imported \| external). |
-| `source_class` | `str` | How the content entered memory: asserted \| extracted \| observed \| derived \| imported \| external; `imported` for a row that stores none or an unknown one; for a `chunk:` key its copied class, '' for Loom's own text; '' when not found. |
+| `source_class` | `str` | The class the row is read by: asserted \| extracted \| observed \| derived \| imported \| external, on a decision served with a copied record's people the copied class of the row and that record; '' for a `chunk:` of Loom's own text or no row. |
 | `evidence_class` | `str` | How the writer knows the fact: firsthand \| reported \| inferred; left out when the writer stated none. |
 | `label` | `LabelView \| None` | The row's label, to a reader of the row: the namespaces it is hidden from readers without, and the removals that lapsed. |
 | `source_trace` | `str` | The writer's provenance pointer, e.g. "conversation:&lt;thread_id>"; '' when none. |
@@ -1638,7 +1638,7 @@ Fetch a memory by its UUID (not memory_key).
 | `verification` | `str` | human \| process: attested and unchanged since; stale: the content changed after the attestation; none. |
 | `sensitivity` | `str` | '' \| low \| medium \| high. |
 | `actor` | `str` | Who wrote the live version and how it entered memory. |
-| `source_class` | `str` | How the content entered memory: asserted \| extracted \| observed \| derived \| imported \| external; `imported` for a row that stores no class or an unknown one (`provenance.fenced_class`); '' when not found. |
+| `source_class` | `str` | The class the row is read by: asserted \| extracted \| observed \| derived \| imported \| external; `imported` if it stores none; on a decision served with a copied record's people the copied class of the row and that record; '' when not found. |
 | `label` | `LabelView \| None` | The row's label, to a reader of the row: the namespaces it is hidden from readers without, and the removals that lapsed. |
 | `lock_mode` | `str` | Lock in force and expiry post-action. |
 | `lock_reason` | `str` | Why the lock was set; '' when unlocked or lapsed. |

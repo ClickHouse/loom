@@ -6,6 +6,7 @@ reads `unread`, which admits nobody."""
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
@@ -35,6 +36,8 @@ DISCOVERABILITY_MIGRATION = 310
 # `access: mirrored` waits for the same mark, since an older build stores that add for
 # every reader of the namespace.
 LIST_ORIGIN_MIGRATION = 497
+# The characters of a presenter set's id (`observed.presenter_set_id`): lower-case hex.
+_SET_ID = re.compile(r"[0-9a-f]{32}")
 
 
 def _is_str_list(values: Any) -> bool:
@@ -70,6 +73,11 @@ class AccessList:
     # The upstream object whose list the item carries, such as the team an issue's list
     # comes from; '' for a list that is the item's own.
     origin: str = ""
+    # An observed item's presenter set, by id (`observed.presenter_set_id`): its readers
+    # are the set's presenters whose own listing is fresh, which the read path judges, so
+    # `allows` admits nobody by it. A list naming a set names nothing else. Stored only by
+    # a build of `observed.LISTING_MIGRATION`; an older build reads the key as unread.
+    presenters: str = ""
 
     def __post_init__(self) -> None:
         for name in ("emails", "groups", "domains"):
@@ -84,6 +92,17 @@ class AccessList:
             raise ValueError("discoverability is a known class, on a list that was read")
         if self.origin and self.unread:
             raise ValueError("origin is set only on a list that was read")
+        if self.presenters and (
+            not _SET_ID.fullmatch(self.presenters)
+            or self.unread
+            or self.emails
+            or self.groups
+            or self.domains
+            or self.anyone
+            or self.owner
+            or self.origin
+        ):
+            raise ValueError("a presenter set is a set id, on a list that names nothing else")
 
 
 def _checked_time(value: object) -> datetime | None:
@@ -102,9 +121,14 @@ UNREAD = AccessList(unread=True)
 
 def common(a: AccessList, b: AccessList) -> AccessList:
     """Who both lists admit, entry by entry: never wider than either, and `unread` if
-    either is. The origin stays where both lists name the same one."""
+    either is. The origin stays where both lists name the same one, and so does a
+    presenter set: two different sets have no set in common here, so they admit
+    nobody."""
     if a.unread or b.unread:
         return UNREAD
+    if a.presenters or b.presenters:
+        # A list naming a set names nothing else.
+        return AccessList(presenters=a.presenters if a.presenters == b.presenters else "")
     return AccessList(
         emails=tuple(set(a.emails) & set(b.emails)),
         owner=a.owner if a.owner == b.owner else "",
@@ -136,12 +160,12 @@ def owned_by(access: AccessList, owner: str) -> AccessList:
 
 def to_json(access: AccessList) -> str:
     """The stored form; `unread` is stored empty, as every other writer stores it. A list
-    with no `checked_at`, `discoverability` or `origin` is stored without the key, as a
-    build before it stored one."""
+    with no `checked_at`, `discoverability`, `origin` or `presenters` is stored without
+    the key, as a build before it stored one."""
     if access.unread:
         return ""
     data = asdict(access)
-    for key in ("checked_at", "discoverability", "origin"):
+    for key in ("checked_at", "discoverability", "origin", "presenters"):
         if not data[key]:
             del data[key]
     return json.dumps(data, sort_keys=True, separators=(",", ":"))
@@ -151,8 +175,8 @@ def from_json(text: str) -> AccessList:
     """The stored list; `unread` for an empty or unreadable value, one without
     `unread: false`, one with a key it does not know, or one with a field or an entry of
     the wrong type, `checked_at` included when it is no time with an offset,
-    `discoverability` when it is no class of DISCOVERABILITY and `origin` when it is no
-    string."""
+    `discoverability` when it is no class of DISCOVERABILITY, `origin` when it is no
+    string, and `presenters` when it is no set id or sits beside an entry."""
     try:
         data = json.loads(text) if text else None
     except ValueError:
@@ -169,6 +193,7 @@ def from_json(text: str) -> AccessList:
     checked_at = data.get("checked_at", "")
     discoverability = data.get("discoverability", "")
     origin = data.get("origin", "")
+    presenters = data.get("presenters", "")
     if not (
         all(_is_str_list(v) for v in (emails, groups, domains))
         and isinstance(owner, str)
@@ -176,18 +201,23 @@ def from_json(text: str) -> AccessList:
         and (checked_at == "" or _checked_time(checked_at) is not None)
         and (discoverability == "" or discoverability in DISCOVERABILITY)
         and isinstance(origin, str)
+        and isinstance(presenters, str)
     ):
         return UNREAD
-    return AccessList(
-        emails=tuple(emails),
-        owner=owner,
-        groups=tuple(groups),
-        domains=tuple(domains),
-        anyone=anyone,
-        checked_at=checked_at,
-        discoverability=discoverability,
-        origin=origin,
-    )
+    try:
+        return AccessList(
+            emails=tuple(emails),
+            owner=owner,
+            groups=tuple(groups),
+            domains=tuple(domains),
+            anyone=anyone,
+            checked_at=checked_at,
+            discoverability=discoverability,
+            origin=origin,
+            presenters=presenters,
+        )
+    except ValueError:
+        return UNREAD
 
 
 # The characters the stored keys' expression trims from each entry (`trimBoth`).

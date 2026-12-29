@@ -8,6 +8,8 @@ import { Alert, described, fieldError, Loading, SectionHeading, Unavailable } fr
 import {
   accessCodeWords,
   ASKING,
+  AUDIENCE_HINT,
+  AUDIENCE_LABEL,
   CODES_ONLY_NOTE,
   DOES_NOT_READ,
   EXPLAIN,
@@ -26,10 +28,11 @@ import { callReason } from "../../lib/callReason";
 import { asSentence, firstFieldError, humanizeError } from "../../lib/errorWords";
 import type { SourceCaller } from "../../lib/knowledgeSources";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { notApplied, notAppliedLine } from "../../lib/notApplied";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { useStore } from "../../lib/state";
 
-type Field = "item" | "principal";
+type Field = "item" | "principal" | "audience";
 type Asked = Record<Field, string>;
 type Shown =
   | { kind: "idle" }
@@ -45,12 +48,12 @@ function refusalOf(e: unknown): Shown {
   if (isOpAbsent(e)) return { kind: "absent" };
   const first = firstFieldError(e);
   const field = first?.loc[0];
-  if (first && (field === "item" || field === "principal"))
+  if (first && (field === "item" || field === "principal" || field === "audience"))
     return { kind: "refused", field, line: asSentence(first.msg) };
   return { kind: "refused", line: humanizeError(e, { read: true }) };
 }
 
-/** One of the two inputs, with its hint and any refusal of its value under it. */
+/** One of the inputs, with its hint and any refusal of its value under it. */
 function ExplainField({
   id,
   label,
@@ -89,8 +92,11 @@ function ExplainField({
 /**
  * Explain access, in a source's Access section: a namespace admin, or a platform admin, names
  * one item and a person and reads whether that person can read the item now, with the reason
- * codes the server answers, in its order. Only `reads` and `codes` of the answer are read, so
- * no title or text of the item is ever shown; the result line echoes what was typed. An edit
+ * codes the server answers, in its order. With a group audience the person is a bot, and the
+ * codes say whether its read under that audience reads the item; a server a release behind
+ * that ignored the audience answered for the bot as a person, so its answer is shown as the
+ * audience not applied. Only `reads`, `codes` and `ignored_args` of the answer are read, so no
+ * title or text of the item is ever shown; the result line echoes what was typed. An edit
  * clears the result, a second Explain drops the first one's answer, and nothing is kept once
  * the section closes.
  */
@@ -98,13 +104,13 @@ export function ExplainAccess({ place, caller }: { place: Pick<Identity, "org" |
   const id = useId();
   const read = useNamespaceRoleRead(place.namespace);
   const whoami = useStore((s) => s.whoami);
-  const [typed, setTyped] = useState<Asked>({ item: "", principal: "" });
+  const [typed, setTyped] = useState<Asked>({ item: "", principal: "", audience: "" });
   const [shown, setShown] = useState<Shown>({ kind: "idle" });
   const asking = useRef<AbortController | null>(null);
   useEffect(() => () => asking.current?.abort(), []);
   if (!caller.admin && !caller.platformAdmin) return null;
 
-  const asked: Asked = { item: typed.item.trim(), principal: typed.principal.trim() };
+  const asked: Asked = { item: typed.item.trim(), principal: typed.principal.trim(), audience: typed.audience.trim() };
   const reason =
     callReason("knowledge.access.explain", read, whoami, place.namespace) ??
     (asked.item && asked.principal ? null : FILL_BOTH);
@@ -120,8 +126,15 @@ export function ExplainAccess({ place, caller }: { place: Pick<Identity, "org" |
     asking.current = ctl;
     setShown({ kind: "asking" });
     try {
-      const answer = await explainAccess(place, asked.item, asked.principal, { signal: ctl.signal });
+      const answer = await explainAccess(place, asked.item, asked.principal, {
+        signal: ctl.signal,
+        audience: asked.audience,
+      });
       if (ctl.signal.aborted) return;
+      if (asked.audience && notApplied(answer, ["audience"]).length > 0) {
+        setShown({ kind: "refused", field: "audience", line: notAppliedLine(["audience"]) });
+        return;
+      }
       const codes = Array.isArray(answer.codes) ? answer.codes.filter((c) => typeof c === "string") : [];
       setShown({ kind: "answered", asked, reads: answer.reads === true, codes });
     } catch (e) {
@@ -159,6 +172,15 @@ export function ExplainAccess({ place, caller }: { place: Pick<Identity, "org" |
             value={typed.principal}
             error={refusedAt("principal")}
             onChange={edit("principal")}
+          />
+          <ExplainField
+            id={`${id}audience`}
+            label={AUDIENCE_LABEL}
+            hint={AUDIENCE_HINT}
+            maxLength={256}
+            value={typed.audience}
+            error={refusedAt("audience")}
+            onChange={edit("audience")}
           />
         </div>
         <Unavailable reason={reason}>

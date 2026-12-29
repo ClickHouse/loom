@@ -492,7 +492,8 @@ def test_worker_assign_sets_it_and_a_call_that_leaves_it_out_keeps_it(
     assigned._assign(items=[{"id": "page-1"}])
     row = registry.rows["notes"]
     assert row.discover_org_wide and len(registry.written) == 2
-    assert row.worker_history is not None and row.worker_history.options_json == ON
+    assert row.worker_history is not None
+    assert json.loads(row.worker_history.options_json)["discover_org_wide"] is True
     assigned._assign(discover_org_wide=False)
     assert not registry.rows["notes"].discover_org_wide
     subject = assigned.assigned.worker_assign_audit_subject(

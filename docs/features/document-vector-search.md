@@ -321,7 +321,7 @@ slot, builds, verifies, backfills, clusters or loads, and a screen reader hears 
 whose phase changed.
 
 An admin of the namespace, or of the collection, gets **Change** on each row a set reaches
-(not on the `chunks` memory scope, the memory derived shadow or mirrored sources). The
+(not on the `chunks` memory scope or mirrored sources). The
 dialog lists the four methods with what each does and, while the scope has a method of its
 own, the default that clears it: **Class default** with the class default's method, or on
 a derived shadow **Default (the shadow's scan)**, which names no method. It opens on the
@@ -727,11 +727,14 @@ own method, from its copy rows within the label sets the caller holds there once
 copy is filled, else from its chunks, and the lists merge by distance, while an access
 mirror's per-item read ranks its chunks' own vectors
 ([reads of a chunk's vector](../architecture/clickhouse.md#reads-of-a-chunks-vector)).
-A shadow's method is the scope `derived` of its target, a scan whatever its target's
-method: by default the coded copy's, `codes_first` where the copy is coded, and full
-precision where the shadow's method is `exact` or the request asks for brute force
-([derived shadows](../architecture/vector-index-methods.md#derived-shadows)). A
-namespace whose method is `ivf` is read through the copy's clusters
+A shadow's method is the scope `derived` of its target, whatever its target's method: by
+default the coded copy's scan, `codes_first` where the copy is coded, and full precision
+where the shadow's method is `exact` or the request asks for brute force
+([derived shadows](../architecture/vector-index-methods.md#derived-shadows)). Set to
+`ivf`, a documents shadow is read through clusters trained within each of its label
+sets, once their recall is checked, in the same key ranges
+([the shadow's clusters](../architecture/vector-index-methods.md#the-shadows-clusters)).
+A namespace whose method is `ivf` is read through the copy's clusters
 ([below](#namespaces-read-through-clusters)). One that a search ranks by a scan (its
 method or the documents default is `exact` or `codes_first`, the default is `hnsw` or
 `ivf` and the namespace has no method row, or its `hnsw` index is not built) is read
@@ -911,10 +914,15 @@ one `brute_force` reads as: the class's, `codes_first`, or `exact` on a table wh
 column carries no codec, and for a derived shadow its own, that of the table holding its
 rows. So a documents `derived` entry with no `method` row is measured on `exact` against
 the exact-scan threshold on an install whose `loom.chunks` column carries no codec, and
-is not told the copy's `codes_first`, which a shadow does not read, nor a graph or
-clusters, which the scope refuses. Memory's `derived` scope takes no set, so its entry
-recommends nothing. A graph that is not helping and whose threshold is clear is told that
-scan, since most of its reads scan already. A namespace whose `hnsw` or `ivf` is the
+is not told the copy's `codes_first`, which a shadow does not read, nor a graph, which
+the scope refuses. It is told `ivf` once one of the shadow's label sets holds the scan
+threshold, since each set clusters on its own rows alone, priced on those sets' clusters
+beside the sets read whole. A memory `derived` entry is judged by its target's rows of
+the scope, which hold the method of both the shadow's memory scopes, and is told `ivf`
+the same way, priced on the rows each label set takes once its build copies them, a
+value row and a key row of each live memory. A graph that is not helping and whose
+threshold is clear is told that scan, since most of its reads scan already. A namespace
+whose `hnsw` or `ivf` is the
 class default serves the scan until that graph or those clusters are built, so it is
 measured on the scan, and its entry recommends that method while a set of it would
 queue their build: no build reads a default `ivf`, and a document namespace's default

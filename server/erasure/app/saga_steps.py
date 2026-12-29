@@ -35,8 +35,14 @@ from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BackendUnavailableError, caller_text
-from server.core.listed_names import quoted_scope
-from server.core.naming import is_mirror_name, is_reserved_name, shadow_of, shadow_targets
+from server.core.listed_names import quoted_name, quoted_scope
+from server.core.naming import (
+    every_key_name,
+    is_mirror_name,
+    is_reserved_name,
+    shadow_of,
+    shadow_targets,
+)
 from server.core.principals import personal_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import methods, pg_state
@@ -76,6 +82,7 @@ from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_held as held_steps
 from server.erasure.store import steps_index_vectors as index_vector_steps
 from server.erasure.store import steps_item_links as item_link_steps
+from server.erasure.store import steps_knowledge_sources as source_version_steps
 from server.erasure.store import steps_labels as label_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_lineage as lineage_steps
@@ -113,7 +120,11 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
-from server.knowledge.app.sources import retire_frozen_sources, retire_sources_of
+from server.knowledge.app.sources import (
+    forget_accountable,
+    retire_frozen_sources,
+    retire_sources_of,
+)
 from server.knowledge.domain.attribution_optout import COLUMN as OPT_OUT
 from server.knowledge.domain.attribution_optout import forget_adder
 from server.knowledge.domain.legal_holds import HoldsUnreadable
@@ -474,6 +485,22 @@ async def _step_delete_presenters_by_user(org: str, user_id: str) -> int:
     """The user's presenter rows on the org's observed sources, under any of the user's
     spellings: a source lists no item for them after it."""
     return await ledger_steps.delete_presenters_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_presenter_listing_by_user(org: str, user_id: str) -> int:
+    """What the user's own account listed for the org's observed sources, under any
+    spelling the directory ties to the user."""
+    return await ledger_steps.delete_presenter_listing_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_delete_presenter_sets_by_user(org: str, user_id: str) -> int:
+    """Every presenter set that names the user: a copy that named one admits nobody until
+    the next listing pass writes its set without them."""
+    return await ledger_steps.delete_presenter_sets_by_user(
+        org, await folded_spellings(org, user_id)
+    )
 
 
 async def _step_delete_run_reads_by_user(org: str, user_id: str) -> int:
@@ -1424,6 +1451,28 @@ async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_forget_accountable_by_user(org: str, user_id: str) -> int:
+    """The user as the accountable person of an audience binding on any source of the org,
+    found by their spellings: `<erased>` in their place, in the registry of the
+    deployment's authority, under each namespace's sources lease, and in the ClickHouse
+    rows a first boot under the Postgres authority copied (`sources.forget_accountable`);
+    then each older ClickHouse version that still names them deleted. The bindings stay
+    and admit nothing. A row whose audience admission does not read (a newer build's, or
+    a corrupt one) may name them too: the step rewrites and deletes all it reads, then
+    fails naming each such source, so a run on a build that reads it reaches the rest.
+    Under the Postgres authority the registry is a head, which a Postgres restore takes
+    back: the step marks nothing in the ledger row, so it runs whenever the erasure does."""
+    spellings = await folded_spellings(org, user_id)
+    rewritten, unread = await forget_accountable(org, spellings)
+    deleted = await source_version_steps.delete_replaced_accountable(org, spellings)
+    if unread:
+        named = ", ".join(
+            f"{quoted_name(namespace)}/{quoted_name(name)}" for namespace, name in unread
+        )
+        raise ValueError(f"the audience admissions of {named} did not read")
+    return rewritten + deleted
+
+
 async def _step_rewrite_org_identity_members_by_user(org: str, user_id: str) -> int:
     """The user out of the org identity source's memberships, while their spellings still
     hold their verified aliases: their addresses written `erased` first, so every later
@@ -1906,20 +1955,36 @@ async def _clustered_of(
     chunk rows not copied yet, and the build trains again (a build where the user wrote
     nothing keeps its progress); and those that serve a generation, whose every cluster
     the erasure moves, since a centroid may hold the vector of a row of the user's the
-    copy's retention TTL took."""
+    copy's retention TTL took. A derived shadow is building when its target's
+    `build/documents/derived` row is clustering or verifying, and serving when its
+    target's `generation/documents/derived` row names a generation; the erasure drops its
+    clusters (`vector_ivf_maintenance.drop_shadow_clusters`)."""
     states, rows = state
     graphs = {s.namespace for s in states if s.asks_graph()}
-    building = {s.namespace for s in states if s.method == IVF and clusters_in_flight(s.build)} | {
-        str(r["namespace"])
-        for r in rows
-        if r["slot"] == methods.CLUSTERS_SLOT
-        and clusters_in_flight(str(r["value"]))
-        and r["namespace"] in graphs
-    }
+    building = (
+        {s.namespace for s in states if s.method == IVF and clusters_in_flight(s.build)}
+        | {
+            str(r["namespace"])
+            for r in rows
+            if r["slot"] == methods.CLUSTERS_SLOT
+            and clusters_in_flight(str(r["value"]))
+            and r["namespace"] in graphs
+        }
+        | {
+            shadow_of(str(r["namespace"]))
+            for r in rows
+            if r["slot"] == methods.SHADOW_BUILD_SLOT and clusters_in_flight(str(r["value"]))
+        }
+    )
     serving = {
         str(r["namespace"])
         for r in rows
         if r["slot"] == methods.GENERATION_SLOT and methods.generation_of(str(r["value"] or ""))
+    } | {
+        shadow_of(str(r["namespace"]))
+        for r in rows
+        if r["slot"] == methods.SHADOW_GENERATION_SLOT
+        and methods.generation_of(str(r["value"] or ""))
     }
     with own_write_reads(), decision_reads():
         written = set(
@@ -1969,10 +2034,12 @@ async def wait_out_copy_fill(org: str, namespaces: Sequence[str] | None, sleep: 
     `chunks.supersede` ended would write its copy row back after the delete, and a
     training that sampled it would write centroids the erasure did not see. The back-fill
     records each one's start on the namespace's `copy/documents` row first, and a shadow's
-    fill on its target's row of it."""
+    fill on its target's row of it. A shadow's clusters build stamps its own row, which
+    the erasure waits out under the shadow's clusters lease
+    (`vector_ivf_maintenance.drop_shadow_clusters`)."""
     targets = None if namespaces is None else sorted(shadow_targets(namespaces).values())
-    copy_s = await memory_steps.fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
-    shadow_s = await memory_steps.fill_wait_seconds(memory_steps.SHADOW_COPY_FILL, org, targets)
+    copy_s = await index_state.slot_fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
+    shadow_s = await index_state.slot_fill_wait_seconds(memory_steps.SHADOW_COPY_FILL, org, targets)
     if (wait_s := max(copy_s, shadow_s)) > 0:
         await sleep(wait_s)
 
@@ -2050,7 +2117,7 @@ async def _wait_out_terms_fill(org: str, namespaces: Sequence[str] | None, sleep
     The worker records each fill statement's start before it sends it, and a statement
     that starts later reads no erased chunk. Nothing, unless a namespace filled inside
     the fence."""
-    wait_s = await memory_steps.fill_wait_seconds(memory_steps.TERMS_FILL, org, namespaces)
+    wait_s = await index_state.slot_fill_wait_seconds(memory_steps.TERMS_FILL, org, namespaces)
     if wait_s > 0:
         await sleep(wait_s)
 
@@ -2346,8 +2413,9 @@ async def _step_drop_memory_chunk_vectors_by_ns(
 
 
 # The indexes whose `ivf` builds fill the memory copies: each stamps its fills on its own
-# `build` row.
-_MEMORY_COPY_SPECS: Final = (MEMORY_INDEX, MEMORY_CHUNK_INDEX)
+# `build` row, a derived shadow's build on its target's `build/memory/derived` row
+# (`IndexSpec.shadow_unit`).
+_MEMORY_COPY_SPECS: Final = (MEMORY_INDEX, MEMORY_CHUNK_INDEX, MEMORY_INDEX.shadow_unit)
 
 
 async def _step_delete_memory_copies_by_user(
@@ -2363,26 +2431,34 @@ async def _step_delete_memory_copies_by_user(
     passed for a read of the state before it. A fill or training stamped before the
     reset is waited out again, then the rows and centroids go, and a second reset begins
     each build again from the rows the erasure left. A saga that stopped between the
-    resets finds its namespaces by the first one."""
+    resets finds its namespaces by the first one. A derived shadow and its target are
+    erased as one (`naming.key_names`): the target holds the shadow's state and its
+    centroids of the scope `derived` (`methods.state_address`), so the resets are the
+    target's, and both copies and every centroid of the target go. So does the target's
+    `build/memory/derived` row before the second reset: its recall reference and cursor
+    are keys of the shadow's memories, the erased user's among them, and the build the
+    reset begins again starts with no row, as `_drop_and_rebuild` leaves a class
+    index's."""
     for spec in _MEMORY_COPY_SPECS:
         await wait_out_fill(spec, org, None, sleep)
-    namespaces = sorted(
-        {
-            *await index_vector_steps.memory_copy_namespaces_of_user(org, user_id),
-            *await index_state.pending_drops(MEMORY_INDEX, org),
-        }
-    )
-    if not namespaces:
+    found = {
+        *await index_vector_steps.memory_copy_namespaces_of_user(org, user_id),
+        *await index_state.pending_drops(MEMORY_INDEX, org),
+    }
+    targets = sorted({methods.state_address(ns)[0] for ns in found})
+    if not targets:
         return 0
     await index_state.request_reset(
-        MEMORY_INDEX, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_PENDING
+        MEMORY_INDEX, org, targets, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_PENDING
     )
     await sleep(SEARCH_HOLD_SECONDS)
     for spec in _MEMORY_COPY_SPECS:
-        await wait_out_fill(spec, org, namespaces, sleep)
-    deleted = await memory_steps.delete_memory_copies(org, namespaces)
+        await wait_out_fill(spec, org, targets, sleep)
+    names = every_key_name(targets)
+    deleted = await memory_steps.delete_memory_copies(org, names)
+    await delete_memory_vector_build_row(org, targets, slot=methods.MEMORY_SHADOW_BUILD_SLOT)
     await index_state.request_reset(
-        MEMORY_INDEX, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_DONE
+        MEMORY_INDEX, org, targets, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_DONE
     )
     return deleted
 
@@ -2390,9 +2466,10 @@ async def _step_delete_memory_copies_by_user(
 async def _step_delete_memory_copies_by_ns(
     org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
-    """The namespace's memory copies and memory centroids, once no fill of its `ivf`
-    builds begun before the steps that removed its memories can write a row back. Its
-    state goes with `memory_vectors.drop`."""
+    """The namespace's memory copies and memory centroids, its derived shadow's among
+    them (`erased_scope`), once no fill of its `ivf` builds begun before the steps that
+    removed its memories can write a row back, the shadow's build's on the namespace's
+    own state rows too. Its state goes with `memory_vectors.drop`."""
     names = namespaces_of(namespace)
     for spec in _MEMORY_COPY_SPECS:
         await wait_out_fill(spec, org, names, sleep)
@@ -2576,7 +2653,8 @@ async def delete_memory_vector_build_row(
 ) -> None:
     """The memory index's `build` row in `slot`, a scope's (`unit_slot`) or the
     namespace's, of a build unit that has no `method` row it reads, or of several
-    namespaces of the org."""
+    namespaces of the org: their derived shadows' build rows a user erasure deletes
+    (`_step_delete_memory_copies_by_user`)."""
     await ledger_steps.delete_index_build_row(
         org, namespace, table=MEMORY_INDEX.state_table, slot=slot
     )
@@ -2942,8 +3020,10 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("archive_imports.delete", _step_delete_archive_imports_by_user),
     # The user's name on the evidence pack exports they made; the exports stay.
     ("compliance_exports.scrub", _step_scrub_compliance_exports_by_user),
-    # The user in the org identity source's memberships, found by their spellings while
-    # those still hold their verified aliases: before the alias steps.
+    # The user as the accountable person of the org's audience bindings, and in the org
+    # identity source's memberships, each found by their spellings while those still hold
+    # their verified aliases: before the alias steps.
+    ("knowledge_sources.forget_accountable", _step_forget_accountable_by_user),
     ("org_identity_members.rewrite", _step_rewrite_org_identity_members_by_user),
     # The user's email aliases, found by the user's spellings while the directory still
     # ties them, and their name on the aliases they entered for others: the head's rows
@@ -2962,6 +3042,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("delegation_consents.delete", _step_delete_consents_by_user),
     # The user's presents to observed sources: no pass lists with their account after it.
     ("knowledge_source_presenters.delete", _step_delete_presenters_by_user),
+    # Then what their listings held, and every presenter set that names them.
+    ("knowledge_presenter_listing.delete", _step_delete_presenter_listing_by_user),
+    ("knowledge_presenter_sets.delete", _step_delete_presenter_sets_by_user),
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("stewardship.scrub", _step_scrub_stewardship_by_user),
@@ -3163,6 +3246,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("knowledge_source_passes.delete", ledger_steps.delete_source_passes_by_namespace),
     ("knowledge_group_members.delete", ledger_steps.delete_group_members_by_namespace),
     ("knowledge_source_presenters.delete", ledger_steps.delete_presenters_by_namespace),
+    ("knowledge_presenter_listing.delete", ledger_steps.delete_presenter_listing_by_namespace),
+    ("knowledge_presenter_sets.delete", ledger_steps.delete_presenter_sets_by_namespace),
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),
     ("pg_knowledge_mirrors.forget", _step_forget_pg_knowledge_mirrors_by_ns),
     # Last: a rule saved while the saga ran is deleted by it.

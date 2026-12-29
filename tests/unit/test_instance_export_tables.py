@@ -377,6 +377,11 @@ _OUTSIDE: dict[str, frozenset[str]] = {
     "the target by their own act, after its notice": frozenset(
         {"loom.knowledge_source_presenters"}
     ),
+    "what each presenter's own account listed for an observed source, and the presenter "
+    "sets its copies name: the target's listing pass lists every presenter again once they "
+    "present there, and writes each set again": frozenset(
+        {"loom.knowledge_presenter_listing", "loom.knowledge_presenter_sets"}
+    ),
     "a decision's review records, each naming its reviewer: a carried decision keeps its "
     "attestation (`verified_by`), which the target folds as its confirmation while it holds "
     "no record (`review_state.adopted`), and the target's people review it again": frozenset(

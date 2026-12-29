@@ -8,9 +8,15 @@ materialized view.
 It reads the files' text, with no server: a `CREATE TABLE` as written, then an
 `ALTER TABLE … ADD COLUMN IF NOT EXISTS` of one column or an `ALTER TABLE … MODIFY SETTING`
 folded into it, and a `DROP TABLE IF EXISTS` removing it; a `CREATE MATERIALIZED VIEW … TO`
-as written; a `SELECT throwIf(…)`, which refuses a shard and changes no table, it skips.
-It refuses any other statement, so a file that needs one extends this first. The runner's
-`{free_entries_to_lower_merges}` stays as written.
+as written; a `SELECT throwIf(…)`, which refuses a shard and changes no table, it skips; an
+`ALTER TABLE … MODIFY COLUMN` of a column the table has replaces that column's line.
+ClickHouse merges such a change into the column's definition, keeping the type, default,
+codec, comment, statistics, TTL or settings it does not name, so the generator refuses one
+that does not start with the type (a `REMOVE`, `MODIFY SETTING` or `RESET SETTING` form
+among them), that leaves out a clause the column has, or that moves the column with `FIRST`
+or `AFTER`; it reads clauses outside string literals. It refuses any other statement, so a
+file that needs one extends this first. The runner's `{free_entries_to_lower_merges}` stays
+as written.
 """
 
 from __future__ import annotations
@@ -34,10 +40,21 @@ TARGET = GeneratedFile(ROOT / "schemas" / "content_schema.sql", COMMAND)
 _CREATE = re.compile(r"CREATE TABLE IF NOT EXISTS (\w+)\n\(\n(.*?)\n\)\n(.*)", re.DOTALL)
 _ADD = re.compile(r"ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (`\w+` .+)", re.DOTALL)
 _MODIFY = re.compile(r"ALTER TABLE (\w+) MODIFY SETTING (.+)", re.DOTALL)
+_MODIFY_COLUMN = re.compile(r"ALTER TABLE (\w+) MODIFY COLUMN (`\w+` .+)", re.DOTALL)
 _DROP = re.compile(r"DROP TABLE IF EXISTS (\w+)")
 _REFUSAL = re.compile(r"SELECT throwIf\(.+", re.DOTALL)
 _VIEW = re.compile(r"CREATE MATERIALIZED VIEW IF NOT EXISTS (\w+) TO (\w+)\nAS (.+)", re.DOTALL)
 _COLUMN = re.compile(r"`(\w+)` (.+)")
+# The clauses of a column's definition after its type, one a kind: `DEFAULT`,
+# `MATERIALIZED`, `ALIAS` and `EPHEMERAL` set its default.
+_CLAUSE = re.compile(
+    r"\b(DEFAULT|MATERIALIZED|ALIAS|EPHEMERAL|CODEC|COMMENT|STATISTICS|TTL|SETTINGS)\b"
+)
+_DEFAULTS = frozenset({"DEFAULT", "MATERIALIZED", "ALIAS", "EPHEMERAL"})
+# A `MODIFY COLUMN` that changes one part of a column and names no type.
+_PART_CHANGE = re.compile(r"(REMOVE|MODIFY|RESET)\b")
+_MOVE = re.compile(r"\b(FIRST|AFTER)\b")
+_STRING = re.compile(r"'(?:[^'\\]|\\.)*'")
 _INDEX = re.compile(r"INDEX (\w+) (.+)")
 _SETTING = re.compile(r"(\w+) = (.+)")
 
@@ -97,6 +114,28 @@ def _created(found: re.Match[str]) -> Table:
     return table
 
 
+def _unquoted(definition: str) -> str:
+    """`definition` with its string literals emptied, so a keyword in one reads as none."""
+    return _STRING.sub("''", definition)
+
+
+def _clauses(definition: str) -> set[str]:
+    return {"DEFAULT" if c in _DEFAULTS else c for c in _CLAUSE.findall(_unquoted(definition))}
+
+
+def _modified(where: str, old: str, new: str) -> str:
+    """`new`, a `MODIFY COLUMN`'s definition of a column defined as `old`, when it restates
+    the column whole and in place: its type and every clause `old` has."""
+    if _CLAUSE.match(new) or _PART_CHANGE.match(new):
+        raise ValueError(f"{where}: a MODIFY COLUMN names no type")
+    if _MOVE.search(_unquoted(new)):
+        raise ValueError(f"{where}: a MODIFY COLUMN moves the column")
+    missing = _clauses(old) - _clauses(new)
+    if missing:
+        raise ValueError(f"{where}: a MODIFY COLUMN drops {', '.join(sorted(missing))}")
+    return new
+
+
 def tables(files: list[Path] | None = None) -> dict[str, Table]:
     """Every content table the files leave, by name."""
     out: dict[str, Table] = {}
@@ -110,6 +149,14 @@ def tables(files: list[Path] | None = None) -> dict[str, Table]:
                 out[found[1]].columns.setdefault(column[1], column[2])
             elif found := _MODIFY.fullmatch(statement):
                 out[found[1]].settings.update(_settings(found[2]))
+            elif found := _MODIFY_COLUMN.fullmatch(statement):
+                column = _COLUMN.fullmatch(found[2].strip())
+                assert column is not None
+                columns = out[found[1]].columns
+                if column[1] not in columns:
+                    raise ValueError(f"{f.name}: {found[1]} has no column {column[1]} to modify")
+                where = f"{f.name}: {found[1]}.{column[1]}"
+                columns[column[1]] = _modified(where, columns[column[1]], column[2])
             elif found := _DROP.fullmatch(statement):
                 out.pop(found[1], None)
             elif not (_VIEW.fullmatch(statement) or _REFUSAL.fullmatch(statement)):

@@ -65,6 +65,13 @@ def copied_of(*stored: str) -> str:
     return "imported" if "imported" in copied else "external" if copied else ""
 
 
+def copied_with(record_class: str, named: str) -> str:
+    """The copied class (`copied_of`) of the class a record stores (`record_class`) and of
+    the one an item served with that record's text names (`named`), where it names one:
+    an item's '' adds no class, where a stored '' is read as copied."""
+    return copied_of(record_class, *([named] if named else ()))
+
+
 def names_class(named: Any) -> bool:
     """Whether a served item names a class of its own: a string that is not empty and not
     `unknown` (`ifc.UNKNOWN`), which a label names for a row that stores no class."""

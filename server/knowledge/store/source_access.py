@@ -10,6 +10,7 @@ from typing import Any, NamedTuple
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch_params, pg
+from server.core.ch import decision_reads
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.assigned_source import ASSIGNMENT
@@ -22,6 +23,10 @@ from server.knowledge.store.group_members import GROUPS
 from server.knowledge.store.pg_documents import decode_row
 from server.knowledge.store.source_documents import COPY_SOURCE_SQL, MIRROR_COPY_SQL
 from server.settings import settings
+
+# Past either bound a conversation's members read as unknown.
+CONVERSATION_LISTS_MAX = 2  # not a setting: the lists one conversation's copies hold mid-turn
+CONVERSATION_ROWS_MAX = 200_000  # not a setting: the rows of its key range one read takes
 
 # Content and arbitrary metadata are read only after admission, at the checked version.
 _METADATA = (
@@ -123,12 +128,15 @@ async def active_sources(
     *,
     workers: bool = False,
     mappings: bool = False,
+    observed: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The active mirrored registrations: the native ones and those assigned to a worker
     subject (a row with a `worker_subject`), and with `workers` the worker rows whose
     stored registration names an owner-only copy mode too, each worker row decoded by the
-    caller before it trusts one. A live worker row has no copy, so it is left out here.
+    caller before it trusts one; with `observed`, the observed ones too, whose copies the
+    mirror also holds. A live worker row has no copy, so it is left out here. Each row's
+    `access` says which of the two it is.
     Each row's `discover_org_wide` is whether its stored options set the switch to true,
     as `sources.discovers_org_wide` reads it, its `recheck_after_s` the recheck age they
     hold, 0 for none or for a value not written as a whole number, as
@@ -140,12 +148,10 @@ async def active_sources(
     if not namespaces:
         return []
     if pg.enabled():
-        return [
-            {k: v for k, v in r.items() if k != "config_json"}
-            for r in await _pg_active(org, namespaces, workers, mappings=mappings)
-        ]
+        found = await _pg_active(org, namespaces, workers, mappings=mappings, observed=observed)
+        return [{k: v for k, v in r.items() if k != "config_json"} for r in found]
     return await (ch or _default_client()).query_all(
-        "SELECT namespace, name, kind, source_kind, credential_mode, "
+        "SELECT namespace, name, kind, source_kind, credential_mode, access, "
         "toString(source_id) AS source_id, owner_subject, worker_subject, "
         "JSONExtractRaw(options_json, 'discover_org_wide') = 'true' AS discover_org_wide, "
         # `JSONExtractInt` alone reads 60.5 and "60" as 60.
@@ -153,29 +159,34 @@ async def active_sources(
         "JSONExtractInt(options_json, 'recheck_after_s'), 0) AS recheck_after_s, "
         "JSONExtractRaw(options_json, 'group_evidence') AS group_evidence"
         f"{', options_json' if mappings else ''} FROM loom.knowledge_sources FINAL "
-        f"WHERE {_active_where(workers)} ORDER BY namespace, name",
+        f"WHERE {_active_where(workers, observed)} ORDER BY namespace, name",
         params={"org": org, "names": sorted(set(namespaces))},
     )
 
 
 async def holds_active_sources(
-    org: str, namespaces: list[str], *, workers: bool = False, ch: _CHClient | None = None
+    org: str,
+    namespaces: list[str],
+    *,
+    workers: bool = False,
+    observed: bool = False,
+    ch: _CHClient | None = None,
 ) -> bool:
     """Whether `namespaces` hold a registration `active_sources` returns, read by one
     statement that stops at the first row."""
     if not namespaces:
         return False
     if pg.enabled():
-        return bool(await _pg_active(org, namespaces, workers))
+        return bool(await _pg_active(org, namespaces, workers, observed=observed))
     row = await (ch or _default_client()).query_one(
-        f"SELECT 1 AS held FROM loom.knowledge_sources FINAL WHERE {_active_where(workers)} "
-        "LIMIT 1",
+        "SELECT 1 AS held FROM loom.knowledge_sources FINAL "
+        f"WHERE {_active_where(workers, observed)} LIMIT 1",
         {"org": org, "names": sorted(set(namespaces))},
     )
     return row is not None
 
 
-def _active_where(workers: bool) -> str:
+def _active_where(workers: bool, observed: bool) -> str:
     """The WHERE of `active_sources` over loom.knowledge_sources, binding `org` and
     `names`."""
     native = f"NOT {WORKER_HISTORY}"
@@ -184,19 +195,28 @@ def _active_where(workers: bool) -> str:
         if workers
         else f"({native} OR {_ASSIGNED_MIRRORED})"
     )
+    access = "access IN ('mirrored', 'observed')" if observed else "access = 'mirrored'"
     return (
         "org = {org:String} AND namespace IN {names:Array(String)} "
-        f"AND active AND access = 'mirrored' AND {rows}"
+        f"AND active AND {access} AND {rows}"
     )
 
 
 async def _pg_active(
-    org: str, namespaces: list[str], workers: bool, *, mappings: bool = False
+    org: str,
+    namespaces: list[str],
+    workers: bool,
+    *,
+    mappings: bool = False,
+    observed: bool = False,
 ) -> list[dict[str, Any]]:
     """The Postgres rows `active_sources` returns, each with its `config_json`."""
+    found = await pg_sources.mirrored_registrations(
+        org, namespaces, mappings=mappings, observed=observed
+    )
     return [
         r
-        for r in await pg_sources.mirrored_registrations(org, namespaces, mappings=mappings)
+        for r in found
         if r["credential_mode"] != "worker"
         or _assigned(r)
         or (workers and _copied_worker(str(r["config_json"])))
@@ -258,8 +278,9 @@ async def named_group_members(
 ) -> list[dict[str, Any]]:
     """`group_members` read once for several readers, whose verified addresses `emails`
     holds: each row also says which of `emails` it names (`named`). No other member leaves
-    the store. The addresses are bound a part at a time, each fitting one form field
-    (`ch_params.chunks`), and each row's `holds` and `named` are joined across the parts."""
+    the store. The addresses are bound a part at a time, as the groups are, each fitting
+    one form field (`ch_params.chunks`), and each row's `holds` and `named` are joined
+    across the parts."""
     merged: dict[tuple[str, str, str], dict[str, Any]] = {}
     for part in list(ch_params.chunks(sorted(emails))) or [[]]:
         for row in await _group_members(org, groups, part, named=True, ch=ch):
@@ -278,32 +299,182 @@ async def _group_members(
     named: bool,
     ch: _CHClient | None,
 ) -> list[dict[str, Any]]:
-    wanted = sorted(set(groups))
-    if not wanted:
-        return []
+    """The rows of `groups`, bound a part at a time, each fitting one form field
+    (`ch_params.chunks`): one statement per part."""
     which = (
         "arrayIntersect(arrayMap(m -> lowerUTF8(trimBoth(m)), members), "
         "{emails:Array(String)}) AS named, "
         if named
         else ""
     )
-    return await (ch or _default_client()).query_all(
-        "SELECT namespace, source_id, `group`, read_at, deleted, "
-        "arrayExists(m -> lowerUTF8(trimBoth(m)) IN {emails:Array(String)}, members) AS holds, "
-        f"{which}"
-        "`group` = {cap_group:String} AND has(members, {all:String}) AS everyone "
-        f"FROM {GROUPS} FINAL WHERE org = {{org:String}} "
-        "AND (namespace, source_id, `group`) IN {groups:Array(Tuple(String, String, String))} "
-        "LIMIT {limit:UInt32}",
-        params={
-            "org": org,
-            "groups": wanted,
-            "emails": list(emails),
-            "cap_group": CAP_GROUP,
-            "all": ALL_READERS,
-            "limit": len(wanted),
-        },
+    rows: list[dict[str, Any]] = []
+    for part in ch_params.chunks(sorted(set(groups))):
+        rows += await (ch or _default_client()).query_all(
+            "SELECT namespace, source_id, `group`, read_at, deleted, "
+            "arrayExists(m -> lowerUTF8(trimBoth(m)) IN {emails:Array(String)}, members) "
+            f"AS holds, {which}"
+            "`group` = {cap_group:String} AND has(members, {all:String}) AS everyone "
+            f"FROM {GROUPS} FINAL WHERE org = {{org:String}} "
+            "AND (namespace, source_id, `group`) IN {groups:Array(Tuple(String, String, String))} "
+            "LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "groups": part,
+                "emails": list(emails),
+                "cap_group": CAP_GROUP,
+                "all": ALL_READERS,
+                "limit": len(part),
+            },
+        )
+    return rows
+
+
+async def group_member_lists(
+    org: str,
+    groups: list[tuple[str, str, str]],
+    *,
+    most: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The membership rows of the (mirror, source id, group) `groups`: each with how many
+    distinct members it holds (`n`, each compared with its spaces trimmed and lower-cased)
+    and, only when that is at most `most`, those members (`members`; [] past it), so a
+    group larger than a binding admits never leaves the store. Decision statements, for a
+    binding's dry run and the read-time check of a group audience
+    (`audience_admission.bind`), whose members decide what it reads; the groups are bound
+    a part at a time, each fitting one form field (`ch_params.chunks`)."""
+    rows: list[dict[str, Any]] = []
+    with decision_reads():
+        for part in ch_params.chunks(sorted(set(groups))):
+            rows += await (ch or _default_client()).query_all(
+                "SELECT namespace, source_id, `group`, read_at, deleted, length(listed) AS n, "
+                "if(n <= {most:UInt32}, listed, []) AS members FROM ("
+                "SELECT namespace, source_id, `group`, read_at, deleted, "
+                "arrayDistinct(arrayFilter(m -> m != '', "
+                "arrayMap(m -> lowerUTF8(trimBoth(m)), members))) AS listed "
+                f"FROM {GROUPS} FINAL WHERE org = {{org:String}} "
+                "AND (namespace, source_id, `group`) IN "
+                "{groups:Array(Tuple(String, String, String))}"
+                ") LIMIT {limit:UInt32}",
+                params={"org": org, "groups": part, "most": most, "limit": len(part)},
+            )
+    return rows
+
+
+async def distinct_lists(
+    org: str, mirror: str, source_id: str, *, most: int, ch: _CHClient | None = None
+) -> list[dict[str, Any]] | None:
+    """The distinct access lists of the source's live copies in `mirror`, each once
+    (`list_json`, one copy's) with how many copies hold it (`n`), the most held first:
+    grouped by what decides whom a list admits (its keys, groups, owner and presenter set),
+    never by when it was read. The list takes an alias no column has: a SELECT alias holds
+    in the whole statement, so `access_json` would make the GROUP BY read the aggregate
+    (code 184). None when there are more than `most`, or when the mirror
+    holds more rows than `knowledge_source_reads_as_count_max_rows_to_read`, which
+    ClickHouse refuses from the parts' index before it reads. One statement over the
+    mirror's key range, for a binding's dry run: the counts leave it, never a list."""
+    try:
+        rows = await (ch or _default_client()).query_all(
+            "SELECT any(access_json) AS list_json, count() AS n "
+            "FROM loom.documents FINAL WHERE org = {org:String} "
+            "AND namespace = {mirror:String} AND superseded_at IS NULL "
+            f"AND {MIRROR_COPY_SQL} AND {COPY_SOURCE_SQL} = {{source:String}} "
+            "GROUP BY access_keys, JSONExtract(access_json, 'groups', 'Array(String)'), "
+            "JSONExtractString(access_json, 'owner'), "
+            "JSONExtractString(access_json, 'presenters') "
+            "ORDER BY n DESC LIMIT {limit:UInt32}",
+            params={"org": org, "mirror": mirror, "source": source_id, "limit": most + 1},
+            settings={
+                "max_rows_to_read": settings.knowledge_source_reads_as_count_max_rows_to_read,
+                "read_overflow_mode": "throw",
+            },
+        )
+    except DatabaseError as e:
+        if error_code(e) != TOO_MANY_ROWS_CODE:
+            raise
+        return None
+    return None if len(rows) > most else rows
+
+
+async def conversation_lists(
+    org: str, mirror: str, source_id: str, prefix: str, *, ch: _CHClient | None = None
+) -> list[str] | None:
+    """The distinct stored access lists (`access_json`) of a chat source's live copies of
+    one conversation in `mirror`: those whose address starts with `prefix`, the
+    conversation's (`slack.channel_prefix`), as the storage authority holds them, so a
+    list committed and not yet published under the Postgres authority is read
+    (`_pg_conversation_lists`). A sync writes every copy of a conversation under its one
+    member list, so a turn that rewrote them answers one; [] when the mirror holds none.
+    None when they hold more than CONVERSATION_LISTS_MAX, or the conversation's key range
+    more than CONVERSATION_ROWS_MAX rows, which ClickHouse refuses from the parts' index
+    before it reads. One decision statement on the key's prefix, for the read-time check
+    of a binding's conversation: the caller keeps the list's addresses in the process and
+    serves neither them nor the list."""
+    if pg.enabled():
+        return await _pg_conversation_lists(org, mirror, source_id, prefix)
+    try:
+        with decision_reads():
+            rows = await (ch or _default_client()).query_all(
+                "SELECT DISTINCT access_json FROM loom.documents FINAL "
+                "WHERE org = {org:String} AND namespace = {mirror:String} "
+                "AND startsWith(source_uri, {prefix:String}) "
+                f"AND superseded_at IS NULL AND {MIRROR_COPY_SQL} "
+                f"AND {COPY_SOURCE_SQL} = {{source:String}} LIMIT {{limit:UInt32}}",
+                params={
+                    "org": org,
+                    "mirror": mirror,
+                    "prefix": prefix,
+                    "source": source_id,
+                    "limit": CONVERSATION_LISTS_MAX + 1,
+                },
+                settings={
+                    "max_rows_to_read": CONVERSATION_ROWS_MAX,
+                    "read_overflow_mode": "throw",
+                },
+            )
+    except DatabaseError as e:
+        if error_code(e) != TOO_MANY_ROWS_CODE:
+            raise
+        return None
+    lists = [str(r["access_json"]) for r in rows]
+    return None if len(lists) > CONVERSATION_LISTS_MAX else lists
+
+
+# The conversation's key range read at most $6 rows deep (`n`, how many were), and the
+# distinct lists of the live copies of source $5 among them; one row with no list for none.
+_PG_CONVERSATION_LISTS = (
+    "WITH span AS MATERIALIZED (SELECT h.row -> 'access_json' AS access_json, "
+    "NOT h.deleted AND h.row ->> 'superseded_at' IS NULL AND length(h.source_uri) > 37 "
+    "AND right(h.source_uri, 37) = '#' || $5::text AS live FROM loom.knowledge_heads h "
+    "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri >= $3 AND h.source_uri < $4 "
+    "LIMIT $6) "
+    "SELECT c.n, d.access_json FROM (SELECT count(*) AS n FROM span) c "
+    "LEFT JOIN (SELECT DISTINCT access_json FROM span WHERE live LIMIT $7) d ON true"
+)
+
+
+async def _pg_conversation_lists(
+    org: str, mirror: str, source_id: str, prefix: str
+) -> list[str] | None:
+    """`conversation_lists` from the heads under the Postgres authority, on the key's
+    range: the addresses from `prefix` up to the prefix with its last character raised by
+    one, which the columns' bytewise order (COLLATE "C") makes the addresses under it."""
+    if pg.unstorable([org, mirror, prefix]):
+        return []
+    rows = await pg.fetch(
+        _PG_CONVERSATION_LISTS,
+        org,
+        mirror,
+        prefix,
+        prefix[:-1] + chr(ord(prefix[-1]) + 1),
+        source_id,
+        CONVERSATION_ROWS_MAX + 1,
+        CONVERSATION_LISTS_MAX + 1,
     )
+    if int(rows[0]["n"]) > CONVERSATION_ROWS_MAX:
+        return None
+    lists = [str(pg.restore_text(r["access_json"])) for r in rows if r["access_json"] is not None]
+    return None if len(lists) > CONVERSATION_LISTS_MAX else lists
 
 
 async def count_named(

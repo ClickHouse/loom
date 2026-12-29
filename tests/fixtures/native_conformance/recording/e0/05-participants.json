@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v2/past_meetings/AcmeMeetingC0000000003==/participants",
+    "query": {
+      "page_size": "300"
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"code\":3001,\"message\":\"Meeting does not exist.\"}"
+  }
+}

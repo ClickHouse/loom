@@ -22,6 +22,8 @@ import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
 from server.code.api.models_history import CodeBackportGapInput, CodeBisectCandidatesInput
 from server.core.errors import ValidationError
+from server.core.field_classes import Declaration
+from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -34,6 +36,8 @@ from server.tracker.domain import similar as sim
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.store import links as qr
 from server.tracker.workers import links as wk
+from tests.unit import _tracker_loom as tl
+from tests.unit._field_class_world import classed_world
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 
 ORG, NS, REPO = "clickhouse", "tracker-clickhouse", "ClickHouse/ClickHouse"
@@ -599,6 +603,7 @@ class _Repo:
         self.by_issue: dict[int, list[dict[str, Any]]] = {}
         self.by_pr: dict[int, list[dict[str, Any]]] = {}
         self.stats: dict[str, Any] = {"issues": 0, "pairs": 0, "last_computed": None}
+        self.issue_reads: list[int] = []
 
     async def latest_computed(self, org, ns, nums):
         return {n: t for n, t in self.stamps.items() if n in nums}
@@ -607,6 +612,7 @@ class _Repo:
         self.rows.extend(rows)
 
     async def candidates_for_issue(self, org, ns, n, *, limit=20):
+        self.issue_reads.append(n)
         return list(self.by_issue.get(n, []))[:limit]
 
     async def candidates_for_pr(self, org, ns, n, *, limit=20):
@@ -969,27 +975,42 @@ def test_passes_floor_is_the_score_then_a_closing_keyword() -> None:
 @pytest.mark.asyncio
 async def test_fix_candidate_respects_the_floor_and_fails_open_to_none(monkeypatch) -> None:
     repo = _Repo()
+    external = _Source([], {})  # a binding on its external database
     new = T0 + timedelta(days=30)
     top = _row(1, 10, rank=1, score=1.05, at=new)
     top.update(bm25_title=6.0, bm25_body=4.0, bm25_norm=1.0)
     runner = _row(1, 11, rank=2, score=0.6, at=new)
     runner.update(bm25_title=3.0, bm25_body=3.0, bm25_norm=0.6)
     repo.by_issue[1] = [top, runner]
-    assert await lk.fix_candidate(ORG, NS, 1, repo=repo) is None  # text-only: never taken
+    assert await lk.fix_candidate(external, ORG, NS, 1, repo=repo) is None  # text-only: never taken
     top.update(closes_mention=2, score=2.55)
-    got = await lk.fix_candidate(ORG, NS, 1, repo=repo)
+    got = await lk.fix_candidate(external, ORG, NS, 1, repo=repo)
     assert got is not None and got["pr_number"] == 10 and got["source"] == "candidate"
     assert got["why"][0] == "closes" and got["margin"] == pytest.approx(1.667, abs=1e-3)
     monkeypatch.setattr(settings, "tracker_links_min_score", 3.0)
-    assert await lk.fix_candidate(ORG, NS, 1, repo=repo) is None
-    assert await lk.fix_candidate(ORG, NS, 2, repo=repo) is None
-    assert await lk.fix_candidate(ORG, "", 1, repo=repo) is None
+    assert await lk.fix_candidate(external, ORG, NS, 1, repo=repo) is None
+    assert await lk.fix_candidate(external, ORG, NS, 2, repo=repo) is None
+    assert await lk.fix_candidate(external, ORG, "", 1, repo=repo) is None
 
     class _Broken:
         async def candidates_for_issue(self, *a, **k):
             raise RuntimeError("table missing")
 
-    assert await lk.fix_candidate(ORG, NS, 1, repo=_Broken()) is None
+    assert await lk.fix_candidate(external, ORG, NS, 1, repo=_Broken()) is None
+
+    class _Unread(_Source):
+        async def reads_loom(self) -> bool:
+            raise RuntimeError("the binding was not read")
+
+    # a store check that fails reads no candidate: the list above the floor stays unread
+    monkeypatch.setattr(settings, "tracker_links_min_score", 0.9)
+    kept = _Repo()
+    kept.by_issue[1] = [_closing_row(1, 10, at=new)]
+    with degradations.unit():
+        assert await lk.fix_candidate(_Unread([], {}), ORG, NS, 1, repo=kept) is None
+        assert degradations.current() == ["tracker: fix_candidate_unread (RuntimeError)"]
+    assert kept.issue_reads == []
+    assert await lk.fix_candidate(external, ORG, NS, 1, repo=kept) is not None
 
 
 # ---------------------------------------------------------------- consumers
@@ -1038,8 +1059,8 @@ class _CodeRepo:
             "labels": [],
         }
 
-    async def backport_prs_titled(self, org, ns, upstream, *, limit=8):
-        return []
+    async def backport_prs_titled(self, org, ns, upstreams, *, limit=8):
+        return {}
 
     async def symbol_names_present(self, org, ns, names):
         return {}
@@ -1055,12 +1076,17 @@ class _CodeRepo:
 
 
 class _TrackerSrc:
+    on_loom = False  # an external binding, unless a case says otherwise
+
     def __init__(self, *, fixes: list | None = None, edges: list | None = None) -> None:
         self.fixes, self.edges = fixes or [], edges or []
         self.change_calls: list[int] = []
 
     async def repos(self):
         return [REPO]
+
+    async def reads_loom(self) -> bool:
+        return self.on_loom
 
     async def items_by_number(self, org, ns, nums):
         return {
@@ -1219,6 +1245,116 @@ async def test_bisect_names_the_fix_candidate_and_scans_its_files_when_no_frame_
     assert out.named_by_graph == [] and out.verdict != "graph_named"
     assert out.fix_candidate is not None and out.fix_candidate["pr_number"] == 119348
     assert all(c.get("named_by") != "caused_by_lead" for c in out.candidates)
+
+
+def _reads_no_read_namespace(mp: pytest.MonkeyPatch) -> None:
+    tl.reach(mp, {})
+
+
+def _a_field_class_is_hidden(mp: pytest.MonkeyPatch) -> None:
+    classed_world(mp, [Declaration("team", "contact", "contact", "facet:plans/r1")])
+
+
+def _a_spec_that_does_not_parse(mp: pytest.MonkeyPatch) -> None:
+    tl.bind(mp, tl.loom_row(raw_spec='{"read_namespaces": []}'))
+
+
+# The statements a bisect of issue 7 sends over the binding for a request it admits.
+_READ = ["issue_text", "items_issues", "items_prs"]
+
+
+def _kept_candidates() -> _Repo:
+    """The list the links pass stored for issue 7 over the binding's external database."""
+    row = _closing_row(7, 9, at=T0 + timedelta(days=30))
+    row.update(
+        issue_title="an issue title",
+        pr_title="a change title",
+        pr_url="https://git.example/acme/api/pull/9",
+    )
+    repo = _Repo()
+    repo.by_issue[7] = [row]
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("request_of", "refused", "statements"),
+    [
+        pytest.param(None, False, _READ, id="reads_the_namespace"),
+        pytest.param(_reads_no_read_namespace, False, _READ, id="reads_no_read_namespace"),
+        pytest.param(_a_field_class_is_hidden, True, [], id="a_field_class_is_hidden"),
+        pytest.param(_a_spec_that_does_not_parse, True, [], id="a_spec_that_does_not_parse"),
+    ],
+)
+async def test_a_bisect_reads_no_link_candidate_over_a_binding_on_loom_s_store(
+    monkeypatch: pytest.MonkeyPatch, request_of: Any, refused: bool, statements: list[str]
+) -> None:
+    """The links pass computes no candidates over Loom's store, so a bisect reads none
+    there: it names no link candidate as its `fix_candidate` and reads no change for one,
+    whatever the request reads of the binding. `tracker_unavailable` is what the issue
+    read made it."""
+    tl.bind(monkeypatch)
+    tl.reach(monkeypatch, {"team": True})
+    if request_of is not None:
+        request_of(monkeypatch)
+    gate = tl.install(monkeypatch, tl.LoomGate())
+    monkeypatch.setattr(hbi, "require_code_intel", lambda: None)
+    monkeypatch.setattr(hbi, "schedule_code_trace", lambda **kw: None)
+    monkeypatch.setattr(hbi, "CodeRepo", lambda: _CodeRepo())
+
+    async def _authorized(org, code_ns, *, hides_answer=True):
+        return tl.NAMESPACE
+
+    monkeypatch.setattr(binding, "authorized_tracker_namespace", _authorized)
+    repo = _kept_candidates()
+    monkeypatch.setattr(qr, "TrackerLinksRepo", lambda: repo)
+    out = await hbi.handle_code_bisect_candidates(
+        CodeBisectCandidatesInput(org=tl.ORG, namespace="code-team", issue_number=7, marks=False)
+    )
+    assert out.fix_candidate is None and "fix_candidate" not in out.model_dump()
+    assert out.tracker_unavailable is refused
+    assert sorted(s.tag for s in gate.statements) == statements
+    source = tsrc.tracker_source(tl.ORG, tl.NAMESPACE)
+    assert await lk.fix_candidate(source, tl.ORG, tl.NAMESPACE, 7, repo=repo) is None
+    assert repo.issue_reads == []
+
+
+async def test_fix_candidate_reads_no_candidate_over_loom_s_store_with_tracker_reads_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With tracker reads switched off, `fix_candidate` over a binding on Loom's store
+    answers `None` with no note, and the candidate list, which holds a closing row above
+    the floor, is not read."""
+    tl.bind(monkeypatch)
+    tl.reach(monkeypatch, {"team": True})
+    gate = tl.install(monkeypatch, tl.LoomGate())
+    monkeypatch.setattr(settings, "tracker_live_serve", False)
+    repo = _kept_candidates()
+    source = tsrc.tracker_source(tl.ORG, tl.NAMESPACE)
+    with degradations.unit():
+        got = await lk.fix_candidate(source, tl.ORG, tl.NAMESPACE, 7, repo=repo)
+        notes = degradations.current()
+    assert repo.issue_reads == [] and got is None and notes == []
+    assert gate.statements == []
+
+
+@pytest.mark.asyncio
+async def test_a_backport_gap_reads_no_link_candidate_over_a_binding_on_loom_s_store(
+    code_wired, monkeypatch
+) -> None:
+    """Where the record names no fix, a backport gap over a binding on Loom's store says
+    `no_fix`: it reads no candidate list."""
+    source = _TrackerSrc()
+    source.on_loom = True
+    code_wired["src"] = source
+    monkeypatch.setattr(hb, "CodeRepo", lambda: _CodeRepo())
+    repo = _kept_candidates()
+    monkeypatch.setattr(qr, "TrackerLinksRepo", lambda: repo)
+    out = await hb.handle_code_backport_gap(
+        CodeBackportGapInput(org=ORG, namespace=CODE_NS, issue_number=7)
+    )
+    assert out.fix_candidate is None and "fix_candidate" not in out.model_dump()
+    assert out.verdict == "unknown" and "no_fix" in out.causes
+    assert repo.issue_reads == [] and source.change_calls == []
 
 
 @pytest.mark.asyncio

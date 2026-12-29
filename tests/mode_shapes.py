@@ -639,6 +639,8 @@ P_KEPT: tuple[Kept, ...] = (
                 "entity_records",
                 "instance_transfer_orgs",
                 "knowledge_group_members",
+                "knowledge_presenter_listing",
+                "knowledge_presenter_sets",
                 "knowledge_reports",
                 "knowledge_schema_checks",
                 "knowledge_source_presenters",
@@ -674,6 +676,14 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq(
                 "erasure.store.steps_ledgers.delete_presenters_by_user",
                 "knowledge_source_presenters",
+            ),
+            *_seq(
+                "erasure.store.steps_ledgers.delete_presenter_listing_by_user",
+                "knowledge_presenter_listing",
+            ),
+            *_seq(
+                "erasure.store.steps_ledgers.delete_presenter_sets_by_user",
+                "knowledge_presenter_sets",
             ),
             *_seq("erasure.store.steps_living_documents.delete_drafts_by_user", "document_drafts"),
             *_seq(
@@ -716,6 +726,13 @@ P_KEPT: tuple[Kept, ...] = (
                 "knowledge_source_archive_imports",
             ),
             *_seq("erasure.store.steps_compliance_exports.blank_by_user", "compliance_exports"),
+            # the bindings that name the user as accountable: the registry rows the first
+            # boot copied, then every older version of the registry's rows
+            *_seq("knowledge.store.sources.admission_holders", "knowledge_sources"),
+            *_seq(
+                "erasure.store.steps_knowledge_sources.delete_replaced_accountable",
+                "knowledge_sources",
+            ),
             *_seq("erasure.store.steps_lineage._scrub", "decision_sources", "documents"),
             # the links, aliases, facet values, derivation records and audit samples the
             # user wrote or that name the user, each table pair read by whole key

@@ -49,7 +49,7 @@ from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.schema.vector_codec_ddl import codec_width
-from server.core.vectors.index import copy_fill
+from server.core.vectors.index import access_sets, copy_fill
 from server.core.vectors.index.domain import COPY_NAMESPACES, copy_set_id_sql
 
 # A copy statement stops at the index fill's limit, short of the build's fill limit by
@@ -57,6 +57,7 @@ from server.core.vectors.index.domain import COPY_NAMESPACES, copy_set_id_sql
 from server.core.vectors.index.domain import FILL_SECONDS as FILL_SECONDS
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.domain.live_chunks import live_chunk_sql, live_copy_sql
+from server.knowledge.domain.shadow_clusters import rows_by_set
 from server.knowledge.domain.vector_copy import (
     COPY_COLUMNS,
     complete,
@@ -592,16 +593,29 @@ _LIVE_COPY = live_copy_sql(namespace="ns", model="model")
 # the cluster and the address bound the read to the key range from the cursor on, which
 # the tuple comparison alone does not. Each is inserted again with only its cluster and
 # band replaced.
-REWRITE_ROWS: Final = (
+_REWRITE_SELECT = (
     "SELECT org, namespace, embedding_model, set_id, cid, source_uri, chunk_idx, doc_version, "
     "hidden, agent, user_id, session_id, label_set_id, reach_removed, embed_input_sha256, "
     "CAST(embedding AS Array(Float32)) AS embedding, created_at "
     f"FROM {COPY_TABLE} WHERE {_NS} AND NOT (cid BETWEEN {{lo:UInt32}} AND {{hi:UInt32}}) "
+)
+_REWRITE_ORDER = "ORDER BY set_id, cid, source_uri, chunk_idx, doc_version LIMIT {n:UInt32}"
+REWRITE_ROWS: Final = (
+    f"{_REWRITE_SELECT}"
     "AND (set_id > {s:UInt64} OR (set_id = {s:UInt64} AND (cid > {c:UInt32} "
     "OR (cid = {c:UInt32} AND source_uri >= {u:String})))) "
     "AND (set_id, cid, source_uri, chunk_idx, doc_version) > "
     "({s:UInt64}, {c:UInt32}, {u:String}, {i:UInt32}, {v:UInt64}) "
-    "ORDER BY set_id, cid, source_uri, chunk_idx, doc_version LIMIT {n:UInt32}"
+    f"{_REWRITE_ORDER}"
+)
+# The same rows of the cursor's set alone: a derived shadow's rewrite reads each label
+# set it clusters as a key range of its own, and no row of a set it reads whole.
+SET_REWRITE_ROWS: Final = (
+    f"{_REWRITE_SELECT}"
+    "AND set_id = {s:UInt64} AND (cid > {c:UInt32} OR (cid = {c:UInt32} "
+    "AND source_uri >= {u:String})) AND (cid, source_uri, chunk_idx, doc_version) > "
+    "({c:UInt32}, {u:String}, {i:UInt32}, {v:UInt64}) "
+    f"{_REWRITE_ORDER}"
 )
 # A rewrite batch's read reads its key range in order and stops at its limit, so a
 # batch reads about its own rows from each part. Lazy materialization would sort the
@@ -751,14 +765,16 @@ async def rewrite_rows(
     ids: tuple[int, int],
     after: tuple[int, int, str, int, int],
     rows: int,
+    within_set: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The next `rows` copy rows after the key `after` (set, cluster, address, chunk,
-    version) whose cluster is outside the id range `ids` (first, last)."""
+    version) whose cluster is outside the id range `ids` (first, last); with
+    `within_set`, of the cursor's set alone."""
     s, c, u, i, v = after
     with statement_timeout(FILL_SECONDS):
         return await (ch or _default_client()).query_all(
-            REWRITE_ROWS,
+            SET_REWRITE_ROWS if within_set else REWRITE_ROWS,
             params={
                 **_ns(org, namespace, model),
                 "lo": ids[0],
@@ -1151,20 +1167,6 @@ def candidates_sql(
     )
 
 
-def _key_ranges(pairs: Sequence[tuple[str, int]], param: str) -> tuple[str, dict[str, Any]]:
-    """The term that keeps a read of the copy to the (namespace, set id) key ranges
-    `pairs`, typed tuple parameters, which ClickHouse keeps a key condition, and its
-    parameters: one named `param` while the pairs fit a form field, else one a field's
-    worth each (`ch_params.one_of`), so many readable namespaces near `MAX_SET_RANGES`
-    sets each never pass ClickHouse's field limit."""
-    return ch_params.one_of(
-        "(namespace, set_id)",
-        [(ns, int(s)) for ns, s in pairs],
-        param,
-        of="Tuple(String, UInt64)",
-    )
-
-
 # A mirror search's read of the copies of the sources it reads, by the source id each
 # mirrored address ends with (`sources.mirror_uri`), beside the reader's access sets as
 # key ranges (`access_sets.reader_sets`).
@@ -1185,7 +1187,7 @@ async def set_candidates(
     key and distance. `where` is the search's scope over the copy rows
     (`search._common_where`), the label condition among its terms, and `params` binds it
     and the query's vector `q`. The ranges only prune: the per-row check decides."""
-    in_ranges, ranges_params = _key_ranges(ranges, "set_ranges")
+    in_ranges, ranges_params = access_sets.key_ranges(ranges, "set_ranges")
     terms = [*where, in_ranges, _OF_SOURCES]
     sql = (
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
@@ -1205,20 +1207,203 @@ _WHOLE_SHADOWS = "namespace IN {whole_shadows:Array(String)}"
 
 
 def shadow_ranges_sql(
-    pairs: Sequence[tuple[str, int]], whole: Sequence[str], params: dict[str, Any]
+    pairs: Sequence[tuple[str, int]],
+    whole: Sequence[str],
+    params: dict[str, Any],
+    *,
+    clusters: Sequence[tuple[str, int, int]] = (),
 ) -> str:
     """The term of a read of the copy's shadow rows that keeps it to the key ranges
-    `pairs` and the shadows `whole` read whole, bound in `params`; '' for neither. The
-    read's label condition is a term of its own: the ranges only prune."""
-    terms = []
-    if pairs:
-        in_ranges, bound = _key_ranges(pairs, "shadow_ranges")
-        params.update(bound)
-        terms.append(in_ranges)
-    if whole:
-        params["whole_shadows"] = list(whole)
-        terms.append(_WHOLE_SHADOWS)
-    return f"({' OR '.join(terms)})" if terms else ""
+    `pairs` and `clusters` (`access_sets.shadow_ranges_sql`) and the shadows `whole`
+    read whole, bound in `params`; '' for none. The read's label condition is a term of
+    its own: the ranges only prune."""
+    if not whole:
+        return access_sets.shadow_ranges_sql(pairs, clusters, params)
+    params["whole_shadows"] = list(whole)
+    return access_sets.shadow_ranges_sql(pairs, clusters, params, _WHOLE_SHADOWS)
+
+
+# --- A derived shadow's clusters, trained within its label sets ---
+
+# The copy rows of each label set and cluster of a shadow: what plans its clusters, and
+# the fresh tier and the clusters' rows a read clamps its probes by.
+SET_SIZES: Final = (
+    f"SELECT set_id, cid, count() AS n FROM {COPY_TABLE} WHERE {_NS} GROUP BY set_id, cid"
+)
+# A training sample of one label set's vectors, as `SAMPLE_COPY` picks a namespace's.
+SAMPLE_SET: Final = (
+    f"SELECT cid, CAST(embedding AS Array(Float32)) AS v FROM {COPY_TABLE} "
+    f"WHERE {_NS} AND set_id = {{set:UInt64}} AND length(embedding) = {{dim:UInt32}} "
+    f"AND {_LIVE_COPY} AND {_SAMPLED} LIMIT {{n:UInt32}}"
+)
+# The stored vectors of one label set a recall check searches for, the picked rows of
+# the smallest hashes, as `RECALL_SAMPLE` picks a namespace's.
+SET_RECALL_SAMPLE: Final = (
+    "SELECT source_uri, chunk_idx, doc_version, CAST(embedding AS Array(Float32)) AS v "
+    f"FROM {COPY_TABLE} WHERE {_NS} AND set_id = {{set:UInt64}} AND hidden = 0 "
+    f"AND {_LIVE_COPY} AND {_SAMPLED} "
+    "ORDER BY cityHash64(source_uri, chunk_idx, doc_version, {seed:UInt64}) LIMIT {n:UInt32}"
+)
+# A shadow's sampled vectors again by key (set, address, chunk, version), for a recall
+# check a pass's budget cut, as `RECALL_VECTORS` reads a namespace's.
+SET_RECALL_VECTORS: Final = (
+    "SELECT set_id, source_uri, chunk_idx, doc_version, CAST(embedding AS Array(Float32)) AS v "
+    f"FROM {COPY_TABLE} WHERE {_NS} AND hidden = 0 AND {_LIVE_COPY} "
+    "AND source_uri IN {uris:Array(String)} AND (set_id, source_uri, chunk_idx, doc_version) "
+    "IN {keys:Array(Tuple(UInt64, String, UInt32, UInt64))} "
+    "LIMIT 1 BY set_id, source_uri, chunk_idx, doc_version"
+)
+# The models of a shadow's copy rows that a cluster id holds: those whose rows the retire
+# of its clusters moves back into the fresh tier, of every model, as a delete outside
+# the clusters lease looks for a clustered row of any (`vector_recentre.CLUSTERS_HELD`).
+CLUSTERED_MODELS: Final = (
+    f"SELECT DISTINCT embedding_model FROM {COPY_TABLE} "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND cid != 0"
+)
+_SHADOW_NEAREST = (
+    "SELECT source_uri, chunk_idx, doc_version, "
+    f"cosineDistance(embedding, {{q:Array(Float32)}}) AS distance FROM {COPY_TABLE} "
+    f"WHERE {_NS} AND hidden = 0 AND {_LIVE_COPY} AND <ranges> "
+    "ORDER BY distance ASC LIMIT {k:UInt32}"
+)
+
+
+async def set_sizes(
+    org: str, shadow: str, *, model: str, ch: _CHClient | None = None
+) -> dict[int, dict[int, int]]:
+    """The shadow's copy rows of `model` by label set, then by cluster, the fresh tier
+    (0) among them."""
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            SET_SIZES,
+            params=_ns(org, shadow, model),
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    out: dict[int, dict[int, int]] = {}
+    for r in rows:
+        out.setdefault(int(r["set_id"]), {})[int(r["cid"])] = int(r["n"])
+    return out
+
+
+async def set_rows(
+    org: str, shadow: str, *, model: str, ch: _CHClient | None = None
+) -> dict[int, int]:
+    """The shadow's copy rows of `model` by label set, set 0 among them, of every cluster
+    (`set_sizes`)."""
+    return rows_by_set(await set_sizes(org, shadow, model=model, ch=ch))
+
+
+async def clustered_models(org: str, shadow: str, *, ch: _CHClient | None = None) -> list[str]:
+    """The models of the shadow's copy rows a cluster id holds (`CLUSTERED_MODELS`), read
+    with sequential consistency: a rewrite may have inserted them on another replica."""
+    with own_write_reads(), statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            CLUSTERED_MODELS,
+            params={"org": org, "ns": shadow},
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    return sorted(str(r["embedding_model"]) for r in rows)
+
+
+async def sample_set(
+    org: str,
+    shadow: str,
+    *,
+    model: str,
+    dim: int,
+    set_id: int,
+    rows: int,
+    of: int,
+    seed: int,
+    ch: CHClient | None = None,
+) -> np.ndarray:
+    """Up to `rows` of the `of` copy vectors of `dim` values of one label set of the
+    shadow, picked by their key's hash under `seed`, as float16 rows."""
+    params = {"set": set_id, "seed": seed, "of": max(of, rows, 1), "take": rows, "n": rows}
+    vectors, _cids = await _sampled(
+        SAMPLE_SET, {**_ns(org, shadow, model), **params}, rows=rows, dim=dim, ch=ch
+    )
+    return vectors
+
+
+async def set_recall_sample(
+    org: str,
+    shadow: str,
+    *,
+    model: str,
+    set_id: int,
+    vectors: int,
+    of: int,
+    seed: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[Key, list[float]]]:
+    """Up to `vectors` stored vectors of the `of` rows of one label set of the shadow a
+    recall check searches for, each with its key: twice as many picked as kept, as
+    `recall_sample` picks."""
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            SET_RECALL_SAMPLE,
+            params={
+                **_ns(org, shadow, model),
+                "set": set_id,
+                "seed": seed,
+                "of": max(of, 1),
+                "take": 2 * vectors,
+                "n": vectors,
+            },
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    return [(_key(r), r["v"]) for r in rows]
+
+
+# A shadow's sampled row: its label set and its key.
+SetKey = tuple[int, str, int, int]
+
+
+async def set_recall_vectors(
+    org: str, shadow: str, *, model: str, keys: Sequence[SetKey], ch: _CHClient | None = None
+) -> dict[SetKey, list[float]]:
+    """The stored vectors of the shadow's `keys` a recall check sampled, those still live
+    and shown in their set."""
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            SET_RECALL_VECTORS,
+            params={
+                **_ns(org, shadow, model),
+                "uris": sorted({k[1] for k in keys}),
+                "keys": [tuple(k) for k in keys],
+            },
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    return {(int(r["set_id"]), *_key(r)): r["v"] for r in rows}
+
+
+async def shadow_nearest(
+    org: str,
+    shadow: str,
+    *,
+    model: str,
+    vector: Sequence[float],
+    count: int,
+    pairs: Sequence[tuple[str, int]],
+    clusters: Sequence[tuple[str, int, int]] = (),
+    exact: bool = False,
+    ch: _CHClient | None = None,
+) -> dict[Key, float]:
+    """The `count` live, shown copy rows of the shadow nearest `vector` within the key
+    ranges `pairs` and `clusters` (`shadow_ranges_sql`), by key with their distance: at
+    full precision for `exact`, the exact scan a recall check measures against, else
+    codes first as a search ranks the copy."""
+    params: dict[str, Any] = {**_ns(org, shadow, model), "q": list(vector), "k": count}
+    term = shadow_ranges_sql(pairs, (), params, clusters=clusters)
+    settings = vector_search_settings(
+        limit=count, quantized=False if exact else None, table=COPY_TABLE
+    )
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            f"{_SHADOW_NEAREST.replace('<ranges>', term)} {settings}", params=params
+        )
+    return {_key(r): float(r["distance"]) for r in rows}
 
 
 # The copy rows one range of a shadow's walk lacks (`copy_fill`), copied as a chunk write

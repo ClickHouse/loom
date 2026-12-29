@@ -63,8 +63,10 @@ SPEC = KindSpec(
     options=(AUTHOR_TAGS,),
     author_tags_default=frozenset(),
     ceiling=Terms("allowed"),
-    # What the reader does: the source contract declares no word for `recording`
-    # (`source_contract.NATIVE_WORDS`), so none of these is proven or lifts its mode.
+    # What the reader does; none of these words is declared for `recording`
+    # (`source_contract.NATIVE_WORDS`), so none is proven or lifts its mode.
+    # `document_permissions`, left out here, stays `-`: a namespace audience's copies are
+    # meant for the whole namespace, so none needs an acknowledgement.
     capabilities=capabilities(
         listing="Y",
         list_changes="Y",

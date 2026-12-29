@@ -27,13 +27,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import leases, object_store, pg
 from server.core.background import gather_or_cancel
-from server.core.ch import (
-    class_timeout_s,
-    decision_reads,
-    own_write_reads,
-    sequential_reads,
-    statement_timeout,
-)
+from server.core.ch import class_timeout_s, decision_reads, sequential_reads, statement_timeout
 from server.core.ch_errors import error_code
 from server.core.ch_params import (
     chunks,
@@ -49,10 +43,9 @@ from server.core.naming import shadow_of
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.state_keys import org_parts, scope_of
-from server.core.vectors.index import methods, pg_state
+from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.domain import COPY_FILL_LIMIT_SECONDS, FILL_TIME_LIMIT_SECONDS
-from server.core.vectors.index.state import fill_wait_sql
+from server.core.vectors.index.domain import COPY_FILL_LIMIT_SECONDS
 from server.erasure.domain.scopes import (
     ERASED,
     ERASURE_ACTOR,
@@ -80,6 +73,7 @@ from server.erasure.store.mutations import (
     tombstone_scoped,
 )
 from server.erasure.store.predicates import (
+    CENTROIDS_NS_EQ,
     CHANGE_REQUEST_DECIDED,
     CHANGE_REQUEST_PERSON,
     CHUNK_KEYS_IN,
@@ -129,6 +123,7 @@ from server.knowledge.domain.owed_originals import (
     OWED_SHAS,
 )
 from server.knowledge.domain.vector_copy import CopyRows
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain import spelling_rollup_sql
 from server.memory.domain.change_requests import TABLE as CHANGE_REQUESTS_TABLE
 from server.memory.domain.code_link_keys import (
@@ -263,8 +258,9 @@ async def delete_working_memory_by_user(
 # that `UNPLACED_ROW_KEYS` does not class as a measurement, a count, a flag, a mode or a
 # fixed word; a text key (a digest and a length); and the names of the last three of the
 # four sets below. Each stands under its own name and under the result prefix. The entry
-# under `source_id`, the first set, stays as written, whatever the call sent there: the
-# cost reports and a source's spend group by it. A key that leaves `IDENTIFIER_KEYS` or
+# under `source_id`, the first set, is the ledger's own, the source a request proved or a
+# worker pass ran for, never an argument of the call, and stays as written: the cost
+# reports and a source's spend group by it. A key that leaves `IDENTIFIER_KEYS` or
 # `TEXT_KEYS` leaves this list, and an entry derived from an answer or the request's work,
 # or one the ledger adds itself, is kept unless one of the sets names it.
 _ARGS_KEPT = frozenset({"source_id"})
@@ -298,8 +294,6 @@ _EVENT_REFS_SCRUB = (
     f"args = mapApply((k, v) -> (k, if(k IN ({_ARGS_SCRUB_IN}) AND v != '', "
     f"'{ERASED}', v)), args)"
 )
-# One UPDATE: the identity column and what the row pointed at.
-EVENTS_SCRUB_MUTATION = f"UPDATE user_id = '{ERASED}', {_EVENT_REFS_SCRUB}"
 # The entries that hold a user by value, on the request side and the result side.
 _ARGS_USER = frozenset({"subject", "read_user_id"})
 ARGS_USER_KEYS: tuple[str, ...] = tuple(
@@ -1170,9 +1164,14 @@ async def delete_vector_centroids_by_namespace(
     ch: _CHClient | None = None,
 ) -> int:
     """Every centroid of the scope's clustered vector copies, of every class, scope and
-    generation."""
+    generation, and the clusters of each derived shadow it names, which the shadow's
+    target holds (`CENTROIDS_NS_EQ`)."""
     return await delete_scoped(
-        "loom.vector_centroids", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+        "loom.vector_centroids",
+        org=org,
+        scope_where=CENTROIDS_NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
     )
 
 
@@ -1216,59 +1215,14 @@ async def delete_memory_copies(
     )
 
 
-class FillWait(NamedTuple):
-    """A state slot whose rows record when each fill began, the limit a fill that began
-    is waited out for, and the statements of what is left of it in some namespaces of an
-    org and in every one."""
-
-    slot: str
-    limit_s: int
-    of_namespaces: str
-    of_org: str
-
-
-def _fill_wait(slot: str, limit_s: int) -> FillWait:
-    sql = fill_wait_sql("loom.chunk_vector_state", slots=(slot,), limit_s=limit_s)
-    return FillWait(
-        slot,
-        limit_s,
-        sql.replace("<of>", " AND namespace IN {ns:Array(String)}"),
-        sql.replace("<of>", ""),
-    )
-
-
 # The postings worker records the start of each fill statement on the `terms` row before
 # it sends it; the copy back-fill records the start of each batch and of each training on
 # the `copy/documents` row before it reads chunk rows, and the fill of a derived shadow's
 # copy that of each statement on its target's row of it (`shadow_copy`), which stops
-# inside the fill limit.
-TERMS_FILL = _fill_wait(TERMS, FENCE_SECONDS)
-COPY_FILL = _fill_wait(methods.COPY_SLOT, COPY_FILL_LIMIT_SECONDS)
-SHADOW_COPY_FILL = _fill_wait(methods.SHADOW_COPY_SLOT, FILL_TIME_LIMIT_SECONDS)
-
-
-async def fill_wait_seconds(
-    wait: FillWait, org: str, namespaces: Sequence[str] | None, *, ch: _CHClient | None = None
-) -> float:
-    """How long until no fill of `wait`'s slot in these namespaces, or in any namespace
-    of the org for None, can still write: what is left of its limit since the newest
-    fill start their rows hold, by the clock of the store that holds them (Postgres's
-    under its authority). 0.0 with no such row or none that began inside the limit."""
-    if namespaces is not None and not namespaces:
-        return 0.0
-    if pg.enabled():
-        return await pg_state.fill_wait_seconds(
-            org, namespaces, slots=(wait.slot,), limit_s=wait.limit_s
-        )
-    client = ch or _default_client()
-    with own_write_reads():
-        if namespaces is None:
-            row = await client.query_one(wait.of_org, params={"org": org})
-        else:
-            row = await client.query_one(
-                wait.of_namespaces, params={"org": org, "ns": list(namespaces)}
-            )
-    return int((row or {}).get("wait_ms") or 0) / 1000
+# inside the fill limit. An erasure waits each out (`index_state.slot_fill_wait_seconds`).
+TERMS_FILL = index_state.slot_fill_wait(DOCUMENT_INDEX, TERMS, FENCE_SECONDS)
+COPY_FILL = index_state.slot_fill_wait(DOCUMENT_INDEX, methods.COPY_SLOT, COPY_FILL_LIMIT_SECONDS)
+SHADOW_COPY_FILL = index_state.slot_fill_wait(DOCUMENT_INDEX, methods.SHADOW_COPY_SLOT)
 
 
 async def _term_rows_left(where: str, params: dict[str, Any], *, ch: _CHClient) -> int:

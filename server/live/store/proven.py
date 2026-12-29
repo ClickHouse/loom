@@ -9,7 +9,8 @@ Only a record the live plane wrote answers: its type, its reserved trace and its
 together, which no caller's write carries, and of the registration its value names, so a
 live source of the same name that was removed leaves its records out. A record classed
 `high` is read by key alone, never offered or copied. The caller reads the rows themselves
-as the request is served them."""
+as the request is served them. The count of a shape's people also reads the records'
+history, `loom.memory_versions`, which sorts by the same columns, then the version."""
 
 from __future__ import annotations
 
@@ -83,31 +84,51 @@ SHAPES_MAX: Final = 20
 # (`label_scope.copy_widens`): no label set, no removal, and not classed `high`.
 _COPYABLE: Final = "sensitivity != 'high' AND label_set_id = 0 AND empty(reach_removed)"
 
-# Each statement shape (the key's third part) of the source's records written within the
-# window but those `skip` names, with its runs, one record each, and the distinct people
-# who ran it, the person a record's actor names as a user erasure matches its writer,
-# where both reach their thresholds and a record may be copied, which an approval takes
-# the golden parameters from: the most runs first. It reads for no request, so the
+# The versions under the live plane's trace of the source's records written within the
+# window, of every shape (the key's third part) but those `skip` names: a key range of
+# `loom.memory` and of `loom.memory_versions`, whose versions keep their record's
+# `created_at`.
+_KEPT: Final = """org = {org:String} AND namespace = {ns:String}
+      AND agent = '-' AND user_id = '-' AND session_id = '-'
+      AND startsWith(memory_key, {prefix:String})
+      AND memory_type = {type:String}
+      AND startsWith(source_trace, {trace:String})
+      AND created_at >= now() - toIntervalDay({days:UInt16})
+      AND splitByChar(':', memory_key)[3] NOT IN {skip:Array(String)}"""
+
+# Each statement shape of the source's records `_KEPT` reads, with its runs, one record
+# each, and the distinct people who ran it, where both reach their thresholds and a
+# record may be copied, which an approval takes the golden parameters from: the most runs
+# first. The person who ran a record's statement is the one its earliest version under
+# the trace names, as a user erasure names a writer: the newest version names whoever
+# pinned the record or revised it without changing its text. A record with no such
+# version in the history counts for its newest version's writer: with `join_use_nulls`
+# off it reads zero versions under any session default. The history is read without
+# FINAL, since a version stored twice names one writer. It reads for no request, so the
 # namespace's own rows are every row it counts.
 _SHAPES_PAST: Final = f"""
 SELECT splitByChar(':', memory_key)[3] AS shape12,
        count() AS runs,
-       uniqExact({ACTOR_SUBJECT}) AS principals
-FROM loom.memory FINAL
-WHERE org = {{org:String}} AND namespace = {{ns:String}}
-  AND agent = '-' AND user_id = '-' AND session_id = '-'
-  AND startsWith(memory_key, {{prefix:String}})
-  AND memory_type = {{type:String}}
-  AND startsWith(source_trace, {{trace:String}})
-  AND JSONExtractString(value, 'source_id') = {{source_id:String}}
-  AND tombstoned_at IS NULL AND status = 'active'
-  AND created_at >= now() - toIntervalDay({{days:UInt16}})
-  AND shape12 NOT IN {{skip:Array(String)}}
+       uniqExact(if(kept.versions > 0, kept.subject, head.subject)) AS principals
+FROM (
+    SELECT memory_key, {ACTOR_SUBJECT} AS subject, ({_COPYABLE}) AS copyable
+    FROM loom.memory FINAL
+    WHERE {_KEPT}
+      AND JSONExtractString(value, 'source_id') = {{source_id:String}}
+      AND tombstoned_at IS NULL AND status = 'active'
+) AS head
+LEFT JOIN (
+    SELECT memory_key, argMin({ACTOR_SUBJECT}, version) AS subject, count() AS versions
+    FROM loom.memory_versions
+    WHERE {_KEPT}
+    GROUP BY memory_key
+) AS kept USING (memory_key)
 GROUP BY shape12
 HAVING runs >= {{min_runs:UInt32}} AND principals >= {{min_principals:UInt32}}
-  AND countIf({_COPYABLE}) > 0
+  AND countIf(copyable) > 0
 ORDER BY runs DESC, shape12
 LIMIT {SHAPES_MAX}
+SETTINGS join_use_nulls = 0
 """
 
 # The keys of the newest records of each of some statement shapes, up to `per_shape` of

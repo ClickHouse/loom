@@ -351,9 +351,10 @@ def test_a_call_refused_before_the_gate_admitted_it_names_no_namespace(
     """Fails when the row of a call to an op that names a namespace the role gate does
     not check, refused before the gate admitted it (its body fails validation, or the
     role gate refuses it), is filed in the namespace its body names, or loses the agent
-    and user the call sent, the count it sent or the error's class and message, or holds
-    the key it sent; or when the row of such a call to an op whose namespace the gate
-    checks is filed outside the namespace it names."""
+    and user the call sent, the count it sent where its field takes it or the error's
+    class and message, or holds the key it sent or a count its field refused; or when the
+    row of such a call to an op whose namespace the gate checks is filed outside the
+    namespace it names."""
     body = {**_keyed("other"), "user_id": "u9"}
     code = "AUTH_INSUFFICIENT"
     if refused_by == "validation":
@@ -362,7 +363,10 @@ def test_a_call_refused_before_the_gate_admitted_it_names_no_namespace(
         _role_gate_refuses(monkeypatch)
     row = _refused(env, env.checks, body, transport, code)
     assert (_tenant(row), row.agent, row.user_id) == (("o", "-"), "a", "u9")
-    assert row.args["limit"] == str(body["limit"])
+    if refused_by == "validation":
+        assert "limit" not in row.args and "limit" in row.args["error"]
+    else:
+        assert row.args["limit"] == "7"
     assert row.args["error_class"] and row.args["error"]
     assert _names(row) == []
     gated = _refused(env, env.gated, body, transport, code)

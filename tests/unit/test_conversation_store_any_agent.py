@@ -180,7 +180,7 @@ async def test_the_saved_list_reads_the_prefix_it_checks() -> None:
 
     ch = StubCH()
     await conversation_repo.list_saved_messages(
-        "o", "ns", "a", scope=WHOLE_NAMESPACE, user_id="u-1", listed=1264, ch=ch
+        "o", "ns", "a", scope=WHOLE_NAMESPACE, user_id="u-1", listed=1264, reach=REACH, ch=ch
     )
     sql, params = ch.calls[0]
     assert "argMax(substringUTF8(content, 1, {listed:UInt32}), ts) AS content" in sql

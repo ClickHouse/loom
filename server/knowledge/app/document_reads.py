@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -27,7 +27,7 @@ from server.core.cursors import (
     encode_bound_cursor,
     encode_cursor,
 )
-from server.core.datetimes import to_naive_utc_second
+from server.core.datetimes import parse_iso_aware, to_naive_utc_second
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -225,6 +225,47 @@ async def rolling_window(
     name = str(metadata.get("source_name") or "")
     src = await source_store.get_source(org, namespace, name) if name else None
     return rolling.document_rolling(metadata, src)
+
+
+# A copy a decision rests on: (document namespace, source name, address, revision, when
+# the edge citing it was first written, None unknown).
+CitedCopy = tuple[str, str, str, int, datetime | None]
+
+
+async def copy_window_ends(org: str, copies: Collection[CitedCopy]) -> dict[CitedCopy, datetime]:
+    """The end of the window of each copy of `copies` whose source is rolling and recorded
+    its revision before mining it (`rolling.MINED_KEY`, `rolling.window_end`), as the
+    decisions mined from it carry it. A copy of another source, or one no recorded range
+    judges (one mined before mining was turned on, the backfill's revision 0 on an edge
+    written before then, or one whose range was dropped once its decisions were stamped),
+    has none. One read of the source and one of its ranges for
+    each source named; a failed read raises."""
+    from server.knowledge.store import sources as source_store
+
+    by_source: dict[tuple[str, str], set[CitedCopy]] = {}
+    for copy in copies:
+        if copy[1]:
+            by_source.setdefault(copy[:2], set()).add(copy)
+    ends: dict[CitedCopy, datetime] = {}
+    for (namespace, name), cited in sorted(by_source.items()):
+        src = await source_store.get_source(org, namespace, name)
+        window = rolling.rolling_of(src) if src is not None else None
+        if src is None or window is None:
+            continue
+        uris = sorted({copy[2] for copy in cited})
+        states = await source_store.read_states(
+            org, namespace, {name: src.source_id}, entries={name: {rolling.MINED_KEY: uris}}
+        )
+        mined = rolling.mined_map(json_object((states.get(name) or {}).get("detail", "")))
+        since = parse_iso_aware(src.mining_enabled_at)
+        for copy in cited:
+            _ns, _name, uri, revision, written_at = copy
+            end = rolling.window_end(
+                mined.get(uri, []), revision, window, written_at=written_at, since=since
+            )
+            if end is not None:
+                ends[copy] = end
+    return ends
 
 
 async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None]:

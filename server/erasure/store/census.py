@@ -73,6 +73,7 @@ from server.erasure.store.predicates import (
     HOOK_CALLER_UP_TO,
     JOB_PERSON,
     LABEL_ACTOR,
+    LISTING_PRESENTER,
     MINING_NS_EQ,
     MIRROR_NS_EQ,
     MISS_ASKER,
@@ -84,6 +85,7 @@ from server.erasure.store.predicates import (
     PERSON_EVENT_ROWS,
     PERSON_TASK_ROWS,
     PRESENTER_PERSON,
+    PRESENTER_SET_MEMBER,
     PROPOSAL_NS_EQ,
     RECEIPT_READER_UP_TO,
     REPORT_PERSON,
@@ -93,6 +95,7 @@ from server.erasure.store.predicates import (
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
     SESSION_TURN_COPIES,
+    SHADOW_CLUSTERS_EQ,
     STEWARD_OR_ACTOR,
     STRATA_NS_EQ,
     STRATA_PERSON_UP_TO,
@@ -212,6 +215,11 @@ class Substrate:
     # scope alone: "1" counts org-wide (no namespace column), ANSWER_NS_EQ a code answer
     # asked in the namespace or quoting its memory; None → the namespace predicate.
     ns_pred: str | None = None
+    # The rows of the namespace scope its `namespace` column does not name, counted beside
+    # those it does: a derived shadow's clusters, which its target holds
+    # (`SHADOW_CLUSTERS_EQ`). The table still holds a namespace's rows under that column
+    # (`namespace_tables`).
+    ns_also: str | None = None
     # Counted with sequential consistency: a replica behind an acknowledged write would
     # count zero and pass the census with the row live.
     sequential: bool = False
@@ -267,7 +275,10 @@ class Substrate:
             if self.ns_pred == "1":
                 return "1"
             return table_session_pred(self.table)
-        return (self.ns_pred or NS_EQ) if scope_type == "namespace" else self.user_pred
+        if scope_type != "namespace":
+            return self.user_pred
+        pred = self.ns_pred or NS_EQ
+        return f"({pred} OR {self.ns_also})" if self.ns_also else pred
 
     def counted(self, scope_type: str) -> tuple[str, ...]:
         """The predicates a census of the scope counts the table's rows by, one statement
@@ -901,6 +912,25 @@ _CENSUS: tuple[Substrate, ...] = (
         "knowledge_source_presenters.delete",
         sequential=True,
     ),
+    # What each presenter's own account listed for an observed source: the person's
+    # login handle, upstream addresses and edit times, under the source's collection.
+    Substrate(
+        "loom.knowledge_presenter_listing",
+        LISTING_PRESENTER,
+        "knowledge_presenter_listing.delete",
+        "knowledge_presenter_listing.delete",
+        sequential=True,
+    ),
+    # The presenter sets an observed mirror's copies name: person subjects, under the
+    # mirror.
+    Substrate(
+        "loom.knowledge_presenter_sets",
+        PRESENTER_SET_MEMBER,
+        "knowledge_presenter_sets.delete",
+        "knowledge_presenter_sets.delete",
+        ns_pred=MIRROR_NS_EQ,
+        sequential=True,
+    ),
     # A replayed response body quotes whatever the op returned. The rows name the
     # org the call acted in, the caller's subject and no end user, and a namespace
     # only in what the answer records for its replay (`row_namespace`, the namespace
@@ -1161,8 +1191,16 @@ _CENSUS: tuple[Substrate, ...] = (
     # delete every older generation, and delete and forget the clusters the copy
     # back-fill trained that no read serves yet.
     # A held namespace's are computed from the documents its holds keep, so its rows are
-    # not counted (`steps_held.RETRAINED_TABLES`).
-    Substrate("loom.vector_centroids", None, "vector_centroids.delete", None),
+    # not counted (`steps_held.RETRAINED_TABLES`). A derived shadow's clusters are its
+    # target's centroids of the scope `derived`, which an erasure that names the shadow
+    # alone counts too (`CENTROIDS_NS_EQ`, as `vector_centroids.delete` deletes them).
+    Substrate(
+        "loom.vector_centroids",
+        None,
+        "vector_centroids.delete",
+        None,
+        ns_also=SHADOW_CLUSTERS_EQ,
+    ),
     # The access sets of an access mirror: each distinct access list among its documents,
     # the hashes of its access keys and its copy rows. A set row names no one, so the
     # user scope counts none.
@@ -1612,10 +1650,11 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # both on the cell's service and keyed by the directory's ids. The content drop step
     # must delete a namespace's rows of both by (org_id, ns_id) once its `placement` row
     # left `active` (no refresh writes a slice that is not, and one that wrote it meanwhile
-    # takes its rows back); no saga step runs it yet (see `CONTENT_DROP`). The batch logs
-    # have no `org` column and no org step yet, so their rows leave with the 8-day TTL
-    # (docs/architecture/content-writers.md#the-batch-log); an org's deletion takes the term
-    # statistics by `org` (docs/architecture/content-shards.md#term-statistics).
+    # takes its rows back); no saga step runs it yet (see `CONTENT_DROP`), so a dropped
+    # namespace's batch logs leave with their 8-day TTL
+    # (docs/architecture/content-writers.md#the-batch-log). An org's deletion takes the batch
+    # logs by `org_id` (`org_scope.BATCH_LOGS`) and the term statistics by `org`
+    # (docs/architecture/content-shards.md#term-statistics).
     CONTENT_DROP: ("loom.content_batch_logs", CONTENT_TERM_STATS_TABLE),
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
     # exists, by `authority_copy.residue` with the Postgres substrates, not by this
@@ -1698,9 +1737,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "groups.remove_member": ("loom.principal_groups",),
     "personal.retire": ("loom.namespaces",),
     # Deactivates the namespace's sources and clears their credentials, their reads_as
-    # mappings (the emails and group names a bot's labels read as), their tier overrides
-    # (`tier_override`: an admin's free-text reason and actor id), and a crawl's
-    # selected addresses, approval and registrant: configuration an admin wrote (ids,
+    # mappings (the emails and group names a bot's labels read as), their audience
+    # admissions (bots, groups, conversation ids and accountable people's login handles),
+    # their tier overrides (`tier_override`: an admin's free-text reason and actor id), and
+    # a crawl's selected addresses, approval and registrant: configuration an admin wrote (ids,
     # names, a filter's name fragment), and each source's controls (an assigned source's
     # first-run window among them: a day count, and the unfurl option: the hosts, limits
     # and key patterns an admin wrote), pending changes (values, change ids, counts and
@@ -1727,6 +1767,11 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
         "loom.knowledge_source_cards",
         "loom.knowledge_source_unread",
     ),
+    # The accountable person of an audience binding a namespace admin stored in a source's
+    # options (a login handle): a user erasure writes `<erased>` in their place on every
+    # source of the org, and the binding stays and admits nothing; the live versions
+    # rewritten and the older ones that name them deleted, not counted.
+    "knowledge_sources.forget_accountable": ("loom.knowledge_sources",),
     # The requester of a source removal and the admins who wrote, confirmed or removed a
     # source's rules and changes, on the namespace-axis tables `knowledge_sources.retire`
     # deletes: blanked in a user erasure and counted again by the step itself.
@@ -1810,7 +1855,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # its staging table.
     "memory_chunk_vectors.drop": ("loom.memory_vector_state",),
     # The memory index's reset rows a user erasure writes around its delete of the memory
-    # copies, whose census rows are `loom.memory_ivf` and `loom.memory_chunk_ivf`.
+    # copies, whose census rows are `loom.memory_ivf` and `loom.memory_chunk_ivf`, and the
+    # `build/memory/derived` row of each target it reaches, whose recall reference and
+    # cursor are keys of the derived shadow's memories.
     "memory_copies.delete": ("loom.memory_vector_state",),
     # The same for each class with a shared graph table, whose `build` row's cursor and
     # recall sample are base rows' keys, which can encode a user id or an entity's text:
@@ -2301,6 +2348,9 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.knowledge_group_members": _GROUP_MEMBERS,
     # A Loom user's presents of their connected account to observed sources.
     "loom.knowledge_source_presenters": _PRINCIPALS,
+    # The items each listing of a presenter's own account held, and the presenter sets.
+    "loom.knowledge_presenter_listing": _PRINCIPALS,
+    "loom.knowledge_presenter_sets": _PRINCIPALS,
     "loom.knowledge_source_changes": _REQUESTER,
     "loom.knowledge_source_rules": _REQUESTER,
     "loom.live_sources": "none: a live source's service login, configuration an admin entered",
@@ -2620,7 +2670,9 @@ def census_tables(scope_type: str) -> list[str]:
 # by code namespace), and so do its mark events (ordered by repository); a message's state
 # rows go with its loom.conversations rows; a link's end rows go with its loom.item_links
 # row and an alias with its loom.address_alias_owners row, the same rows ordered by end
-# and by alias.
+# and by alias. A presenter's listing rows go with their loom.knowledge_source_presenters
+# row, which a stop keeps and which the source's removal and either erasure delete with
+# them, so the lookup never reads every listed item of every observed source of the org.
 _BESIDE_OTHER_ROWS = frozenset(
     {
         "loom.conversation_states",
@@ -2634,6 +2686,7 @@ _BESIDE_OTHER_ROWS = frozenset(
         "loom.document_mark_events",
         "loom.item_link_ends",
         "loom.address_aliases",
+        "loom.knowledge_presenter_listing",
     }
 )
 

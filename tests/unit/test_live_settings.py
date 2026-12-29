@@ -53,6 +53,7 @@ GRADES = frozenset({"PASS", "WARN", "FAIL"})
 # Strings that name a setting but another thing in one module (`_reads`), by module and
 # string, with what they name there: no read of the setting.
 _HOMONYMS: dict[tuple[str, str], str] = {
+    ("server/cli/cell_move_inventory.py", "memory_ask_precedents"): "a ClickHouse table",
     ("server/cli/doctor.py", "capacity_class"): "the class in a restore drill's report",
 }
 

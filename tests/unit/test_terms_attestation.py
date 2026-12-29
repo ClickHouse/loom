@@ -29,12 +29,17 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import sources as app
 from server.knowledge.domain import kinds, rolling
+from server.knowledge.domain.mining import served_mines as is_mined
 from server.knowledge.domain.rolling import Rolling
 from server.knowledge.domain.source_contract import Terms
-from server.knowledge.domain.sources import TERMS_ATTESTATION_MIGRATION, KnowledgeSource
+from server.knowledge.domain.sources import (
+    ROLLING_MINING_MIGRATION,
+    TERMS_ATTESTATION_MIGRATION,
+    KnowledgeSource,
+)
 from server.operations.base import Role
 from tests.unit.principals import acting_as
-from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
+from tests.unit.test_knowledge_sources import ACK, NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixtures
 from tests.unit.test_knowledge_sources import no_grant_reads as no_grant_reads
 
@@ -177,7 +182,7 @@ def test_a_kind_that_takes_no_attestation_refuses_the_key_as_unknown(
     fake: _Store, fleet: dict[str, Any], no_grant_reads: None, auth: AuthInfo
 ) -> None:
     config = {"page_ids": ["0123456789abcdef0123456789abcdef"]}
-    src = _added(fake, kind="notion", config=config)
+    src = _added(fake, kind="notion", config=config, collection_wide_ack=ACK)
     detail = _refusal(app.handle_knowledge_source_update(_attest()), auth)
     assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "kind_options")
     assert "not an option of a notion source" in detail["message"]
@@ -272,16 +277,39 @@ def test_a_withdrawal_that_leaves_a_window_past_the_limit_is_refused(
 def test_mining_is_judged_on_the_options_the_update_leaves(
     fake: _Store, fleet: dict[str, Any], no_grant_reads: None
 ) -> None:
-    """Fails when turning mining on beside the attestation that lifts the window is
-    refused as for a rolling source, or when one beside a withdrawal is let through."""
+    """Fails when turning mining on beside the attestation that lifts the window is gated
+    or stamped as for a rolling source, when one beside a withdrawal is not, when a
+    withdrawal alone leaves the source mined with no stamp to purge its decisions by, or
+    when an attestation keeps the stamp of a source it leaves without a window: a later
+    withdrawal would mine it with no fresh act."""
     _added(fake)
     _run(app.handle_knowledge_source_update(_mined(REFERENCE)))
-    assert _stored(fake).mine_decisions is True
-    assert rolling.rolling_of(_stored(fake)) is None
     attested = _stored(fake)
+    assert (attested.mine_decisions, attested.mining_enabled_at) == (True, "")
+    assert rolling.rolling_of(attested) is None and is_mined(attested)
+    assert ROLLING_MINING_MIGRATION not in fleet["asked"]
+    # A withdrawal alone leaves the switch on, but a rolling source with no stamp is not
+    # mined.
+    _run(app.handle_knowledge_source_update(_attest("")))
+    assert _stored(fake).mine_decisions is True and not is_mined(_stored(fake))
+    _run(app.handle_knowledge_source_update(_mined(REFERENCE)))
+    attested = _stored(fake)
+    # Mining turned on beside a withdrawal waits for every live process, then stamps it.
     detail = _refusal(app.handle_knowledge_source_update(_mined("")))
-    assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "mine_decisions")
+    assert (detail["code"], detail["reason"]) == ("OVERLOADED", "rollout_incomplete")
     assert _stored(fake) == attested
+    fleet["at"] = ROLLING_MINING_MIGRATION
+    _run(app.handle_knowledge_source_update(_mined("")))
+    assert rolling.rolling_of(_stored(fake)) is not None
+    assert is_mined(_stored(fake)) and _stored(fake).mining_enabled_at
+    assert _listed().mine_decisions
+    # An attestation alone lifts the window and drops the stamp: the source mines as any.
+    _run(app.handle_knowledge_source_update(_attest()))
+    assert _stored(fake).mining_enabled_at == "" and is_mined(_stored(fake))
+    assert _listed().mine_decisions and _inspected().mine_decisions
+    _run(app.handle_knowledge_source_update(_attest("")))
+    assert _stored(fake).mine_decisions is True and not is_mined(_stored(fake))
+    assert not _listed().mine_decisions and not _inspected().mine_decisions
 
 
 def test_an_attestation_waits_for_every_replica_and_writes_nothing(

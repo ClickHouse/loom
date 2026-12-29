@@ -12,11 +12,21 @@ role a sign-in of theirs carries. Each copy is judged with the rule a read admit
 source's freshness bound and its group evidence; an admitted copy that search and listing
 leave out for the person (`access_list.discoverable`) is named so. A copy every read leaves
 out (`copy_freshness.withheld`) admits nobody and is named so: its source went unverified
-past the bound, or a switch to mirrored access left it in the namespace to be retired; so
-does any mirrored copy while sign-in is off, and a connected or crawl source's while
-mirrored sources are off (`_stopped`). The answer never holds a title, a text, a name or a
-count, and nothing is written. A read that fails refuses 503, never a code it did not
-establish."""
+past the bound, a switch to mirrored access left it in the namespace to be retired, or its
+source, read collection-wide, is past the deadline of an acknowledgement or a declaration
+it lacks; so does any mirrored copy while sign-in is off, and a connected or crawl
+source's while mirrored sources are off (`_stopped`). The answer never holds a title, a
+text, a name or a count, and nothing is written. A read that fails refuses 503, never a
+code it did not establish.
+
+An observed source's copy is judged by the person's own presenter row
+(`access_explain.presenter_code`) and the presenter set its list names; where the source
+stores no copy because the person's current listing alone holds the item and they did not
+opt in (`observed.held_back`), the answer says so. With `audience`, the principal is a bot
+whose read the audience cuts to the namespaces the group reads (`reach.audience_reads`),
+and each copy is judged as its read under that group audience admits it
+(`audience_admission.bind`, `people_admitted`): the codes say which binding condition
+fails, or that the list leaves out a member or an accountable person, never whom."""
 
 from __future__ import annotations
 
@@ -24,7 +34,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from server.auth import authz, fail_closed, sharing
+from server.auth import authz, fail_closed, reach, sharing
 from server.auth.aliases import canonical_subject
 from server.auth.context import current_auth
 from server.auth.directory import directory
@@ -34,20 +44,28 @@ from server.core import org_admins, pg
 from server.core.cell import ORG_FREE
 from server.core.ch import decision_reads, sequential_reads
 from server.core.diagnostics import private_work
-from server.core.errors import BackendUnavailableError, LoomServerError
+from server.core.errors import BackendUnavailableError, LoomServerError, ValidationError
 from server.core.naming import is_mirror_name
-from server.core.principals import USER, personal_name, principal_id
+from server.core.principals import USER, bot_of, personal_name, principal_id
 from server.knowledge.api.models_access_explain import (
     KnowledgeAccessExplainInput,
     KnowledgeAccessExplainOutput,
 )
-from server.knowledge.app import copy_freshness, mirror_readiness, source_access
-from server.knowledge.domain import access_list, group_cap
+from server.knowledge.app import (
+    audience_admission,
+    copy_freshness,
+    mirror_readiness,
+    observed_cadence,
+    source_access,
+)
+from server.knowledge.domain import access_list, group_cap, observed
 from server.knowledge.domain.access_explain import (
     ACCESS_CODES,
     AccessCode,
+    admission_codes,
     is_person,
     list_reasons,
+    presenter_code,
 )
 from server.knowledge.domain.access_list import AccessList, from_json
 from server.knowledge.domain.assigned_source import (
@@ -56,14 +74,18 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
 )
 from server.knowledge.domain.document_access import fresh
+from server.knowledge.domain.kinds import ListedItem
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
+    OBSERVED_ACCESS,
     GroupEvidence,
     KnowledgeSource,
     group_evidence_value,
     mirror_uri,
+    mirror_uri_suffix,
 )
 from server.knowledge.store import mirrors as mirrors_repo
+from server.knowledge.store import presenters as presenter_store
 from server.knowledge.store import source_access as store
 from server.knowledge.store import sources as source_store
 from server.operations.base import Role
@@ -99,6 +121,11 @@ class _Copy:
         return self.mirror, self.source["source_id"]
 
     @property
+    def observed(self) -> bool:
+        """An observed source's copy: read by the people whose own listing holds it."""
+        return self.source.get("access") == OBSERVED_ACCESS
+
+    @property
     def assigned(self) -> bool:
         """A source assigned to a worker subject: each copy carries its own list's read
         time, and no listing is read for it."""
@@ -131,13 +158,19 @@ async def handle_knowledge_access_explain(
     auth = current_auth()
     # With sign-in off the gate admits every caller as an admin of every namespace.
     every_source = auth is None or authz.is_platform_admin(auth)
+    asked = _audience_read(input.audience, input.principal)
     fail_closed.reset()
     try:
         # Decision statements: a read served from a stale cache would answer a code the
         # evidence no longer holds.
         with private_work(), sequential_reads(), decision_reads():
             answer = await _explain(
-                input.org, input.namespace, input.item, input.principal, every_source=every_source
+                input.org,
+                input.namespace,
+                input.item,
+                input.principal,
+                every_source=every_source,
+                asked=asked,
             )
     except LoomServerError:
         raise
@@ -149,36 +182,100 @@ async def handle_knowledge_access_explain(
     return answer
 
 
+# A bot's read under a group audience an explain asks of, and the group audience it reads
+# under.
+_AudienceAsked = tuple[audience_admission.AudienceRead, reach.Audience]
+
+
+def _audience_read(audience: str, principal: str) -> _AudienceAsked | None:
+    """The bot's read under a group audience an explain asks of, with the audience parsed:
+    None without `audience`. An audience that is no group, or a principal that names no
+    bot, refuses 422 and repeats neither value."""
+    if not audience:
+        return None
+    parsed = reach.parse_audience(audience, field="audience")
+    if parsed.kind != "group":
+        raise ValidationError(
+            "an explained audience is a group: group:<id>",
+            reason="audience_not_group",
+            field="audience",
+        )
+    bot = bot_of(principal)
+    if not bot:
+        raise ValidationError(
+            "with an audience, the principal is the bot that reads under it: sa:<bot>",
+            reason="principal_not_bot",
+            field="principal",
+        )
+    return audience_admission.AudienceRead(bot, parsed.wire(), ""), parsed
+
+
 async def _explain(
-    org: str, namespace: str, item: str, principal: str, *, every_source: bool
+    org: str,
+    namespace: str,
+    item: str,
+    principal: str,
+    *,
+    every_source: bool,
+    asked: _AudienceAsked | None = None,
 ) -> KnowledgeAccessExplainOutput:
+    read, audience = asked or (None, None)
     copies = await _copies(org, namespace, item, every_source=every_source)
     docs = await _live(org, [(namespace, item), *(c.pair for c in copies)])
-    if not docs:
+    # The observed copies the mirror does not store: one may be held back for the person.
+    unstored_at = [] if read else [c for c in copies if c.observed and c.pair not in docs]
+    if not docs and not unstored_at:
+        return KnowledgeAccessExplainOutput(reads=False, codes=["item_not_found"])
+    person = await _person(org, principal)
+    # Only a person's own listing holds an item back for them: no presenter row is read
+    # for anyone else.
+    named = person is not None and person.named
+    unstored = await _unstored(org, unstored_at) if named and unstored_at else {}
+    if not docs and not unstored:
         return KnowledgeAccessExplainOutput(reads=False, codes=["item_not_found"])
     stopped = {c.pair for c in copies if c.pair in docs and _stopped(c.source)}
     withheld = await _withheld(org, docs) | stopped
     served = docs.keys() - withheld
     held = [c for c in copies if c.pair in served]
     own = (namespace, item) in served
-    person = await _person(org, principal)
     if person is None:
         return KnowledgeAccessExplainOutput(reads=False, codes=["identity_ambiguous"])
     admitted = await _admitted(org, namespace, person, every_source=every_source)
     codes: set[AccessCode] = {admitted or "no_namespace_grant"}
+    reaches = audience is None or await _audience_reaches(org, namespace, audience)
+    if not reaches:
+        codes.add("audience_no_namespace_grant")
     if withheld:
         codes.add("copy_withheld")
+    if _held_back_for(person.reader, unstored):
+        codes.add("single_presenter_not_opted_in")
+    elif not docs:
+        return KnowledgeAccessExplainOutput(reads=False, codes=["item_not_found"])
     listed = False
-    if held:
+    judged: list[tuple[bool, list[AccessCode]]] = []
+    if held and read is not None:
+        judged = await _admission_judged(org, held, docs, read)
+    elif held:
         if not person.named:
             codes.add("not_a_person")
-        for reads, why in await _judged(org, held, docs, person.reader):
-            listed |= reads
-            codes.update(why)
+        mirrored = [c for c in held if not c.observed]
+        judged = await _judged(org, mirrored, docs, person.reader) if mirrored else []
+        if person.named:
+            judged += await _observed_judged(org, [c for c in held if c.observed], docs, person)
+    for reads, why in judged:
+        listed |= reads
+        codes.update(why)
     return KnowledgeAccessExplainOutput(
-        reads=admitted is not None and (own or listed),
+        reads=admitted is not None and reaches and (own or listed),
         codes=sorted(codes, key=ACCESS_CODES.index),
     )
+
+
+async def _audience_reaches(org: str, namespace: str, audience: reach.Audience) -> bool:
+    """Whether the group `audience` reads `namespace`, as a read under it is cut to the
+    namespaces it reads (`reach.audience_reads`). A directory that cannot be read
+    raises."""
+    return namespace in await reach.audience_reads(org, [namespace], audience)
 
 
 def _stopped(row: dict[str, Any]) -> bool:
@@ -190,17 +287,24 @@ def _stopped(row: dict[str, Any]) -> bool:
     (`source_access._eligible_sources`) need it to."""
     if not settings.auth_actually_required():
         return True
-    return row["credential_mode"] in ("connected", "crawl") and not mirror_readiness.serving_now()
+    per_item = (
+        row["credential_mode"] in ("connected", "crawl") or row.get("access") == OBSERVED_ACCESS
+    )
+    return per_item and not mirror_readiness.serving_now()
 
 
 async def _copies(org: str, namespace: str, item: str, *, every_source: bool) -> list[_Copy]:
-    """Where the namespace's active mirrored sources would keep a copy of `item`, from
-    the registry alone: every source's for a platform admin, else only those no person
-    owns. No copy while the namespace has no single live mirror, which no read binds."""
+    """Where the namespace's active mirrored and observed sources would keep a copy of
+    `item`, from the registry alone: every source's for a platform admin, else only those
+    no person owns. No copy while the namespace has no single live mirror, which no read
+    binds."""
     sources = [
         row
         for row in await store.active_sources(
-            org, [namespace], workers=settings.knowledge_source_worker_copies_enabled
+            org,
+            [namespace],
+            workers=settings.knowledge_source_worker_copies_enabled,
+            observed=True,
         )
         if every_source or not row.get("owner_subject")
     ]
@@ -211,6 +315,48 @@ async def _copies(org: str, namespace: str, item: str, *, every_source: bool) ->
     if len(own) != 1:
         return []
     return [_Copy(row, own[0], mirror_uri(item, row["source_id"])) for row in sources]
+
+
+async def _unstored(org: str, copies: list[_Copy]) -> dict[Pair, frozenset[str]]:
+    """Of `copies`, observed sources' that their mirror does not store, those the
+    source's current listings hold but hold back unstored (`observed.held_back`, as its
+    listing pass decides it): by (mirror, source id), the presenters whose listing holds
+    the item. One read of the source's current listings each and, when one holds the
+    item, one of its presenter rows, which say who opted in to an item private to one."""
+    out: dict[Pair, frozenset[str]] = {}
+    for copy in copies:
+        source_id = str(copy.source["source_id"])
+        address = copy.uri.removesuffix(mirror_uri_suffix(source_id))
+        holders = await presenter_store.listing_holders(org, source_id, address)
+        if not holders:
+            continue
+        private = await _private_to_one(org, copy.source, address)
+        rows = await presenter_store.source_rows(org, source_id)
+        opted_in = {r.person for r in rows if r.single_presenter_opt_in}
+        if observed.held_back(holders, private, opted_in.__contains__):
+            out[copy.key] = frozenset(holders)
+    return out
+
+
+async def _private_to_one(org: str, row: dict[str, Any], address: str) -> bool | None:
+    """Whether the observed source's kind reports the item at `address` private to one
+    person, as its listing pass asks it (`observed_cadence.adapter_for`); None when it
+    cannot tell, or the source's registration no longer reads."""
+    source = await source_store.latest_source(org, row["namespace"], row["name"])
+    if source is None or source.source_id != row["source_id"]:
+        return None
+    try:
+        adapter = observed_cadence.adapter_for(source)
+    except ValueError:
+        return None
+    return adapter.private_to_one(ListedItem(address, None))
+
+
+def _held_back_for(reader: ReaderIdentity, unstored: dict[Pair, frozenset[str]]) -> bool:
+    """Whether the person is the presenter whose listing alone holds an item a source of
+    `unstored` holds back."""
+    spellings = set(source_access.person_spellings(reader.subject))
+    return any(spellings & holders for holders in unstored.values())
 
 
 async def _live(org: str, pairs: list[Pair]) -> dict[Pair, dict[str, Any]]:
@@ -234,7 +380,8 @@ async def _live(org: str, pairs: list[Pair]) -> dict[Pair, dict[str, Any]]:
 
 async def _withheld(org: str, docs: dict[Pair, dict[str, Any]]) -> set[Pair]:
     """The pairs of `docs` every read leaves out: a copy address of a source whose stamp
-    is past the bound, or a document of a native source withheld past its deletion bound,
+    is past the bound, a document of a native source withheld past its deletion bound, and
+    either of a source past the deadline of an acknowledgement or a declaration it lacks,
     judged at the (namespace, address) that stores it as a read judges it, with one call
     for all their namespaces (`copy_freshness.kept_at`). A mirror holds no stamp and no
     native withhold, so a mirrored copy is judged by its own list alone. What decides it,
@@ -364,6 +511,125 @@ async def _judged(
                 classified=source_access.classifies(copy.source),
             )
         )
+    return judged
+
+
+async def _observed_judged(
+    org: str, held: list[_Copy], docs: dict[Pair, dict[str, Any]], person: _Person
+) -> list[tuple[bool, list[AccessCode]]]:
+    """Each held observed copy judged for the person as a read admits it: their own
+    presenter row on its source presenting with a complete listing within the bound
+    (`presenter_code`), and the presenter set its list names holding them, asked in one
+    statement for every copy (`presenter_store.sets_naming`). Never another presenter's
+    row or set."""
+    if not held:
+        return []
+    at = source_access.now()
+    stale_s = int(settings.knowledge_source_acl_stale_seconds)
+    spellings = source_access.person_spellings(person.reader.subject)
+    rows = await presenter_store.own_rows(
+        org, {str(c.source["source_id"]) for c in held}, spellings
+    )
+    lists = {c.pair: from_json(docs[c.pair].get("access_json") or "") for c in held}
+    fresh_rows = {sid for sid, row in rows.items() if observed.fresh(row, stale_s, at)}
+    asked = [c for c in held if c.source["source_id"] in fresh_rows and lists[c.pair].presenters]
+    named = await presenter_store.sets_naming(
+        org,
+        {c.mirror for c in asked},
+        {lists[c.pair].presenters for c in asked},
+        spellings,
+    )
+    judged: list[tuple[bool, list[AccessCode]]] = []
+    for copy in held:
+        access = lists[copy.pair]
+        if access.unread:
+            judged.append((False, ["list_unread"]))
+            continue
+        row = rows.get(str(copy.source["source_id"]))
+        code = presenter_code(
+            row.state if row else None,
+            row.first_listing_state if row else "",
+            bool(row and row.complete_pass),
+            row is not None and row.source_id in fresh_rows,
+        )
+        if code is not None:
+            judged.append((False, [code]))
+            continue
+        reads = bool(access.presenters) and (copy.mirror, access.presenters) in named
+        judged.append((reads, [] if reads else ["not_listed"]))
+    return judged
+
+
+async def _admission_judged(
+    org: str,
+    held: list[_Copy],
+    docs: dict[Pair, dict[str, Any]],
+    read: audience_admission.AudienceRead,
+) -> list[tuple[bool, list[AccessCode]]]:
+    """Each held copy judged as the bot's read under the group audience of `read` admits
+    it: its source's bindings of the bot and the group, each holding
+    (`audience_admission.bind`, read once a source); the copy's own list current, as for
+    any read; and its list admitting every member of the group and every accountable
+    person (`audience_admission.people_admitted`). The codes name no member."""
+    at = source_access.now()
+    lists = {c.pair: from_json(docs[c.pair].get("access_json") or "") for c in held}
+    listings = {
+        (r["namespace"], r["source_id"]): r
+        for r in await store.listings(
+            org, [c.key for c in held if not c.assigned and not c.observed]
+        )
+    }
+    bounds: dict[Pair, audience_admission.Bound] = {}
+    evidence: dict[Pair, _Evidence] = {}
+    reads = audience_admission.BindReads()
+    for key, copy in {c.key: c for c in held}.items():
+        row = copy.source
+        source = await audience_admission.bound_source(
+            org, row["namespace"], row["name"], row["source_id"]
+        )
+        bounds[key] = (
+            audience_admission.Bound(code="audience_unbound")
+            if source is None
+            else await audience_admission.bind(source, copy.mirror, read, reads)
+        )
+        if not copy.observed:
+            evidence[key] = await _evidence(org, copy)
+    # The accountable people `bind` resolved, which each list check reads again otherwise.
+    identities = {
+        p: reads.people.get(p) for b in bounds.values() if b.code is None for p in b.accountable
+    }
+    judged: list[tuple[bool, list[AccessCode]]] = []
+    for copy in held:
+        bound, access = bounds[copy.key], lists[copy.pair]
+        found = evidence.get(copy.key)
+        if bound.code is not None:
+            judged.append(
+                admission_codes(bound.code, members_admitted=False, accountable_admitted=False)
+            )
+        elif access.unread:
+            judged.append((False, ["list_unread"]))
+        elif found is not None and not _fresh(copy, access, listings.get(copy.key), found, at):
+            judged.append((False, ["list_stale"]))
+        elif not bound.current(at):
+            judged.append((False, ["audience_stale"]))
+        else:
+            [who] = await audience_admission.people_admitted(
+                org,
+                copy.key,
+                [access],
+                bound,
+                observed=copy.observed,
+                evidence=found.group_evidence if found else GroupEvidence(),
+                bound_s=(found.bound_s or 0) if found and found.members else 0,
+                identities=identities,
+            )
+            judged.append(
+                admission_codes(
+                    None,
+                    members_admitted=bound.members <= who,
+                    accountable_admitted=bound.accountable <= who,
+                )
+            )
     return judged
 
 

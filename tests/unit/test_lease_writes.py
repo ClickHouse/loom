@@ -18,8 +18,9 @@ import server.core.ch as ch_mod
 from server.core import lease_writes as writes
 from server.core.ch_errors import error_code, refused_before_it_ran
 from server.core.errors import BackendTimeoutError
+from server.transport._common import _busy_lease
 from tests.unit.ch_fake import server_error
-from tests.unit.claims_fake import keys_one_by_one
+from tests.unit.claims_fake import FakeLockTable, keys_one_by_one, lease_rows
 
 
 @pytest.fixture(autouse=True)
@@ -731,6 +732,196 @@ async def test_the_admission_deadline_names_the_last_busy_fence(monkeypatch) -> 
             pytest.fail("a busy holder was admitted")
     assert (failed.value.kind, failed.value.fence) == ("admission_deadline", _short(name))
     assert attempts == 1
+
+
+HOLDER = "web-7:42:0a1b2c3d"
+
+
+def _busy_lease_of(error: BaseException) -> tuple[str, str | None]:
+    """The name and holder of the LeaseBusy on `error`'s chain, as the transport's
+    op.refused line reads them."""
+    busy = _busy_lease(error)
+    assert busy is not None, "the refusal carries no LeaseBusy"
+    return busy.name, busy.holder
+
+
+async def _busy_take(name: str, *, raise_busy: bool = False, **_kw: Any) -> None:
+    """`leases.take` of a key HOLDER keeps live: LeaseBusy under `raise_busy`, else None."""
+    if raise_busy:
+        raise writes.leases.LeaseBusy(name, HOLDER)
+
+
+async def _admission_refused(
+    names: list[str], *, wait_s: float, ch: Any = None
+) -> writes.FenceUnavailableError:
+    with pytest.raises(writes.FenceUnavailableError) as refused:
+        async with writes.fenced_many(names, ch=ch, wait_s=wait_s):
+            pytest.fail("a busy key was admitted")
+    return refused.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [_fence("org", 3), "live_sources.writer/acme"])
+@pytest.mark.parametrize("store", ["keeper", "rows"])
+async def test_a_busy_one_key_fence_names_its_lease_and_holder(monkeypatch, store, name) -> None:
+    keeper = FakeLockTable()
+    if store == "rows":
+        rows = lease_rows(monkeypatch)
+        rows.seed(name, HOLDER)
+    else:
+        keeper.seed(name, HOLDER)
+    with pytest.raises(writes.FenceUnavailableError) as refused:
+        async with writes.fenced(name, ch=keeper):
+            pytest.fail("a busy key was admitted")
+    error = refused.value
+    assert (error.message, error.kind) == (writes._SETTLING, "busy")
+    assert error.fence == writes.fence_id(name)
+    assert _busy_lease_of(error) == (name, HOLDER)
+    assert HOLDER not in str(error.to_detail())
+    # the refused take sends one holder read of the key, or one take of the row
+    if store == "rows":
+        assert rows.sent == ["take"] and keeper.statements == []
+    else:
+        assert [sql for sql, _ in keeper.statements] == [writes.leases.LOCK_HOLDER]
+
+
+@pytest.mark.asyncio
+async def test_the_first_failing_key_of_a_wave_decides_its_refusal(monkeypatch) -> None:
+    async def take(name, **kw):
+        if name == "down":
+            raise writes.leases.LeaseUnavailable("the lease store did not answer", operation=name)
+        return await _busy_take(name, **kw)
+
+    monkeypatch.setattr(writes.leases, "take", take)
+    refused = await _admission_refused(["busy", "down"], wait_s=0)
+    assert _busy_lease_of(refused) == ("busy", HOLDER)
+    with pytest.raises(writes.leases.LeaseUnavailable):
+        async with writes.fenced_many(["down", "busy"]):
+            pytest.fail("a failed admission was admitted")
+
+
+@pytest.mark.asyncio
+async def test_a_wait_refused_after_a_pause_names_the_busy_lease(monkeypatch) -> None:
+    elapsed = 0.0
+    takes = 0
+
+    async def take(name, **kw):
+        nonlocal takes
+        takes += 1
+        return await _busy_take(name, **kw)
+
+    async def pause(delay):
+        nonlocal elapsed
+        elapsed += delay
+
+    name = _fence("org", 7)
+    monkeypatch.setattr(writes.leases, "take", take)
+    monkeypatch.setattr(writes, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(writes.asyncio, "sleep", pause)
+    refused = await _admission_refused([name], wait_s=0.2)
+    # two refused takes, two pauses, then the loop's own check refused
+    assert (takes, elapsed) == (2, 0.2)
+    assert (refused.kind, refused.fence) == ("admission_deadline", _short(name))
+    assert _busy_lease_of(refused) == (name, HOLDER)
+
+
+@pytest.mark.asyncio
+async def test_a_take_that_uses_up_the_wait_names_the_busy_lease(monkeypatch) -> None:
+    elapsed = 0.0
+
+    async def take(name, **kw):
+        nonlocal elapsed
+        elapsed += 0.3
+        return await _busy_take(name, **kw)
+
+    name = _fence("org", 7)
+    monkeypatch.setattr(writes.leases, "take", take)
+    monkeypatch.setattr(writes, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    refused = await _admission_refused([name], wait_s=0.25)
+    assert (refused.kind, refused.fence) == ("admission_deadline", _short(name))
+    assert _busy_lease_of(refused) == (name, HOLDER)
+
+
+@pytest.mark.asyncio
+async def test_a_take_the_admission_timer_ends_names_the_busy_lease(monkeypatch) -> None:
+    deadlines = []
+    timeout_at = asyncio.timeout_at
+    takes = 0
+
+    def deadline(when):
+        deadlines.append(timeout_at(when))
+        return deadlines[-1]
+
+    async def take(name, **kw):
+        nonlocal takes
+        takes += 1
+        if takes == 1:
+            return await _busy_take(name, **kw)
+        # The admission's timer ends the next take, outside the refusal's except block.
+        deadlines[0].reschedule(asyncio.get_running_loop().time())
+        await asyncio.Event().wait()
+
+    name = _fence("org", 7)
+    monkeypatch.setattr(writes.asyncio, "timeout_at", deadline)
+    monkeypatch.setattr(writes.leases, "take", take)
+    monkeypatch.setattr(writes.asyncio, "sleep", AsyncMock())
+    refused = await _admission_refused([name], wait_s=60)
+    assert takes == 2
+    assert (refused.kind, refused.fence) == ("admission_deadline", _short(name))
+    assert _busy_lease_of(refused) == (name, HOLDER)
+
+
+@pytest.mark.asyncio
+async def test_a_take_won_past_the_deadline_is_released_and_names_the_busy_lease(
+    monkeypatch,
+) -> None:
+    elapsed = 0.0
+    takes = 0
+    name = _fence("org", 7)
+    lease = SimpleNamespace(name=name)
+
+    async def take(name, **kw):
+        nonlocal elapsed, takes
+        takes += 1
+        if takes == 1:
+            return await _busy_take(name, **kw)
+        elapsed += 1.0  # the next take wins only after the deadline
+        return lease
+
+    async def pause(delay):
+        nonlocal elapsed
+        elapsed += delay
+
+    release = AsyncMock()
+    monkeypatch.setattr(writes.leases, "take", take)
+    monkeypatch.setattr(writes.leases, "release_shielded", release)
+    monkeypatch.setattr(writes, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(writes.asyncio, "sleep", pause)
+    refused = await _admission_refused([name], wait_s=0.25)
+    assert (refused.kind, refused.fence) == ("admission_deadline", _short(name))
+    assert _busy_lease_of(refused) == (name, HOLDER)
+    release.assert_awaited_once_with(lease)
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_wave_over_a_live_key_names_that_key_at_its_deadline(
+    monkeypatch,
+) -> None:
+    elapsed = 0.0
+
+    async def pause(delay):
+        nonlocal elapsed
+        elapsed += delay
+
+    store = FakeLockTable()
+    a, b = _fence("org", 8), _fence("ns", 8)
+    store.seed(b, HOLDER)
+    monkeypatch.setattr(writes.leases, "take_free", _TAKE_FREE)
+    monkeypatch.setattr(writes, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(writes.asyncio, "sleep", pause)
+    refused = await _admission_refused([a, b], wait_s=0.2, ch=store)
+    assert (refused.kind, refused.fence) == ("admission_deadline", _short(b))
+    assert _busy_lease_of(refused) == (b, None)  # the wave's read names no holder
 
 
 @pytest.mark.asyncio

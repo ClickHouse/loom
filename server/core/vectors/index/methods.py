@@ -69,12 +69,19 @@ one, after its kind and class, which hold none.
   (`domain.kept_graph`, `state.SlotValues.serving_graphs`), the scan otherwise. A move
   of any other scope serves at once: no build checks it;
 - a derived shadow (`naming.shadow_of`) is read under its target's scope `derived`
-  (`state_address`), which takes a scan alone: it reads no namespace-wide row, takes
-  the scan that ranks the shadow's rows (`shadow_scan`) whatever the class default,
-  and serves that scan for a graph or clusters a newer build may store
-  (`method_not_served`). A graph cannot apply the per-reader label predicate a
-  shadow's rows are read through, and no build clusters them. Memory's scope `derived`
-  takes no set: the fact statement ranks a shadow's memories by its own scan;
+  (`state_address`), which takes a scan or clusters: it reads no namespace-wide row,
+  takes the scan that ranks the shadow's rows (`shadow_scan`) whatever the class
+  default, and serves that scan for a graph a newer build may store
+  (`method_not_served`), since a graph cannot apply the per-reader label predicate a
+  shadow's rows are read through. Its `ivf` is clusters trained within each label set
+  of the shadow's rows in the documents copy, its `build` and `generation` rows the
+  scope's own (`SHADOW_BUILD_SLOT`, `SHADOW_GENERATION_SLOT`), and it serves as the
+  documents' does: by the generation its row names, or as one cluster, the reader's
+  label sets read whole, before one serves. Memory's is clusters trained within each
+  label set of the shadow's rows in `loom.memory_ivf`, which serve, as a memory scope's
+  do, only once its `build` row is the `ivf` build's own and `ready` under the target's
+  current reset (`state.SlotValues.clustered`), the scan until then
+  (`server/memory/app/shadow_clusters.py`);
 - the memory scope `chunks` has no `method` row: it is configured with
   `classes.chunks_method` of the two memory scopes, from the source of the one that
   names it (`private` on a tie), a scope whose `hnsw` or `ivf` builds nothing ranking
@@ -220,9 +227,10 @@ _FOLLOWERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType({"memory": (
 # The prefix of a conversation's agent scope, whose partition one build of the namespace
 # fills beside every other agent's (`classes.BaseSpec.agent_scoped`).
 AGENT_SCOPE: Final = "agent:"
-# The methods a derived shadow's scope serves: its scans. Its rows are read through a
-# per-reader label predicate, which a graph cannot apply, and no build clusters them.
-DERIVED_METHODS: Final[frozenset[Method]] = frozenset({"exact", "codes_first"})
+# The methods a derived shadow's scope serves: its scans, and clusters trained within
+# its label sets, which a reader's label sets select. Its rows are read through a
+# per-reader label predicate, which a graph cannot apply.
+DERIVED_METHODS: Final[frozenset[Method]] = frozenset({"exact", "codes_first", "ivf"})
 # The kinds a class holds one of, with no scope.
 _CLASS_KINDS: Final = frozenset({"table", "copy", "upgrade", "discovery"})
 # The slot kinds a scope of its own holds rows of.
@@ -319,6 +327,21 @@ TABLE_SLOT: Final = slot("table", "documents")
 # (`vi.FILL_STARTED_AT`), which an erasure waits out. Apart from the scope's own rows
 # (`_SCOPE_KINDS`), which a build of the scope would write.
 SHADOW_COPY_SLOT: Final = f"{COPY_SLOT}/{DERIVED_SCOPE}"
+# The target's rows of its derived shadow's `ivf`: the scope's method, its build, and
+# the centroid generation a search routes the shadow's label sets by
+# (`server/knowledge/app/shadow_clusters.py`).
+SHADOW_METHOD_SLOT: Final = slot("method", "documents", DERIVED_SCOPE)
+SHADOW_BUILD_SLOT: Final = slot("build", "documents", DERIVED_SCOPE)
+SHADOW_GENERATION_SLOT: Final = slot("generation", "documents", DERIVED_SCOPE)
+# The clusters of the shadow's copy whose rows a delete outside its clusters lease took,
+# as `RECENTRE_SLOT` records a namespace's (`vector_recentre`).
+SHADOW_RECENTRE_SLOT: Final = slot("recentre", "documents", DERIVED_SCOPE)
+# The target's rows of its derived shadow's memory `ivf`: the scope's method, its build,
+# and the centroid generation the fact leg routes the shadow's label sets by
+# (`server/memory/app/shadow_clusters.py`).
+MEMORY_SHADOW_METHOD_SLOT: Final = slot("method", "memory", DERIVED_SCOPE)
+MEMORY_SHADOW_BUILD_SLOT: Final = slot("build", "memory", DERIVED_SCOPE)
+MEMORY_SHADOW_GENERATION_SLOT: Final = slot("generation", "memory", DERIVED_SCOPE)
 # The upkeep of its clusters (counts and a split's plan), and the clusters whose rows a
 # delete outside the clusters lease took (`vector_ivf_maintenance`, `vector_recentre`).
 MAINTENANCE_SLOT: Final = slot("maintenance", "documents")
@@ -1047,14 +1070,11 @@ class Switch:
         namespace-wide row writes its own row alone: its graph vouches for those rows. An
         `hnsw` row over the class default's graph, its build asked for, queues none: the
         build reads the namespace as asking for that graph either way (`vi.asks_graph`),
-        and goes on. A derived shadow's scope queues none: no build reads it, and its scans
-        serve at once."""
-        if (
-            self.unbuilt_default
-            or self.namespace_graph
-            or self.namespace_copy
-            or self.scope == DERIVED_SCOPE
-        ):
+        and goes on. A derived shadow's scope queues a build for `ivf` alone, its
+        clusters' (`shadow_clusters`): its scans serve at once."""
+        if self.unbuilt_default or self.namespace_graph or self.namespace_copy:
+            return False
+        if self.scope == DERIVED_SCOPE and self.value != vi.IVF:
             return False
         newly = (
             self.value in (vi.HNSW, vi.IVF)

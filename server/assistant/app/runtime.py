@@ -73,7 +73,7 @@ from server.assistant.domain.live_cites import LIVE_OP
 from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import host_step, step_of, unnamed
 from server.assistant.domain.support import NONE, UNCHECKED, is_abstention
-from server.auth import reach, sharing
+from server.auth import agents, reach, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
 from server.auth.context import principal_of
@@ -549,7 +549,7 @@ async def _afford(org: str, namespace: str) -> None:
 
 def _narrowed(answer_reach: reach.Reach | None) -> TypeGuard[reach.Reach]:
     """Whether the request's audience cuts what the asker reads (`Reach.narrowed`): the
-    answer then reads for that audience, under a token bound to it, and reads no mirror."""
+    answer then reads for that audience, under a token bound to it."""
     return answer_reach is not None and answer_reach.narrowed
 
 
@@ -585,7 +585,9 @@ async def answer_token(
     lists as its caller does: as the person the caller's token reads as
     (`reads_as_creator`), or, for a bot's own token, through the labels the bot's row
     declares (`reads_as_bot`). It reads its creator's live accounts (`live_accounts`) only
-    where the caller's token does and the answer reads as that token's person."""
+    where the caller's token does and the answer reads as that token's person. A trusted
+    bot's call for a person (`agents.bot_is_bearer`) keeps the bot as `impersonated_by`,
+    so each tool call reads for that bot and that person as the call did."""
     audience = answer_reach.audience.wire() if _narrowed(answer_reach) else ""
     jti = f"{ANSWER_JTI_PREFIX}{new_jti()}"
     claimed = current_traffic_class() or None
@@ -647,6 +649,7 @@ async def answer_token(
         session_protection=protected_for(auth),
         answer_mirrors=mirrored and protected_for(auth),
         traffic_class=claimed,
+        impersonated_by=auth.impersonated_by if agents.bot_is_bearer(auth) else "",
     )
     return token, answer_set
 
@@ -727,8 +730,9 @@ async def _admitted(
     # Its memory scans come from tool calls after model calls: admitted now or refused
     # before any spend, never partway through the answer.
     tenant_slots.admit_vector_scans(org)
-    # A narrowed audience reads no mirror (`reach`), so there is no mirrored answer to fix.
-    mirrored = False if _narrowed(answer_reach) else await _mirror_admission(org, readable)
+    # Under every reach: which mirrored copies an audience reads is the read plan's call
+    # (`source_access.prepare`), made for each tool call under the answer's token.
+    mirrored = await _mirror_admission(org, readable)
     # Whether the answer's token reads the mirrors: minted from this, the token never
     # reads more than the ticket says.
     reads_mirrors = mirrored and protected_for(auth)
@@ -789,7 +793,7 @@ async def _mirror_admission(org: str, namespaces: Sequence[str]) -> bool:
         return False  # mirror reads require authenticated serving
     set_query_tag("assistant.mirror.admission")
     try:
-        sources = await source_access.has_active_mirrored_sources(org, namespaces)
+        sources = await source_access.has_active_per_item_sources(org, namespaces)
     except Exception:  # noqa: BLE001 — unknown admission must never become an ordinary answer
         request_work.mark_mirrored()
         with private_work():

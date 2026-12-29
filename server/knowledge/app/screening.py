@@ -20,10 +20,9 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final
 
-from server.auth.machines import ROLLOUT_INCOMPLETE, fleet_at
-from server.core import governance_journal, sealed_keys
+from server.auth.machines import ROLLOUT_INCOMPLETE
+from server.core import governance_journal, instances, sealed_keys
 from server.core.caller_regex import compile_caller_regex
-from server.core.ch import get_client
 from server.core.errors import OverloadedError, SecretRefusedError
 from server.core.hashing import as_valid_unicode
 from server.core.sealed_keys import SealedKey
@@ -47,8 +46,6 @@ HOLD_KEY: Final = SealedKey("knowledge.hold_key", "loom.knowledge_hold_key")
 # not a setting: an allow pattern's RE2 program, run on every write of its source
 ALLOW_PATTERN_MAX_MEM = 1 << 20
 
-# one fleet read per 30 s per process, as decision_gate does
-_fleet: TtlCache[str, bool] = TtlCache(30, name="knowledge.screen_fleet", maxsize=1)
 # An internal rewrite's policy, by (org, namespace, source name): a rechunk or an erasure
 # reads a source's controls and compiles its allow patterns once, not once per document.
 _owner_policies: TtlCache[tuple[str, str, str], ScreenPolicy] = TtlCache(
@@ -201,13 +198,9 @@ async def owner_policy(org: str, namespace: str, tags: Sequence[str]) -> ScreenP
 
 
 async def screen_open() -> bool:
-    """True once every live replica runs `SCREEN_MIGRATION`, latched for 30 s per process;
-    False on a read error (`fleet_at` fails closed)."""
-    ready = _fleet.get("fleet", MISS)
-    if ready is MISS:
-        ready = await fleet_at(get_client(), SCREEN_MIGRATION)
-        _fleet.put("fleet", ready)
-    return bool(ready)
+    """True once every live replica runs `SCREEN_MIGRATION` (`instances.fleet_at_cached`);
+    False while the fleet cannot be read, which the next call reads again."""
+    return await instances.fleet_at_cached(SCREEN_MIGRATION)
 
 
 async def require_open() -> None:

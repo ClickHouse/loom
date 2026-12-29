@@ -682,13 +682,18 @@ async def test_default_filtered_and_page_calls_do_not_start_live_work(native, in
     assert not native.started.is_set()
 
 
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     ("second_times_out", "coarse_loop_clock"),
     [(False, False), (True, False), (True, True)],
 )
 async def test_live_search_splits_the_budget_and_cuts_only_the_late_source(
-    native, indexed, monkeypatch, second_times_out, coarse_loop_clock
+    native, indexed, monkeypatch, idle_clock, second_times_out, coarse_loop_clock
 ):
+    """The loop and the leg's clock run on `idle_clock`, so the late source's deadline
+    passes only while it waits, whatever the host's load. With `coarse_loop_clock` the
+    loop's timer fires 0.1 s before the deadline on the leg's clock, and the source is
+    cut as past its deadline all the same."""
     source_two = SimpleNamespace(
         **{
             **vars(native.source),
@@ -729,7 +734,7 @@ async def test_live_search_splits_the_budget_and_cuts_only_the_late_source(
                     await asyncio.Event().wait()
             finally:
                 if coarse_loop_clock:
-                    expired_before_deadline.append(time.monotonic() < deadline)
+                    expired_before_deadline.append(idle_clock.monotonic() < deadline)
                     loop.time = original_loop_time
                 second_closed.set()
         return live_search.live_provider_search.ProviderPage(native.hits[source.source_id])

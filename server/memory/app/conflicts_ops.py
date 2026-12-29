@@ -6,7 +6,8 @@ import asyncio
 import itertools
 import logging
 import time
-from contextlib import AbstractAsyncContextManager, nullcontext
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime
 from typing import Any, Final, Literal
 
@@ -521,8 +522,7 @@ async def _sides(
     it reads. A `peer_id` is matched as the target names it.
 
     An ordinary fact is not a resolve's to retire, and a proposal awaiting review is
-    not a resolve's to serve. A row keeps its `conflict_with` once its conflict is
-    settled, so a target names peers settled earlier beside the ones flagged now: a
+    not a resolve's to serve. The links can include earlier decisions: a
     resolve writes the flagged ones and leaves the others as they are. A peer flagged
     only against other rows (a restatement names the value that replaced it, which names
     nothing back) is left as it is too: a resolve decides the target's conflict, never
@@ -551,14 +551,76 @@ async def _sides(
     return target, peers, flagged
 
 
+def _decided_sides(
+    input: ConflictsResolveInput,
+    target: Any,
+    peers: dict[str, Any],
+    flagged: list[str],
+) -> tuple[list[str], list[str], _Pairs]:
+    """The rows leaving service, the ones staying, and any new exceptions."""
+    from server.memory.store import conflicts as conflicts_repo
+
+    own = str(target.memory_id)
+    if input.decision == "revise":
+        return flagged, [own], {}
+    if input.decision == "contract":
+        return [own], flagged, {}
+    pairs = _wanted_pairs(target, peers)
+    # Check before changing the rows. A missing exception would let
+    # the next write reopen the very same pair.
+    if any(conflicts_repo.allowlist_unstorable(input.org, input.namespace, *p) for p in pairs):
+        raise ValidationError(
+            "the two memory keys are longer than the allowlist can index, so the allow "
+            "cannot be recorded; nothing was written"
+        )
+    return [], [own, *flagged], pairs
+
+
+async def _surviving_rows(
+    input: ConflictsResolveInput,
+    own: str,
+    heads: dict[str, Any],
+    kept: list[str],
+    flagged: list[str],
+) -> dict[str, tuple[str, list[str]]]:
+    """Status and links for each memory a decision keeps.
+    A reference alone can name a former conflict. Look for a live link back
+    before leaving either side in the queue."""
+    import server.memory.store as memory_repo
+
+    deciding = set(flagged)
+    others = {
+        mid: set(_named(heads[mid])) - {mid} - (deciding if mid == own else {own}) for mid in kept
+    }
+    missing = {peer for ids in others.values() for peer in ids if peer not in heads}
+    current = dict(heads)
+    if missing:
+        current.update(
+            await memory_repo.heads_by_ids_for_write(
+                input.org, input.namespace, sorted(missing), strong=True
+            )
+        )
+    links = {mid: set(_named(row)) for mid, row in current.items() if _awaits_decision(row)}
+    still = {mid for mid, ids in others.items() if any(mid in links.get(p, ()) for p in ids)}
+    # Remove a decided pair on both sides so that flags against other
+    # records cannot reopen it. Retirements keep links for an undo.
+    result = {}
+    for mid in kept:
+        drop = (deciding if mid == own else {own}) if input.decision == "allow" else set()
+        links_left = [peer for peer in _named(heads[mid]) if peer not in drop]
+        result[mid] = ("conflicted" if mid in still else "active", links_left)
+    return result
+
+
 async def handle_conflicts_resolve(input: ConflictsResolveInput) -> ConflictsResolveOutput:
     """Three decision paths settle a marked conflict:
 
     revise:   the chosen memory wins. Peers are superseded behind it, as the
               conflict resolver retires a row, so `superseded_by` names it.
-    contract: the chosen memory is wrong. It becomes tombstoned;
-              peers restored to active.
-    allow:    both are legitimately distinct. Flip ALL back to active.
+    contract: delete the chosen memory and keep its peers.
+    allow:    keep both and save an exception for each eligible pair.
+
+    A kept memory with another open comparison stays conflicted.
 
     Only rows that await a decision are written, in one write (`settle`): it reads
     every head current, a row that no longer awaits a decision leaves it unmade, a lock
@@ -574,17 +636,30 @@ async def handle_conflicts_resolve(input: ConflictsResolveInput) -> ConflictsRes
     return await _resolve_conflict(input)
 
 
-def _hold_for_allow(input: ConflictsResolveInput, target: Any) -> AbstractAsyncContextManager[None]:
-    """Keep a resolver out between accepting a settlement and recording its exception."""
+@asynccontextmanager
+async def _hold_for_allow(
+    input: ConflictsResolveInput, target: Any, peers: dict[str, Any]
+) -> AsyncIterator[None]:
+    """Keep the resolver and any merge out until the exception is visible."""
+    from server.core.ch import get_client
     from server.memory.store import conflict_resolver as resolver_queue
-    from server.memory.store.key_write_lock import key_write_locks
+    from server.memory.store import write_fence
+    from server.memory.store.key_write_lock import KeyBusy, key_write_locks
 
     if input.decision != "allow":
-        return nullcontext()
-    # Every pair includes the target. The resolver takes both keys.
-    return key_write_locks.hold(
-        input.org, input.namespace, *resolver_queue.key_identity(target), for_review=True
-    )
+        yield
+        return
+    # The resolver takes both keys. A merge may see only one of the peers.
+    keys = [str(row.memory_key) for row in (target, *peers.values())]
+    async with (
+        key_write_locks.hold(
+            input.org, input.namespace, *resolver_queue.key_identity(target), for_review=True
+        ),
+        write_fence.merge_keys(input.org, input.namespace, keys, ch=get_client()) as held,
+    ):
+        if not held:
+            raise KeyBusy()
+        yield
 
 
 async def _resolve_conflict(
@@ -634,23 +709,11 @@ async def _resolve_conflict(
         return unresolved
     target, peers, flagged = sides
     own = str(target.memory_id)  # as stored: the request may spell the id another way
-    pairs: _Pairs = {}
-    if input.decision == "revise":
-        losing, kept = flagged, [own]
-    elif input.decision == "contract":
-        losing, kept = [own], flagged
-    else:  # allow
-        losing, kept = [], [own, *flagged]
-        pairs = _wanted_pairs(target, peers)
-        # Refused before the settle: settled without its pair, the conflict would be
-        # flagged again at the next write.
-        if any(conflicts_repo.allowlist_unstorable(input.org, input.namespace, *p) for p in pairs):
-            raise ValidationError(
-                "the two memory keys are longer than the allowlist can index, so the allow "
-                "cannot be recorded; nothing was written"
-            )
+    losing, kept, pairs = _decided_sides(input, target, peers, flagged)
 
     affected_versions: dict[str, str] = {}
+    heads = {own: target, **peers}
+    survivors = await _surviving_rows(input, own, heads, kept, flagged)
 
     def skip(head: Any) -> bool:
         if expected_sha256 is not None:
@@ -668,14 +731,17 @@ async def _resolve_conflict(
                 or expected_versions.get(str(head.memory_id)) != head.version
             ):
                 return True
-        return _judge(head, losing=frozenset(losing), affected_versions=affected_versions)
+        if _judge(head, losing=frozenset(losing), affected_versions=affected_versions):
+            return True
+        # A new flag after the peer read needs a fresh decision.
+        return bool(head.version != heads[str(head.memory_id)].version)
 
-    async with _hold_for_allow(input, target):
+    async with _hold_for_allow(input, target, peers):
         retired = await conflicts_repo.settle(
             input.org,
             namespace=input.namespace,
             retire=losing,
-            activate=kept,
+            survivors=survivors,
             audit_note=audit_note,
             when=now,
             superseded_by=own if input.decision == "revise" else "",
@@ -689,12 +755,12 @@ async def _resolve_conflict(
             # Record the pair in conflict_allowlist so check_on_commit skips it on future
             # writes; every live peer's, flagged or not. The pair follows the settlement: a
             # resolve that is unmade, refused or failed allowlists nothing, since a pair
-            # hides the conflict from every later write. When this insert fails the rows are
-            # active with no pair, and the next write that conflicts flags them again.
+            # hides the conflict from every later write. If this insert fails, a
+            # later write can flag the pair again.
             await _allow_pairs(input, pairs, now=now, by=by, reason=reason or audit_note)
     # A superseded peer is a new version of a row that is not deleted: `memory.revised`,
     # whose receiver reads it back superseded. The rows a resolve keeps live change only
-    # their status, as on memory.verify: no event.
+    # their status or conflict links, as on memory.verify: no event.
     await webhooks.announce(
         [
             ("memory.revised" if input.decision == "revise" else "memory.tombstoned", row)

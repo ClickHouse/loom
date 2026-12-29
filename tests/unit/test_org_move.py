@@ -362,6 +362,7 @@ _RAW_MUTATIONS = {
     "server/cli/authority_mover.py": _OPERATOR,
     "server/cli/authority_switch.py": _OPERATOR,
     "server/cli/cell_control.py": _OPERATOR,
+    "server/cli/cell_move_copy.py": _OPERATOR,
     "server/code/store/coverage_watches.py": _CLEARED,
     "server/core/audit_keys.py": _NO_ORG,
     "server/core/control_state.py": _NO_ORG,
@@ -860,6 +861,9 @@ _STATELESS_READERS = {
         "whether the cell holds any row: a prepared cell"
     ),
     ("server/cli/cell_prepare.py", "count(*)"): "how many rows the cell holds: a prepared cell",
+    ("server/cli/cell_move_apply.py", "SELECT change_seq"): (
+        "the seq of the org's last change before a run, which C1's readers must have read"
+    ),
     ("server/cli/cell_restore_pg.py", "org <> ALL"): (
         "a restore compares every row with the directory's placements"
     ),

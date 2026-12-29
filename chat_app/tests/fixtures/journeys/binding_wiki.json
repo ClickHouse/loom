@@ -1,0 +1,46 @@
+{
+  "op": "knowledge.source.update",
+  "answer": {
+    "name": "team-spaces",
+    "audience_admission": {
+      "enrolments": [
+        {
+          "bot": "team-bot",
+          "bindings": [
+            {
+              "group": "group:platform-team",
+              "conversation": "channel-1",
+              "host_enforced": true,
+              "accountable": "lead@example.com"
+            }
+          ]
+        }
+      ],
+      "min_members": 2,
+      "max_members": 50,
+      "bindings": [
+        {
+          "bot": "team-bot",
+          "group": "group:platform-team",
+          "conversation": "channel-1",
+          "host_enforced": true,
+          "accountable": "lead@example.com",
+          "conversation_state": "private",
+          "members": 8,
+          "members_within_bounds": true,
+          "members_presenting": 6,
+          "accountable_presenting": true,
+          "warnings": ["members_not_presenting"]
+        }
+      ],
+      "bots": [
+        {
+          "bot": "team-bot",
+          "isolates_contexts": true,
+          "write_cost": "none"
+        }
+      ],
+      "preview_sha256": "3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a3f7a"
+    }
+  }
+}

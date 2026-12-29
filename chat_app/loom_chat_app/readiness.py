@@ -2,8 +2,9 @@
 `readiness.check_interval_s`.
 
 A pass reads three answers once and shares them: the app's own `/v1/whoami`, asked for
-its ceiling's access; a `/v1/whoami` acting for `identity.canary_subject`, which shows
-whether Loom trusts the app and how it acts for a person; and `ops.capabilities`. Then
+its ceiling's access and, under `delegation.enabled`, its bot's registration; a
+`/v1/whoami` acting for `identity.canary_subject`, which shows whether Loom trusts the
+app and how it acts for a person; and `ops.capabilities`. Then
 every check runs at once, each bounded at `CHECK_TIMEOUT_S`. A check that raises, runs
 out of time or reads an answer that could not be read fails under its own name with the
 detail `unread`, so a check never passes unread, and the log tells a failed read from a
@@ -19,7 +20,11 @@ what each failure points at: a namespace, a field or a reason.
 A warning never fails readiness: a token file's token that ends soon, a public workspace
 audience, a conversation `audience.map` lists that is public, and a group an audience
 names that full members of the workspace are outside, or whose latest count failed. The
-last two also send the owner one alert each (`alerts`). Beside the passes, `run` keeps
+last two also send the owner one alert each (`alerts`). Consented delegation the config
+turns on while Loom's answer says the bot cannot use it, and a session protection
+capsule that could not be made, warn too. The pass also keeps whether a direct-message
+answer may read as its asker (`State.delegation`), which each turn reads until the next
+pass. Beside the passes, `run` keeps
 each of `audience_jobs` going in the background, each its own task so a slow one never
 delays another: one replica per `audience.group_check_s` reads the map's conversations
 (`audience.MapCheck`), and one counts each group (`audience.GroupCheck`), and each
@@ -49,6 +54,7 @@ from loom_chat_app import alerts, audience, config, logs, metrics
 from loom_chat_app.adapters.base import Adapter
 from loom_chat_app.audience import GroupState
 from loom_chat_app.config import ChatAppConfig
+from loom_chat_app.delegation import DelegationState, delegation_state
 from loom_chat_app.loom_client import LoomClient, LoomFailure
 from loom_chat_app.store.base import Store, StoreUnavailable
 
@@ -76,6 +82,8 @@ WarningName = Literal[
     "audience_workspace_public",
     "audience_map_public",
     "audience_group_incomplete",
+    "delegation_unregistered",
+    "session_protection_unavailable",
 ]
 WARNINGS: Final[tuple[WarningName, ...]] = get_args(WarningName)
 
@@ -120,8 +128,9 @@ class ReadinessWarning:
     """Something to fix; the replica still answers."""
 
     name: WarningName
-    # The days left, a conversation id, or a group and its count outside (`unchecked`
-    # when its latest count failed); never a person.
+    # The days left, a conversation id, a group and its count outside (`unchecked` when
+    # its latest count failed), why delegation is not ready, or the session protection
+    # directory; never a person.
     detail: str = ""
 
 
@@ -137,6 +146,8 @@ class State:
     # How long the turn that has waited longest for a slot has waited; 0 when the store
     # was not read.
     slot_wait_s: float = 0.0
+    # Whether a direct-message answer may read as its asker, and why not.
+    delegation: DelegationState = DelegationState()
 
     @property
     def ready(self) -> bool:
@@ -331,7 +342,13 @@ class Readiness:
         self._directory.refresh()
         reads = await asyncio.gather(
             asyncio.wait_for(
-                self._loom.whoami(on_behalf_of=None, request_id=request_id, ceiling_access=True),
+                self._loom.whoami(
+                    on_behalf_of=None,
+                    request_id=request_id,
+                    ceiling_access=True,
+                    # The bot's registration, read only when the config may use it.
+                    delegation=self._cfg.delegation.enabled,
+                ),
                 CHECK_TIMEOUT_S,
             ),
             asyncio.wait_for(
@@ -358,9 +375,15 @@ class Readiness:
         owned = not any(f.check == "embedded_store_taken" for f in failures)
         self._alerts = await self._audience_read() if owned else None
         public, groups = self._alerts or ([], {})
-        warnings = (*self._token_warnings(p), *self._audience_warnings(public, groups))
+        who = p.own.answer if isinstance(p.own.answer, Mapping) else None
+        delegation = delegation_state(self._cfg.delegation, who)
+        warnings = (
+            *self._token_warnings(p),
+            *self._audience_warnings(public, groups),
+            *self._setup_warnings(delegation),
+        )
         wait = await self._slot_wait() if owned else 0.0
-        state = State(now, failures, warnings, self._answer_set, groups, wait)
+        state = State(now, failures, warnings, self._answer_set, groups, wait, delegation)
         self._report(state, p)
         return state
 
@@ -429,6 +452,19 @@ class Readiness:
             for group, counted in groups.items()
             if _warned(counted)
         ]
+        return found
+
+    def _setup_warnings(self, delegation: DelegationState) -> list[ReadinessWarning]:
+        """Consented delegation the config turns on while Loom's answer says the bot
+        cannot use it, with why: direct messages read acting for their askers. And a
+        capsule that could not be made, with its directory: answers go out undeclared, so
+        none cites an item read under a person's own token or admitted for an audience."""
+        found = []
+        if self._cfg.delegation.enabled and not delegation.ready:
+            found.append(ReadinessWarning("delegation_unregistered", delegation.detail))
+        if not self._loom.capsule_ready:
+            directory = str(self._cfg.loom.session_protection_dir)
+            found.append(ReadinessWarning("session_protection_unavailable", directory))
         return found
 
     async def _run(self, name: CheckName, check: Check, p: _Pass) -> list[Failure]:

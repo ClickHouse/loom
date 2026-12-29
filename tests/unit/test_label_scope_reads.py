@@ -582,6 +582,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:_means",
             "server.knowledge.store.vector_copy:chunk_rows",
             "server.knowledge.store.vector_copy:cluster_sizes",
+            "server.knowledge.store.vector_copy:clustered_models",
             "server.knowledge.store.vector_copy:copy_namespaces",
             "server.knowledge.store.vector_copy:copy_side_b",
             "server.knowledge.store.vector_copy:delete_copies",
@@ -598,7 +599,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:rewrite_rows",
             "server.knowledge.store.vector_copy:rewritten_keys",
             "server.knowledge.store.vector_copy:sample_clusters",
+            "server.knowledge.store.vector_copy:sample_set",
             "server.knowledge.store.vector_copy:sample_vectors",
+            "server.knowledge.store.vector_copy:set_recall_sample",
+            "server.knowledge.store.vector_copy:set_recall_vectors",
+            "server.knowledge.store.vector_copy:set_sizes",
+            "server.knowledge.store.vector_copy:shadow_nearest",
             "server.knowledge.store.vector_copy:split_sample",
             "server.knowledge.store.vector_copy:touched_clusters",
             "server.knowledge.store.vector_copy:unheld_copies",
@@ -690,6 +696,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.vector_copy:fill",
             "server.memory.store.vector_copy:missing",
             "server.memory.store.vector_copy:recall_sample",
+            "server.memory.store.vector_copy:set_recall_sample",
+            "server.memory.store.vector_copy:set_recall_vectors",
+            "server.memory.store.vector_copy:set_source_rows",
             "server.memory.store.vector_index:_missing_rows",
             "server.memory.store.vector_index:batch_end",
             "server.memory.store.webhooks:keys_with_history",
@@ -757,12 +766,34 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "a sync turn's count of the items two registrations of one upstream both hold: it "
         "serves no row, `knowledge.source.inspect` names the other registration only where "
         "the caller reads its namespace, and a count against copies read per item goes only "
-        "to a caller shown mirror figures"
+        "to a caller shown mirror figures; a consolidation answers it to an org admin who "
+        "administers each collection named"
+    ),
+    "server.knowledge.store.documents:held_items": (
+        "a consolidation's count of the items a registration holds, or another source an "
+        "offered grant opens at or under the survivor's collection: it serves no row, and "
+        "it answers an org admin who administers each collection named"
+    ),
+    "server.knowledge.store.documents:item_addresses": (
+        "a consolidation's map of one registration's copies to another's, for an org admin "
+        "who administers both collections: it names an address of a copy read per item only "
+        "where the item check admits the caller, and of one read collection-wide only where "
+        "the label condition keeps its row (`label_hidden`)"
     ),
     "server.knowledge.store.sources:source_documents": (
         "a source's sync and retirement read every copy the source wrote, which they keep or "
         "delete whatever a reader may see; inspect, which names them to every reader of the "
         "namespace, applies the label test (`documents.label_hidden`) to the rows it returns"
+    ),
+    "server.knowledge.store.source_access:distinct_lists": (
+        "the distinct access lists of a source's copies read per item and how many copies "
+        "hold each, for an audience binding's dry run by an administrator of the source's "
+        "collection: only counts leave the dry run, never a list, an address or a row"
+    ),
+    "server.knowledge.store.source_access:conversation_lists": (
+        "the member list of the conversation an audience binding names, which decides whether "
+        "the read is admitted: its addresses are kept in the process while the members read is "
+        "current, and neither they nor a row is served"
     ),
     **dict.fromkeys(
         (

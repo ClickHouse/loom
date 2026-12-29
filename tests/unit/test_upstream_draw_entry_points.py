@@ -34,20 +34,48 @@ _NONE = "none"  # it sends nothing that draws
 
 # Each importer, how its calls are accounted for, and where.
 _SCOPED: dict[str, tuple[str, str]] = {
+    "server.cli.instance_import": (
+        _NONE,
+        "collection_wide_ack's grant stamps, which read no upstream",
+    ),
     "server.clients.connected_oauth": (_NONE, "constants and a scope parser; token endpoints"),
     "server.clients.linear_feed": (_NONE, "the operator's feed: linear.graphql_undrawn"),
+    "server.code.app.index.maintainers": (
+        _NONE,
+        "collection_wide_ack's grant stamps, which read no upstream",
+    ),
+    "server.identity.app.grants": (_NONE, "collection_wide_ack's grant renewal and stamps"),
+    "server.identity.app.invites": (_NONE, "collection_wide_ack's grant renewal"),
+    "server.identity.app.namespace_membership": (
+        _NONE,
+        "collection_wide_ack's grant stamps, which read no upstream",
+    ),
+    "server.identity.app.namespace_snapshot": (
+        _NONE,
+        "collection_wide_ack's grant stamps, which read no upstream",
+    ),
     "server.insights.app.compliance_sections": (_NONE, "each client's ORIGIN, a host a pack names"),
     "server.knowledge.app.archive_leg": (_NONE, "the turn's error classes; its judge's turn"),
+    "server.knowledge.app.assigned_sources": (
+        _NONE,
+        "collection_wide_ack's acknowledgement of a worker source, read from its own rows",
+    ),
+    "server.knowledge.app.audience_admission": (_NONE, "slack_sources' stored channel entries"),
     "server.knowledge.app.boilerplate": (
         _NONE,
         "dependency_checks.down on a re-strip's failure: it fetches nothing, so none names the "
         "upstream",
     ),
     "server.knowledge.app.catalog_stats": (_NONE, "a notice's digest: namespace title, controls"),
+    "server.knowledge.app.collection_wide_ack": (_UNDER, "exposure_of: sources' add and update"),
     "server.knowledge.app.connected_accounts": (_NONE, "account sign-in: connected_oauth"),
     "server.knowledge.app.connected_sources": (_OPENS, "_add; check, rotate, update: sources'"),
     "server.knowledge.app.connection_routes": (_NONE, "account sign-in: connected_oauth"),
     "server.knowledge.app.connections": (_NONE, "source_covering's sync-state keys and kinds"),
+    "server.knowledge.app.consolidate": (
+        _NONE,
+        "sources' update and remove, whose own scopes hold; reads of copies and registrations",
+    ),
     "server.knowledge.app.crawl_authority": (_UNDER, "source_sync._sync_turn, the op's scope"),
     "server.knowledge.app.crawl_delegation": (_UNDER, "crawl_sources' and the turn's scope"),
     "server.knowledge.app.crawl_expansion": (_UNDER, "crawl_sources' and the turn's scope"),
@@ -65,6 +93,14 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.media_sources": (_OPENS, "a source media job's: sync_scope per request"),
     "server.knowledge.app.mining_notice": (_NONE, "notice_hold: a sync state read"),
     "server.knowledge.app.notion_paths": (_UNDER, "a dry run's op scope; a listing's per person"),
+    "server.knowledge.app.observed_cadence": (
+        _NONE,
+        "adapter_for: a listing adapter's page size and published rate, which send nothing",
+    ),
+    "server.knowledge.app.observed_listing": (
+        _OPENS,
+        "_presenter_scope: sync_scope on each presenter's own connection",
+    ),
     "server.knowledge.app.overlap": (_UNDER, "source_sync._sync_turn: a tenant after a turn"),
     "server.knowledge.app.person_directory": (
         _OPENS,
@@ -86,6 +122,14 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.source_gate": (_NONE, "a constant of source_sync_recording"),
     "server.knowledge.app.source_gates": (_NONE, "a credential's form: client_credentials"),
     "server.knowledge.app.source_gdrive_items": (_UNDER, "source_sync._sync_turn"),
+    "server.knowledge.app.source_health": (
+        _NONE,
+        "source_covering.duplicates and sources' sync states: reads of their rows",
+    ),
+    "server.knowledge.app.source_paths": (
+        _NONE,
+        "the path offers of an add, from its kind's spec and the fleet marks",
+    ),
     "server.knowledge.app.source_probes": (_UNDER, "sources' and connected_sources' op scopes"),
     "server.knowledge.app.source_push": (_OPENS, "handle_configure live, renew_drive sync"),
     "server.knowledge.app.source_rules": (_NONE, "constants and a token exchange"),

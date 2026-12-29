@@ -133,17 +133,9 @@ def test_a_kind_whose_release_does_not_prove_its_lists_is_refused_per_item(
     refused = _refusal(app.handle_knowledge_source_add(page_store))
     assert refused["reason"] == "capability_missing"
     assert "kind_options" not in refused["message"]
-    meetings = _add(
-        name="calls",
-        kind="recording",
-        config={"provider": "zoom", "ids": ["123456789"]},
-        access="mirrored",
-    )
-    refused = _refusal(app.handle_knowledge_source_add(meetings))
-    assert refused["reason"] == "capability_missing"
-    assert "config.audience to participants" in refused["message"]
-    assert domain.mirror_capable("gdrive")
-    for kind in ("linear", "slack", "notion", "recording", "github"):
+    # A recording source reads per item through its participants audience.
+    assert domain.mirror_capable("gdrive") and domain.mirror_capable("recording")
+    for kind in ("linear", "slack", "notion", "github"):
         assert not domain.mirror_capable(kind), kind
 
 

@@ -26,7 +26,15 @@ from server.core import ratelimit, read_envelope
 from server.core.errors import ValidationError
 from server.core.logging_config import request_id_var
 from server.core.read_envelope import ReplyBudget
-from server.live.api.models import LiveCallEstimate, LiveCallIn, LiveCallResult, LiveQueryInput
+from server.live.api.models import (
+    CallStatus,
+    CompositePart,
+    LiveCallEstimate,
+    LiveCallIn,
+    LiveCallResult,
+    LiveQueryInput,
+    LiveQueryOutput,
+)
 from server.live.app import broker, engines, query, registrations
 from server.live.domain import digests, jsonrows, outcomes
 from server.live.domain.leg_identity import PERSON_MODES
@@ -886,8 +894,9 @@ async def test_under_an_audience_an_ad_hoc_call_where_only_the_caller_reads_is_s
 ) -> None:
     """Fails when an ad hoc statement or query on a source of a namespace the audience
     does not read answers as a missing source, reads the source's row, or leaves out the
-    `generated` mark and digest every ad hoc answer but `not_found` carries, while one on a
-    source of a namespace the caller cannot read still answers `not_found`."""
+    `generated` mark and digest every ad hoc answer but `not_found` and `reach_unverified`
+    carries, while one on a source of a namespace the caller cannot read still answers
+    `not_found`."""
     rows: list[tuple[str, str]] = []
 
     async def row(org: str, namespace: str, name: str, *, fresh: bool = False) -> None:
@@ -910,6 +919,89 @@ async def test_under_an_audience_an_ad_hoc_call_where_only_the_caller_reads_is_s
     assert (closed.status, closed.reason) == ("not_found", "unknown_operation")
     assert (closed.generated, closed.statement_digest) == (False, None)
     assert rows == [] and engine.calls == []
+
+
+def _part(pid: str, kind: Any, status: CallStatus, reason: str | None = None) -> CompositePart:
+    state = "searched" if status == "ok" else status
+    leg = read_envelope.LegCoverage(leg=f"part:{pid}", state=state, reason=reason)
+    coverage = read_envelope.present_coverage([leg], empty=True, view="summary")
+    return CompositePart(id=pid, kind=kind, status=status, reason=reason, coverage=coverage)
+
+
+async def _composite_reply(
+    monkeypatch: pytest.MonkeyPatch,
+    status: CallStatus,
+    parts: list[CompositePart],
+    *,
+    audience_alone: bool,
+) -> LiveQueryOutput:
+    """The reply, under a narrowing audience, to a call of a composite in a namespace both
+    read that answers `status` with `parts`, whose router found that the audience alone
+    kept it from `ok` when `audience_alone`."""
+
+    async def router(
+        org: str, namespace: str, name: str, call: LiveCallIn, reach: Any, deadline: float
+    ) -> LiveCallResult:
+        entry = LiveCallResult(id="", op=call.op or "", status=status, parts=parts)
+        entry._audience_alone = audience_alone
+        return entry
+
+    monkeypatch.setattr(query, "_ROUTERS", {"composite": router})
+    with auth_reach.bound(GROUP):
+        return await query.handle_live_query(_input({"op": "team/composite/weekly"}))
+
+
+SKIPPED_FOR_INPUT = _part("lines", "fetch", "skipped", "input_unavailable")
+
+
+@pytest.mark.usefixtures("own_reach")
+@pytest.mark.parametrize(
+    ("others", "status", "alone", "leg", "summary"),
+    [
+        ([_part("branches", "search", "ok")], "partial", True, ("partial", "audience"), ""),
+        ([SKIPPED_FOR_INPUT], "unavailable", True, ("skipped", "audience"), ""),
+        (
+            [SKIPPED_FOR_INPUT],
+            "unavailable",
+            False,
+            ("unavailable", None),
+            "Searched nothing. Not searched: live source team/composite/weekly (unavailable).",
+        ),
+        (
+            [_part("branches", "search", "ok"), _part("errors", "live", "cut_off", "deadline")],
+            "partial",
+            False,
+            ("partial", None),
+            "Partly searched: live source team/composite/weekly.",
+        ),
+    ],
+)
+async def test_under_an_audience_a_composite_call_s_leg_reads_what_its_router_found(
+    monkeypatch: pytest.MonkeyPatch,
+    others: list[CompositePart],
+    status: CallStatus,
+    alone: bool,
+    leg: tuple[str, str | None],
+    summary: str,
+) -> None:
+    """A composite in a namespace both read whose live part the audience cut answers
+    `partial`, or `unavailable` when no other part answered. Fails when the call's leg in
+    the reply's coverage reads the `audience` reason other than when its router found that
+    the audience alone kept the call from `ok`, whatever the parts' statuses: a leg that
+    reads it says the call was not run on purpose, and the summary under that audience
+    leaves it out. Fails too when the cut part is not counted under `withheld["audience"]`,
+    so `asker_note` says nothing beside a part that failed, when the summary names the
+    cut, or when the call's own status changes."""
+    parts = [_part("status", "live", "skipped", "audience"), *others]
+    out = await _composite_reply(monkeypatch, status, parts, audience_alone=alone)
+    [call] = out.calls
+    assert (call.status, call.reason) == (status, None)
+    assert out.coverage is not None
+    legs = [(c.leg, c.state, c.reason) for c in out.coverage.legs]
+    assert legs == [("live:team/composite/weekly", *leg)]
+    assert not out.coverage.complete and out.coverage.withheld == {"audience": 1}
+    assert out.coverage.summary == f"{summary} {read_envelope.ABSENCE_SENTENCE}".lstrip()
+    assert asker_note(out.model_dump(mode="json")) == WITHHELD_FOR_AUDIENCE
 
 
 @pytest.mark.usefixtures("own_reach")

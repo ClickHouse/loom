@@ -141,7 +141,7 @@ BASELINE = {
     "server/memory/app/update.py": 1,
     "server/memory/app/write.py": 2,
     "server/memory/store/decision_sources.py": 1,
-    "server/router/directory.py": 3,
+    "server/router/directory.py": 2,
     "server/storage/retention_admission.py": 1,
     "server/tasks/app/run.py": 6,
     "server/tracker/app/patch_history.py": 2,
