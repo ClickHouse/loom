@@ -1153,10 +1153,11 @@ describe("the add-source dialog from a person's own My files", () => {
     await waitFor(() => expect(items().map((i) => i.textContent)).toContain("Research"));
     await userEvent.click(items().find((i) => i.textContent === "Research") as HTMLElement);
     await waitFor(() => expect(line()).toHaveTextContent("You and bob"));
-    expect(line()).toHaveTextContent("Access inherited from Research. Public access stays on the parent.");
+    expect(line()).toHaveTextContent("Access inherited from Research.");
+    expect(line()).not.toHaveTextContent("Public access stays on the parent.");
     expect(line()).toHaveTextContent("2 people granted here");
     expect(hint()).toHaveTextContent(
-      "People and groups with access to the parent collection get the same access here. Existing collections may have additional readers.",
+      "Nested collections inherit grants to people, groups or the whole org. Public access stays on the parent. Existing collections may have additional readers.",
     );
     expect(inside.getAttribute("aria-describedby")?.split(" ")).toEqual([hint()?.id, line()?.id]);
     expect(await axeViolations(dialog)).toEqual([]);

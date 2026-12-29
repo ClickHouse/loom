@@ -640,7 +640,9 @@ describe("BatchUpload", () => {
       if (off) {
         expect(made).toHaveAccessibleDescription(/Everyone who can reach this server/);
       } else {
-        expect(made).toHaveAccessibleDescription(/parent collection.*Existing collections may have additional readers/);
+        expect(made).toHaveAccessibleDescription(
+          /Public access stays on the parent.*Existing collections may have additional readers/,
+        );
       }
       // The path's steps split by a chevron, heard as a slash.
       expect(

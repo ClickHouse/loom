@@ -1449,6 +1449,22 @@ def test_find_a_collection_without_a_default_namespace(
     ]
 
 
+def test_collection_and_source_hints_keep_an_explicit_empty_audience(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOOM_AUDIENCE", "public")
+    wired(
+        ScriptedServer(
+            collection_list=[{"collections": [], "next_cursor": "more"}],
+            knowledge_source_list=[{"sources": [], "enabled": True}],
+        )
+    )
+    _, _, hints = docs(capsys, "collections", "--audience", "")
+    assert "loom docs collections --cursor more --org acme --audience ''" in hints
+    _, _, hints = docs(capsys, "sources", "--namespace", "col-team", "--audience", "")
+    assert "loom docs ls --namespace col-team --order recent --org acme --audience ''" in hints
+
+
 def test_sources_in_a_collection(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
     page = {
         "sources": [

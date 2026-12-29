@@ -116,9 +116,7 @@ function ParentAudience({
   });
   return (
     <div role="status" aria-busy={audience.reading || undefined} className="space-y-1">
-      {!audience.signInOff && (
-        <p>{`Access inherited from ${distinctTitle(parent, repeated)}. Public access stays on the parent.`}</p>
-      )}
+      {!audience.signInOff && <p>{`Access inherited from ${distinctTitle(parent, repeated)}.`}</p>}
       <div className="flex">{audience.line}</div>
     </div>
   );
