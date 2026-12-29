@@ -53,6 +53,7 @@ import asyncpg
 import httpx
 import pytest
 
+from server.core.ch_writes import sequential_quorum_insert_settings
 from tests.integration._eventually import wait_until
 from tests.integration._op_timing import Statement, statements_by_call
 from tests.integration._resources import past_rate_limit_sync, unique_org
@@ -106,11 +107,15 @@ def _carry(ch_client: Any, org: str, ns: str, uri: str, entry: str) -> None:
 def _removals(ch_client: Any, org: str, target: str, removed: str, *, beside: int = 0) -> float:
     """The removal row of `removed` from `target`, which has no default label, so the entry
     lapsed; and `beside` more rows of other namespaces. When it was stored, for
-    `_adopted_everywhere`."""
+    `_adopted_everywhere`. Stored as a server stores them (`sequential_quorum_insert_settings`):
+    on two replicas a sequentially consistent read leaves out a row inserted any other way
+    until the table's next quorum insert."""
+    acknowledged = sequential_quorum_insert_settings()
     ch_client.insert(
         "loom.label_removals",
         [[org, target, removed, 0, "default_label", 1]],
         column_names=["org", "namespace", "removed_namespace", "incarnation", "rule", "est_rows"],
+        settings=acknowledged,
     )
     if beside:
         ch_client.command(
@@ -119,6 +124,7 @@ def _removals(ch_client: Any, org: str, target: str, removed: str, *, beside: in
             " SELECT {org:String}, {ns:String}, concat({prefix:String}, toString(number)), 0,"
             " 'default_label', 1 FROM numbers({n:UInt64})",
             parameters={"org": org, "ns": target, "prefix": f"{removed}-", "n": beside},
+            settings=acknowledged,
         )
     return time.monotonic()
 

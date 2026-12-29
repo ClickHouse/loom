@@ -16460,11 +16460,13 @@ async def test_a_member_finds_a_private_thread_over_mcp_and_a_colleague_gets_not
 
 
 def _no_instant(answer: dict[str, Any]) -> dict[str, Any]:
-    """`answer` without the instant its coverage names: two calls differ in it alone."""
+    """`answer` without what differs between two calls that found the same: the instant its
+    coverage names, and each leg's `tier`, which tells how long the leg's statements took."""
     coverage = answer.get("coverage")
     if not coverage:
         return answer
-    return {**answer, "coverage": {**coverage, "known_as_of": "", "summary": ""}}
+    legs = [{k: v for k, v in leg.items() if k != "tier"} for leg in coverage.get("legs") or []]
+    return {**answer, "coverage": {**coverage, "legs": legs, "known_as_of": "", "summary": ""}}
 
 
 def _as_tenant_b(control_plane_url: str, seed: _Seed, tokens: dict[str, str]) -> Any:
