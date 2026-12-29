@@ -18,11 +18,15 @@ import pytest
 from server.core import per_item_scope
 from server.core.per_item_scope import CensusClass, RequestFacts, resolve
 from server.memory.app import decision_mirror
+from server.memory.domain.lineage import citation_prefix
 from server.memory.domain.record_identity import KEY_HEX
 
 ORG, COLLECTION = "acme", "eng"
 MIRROR = "acl-0123456789abcdef01234567"
 KEY = "decision:" + "a" * KEY_HEX + "~" + "b" * 16
+# The item a decision governs from, as its mirror stores it and as the collection serves it.
+ITEM_SERVED = "chat://acme/general/1700000000.000100"
+ITEM = ITEM_SERVED + "#source-1"
 AT = datetime(2026, 12, 1, 9)
 # A dashboard session reads per-item content unclamped, so it counts nothing; an SDK caller
 # that sends `include_per_item: true` is clamped by the bulk limit, so it counts.
@@ -98,8 +102,8 @@ async def test_a_key_of_no_per_item_decision_asks_for_no_mirror(
     """Fails when a key with no list origin's digest costs a registry read."""
     asked = _mirror_of(monkeypatch)
     per_item_scope.bind(DASHBOARD)
-    assert await decision_mirror.by_key(ORG, COLLECTION, "decision:" + "a" * KEY_HEX) == ""
-    assert await decision_mirror.by_key(ORG, COLLECTION, "notes/x") == ""
+    assert await decision_mirror.by_key(ORG, COLLECTION, "decision:" + "a" * KEY_HEX) is None
+    assert await decision_mirror.by_key(ORG, COLLECTION, "notes/x") is None
     assert asked == []
 
 
@@ -112,19 +116,22 @@ async def test_a_scope_that_serves_no_per_item_content_asks_for_no_mirror(
     asked = _mirror_of(monkeypatch)
     calls = _admitting(monkeypatch, {KEY})
     per_item_scope.bind(scope)
-    assert await decision_mirror.by_key(ORG, COLLECTION, KEY) == ""
+    assert await decision_mirror.by_key(ORG, COLLECTION, KEY) is None
     assert (asked, calls) == ([], [])
 
 
 @pytest.mark.parametrize(
     ("mirror", "admitted", "want"),
-    [("", {KEY}, ""), (MIRROR, set(), ""), (MIRROR, {KEY}, MIRROR)],
+    [("", {KEY}, None), (MIRROR, set(), None), (MIRROR, {KEY}, (MIRROR, f"item-{KEY}"))],
 )
 async def test_a_key_finds_its_mirror_only_once_the_items_list_admits_the_caller(
-    monkeypatch: pytest.MonkeyPatch, mirror: str, admitted: set[str], want: str
+    monkeypatch: pytest.MonkeyPatch,
+    mirror: str,
+    admitted: set[str],
+    want: tuple[str, str] | None,
 ) -> None:
     """Fails when a collection with no mirror, or a decision the item's list refuses, finds
-    the mirror."""
+    the mirror, or an admitted one does not name the item it governs from."""
     _mirror_of(monkeypatch, mirror)
     calls = _admitting(monkeypatch, admitted)
     per_item_scope.bind(DASHBOARD)
@@ -477,6 +484,7 @@ async def test_a_failed_read_of_the_mirror_fails_only_a_list_that_folds(
         raise BackendUnavailableError("the store did not answer")
 
     monkeypatch.setattr(decision_mirror.source_access, "prepare", prepare)
+    monkeypatch.setattr(decision_mirror.source_access, "serves_copies", lambda names: True)
     monkeypatch.setattr(decision_mirror, "_records", records)
     monkeypatch.setattr(decision_mirror.source_documents, "admitted_copies", admitted_copies)
     if where in ("item_mirror", "list_by_namespace"):
@@ -517,10 +525,9 @@ async def test_a_list_that_folds_reads_from_its_position_and_says_when_the_read_
 async def test_a_caller_whose_plan_binds_no_source_reads_none_of_the_mirror(
     monkeypatch: pytest.MonkeyPatch, scope: per_item_scope.PerItemScope, mode: str
 ) -> None:
-    """Fails when a caller whose read plan binds no source (a service token, a request cut
-    to an audience) reads the mirror, whose full read would cut the page by rows it can
-    never be admitted to, or counts a decision; or when a list that folds loses its
-    position."""
+    """Fails when a caller whose read plan binds no source of the collection reads the
+    mirror, whose full read would cut the page by rows it can never be admitted to, or
+    counts a decision; or when a list that folds loses its position."""
     from server.memory.app.query import _Leg, _per_item_leg
 
     _mirror_of(monkeypatch)
@@ -714,16 +721,17 @@ async def test_a_per_item_get_reads_in_the_mirror_and_audits_under_the_collectio
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when memory.get of a per-item decision is audited under the mirror, keeps its
-    label view, which would name the mirror, or reads a key `by_key` finds no mirror for."""
+    label view or cites a section of its item in the mirror, either of which would name the
+    mirror, or reads a key `by_key` finds no mirror for."""
     from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput
     from server.memory.api.models_declassify import LabelView
     from server.memory.app import handlers
 
     read: list[str] = []
     answered: list[tuple[str, str]] = []
-    found = [""]
+    found: list[tuple[str, str] | None] = [None]
 
-    async def by_key(org: str, collection: str, memory_key: str) -> str:
+    async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] | None:
         return found[0]
 
     async def read_row(input: Any, fallback_at_once: bool) -> tuple[Any, Any]:
@@ -732,7 +740,11 @@ async def test_a_per_item_get_reads_in_the_mirror_and_audits_under_the_collectio
 
     async def row_get(input: Any, identity: Any, row: Any, *, audited_in: str = "") -> Any:
         answered.append((input.namespace, audited_in))
-        return MemoryGetOutput(found=True, label=LabelView(namespaces=[MIRROR]))
+        return MemoryGetOutput(
+            found=True,
+            label=LabelView(namespaces=[MIRROR]),
+            source_resource_id=citation_prefix(MIRROR, ITEM) + "Rollout",
+        )
 
     monkeypatch.setattr(decision_mirror, "by_key", by_key)
     monkeypatch.setattr(handlers, "_read_row", read_row)
@@ -740,9 +752,10 @@ async def test_a_per_item_get_reads_in_the_mirror_and_audits_under_the_collectio
     asked = MemoryGetInput(org=ORG, namespace=COLLECTION, memory_key=KEY)
     assert await handlers._per_item_get(asked, False) is None
     assert read == []
-    found[0] = MIRROR
+    found[0] = (MIRROR, ITEM)
     out = await handlers._per_item_get(asked, False)
     assert out is not None and (out.access, out.label) == ("per_item", None)
+    assert out.source_resource_id == citation_prefix(COLLECTION, ITEM_SERVED) + "Rollout"
     assert (read, answered) == ([MIRROR], [(MIRROR, COLLECTION)])
     assert MIRROR not in out.model_dump_json()
 
@@ -754,9 +767,9 @@ async def test_a_per_item_history_reads_in_the_mirror_and_audits_under_the_colle
     from server.memory.app import curation
 
     read: list[tuple[str, str]] = []
-    found = [MIRROR]
+    found: list[tuple[str, str] | None] = [(MIRROR, ITEM)]
 
-    async def by_key(org: str, collection: str, memory_key: str) -> str:
+    async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] | None:
         return found[0]
 
     async def history(input: Any, *, audited_in: str = "") -> MemoryHistoryOutput:
@@ -768,7 +781,7 @@ async def test_a_per_item_history_reads_in_the_mirror_and_audits_under_the_colle
     asked = MemoryHistoryInput(org=ORG, namespace=COLLECTION, agent="a", memory_key=KEY)
     out = await curation.handle_memory_history(asked)
     assert out.access == "per_item" and read == [(MIRROR, COLLECTION)]
-    found[0] = ""
+    found[0] = None
     read.clear()
     out = await curation.handle_memory_history(asked)
     assert out.access == "" and read == [(COLLECTION, "")]

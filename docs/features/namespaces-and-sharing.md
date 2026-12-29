@@ -1655,15 +1655,15 @@ name something a replaced or set-aside decision was about
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
 sections, possibly stale terms, reports, answer reports, stale verifications, reviews,
-decisions that wait for review, decisions whose owner left, proposals, link suggestions,
-change requests, duplicates, learnings, drafted answers, proposed live operations, skill
-drafts, document drafts, suite drafts, extractor audits, channels waiting for their notice,
-channels a propose item offered, observed sources where people wait, bindings that need an
-accountable person, sources due an acknowledgement, sources due a declaration, questions,
-corrections, labelled outputs, publication requests, declined publications, memories whose
-items left, memories kept for people who left, then memories
-that name something of a replaced decision, so what is served wrong comes first, then what
-waits unserved, then what may only need a look.
+decisions that wait for review, decisions whose owner left, orphaned decisions, proposals,
+link suggestions, change requests, duplicates, learnings, drafted answers, proposed live
+operations, skill drafts, document drafts, suite drafts, extractor audits, channels
+waiting for their notice, channels a propose item offered, observed sources where people
+wait, bindings that need an accountable person, sources due an acknowledgement, sources
+due a declaration, questions, corrections, labelled outputs, publication requests,
+declined publications, memories whose items left, memories kept for people who left, then
+memories that name something of a replaced decision, so what is served wrong comes first,
+then what waits unserved, then what may only need a look.
 The conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
@@ -1714,8 +1714,8 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 whether anything of it waits. Every kind above is listed to every viewer, except
 `decision_owner_inactive`, `skill_draft`, `document_draft` and `correction`, which are
 listed to a writer, and `entity_suggestion`, `stale_term`, `report`, `answer_report`,
-`duplicate`, `curator_draft`, `live_operation`, `suite_draft`, `extractor_audit_due`,
-`channel_pending_notice`, `channel_proposed`, `observed_waiting`,
+`decision_orphaned`, `duplicate`, `curator_draft`, `live_operation`, `suite_draft`,
+`extractor_audit_due`, `channel_pending_notice`, `channel_proposed`, `observed_waiting`,
 `accountable_person_needed`, `kept_person_inactive`, `acknowledgement_due` and
 `declaration_due`, which are listed to an admin.
 

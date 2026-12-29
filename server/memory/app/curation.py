@@ -719,7 +719,8 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     (`decision_mirror.by_key`), audited under the namespace, with `access: per_item`; a
     refused one answers as a key never written.
     """
-    if mirror := await decision_mirror.by_key(input.org, input.namespace, input.memory_key):
+    if found := await decision_mirror.by_key(input.org, input.namespace, input.memory_key):
+        mirror, _item = found
         out = await _memory_history(
             input.model_copy(update={"namespace": mirror}), audited_in=input.namespace
         )

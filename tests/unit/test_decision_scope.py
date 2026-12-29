@@ -28,6 +28,7 @@ from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core import per_item_scope, request_work
 from server.core.errors import OverloadedError
+from server.core.label_scope import ItemRef
 from server.core.per_item_scope import Items, Rows
 from server.knowledge.app import source_access
 from server.knowledge.app.document_state import HeadFacts
@@ -524,7 +525,8 @@ def check_plan(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     serves per-item content: whether it binds sources, the copies the caller's list admits,
     whether its registry or evidence read failed (`unread`) or its check of the copies did
     (`failed`), whether the request can be marked, and what the check saw and marked, and
-    whether each plan was prepared as private work."""
+    whether each plan was prepared as private work. `own_read`: the request is the caller's
+    own read under no audience (`source_access.serves_copies`)."""
     from server.core.diagnostics import codes_only
 
     world: dict[str, Any] = {
@@ -537,6 +539,7 @@ def check_plan(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
         "checks_rows": [],
         "marks": 0,
         "private": [],
+        "own_read": True,
     }
 
     async def prepare(org: str, namespaces: list[str], **_: Any) -> Any:
@@ -561,6 +564,9 @@ def check_plan(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     monkeypatch.setattr(decision_mirror.source_access, "prepare", prepare)
     monkeypatch.setattr(decision_mirror.source_documents, "admitted_copies", admitted_copies)
     monkeypatch.setattr(decision_mirror.request_work, "mark_mirrored", mark_mirrored)
+    monkeypatch.setattr(
+        decision_mirror.source_access, "serves_copies", lambda names: world["own_read"]
+    )
     per_item_scope.bind(SERVES)
     yield world
     per_item_scope.bind(per_item_scope.UNBOUND)
@@ -606,6 +612,21 @@ def test_the_request_is_marked_only_once_a_decision_is_admitted(check_plan: dict
     assert check_plan["marks"] == 1
 
 
+def test_each_decision_a_check_serves_is_noted_as_a_read_of_its_item(
+    check_plan: dict[str, Any],
+) -> None:
+    """Fails when a decision a check admits for a read that serves it leaves the run's
+    record without its governing item, so what the reader writes from it reaches readers
+    that item's list does not admit, or when a refused decision, or one a check only
+    counts, is noted."""
+    with request_work.collect_served() as served:
+        assert _admit(RECORDS, counting=True) == {"decision:aaaaaaaaaaaaaaaa~1111111111111111"}
+        assert _admit(REFUSED) == set()
+        assert served.items == set()
+        assert _admit(RECORDS) == {"decision:aaaaaaaaaaaaaaaa~1111111111111111"}
+    assert served.items == {ItemRef(MIRROR, ITEM)}
+
+
 def test_a_request_that_cannot_be_marked_is_admitted_none(check_plan: dict[str, Any]) -> None:
     """Fails when a decision is served where no answer can carry the mark: an unbound
     direct helper serves no mirror."""
@@ -613,20 +634,22 @@ def test_a_request_that_cannot_be_marked_is_admitted_none(check_plan: dict[str, 
     assert _admit(RECORDS) == set()
 
 
-@pytest.mark.parametrize("why", ["no_source", "unread", "failed", "serves_none"])
+@pytest.mark.parametrize("why", ["no_source", "unread", "failed", "serves_none", "audience"])
 def test_a_per_item_check_under_a_plan_that_serves_no_copy_or_fails_admits_none(
     check_plan: dict[str, Any], why: str
 ) -> None:
-    """Fails when a service token, an audience, a request of no per-item scope or a
-    failed read admits a decision."""
+    """Fails when a plan that binds no source, a request of no per-item scope, a read
+    other than the caller's own under no audience (a bot's under a group audience, served
+    copies through its bindings) or a failed read admits a decision."""
     check_plan["sources"] = why != "no_source"
     check_plan["unread"] = why == "unread"
     check_plan["failed"] = why == "failed"
+    check_plan["own_read"] = why != "audience"
     if why == "serves_none":
         per_item_scope.bind(per_item_scope.UNBOUND)
     assert _admit(RECORDS) == set()
     assert check_plan["marks"] == 0
-    assert check_plan["checks_rows"] == ([] if why == "serves_none" else [True])
+    assert check_plan["checks_rows"] == ([] if why in {"serves_none", "audience"} else [True])
 
 
 def test_no_plan_is_read_for_no_per_item_record(check_plan: dict[str, Any]) -> None:
@@ -634,16 +657,16 @@ def test_no_plan_is_read_for_no_per_item_record(check_plan: dict[str, Any]) -> N
     assert check_plan["asked"] == []
 
 
-@pytest.mark.parametrize("why", ["binds", "no_source", "serves_none"])
+@pytest.mark.parametrize("why", ["binds", "no_source", "serves_none", "audience"])
 def test_a_leg_reads_the_mirror_only_under_a_plan_that_binds_a_source(
     check_plan: dict[str, Any], monkeypatch: pytest.MonkeyPatch, why: str
 ) -> None:
-    """Fails when a listing's leg reads the mirror for a caller whose plan binds no source
-    or a request of no per-item scope, which is admitted to none, so a full read would cut
-    its page by rows it never sees; or when a leg reads past its bound, or checks a row of
-    no decision or one past the leg."""
-
+    """Fails when a listing's leg reads the mirror for a caller whose plan binds no source,
+    a request of no per-item scope or one under an audience, which is admitted to none, so
+    a full read would cut its page by rows it never sees; or when a leg reads past its
+    bound, or checks a row of no decision or one past the leg."""
     check_plan["sources"] = why != "no_source"
+    check_plan["own_read"] = why != "audience"
     if why == "serves_none":
         per_item_scope.bind(per_item_scope.UNBOUND)
 

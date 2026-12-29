@@ -1727,21 +1727,24 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   fold them in serves its own answer alone and names `item_decisions_dropped` in
   `degraded`. A page of parked precedents serves none of them.
 - **Writes drawn from them.** Each decision a read serves is noted as a read of its
-  governing item (`Admission.note_served`, through `request_work.note_served_item`), as a
-  read of the item's copy is: on `decision.precedents` once the answer is cut to its
-  `top_k`, and on the `search.query` memory section for each decision the fold admits. A
+  governing item (`request_work.note_served_item`), as a read of the item's copy is: on
+  `decision.precedents` once the answer is cut to its `top_k` (`Admission.note_served`),
+  on the `search.query` memory section for each decision the fold admits, and on the other
+  reads for each decision their check admits (`decision_mirror.admit`), a list's or a
+  timeline's before the answer is cut, as a search notes the copies it ranked. A
   later write of the reader is then attributed to that item (`labels.item_evidence`), so
   it is kept for its writer or stored for the readers every item's list admits, never for
   a reader of the namespace that list leaves out. The item alone is noted: noted as a
   namespace, the mirror would stand in place of the namespaces a `decision.precedents`
   answer names in the run's record (`run_reads.served_names`).
 - **The other reads.** They check each decision through `decision_mirror.admit`, which
-  plans the namespace's per-item reads (`source_access.prepare`) and admits a decision only
-  while the copy of the item it governs from is admitted for the caller. The check itself
-  marks nothing: the answer is marked as one that read a mirror
-  (`request_work.mark_mirrored`, which drops the store parts of `Server-Timing` and flags
-  an MCP answer `mirrored`) only once a decision is admitted. Every read made before that
-  runs as private work (`diagnostics.private_work`), counted in no part of
+  plans the namespace's per-item reads (`source_access.prepare`) and admits a decision
+  only while the copy of the item it governs from is admitted for the caller, and only for
+  a caller's own read under no audience (`source_access.serves_copies`), as precedents and
+  search do. The check itself marks nothing: the answer is marked as one that read a
+  mirror (`request_work.mark_mirrored`, which drops the store parts of `Server-Timing` and
+  flags an MCP answer `mirrored`) only once a decision is admitted. Every read made before
+  that runs as private work (`diagnostics.private_work`), counted in no part of
   `Server-Timing`: the plan, the mirror's rows and records a list or timeline reads, the
   record a key is checked by, and for an id its collection and its row or key in the
   mirror. So a refused or orphaned decision leaves the answer exactly as a key nobody
@@ -1755,15 +1758,17 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   collection, since the two stores never share a key. `memory.get` of one the collection
   misses, and `memory.history` of one before any read, so its cursor binds to one store,
   read the mirror's rows once the key's decision is admitted (`decision_mirror.by_key`).
-  `memory.get_by_id` reads a head where `namespace_for_id` answers; for a mirror decision,
-  which no grant reaches, it answers None, and `decision_mirror.collection_of_id` takes
-  the id's holders that `namespace_for_id` read in the same request
-  (`id_namespace.read_holders`, so they are read once), keeps the one mirror holding it
-  whose collection's live mirror it is (`mirrors.home_of`), authorizes viewer on that
-  collection as any holder of an id is reached (`id_namespace.one_reached_holder`, so a
-  soft-deleted collection or an unverified grant refuses) and admits the row, else
-  answers missing. `namespace_for_id` itself is unchanged, so an update, verify or
-  review by id answers a mirror decision as missing.
+  `memory.get` cites it only by a section of the item it governs from, at the address the
+  namespace serves the item's copy at (`decision_mirror.served_citation`), as a search
+  hit does. `memory.get_by_id` reads a head where `namespace_for_id` answers; for a mirror
+  decision, which no grant reaches, it answers None, and
+  `decision_mirror.collection_of_id` takes the id's holders that `namespace_for_id` read
+  in the same request (`id_namespace.read_holders`, so they are read once), keeps the one
+  mirror holding it whose collection's live mirror it is (`mirrors.home_of`), authorizes
+  viewer on that collection as any holder of an id is reached
+  (`id_namespace.one_reached_holder`, so a soft-deleted collection or an unverified grant
+  refuses) and admits the row, else answers missing. `namespace_for_id` itself is
+  unchanged, so an update, verify or review by id answers a mirror decision as missing.
 - **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at
   most) of the mirror's decisions that match the same filters, from the position its
   `mirror_cursor` carries, admits them in one batch and merges them newest first, the

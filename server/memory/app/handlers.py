@@ -1219,12 +1219,14 @@ async def _per_item_get(input: MemoryGetInput, fallback_at_once: bool) -> Memory
     """memory.get of a key the namespace holds no row at, for a read that serves per-item
     content: the namespace's per-item decision at the key, read in its mirror once the
     list of the item it governs from admits the caller (`decision_mirror.by_key`), audited
-    under the namespace, with `access: per_item` and no label view, which would name the
+    under the namespace, with `access: per_item`, no label view and a citation of that item
+    alone, at its address in the namespace (`served_citation`), since either would name the
     mirror; None for any other key and every refusal, which answers as the namespace's
     miss."""
-    mirror = await decision_mirror.by_key(input.org, input.namespace, input.memory_key)
-    if not mirror:
+    found = await decision_mirror.by_key(input.org, input.namespace, input.memory_key)
+    if found is None:
         return None
+    mirror, item = found
     in_mirror = input.model_copy(update={"namespace": mirror})
     identity, row = await _read_row(in_mirror, fallback_at_once)
     if row is None:
@@ -1233,6 +1235,9 @@ async def _per_item_get(input: MemoryGetInput, fallback_at_once: bool) -> Memory
     if not out.found:
         return None
     out.access, out.label = decision_mirror.PER_ITEM, None
+    out.source_resource_id = decision_mirror.served_citation(
+        out.source_resource_id, mirror, input.namespace, item
+    )
     return out
 
 
