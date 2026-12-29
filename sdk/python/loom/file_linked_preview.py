@@ -12,6 +12,7 @@ from loom import file_passages as passages
 from loom.file_passage_links import Link
 from loom.file_selection import (
     _EXCLUSION,
+    _ONE_LOCATION,
     _OTHER_INTENT,
     _OTHER_OWNER,
     LinkedPair,
@@ -30,7 +31,7 @@ def _questions(query: str) -> tuple[str, str] | None:
         or not query.endswith("?")
         or query.count("?") > 2
         or any(c in query for c in ("/", "\\", "=", "\x60"))
-        or re.search(r"\b(?:single|same|one|1) (?:[\w-]+ ){0,2}(?:files?|paths?)\b", query, re.I)
+        or _ONE_LOCATION.search(query)
         or passages._SEARCH_SCOPE.search(query)
         or _OTHER_INTENT.search(query)
         or _OTHER_OWNER.search(query)

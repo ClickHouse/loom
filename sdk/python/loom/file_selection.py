@@ -88,11 +88,15 @@ class FileSelection:
         if not isinstance(texts, Mapping):
             return ()
         preview = self._catalog_preview(query, sources, expected_commit)
-        return suggest(query.strip(), sources, preview, texts) if preview else ()
+        if not preview or not self.preview:
+            return ()
+        openings = {row["path"]: dict(row) for row in self.preview["results"]}
+        return suggest(query.strip(), sources, preview, texts, openings)
 
     def _catalog_preview(
         self, query: str, sources: SourceCatalog, expected_commit: str
     ) -> dict[str, str]:
+        from loom.file_preview_lines import _display_files
         from loom.file_sources import SourceCatalog, _digest
 
         if (
@@ -115,16 +119,13 @@ class FileSelection:
             return {}
         if self._request != (sources.catalog.org, _digest(query)):
             return {}
-        files = _checked_files(self._namespace, self.preview)
+        files = _display_files(
+            self._namespace, self.preview, expected_commit, org=sources.catalog.org
+        )
         if (
             not files
             or any(not p.endswith(sources.catalog.extension) for p in files)
             or not files.keys() <= {m.path for m in sources.catalog._modules}
-            or self.preview["as_of"]["commit"] != expected_commit
-            or any(
-                row.get("org", sources.catalog.org) != sources.catalog.org
-                for row in self.preview["results"]
-            )
         ):
             return {}
         return files
@@ -753,6 +754,7 @@ def _requested_count(query: str) -> tuple[str, str] | None:
     return requested
 
 
+_ONE_LOCATION = re.compile(r"\b(?:single|same|one|1) (?:[\w-]+ ){0,2}(?:files?|paths?)\b", re.I)
 _OTHER_INTENT = re.compile(
     r"\b(?:tests?|testing|fixtures?|examples?|docs?|documentation|guides?|tutorials?|manuals?)\b",
     re.I,

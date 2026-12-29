@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from math import log1p
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from loom import file_passage_terms as terms
 from loom import file_passages as passages
+from loom.file_preview_lines import _verified_opening
 from loom.file_selection import (
+    _ONE_LOCATION,
     _OTHER_INTENT,
     _OTHER_OWNER,
     _file_match,
@@ -55,13 +57,12 @@ class _Line(NamedTuple):
     weight: float
 
 
-def _lines(match: passages.Match, text: str, weights: dict[str, float]) -> tuple[int, ...]:
+def _lines(match: passages.Match, lines: list[str], weights: dict[str, float]) -> tuple[int, ...]:
     if not match.windows:
         return ()
     window = max(match.windows, key=match.windows.__getitem__)
     width = passages.SECTION_LINES
     start = window * width
-    lines = text.split("\n")
     options = []
     # Include one adjacent section on each side of a two-section passage.
     for i in range(max(0, start - width), min(len(lines), start + 3 * width)):
@@ -90,7 +91,11 @@ def _lines(match: passages.Match, text: str, weights: dict[str, float]) -> tuple
 
 
 def suggest(
-    query: str, sources: SourceCatalog, preview: dict[str, str], texts: Mapping[str, str]
+    query: str,
+    sources: SourceCatalog,
+    preview: dict[str, str],
+    texts: Mapping[str, str],
+    openings: dict[str, dict[str, Any]],
 ) -> tuple[tuple[str, tuple[int, ...]], ...]:
     context, _, question = query.rpartition(". ")
     if (
@@ -106,6 +111,7 @@ def suggest(
         or _OTHER_INTENT.search(query)
         or _OTHER_OWNER.search(query)
         or _file_match(query, preview)
+        or _ONE_LOCATION.search(query)
         or _requested_count(query)
         or _claimed(query, sources.catalog)
     ):
@@ -132,7 +138,10 @@ def suggest(
                 return ()
         except UnicodeEncodeError:
             return ()
-        numbers = _lines(match, source, weights)
+        lines = source.split("\n")
+        if match.path in openings and not _verified_opening(openings[match.path], lines):
+            return ()
+        numbers = _lines(match, lines, weights)
         if not numbers:
             return ()
         result.append((match.path, numbers))

@@ -246,8 +246,9 @@ and the server response unchanged.
 For one question, `choice.candidate_lines(question, sources=index,
 texts=texts, expected_commit=head)` compares the implementation hits
 with passages in the same catalog. Supply the text mapping used to build
-the catalog. The host checks each selected file against its digest before
-using the excerpt. A changed or missing file cancels the comparison.
+the catalog. The host checks each selected file against its digest and
+any opening lines from the preview. A mismatch or a missing file cancels
+the comparison.
 
 The result contains up to three `(path, line_numbers)` pairs. A path can
 come from outside the preview. Show the named lines with outer whitespace

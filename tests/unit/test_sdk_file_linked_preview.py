@@ -314,6 +314,8 @@ async def test_compare_rejects_changed_text_even_with_the_same_length(source: st
         _QUERY,
         _COMPARE.replace("Where", "Skip collect.py. Where"),
         _COMPARE.replace("Where", "Give me a single file. Where"),
+        "I need one file. " + _COMPARE,
+        "I want a single path. " + _COMPARE,
         _COMPARE.replace("Where", "Only consider one path. Where"),
         _COMPARE[:-1] + " in a single file?",
         _COMPARE.replace("Where", "Inspect only the first file. Where"),
@@ -385,4 +387,50 @@ async def test_compare_rejects_a_tie_at_the_last_display_slot() -> None:
     choice = await _choice(_COMPARE)
     assert not choice.candidate_lines(
         _COMPARE, sources=_catalog(text=files), texts=files, expected_commit=_HEAD
+    )
+
+
+async def test_candidate_opening_must_agree_with_the_catalog_text() -> None:
+    row = _row(_ORIGIN)
+    body = row["body"]
+    row["body"] = body.replace("parcel.handling_charge", "parcel.shipping_charge")
+    assert row["body"] != body and len(row["body"]) == len(body)
+    choice = await _choice(_COMPARE, results=[row, _row(_TARGET)])
+    assert not choice.candidate_lines(
+        _COMPARE, sources=_catalog(), texts=_FILES, expected_commit=_HEAD
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"as_of": {"status": "fresh", "commit": _HEAD, "org": "other"}},
+        {"as_of": {"status": "fresh", "commit": _HEAD, "namespace": "other"}},
+        {"results": [dict(_row(_ORIGIN), tier="overlay"), _row(_TARGET)]},
+        {"ambiguous": True},
+        {"has_more": True},
+        {"next_cursor": "opaque"},
+        {"abstain_code": "incomplete"},
+    ],
+)
+async def test_uncertain_preview_cannot_expand_a_catalog(overrides: dict[str, Any]) -> None:
+    class Blocked(dict[str, str]):
+        def __getitem__(self, path: str) -> str:
+            raise AssertionError(path)
+
+    choice = await _choice(_COMPARE, **overrides)
+    assert not choice.candidate_lines(
+        _COMPARE, sources=_catalog(), texts=ChainMap(Blocked(_FILES)), expected_commit=_HEAD
+    )
+    linked = await _choice(_QUERY, **overrides)
+    assert linked.linked_pair(_QUERY, sources=_catalog(), expected_commit=_HEAD) is None
+
+
+async def test_catalog_and_text_can_share_the_same_uncommitted_change() -> None:
+    edited = {**_FILES, _ORIGIN: _FILES[_ORIGIN].replace("handling_charge", "handling_amount")}
+    catalog = _catalog().catalog.with_sources(edited, expected_commit=_HEAD)
+    assert catalog
+    choice = await _choice(_COMPARE)
+    assert not choice.candidate_lines(
+        _COMPARE, sources=catalog, texts=edited, expected_commit=_HEAD
     )
