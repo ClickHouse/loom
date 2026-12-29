@@ -901,6 +901,51 @@ def test_ensure_puts_no_fence_and_a_move_puts_it_with_no_when(
     )
 
 
+class _Fenced:
+    """A cell's catalog: org tables, the excluded ones among them, and the fence already on
+    `memory_journal` (enabled) and `memory_shared` (disabled)."""
+
+    async def fetch(self, sql: str, *_a: Any) -> list[dict[str, Any]]:
+        if "pg_attribute" in sql:
+            names = ("answer_keys", "idempotency", "idempotency_fences", "memory_current")
+            names += ("memory_journal", "memory_shared", "orgs", "tenancy")
+            return [{"relname": name, "relkind": "r", "owned": True} for name in names]
+        return [
+            {"relname": "memory_journal", "tgname": "tenancy_fence", "enabled": "O"},
+            {"relname": "memory_shared", "tgname": "tenancy_fence", "enabled": "D"},
+        ]
+
+
+def test_a_move_puts_its_fence_on_the_guarded_and_idempotency_tables_and_drops_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    statements: list[tuple[str, str]] = []
+    busy = {"idempotency"}
+
+    async def _run(_c: Any, table: str, sqls: list[str], **_kw: Any) -> Any:
+        statements.extend((table, s) for s in sqls)
+        return cell_triggers.Outcome("busy" if table in busy else "applied")
+
+    monkeypatch.setattr(cell_triggers, "_run_ddl", _run)
+    left = asyncio.run(cell_triggers.put_fence(_Fenced()))
+    fence = cell_triggers.FENCE_TRIGGER
+    assert statements == [
+        ("idempotency", cell_triggers.create_statement("idempotency", fence)),
+        ("idempotency_fences", cell_triggers.create_statement("idempotency_fences", fence)),
+        ("memory_current", cell_triggers.create_statement("memory_current", fence)),
+        ("memory_shared", f'ALTER TABLE loom."memory_shared" ENABLE TRIGGER {fence}'),
+    ]
+    assert left == ["idempotency"]
+
+    statements.clear()
+    busy = {"memory_shared"}
+    assert asyncio.run(cell_triggers.drop_fence(_Fenced())) == ["memory_shared"]
+    assert statements == [
+        (t, f'DROP TRIGGER IF EXISTS {fence} ON loom."{t}"')
+        for t in ("memory_journal", "memory_shared")
+    ]
+
+
 def test_missing_names_an_edited_fence_function_and_no_absent_fence() -> None:
     class _Catalog:
         def transaction(self) -> Any:

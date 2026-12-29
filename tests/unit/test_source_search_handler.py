@@ -46,6 +46,8 @@ def world(monkeypatch):
         discovery_sources={},
         searched_sources={},
         left_out_sources={},
+        discovery_tags=lambda: [],
+        unpresented=lambda: [],
         counting=nullcontext,
     )
 

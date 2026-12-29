@@ -118,14 +118,13 @@ async def test_scoped_dropped_until_fleet_at_migration(monkeypatch: pytest.Monke
     asked: list[int] = []
     ready = {"now": False}
 
-    async def fleet_state(ch: Any, migration: int) -> bool:
+    async def fleet_state_cached(migration: int) -> bool:
         asked.append(migration)
         return ready["now"]
 
     recorded: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state_cached)
     monkeypatch.setattr(drops, "record_drop", lambda *a, **kw: recorded.append((*a, kw)))
-    instances._fleet.clear()
 
     def facts() -> list[dict[str, Any]]:
         return [
@@ -139,14 +138,12 @@ async def test_scoped_dropped_until_fleet_at_migration(monkeypatch: pytest.Monke
     assert [f["key"] for f in state.extracted_facts] == ["a"]
     assert recorded == [("o", "n", "extract.scope", "fleet_not_ready", {"n": 2})]
     assert asked == [fact_scope.SCOPE_MIGRATION]
-    # Once every replica runs the migration (read again after the cache's 30 s), stamped.
-    instances._fleet.clear()
+    # Once every replica runs the migration, stamped.
     ready["now"] = True
     state = _state(extracted_facts=facts())
     await line_isolation.hold_scoped_until_fleet(state)
     assert [f["key"] for f in state.extracted_facts] == ["a", "b", "c"]
     # A capture with no scoped fact reads no fleet.
-    instances._fleet.clear()
     asked.clear()
     await line_isolation.hold_scoped_until_fleet(_state(extracted_facts=facts()[:1]))
     assert asked == []

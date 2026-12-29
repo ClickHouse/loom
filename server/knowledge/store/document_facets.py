@@ -38,6 +38,7 @@ from server.knowledge.domain.item_links import (
     ItemRef,
     Writer,
 )
+from server.knowledge.store.source_candidates import coarse_filter
 
 # Every column of loom.document_facets, in schema order.
 COLUMNS: Final = (
@@ -342,6 +343,7 @@ async def mirror_groups(
     mirrors: Sequence[str],
     source_tags: Sequence[str],
     coarse: Sequence[str] | None,
+    observed_tags: Sequence[str] = (),
     timeout_s: float,
     ch: _CHClient | None = None,
 ) -> AsyncGenerator[MirrorGroup, None]:
@@ -354,7 +356,8 @@ async def mirror_groups(
     group is one stored list, its `checked_at` included: a worker's list admits only
     while read within its source's bound, so lists of the same readers read at other
     times are judged apart. `coarse`, outside the Postgres authority, keeps the copies
-    whose stored keys may admit the reader."""
+    whose stored keys may admit the reader, and those tagged with one of `observed_tags`
+    (`source_candidates.coarse_filter`)."""
     terms = [
         "org = {org:String}",
         "namespace IN {mirrors:Array(String)}",
@@ -363,8 +366,7 @@ async def mirror_groups(
     ]
     bound = {**params, "mirrors": list(mirrors), "source_tags": list(source_tags)}
     if coarse is not None:
-        terms.append("hasAny(access_keys, {acl_keys:Array(String)})")
-        bound["acl_keys"] = list(coarse)
+        terms.append(coarse_filter(bound, coarse, observed_tags))
     rows = stream_rows(
         ch or _default_client(),
         f"SELECT namespace, {MIRROR_SID_SQL} AS sid, cityHash64(access_json) AS list_hash, "

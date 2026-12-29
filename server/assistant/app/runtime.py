@@ -789,7 +789,7 @@ async def _mirror_admission(org: str, namespaces: Sequence[str]) -> bool:
         return False  # mirror reads require authenticated serving
     set_query_tag("assistant.mirror.admission")
     try:
-        sources = await source_access.has_active_mirrored_sources(org, namespaces)
+        sources = await source_access.has_active_per_item_sources(org, namespaces)
     except Exception:  # noqa: BLE001 — unknown admission must never become an ordinary answer
         request_work.mark_mirrored()
         with private_work():

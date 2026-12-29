@@ -52,10 +52,11 @@ clickhouse:
 # `host` set the chart sets LOOM_STORAGE_AUTHORITY=postgres and connects over
 # verify-full; the authority is chosen at first boot, so start on an empty ClickHouse.
 postgres:
-  # The direct endpoint, never a transaction pooler. "" = the ClickHouse authority.
-  # Both Secrets are required with it, and the names it renders (LOOM_STORAGE_AUTHORITY,
-  # LOOM_PG_DSN, LOOM_PG_DURABILITY, PGPASSWORD and the connection sizes below) are refused
-  # in env, extraEnv, secrets.extra and, as settings, settingsFile.
+  # The direct endpoint, never a transaction pooler. "" = the block sets no authority: the
+  # ClickHouse authority, unless the pods get LOOM_STORAGE_AUTHORITY elsewhere. Both Secrets
+  # are required with it, and the names it renders (LOOM_STORAGE_AUTHORITY, LOOM_PG_DSN,
+  # LOOM_PG_DURABILITY, PGPASSWORD and the connection sizes below) are refused in env,
+  # extraEnv, secrets.extra and, as settings, settingsFile.
   host: ""
   # 1 to 65535.
   port: 5432
@@ -700,16 +701,17 @@ transcriber:
 # The regional content embedder (docs/operations/kubernetes.md#content-embedder): an
 # open-source inference server on a GPU, serving one open-weights embedding model over the
 # OpenAI-compatible embeddings wire format, which content namespaces embed with under the
-# Postgres authority: it needs postgres.host. It batches the calls of every Loom pod and org
-# at once and keeps no state; the chart sets LOG_LEVEL=warn, which drops the server's
-# per-request info log line, and turns its spans off, so it logs no request. Only the
-# release's web and workers pods reach it, with secrets.contentEmbedderKey, and they get
-# LOOM_CONTENT_EMBEDDING_PROVIDER, _BASE_URL, _MODEL and _MAX_INPUT_TOKENS, and with previous
-# _PREVIOUS_MODEL and _PREVIOUS_BASE_URL. Its Service is plain HTTP: content of a restricted
-# namespace reaches it only once model_endpoint_insecure_allowed lists its host,
-# <release>-content-embedder (and -previous), with a reason. Off by default, so content
-# embeds with the embedding provider's prefix, until a model answers as well as the
-# provider's for less.
+# Postgres authority: it needs postgres.host, or LOOM_STORAGE_AUTHORITY=postgres in env,
+# extraEnv, settingsFile or, without secrets.existingSecret, secrets.extra. It batches the
+# calls of every Loom pod and org at once and keeps no state; the chart sets LOG_LEVEL=warn,
+# which drops the server's per-request info log line, and turns its spans off, so it logs no
+# request. Only the release's web and workers pods reach it, with
+# secrets.contentEmbedderKey, and they get LOOM_CONTENT_EMBEDDING_PROVIDER, _BASE_URL,
+# _MODEL and _MAX_INPUT_TOKENS, and with previous _PREVIOUS_MODEL and _PREVIOUS_BASE_URL.
+# Its Service is plain HTTP: content of a restricted namespace reaches it only once
+# model_endpoint_insecure_allowed lists its host, <release>-content-embedder (and
+# -previous), with a reason. Off by default, so content embeds with the embedding provider's
+# prefix, until a model answers as well as the provider's for less.
 contentEmbedder:
   enabled: false
   image:

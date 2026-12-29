@@ -268,6 +268,33 @@ async def test_a_pin_that_sends_back_the_rows_trace_keeps_the_class_and_the_grad
     assert _moved(before, after) == PIN_MOVES
 
 
+async def test_a_pin_that_sends_back_the_rows_source_and_names_a_class_keeps_the_grade(
+    store: MemoryStore,
+) -> None:
+    """The grade and the evidence are about the trace and the resource id, which the pin
+    stores as the row holds them: the class the request names changes neither."""
+    before = await _published(store, NOTES, "imported")
+    sent = {"source_trace": NOTES, "source_resource_id": "doc-1", "source_class": "external"}
+    await handle_memory_pin(_input(**sent))
+    after = _head(store)
+    assert _source(after) == (NOTES, "external", "doc-1")
+    assert (after["grounding"], after["evidence"]) == (CITED, CITATIONS)
+    assert _moved(before, after) == PIN_MOVES | {"source_class"}
+
+
+async def test_a_pin_that_sends_back_the_rows_trace_with_another_resource_id_stores_no_grade(
+    store: MemoryStore,
+) -> None:
+    """The trace sent back names no other, so the class is the stored one; the grade and
+    the evidence are about the resource the pin replaces."""
+    before = await _published(store, NOTES, "imported")
+    await handle_memory_pin(_input(source_trace=NOTES, source_resource_id="doc-2"))
+    after = _head(store)
+    assert _source(after) == (NOTES, "imported", "doc-2")
+    assert (after["grounding"], after["evidence"]) == ("", "")
+    assert _moved(before, after) == PIN_MOVES | {"source_resource_id", "grounding", "evidence"}
+
+
 @pytest.mark.parametrize(
     ("named", "source"),
     [

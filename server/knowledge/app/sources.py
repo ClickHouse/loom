@@ -2745,14 +2745,19 @@ def _fill_governance(
             entry.sync.reason = controls_domain.RULES_UNREADABLE
 
 
+# Why `disclosure_unread` is noted for a controls row that was read.
+_UNWRITTEN_DISCLOSURE: Final = "a stored value this build does not write"
+
+
 async def _fill_disclosure(
     org: str, namespace: str, found: list[KnowledgeSource], entries: list[Any]
 ) -> None:
     """The `disclosure` option of each mirrored source, from its stored controls
-    (`controls_domain.disclosure_of`): a mirrored source has no governance view to fill
-    the field from, and it is the one access that stores the option. One statement,
+    (`controls_domain.stored_disclosure`): a mirrored source has no governance view to
+    fill the field from, and it is the one access that stores the option. One statement,
     whatever the count, and none with no mirrored source. A failed read answers `off` for
-    each, never the default, which allows disclosure, and is noted in `degraded`."""
+    each, never the default, which allows disclosure, and is noted in `degraded`; so is a
+    stored value this build does not write, whose `off` is not the source's choice."""
     mirrored = [
         (src, entry)
         for src, entry in zip(found, entries, strict=True)
@@ -2768,7 +2773,10 @@ async def _fill_disclosure(
             entry.disclosure = "off"
         return
     for src, entry in mirrored:
-        entry.disclosure = controls_domain.disclosure_of(rows.get(src.name), src.source_id)
+        stored = controls_domain.stored_disclosure(rows.get(src.name), src.source_id)
+        if stored is None:
+            degradations.partial("knowledge.source", "disclosure_unread", _UNWRITTEN_DISCLOSURE)
+        entry.disclosure = stored or "off"
 
 
 async def _fill_controls(
@@ -3107,15 +3115,16 @@ async def _fill_overlaps(
 ) -> None:
     """Inspect's `duplicate_reason`, `covered` and `overlaps` of `src`, to a caller shown
     its details: the items a connected source of a kind that covers left to a central copy
-    at its last complete turn, None before such a turn counted them, and the items each
-    other registration of its upstream also holds (`overlap.shown`), from the sync state
-    its turns write them to: the namespace row's `detail`, or a mirrored source's own row
-    under its namespace's mirror. A count describes copies of both registrations, so a
-    shared source whose copies are read per item answers its overlaps only to a caller
-    shown a mirror's figures (`mirror_figures_shown`), from the row `side` holds, the
-    request's one read of the mirror (`_fill_inspected_coverage`). A connected source's
-    owner, who reads every copy of it, reads its row as that read does. A state that does
-    not read leaves them out and is noted."""
+    at its last complete turn, or an observed source to a collection-wide copy at its last
+    pass, None before such a turn counted them, and the items each other registration of
+    its upstream also holds (`overlap.shown`), from the sync state its turns write them
+    to: the namespace row's `detail`, or a mirrored or observed source's own row under its
+    namespace's mirror. A count describes copies of both registrations, so a shared source
+    whose copies are read per item, an observed one included, answers its counts only to
+    a caller shown a mirror's figures (`mirror_figures_shown`), from the row `side` holds,
+    the request's one read of the mirror (`_fill_inspected_coverage`). A connected
+    source's owner, who reads every copy of it, reads its row as that read does. A state
+    that does not read leaves them out and is noted."""
     if not details:
         return
     output.duplicate_reason = src.duplicate_reason
@@ -3126,13 +3135,13 @@ async def _fill_overlaps(
     if not (connected or (source_covering.central(src) and (figures or counts_shown(src)))):
         return
     try:
-        if src.access == domain.MIRRORED_ACCESS:
+        if src.access in domain.MIRROR_ACCESS:
             if not figures:
                 side = await _owner_mirror_side(src)
             if side.failed:
                 return  # `mirror_side` noted it
             detail = side.states.get(src.source_id, {})
-        if connected:
+        if connected or domain.is_observed(src):
             covered = detail.get(source_covering.COVERED_KEY)
             output.covered = covered if type(covered) is int else None
         output.overlaps = await overlap.shown(src, detail, figures=figures)
@@ -3888,8 +3897,8 @@ async def _acknowledged_add(
 
 async def _after_add(src: KnowledgeSource) -> None:
     """Once the add landed: its index starts, then a source stored with an acknowledgement
-    reads its readers again (`collection_wide_ack.recheck`, which fails nothing), so a
-    grant between the dry run and the write stamps it due."""
+    reads its readers again (`collection_wide_ack.recheck`), so a grant between the dry
+    run and the write stamps it due."""
     catalog_admin.start_index(src)
     await collection_wide_ack.recheck(src)
 

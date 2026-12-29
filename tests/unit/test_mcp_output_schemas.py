@@ -73,7 +73,8 @@ def test_the_output_schema_keeps_the_nulls_its_model_allows() -> None:
     """A deferred item's `found` is null, which a schema folding `bool | None` to `bool`
     would refuse; a field named `required` is a field, not the keyword. A null, empty or
     false default and `additionalProperties: true` say nothing a client would not assume,
-    and go; a continuation takes no key but `tool`, `op` and `arguments`."""
+    and go, as does the title a model generates, from every op's schema; a continuation
+    takes no key but `tool`, `op` and `arguments`."""
     schema = structured_output_schema(KnowledgeGetOutput)
     deferred = FetchItemOut(found=None, source_uri="docs/later.md", deferred=True)
     jsonschema.validate({"found": True, "items": [deferred.model_dump(mode="json")]}, schema)
@@ -87,6 +88,7 @@ def test_the_output_schema_keeps_the_nulls_its_model_allows() -> None:
         defaults = _keyword(shaped, "default")
         assert not [d for d in defaults if d is None or d is False or d in ("", "-")], op.name
         assert True not in _keyword(shaped, "additionalProperties"), op.name
+        assert _keyword(shaped, "title") == [], op.name
     cut = {"next": {"tool": "loom_fetch", "arguments": {}, "extra": 1}}
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate({"found": True, "cut": cut}, schema)

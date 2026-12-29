@@ -432,6 +432,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     and Health → Sources says the server does not filter by state yet. N-1 refuses the
     cursor of a filtered page N wrote, so a client paging a filtered list across replicas
     starts again; N reads N-1's, which binds no filter. Nothing is stored.
+    `knowledge.source.list_org`'s `rows: "duplicates"` and `knowledge.source.consolidate`
+    are N's alone: N-1 refuses the value as unknown (422) and the op as `UNKNOWN_OP`, so
+    the dashboard shows no Duplicates table and Consolidate… says the server does not
+    consolidate yet. A confirm's steps are idempotent, so one sent again to N after a
+    replica answered `UNKNOWN_OP` repeats none that finished. Each step a confirm runs is
+    recorded first as a `source_consolidation` evidence record, a kind N-1's
+    `loom reconcile` does not know: it refuses a run whose records hold one (exit 2), so a
+    restore after a consolidation is reconciled with N's.
+    `knowledge.source.worker_assign_preview`'s `losing_reach`, `losing_reach_truncated`
+    and `decisions` are absent from an N-1 answer, whose narrowing answers `readers` 0
+    and whose widening answers `readers` as the live grants on the namespace itself,
+    which N's CLI and dashboard show as people until every replica runs N; none decides
+    anything, and the switch's hash is the same on both.
     `memory.import`'s `valid_to` is a field of each entry, which an N-1 replica drops
     without naming it in `ignored_args`: it writes the entry with no end, so searches and
     the context served to a session keep serving it, and its answer carries no
@@ -25819,12 +25832,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       other way. Neither of these two counts the cut in `withheld`, so on the second the
       reply to a composite call with a part cut and another part failed gives `asker_note`
       nothing, where N's counts the cut. N reads a search part as held back for the
-      audience by its coverage alone. An N-1 build that counts the cut does so only for a
-      search part whose reason is `audience`. A search part that searched every leg and
-      withheld copies only for the audience answers `partial` with no reason, so beside
-      the cut such a build keeps the call's state where N gives the call's leg `audience`.
+      audience by its coverage alone. An N-1 build that counts the cut reads a search
+      part as held back for the audience only when its reason is `audience`. A search
+      part that searched every leg and withheld copies only for the audience answers
+      `partial` with no reason, so beside the cut such a build keeps the call's state
+      where N gives the call's leg `audience`.
       The N-1 build that reads that reason alone gives the leg `audience` where N keeps
-      the call's state in three cases. A source of the part is not current, is left to
+      the call's state in three cases: a source of the part is not current, is left to
       connect or is withheld by an admin; a copy was withheld for a reason other than the
       audience; or the audience cut the first leg the part did not search ahead of a leg
       that failed on its own. The N-1 build that reads the part's legs alone does so in
@@ -25978,9 +25992,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       person while N-1 serves. A copy's access list names its presenter set
       (`{"presenters": "<set id>", "unread": false}`), a key N-1's parser does not know:
       N-1 reads the list as unread and admits nobody to the copy, the closed side, and
-      N-1's sync pass skips an observed source. N's access check admits nobody by a
-      presenter set either, so the copies of an observed source answer no read on any
-      build. N-1 ignores both new tables and the three counts, which default to 0. A
+      N-1's sync pass skips an observed source. Only N reads observed copies: it admits a
+      copy to a reader its presenter set names while that reader's own presenter row is
+      fresh (`source_access.ReadPlan`) and adds `connect_to_read` notes, and N-1 does
+      neither. N-1 ignores both new tables and the three counts, which default to 0. A
       present N-1 answers writes its row without the counts, which read 0 until the next
       pass counts them, and starts it `presenting` without the rate check, so the next
       pass lists that person as any other presenter. The `listing_cadence_s` and
@@ -25994,10 +26009,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step for them, and nothing N-1 runs deletes a set row: once N serves again, file
       each such erasure again, which deletes them. Removing each observed source while N
       still serves deletes its listing rows, but not the sets, which are the mirror's.
-      `tests/unit/test_observed_domain.py` checks that the constant names the migration,
-      `tests/unit/test_observed_listing.py` that a turn lists nothing until every live
-      process runs it, and `tests/unit/test_access_list.py` that a list naming a set and
-      anything else reads unread; the mixed-version gate does not check this rule.
+      N's connected turn also leaves to an observed copy an item whose presenter set names
+      the source's owner while the owner's own presenter row there is fresh, and retires
+      the owner's connected copy of it (`source_covering._presented`). N-1's connected
+      turn counts no observed copy, so it fetches and stores the item again: while both
+      serve, their turns alternate between retiring and fetching the item, which spends
+      upstream requests through the owner's connection, and after an N turn the owner
+      reads the item only on N until an N-1 turn stores it again. An N-1 that runs the
+      listing pass covers nothing in it, so it stores the items a collection-wide source
+      holds in the observed source's own collection, fetching them through presenters'
+      accounts, and N's next pass retires those copies (`observed_listing._uncovered`).
+      N-1's `item_check.gone` reads no observed source, so N-1's label item upkeep stores
+      as gone a label set that holds an item a write noted from an observed copy on N, and
+      the worklist lists its rows as `label_item_gone` until N's walk finds the set back.
+      A `memory.delete_unreadable` of such a row that N-1 serves deletes it, at its
+      caller's request; one N serves answers `deleted: false`. No gate holds the rollout:
+      the cost is those requests and listings, and it ends once no N-1 replica serves.
+      After a rollback, a connected copy N retired stays missing until the source's next
+      connected turn stores it again, and the rows of such label sets are listed as gone
+      again. `tests/unit/test_observed_domain.py`
+      checks that the constant names the migration, `tests/unit/test_observed_listing.py`
+      that a turn lists nothing until every live process runs it,
+      `tests/unit/test_access_list.py` that a list naming a set and anything else reads
+      unread, and `tests/unit/test_source_covering.py` which observed copies a connected
+      turn leaves its items to; the mixed-version gate does not check this rule.
 
 1042. **An ingest pass of N-1 under ClickHouse alone writes without the entry's refresh
       lease** (`code_refresh:<org>/<namespace>`; no migration). N's `code_ingest` pass holds
@@ -26158,6 +26193,47 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       builds store the same rows, no operator step is needed, and a rollback needs none.
       `tests/unit/test_session_reach.py` checks N's side; the mixed-version gate does
       not check this rule.
+
+1047. **A GitHub source records each selected board as a container, and lists each
+      selected board at every turn of a pass** (no migration; no wire field added or
+      removed; a stored container entry and a board's state keep their shape). N records
+      each selected board as `board:<owner>/<number>` in the source's containers and names
+      it among the source's containers at the start of every turn; N-1 names only
+      repositories, so a turn N-1 runs drops every board entry. N's next turn adds back
+      each board it does not list as first seen, `ok` and never read, and each board it
+      lists as first seen with its listing's health. While both builds serve, a board that
+      keeps failing can read less behind than it is, and `sync.lagging_container`, the
+      behind gauge and `LoomSourceSyncBehind` name it only once N has run the source's
+      turns for the behind bound. N lists each selected board at every turn of a pass, and
+      at a turn a hint or a sync request starts a board whose last listing started at
+      least a sync interval before; N-1 lists at any turn a board whose last listing
+      started at least 900 seconds before. Both read and write the board's `tried_at`, so
+      neither build lists a board more often than its own rule, and a turn of N-1 after a
+      listing of N lists that board 900 seconds after it at the earliest. A failing board
+      marks no turn incomplete on N; N-1 records no board container at all. A rollback to
+      N-1 leaves the board entries until its first turn of each source drops them.
+      `tests/unit/test_github_boards_turn.py` checks that a turn ended early keeps a
+      board's entry and a deselected board's entry is dropped; the mixed-version gate does
+      not check this rule.
+
+1048. **A promotion pass of N-1 counts a proven query for the writer of its newest
+      version** (no migration). N's `live_promotion` pass counts each record of a
+      statement shape for the person whose answer kept it: the writer of the record's
+      earliest version under the `live.proven:` trace in `loom.memory_versions`, and the
+      writer of its newest version when the history holds no such version. N-1's pass
+      counts the writer of the newest version, which a `memory.pin` that restates the
+      record, or a `memory.update_by_id` that keeps its text, writes under the name of
+      whoever sent it. A code-only release leaves the workers with N-1's leader until it
+      stops (rule 6): until then a shape whose records another person pinned or revised
+      can be proposed with more people than ran it, and a shape whose records one person
+      pinned or revised can go without its draft. A draft N-1 wrote keeps the runs and
+      people N-1 counted, since a shape is proposed once, and an operation approved from
+      it carries them in its description until an admin edits the spec. N's first pass
+      over the source proposes a shape N-1 left, among the 20 with the most runs of the
+      shapes past the thresholds that hold a record a spec may copy and have no draft and
+      no operation. No stored row changes, so a rollback needs no step: N-1's pass counts
+      the newest versions' writers. `tests/unit/test_live_promotion_pass.py` checks N's
+      side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

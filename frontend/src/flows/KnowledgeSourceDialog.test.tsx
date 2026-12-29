@@ -2144,6 +2144,31 @@ describe("AddSourceDialog's Who reads", () => {
     expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
   });
 
+  it("offers Observed only where the check's paths hold the observed offer, and adds it as observed", async () => {
+    const observed = [
+      { access: "namespace", needs_ack: true, word: "" },
+      { access: "observed", needs_ack: false, word: "person_listing" },
+    ];
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun
+        ? answer(true, { paths: observed })
+        : answer(false, { access_rule: { ...SHARED_RULE, reader_policy: "presenters_listed" } }),
+    );
+    const onAdded = renderAdd();
+    await fill();
+    await check();
+    const group = screen.getByRole("radiogroup", { name: "Who reads" });
+    expect(within(group).getAllByRole("radio").map((r) => r.getAttribute("aria-label"))).toEqual([
+      "Collection-wide",
+      "Observed",
+    ]);
+    fireEvent.click(screen.getByRole("radio", { name: "Observed" }));
+    expect(screen.queryByRole("checkbox", { name: ACK })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(sentBody(1)).toMatchObject({ access: "observed", dry_run: false });
+  });
+
   it("adds a per-item pick with no second check and no acknowledgement", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
       dryRun ? answer(true, { paths: BOTH }) : answer(false, { access_rule: PER_ITEM_RULE }),
