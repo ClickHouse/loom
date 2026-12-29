@@ -285,42 +285,31 @@ async def test_a_collection_only_the_public_reads_counts_as_unread_while_off(
 ) -> None:
     """Fails when a collection whose only reader grant is to the public is taken as read
     while the org's public grants are off: a user erasure's status would leave its syncing
-    sources out of the ones no one reads."""
-    _public_holds(monkeypatch, {"col-docs": 1, "col-team": 1})
+    sources out of the ones no one reads. The count leaves the public out in its statement,
+    not from a cached map that can lag another replica's change."""
+    asked: list[bool] = []
 
-    async def reader_counts(org: str, names: list[str], **_: Any) -> dict[str, int]:
-        return {"col-docs": 1, "col-team": 2}
+    async def reader_counts(org: str, names: list[str], *, public: bool = True) -> dict[str, int]:
+        asked.append(public)
+        return {"col-docs": int(public), "col-team": 1 + int(public)}
 
     monkeypatch.setattr(grants_repo, "reader_counts", reader_counts)
     lineages = {"col-docs": ["col-docs"], "col-team": ["col-team"]}
     assert await app_grants.collections_without_reader(ORG, lineages) == {"col-docs"}
     await _set(True)
     assert await app_grants.collections_without_reader(ORG, lineages) == set()
-
-
-async def test_a_public_row_that_grants_nothing_leaves_the_reader_count_alone(
-    switches: _Switches, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a revoked or pending public row, which the public's map holds at rank 0,
-    takes away a live reader's count while the org's public grants are off, or reads the
-    switch at all."""
-    _public_holds(monkeypatch, {"col-docs": 0})
-
-    async def reader_counts(org: str, names: list[str], **_: Any) -> dict[str, int]:
-        return {"col-docs": 1}
-
-    monkeypatch.setattr(grants_repo, "reader_counts", reader_counts)
-    assert await app_grants.collections_without_reader(ORG, {"col-docs": ["col-docs"]}) == set()
-    assert switches.reads == []
+    assert asked == [False, True]
 
 
 @pytest.mark.sharing_loads
 async def test_a_label_rule_decides_no_removal_on_an_unread_switch(
     switches: _Switches, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the org facts a label removal rule reads take an unread switch as off:
-    every removal entry under `public` would lapse while the grants may still serve, and a
-    declassify or a write's label would act on it."""
+    """Fails when the org facts a label removal rule reads take an unread switch as off
+    for a caller that acts on them: every removal entry under `public` would lapse while
+    the grants may still serve, and a declassify or a write's label would act on it. A read
+    that hides the rows of a lapsed entry takes it as off, the narrower answer, and keeps
+    the failure noted."""
     await _set(True)
     _tree(monkeypatch, {"col-docs": ""})
     _public_holds(monkeypatch, {"col-docs": grant_rank("viewer")})
@@ -335,6 +324,17 @@ async def test_a_label_rule_decides_no_removal_on_an_unread_switch(
     switches.down = True
     with pytest.raises(namespace_labels.LabelStateUnavailable):
         await namespace_labels._grant_primitives(ORG, ["col-docs"])
+
+    async def incarnations(org: str, names: Any) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(namespace_labels, "_incarnations", incarnations)
+    with pytest.raises(namespace_labels.LabelStateUnavailable):
+        await namespace_labels.primitives(ORG, ["col-docs"])
+    read, noted = await fail_closed.noting_failures(
+        namespace_labels.primitives(ORG, ["col-docs"], unread_refuses=False)
+    )
+    assert (read.public_direct, noted) == (frozenset(), True)
 
 
 async def test_a_gather_closes_the_reads_it_never_started() -> None:

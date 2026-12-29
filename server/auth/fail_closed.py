@@ -9,13 +9,12 @@ or an outage of those reads would leave the SLOs green.
 from __future__ import annotations
 
 import functools
-import inspect
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextvars import ContextVar
 from typing import Any
 
 from server.core import request_work
-from server.core.background import bounded_gather
+from server.core.background import bounded_gather, close_unstarted
 
 # Kept in `request_work`, so a read below the auth layer notes a failure too
 # (`request_work.note_unreadable`, which `public_grants.serves` calls).
@@ -121,9 +120,7 @@ async def gather_noted[T](limit: int, aws: Iterable[Awaitable[T]]) -> list[T]:
     try:
         done = await bounded_gather(limit, map(run, pending))
     finally:
-        for aw in pending:
-            if inspect.iscoroutine(aw) and inspect.getcoroutinestate(aw) == inspect.CORO_CREATED:
-                aw.close()
+        close_unstarted(pending)
     if any(noted for _, noted in done):
         note_unreadable()
     return [result for result, _ in done]

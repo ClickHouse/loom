@@ -883,21 +883,25 @@ async def member_count(
 
 
 async def reader_counts(
-    org: str, namespaces: list[str], *, ch: _CHClient | None = None
+    org: str, namespaces: list[str], *, public: bool = True, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """For each of `namespaces` that holds one, its live, active grants whose subject is not
-    a service account: a person, everyone, a group or an agent. A namespace with none has
-    no entry. The sum over a lineage is zero exactly when `member_count` answers (0, 0).
-    One statement for the names one parameter carries (`ch_params`), and one more for
-    each further such list."""
+    a service account: a person, everyone, a group or an agent, and the public unless
+    `public` is false, as while the org's public grants are off. A namespace with none has
+    no entry. With `public`, the sum over a lineage is zero exactly when `member_count`
+    answers (0, 0). One statement for the names one parameter carries (`ch_params`), and
+    one more for each further such list."""
     if pg.enabled():
         found = await pg.fetch_rows(
             "SELECT namespace, count(*) AS readers FROM loom.namespace_grants"
             f" WHERE org = $1 AND namespace = ANY($2::text[]) AND {LIVE_GRANT}"
-            " AND NOT starts_with(lower(subject), $3) GROUP BY namespace",
+            " AND NOT starts_with(lower(subject), $3)"
+            " AND ($4::boolean OR lower(subject) <> $5) GROUP BY namespace",
             org,
             namespaces,
             SERVICE_ACCOUNT,
+            public,
+            PUBLIC,
         )
         return {str(r["namespace"]): int(r["readers"]) for r in found}
     client = ch or _default_client()
@@ -907,8 +911,15 @@ async def reader_counts(
             "SELECT namespace, count() AS readers FROM loom.namespace_grants FINAL "
             "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
             f"AND {LIVE_GRANT} AND NOT startsWith(lowerUTF8(subject), {{sa:String}}) "
+            "AND ({public:Bool} OR lowerUTF8(subject) != {pub:String}) "
             "GROUP BY namespace",
-            params={"org": org, "names": names, "sa": SERVICE_ACCOUNT},
+            params={
+                "org": org,
+                "names": names,
+                "sa": SERVICE_ACCOUNT,
+                "public": public,
+                "pub": PUBLIC,
+            },
         )
         counts.update((str(r["namespace"]), int(r["readers"])) for r in rows)
     return counts

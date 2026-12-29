@@ -50,6 +50,10 @@ def ch() -> LocalCH:
         *(_grant(namespace, *row[:3]) for namespace, row in _GRANTS.items()),
         # Another organization's person on the same name reads nothing here.
         _grant("col-service", "user:dana", "active", False).replace(f"'{ORG}'", "'globex'"),
+        # The public reads only while the org's public grants are on.
+        _grant("col-public", "public", "active", False),
+        _grant("col-public-and-dana", "Public", "active", False),
+        _grant("col-public-and-dana", "user:dana", "active", False),
     )
 
 
@@ -104,3 +108,15 @@ async def test_more_names_than_one_parameter_carries_are_read_in_lists_that_fit(
     assert len(asked) > 1
     assert [name for some in asked for name in some] == names
     assert counts == {some[-1]: at for at, some in enumerate(asked, start=1)}
+
+
+@pytest.mark.asyncio
+async def test_the_public_counts_only_while_asked_for(ch: LocalCH) -> None:
+    """Fails when a grant to the public counts as a reader while the org's public grants
+    are off (`public=False`), in any case, or a person beside it stops counting."""
+    names = ["col-public", "col-public-and-dana"]
+    assert await grants.reader_counts(ORG, names, ch=ch) == {
+        "col-public": 1,
+        "col-public-and-dana": 2,
+    }
+    assert await grants.reader_counts(ORG, names, public=False, ch=ch) == {"col-public-and-dana": 1}
