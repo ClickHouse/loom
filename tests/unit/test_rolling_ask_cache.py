@@ -6,9 +6,9 @@ its copies, and a passage whose document row or source window is not read count 
 a copy; the same ask over another document's passage, or over a worker-fed copy of a
 source whose terms bound nothing, is cached and kept as before. A search marks its hits
 from their rows alone and reads no source; the ask reads the windows of the sources
-behind the copies only those windows decide, once per source: each the source a copy's
-address names, registered in the hit's namespace whichever row stores it, read whether
-it is active or removed."""
+behind the copies only those windows decide, once per source: each the active source a
+copy's address names, registered in the hit's namespace whichever row stores it; a copy
+of a removed source is under the default window."""
 
 from __future__ import annotations
 
@@ -21,8 +21,12 @@ import pytest
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import hit_documents, source_windows
 from server.knowledge.domain.assigned_source import assigned_uri
-from server.knowledge.domain.rolling import Rolling, marked, unresolved_at
-from server.knowledge.domain.sources import KnowledgeSource, mirror_uri_suffix
+from server.knowledge.domain.contract_choice import terms_json
+from server.knowledge.domain.rolling import DEFAULT_DAYS, Rolling, marked, unresolved_at
+from server.knowledge.domain.source_contract import Terms
+from server.knowledge.domain.sources import REMOVAL_MARK, KnowledgeSource, mirror_uri_suffix
+from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import sources as sources_store
 from server.memory.app.ask.context_blocks import AskBlock
 from server.settings import settings
 from tests.unit.model_cache_fake import CacheTables, settle
@@ -48,6 +52,7 @@ THREADS, MAIL = (
 WORKER = assigned_uri(THREADS.source_id, "conv-1")
 WORKER_UNSTAMPED = {"source_kind": "mcp", "source_name": "threads"}
 BOUNDED = Rolling(7, True, worker_fed=True)
+BOUND = Terms("bounded", 7)  # the terms whose window is BOUNDED
 
 
 class _Windows:
@@ -328,18 +333,18 @@ async def test_an_ask_judges_a_mirrored_copy_by_its_sources_window(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("held", "window", "rolls"),
-    [("removed", BOUNDED, True), ("removed", None, False), ("name-taken", None, True)],
+    ("held", "window"),
+    [("removed", BOUNDED), ("removed", None), ("name-taken", None)],
 )
-async def test_a_copy_of_a_removed_source_is_judged_by_the_source_its_address_names(
-    monkeypatch: pytest.MonkeyPatch, held: str, window: Rolling | None, rolls: bool
+async def test_a_copy_whose_writer_is_not_active_is_under_the_default_window(
+    monkeypatch: pytest.MonkeyPatch, held: str, window: Rolling | None
 ) -> None:
-    """Fails when the source of an unstamped copy at a worker-fed source's addresses is
-    read among the active sources of its name: between the source's removal and the purge
-    of its copies the copy would read as no rolling source's, and once another source took
-    the name, as that one's. The source the address names is read whether active or
-    removed, and its terms decide; a copy whose source is not found is under the default
-    window."""
+    """Fails when the writer of an unstamped copy at a worker-fed source's addresses is
+    read among the active sources of its name, so that once another source took the name
+    the copy reads as that one's, or when a removed writer found by the id decides:
+    removal blanks its card, so its window reads as its declared terms alone, and the
+    copy, served until it is purged, would read as no rolling source's. A copy whose
+    active writer is not found is under the default window, and no window is read."""
     windows = _Windows(monkeypatch)
     windows.window = window
     if held == "removed":
@@ -348,8 +353,53 @@ async def test_a_copy_of_a_removed_source_is_judged_by_the_source_its_address_na
         windows.registry = [dataclasses.replace(MAIL, name=THREADS.name)]
     hits = _page(monkeypatch, {WORKER: WORKER_UNSTAMPED})
     await hit_documents.fill("o", hits)
-    assert await hit_documents.any_rolling("o", hits) is rolls
+    assert await hit_documents.any_rolling("o", hits) is True
     assert windows.sources == [[THREADS.source_id]] and windows.named == []
+    assert windows.reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_removed_source_whose_card_was_blanked_leaves_its_copies_rolling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a removed mail source decides its copies' window: its card's terms bound
+    its copies, and removal blanks the card and keeps the sync state with the removal's
+    mark, so its window, read for real (`windows`), is that of its declared terms alone,
+    none. Its copy, still served until it is purged, is under the default window, and
+    neither its sync state nor its card is read for it."""
+    removed = dataclasses.replace(MAIL, active=False)
+    detail = {REMOVAL_MARK: {"source_id": MAIL.source_id, "at": "2030-01-01T00:00:00+00:00"}}
+    card = {**catalog_store.blank_changes(), "terms_override": json.dumps(terms_json(BOUND))}
+    reads: list[str] = []
+
+    async def latest_by_id(org: str, ids: Any) -> list[KnowledgeSource]:
+        return [removed] if MAIL.source_id in ids else []
+
+    async def read_states_across(srcs: Any, **_: Any) -> dict[tuple[str, str, str], Any]:
+        reads.append("states")
+        return {key: {"state_value": "", "detail": json.dumps(detail)} for key in srcs}
+
+    async def read_cards(org: str, keys: Any) -> dict[tuple[str, str, str], Any]:
+        reads.append("cards")
+        return {tuple(key): card for key in keys}
+
+    monkeypatch.setattr(sources_store, "latest_by_id", latest_by_id)
+    monkeypatch.setattr(sources_store, "read_states_across", read_states_across)
+    monkeypatch.setattr(catalog_store, "read_cards", read_cards)
+    assert await source_windows.windows([MAIL]) == {MAIL.source_id: BOUNDED}
+    card.update(catalog_store.blank_changes())  # what the removal writes
+    assert await source_windows.windows([removed]) == {MAIL.source_id: None}
+    reads.clear()
+    copy, meta = (
+        assigned_uri(MAIL.source_id, "msg-1"),
+        {"source_kind": "mcp", "source_name": "mail"},
+    )
+    found = await source_windows.resolve_rolling("o", {copy: ("ns", copy, meta)})
+    assert found == {copy: Rolling(DEFAULT_DAYS, True)}
+    hits = _page(monkeypatch, {copy: meta})
+    await hit_documents.fill("o", hits)
+    assert await hit_documents.any_rolling("o", hits) is True
+    assert reads == []
 
 
 def test_a_row_marks_a_drive_copy_and_leaves_a_worker_fed_one_to_its_window() -> None:

@@ -239,8 +239,8 @@ async def copy_window_ends(org: str, copies: Collection[CitedCopy]) -> dict[Cite
     range judges (one mined before mining was turned on, the backfill's revision 0 on an
     edge written before then, or one whose range was dropped once its decisions were
     stamped), has none. One registry read for each source named, one read of the
-    worker-fed ones' sync states and one of their cards, then one read of its ranges for
-    each source under a window; a failed read raises."""
+    worker-fed ones' sync states per namespace on ClickHouse and one of their cards, then
+    one read of its ranges for each source under a window; a failed read raises."""
     by_source: dict[tuple[str, str], set[CitedCopy]] = {}
     for copy in copies:
         if copy[1]:

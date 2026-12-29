@@ -152,11 +152,11 @@ under its window, or a worker-fed source whose terms in force bound its copies; 
 worker-fed source's addresses is judged by those terms whether or not it carries the
 rolling stamp. A document of a source whose terms attestation keeps no window is pinned,
 one copied while the source rolled included. A Drive copy, or a copy at a worker-fed
-source's addresses, whose source Loom cannot find is refused under the default window of
-28 days. A pin kept from the revision the publish edits is not read again: one taken
-before its source began rolling holds a digest and no copy, and drifts when the text
-changes. A suite's covered addresses (`source_uris`) are no pins, and may cover a rolling
-source's documents
+source's addresses, whose source was removed or cannot be found is refused under the
+default window of 28 days. A pin kept from the revision the publish edits is not read
+again: one taken before its source began rolling holds a digest and no copy, and drifts
+when the text changes. A suite's covered addresses (`source_uris`) are no pins, and may
+cover a rolling source's documents
 ([rolling Drive sources](knowledge.md#rolling-drive-sources)).
 
 ## Maintain a suite from a file

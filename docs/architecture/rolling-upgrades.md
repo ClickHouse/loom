@@ -27176,13 +27176,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       again by the worker's next put. A copy N-1 writes carries no rolling stamp, as does
       one written before the source's terms bound its copies: N judges a suite pin of a
       copy, and `loom decisions extract` of one, by the window of the source that wrote it
-      whatever its stamp, reading the source a copy's address names whether it is active
-      or removed, and puts a copy whose source it does not find under the default window.
+      whatever its stamp, reading the active source a copy's address names, and puts a
+      copy whose source it does not find, a removed source's included, under the default
+      window.
       N-1 reads no window for a worker-fed source and publishes such a pin and mines such
       a copy, and its `loom decisions extract` refuses a copy stamped while its source's
       terms bound its copies once they bind none, which N mines. N also counts such an
-      unstamped copy as rolling while its source's terms bound its copies, reading the
-      source's window only where text derived from the copy would be kept and never on a
+      unstamped copy as rolling while its source's terms bound its copies or once its
+      source is removed, reading the source's window only where text derived from the
+      copy would be kept and never on a
       search, so an ask over one skips the response cache and stores no precedent, the
       curator drafts nothing from one and the restatement search of a decision mined from
       one stores no statement. N-1 still judges a copy by its stamp and kind alone, so an

@@ -780,23 +780,23 @@ async def extract_document(
     `may_write` is asked before each candidate's or row's writes (the sync worker: its
     pass is not stopped and it holds the source's lease); each such unit runs whole, held
     in `writes` (a fresh set when none is given) for `finish_writes`. A copy of a rolling
-    source (`document_reads.rolling_window`) is refused before any chunk read or model
-    call, a dry run too, unless `rolling_copy` is the copy as the decision mining worker
-    recorded it, so its decisions are purged with the copy's window: a copy written again
-    since waits (`document_revised`), and each decision resting on it carries the end of
-    its window, or an earlier one (`_window_tags`). The worker sends `mined_for`, the
-    source it mines and the window its turn read, which judges the copy with no read. So
-    is a Slack copy whose channel's members were not told that a model reads it
-    (`mining_notice.copy_mining_hold`), unless `notice_checked`: the mining worker left
-    such copies out already. A document of an
-    access mirror is mined into the mirror under its list origin's scope, once every live
-    server runs the scope gate (`_per_item_refusal`, which refuses it before then and with
-    `--repo` or `--into`), and only for a source that may mine (`copy_refusal`, which
-    refuses a copy of a person's connected account before any chunk read, a dry run's
-    too). One whose decisions cannot take the label derived from it
-    (`_label`) is refused before any chunk read. One written again while the run
-    read it waits (`_moved`). `compare_again` names decisions of the document a mining of
-    another link scope asked to compare again (`ExtractSource.compare_again`)."""
+    source is refused before any chunk read or model call, a dry run too, unless
+    `rolling_copy` is the copy as the decision mining worker recorded it, so its decisions
+    are purged with the copy's window: a copy written again since waits
+    (`document_revised`), and each decision resting on it carries the end of its window,
+    or an earlier one (`_window_tags`). So is a Slack copy whose channel's members were
+    not told that a model reads it (`mining_notice.copy_mining_hold`), unless
+    `notice_checked`: the mining worker left such copies out already. Whether a copy is a
+    rolling source's is read (`document_reads.rolling_window`) unless the worker sends
+    `mined_for`, the source it mines and the window its turn read, which judge the copy
+    with no read. A document of an access mirror is mined into the mirror under its list
+    origin's scope, once every live server runs the scope gate (`_per_item_refusal`,
+    which refuses it before then and with `--repo` or `--into`), and only for a source
+    that may mine (`copy_refusal`, which refuses a copy of a person's connected account
+    before any chunk read, a dry run's too). One whose decisions cannot take the label
+    derived from it (`_label`) is refused before any chunk read. One written again while
+    the run read it waits (`_moved`). `compare_again` names decisions of the document a
+    mining of another link scope asked to compare again (`ExtractSource.compare_again`)."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
     from server.knowledge.app.document_reads import document_chunks, ordinary_read
     from server.knowledge.app.mining_notice import copy_mining_hold, copy_refusal

@@ -8,11 +8,16 @@ its terms, and every caller splits the two kinds of source alike (`split`). The 
 and cards are decision reads at sequential consistency: a caller decides on the latest
 ones, whichever replica wrote them.
 
-A copy's window (`resolve_rolling`) is read from the source that wrote it, for each
-reader that decides by it: a copy at an assigned source's addresses from the source its
-address names, active or removed, whose terms in force decide whatever the copy's stamp
-(`rolling.document_rolling`), so a copy that neither its stamp nor its kind marks
-(`rolling.unresolved_at`) is rolling only under those terms.
+A copy's window (`resolve_rolling`) is read from the active source that wrote it: for a
+copy at an assigned source's addresses the source its address names, whose terms in force
+decide (`rolling.document_rolling`), so a copy that neither its stamp nor its kind marks
+(`rolling.unresolved_at`) is rolling only under those terms. A removed source is not
+found: its removal blanked its card, so its terms would read as its declared ones alone,
+and each copy it left is under the default window until the copy is purged. A suite pin,
+`loom decisions extract` and the decision mining worker judge a stamped copy by that
+window too. The ask and the curator read it only for a copy its row does not mark, and
+the restatement check of a mined decision takes the window its run read; all three count
+a copy its row marks as rolling with no read (`rolling.marked`).
 """
 
 from __future__ import annotations
@@ -89,8 +94,9 @@ def split(
 
 async def windows(srcs: Sequence[KnowledgeSource]) -> dict[str, rolling.Rolling | None]:
     """{source id: `window`} of `srcs`: a native source's with no read, the worker-fed ones'
-    from their sync states and then their cards, one read of each per org, as sequential
-    decision reads, which raise when they cannot be read."""
+    from their sync states, one read per namespace on ClickHouse (`read_states_across`),
+    and then their cards, one read per org, as sequential decision reads, which raise
+    when they cannot be read."""
     fed = [s for s in srcs if is_assigned(s)]
     states: Mapping[tuple[str, str, str], Mapping[str, Any]] = {}
     if fed:
@@ -113,18 +119,20 @@ async def _held(
     org: str, names: Collection[tuple[str, str]], ids: Collection[str]
 ) -> tuple[dict[tuple[str, str], Held], dict[tuple[str, str], Held]]:
     """The active source of `org` each `(namespace, name)` of `names` names, one registry
-    read per pair, and the latest row, active or not, of each source id of `ids`, keyed
-    by its `(namespace, source id)`, one registry read for them all; each with its
-    `window`, from one read of the worker-fed ones' sync states and one of their cards
-    (`windows`). A name no active source holds, and an id whose name was assigned again
-    since, has no entry. A failed read raises."""
+    read per pair, and the active source of each source id of `ids`, keyed by its
+    `(namespace, source id)`, one registry read for them all; each with its `window`
+    (`windows`). A name no active source holds, a removed source's id and an id whose
+    name was assigned again since have no entry. A failed read raises."""
     by_name: dict[tuple[str, str], KnowledgeSource] = {}
     for namespace, name in sorted(names):
         if (src := await store.get_source(org, namespace, name)) is not None:
             by_name[namespace, name] = src
+    # The latest row of each id, so a name assigned again since never decides; a removed
+    # one is dropped, as its blanked card would leave its window to its declared terms.
     by_id = {
         (s.namespace, s.source_id): s
         for s in (await store.latest_by_id(org, sorted(ids)) if ids else [])
+        if s.active
     }
     found = {s.source_id: s for s in (*by_name.values(), *by_id.values())}
     own = await windows(list(found.values())) if found else {}
@@ -147,14 +155,15 @@ def _name(metadata: Mapping[str, Any]) -> str:
 
 
 async def resolve_rolling[K](org: str, copies: Mapping[K, Copy]) -> dict[K, rolling.Rolling | None]:
-    """The window each of `copies` is under (`rolling.document_rolling`), from the source
-    that wrote it and that source's window (`_held`): for a copy at an assigned source's
-    addresses the source the address names, active or removed, when it is registered in
-    the namespace given, all of them in one registry read; for any other copy the active
-    source its `source_name` names in that namespace, one registry read per distinct name;
-    then one read of the worker-fed ones' sync states and one of their cards. None of
-    these reads for no copies. A failed read raises, and a caller that keeps text past a
-    request then counts every copy as rolling."""
+    """The window each of `copies` is under (`rolling.document_rolling`), from the active
+    source that wrote it and that source's window (`_held`): for a copy at an assigned
+    source's addresses the source the address names, when it is registered in the
+    namespace given, all of them in one registry read; for any other copy the source its
+    `source_name` names in that namespace, one registry read per distinct name; then for
+    the worker-fed ones found one read of their sync states per namespace on ClickHouse
+    and one of their cards. A copy whose writer is not found, a removed one included, is
+    under the default window. None of these reads for no copies. A failed read raises,
+    and a caller that keeps text past a request then counts every copy as rolling."""
     ids = {owner for _, uri, _ in copies.values() if (owner := copy_source_id(uri))}
     names = {
         (ns, name)

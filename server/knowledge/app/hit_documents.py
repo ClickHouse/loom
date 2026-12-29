@@ -14,9 +14,7 @@ of the hits that may be a worker's copy alone, for their sources' state (`source
 Whether a hit is a copy of a rolling source is read from its row alone (`_mark`): a copy
 at a worker-fed source's addresses that neither its stamp nor its kind marks is left to
 its source's window, which only a reader that keeps text derived from the hit past its
-request reads (`any_rolling`, `rolling_rows`), so a search reads no source. Such a reader
-reads it from the source in the namespace the source is registered in: for a mirrored
-copy the namespace its mirror serves.
+request reads (`any_rolling`, `rolling_rows`), so a search reads no source.
 """
 
 from __future__ import annotations
@@ -63,10 +61,10 @@ async def fill(org: str, hits: list[_SearchHit]) -> dict[tuple[str, str], PageDo
     transcript's transcriber (`_transcribed_by`). The stored link and date are served
     through `source_fields.served`: a link that is not https, or a text that is no time,
     is None; a creation time before 1971 is None too (`clean_iso`). Each row's metadata
-    is parsed once for the page. A hit that a read leaves out, judged by the tags it carries (a copy
-    whose source passed the withhold bound, a native source's withheld past its deletion
-    bound), is removed from `hits` and its document is not read. Answers the rows read, by
-    stored address (`stored_at`)."""
+    is parsed once for the page. A hit that a read leaves out, judged by the tags it
+    carries (a copy whose source passed the withhold bound, a native source's withheld
+    past its deletion bound), is removed from `hits` and its document is not read. Answers
+    the rows read, by stored address (`stored_at`)."""
     if not hits:
         return {}
     # The legs left out what was withheld; a hit withheld since they ranked the page is
@@ -114,20 +112,15 @@ async def rolling_rows(org: str, keys: Sequence[tuple[str, str]]) -> dict[tuple[
     """Whether the live row at each stored address of `keys` is a copy of a rolling source,
     for a reader that keeps text derived from it past its request: as its metadata marks
     it (`rolling.marked`), and a copy that only its source's window decides
-    (`rolling.unresolved_at`) as that window says, its source read in the namespace a
-    mirror row's mirror serves (`mirrors.home_of`, one read per distinct mirror) or else
-    in the row's own, once for all the rows (`source_windows.resolve_rolling`). An address
-    with no row read (`page_rows`) has no entry, which such a reader counts as rolling.
-    A failed read raises."""
-    # Imported here: the mirrors module imports the sources app, whose imports reach this one.
-    from server.knowledge.app import mirrors
-
+    (`rolling.unresolved_at`) as that window says, its source read in the row's
+    namespace, once for all the rows (`source_windows.resolve_rolling`). An address with
+    no row read (`page_rows`) has no entry, which such a reader counts as rolling. A
+    failed read raises."""
     rows = await page_rows(org, list(dict.fromkeys(keys)))
     metas = {(r["namespace"], r["source_uri"]): json_object(r["metadata"]) for r in rows}
     unresolved = {key: meta for key, meta in metas.items() if rolling.unresolved_at(key[1], meta)}
-    homes = {ns: await mirrors.home_of(org, ns) for ns in sorted({ns for ns, _ in unresolved})}
     resolved = await source_windows.resolve_rolling(
-        org, {(ns, uri): (homes[ns], uri, meta) for (ns, uri), meta in unresolved.items()}
+        org, {(ns, uri): (ns, uri, meta) for (ns, uri), meta in unresolved.items()}
     )
     return {
         key: resolved[key] is not None if key in resolved else rolling.marked(meta)

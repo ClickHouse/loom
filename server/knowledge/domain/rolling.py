@@ -533,7 +533,8 @@ def window_end(
 def marked(metadata: Mapping[str, Any]) -> bool:
     """Whether a copy's metadata marks it as a rolling source's: stamped `source_terms:
     rolling`, or of a rolling kind (`rolling_kind`), since one derived before the stamp
-    existed carries none. A reader that reads no source counts such a copy as rolling."""
+    existed carries none. The ask, the curator and the restatement check of a mined
+    decision count such a copy as rolling with no source read."""
     return metadata.get(TERMS_KEY) == TERMS or rolling_kind(metadata.get("source_kind"))
 
 
@@ -559,11 +560,14 @@ def document_rolling(
     """The window the document at `uri` is under, from its metadata and `src`, the source
     the caller read for it (None when it found none), whose own window is `window`
     (`source_windows.window`). A copy that `src` wrote is under `window`, stamped or not:
-    the terms in force of the source that wrote it decide. `src` wrote a copy at an
-    assigned source's addresses when it is the source the address names, and any other
-    copy `marked` marks when it holds the copy's kind. A copy that may be rolling
-    (`may_be_rolling_at`) whose writer the caller did not find is under the default
-    window, fail closed; any other document is under none."""
+    the terms in force of the source that wrote it decide, for a suite pin, `loom
+    decisions extract` and the decision mining worker, which hand a stamped copy here,
+    while the ask and the curator hand only a copy `marked` does not mark. `src` wrote a
+    copy at an assigned source's addresses when it is the source the address names, and
+    any other copy `marked` marks when it holds the copy's kind. A copy that may be
+    rolling (`may_be_rolling_at`) whose writer the caller did not find, a removed source
+    included, is under the default window, fail closed; any other document is under
+    none."""
     if is_copy_address(uri):
         wrote = src is not None and src.source_id == copy_source_id(uri)
     else:
