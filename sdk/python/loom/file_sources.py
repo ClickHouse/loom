@@ -875,7 +875,6 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
         or (walk_request(query) is not None and any(p.endswith(".go") for p in paths))
         or can_check_predicate(query, catalog)
         or (copy_setting(query) is not None and all(p.endswith(".py") for p in paths))
-        or query_request(query, catalog, cold=True) is not None
         or (_slice_query(query) is not None and all(p.endswith(".go") for p in paths))
         or (escape_request(query) is not None and any(p.endswith(".java") for p in paths))
         or bound_request(query, catalog) is not None
@@ -930,6 +929,8 @@ def _aligned_question(query: str) -> str:
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     if file_passages.restricted_report(query):
         return False
+    if query_request(query, catalog) is not None:
+        return bool(_locations(query, paths[:1]) and query_request(query, catalog, cold=True))
     if file_composition.requested(catalog, query):
         return bool(
             file_composition.request(query, _digest)
@@ -1036,7 +1037,8 @@ def _can_rank_report(query: str, paths: tuple[str, ...], catalog: FileCatalog) -
 
 def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     if (
-        needs_recovery(query, catalog)
+        query_request(query, catalog) is not None
+        or needs_recovery(query, catalog)
         or file_dispatch.needs_order(query)
         or file_field_writes.requested(catalog, query)
     ):
@@ -2535,6 +2537,9 @@ class SourceCatalog:
         query = source_command(query, self.catalog._owners)
         if file_passages.restricted_report(query):
             return ()
+        if (lookup := query_request(query, self.catalog)) is not None:
+            path = self._queries.get(_digest(lookup))
+            return _locations(query, (path,)) if path else ()
         if (specific := self._specific_paths(query)) is not None:
             return specific
         if needs_recovery(query, self.catalog):
@@ -2570,9 +2575,6 @@ class SourceCatalog:
             return classes
         if self._operations and (pair := operation_paths(query, self._operations, _terms)):
             return pair
-        if self._queries and (lookup := query_request(query, self.catalog)):
-            path = self._queries.get(_digest(lookup))
-            return _locations(query, (path,)) if path else ()
         if self._options and (flow := option_paths(query, self._options, _digest)):
             return flow
         if self._traces and (trace := trace_request(self.catalog, query)):

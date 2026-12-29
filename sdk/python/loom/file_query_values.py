@@ -237,10 +237,25 @@ def _reported_choice(query: str, catalog: FileCatalog, *, cold: bool) -> str | N
     ):
         return None
     receiver, stage, body = action.groups()
+    body = re.sub(
+        r"\b(?:take|pick|return|select|choose) the first (?:one|value|entry) it can decode$",
+        "return the first decodable value",
+        body,
+    )
+    if not _sequence(body):
+        return None
     owner = receiver.capitalize()
     rows = catalog._owners.get(owner, ())
-    if len(rows) != 1 or rows[0].kind != "struct":
-        return None
+    if (
+        len(rows) != 1
+        or rows[0].kind != "struct"
+        or (
+            receiver != owner
+            and any(name != owner and name.casefold() == receiver for name in catalog._owners)
+        )
+    ):
+        # An unresolved receiver still rules out a plain word match.
+        return None if cold else ""
     # A missing call can rule out a deferred read. A filename match
     # still cannot decide the question on its own.
     if cold and (
@@ -251,13 +266,6 @@ def _reported_choice(query: str, catalog: FileCatalog, *, cold: bool) -> str | N
         )
     ):
         return None
-    body = re.sub(
-        r"\b(?:take|pick|return|select|choose) the first (?:one|value|entry) it can decode$",
-        "return the first decodable value",
-        body,
-    )
-    if not _sequence(body):
-        return None
     return _label(owner, _root(stage), 0)
 
 
@@ -267,7 +275,7 @@ def query_request(query: str, catalog: FileCatalog, *, cold: bool = False) -> st
         return None
     if "%" not in query or "&" not in query:
         choice = _reported_choice(query, catalog, cold=cold)
-        return choice if choice and (not cold or _parser() is not None) else None
+        return None if cold and choice and _parser() is None else choice
     # A query string delimiter and an indirect object are not separate location requests.
     text = re.sub(r"(?<!\S)\?(?=[\w~-]+=)", "", query)
     text = re.sub(r"\b(?:which|what) (?=\w+ to )", "one ", text, flags=re.I)
@@ -714,6 +722,56 @@ def _stages(decls: dict[str, _Decl], owner: str, getter: str) -> set[str]:
     return stages
 
 
+def _distinct_modes(root: Node | None, mode: str) -> set[str]:
+    # Decimal literals in separate declarations need no constant evaluator.
+    constants = {
+        literal[1]: literal[2]
+        for item in _items(root)
+        if item.type == "const_declaration"
+        and (literal := re.fullmatch(r"const (\w+) = (0|[1-9][0-9]*)", _text(item)))
+    }
+    if mode not in constants:
+        return set()
+    return {name for name, value in constants.items() if value != constants[mode]}
+
+
+def _sole_mode_call(
+    scripts: Mapping[str, str], api: _Decl, name: str, slots: _Slots, mode: str, distinct: set[str]
+) -> bool:
+    # A method omitted from the listing or at stale coordinates can
+    # still compete. Only the named API can disambiguate such calls.
+    if any(name in text for path, text in scripts.items() if path != api.row.path):
+        return False
+    root = api.node.parent
+    if not root:
+        return False
+    count = 0
+    for selector in _nodes(root, "selector_expression"):
+        if _child(selector, "field") != name:
+            continue
+        call = selector.parent
+        if (
+            not call
+            or call.type != "call_expression"
+            or call.child_by_field_name("function") != selector
+        ):
+            return False
+        args = _items(call.child_by_field_name("arguments"))
+        if len(args) != slots.arity:
+            return False
+        actual = _text(args[slots.mode])
+        if actual == mode:
+            count += 1
+            continue
+        # A variable or shadowed constant can select this same mode.
+        scope = call
+        while scope.parent and scope.parent != root:
+            scope = scope.parent
+        if actual not in distinct or _rebound(scope, actual):
+            return False
+    return count == 1
+
+
 def query_sites(
     catalog: FileCatalog, scripts: Mapping[str, str], load: GoLoader, digest: Callable[[str], bytes]
 ) -> dict[bytes, str]:
@@ -757,6 +815,7 @@ def query_sites(
     reader, mode = readers[0]
     owner = _receiver(reader.node)[1]
     siblings = _siblings(fn.parent, mode.value, scripts)
+    distinct = siblings | _distinct_modes(fn.parent, mode.value)
     stages = _stages(decls, owner, reader.row.name)
     found: dict[bytes, str] = {}
     for link in catalog._links:
@@ -775,7 +834,13 @@ def query_sites(
                     label = digest(_label(key, stage, arity))
                     found[label] = path if label not in found else ""
                     # The receiver alone cannot distinguish multiple registrations.
-                    if not arity and stage:
+                    if (
+                        not arity
+                        and stage
+                        and _sole_mode_call(
+                            scripts, api, link.caller.name, slots, mode.value, distinct
+                        )
+                    ):
                         label = digest(_label(host, stage, 0))
                         found[label] = path if label not in found else ""
     return found

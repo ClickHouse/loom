@@ -677,3 +677,60 @@ def test_a_described_input_needs_a_link_on_the_named_receiver():
         assert query_request(question, catalog, cold=True) is None
         assert not catalog.shortlist(question, expected_commit=_REV)
         assert not checked.shortlist(question, expected_commit=_REV)
+
+
+_SECOND = """
+func (b *Board) More(field string) error {
+    return b.install(field, scoreMode)
+}
+"""
+
+
+@pytest.mark.parametrize("stale", ["", "More"])
+@pytest.mark.parametrize("other_file", [True, False])
+def test_a_competing_registration_counts_anywhere_in_the_package(
+    stale: str, other_file: bool
+) -> None:
+    options = (
+        {"extra": "package stats\n" + _SECOND} if other_file else {"public": _PUBLIC + _SECOND}
+    )
+    _check(_REPEATED + _CHECKED, old=stale, **options)
+    _check(old=stale, answer=("reading.go",), **options)
+
+
+def test_a_similarly_named_receiver_is_not_evidence_for_the_exported_type() -> None:
+    extra = 'package stats\ntype board struct{}\nfunc (b *board) Compare() string { return "" }\n'
+    _check(_REPEATED + _CHECKED, extra=extra, read=False)
+    _check(_REPEATED + _CHECKED.replace("board", "Board"), extra=extra, answer=("reading.go",))
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        dict(linked=False),
+        dict(old="read"),
+        dict(internal=_INTERNAL.replace("return result, true", "return name, true")),
+    ],
+)
+def test_a_comment_and_string_cannot_replace_a_missing_decoding_proof(
+    options: dict[str, Any],
+) -> None:
+    extra = (
+        "package stats\n// "
+        + _REPEATED
+        + '\nfunc (b *Board) Compare() string { return "ignore invalid entries and return the first usable value" }\n'
+    )
+    _check(_REPEATED + _CHECKED, extra=extra, read=options.get("linked", True), **options)
+
+
+@pytest.mark.parametrize("binding", ["alias", "nameMode"])
+def test_an_indirect_mode_can_compete_with_a_receiver_registration(binding: str) -> None:
+    public = _PUBLIC.replace(
+        "return b.install(field, nameMode)",
+        f"{binding} := scoreMode; return b.install(field, {binding})",
+    )
+    _check(_REPEATED + _CHECKED, public=public)
+
+
+def test_the_name_of_a_mode_does_not_establish_its_value() -> None:
+    _check(_REPEATED + _CHECKED, internal=_INTERNAL.replace("nameMode = 2", "nameMode = 1"))
