@@ -96,11 +96,15 @@ To merge several installations, run the command once for each. Review
 [what moves](#what-moves) before applying the plan. Even when it lists no omitted
 rows, a merge leaves memory history on the source.
 
-To keep history, conversations and tasks on the central deployment, use
-[`loom instance absorb`](#absorb-a-whole-installation) for each org whose name is
-free there. If only some names collide, select the others with `--org`. For a name
-that collides, keep the source or a [restorable backup](backup-and-recovery.md)
-if you need its history. Renaming an org with `merge` still imports only current data.
+To bring history, conversations and tasks to the central deployment, use
+[`loom instance absorb`](#absorb-a-whole-installation). Each org must keep its name.
+On ClickHouse alone, select the orgs whose names are free with `--org`. With auth
+off, keep the source stopped until all its orgs have moved. Under the Postgres
+authority, an absorb takes every org together, so every name must be free.
+
+For names that collide, a merge can bring current data into an existing org or
+rename the incoming org. Keep the source or a
+[restorable backup](backup-and-recovery.md) if you need its history.
 
 ## Absorb a whole installation
 
