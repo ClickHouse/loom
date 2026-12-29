@@ -528,8 +528,8 @@ async def run_namespace(
     registry: str | None = None  # the namespace a mirror serves, once read
     for (name, cause), records in groups.items():
         where = namespace
-        # The registry rows the group is judged by: decision statements at sequential
-        # consistency, one Keeper check a row on replicas.
+        # The registry rows the group is judged by: under the ClickHouse authority, decision
+        # statements at sequential consistency, one Keeper check a row on replicas.
         with sequential_reads(), decision_reads():
             if cause in _BY_REGISTRY_ROW and is_mirror_name(namespace):
                 if registry is None:

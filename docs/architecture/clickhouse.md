@@ -5155,7 +5155,7 @@ reads a hold release judges a group of its free records by (the namespace a mirr
 and the row of the group's source, read in the leg's `hold_release.run_namespace` at
 sequential consistency, each a Postgres statement under the Postgres authority, and every
 ClickHouse statement the group's evaluator sends, at the consistency the evaluator asks
-for), whose answers say which records the release removes, cancels or keeps, the
+for), whose answers give each record its verdict of remove, cancel or keep, the
 directory read of a person's spellings, the revocation snapshot and the keyed and outright
 revocation reads, the grant load, the namespace rules that decide a shared write
 (`review_gate._read_or_refuse`), the reads of the restricted or closed directory rows of
