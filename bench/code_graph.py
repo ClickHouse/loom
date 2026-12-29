@@ -10,7 +10,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator
 
 from server.code.api.models_symbol import CodeEdgeWire
-from server.code.domain.connectivity import Neighborhood, directed_bridges
+from server.code.domain.connectivity import Neighborhood, connections
 from server.code.domain.index.compiler_tiers import WATERMARK_KEYS
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit, estimate_json_tokens
@@ -164,14 +164,6 @@ class Graph:
         self.forward[u].setdefault(v, site)
         self.reverse[v].setdefault(u, site)
 
-    def neighbors(self, u: str) -> dict[str, float]:
-        return {
-            v: 1.0
-            if "scip" in {s.tier for s in (self.forward[u].get(v), self.reverse[u].get(v)) if s}
-            else 0.65
-            for v in self.forward[u].keys() | self.reverse[u].keys()
-        }
-
 
 def project(capture: Capture) -> Graph:
     graph = Graph(capture.visible(), partial=capture.graph_partial)
@@ -298,31 +290,18 @@ def neighborhood(g: Graph, ranked: list[str]) -> Neighborhood:
         if term := g.nodes[u].concept:
             roots.setdefault(term, u)
     seeds = list(roots.values())[:8]
-    adjacent: dict[str, dict[str, float]] = {u: {} for u in seeds}
-    partial = g.partial or len(roots) > len(seeds)
-    count = 0
-    frontier = seeds
-    degree = {u: len(g.neighbors(u)) for u in g.nodes}
-    for _ in range(2):
-        following = []
-        for u in frontier:
-            neighbors = g.neighbors(u)
-            order = sorted(neighbors, key=lambda v: (-neighbors[v], degree[v], v))
-            for v in order:
-                if v in adjacent[u]:
-                    continue
-                if len(adjacent[u]) == 32 or count == 1024:
-                    partial = True
-                    break
-                if len(adjacent.get(v, {})) == 32 or (v not in adjacent and len(adjacent) == 256):
-                    partial = True
-                    continue
-                if v not in adjacent:
-                    adjacent[v] = {}
-                    following.append(v)
-                adjacent[u][v] = adjacent[v][u] = neighbors[v]
-                count += 1
-        frontier = following
-    calls = {(u, v) for u in adjacent for v in adjacent[u] if v in g.forward[u]}
-    bridges = directed_bridges(seeds, adjacent, calls)
-    return Neighborhood(adjacent, seeds, degree, bridges, partial)
+    # Both the initial sample and the extension must prioritize the same
+    # bridges. The replay truncates reads separately, before projecting pairs.
+    frontier = set(seeds)
+    for u in seeds:
+        frontier.update(g.forward[u])
+        frontier.update(g.reverse[u])
+    calls = {
+        (u, v): site.tier
+        for u, edges in g.forward.items()
+        for v, site in edges.items()
+        if u in frontier or v in frontier
+    }
+    graph = connections(seeds, calls, limit=32)
+    graph.partial |= g.partial or len(roots) > len(seeds)
+    return graph

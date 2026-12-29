@@ -204,6 +204,30 @@ def test_second_hop_ranks_only_sites_in_the_ordered_sample(
     assert row["page_file_recall"] == (0.6 if before == 32 else 0.4)
 
 
+def test_last_hop_preserves_a_bridge_over_lower_degree_neighbors(
+    routes: dict[str, Capture],
+) -> None:
+    case = routes["four-calls"]
+    site = case.edges[1]
+    owner = case.visible()[site.from_symbol_id]
+    owner.end_line = site.line + 31
+    owner.body = (
+        owner.signature + "\n" + "".join(f"    leaf{i}()\n" for i in range(31)) + "    convert()\n"
+    )
+    case.edges[1] = site.model_copy(update={"line": owner.end_line})
+    for i in range(31):
+        key = f"leaf{i}"
+        case.definitions.append(
+            owner.model_copy(update={"unit_id": key, "symbol": key, "path": key + ".py"})
+        )
+        case.edges.append(
+            site.model_copy(update={"line": site.line + i, "to_symbol_id": key, "to_symbol": key})
+        )
+    row = evaluate(case, "connections", 3600)
+    assert row["partial"] and row["graph_used"]
+    assert row["page_file_recall"] == 0.6
+
+
 def test_frozen_controls_do_not_fill_a_tie_or_invent_evidence(routes: dict[str, Capture]) -> None:
     rows = {key: evaluate(case, "connections", 400) for key, case in routes.items()}
     assert rows["competing-routes"]["ids"] == ["handler", "writer", "convert", "write_record"]
