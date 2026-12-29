@@ -163,6 +163,9 @@ class _Source:
     async def repos(self) -> list[str]:
         return list(self.repo_names)
 
+    async def reads_loom(self) -> bool:
+        return False
+
     async def items_by_number(self, org, ns, nums):
         if self.down:
             raise TrackerUnavailable("breaker OPEN")

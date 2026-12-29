@@ -36,7 +36,7 @@ def staging_engine_ddl(create_query: str, staging: str) -> str | None:
     replicated table, which replicates them."""
     if not REPLICATED.search(create_query):
         return None
-    head, n = CREATE_HEAD.subn(f"CREATE TABLE {staging} ", create_query, 1)
+    head, n = CREATE_HEAD.subn(f"CREATE TABLE IF NOT EXISTS {staging} ", create_query, 1)
     if n != 1:
         return None
     return REPLICATED.sub(lambda m: f"{m.group(1)}(", head, 1)
@@ -61,21 +61,40 @@ def create_statement(ddl: str, codec: Callable[[], CodecSettings]) -> tuple[str,
     return settings.statement(ddl)
 
 
+# A table's database engine and CREATE statement, which its staging copy is built from.
+SOURCE_SQL = (
+    "SELECT d.engine AS database_engine, t.create_table_query AS create_query "
+    "FROM system.tables AS t "
+    "JOIN system.databases AS d ON d.name = t.database "
+    "WHERE t.database = {db:String} AND t.name = {t:String}"
+)
+
+
 def staging_ddl(
     client: Any, database: str, table: str, staging: str, codec: Callable[[], CodecSettings]
 ) -> tuple[str, dict[str, int]]:
-    """The statement that creates `table`'s staging copy, and its settings (an
-    `AS` copy carries the source's codecs). A Replicated database names each
-    table's Keeper path itself, so a copy there is safe as it is."""
-    row = client.query(
-        "SELECT d.engine, t.create_table_query FROM system.tables AS t "
-        "JOIN system.databases AS d ON d.name = t.database "
-        "WHERE t.database = {db:String} AND t.name = {t:String}",
-        parameters={"db": database, "t": table},
-    ).result_rows
-    source = str(row[0][1]) if row else ""
-    if row and row[0][0] != "Replicated":
-        local = staging_engine_ddl(source, staging)
+    """The statement that creates `table`'s staging copy, and its settings, as
+    `staging_statement` builds them from the table's row in `SOURCE_SQL`."""
+    rows = client.query(SOURCE_SQL, parameters={"db": database, "t": table}).result_rows
+    engine, source = (str(rows[0][0]), str(rows[0][1])) if rows else ("", "")
+    return staging_statement(engine, source, f"`{database}`.`{table}`", staging, codec)
+
+
+def staging_statement(
+    database_engine: str,
+    create_query: str,
+    table: str,
+    staging: str,
+    codec: Callable[[], CodecSettings],
+) -> tuple[str, dict[str, int]]:
+    """The statement that creates the staging copy of `table` (`database_engine` and
+    `create_query` its database's engine and its own CREATE), and its settings (an `AS`
+    copy carries the source's codecs). A Replicated database names each table's Keeper
+    path itself, so a copy there is safe as it is. Either form leaves a table of that name
+    as it is, so a CREATE resent after its answer was lost passes."""
+    if database_engine != "Replicated":
+        local = staging_engine_ddl(create_query, staging)
         if local is not None:
             return create_statement(local, codec)
-    return f"CREATE TABLE {staging} AS `{database}`.`{table}`", create_statement(source, codec)[1]
+    settings = create_statement(create_query, codec)[1]
+    return f"CREATE TABLE IF NOT EXISTS {staging} AS {table}", settings

@@ -315,6 +315,7 @@ def passes_floor(top: dict[str, Any], *, min_score: float) -> bool:
 
 
 async def fix_candidate(
+    source: Any,
     org: str,
     tracker_namespace: str,
     issue_number: int,
@@ -325,13 +326,17 @@ async def fix_candidate(
     candidate): the issue's top candidate when it passes `passes_floor`
     (LOOM_TRACKER_LINKS_MIN_SCORE), in the wire shape with `source: candidate`
     and the BM25F margin it led the runner-up by; None under the rule,
-    with no list, or when the read fails — a consumer then adds nothing and
+    with no list, over a binding on Loom's store (`source` is the request's
+    tracker source), or when the read fails — a consumer then adds nothing and
     says `no_fix`."""
     from server.settings import settings
 
     if int(issue_number) <= 0 or not tracker_namespace:
         return None
     try:
+        # the links pass computes no candidates over Loom's store
+        if await source.reads_loom():
+            return None
         if repo is None:
             from server.tracker.store.links import TrackerLinksRepo
 

@@ -292,8 +292,8 @@ export interface KnowledgeSourceSync {
   /** The links its last turn's writes unfurled, by outcome (`fetched`, `capability_url`,
    *  `not_allowlisted`, `over_limit`, `failed`); absent when that turn unfurled none. */
   unfurl?: Record<string, number>;
-  /** Slack, Linear projects and GitHub only: the source's channels, projects or repositories,
-   *  failing and behind first, at most 50. Absent from an older server. */
+  /** Slack, Linear projects and GitHub only: the source's channels, projects or repositories
+   *  and boards, failing and behind first, at most 50. Absent from an older server. */
   containers?: KnowledgeSourceContainer[];
   /** How many containers the source has, those not listed included. */
   containers_total?: number;
@@ -324,11 +324,12 @@ export interface KnowledgeSourceRevalidation {
   last_held: number;
 }
 
-/** One container of a source: a Slack channel, a Linear project or a GitHub repository, with
- *  its own health. */
+/** One container of a source: a Slack channel, a Linear project, or a GitHub repository or
+ *  board, with its own health. */
 export interface KnowledgeSourceContainer {
   id: string;
-  /** A channel's name or a repository's owner/name; a Linear project's id. */
+  /** A channel's name, a repository's owner/name or a board's <owner>/projects/<number>
+   *  (its id until a turn first records it); a Linear project's id. */
   name: string;
   /** ok · failing · rate_limited · no_access · stopped; a later server may send another. */
   health: string;
@@ -2453,6 +2454,14 @@ const LIMIT_WORDS = new Map([
   ["groups_not_expanded", "A file shared only with a group is shown to no one through that group."],
   ["selected_groups_only", "Only the groups this source selects, and the groups inside them, count."],
   ["link_shares_not_read", "A file shared only by link is shown to no one through the link."],
+  [
+    "single_presenter_items_held",
+    "An item only one presenter's account lists is kept only once that person opts in, and only they read it.",
+  ],
+  [
+    "enumeration_incomplete",
+    "A presenter's listing may not name every item their account opens, so an item leaves their list only once their account is refused it.",
+  ],
 ]);
 
 /** The policies under which the provider's permissions decide who reads a copy. */
@@ -3516,8 +3525,8 @@ export function absentHeldLine(sync: Pick<KnowledgeSourceSync, "absent_held" | "
 }
 
 /** The name a surface shows for a container of a source of `kind`: a Linear project by its
- *  id, which is all its turn reads, and any other container (a channel, a repository) by its
- *  name. */
+ *  id, which is all its turn reads, and any other container (a channel, a repository, a
+ *  board) by its name. */
 export function containerLabel(kind: string, name: string): string {
   return kind === "linear" ? `project ${name}` : name;
 }
@@ -7543,9 +7552,13 @@ export const ASSIGN_WORDS = {
   replaced: `A source of this name was replaced while you edited. Review again. ${NOTHING_SAVED}`,
   retiring: `A source of this name is being retired. Try again when it is gone. ${NOTHING_SAVED}`,
   upgrading: `The server is upgrading and cannot take an assignment yet. Try again in a few minutes. ${NOTHING_SAVED}`,
-  widens: (copies: number, grants: number, noun: PlaceNoun) =>
-    `${copies.toLocaleString("en-US")} ${copies === 1 ? "copy becomes" : "copies become"} readable by every reader of this ${noun} (${grants.toLocaleString("en-US")} ${grants === 1 ? "grant" : "grants"}).`,
+  widens: (copies: number, readers: number, noun: PlaceNoun) =>
+    `${copies.toLocaleString("en-US")} ${copies === 1 ? "copy becomes" : "copies become"} readable by every reader of this ${noun}: ${readers.toLocaleString("en-US")} ${readers === 1 ? "person" : "people"} through grants on it${noun === "collection" ? " and the collections above it" : ""}.`,
   narrows: "Copies stop being shown to every reader now; each document is sent again with its list.",
+  losesReach: (subjects: readonly string[], more: boolean) =>
+    `Loses reach: ${subjects.length ? subjects.join(", ") : "no grant subject you can see"}${more ? " and others you cannot see" : ""}. Each then reads only the items whose list names them.`,
+  decisionsKept: (n: number) =>
+    `${n.toLocaleString("en-US")} ${n === 1 ? "decision" : "decisions"} that people confirmed, pinned or recorded an outcome for ${n === 1 ? "is" : "are"} kept.`,
   reviewChanged: "What the change does has changed since its review. Check this review, then confirm again.",
 } as const;
 

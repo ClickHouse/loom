@@ -37,10 +37,16 @@ from server.knowledge.app import (
     source_sync_linear,
     source_sync_mirror,
 )
-from server.knowledge.domain import access_list, modes
+from server.knowledge.domain import access_list, modes, observed
 from server.knowledge.domain.connected_accounts import ConnectedAccount
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, mirror_uri
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    OBSERVED_ACCESS,
+    KnowledgeSource,
+    mirror_uri,
+)
 from server.knowledge.store import connected_accounts as account_store
+from server.knowledge.store import presenters as presenter_store
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as source_store
 from server.operations.base import Role
@@ -51,6 +57,7 @@ TENANT = "linear:org-1"
 PERSON_SID = "00000000-0000-0000-0000-00000000000a"
 WIDE_SID = "00000000-0000-0000-0000-00000000000b"
 ITEM_SID = "00000000-0000-0000-0000-00000000000c"
+OBSERVED_SID = "00000000-0000-0000-0000-00000000000d"
 MIRROR = "acl-" + "e" * 24
 NOW = datetime(2026, 12, 1, 12, tzinfo=UTC)
 
@@ -74,6 +81,12 @@ PER_ITEM = KnowledgeSource(
 )
 # The person's source as its turn runs it, in its namespace's mirror.
 HOMED = dataclasses.replace(PERSON, mirror=MIRROR)
+# A central copy its presenters' own listings fill, read by the presenter sets.
+OBSERVED = KnowledgeSource(
+    ORG, "support", "team-issues", "linear", OBSERVED_SID, access=OBSERVED_ACCESS, tenant_key=TENANT
+)
+# The owner's login handle, the spelling a presenter row and a presenter set keep.
+HANDLE = "ada"
 # A person's connected page store, whose tenant its connection names.
 PAGES = dataclasses.replace(PERSON, name="ada-pages", kind="notion")
 
@@ -686,3 +699,126 @@ async def test_two_central_sources_of_one_namespace_each_cover_their_own_copies(
     assert await cover.covers(_uri("https://linear.app/acme/issue/b"))
     assert len(world.reads) == 1
     assert world.role_reads == ["eng"]  # the namespace's grants, read once for both
+
+
+class _Presenting:
+    """The owner's own presenter row on the observed source and the presenter sets the
+    mirror keeps, faked."""
+
+    def __init__(self, world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.row: presenter_store.PresenterRow | None = dataclasses.replace(
+            presenter_store.presenter_row(
+                ORG,
+                "support",
+                OBSERVED_SID,
+                HANDLE,
+                connection_id="conn-1",
+                consented_at=NOW - timedelta(days=1),
+                notice_version=observed.NOTICE_VERSION,
+                version=1,
+            ),
+            first_listing_state="complete",
+            complete_pass="pass-1",
+            last_complete_listing_at=NOW - timedelta(seconds=60),
+        )
+        self.sets: dict[str, tuple[str, ...]] = {}
+        self.asked: list[tuple[str, ...]] = []
+        self._world = world
+        monkeypatch.setattr(aliases, "canonical_subject", self._handle)
+        monkeypatch.setattr(presenter_store, "own_rows", self._own_rows)
+        monkeypatch.setattr(presenter_store, "sets_naming", self._sets_naming)
+
+    async def _handle(self, org: str, subject: str, **_kw: Any) -> str:
+        assert (org, subject) == (ORG, OWNER)
+        return HANDLE
+
+    async def _own_rows(
+        self, org: str, source_ids: Any, persons: Any, **_kw: Any
+    ) -> dict[str, presenter_store.PresenterRow]:
+        self.asked.append(tuple(persons))
+        if self.row is None or self.row.person not in persons:
+            return {}
+        return {sid: self.row for sid in source_ids if sid == self.row.source_id}
+
+    async def _sets_naming(
+        self, org: str, mirrors: Any, set_ids: Any, spellings: Any, **_kw: Any
+    ) -> set[tuple[str, str]]:
+        return {
+            (m, i) for m in mirrors for i in set_ids if set(spellings) & set(self.sets.get(i, ()))
+        }
+
+    def copy(self, address: str, *members: str) -> None:
+        set_id = observed.presenter_set_id(members)
+        self.sets[set_id] = tuple(sorted(members))
+        uri = mirror_uri(address, OBSERVED_SID)
+        self._world.rows[(MIRROR, uri)] = _row(
+            MIRROR, uri, "source-id:" + OBSERVED_SID, _listed(presenters=set_id)
+        )
+
+
+@pytest.fixture
+def presenting(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Presenting:
+    world.sources = [PERSON, OBSERVED]
+    return _Presenting(world, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("change", "members", "covered"),
+    [
+        ({}, (HANDLE, "bob"), True),
+        ({}, ("bob",), False),
+        ({"last_complete_listing_at": NOW - timedelta(days=2)}, (HANDLE,), False),
+        ({"state": observed.PresenterState.STOPPED}, (HANDLE,), False),
+        ({"complete_pass": ""}, (HANDLE,), False),
+        (None, (HANDLE,), False),
+    ],
+    ids=["named", "someone_else", "stale", "stopped", "never_listed", "never_presented"],
+)
+async def test_an_observed_copy_covers_an_owner_its_set_names_while_they_present_fresh(
+    world: _World,
+    presenting: _Presenting,
+    change: dict[str, Any] | None,
+    members: tuple[str, ...],
+    covered: bool,
+) -> None:
+    presenting.row = None if change is None else dataclasses.replace(presenting.row, **change)
+    presenting.copy("https://linear.app/acme/issue/a", *members)
+    cover = await _cover()
+    assert await cover.covers(_uri("https://linear.app/acme/issue/a")) is covered
+    # The row is read by every spelling the owner may present under.
+    assert presenting.asked == [(HANDLE, OWNER)]
+
+
+async def test_a_failed_presenter_read_drops_only_the_per_item_copies(
+    world: _World, presenting: _Presenting, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def down(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(presenter_store, "own_rows", down)
+    world.sources = [PERSON, WIDE, OBSERVED]
+    world.wide_copy("https://linear.app/acme/issue/a")
+    presenting.copy("https://linear.app/acme/issue/b", HANDLE)
+    cover = await _cover()
+    assert await cover.covers(_uri("https://linear.app/acme/issue/a"))
+    assert not await cover.covers(_uri("https://linear.app/acme/issue/b"))
+
+
+async def test_an_observed_source_leaves_to_a_collection_wide_copy_in_its_own_collection(
+    world: _World,
+) -> None:
+    mine = dataclasses.replace(OBSERVED, namespace="eng")
+    elsewhere = dataclasses.replace(WIDE, namespace="ops", name="ops-wiki", source_id="o")
+    world.sources = [mine, WIDE, elsewhere, PER_ITEM]
+    world.fail.add("role")  # each presenter reads the collection: no role is asked
+    world.wide_copy("https://linear.app/acme/issue/a")
+    world.rows[("ops", "https://linear.app/acme/issue/b")] = _row(
+        "ops", "https://linear.app/acme/issue/b", "source:ops-wiki"
+    )
+    world.item_copy("https://linear.app/acme/issue/c", _listed(emails=(OWNER,)))
+    cover = await source_covering.cover_for(mine, {})
+    assert cover is not None and cover.tenant == TENANT
+    own = mirror_uri("https://linear.app/acme/issue/a", OBSERVED_SID)
+    assert await cover.covers(own)
+    assert not await cover.covers(mirror_uri("https://linear.app/acme/issue/b", OBSERVED_SID))
+    assert not await cover.covers(mirror_uri("https://linear.app/acme/issue/c", OBSERVED_SID))

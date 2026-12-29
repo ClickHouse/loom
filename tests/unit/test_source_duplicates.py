@@ -1,7 +1,9 @@
 """An add of an upstream another source already reads warns and stores the source with
 its tenant and the reason both are kept; a namespace admin sets that reason alone; and
 inspect answers it with the source's overlaps and, to a connected source's owner, its
-covered items. The registry and its state are fakes."""
+covered items, while an observed source's counts, which come from its presenters' own
+listings, go to a platform admin alone, as those of any source read per item. The registry
+and its state are fakes."""
 
 from __future__ import annotations
 
@@ -306,6 +308,47 @@ async def test_a_shared_per_item_source_s_overlaps_go_to_a_platform_admin_alone(
     admin = _inspected()
     await app._fill_overlaps(channels, admin, {}, side, details=True)
     assert admin.overlaps == [KnowledgeSourceOverlap(namespace="eng", name="general", items=5)]
+    assert mirror_reads["reads"] == []  # the request's one read, which `side` holds
+
+
+@pytest.mark.parametrize("admin", [False, True])
+async def test_inspect_answers_an_observed_source_s_counts_to_a_platform_admin_alone(
+    monkeypatch: pytest.MonkeyPatch, mirror_reads: dict[str, Any], admin: bool
+) -> None:
+    """Fails when a reader of the namespace is shown the counts of an observed source,
+    which come from its presenters' own listings, or when a platform admin's are not read
+    from the source's own row in the request's one mirror read."""
+    src = KnowledgeSource(
+        ORG,
+        NS,
+        "wiki",
+        "notion",
+        "s1",
+        access=domain.OBSERVED_ACCESS,
+        credential_mode="shared",
+        duplicate_reason="support only",
+    )
+    counted = {overlap.OVERLAPS_KEY: {"s2": 4}, source_covering.COVERED_KEY: 7}
+
+    async def shown(
+        s: KnowledgeSource, detail: dict[str, Any], *, figures: bool
+    ) -> list[KnowledgeSourceOverlap]:
+        assert detail == counted and figures
+        return [KnowledgeSourceOverlap(namespace="eng", name="docs", items=4)]
+
+    monkeypatch.setattr(overlap, "shown", shown)
+    _platform_admin(monkeypatch, admin)
+    output = _inspected()
+    # Every reader of a shared source is shown its details, so the namespace row's state
+    # is handed in; the counts are read from the source's own row under the mirror.
+    side = source_passes.MirrorSide(MIRROR, {"s1": counted})
+    await app._fill_overlaps(src, output, {}, side, details=True)
+    assert output.duplicate_reason == "support only"
+    if admin:
+        assert output.covered == 7
+        assert output.overlaps == [KnowledgeSourceOverlap(namespace="eng", name="docs", items=4)]
+    else:
+        assert (output.covered, output.overlaps) == (None, None)
     assert mirror_reads["reads"] == []  # the request's one read, which `side` holds
 
 
