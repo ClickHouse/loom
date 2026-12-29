@@ -5,13 +5,14 @@ miscounted on ClickHouse 26.5.1. The code plane puts key filters in a PREWHERE
 ahead of FINAL (the incoming read of `edges_for_symbols`), so this test compares
 PREWHERE with plain WHERE per server version.
 
-It builds a probe table with `code_edges`' exact key, column shape and
-granularity in the test database, stops merges so the inserts stay as
-separate parts of several granules each (the shape that miscounted),
-interleaves the identity keys across the parts, and compares PREWHERE with
-WHERE for every identity: plain, under FINAL, with an IN list on the sixth
-key column, and under FINAL with the incoming read's key filters (an IN list
-on the fourth key column and the edge kinds). The WHERE side runs with
+It builds a probe table with `code_edges`' key, its granularity and the
+columns the reads filter on in the test database, stops merges so the
+inserts stay as separate parts of several granules each (the shape that
+miscounted), interleaves the identity keys across the parts, and compares
+PREWHERE with WHERE for every identity: plain, under FINAL, with an IN list
+on the sixth key column, and under FINAL with the incoming read's key
+filters (an IN list on the fourth key column and the edge kinds, with and
+without a path pattern). The WHERE side runs with
 `optimize_move_to_prewhere = 0`, so the planner moves none of it into a
 PREWHERE. The server version is part of every assertion message so a failure
 names the build it appeared on.
@@ -158,6 +159,15 @@ def test_prewhere_matches_where_on_a_multi_part_code_edges_shape(ch_client: Any)
                         f"SELECT count() FROM {table} FINAL PREWHERE org = {{o:String}} AND namespace = {{n:String}}"
                         " AND to_symbol_id IN {ids:Array(String)} AND edge_kind IN {kinds:Array(String)}",
                         {**p, "ids": batch, "kinds": ["calls", "fixture_use"]},
+                    ),
+                    "final_key_in_list_path": (
+                        f"SELECT count() FROM {table} FINAL WHERE org = {{o:String}} AND namespace = {{n:String}}"
+                        " AND to_symbol_id IN {ids:Array(String)} AND edge_kind IN {kinds:Array(String)}"
+                        " AND NOT match(path, {pattern:String})",
+                        f"SELECT count() FROM {table} FINAL PREWHERE org = {{o:String}} AND namespace = {{n:String}}"
+                        " AND to_symbol_id IN {ids:Array(String)} AND edge_kind IN {kinds:Array(String)}"
+                        " AND NOT match(path, {pattern:String})",
+                        {**p, "ids": batch, "kinds": ["calls", "fixture_use"], "pattern": "^src/1"},
                     ),
                 }
                 for shape, (where_sql, prewhere_sql, params) in pairs.items():
